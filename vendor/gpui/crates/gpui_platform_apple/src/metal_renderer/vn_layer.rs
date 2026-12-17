@@ -4,20 +4,21 @@
 //! layer's clip shape, color matrix and text background stack.
 
 use super::backdrop::{FrameTarget, create_target_texture, effects_advisory};
+use super::vn_effect::TRANSPARENT;
 use super::{
     GroupDraw, InstanceBinding, InstanceBufferWriter, MetalRenderer, VnLayerInputIndex,
     build_path_sprite_pipeline_state, build_premultiplied_pipeline_state,
     new_command_encoder_for_texture,
 };
 use anyhow::{Context as _, Result};
-use gpui::{Scene, vn_layer_flags};
+use gpui::{Scene, VN_PRERENDER_SETS, VnBatch, vn_layer_flags};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVMetalTexture;
 use objc2_metal::{
     MTLBlendFactor, MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLOrigin,
-    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPipelineState, MTLSize, MTLTexture,
-    MTLTextureUsage,
+    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPipelineState, MTLScissorRect, MTLSize,
+    MTLTexture, MTLTextureUsage,
 };
 use std::{collections::HashMap, mem, ptr};
 
@@ -39,6 +40,13 @@ pub(super) struct VnLayerState {
     /// One per nesting depth.
     targets: Vec<Texture>,
     depth_used: usize,
+    /// One per nesting depth, for the groups drawn together before their
+    /// parent's pass (`Scene::vn_prerendered_layers`).
+    shared_targets: Vec<Option<Texture>>,
+    shared_depth_used: usize,
+    /// How many groups are being drawn inline into their parent's target,
+    /// at their parent's depth, whose shared targets are still to be read.
+    inline: usize,
     idle_frames: u32,
     /// What captures keep (`Scene::vn_captures`), by id; they outlive a resize.
     snapshots: HashMap<u64, Snapshot>,
@@ -72,6 +80,7 @@ impl MetalRenderer {
         writer: &mut InstanceBufferWriter,
     ) -> Result<Option<VnLayerBindings>> {
         self.vn_layers.depth_used = 0;
+        self.vn_layers.shared_depth_used = 0;
         if scene.vn_layers.is_empty() {
             return Ok(None);
         }
@@ -132,7 +141,10 @@ impl MetalRenderer {
         let inline = |this: &mut Self,
                       writer: &mut InstanceBufferWriter,
                       surfaces: &mut Vec<CFRetained<CVMetalTexture>>| {
-            this.draw_group(
+            // Drawn at its parent's depth, the group must not prerender into
+            // the shared targets its parent's later layers are still in.
+            this.vn_layers.inline += 1;
+            let drawn = this.draw_group(
                 draw,
                 group,
                 depth,
@@ -141,7 +153,9 @@ impl MetalRenderer {
                 None,
                 writer,
                 surfaces,
-            )
+            );
+            this.vn_layers.inline -= 1;
+            drawn
         };
         let Some(bindings) = draw.layers else {
             return inline(self, writer, surface_textures);
@@ -285,7 +299,9 @@ impl MetalRenderer {
                 .snapshots
                 .retain(|_, snapshot| snapshot.idle <= SNAPSHOT_IDLE_RENDERS);
         }
-        if state.depth_used >= state.targets.len() {
+        if state.depth_used >= state.targets.len()
+            && state.shared_depth_used >= state.shared_targets.len()
+        {
             state.idle_frames = 0;
             return;
         }
@@ -293,6 +309,7 @@ impl MetalRenderer {
         if state.idle_frames >= TARGET_RELEASE_FRAMES {
             state.idle_frames = 0;
             state.targets.truncate(state.depth_used);
+            state.shared_targets.truncate(state.shared_depth_used);
         }
     }
 
@@ -380,6 +397,125 @@ impl MetalRenderer {
             .context("isolated layer target missing")?;
         Ok(FrameTarget::layer(target.clone(), frame.backdrop))
     }
+
+    /// The shared target for `depth`, made only for the depths that use one.
+    fn vn_shared_target(
+        &mut self,
+        depth: usize,
+        set: usize,
+        frame: &FrameTarget,
+    ) -> Result<Texture> {
+        let slot = depth * VN_PRERENDER_SETS + set;
+        let (width, height) = (frame.texture.width(), frame.texture.height());
+        let state = &mut self.vn_layers;
+        if state
+            .shared_targets
+            .iter()
+            .flatten()
+            .any(|target| target.width() != width || target.height() != height)
+        {
+            state.shared_targets.clear();
+        }
+        if state.shared_targets.len() <= slot {
+            state.shared_targets.resize(slot + 1, None);
+        }
+        state.shared_depth_used = state.shared_depth_used.max(slot + 1);
+        let slot = &mut state.shared_targets[slot];
+        if slot.is_none() {
+            *slot = Some(create_target_texture(
+                &self.device,
+                "vn_shared_layer_target",
+                width,
+                height,
+                MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead,
+                self.target_format,
+            )?);
+        }
+        slot.clone().context("shared layer target missing")
+    }
+
+    /// Each shared set of `group`'s prerendered layers
+    /// (`Scene::vn_prerendered_layers`) into a target of its own, cleared
+    /// once, in one pass: by set, `None` where the set is empty or its layers
+    /// cannot be composited from it.
+    pub(super) fn prerender_vn_layers(
+        &mut self,
+        draw: &GroupDraw<'_>,
+        group: usize,
+        depth: usize,
+        command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+        frame: &FrameTarget,
+    ) -> Result<[Option<Texture>; VN_PRERENDER_SETS]> {
+        let mut targets: [Option<Texture>; VN_PRERENDER_SETS] = Default::default();
+        if draw.layers.is_none() || depth >= MAX_DEPTH || self.vn_layers.inline > 0 {
+            return Ok(targets);
+        }
+        for (set, target) in targets.iter_mut().enumerate() {
+            let layers = draw.scene.vn_prerendered_layers(group, set);
+            if layers.is_empty()
+                || layers.iter().any(|&index| {
+                    self.vn_composite_pipeline(draw.scene.vn_layers[index].flags)
+                        .is_none()
+                })
+            {
+                continue;
+            }
+            let texture = self.vn_shared_target(depth, set, frame)?;
+            let encoder = new_command_encoder_for_texture(
+                command_buffer,
+                &texture,
+                draw.viewport_size,
+                Some(TRANSPARENT),
+            )?;
+            for &index in layers {
+                let layer = &draw.scene.vn_layers[index];
+                // Each group draws only where its composite samples: an
+                // antialiased edge past its ink stays out of its neighbours'.
+                let Some(scissor) = shared_scissor(layer, &texture) else {
+                    continue;
+                };
+                encoder.setScissorRect(scissor);
+                let source = layer.group as usize;
+                for batch in draw.scene.vn_batches(source) {
+                    let VnBatch::Primitives(batch) = batch else {
+                        continue;
+                    };
+                    let left =
+                        self.draw_plain_batch(batch, draw.instances, draw.viewport_size, &encoder);
+                    debug_assert!(left.is_none(), "a prerendered group is plain: {left:?}");
+                }
+            }
+            encoder.endEncoding();
+            *target = Some(texture);
+        }
+        Ok(targets)
+    }
+
+    /// Layer `index`'s composite from `source`, where `group`'s prerendered
+    /// layers were drawn, inside the pass `encoder` is already drawing.
+    pub(super) fn composite_prerendered(
+        &mut self,
+        draw: &GroupDraw<'_>,
+        index: usize,
+        source: &Texture,
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    ) {
+        let (Some(bindings), Some(pipeline)) = (
+            draw.layers,
+            self.vn_composite_pipeline(draw.scene.vn_layers[index].flags),
+        ) else {
+            return;
+        };
+        encode_composite_into(
+            encoder,
+            bindings,
+            &pipeline,
+            source,
+            None,
+            index,
+            draw.viewport_size,
+        );
+    }
 }
 
 /// Layer `index`'s composite from `source` over `frame`, in a pass of its own,
@@ -397,6 +533,29 @@ fn encode_composite(
 ) -> Result<()> {
     let encoder =
         new_command_encoder_for_texture(command_buffer, &frame.texture, viewport_size, None)?;
+    encode_composite_into(
+        &encoder,
+        bindings,
+        pipeline,
+        source,
+        mask,
+        index,
+        viewport_size,
+    );
+    encoder.endEncoding();
+    Ok(())
+}
+
+/// Layer `index`'s composite from `source` into the pass `encoder` draws.
+fn encode_composite_into(
+    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    bindings: &VnLayerBindings,
+    pipeline: &ProtocolObject<dyn MTLRenderPipelineState>,
+    source: &ProtocolObject<dyn MTLTexture>,
+    mask: Option<&ProtocolObject<dyn MTLTexture>>,
+    index: usize,
+    viewport_size: gpui::Size<gpui::DevicePixels>,
+) {
     encoder.setRenderPipelineState(pipeline);
     // SAFETY: the bindings hold the scene's layers, segments and text
     // backgrounds in the layouts shaders.metal declares through cbindgen, at
@@ -441,8 +600,27 @@ fn encode_composite(
             index,
         );
     }
-    encoder.endEncoding();
-    Ok(())
+}
+
+/// Where layer `layer`'s composite samples a shared target `texture`, which
+/// its group draws inside of; `None` when that is nothing.
+fn shared_scissor(layer: &gpui::VnLayer, texture: &Texture) -> Option<MTLScissorRect> {
+    let bounds = layer.bounds;
+    let (width, height) = (texture.width() as f32, texture.height() as f32);
+    let left = bounds.origin.x.0.floor().clamp(0., width);
+    let top = bounds.origin.y.0.floor().clamp(0., height);
+    let right = (bounds.origin.x.0 + bounds.size.width.0)
+        .ceil()
+        .clamp(0., width);
+    let bottom = (bounds.origin.y.0 + bounds.size.height.0)
+        .ceil()
+        .clamp(0., height);
+    (right > left && bottom > top).then(|| MTLScissorRect {
+        x: left as usize,
+        y: top as usize,
+        width: (right - left) as usize,
+        height: (bottom - top) as usize,
+    })
 }
 
 #[cfg(test)]
@@ -451,8 +629,9 @@ mod tests {
     use gpui::{
         AtlasKey, BackdropBlurRect, Bounds, ContentMask, DevicePixels, MonochromeSprite,
         PlatformAtlas, Quad, RenderSvgParams, Rgba, ScaledPixels, TransformationMatrix,
-        VnCaptureInfo, VnClipGeometry, VnColorMatrix, VnFillRule, VnIsolation, VnSnapshotPaint,
-        VnTextFill, VnTextPaint, linear_color_stop, linear_gradient, point, rgb, size,
+        VnCaptureInfo, VnClipGeometry, VnColorMatrix, VnFillRule, VnIsolation, VnOpacity,
+        VnSnapshotPaint, VnTextFill, VnTextPaint, linear_color_stop, linear_gradient, point, rgb,
+        size,
     };
     use std::{borrow::Cow, sync::Arc};
 
@@ -526,6 +705,7 @@ mod tests {
             text_paint: None,
             content_mask: mask(),
             capture: None,
+            opacity: None,
         }
     }
 
@@ -647,6 +827,192 @@ mod tests {
             [0, 255, 0, 255],
             "outside the inner shape",
         );
+        Ok(())
+    }
+
+    /// 48 faded cards, as the frame-cost run on DX12 measured them: the GPU
+    /// time per frame grouped and with the opacity in each primitive.
+    /// `cargo test --release -p skathi-gpui-apple --lib faded_cards -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a benchmark"]
+    fn faded_cards_frame_cost() -> Result<()> {
+        let frame = size(DevicePixels(1920), DevicePixels(1200));
+        let whole = ContentMask::rect(bounds(0., 0., 1920., 1200.));
+        let scene = |grouped: bool, shadowed: bool| {
+            let mut scene = Scene::default();
+            scene.insert_primitive(Quad {
+                content_mask: whole.clone(),
+                ..quad(bounds(0., 0., 1920., 1200.), rgb(0x202020))
+            });
+            for index in 0..48 {
+                let (x, y) = (
+                    (index % 8) as f32 * 236. + 12.,
+                    (index / 8) as f32 * 196. + 12.,
+                );
+                let alpha = if grouped { 1. } else { 0.5 };
+                let faded = |rect, color: u32| {
+                    let mut color = rgb(color);
+                    color.a = alpha;
+                    Quad {
+                        content_mask: whole.clone(),
+                        ..quad(rect, color)
+                    }
+                };
+                if grouped {
+                    scene.vn_push_isolation(VnIsolation {
+                        opacity: Some(VnOpacity {
+                            group_id: 0,
+                            value: 0.5,
+                        }),
+                        content_mask: whole.clone(),
+                        ..isolation(rectangle(0., 0., 1920., 1200.), None, false)
+                    });
+                }
+                if shadowed {
+                    // Blurred 18 px: it reaches the cards 16 px away.
+                    let mut color: gpui::Hsla = rgb(0x000000).into();
+                    color.a = 0.5 * if grouped { 1. } else { 0.5 };
+                    scene.insert_primitive(gpui::Shadow {
+                        order: 0,
+                        blur_radius: ScaledPixels(18.),
+                        bounds: bounds(x, y + 6., 220., 180.),
+                        corner_radii: Default::default(),
+                        content_mask: whole.clone(),
+                        color,
+                        shape_bounds: bounds(x, y + 6., 220., 180.),
+                        shape_corner_radii: Default::default(),
+                        inset: 0,
+                        pad: 0,
+                        transformation: TransformationMatrix::unit(),
+                        element_bounds: bounds(x, y, 220., 180.),
+                        corner_shapes: Default::default(),
+                    });
+                }
+                scene.insert_primitive(faded(bounds(x, y, 220., 180.), 0x3050a0));
+                scene.insert_primitive(faded(bounds(x + 12., y + 12., 48., 48.), 0xffffff));
+                scene.insert_primitive(faded(bounds(x + 12., y + 72., 196., 20.), 0xe0e0e0));
+                if grouped {
+                    scene.vn_pop_isolation();
+                }
+            }
+            scene.finish();
+            scene
+        };
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        for (grouped, shadowed) in [
+            (false, false),
+            (true, false),
+            (false, true),
+            (true, true),
+            (false, false),
+            (true, false),
+            (false, true),
+            (true, true),
+        ] {
+            let scene = scene(grouped, shadowed);
+            let (mut gpu, mut cpu) = (0., 0.);
+            let frames = 300;
+            for frame_index in 0..frames + 20 {
+                let start = std::time::Instant::now();
+                let buffer = renderer.render_scene(&scene, frame)?;
+                let encoded = start.elapsed().as_secs_f64();
+                buffer.waitUntilCompleted();
+                if frame_index >= 20 {
+                    cpu += encoded;
+                    gpu += buffer.GPUEndTime() - buffer.GPUStartTime();
+                }
+            }
+            println!(
+                "grouped {grouped}, shadowed {shadowed}: layers {} (shared {}), GPU {:.3} ms, \
+                 CPU encode {:.3} ms per frame",
+                scene.vn_layers.len(),
+                (0..scene.vn_layers.len())
+                    .filter(|&index| scene.vn_layer_prerendered(index).is_some())
+                    .count(),
+                gpu * 1000. / frames as f64,
+                cpu * 1000. / frames as f64
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_opacity_group_fades_what_overlaps_inside_it_once() -> Result<()> {
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        let mut scene = Scene::default();
+        scene.vn_push_isolation(VnIsolation {
+            opacity: Some(VnOpacity {
+                group_id: 0,
+                value: 0.5,
+            }),
+            ..isolation(rectangle(0., 0., SIDE, SIDE), None, false)
+        });
+        scene.insert_primitive(quad(bounds(0., 0., 40., SIDE), rgb(0xff0000)));
+        scene.insert_primitive(quad(bounds(20., 0., 24., SIDE), rgb(0x0000ff)));
+        scene.vn_pop_isolation();
+        scene.finish();
+        let image = render_transparent(&mut renderer, &scene)?;
+
+        let red = pixel(&image, 10, 32);
+        let blue = pixel(&image, 30, 32);
+        assert!(red[3].abs_diff(128) <= 2, "red alone: {red:?}");
+        assert!(
+            blue[3].abs_diff(128) <= 2,
+            "blue over red is faded once, not 0.75: {blue:?}"
+        );
+        assert!(blue[0] <= 2, "no red shows through the blue: {blue:?}");
+        assert_eq!(pixel(&image, 54, 32), [0; 4], "nothing was painted there");
+        Ok(())
+    }
+
+    #[test]
+    fn fades_drawn_in_one_shared_pass_composite_in_paint_order() -> Result<()> {
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        let fade = || VnIsolation {
+            opacity: Some(VnOpacity {
+                group_id: 0,
+                value: 0.5,
+            }),
+            ..isolation(rectangle(0., 0., SIDE, SIDE), None, false)
+        };
+        let mut scene = Scene::default();
+        // Two cards apart, each a red box under a blue one; a green box
+        // painted between them under the second; and a third card over the
+        // first, which goes to a second shared target.
+        for x in [0., 32.] {
+            if x > 0. {
+                scene.insert_primitive(quad(bounds(x, 0., 24., 24.), rgb(0x00ff00)));
+            }
+            scene.vn_push_isolation(fade());
+            scene.insert_primitive(quad(bounds(x, 0., 24., 24.), rgb(0xff0000)));
+            scene.insert_primitive(quad(bounds(x + 8., 0., 8., 24.), rgb(0x0000ff)));
+            scene.vn_pop_isolation();
+        }
+        scene.vn_push_isolation(fade());
+        scene.insert_primitive(quad(bounds(0., 16., 24., 24.), rgb(0xffffff)));
+        scene.vn_pop_isolation();
+        scene.finish();
+        assert_eq!(scene.vn_prerendered_layers(0, 0), &[0, 1]);
+        assert_eq!(scene.vn_prerendered_layers(0, 1), &[2]);
+        let image = render_transparent(&mut renderer, &scene)?;
+
+        assert_close(pixel(&image, 4, 4), [128, 0, 0, 128], "first card's red");
+        assert_close(
+            pixel(&image, 12, 4),
+            [0, 0, 128, 128],
+            "blue over red, faded once",
+        );
+        // Over the opaque green, the second card blends half and half.
+        assert_close(pixel(&image, 36, 4), [128, 128, 0, 255], "red over green");
+        assert_close(pixel(&image, 44, 4), [0, 128, 128, 255], "blue over green");
+        // The third card over the first: white at half over the half-red.
+        assert_close(
+            pixel(&image, 4, 20),
+            [191, 128, 128, 191],
+            "third over first",
+        );
+        assert_close(pixel(&image, 4, 36), [128, 128, 128, 128], "third alone");
+        assert_eq!(pixel(&image, 60, 60), [0; 4], "nothing was painted there");
         Ok(())
     }
 
@@ -822,12 +1188,18 @@ mod tests {
             "pixels outside the triangle clip must remain transparent"
         );
 
-        assert_eq!(renderer.vn_layers.targets.len(), 2);
+        // The colour matrix's plain group is drawn into the shared target
+        // before the text scope's pass.
+        assert_eq!(renderer.vn_layers.targets.len(), 1);
+        assert_eq!(
+            renderer.vn_layers.shared_targets.iter().flatten().count(),
+            1
+        );
         for _ in 0..TARGET_RELEASE_FRAMES {
             render_transparent(&mut renderer, &Scene::default())?;
         }
         assert!(
-            renderer.vn_layers.targets.is_empty(),
+            renderer.vn_layers.targets.is_empty() && renderer.vn_layers.shared_targets.is_empty(),
             "closed isolated groups must release their targets"
         );
         Ok(())

@@ -2201,6 +2201,22 @@ impl Style {
         cx: &mut App,
         continuation: impl FnOnce(&mut Window, &mut App),
     ) {
+        self.vn_paint_grouped(bounds, None, window, cx, continuation)
+    }
+
+    /// vue-native fork: [`Self::paint`], with `group` (the element's `opacity`,
+    /// [`Self::vn_opacity_group`]) applied to what the element and its subtree
+    /// paint as one group rather than to each primitive. The element's own
+    /// backdrop and the shadows under it fade outside the group, which would
+    /// otherwise hide the backdrop from them.
+    pub fn vn_paint_grouped(
+        &self,
+        bounds: Bounds<Pixels>,
+        group: Option<f32>,
+        window: &mut Window,
+        cx: &mut App,
+        continuation: impl FnOnce(&mut Window, &mut App),
+    ) {
         // CSS `transform` applies to this element's whole painted output AND
         // to its subtree, so it is pushed around everything below — including
         // `continuation`, which is where the children paint. Layout has already
@@ -2230,22 +2246,24 @@ impl Style {
                         && let Some(paint) =
                             self.vn_mask.as_ref().and_then(|mask| mask.paint.clone())
                     {
-                        if !tint.is_transparent() {
-                            window.with_element_opacity(Some(tint.a), |window| {
-                                paint(
-                                    self.vn_mask_boxes(bounds, window.rem_size()),
-                                    Some(Hsla { a: 1., ..tint }),
-                                    window,
-                                    cx,
-                                )
-                            });
-                        }
-                        return continuation(window, cx);
+                        return window.with_element_opacity(group, |window| {
+                            if !tint.is_transparent() {
+                                window.with_element_opacity(Some(tint.a), |window| {
+                                    paint(
+                                        self.vn_mask_boxes(bounds, window.rem_size()),
+                                        Some(Hsla { a: 1., ..tint }),
+                                        window,
+                                        cx,
+                                    )
+                                });
+                            }
+                            continuation(window, cx)
+                        });
                     }
                     window.vn_with_mask(self, bounds, cx, |window, cx| {
                         window.vn_with_color_matrix(self.vn_color_matrix, |window| {
                             window.vn_with_isolation(self.vn_isolate, |window| {
-                                self.paint_shaded(bounds, element, window, cx, continuation)
+                                self.paint_shaded(bounds, group, element, window, cx, continuation)
                             })
                         })
                     })
@@ -2326,6 +2344,7 @@ impl Style {
     fn paint_shaded(
         &self,
         bounds: Bounds<Pixels>,
+        group: Option<f32>,
         element: u64,
         window: &mut Window,
         cx: &mut App,
@@ -2345,6 +2364,7 @@ impl Style {
                 &effects,
                 element,
                 false,
+                group,
             );
         }
         let corner_radii = self.corner_radii_for(bounds.size, window.rem_size());
@@ -2366,7 +2386,16 @@ impl Style {
             element,
             cx,
             |window, cx| {
-                self.paint_untransformed(bounds, window, cx, continuation, &effects, element, true)
+                self.paint_untransformed(
+                    bounds,
+                    window,
+                    cx,
+                    continuation,
+                    &effects,
+                    element,
+                    true,
+                    None,
+                )
             },
         )
     }
@@ -2385,6 +2414,48 @@ impl Style {
 
     fn has_backdrop_filter(&self) -> bool {
         self.backdrop_blur.is_some_and(|r| r > px(0.)) || self.backdrop_saturation != 1.
+    }
+
+    fn vn_reads_backdrop(&self, effects: &[Option<(EffectSpec, f32)>; 2]) -> bool {
+        (self.has_backdrop_filter() && !self.vn_mask_ring)
+            || effects.iter().flatten().any(|(spec, _)| {
+                spec.flags & (crate::EFFECT_FLAG_NEEDS_BACKDROP | crate::EFFECT_FLAG_NEEDS_CONTENT)
+                    == crate::EFFECT_FLAG_NEEDS_BACKDROP
+            })
+    }
+
+    /// vue-native fork: the `opacity` to apply to the element as a group
+    /// ([`Self::vn_paint_grouped`]): when it paints more than one primitive that
+    /// may overlap, so a child does not show its element through it, as CSS
+    /// requires. A content effect or a mask already composites its element as a group.
+    /// The group opens inside the element's colour matrix, in prepaint as in paint,
+    /// so a deferred descendant reopens the two in the same order.
+    pub fn vn_opacity_group(&self, has_children: bool) -> Option<f32> {
+        self.opacity.filter(|&opacity| {
+            opacity > 0.
+                && opacity < 1.
+                && !self.vn_reads_content()
+                && self.vn_mask.is_none()
+                && (has_children
+                    || !self.box_shadow.is_empty()
+                    || self.vn_paints_overlapping_quads())
+        })
+    }
+
+    /// Whether the element's own background colour, background layers and
+    /// border paint more than one quad over the same pixels.
+    fn vn_paints_overlapping_quads(&self) -> bool {
+        let color = self
+            .background
+            .as_ref()
+            .and_then(Fill::color)
+            .is_some_and(|color| !color.is_transparent());
+        let layers = self
+            .background_layers
+            .iter()
+            .filter(|layer| !layer.is_transparent())
+            .count();
+        usize::from(color) + layers + usize::from(self.is_border_visible()) > 1
     }
 
     /// CSS paints the filtered backdrop underneath the element's own
@@ -2463,6 +2534,7 @@ impl Style {
         effects: &[Option<(EffectSpec, f32)>; 2],
         element: u64,
         in_content: bool,
+        group: Option<f32>,
     ) {
         #[cfg(debug_assertions)]
         if self.debug_below {
@@ -2494,19 +2566,28 @@ impl Style {
         });
         let ring = ring_widths.is_some();
 
-        if !ring {
-            window.vn_paint_drop_shadows(
-                bounds,
-                corner_radii,
-                self.vn_corner_shapes,
-                &self.box_shadow,
-                self.text.color,
-                self.vn_shadow_under_box,
-            );
-        }
+        let backdrop = !in_content && self.vn_reads_backdrop(effects);
+        let mut opened = group
+            .filter(|_| !backdrop)
+            .map(|opacity| window.vn_push_group_opacity(opacity, element));
+        window.with_element_opacity(group.filter(|_| backdrop), |window| {
+            if !ring {
+                window.vn_paint_drop_shadows(
+                    bounds,
+                    corner_radii,
+                    self.vn_corner_shapes,
+                    &self.box_shadow,
+                    self.text.color,
+                    self.vn_shadow_under_box,
+                );
+            }
 
-        if !in_content {
-            self.paint_backdrop(bounds, corner_radii, window, cx, effects, element);
+            if !in_content {
+                self.paint_backdrop(bounds, corner_radii, window, cx, effects, element);
+            }
+        });
+        if backdrop && let Some(opacity) = group {
+            opened = Some(window.vn_push_group_opacity(opacity, element));
         }
         // The background quads: the whole box, or only the ring.
         let fill = |background: Background| match ring_widths {
@@ -2676,6 +2757,10 @@ impl Style {
                 )
                 .corner_shapes(self.vn_corner_shapes),
             );
+        }
+
+        if let Some(opened) = opened {
+            window.vn_pop_group_opacity(opened);
         }
 
         #[cfg(debug_assertions)]
@@ -4561,6 +4646,273 @@ mod vn_clip_path_tests {
                 assert!(hits(40., 40.));
                 assert!(!hits(60., 60.), "inside the box, outside the triangle");
                 assert!(!hits(150., 10.));
+            })
+            .unwrap();
+    }
+
+    /// A translucent box with a child over its background, and a translucent leaf.
+    struct Faded;
+
+    impl Render for Faded {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(
+                    div()
+                        .size(px(100.))
+                        .bg(Hsla::red())
+                        .opacity(0.5)
+                        .child(div().size(px(50.)).bg(Hsla::green())),
+                )
+                .child(div().size(px(20.)).bg(Hsla::blue()).opacity(0.5))
+        }
+    }
+
+    #[gpui::test]
+    fn opacity_fades_a_box_and_its_children_as_one_group(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| Faded);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scale = window.scale_factor();
+                let scene = &window.rendered_frame.scene;
+                let colors = |group: usize| -> Vec<Hsla> {
+                    scene
+                        .vn_batches(group)
+                        .filter_map(|b| match b {
+                            crate::VnBatch::Primitives(crate::PrimitiveBatch::Quads(r)) => Some(r),
+                            _ => None,
+                        })
+                        .flat_map(|r| {
+                            scene.quads[r]
+                                .iter()
+                                .filter_map(|q| q.background.as_solid())
+                                .collect::<Vec<_>>()
+                        })
+                        .collect()
+                };
+                assert_eq!(scene.vn_layers.len(), 1, "{:?}", scene.vn_layers);
+                let layer = scene.vn_layers[0];
+                assert_eq!(layer.opacity, 0.5);
+                // Inside the group the box and its child paint at full opacity,
+                // so the child covers the box's background as it would opaque.
+                assert_eq!(
+                    colors(layer.group as usize),
+                    vec![Hsla::red(), Hsla::green()]
+                );
+                // The composite covers what the group painted, not the window.
+                assert_eq!(layer.bounds.size.width.0, (100. * scale).ceil());
+                // A box that paints one thing keeps the opacity in its colour.
+                assert_eq!(
+                    colors(0),
+                    vec![Hsla {
+                        a: 0.5,
+                        ..Hsla::blue()
+                    }]
+                );
+            })
+            .unwrap();
+    }
+
+    /// A faded box in an overflow-hidden parent whose deferred child escapes it,
+    /// and a childless box whose border paints over its background.
+    struct FadedEscape;
+
+    impl Render for FadedEscape {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let escaped = crate::deferred(
+                div()
+                    .absolute()
+                    .top(px(120.))
+                    .left_0()
+                    .size(px(20.))
+                    .bg(Hsla::black()),
+            );
+            div()
+                .child(
+                    div().size(px(50.)).overflow_hidden().child(
+                        div()
+                            .id("faded")
+                            .size(px(40.))
+                            .bg(Hsla::red())
+                            .opacity(0.5)
+                            .child(div().size(px(10.)).bg(Hsla::green()))
+                            .child(escaped),
+                    ),
+                )
+                .child(
+                    div()
+                        .size(px(20.))
+                        .bg(Hsla::blue())
+                        .border_2()
+                        .border_color(Hsla::white())
+                        .opacity(0.5),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn a_deferred_child_joins_its_faded_ancestor_outside_its_overflow(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| FadedEscape);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scale = window.scale_factor();
+                let scene = &window.rendered_frame.scene;
+                let colors = |group: usize| -> Vec<Hsla> {
+                    scene
+                        .vn_batches(group)
+                        .filter_map(|b| match b {
+                            crate::VnBatch::Primitives(crate::PrimitiveBatch::Quads(r)) => Some(r),
+                            _ => None,
+                        })
+                        .flat_map(|r| {
+                            scene.quads[r]
+                                .iter()
+                                .filter_map(|q| q.background.as_solid())
+                                .collect::<Vec<_>>()
+                        })
+                        .collect()
+                };
+                assert_eq!(scene.vn_layers.len(), 2, "{:?}", scene.vn_layers);
+                assert!(scene.vn_layers.iter().all(|layer| layer.opacity == 0.5));
+                let faded = scene
+                    .vn_layers
+                    .iter()
+                    .find(|layer| colors(layer.group as usize).contains(&Hsla::red()))
+                    .expect("the faded box's group");
+                assert_eq!(
+                    colors(faded.group as usize),
+                    vec![Hsla::red(), Hsla::green(), Hsla::black()]
+                );
+                // Cut to what it painted, and grown by the deferred child that joined it.
+                let bottom = faded.bounds.origin.y.0 + faded.bounds.size.height.0;
+                assert!(bottom >= 140. * scale, "{:?}", faded.bounds);
+                assert!(bottom <= (140. * scale).ceil(), "{:?}", faded.bounds);
+                assert_eq!(faded.bounds.size.width.0, (40. * scale).ceil());
+                assert!(
+                    scene
+                        .vn_layers
+                        .iter()
+                        .any(|layer| colors(layer.group as usize).contains(&Hsla::blue()))
+                );
+            })
+            .unwrap();
+    }
+
+    /// 48 cards, each a box with a border and two children, at `opacity`.
+    struct Cards(f32);
+
+    impl Render for Cards {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let opacity = self.0;
+            div().flex().flex_wrap().children((0..48).map(move |index| {
+                div()
+                    .id(index)
+                    .size(px(140.))
+                    .m(px(8.))
+                    .bg(Hsla::blue())
+                    .border_1()
+                    .border_color(Hsla::white())
+                    .opacity(opacity)
+                    .child(div().size(px(32.)).bg(Hsla::white()))
+                    .child(div().w(px(100.)).h(px(12.)).bg(Hsla::green()))
+            }))
+        }
+    }
+
+    /// `cargo test --release -p skathi-gpui --features test-support --lib cards_window_cost -- --ignored --nocapture`
+    #[gpui::test]
+    #[ignore = "a benchmark"]
+    fn faded_cards_window_cost(cx: &mut TestAppContext) {
+        for opacity in std::env::var("CARDS_OPACITY")
+            .map_or(vec![1., 0.5, 1., 0.5, 1., 0.5, 1., 0.5, 1., 0.5], |v| {
+                vec![v.parse::<f32>().unwrap()]
+            })
+        {
+            let window = cx.open_window(size(px(1280.), px(800.)), move |_, _| Cards(opacity));
+            cx.run_until_parked();
+            let frames = std::env::var("CARDS_FRAMES").map_or(2000, |v| v.parse().unwrap());
+            let start = std::time::Instant::now();
+            for _ in 0..frames {
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+            }
+            let layers = window
+                .update(cx, |_, window, _| {
+                    window.rendered_frame.scene.vn_layers.len()
+                })
+                .unwrap();
+            println!(
+                "opacity {opacity}: layers {layers}, {:.1} us per frame",
+                start.elapsed().as_secs_f64() * 1e6 / frames as f64
+            );
+        }
+    }
+
+    /// A faded box with a punched hole in it, as an iframe's box is.
+    struct FadedPunch;
+
+    impl Render for FadedPunch {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(100.)).bg(Hsla::white()).child(
+                div()
+                    .id("faded")
+                    .size(px(40.))
+                    .bg(Hsla::red())
+                    .opacity(0.5)
+                    .child(
+                        crate::canvas(
+                            |_, _, _| (),
+                            |bounds, (), window, _| {
+                                window.vn_paint_punch(bounds, Corners::default())
+                            },
+                        )
+                        .size(px(20.)),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_punch_erases_through_its_faded_ancestor(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| FadedPunch);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scene = &window.rendered_frame.scene;
+                let punches = |group: usize| -> Vec<(f32, crate::DrawOrder)> {
+                    scene
+                        .vn_batches(group)
+                        .filter_map(|b| match b {
+                            crate::VnBatch::Primitives(crate::PrimitiveBatch::EffectQuads {
+                                effect_id: crate::effect_id::PUNCH,
+                                range,
+                            }) => Some(range),
+                            _ => None,
+                        })
+                        .flat_map(|r| scene.effect_quads[r].iter().map(|q| (q.opacity, q.order)))
+                        .collect()
+                };
+                assert_eq!(scene.vn_layers.len(), 1, "{:?}", scene.vn_layers);
+                let layer = scene.vn_layers[0];
+                // Inside the group it erases the box's background, at full strength.
+                assert_eq!(
+                    punches(layer.group as usize)
+                        .iter()
+                        .map(|p| p.0)
+                        .collect::<Vec<_>>(),
+                    vec![1.]
+                );
+                // Outside it erases the page at the group's opacity, before the
+                // group composites over it.
+                let outside = punches(0);
+                assert_eq!(outside.len(), 1);
+                assert_eq!(outside[0].0, 0.5);
+                // A composite sorts after an effect quad that shares its order.
+                assert!(outside[0].1 <= layer.order, "{outside:?} {:?}", layer.order);
             })
             .unwrap();
     }

@@ -9,7 +9,7 @@ use super::backdrop::{
 };
 use super::{GroupDraw, InstanceBinding, VN_LAYER_SHADERS, WgpuRendererCore, continue_pass};
 use anyhow::Result;
-use gpui::{Scene, VnLayer, VnTextBackground, vn_layer_flags};
+use gpui::{Scene, VN_PRERENDER_SETS, VnLayer, VnTextBackground, vn_layer_flags};
 use std::{collections::HashMap, mem::size_of};
 
 /// Deeper groups draw inline, unclipped by their shape, as on DirectX.
@@ -38,6 +38,13 @@ pub(super) struct VnLayerState {
     /// One per nesting depth.
     targets: Vec<TargetTexture>,
     depth_used: usize,
+    /// One per nesting depth that draws groups together before their
+    /// parent's pass (`Scene::vn_prerendered_layers`).
+    shared_targets: Vec<Option<TargetTexture>>,
+    shared_depth_used: usize,
+    /// How many groups are being drawn inline into their parent's target,
+    /// at their parent's depth, whose shared targets are still to be read.
+    inline: usize,
     idle_frames: u32,
     /// The captures' pixels by id (`Scene::vn_captures`); they outlive a
     /// resize and go with the device.
@@ -60,10 +67,13 @@ enum PipelineState {
 impl VnLayerState {
     pub(super) fn invalidate_targets(&mut self) {
         self.targets.clear();
+        self.shared_targets.clear();
     }
 
     fn trim_targets(&mut self) {
-        if self.depth_used >= self.targets.len() {
+        if self.depth_used >= self.targets.len()
+            && self.shared_depth_used >= self.shared_targets.len()
+        {
             self.idle_frames = 0;
             return;
         }
@@ -71,6 +81,7 @@ impl VnLayerState {
         if self.idle_frames >= TARGET_RELEASE_FRAMES {
             self.idle_frames = 0;
             self.targets.truncate(self.depth_used);
+            self.shared_targets.truncate(self.shared_depth_used);
         }
     }
 }
@@ -85,6 +96,7 @@ impl WgpuRendererCore {
         instance_offset: &mut u64,
     ) -> Result<Option<InstanceBinding>> {
         self.resources.vn_layers.depth_used = 0;
+        self.resources.vn_layers.shared_depth_used = 0;
         if scene.vn_layers.is_empty() {
             return Ok(None);
         }
@@ -169,7 +181,7 @@ impl WgpuRendererCore {
             return Ok(());
         }
         let Some(layers) = draw.layers else {
-            return self.draw_group(draw, group, depth, encoder, frame, None, instance_offset);
+            return self.draw_group_inline(draw, group, depth, encoder, frame, instance_offset);
         };
         let masked = layer.fill_rule >> 1 != 0;
         if depth + usize::from(masked) >= MAX_DEPTH {
@@ -177,10 +189,10 @@ impl WgpuRendererCore {
                 "`clip-path` shapes and masks nested more than {MAX_DEPTH} deep are not applied \
                  below that depth — the content inside paints unclipped"
             ));
-            return self.draw_group(draw, group, depth, encoder, frame, None, instance_offset);
+            return self.draw_group_inline(draw, group, depth, encoder, frame, instance_offset);
         }
         let Some(pipeline) = self.vn_layer_pipeline(layer.flags) else {
-            return self.draw_group(draw, group, depth, encoder, frame, None, instance_offset);
+            return self.draw_group_inline(draw, group, depth, encoder, frame, instance_offset);
         };
 
         let target =
@@ -436,6 +448,143 @@ impl WgpuRendererCore {
         let target = &state.targets[depth];
         FrameTarget::layer(target.texture.clone(), target.view.clone(), frame.backdrop)
     }
+
+    /// The shared target for `depth`, made only for the depths that use one.
+    fn vn_shared_target(
+        &mut self,
+        depth: usize,
+        set: usize,
+        frame: &FrameTarget,
+    ) -> wgpu::TextureView {
+        let slot = depth * VN_PRERENDER_SETS + set;
+        let (width, height) = (frame.texture.width(), frame.texture.height());
+        let state = &mut self.resources.vn_layers;
+        if state
+            .shared_targets
+            .iter()
+            .flatten()
+            .any(|target| target.texture.width() != width || target.texture.height() != height)
+        {
+            state.shared_targets.clear();
+        }
+        if state.shared_targets.len() <= slot {
+            state.shared_targets.resize_with(slot + 1, || None);
+        }
+        state.shared_depth_used = state.shared_depth_used.max(slot + 1);
+        state.shared_targets[slot]
+            .get_or_insert_with(|| {
+                create_target_texture(
+                    &self.resources.device,
+                    "vn_shared_layer_target",
+                    self.target_format,
+                    width,
+                    height,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+            })
+            .view
+            .clone()
+    }
+
+    /// `group` drawn into its parent's target, at its parent's depth: it must
+    /// not prerender into the shared targets its parent's later layers are
+    /// still in.
+    fn draw_group_inline(
+        &mut self,
+        draw: &GroupDraw<'_>,
+        group: usize,
+        depth: usize,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &FrameTarget,
+        instance_offset: &mut u64,
+    ) -> Result<()> {
+        self.resources.vn_layers.inline += 1;
+        let drawn = self.draw_group(draw, group, depth, encoder, frame, None, instance_offset);
+        self.resources.vn_layers.inline -= 1;
+        drawn
+    }
+
+    /// Each shared set of `group`'s prerendered layers
+    /// (`Scene::vn_prerendered_layers`) into a target of its own, cleared
+    /// once, in one pass: by set, the target's bind group, or `None` where the
+    /// set is empty or its layers cannot be composited from it.
+    pub(super) fn prerender_vn_layers(
+        &mut self,
+        draw: &GroupDraw<'_>,
+        group: usize,
+        depth: usize,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &FrameTarget,
+    ) -> Result<[Option<wgpu::BindGroup>; VN_PRERENDER_SETS]> {
+        let mut targets: [Option<wgpu::BindGroup>; VN_PRERENDER_SETS] = Default::default();
+        if draw.layers.is_none() || depth >= MAX_DEPTH || self.resources.vn_layers.inline > 0 {
+            return Ok(targets);
+        }
+        for (set, target) in targets.iter_mut().enumerate() {
+            let layers = draw.scene.vn_prerendered_layers(group, set);
+            if layers.is_empty()
+                || layers.iter().any(|&index| {
+                    self.vn_layer_pipeline(draw.scene.vn_layers[index].flags)
+                        .is_none()
+                })
+            {
+                continue;
+            }
+            let view = self.vn_shared_target(depth, set, frame);
+            {
+                let mut pass = draw.begin_pass(
+                    encoder,
+                    &view,
+                    Some(wgpu::Color::TRANSPARENT),
+                    "vn_shared_layers",
+                );
+                for &index in layers {
+                    let layer = &draw.scene.vn_layers[index];
+                    // Each group draws only where its composite samples: an
+                    // antialiased edge past its ink stays out of its
+                    // neighbours'.
+                    let Some([x, y, width, height]) = shared_scissor(layer, frame) else {
+                        continue;
+                    };
+                    pass.set_scissor_rect(x, y, width, height);
+                    let source = layer.group as usize;
+                    for batch in draw.scene.vn_batches(source) {
+                        let gpui::VnBatch::Primitives(batch) = batch else {
+                            continue;
+                        };
+                        let left = self.draw_plain_batch(draw, batch, &mut pass)?;
+                        debug_assert!(left.is_none(), "a prerendered group is plain: {left:?}");
+                    }
+                }
+                draw.end_pass(&mut pass);
+            }
+            *target = Some(self.create_texture_bind_group("vn_shared_layer_texture", &view));
+        }
+        Ok(targets)
+    }
+
+    /// Layer `index`'s composite from `source`, the bind group of the target
+    /// its group was prerendered into, inside the pass already drawing.
+    pub(super) fn composite_prerendered(
+        &mut self,
+        draw: &GroupDraw<'_>,
+        index: usize,
+        source: &wgpu::BindGroup,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) {
+        let (Some(layers), Some(pipeline)) = (
+            draw.layers,
+            self.vn_layer_pipeline(draw.scene.vn_layers[index].flags),
+        ) else {
+            return;
+        };
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &self.resources.globals_bind_group, &[]);
+        pass.set_bind_group(1, &layers.bind_group, &[]);
+        pass.set_bind_group(2, source, &[]);
+        pass.set_bind_group(3, source, &[]);
+        pass.draw(0..4, index as u32..index as u32 + 1);
+    }
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
@@ -521,6 +670,7 @@ mod tests {
             text_paint: None,
             content_mask: mask(),
             capture: None,
+            opacity: None,
         }
     }
 
@@ -605,6 +755,55 @@ mod tests {
             (100..156).contains(&edge[0]) && (100..156).contains(&edge[2]),
             "the edge is antialiased: {edge:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn fades_drawn_in_one_shared_pass_composite_in_paint_order() -> Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let fade = || VnIsolation {
+            opacity: Some(gpui::VnOpacity {
+                group_id: 0,
+                value: 0.5,
+            }),
+            ..isolation(rectangle(0., 0., SIDE, SIDE), None, false)
+        };
+        let mut scene = Scene::default();
+        // Two cards apart, each a red box under a blue one; a green box
+        // painted between them under the second; and a third card over the
+        // first, which goes to a second shared target.
+        for x in [0., 32.] {
+            if x > 0. {
+                scene.insert_primitive(quad(bounds(x, 0., 24., 24.), rgb(0x00ff00)));
+            }
+            scene.vn_push_isolation(fade());
+            scene.insert_primitive(quad(bounds(x, 0., 24., 24.), rgb(0xff0000)));
+            scene.insert_primitive(quad(bounds(x + 8., 0., 8., 24.), rgb(0x0000ff)));
+            scene.vn_pop_isolation();
+        }
+        scene.vn_push_isolation(fade());
+        scene.insert_primitive(quad(bounds(0., 16., 24., 24.), rgb(0xffffff)));
+        scene.vn_pop_isolation();
+        scene.finish();
+        assert_eq!(scene.vn_prerendered_layers(0, 0), &[0, 1]);
+        assert_eq!(scene.vn_prerendered_layers(0, 1), &[2]);
+        let image = render_transparent(&mut renderer, &scene)?;
+
+        assert_close(pixel(&image, 4, 4), [128, 0, 0, 128], "first card's red");
+        assert_close(
+            pixel(&image, 12, 4),
+            [0, 0, 128, 128],
+            "blue over red, faded once",
+        );
+        assert_close(pixel(&image, 36, 4), [128, 128, 0, 255], "red over green");
+        assert_close(pixel(&image, 44, 4), [0, 128, 128, 255], "blue over green");
+        assert_close(
+            pixel(&image, 4, 20),
+            [191, 128, 128, 191],
+            "third over first",
+        );
+        assert_close(pixel(&image, 4, 36), [128, 128, 128, 128], "third alone");
+        assert_eq!(pixel(&image, 60, 60), [0; 4], "nothing was painted there");
         Ok(())
     }
 
@@ -1069,14 +1268,43 @@ mod tests {
             "pixels outside the triangle clip must remain transparent"
         );
 
-        assert_eq!(renderer.core.resources.vn_layers.targets.len(), 2);
+        // The colour matrix's plain group is drawn into the shared target
+        // before the text scope's pass.
+        let state = &renderer.core.resources.vn_layers;
+        assert_eq!(state.targets.len(), 1);
+        assert_eq!(state.shared_targets.iter().flatten().count(), 1);
         for _ in 0..TARGET_RELEASE_FRAMES {
             render_transparent(&mut renderer, &Scene::default())?;
         }
+        let state = &renderer.core.resources.vn_layers;
         assert!(
-            renderer.core.resources.vn_layers.targets.is_empty(),
+            state.targets.is_empty() && state.shared_targets.is_empty(),
             "closed isolated groups must release their targets"
         );
         Ok(())
     }
+}
+
+/// Where layer `layer`'s composite samples a shared target the size of
+/// `frame`, which its group draws inside of, as `[x, y, width, height]`;
+/// `None` when that is nothing.
+fn shared_scissor(layer: &gpui::VnLayer, frame: &FrameTarget) -> Option<[u32; 4]> {
+    let bounds = layer.bounds;
+    let (width, height) = (frame.texture.width() as f32, frame.texture.height() as f32);
+    let left = bounds.origin.x.0.floor().clamp(0., width);
+    let top = bounds.origin.y.0.floor().clamp(0., height);
+    let right = (bounds.origin.x.0 + bounds.size.width.0)
+        .ceil()
+        .clamp(0., width);
+    let bottom = (bounds.origin.y.0 + bounds.size.height.0)
+        .ceil()
+        .clamp(0., height);
+    (right > left && bottom > top).then(|| {
+        [
+            left as u32,
+            top as u32,
+            (right - left) as u32,
+            (bottom - top) as u32,
+        ]
+    })
 }

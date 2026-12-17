@@ -1378,6 +1378,9 @@ impl MetalRenderer {
         let scene = draw.scene;
         let instance_bindings = draw.instances;
         let viewport_size = draw.viewport_size;
+        // vue-native fork: the plain groups of this one's layers, all in one
+        // pass before this group's (`Scene::vn_prerendered_layers`).
+        let prerendered = self.prerender_vn_layers(draw, group, depth, command_buffer, frame)?;
         let mut command_encoder =
             new_command_encoder_for_texture(command_buffer, &frame.texture, viewport_size, clear)?;
 
@@ -1385,8 +1388,28 @@ impl MetalRenderer {
             let batch = match batch {
                 VnBatch::Primitives(batch) => batch,
                 VnBatch::Layers(range) => {
-                    command_encoder.endEncoding();
+                    let mut open = true;
                     for index in range {
+                        if let Some(prerendered) = scene
+                            .vn_layer_prerendered(index)
+                            .and_then(|set| prerendered[set].as_ref())
+                        {
+                            if !open {
+                                command_encoder = new_command_encoder_for_texture(
+                                    command_buffer,
+                                    &frame.texture,
+                                    viewport_size,
+                                    None,
+                                )?;
+                                open = true;
+                            }
+                            self.composite_prerendered(draw, index, prerendered, &command_encoder);
+                            continue;
+                        }
+                        if open {
+                            command_encoder.endEncoding();
+                            open = false;
+                        }
                         self.draw_vn_layer(
                             draw,
                             index,
@@ -1397,22 +1420,23 @@ impl MetalRenderer {
                             surface_textures,
                         )?;
                     }
-                    command_encoder = new_command_encoder_for_texture(
-                        command_buffer,
-                        &frame.texture,
-                        viewport_size,
-                        None,
-                    )?;
+                    if !open {
+                        command_encoder = new_command_encoder_for_texture(
+                            command_buffer,
+                            &frame.texture,
+                            viewport_size,
+                            None,
+                        )?;
+                    }
                     continue;
                 }
             };
+            let Some(batch) =
+                self.draw_plain_batch(batch, instance_bindings, viewport_size, &command_encoder)
+            else {
+                continue;
+            };
             match batch {
-                PrimitiveBatch::Shadows(range) => {
-                    self.draw_shadows(range, instance_bindings, viewport_size, &command_encoder)
-                }
-                PrimitiveBatch::Quads(range) => {
-                    self.draw_quads(range, instance_bindings, viewport_size, &command_encoder)
-                }
                 // A backdrop reads what has been drawn so far, so the pass
                 // ends here and resumes after the composite.
                 PrimitiveBatch::BackdropBlurRects(range) => {
@@ -1464,31 +1488,6 @@ impl MetalRenderer {
                         }
                     }
                 }
-                PrimitiveBatch::Paths(range) => self.draw_path_tiles(
-                    instance_bindings.path_tile_range(range),
-                    instance_bindings,
-                    viewport_size,
-                    &command_encoder,
-                ),
-                PrimitiveBatch::Underlines(range) => {
-                    self.draw_underlines(range, instance_bindings, viewport_size, &command_encoder)
-                }
-                PrimitiveBatch::MonochromeSprites { texture_id, range } => self
-                    .draw_monochrome_sprites(
-                        texture_id,
-                        range,
-                        instance_bindings,
-                        viewport_size,
-                        &command_encoder,
-                    ),
-                PrimitiveBatch::PolychromeSprites { texture_id, range } => self
-                    .draw_polychrome_sprites(
-                        texture_id,
-                        range,
-                        instance_bindings,
-                        viewport_size,
-                        &command_encoder,
-                    ),
                 PrimitiveBatch::Surfaces(range) => {
                     if let Err(error) = self.draw_surfaces(
                         &scene.surfaces[range.clone()],
@@ -1509,11 +1508,66 @@ impl MetalRenderer {
                     &command_encoder,
                 ),
                 PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
+                PrimitiveBatch::Shadows(_)
+                | PrimitiveBatch::Quads(_)
+                | PrimitiveBatch::Paths(_)
+                | PrimitiveBatch::Underlines(_)
+                | PrimitiveBatch::MonochromeSprites { .. }
+                | PrimitiveBatch::PolychromeSprites { .. } => {
+                    unreachable!("drawn by draw_plain_batch")
+                }
             }
         }
 
         command_encoder.endEncoding();
         Ok(())
+    }
+
+    /// vue-native fork: draws `batch` into `command_encoder` when it is one of
+    /// the kinds that only blend over the target, and hands back the others,
+    /// which read it, replace it or end the pass.
+    fn draw_plain_batch(
+        &self,
+        batch: PrimitiveBatch,
+        instance_bindings: &InstanceBindings,
+        viewport_size: Size<DevicePixels>,
+        command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    ) -> Option<PrimitiveBatch> {
+        match batch {
+            PrimitiveBatch::Shadows(range) => {
+                self.draw_shadows(range, instance_bindings, viewport_size, command_encoder)
+            }
+            PrimitiveBatch::Quads(range) => {
+                self.draw_quads(range, instance_bindings, viewport_size, command_encoder)
+            }
+            PrimitiveBatch::Paths(range) => self.draw_path_tiles(
+                instance_bindings.path_tile_range(range),
+                instance_bindings,
+                viewport_size,
+                command_encoder,
+            ),
+            PrimitiveBatch::Underlines(range) => {
+                self.draw_underlines(range, instance_bindings, viewport_size, command_encoder)
+            }
+            PrimitiveBatch::MonochromeSprites { texture_id, range } => self
+                .draw_monochrome_sprites(
+                    texture_id,
+                    range,
+                    instance_bindings,
+                    viewport_size,
+                    command_encoder,
+                ),
+            PrimitiveBatch::PolychromeSprites { texture_id, range } => self
+                .draw_polychrome_sprites(
+                    texture_id,
+                    range,
+                    instance_bindings,
+                    viewport_size,
+                    command_encoder,
+                ),
+            batch => return Some(batch),
+        }
+        None
     }
 
     fn draw_native_views(

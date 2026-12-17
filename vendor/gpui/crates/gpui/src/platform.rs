@@ -1911,6 +1911,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn vn_supports_snapshots(&self) -> bool {
         false
     }
+
+    /// vue-native fork: whether the renderer composites isolated layers
+    /// ([`Scene::vn_layers`]) rather than drawing their groups inline. Group
+    /// opacity is multiplied into each primitive where it does not.
+    fn vn_composites_layers(&self) -> bool {
+        true
+    }
 }
 
 /// A thread-safe notification that a new surface frame is ready to draw.

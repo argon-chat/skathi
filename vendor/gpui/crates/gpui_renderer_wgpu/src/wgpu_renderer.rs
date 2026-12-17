@@ -1179,7 +1179,8 @@ impl WgpuRenderer {
     }
 
     /// Whether captures are drawn and kept as snapshots
-    /// (`PlatformWindow::vn_supports_snapshots`); not on WebGL2.
+    /// (`PlatformWindow::vn_supports_snapshots`), and isolated layers
+    /// composited (`PlatformWindow::vn_composites_layers`); not on WebGL2.
     pub fn supports_snapshots(&self) -> bool {
         self.core()
             .is_some_and(|core| !core.uses_texture_instance_data)
@@ -1627,6 +1628,14 @@ impl WgpuRendererCore {
     ) -> Result<()> {
         let scene = draw.scene;
         let instance_bindings = draw.instances;
+        // vue-native fork: the plain groups of this one's layers, all in one
+        // pass before this group's (`Scene::vn_prerendered_layers`).
+        let prerendered = self.prerender_vn_layers(draw, group, depth, encoder, frame)?;
+        let shared = |index: usize| {
+            scene
+                .vn_layer_prerendered(index)
+                .and_then(|set| prerendered[set].as_ref())
+        };
         {
             let mut pass = draw.begin_pass(encoder, &frame.view, clear, "main_pass");
 
@@ -1634,29 +1643,39 @@ impl WgpuRendererCore {
                 let batch = match batch {
                     VnBatch::Primitives(batch) => batch,
                     VnBatch::Layers(range) => {
-                        draw.end_pass(&mut pass);
-                        drop(pass);
-                        for index in range {
-                            self.draw_vn_layer(
-                                draw,
-                                index,
-                                depth,
-                                encoder,
-                                frame,
-                                instance_offset,
-                            )?;
+                        let mut index = range.start;
+                        while index < range.end {
+                            if let Some(source) = shared(index) {
+                                self.composite_prerendered(draw, index, source, &mut pass);
+                                index += 1;
+                                continue;
+                            }
+                            let run_end = (index..range.end)
+                                .find(|&index| shared(index).is_some())
+                                .unwrap_or(range.end);
+                            draw.end_pass(&mut pass);
+                            drop(pass);
+                            for index in index..run_end {
+                                self.draw_vn_layer(
+                                    draw,
+                                    index,
+                                    depth,
+                                    encoder,
+                                    frame,
+                                    instance_offset,
+                                )?;
+                            }
+                            pass =
+                                draw.begin_pass(encoder, &frame.view, None, "main_pass_continued");
+                            index = run_end;
                         }
-                        pass = draw.begin_pass(encoder, &frame.view, None, "main_pass_continued");
                         continue;
                     }
                 };
+                let Some(batch) = self.draw_plain_batch(draw, batch, &mut pass)? else {
+                    continue;
+                };
                 match batch {
-                    PrimitiveBatch::Quads(range) => self.draw_instances(
-                        &instance_bindings.quads,
-                        &self.resources().pipelines.quads,
-                        instance_range(range),
-                        &mut pass,
-                    ),
                     // A backdrop reads what has been drawn so far, so the pass
                     // ends here and resumes after the composite.
                     PrimitiveBatch::BackdropBlurRects(range) => {
@@ -1696,71 +1715,101 @@ impl WgpuRendererCore {
                             }
                         }
                     }
-                    PrimitiveBatch::Shadows(range) => self.draw_instances(
-                        &instance_bindings.shadows,
-                        &self.resources().pipelines.shadows,
-                        instance_range(range),
-                        &mut pass,
-                    ),
-                    PrimitiveBatch::Paths(range) => {
-                        let tiles = instance_bindings.path_tiles.tile_range(range);
-                        if tiles.is_empty() {
-                            continue;
-                        }
-                        let resources = self.resources();
-                        pass.set_pipeline(&resources.pipelines.path_tiles);
-                        pass.set_bind_group(0, &resources.globals_bind_group, &[]);
-                        pass.set_bind_group(1, &instance_bindings.path_tiles.bind_group, &[]);
-                        pass.draw(0..4, tiles);
-                    }
-                    PrimitiveBatch::Underlines(range) => self.draw_instances(
-                        &instance_bindings.underlines,
-                        &self.resources().pipelines.underlines,
-                        instance_range(range),
-                        &mut pass,
-                    ),
-                    PrimitiveBatch::MonochromeSprites { texture_id, range } => {
-                        self.draw_sprites(
-                            &instance_bindings.monochrome_sprites,
-                            texture_id,
-                            &self.resources().pipelines.mono_sprites,
-                            instance_range(range),
-                            &mut pass,
-                        )?;
-                    }
-                    PrimitiveBatch::SubpixelSprites { texture_id, range } => {
-                        let resources = self.resources();
-                        self.draw_sprites(
-                            &instance_bindings.subpixel_sprites,
-                            texture_id,
-                            resources
-                                .pipelines
-                                .subpixel_sprites
-                                .as_ref()
-                                .unwrap_or(&resources.pipelines.mono_sprites),
-                            instance_range(range),
-                            &mut pass,
-                        )?;
-                    }
-                    PrimitiveBatch::PolychromeSprites { texture_id, range } => {
-                        self.draw_sprites(
-                            &instance_bindings.polychrome_sprites,
-                            texture_id,
-                            &self.resources().pipelines.poly_sprites,
-                            instance_range(range),
-                            &mut pass,
-                        )?;
-                    }
                     // Surfaces are macOS-only for video playback and are not
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
+                    PrimitiveBatch::Quads(_)
+                    | PrimitiveBatch::Shadows(_)
+                    | PrimitiveBatch::Paths(_)
+                    | PrimitiveBatch::Underlines(_)
+                    | PrimitiveBatch::MonochromeSprites { .. }
+                    | PrimitiveBatch::SubpixelSprites { .. }
+                    | PrimitiveBatch::PolychromeSprites { .. } => {
+                        unreachable!("drawn by draw_plain_batch")
+                    }
                 }
             }
             draw.end_pass(&mut pass);
         }
         Ok(())
+    }
+
+    /// vue-native fork: draws `batch` into `pass` when it is one of the kinds
+    /// that only blend over the target, and hands back the others, which read
+    /// it, replace it or end the pass.
+    fn draw_plain_batch(
+        &self,
+        draw: &GroupDraw<'_>,
+        batch: PrimitiveBatch,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) -> Result<Option<PrimitiveBatch>> {
+        let instance_bindings = draw.instances;
+        match batch {
+            PrimitiveBatch::Quads(range) => self.draw_instances(
+                &instance_bindings.quads,
+                &self.resources().pipelines.quads,
+                instance_range(range),
+                pass,
+            ),
+            PrimitiveBatch::Shadows(range) => self.draw_instances(
+                &instance_bindings.shadows,
+                &self.resources().pipelines.shadows,
+                instance_range(range),
+                pass,
+            ),
+            PrimitiveBatch::Paths(range) => {
+                let tiles = instance_bindings.path_tiles.tile_range(range);
+                if !tiles.is_empty() {
+                    let resources = self.resources();
+                    pass.set_pipeline(&resources.pipelines.path_tiles);
+                    pass.set_bind_group(0, &resources.globals_bind_group, &[]);
+                    pass.set_bind_group(1, &instance_bindings.path_tiles.bind_group, &[]);
+                    pass.draw(0..4, tiles);
+                }
+            }
+            PrimitiveBatch::Underlines(range) => self.draw_instances(
+                &instance_bindings.underlines,
+                &self.resources().pipelines.underlines,
+                instance_range(range),
+                pass,
+            ),
+            PrimitiveBatch::MonochromeSprites { texture_id, range } => {
+                self.draw_sprites(
+                    &instance_bindings.monochrome_sprites,
+                    texture_id,
+                    &self.resources().pipelines.mono_sprites,
+                    instance_range(range),
+                    pass,
+                )?;
+            }
+            PrimitiveBatch::SubpixelSprites { texture_id, range } => {
+                let resources = self.resources();
+                self.draw_sprites(
+                    &instance_bindings.subpixel_sprites,
+                    texture_id,
+                    resources
+                        .pipelines
+                        .subpixel_sprites
+                        .as_ref()
+                        .unwrap_or(&resources.pipelines.mono_sprites),
+                    instance_range(range),
+                    pass,
+                )?;
+            }
+            PrimitiveBatch::PolychromeSprites { texture_id, range } => {
+                self.draw_sprites(
+                    &instance_bindings.polychrome_sprites,
+                    texture_id,
+                    &self.resources().pipelines.poly_sprites,
+                    instance_range(range),
+                    pass,
+                )?;
+            }
+            batch => return Ok(Some(batch)),
+        }
+        Ok(None)
     }
 
     fn write_instances(

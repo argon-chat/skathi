@@ -388,6 +388,33 @@ pub struct TimedTransformation {
 }
 
 impl TimedTransformation {
+    /// vue-native fork: the largest scale over the period, and the corners of
+    /// the box the translation stays in. Every easing stays between `from` and
+    /// `to`.
+    pub(crate) fn reach(&self) -> (f32, Point<Pixels>, Point<Pixels>) {
+        let (from, to) = (self.from, self.to);
+        let scale = [
+            from.scale.width,
+            from.scale.height,
+            to.scale.width,
+            to.scale.height,
+        ]
+        .iter()
+        .map(|scale| scale.abs())
+        .fold(0., f32::max);
+        (
+            scale,
+            point(
+                from.translate.x.min(to.translate.x),
+                from.translate.y.min(to.translate.y),
+            ),
+            point(
+                from.translate.x.max(to.translate.x),
+                from.translate.y.max(to.translate.y),
+            ),
+        )
+    }
+
     /// Create a timed transformation that repeats every `period`. It animates
     /// nothing until [`Self::from`] and [`Self::to`] differ.
     pub fn new(period: Duration) -> Self {

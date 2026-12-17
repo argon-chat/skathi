@@ -2219,6 +2219,7 @@ impl Element for Div {
             }
         };
         self.interactivity.out_of_flow_extent = out_of_flow_extent;
+        self.interactivity.vn_has_children = !self.children.is_empty();
 
         self.interactivity.prepaint(
             global_id,
@@ -2348,6 +2349,9 @@ pub struct Interactivity {
     /// vue-native fork: how far the absolutely positioned children reach from
     /// the element's origin; [`Div`]'s prepaint sets it.
     pub(crate) out_of_flow_extent: Size<Pixels>,
+    /// vue-native fork: whether the element has children to paint; [`Div`]'s
+    /// prepaint sets it.
+    pub(crate) vn_has_children: bool,
     pub(crate) key_context: Option<KeyContext>,
     pub(crate) focusable: bool,
     pub(crate) tracked_focus_handle: Option<FocusHandle>,
@@ -2618,9 +2622,12 @@ impl Interactivity {
                     window.with_element_transform(transformation, |window| {
                         window.note_tagged_transform(transformation.is_unit());
                         // vue-native fork: opacity too, so a draw deferred from in
-                        // here carries it (`Window::defer_draw_with_stack_key`).
-                        // Nothing reads it in prepaint otherwise.
-                        window.with_element_opacity(style.opacity, |window| {
+                        // here carries it (`Window::defer_draw_with_stack_key`), or
+                        // joins its group. Nothing reads it in prepaint otherwise.
+                        let group = style.vn_opacity_group(self.vn_has_children);
+                        let key = crate::window::vn_element_key(global_id);
+                        let opacity = style.opacity.filter(|_| group.is_none());
+                        window.with_element_opacity(opacity, |window| {
                             // vue-native fork: the light limit too, for the same reason.
                             let outer_light = window.vn_enter_light_limit(style.vn_light_limit);
                             let result =
@@ -2640,8 +2647,9 @@ impl Interactivity {
                                                     bounds,
                                                     cx,
                                                     |window, cx| {
-                                                        window.vn_with_color_matrix(
+                                                        window.vn_with_color_matrix_grouped(
                                                             style.vn_color_matrix,
+                                                            group.map(|group| (group, key)),
                                                             |window| {
                                                                 window.with_content_mask(
                             style.overflow_mask(bounds, window.rem_size()),
@@ -2879,8 +2887,10 @@ impl Interactivity {
                 let own_transform = style.transform_matrix(bounds, window.scale_factor());
                 window.vn_with_capture(style.vn_capture, bounds, own_transform, |window| {
                     window.vn_set_effect_element(global_id);
-                    window.with_element_opacity(style.opacity, |window| {
-                        style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
+                    let group = style.vn_opacity_group(self.vn_has_children);
+                    let opacity = style.opacity.filter(|_| group.is_none());
+                    window.with_element_opacity(opacity, |window| {
+                        style.vn_paint_grouped(bounds, group, window, cx, |window, cx| {
                             window.with_text_style(
                                 style.text_style_for_bounds(bounds, window),
                                 |window| {

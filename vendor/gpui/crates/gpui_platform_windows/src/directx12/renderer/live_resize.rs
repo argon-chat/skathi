@@ -22,6 +22,8 @@ pub(super) fn source_transform(source: [u32; 2], buffer: [u32; 2]) -> DXGI_MATRI
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Scratch {
     Layer(usize),
+    /// A depth's target for its prerendered layers (`Encoding::prerender`).
+    Shared(usize),
     Snapshot,
     Underlaid,
     Blur(usize),

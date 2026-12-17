@@ -376,6 +376,7 @@ pub fn signed_scene(atlas: &dyn PlatformAtlas) -> Result<Scene> {
             text_paint: None,
             content_mask,
             capture: None,
+            opacity: None,
         });
         scene.insert_primitive(sprite(x, 8., green.clone(), 0));
         scene.vn_pop_isolation();
