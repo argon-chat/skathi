@@ -217,11 +217,25 @@ unsafe fn dispatch_drain(global: *mut c_void) -> usize {
     delivered
 }
 
+type DeviceLossHook = std::rc::Rc<dyn Fn(&str)>;
 type LifecycleHook = std::rc::Rc<dyn Fn(&Context)>;
 thread_local! {
+    static DEVICE_LOSS: std::cell::RefCell<Option<DeviceLossHook>> = const { std::cell::RefCell::new(None) };
     static RELOAD_HOOKS: std::cell::RefCell<Vec<LifecycleHook>> = const { std::cell::RefCell::new(Vec::new()) };
     static SHUTDOWN_HOOKS: std::cell::RefCell<Vec<LifecycleHook>> = const { std::cell::RefCell::new(Vec::new()) };
     static FRAME_HOOKS: std::cell::RefCell<Vec<std::rc::Rc<dyn Fn()>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn on_device_lost(hook: impl Fn(&str) + 'static) {
+    DEVICE_LOSS.replace(Some(std::rc::Rc::new(hook)));
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn device_loss_handled(reason: &str) -> bool {
+    let Some(hook) = DEVICE_LOSS.with(|slot| slot.borrow().clone()) else {
+        return false;
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(reason))).is_ok()
 }
 
 pub(crate) fn on_frame(hook: impl Fn() + 'static) {
@@ -282,6 +296,7 @@ pub(crate) fn shutdown(context: &Context) {
     );
     RELOAD_HOOKS.with(|hooks| hooks.borrow_mut().clear());
     FRAME_HOOKS.with(|hooks| hooks.borrow_mut().clear());
+    DEVICE_LOSS.replace(None);
 }
 
 #[cfg(test)]

@@ -63,6 +63,25 @@ beforeEach(() => reset());
 
 describe("<sk-editor> editing", () => {
   test(
+    "rectsFor measures a newly mounted line before the first frame",
+    async () => {
+      const rect = await js(`(() => {
+        const ed = document.createElement("sk-editor");
+        ed.style.cssText = "position:absolute;top:10px;left:10px;width:220px;height:80px";
+        document.body.appendChild(ed);
+        try {
+          ed.value = { text:"first\\nsecond", marks:[], atoms:[] };
+          const line = ed.line(1);
+          const row = ed.rectsFor(line.from, line.to)[0];
+          return [line.text, row?.width > 0, row?.height > 0];
+        } finally { ed.remove(); }
+      })()`);
+      expect(rect).toEqual(["second", true, true]);
+    },
+    T,
+  );
+
+  test(
     "typing reaches the model, v-model style, with beforeinput ranges",
     async () => {
       await app.locator("#ed").type("ab");

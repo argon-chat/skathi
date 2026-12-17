@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
 import { resolveCompiler } from "../../cli/effects/redslangc";
 import { type Case, decode, effectHeight, misses, tableEffect } from "../../cli/test/shader-table";
-import { launch, readPng, SCREENSHOTS, SkCommandError, type SkApp } from "../src/index";
+import { launch, MACOS, readPng, SCREENSHOTS, SkCommandError, type SkApp } from "../src/index";
 
 const W = 300;
 const TILES = 8;
@@ -21,11 +21,21 @@ export interface Table {
   imports: string[];
   declarations?: string;
   cases: Case[];
+  macCasesPerEffect?: number;
 }
 
-export async function shaderTable({ label, imports, declarations = "", cases }: Table): Promise<void> {
-  const per = Math.ceil(cases.length / TILES);
-  const chunks = Array.from({ length: TILES }, (_, i) => cases.slice(i * per, (i + 1) * per));
+export async function shaderTable({
+  label,
+  imports,
+  declarations = "",
+  cases,
+  macCasesPerEffect,
+}: Table): Promise<void> {
+  // Long divergent noise switches can exhaust the virtual Metal GPU's watchdog.
+  const limit = MACOS ? macCasesPerEffect : undefined;
+  const per = limit ?? Math.ceil(cases.length / TILES);
+  const tileCount = limit ? Math.ceil(cases.length / per) : TILES;
+  const chunks = Array.from({ length: tileCount }, (_, i) => cases.slice(i * per, (i + 1) * per));
   const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
   const scratch = mkdtempSync(join(tmpdir(), `sk-${label}-`));
   const effectsDir = join(scratch, "effects");
@@ -41,9 +51,9 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
   }
   afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-  async function results(app: SkApp, scale: number): Promise<number[][][]> {
+  async function results(app: SkApp, scale: number, page: Case[][]): Promise<number[][][]> {
     const shot = readPng(await app.screenshot(undefined, "render_to_image"));
-    return chunks.map((chunk, i) => {
+    return page.map((chunk, i) => {
       const top = Math.round(i * TILE_HEIGHT * scale);
       if (effectHeight(chunk.length) > TILE_HEIGHT * scale) throw new Error(`tile ${i} is too short for its cases`);
       try {
@@ -54,20 +64,18 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
     });
   }
 
-  async function stableTiles(app: SkApp): Promise<number[][][]> {
+  async function stableTiles(app: SkApp, page: Case[][]): Promise<number[][][]> {
     const scale = Number(await app.eval("devicePixelRatio"));
     let last: unknown = null;
     const deadline = Date.now() + 25_000;
     while (Date.now() < deadline) {
       try {
-        const first = await results(app, scale);
-        const second = await results(app, scale);
+        const first = await results(app, scale, page);
+        const second = await results(app, scale, page);
         const unstable = first.flatMap((t, i) => (Bun.deepEquals(t, second[i]) ? [] : [i]));
         if (unstable.length) throw new Error(`tiles ${unstable.join(", ")} differ between two screenshots in a row`);
         return first;
       } catch (e) {
-        // A failed render does not heal: a virtual Metal device ignores every later submission from
-        // a process whose command buffer faulted.
         if (e instanceof SkCommandError) throw e;
         last = e;
         await new Promise((r) => setTimeout(r, 200));
@@ -82,7 +90,7 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
     async () => {
       let tiles: number[][][] | null = null;
       let fault: unknown = null;
-      for (let host = 0; host < HOSTS && !tiles; host++) {
+      for (let host = 0; host < (limit ? 1 : HOSTS) && !tiles; host++) {
         const app = await launch({
           app: "packages/test/fixtures/shader-table/src/main.ts",
           window: [W, TILES * TILE_HEIGHT],
@@ -90,7 +98,13 @@ export async function shaderTable({ label, imports, declarations = "", cases }: 
           env: { SK_EFFECTS_DIR: effectsDir, SK_WINDOW_FOCUS: "never" },
         });
         try {
-          tiles = await stableTiles(app);
+          const frames: number[][][] = [];
+          for (let offset = 0; offset < chunks.length; offset += TILES) {
+            const page = chunks.slice(offset, offset + TILES);
+            if (offset) await app.eval(`__skTable(${offset},${page.length});true`);
+            frames.push(...(await stableTiles(app, page)));
+          }
+          tiles = frames;
         } catch (e) {
           if (!(e instanceof SkCommandError)) throw e;
           fault = e;

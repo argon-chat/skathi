@@ -200,6 +200,12 @@ impl<'a> HostContext<'a> {
         crate::js::on_reload(hook);
     }
 
+    /// Handles each terminal Metal loss on the UI thread instead of the default failed exit.
+    /// The affected window can no longer draw. Quit or recreate it. A panic triggers the default.
+    pub fn on_device_lost(&self, hook: impl Fn(&str) + 'static) {
+        crate::js::on_device_lost(hook);
+    }
+
     /// Called once on the VM thread during orderly shutdown. Release protected callbacks here;
     /// stopping workers is the embedder's job.
     pub fn on_shutdown(&self, hook: impl Fn(&crate::js::Context) + 'static) {
@@ -315,6 +321,20 @@ fn validate_secret_name(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_loss_defaults_to_exit_unless_the_embedder_handles_it() {
+        assert!(!crate::js::device_loss_handled("lost"));
+        let context = HostContext::installed(None);
+        let losses = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = losses.clone();
+        context.on_device_lost(move |reason| log.borrow_mut().push(reason.to_owned()));
+        assert!(crate::js::device_loss_handled("removed"));
+        assert!(crate::js::device_loss_handled("again"));
+        assert_eq!(*losses.borrow(), ["removed", "again"]);
+        context.on_device_lost(|_| panic!("hook failed"));
+        assert!(!crate::js::device_loss_handled("failed"));
+    }
 
     #[test]
     fn isolate_cookie_snapshots_can_seed_another_jar() {

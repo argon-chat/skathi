@@ -64,6 +64,8 @@ const SERIAL = new Set([
 ]);
 
 if (process.platform === "linux") {
+  // The fluid simulation can monopolize software Vulkan during the frame timing sample.
+  SERIAL.add("isolator");
   // A second lavapipe host competes for the delivery budget of the awaited reads.
   SERIAL.add("indexeddb");
   // A focus change can restore the old Wayland size during resizeTo().

@@ -31,6 +31,7 @@ pub(super) struct Place {
     spot: [i32; 4],
     inset: i32,
     owner: isize,
+    pub(super) pointer: gpui::PointerControl,
     /// The monitor's origin, device px.
     monitor: (f32, f32),
     scale: f32,
@@ -58,6 +59,7 @@ pub(super) fn locate(
             spot,
             inset: (margin * s).round() as i32,
             owner: owner.0 as isize,
+            pointer: window.vn_pointer_control().clone(),
             monitor: (monitor.bounds.0, monitor.bounds.1),
             scale: s,
         },
@@ -104,6 +106,7 @@ pub(super) fn attach(
 ) -> Result<Native, &'static str> {
     let hwnd = hwnd(popup).ok_or("the popup window has no HWND")?;
     let owner = HWND(place.owner as *mut core::ffi::c_void);
+    popup.vn_share_pointer(&place.pointer);
     configure(hwnd, owner);
     if !menu {
         set_window_corner(popup, crate::context_menu::WindowCorner::None);
@@ -119,6 +122,10 @@ pub(super) fn attach(
 }
 
 pub(super) fn begin_menu_hover(key: crate::windows::WinKey, place: &Place) {
+    if place.pointer.driven() {
+        crate::pointer::begin_menu_hover(key, gpui::point(px(-1.), px(-1.)));
+        return;
+    }
     let mut cursor = POINT::default();
     // The popup has no non-client frame. Sample the desktop pointer after placement:
     // reusing an HWND changes the meaning of its cached client coordinates.

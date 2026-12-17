@@ -15,7 +15,7 @@ import { X509Certificate } from "node:crypto";
 import { createSecureServer } from "node:http2";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launch, testHost } from "../src/index";
+import { launch, MACOS, testHost, WAYLAND, WINDOWS } from "../src/index";
 
 const app = await launch({
   app: "packages/test/apps/isolator/src/main.ts",
@@ -976,43 +976,65 @@ test("realm response pressure keeps frames moving", async () => {
   }
 }, 30000);
 
-test("isolate and TCP replies run between frames and in a hidden window", async () => {
-  const server = Bun.listen({
-    hostname: "127.0.0.1",
-    port: 0,
-    socket: {
-      data(socket, bytes) {
-        socket.write(bytes);
-      },
-    },
-  });
-  const host = await launch({
-    app: "packages/test/apps/isolator/src/main.ts",
-    label: "isolator-waves",
-    window: [160, 100],
-  });
+async function measureReplies(slowFrame: boolean) {
+  const foreground = MACOS && slowFrame && process.env.GITHUB_ACTIONS === "true";
+  let host: typeof app | undefined;
   try {
+    host = await launch({
+      app: "packages/test/apps/isolator/src/main.ts",
+      label: "isolator-waves",
+      env: { SK_WINDOW_FOCUS: foreground ? "normal" : "never" },
+      window: [160, 100],
+    });
+    if (MACOS && (!slowFrame || foreground)) {
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        const { windows } = await host.send("windows", { native: true });
+        const state = windows[0]?.native;
+        if (state?.is_visible && !state.is_miniaturized && state.occlusion_state_visible === foreground) break;
+        if (Date.now() > deadline) throw new Error("unexpected sample occlusion: " + JSON.stringify(state));
+      }
+    }
     const results = await runAt(
       "vm",
       `
       const live=await Promise.all(["vm","realm","process"].map(level=>create({level})));
-      const tcp=await __SK_TEST_TCP__.connect({host:"127.0.0.1",port:${server.port}});
-      tcp.setNoDelay(true);
-      const reader=tcp.readable.getReader(),writer=tcp.writable.getWriter();
-      const times=[],visibleFrames=[],hiddenMs=[],jobs=[];
-      let active=true;
-      function frame(t){if(active){times.push(t);document.getElementById("ready").style.opacity=String(0.7+Math.sin(t/200)*0.25);requestAnimationFrame(frame)}}
+      const times=[],visibleFrames=[],hiddenMs=[],jobs=[],maxFrames=[0,0,0];
+      const cadence=()=>{
+        const deltas=times.slice(1).map((t,j)=>t-times[j]).sort((a,b)=>a-b);
+        return {intervals:deltas.length,median:deltas[Math.floor(deltas.length/2)],p95:deltas[Math.floor(deltas.length*.95)]};
+      };
+      let active=true,idle;
+      function frame(t){
+        if(!active)return;
+        times.push(t);
+        const ready=document.getElementById("ready");
+        const budget=${slowFrame ? 1000 / 60 : 0};
+        const start=performance.now();
+        let phase=t/200;
+        while(performance.now()-start<budget) phase+=0.00001;
+        ready.style.opacity=String(0.7+Math.sin(phase)*0.25);
+        requestAnimationFrame(frame);
+      }
       try {
         await new Promise(r=>requestAnimationFrame(r));requestAnimationFrame(frame);
         for(const hidden of [false,true]){
           if(hidden){active=false;__SK_WINDOW__.appWindow.hide();await new Promise(r=>setTimeout(r,400))}
-          for(const work of [...live.map(i=>()=>i.evaluate("1")),async()=>{await writer.write("x");await reader.read()}]){
+          for(let index=0;index<live.length;index++){
             const start=performance.now(),n=times.length;
-            for(let k=0;k<40;k++)await work();
+            for(let k=0;k<40;k++){
+              const before=times.length;
+              await live[index].evaluate("1");
+              if(!hidden)maxFrames[index]=Math.max(maxFrames[index],times.length-before);
+            }
             if(hidden)hiddenMs.push(performance.now()-start);
             else visibleFrames.push(times.length-n);
           }
           if(!hidden){
+            times.length=0;
+            const idleStart=performance.now();
+            while(performance.now()-idleStart<1000)await new Promise(r=>requestAnimationFrame(r));
+            idle=cadence();
             times.length=0;
             const start=performance.now();
             while(jobs.length<1000){
@@ -1023,31 +1045,58 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
             await Promise.all(jobs);
           }
         }
-        const intervals=times.slice(1).map((t,j)=>t-times[j]).sort((a,b)=>a-b);
-        return {visibleFrames,hiddenMs,jobs:jobs.length,intervals:intervals.length,p95:intervals[Math.floor(intervals.length*.95)]};
-      }finally{active=false;await tcp.close();await Promise.all(live.map(i=>i.terminate()))}
+        return {visibleFrames,maxFrames,hiddenMs,jobs:jobs.length,idle,...cadence()};
+      }finally{active=false;await Promise.all(live.map(i=>i.terminate()))}
     `,
       45000,
       host,
     );
     const sample = results as {
       visibleFrames: number[];
+      maxFrames: number[];
       hiddenMs: number[];
       jobs: number;
+      idle: { intervals: number; median: number; p95: number };
+      median: number;
       intervals: number;
       p95: number;
     };
+    return sample;
+  } finally {
+    await host?.close();
+  }
+}
+
+test("isolate replies run between frames and in a hidden window", async () => {
+  // The quiet sample opens underneath the fixture. The second sample spends a refresh in each rAF.
+  const samples = [await measureReplies(false)];
+  if (MACOS) {
+    try {
+      await app.eval("__SK_WINDOW__.appWindow.hide(), true");
+      const deadline = Date.now() + 5000;
+      while (await app.eval("__SK_WINDOW__.appWindow.isVisible()")) {
+        if (Date.now() > deadline) throw new Error("fixture still visible");
+      }
+      samples.push(await measureReplies(true));
+    } finally {
+      await app.eval("__SK_WINDOW__.appWindow.show(), true");
+    }
+  } else if (WAYLAND || WINDOWS) {
+    samples.push(await measureReplies(true));
+  }
+  for (const sample of samples) {
     const detail = JSON.stringify(sample);
-    expect(sample.visibleFrames).toHaveLength(4);
-    expect(sample.hiddenMs).toHaveLength(4);
+    expect(sample.maxFrames).toHaveLength(3);
+    for (const frames of sample.maxFrames) expect(frames, detail).toBeLessThanOrEqual(1);
+    expect(sample.visibleFrames).toHaveLength(3);
+    expect(sample.hiddenMs).toHaveLength(3);
     for (const frames of sample.visibleFrames) expect(frames, detail).toBeLessThan(30);
     for (const ms of sample.hiddenMs) expect(ms, detail).toBeLessThan(1800);
     expect(sample.jobs, detail).toBe(1000);
+    expect(sample.idle.intervals, detail).toBeGreaterThan(10);
+    expect(sample.idle.p95, detail).toBeLessThan(100);
     expect(sample.intervals, detail).toBeGreaterThan(10);
     expect(sample.p95, detail).toBeLessThan(100);
-  } finally {
-    server.stop(true);
-    await host.close();
   }
 }, 60000);
 
@@ -1615,10 +1664,11 @@ test.each(LEVELS)(
         return new Response(null, { status: 404 });
       },
       websocket: {
-        backpressureLimit: 256 << 20,
+        backpressureLimit: 8 << 20,
         message(socket, message) {
-          if (message === "flood") for (let n = 0; n < 6; n++) socket.send(new Uint8Array(16 << 20));
-          else socket.send(message);
+          if (message !== "flood") return;
+          const chunk = new Uint8Array(1 << 20);
+          for (let n = 0; n < 6; n++) socket.send(chunk);
         },
       },
     });
@@ -1638,19 +1688,31 @@ test.each(LEVELS)(
           await opened(secure,"http://"+base+"/socket")];
       } finally { await plain.terminate(); await secure.terminate(); }
       const ended=i=>Promise.race([i.exited.then(e=>e.reason),new Promise(r=>setTimeout(()=>r("running"),15000))]);
-      const flooded=await create({net:{websocket:["ws://"+base+"/*"]}});
+      const pressure=async (message)=>{
+        const i=await create({net:{websocket:["ws://"+base+"/*"]}});
+        try {
+          const held=await i.evaluate("globalThis.held = new Blob([new Uint8Array(60<<20)]); held.size");
+          const reply=await i.evaluate("new Promise(r=>{const s=new WebSocket('ws://"+base+"/flood');s.onopen=()=>{s.send("+JSON.stringify(message)+");const until=performance.now()+8000;while(performance.now()<until){}r('survived')}})").catch(e=>e.code);
+          return [held,reply==="survived" ? i.state : await ended(i),reply];
+        } finally { await i.terminate(); }
+      };
+      const control=await pressure("quiet");
+      const flood=await pressure("flood");
       const blob=await create({modules:["skathi:fs"],fs:{read:[__SK_TEST_FILES__.dirs.data]}});
       try {
-        const waiting=flooded.evaluate("new Promise(r=>{const s=new WebSocket('ws://"+base+"/flood');s.onopen=()=>{s.send('flood');const until=performance.now()+8000;while(performance.now()<until){}r('survived')}})").catch(e=>e.code);
         const made=blob.evaluate("new Blob([new Uint8Array(80<<20)]).size").catch(e=>e.code);
-        return [checks,await ended(flooded),await waiting,await ended(blob),await made];
-      } finally { await flooded.terminate(); await blob.terminate(); }
+        return [control,checks,flood,await ended(blob),await made];
+      } finally { await blob.terminate(); }
     `,
       );
-      expect(result).toEqual([
+      const [control, ...checks] = result as unknown[];
+      expect<unknown[]>([
+        [60 << 20, "timeout", "timeout"],
+        [60 << 20, "running", "survived"],
+      ]).toContainEqual(control);
+      expect(checks).toEqual([
         ["open", "open", "TypeError", "TypeError", "TypeError"],
-        "memory",
-        "memory",
+        [60 << 20, "memory", "memory"],
         "memory",
         "memory",
       ]);

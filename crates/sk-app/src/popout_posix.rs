@@ -54,6 +54,7 @@ fn set_client_bounds(window: &mut Window, [x, y, w, h]: [Option<f32>; 4]) {
 /// the window is on screen.
 pub(super) fn show(
     id: WindowId,
+    epoch: u64,
     handle: WindowHandle<PopoutShell>,
     cover: bool,
     first_position: Option<(f32, f32)>,
@@ -78,22 +79,32 @@ pub(super) fn show(
     });
     // Outside this update: the platform's show may draw, and the draw takes the app.
     cx.spawn(async move |cx| {
-        cx.update(|cx| {
-            let _ = AnyWindowHandle::from(handle).update(cx, |_, window, _| {
-                let after = move |shown: bool| {
-                    if shown {
-                        after();
-                    }
-                };
-                if !window.show_window(activate, || true, after) && activate {
-                    window.activate_window();
-                }
-                if on_top {
-                    window.vn_set_always_on_top(true);
-                }
+        let current = move || super::show_current(id, epoch);
+        if !current() {
+            return;
+        }
+        let (send, completed) = futures::channel::oneshot::channel();
+        let queued = AnyWindowHandle::from(handle).update(cx, |_, window, _| {
+            let queued = window.show_window(activate, current, move |shown| {
+                let _ = send.send(shown);
             });
-            super::shown(id, cx);
+            if !queued && activate {
+                window.activate_window();
+            }
+            if on_top {
+                window.vn_set_always_on_top(true);
+            }
+            queued
         });
+        let Ok(queued) = queued else { return };
+        // AppKit can draw the hidden window between queueing the show and orderFront.
+        if queued {
+            if completed.await != Ok(true) || !current() {
+                return;
+            }
+            after();
+        }
+        cx.update(|cx| super::shown(id, epoch, cx));
     })
     .detach();
 }

@@ -119,6 +119,15 @@ it(
 );
 
 it(
+  "a worker reads the TCP echo of its own write",
+  async () => {
+    const server = echoServer();
+    expect(await result(`echo(${server.port})`)).toEqual({ echo: "ping" });
+  },
+  T,
+);
+
+it(
   "a worker hears the network change as the page does",
   async () => {
     const got = (await result("listen()")) as { heard: string[] };

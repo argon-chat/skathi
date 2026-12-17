@@ -14,6 +14,25 @@ use rand::{Rng, SeedableRng, rngs::SmallRng};
 
 use crate::Priority;
 
+/// Run a main-thread task with nested frame turns disabled.
+#[doc(hidden)]
+pub fn run_foreground_task(task: crate::RunnableVariant) {
+    crate::app::ForegroundScope::run(task);
+}
+
+/// Run ready foreground work between overdue paints. Never wait for more work or a refresh.
+#[doc(hidden)]
+pub fn run_foreground_turn(mut next: impl FnMut() -> Option<crate::RunnableVariant>) {
+    if crate::app::ForegroundScope::active() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(2) {
+        let Some(task) = next() else { break };
+        run_foreground_task(task);
+    }
+}
+
 struct PriorityQueues<T> {
     high_priority: VecDeque<T>,
     medium_priority: VecDeque<T>,
@@ -470,6 +489,48 @@ mod tests {
     use crate::support::collections::FxHashSet;
 
     use super::*;
+
+    #[gpui::test]
+    fn frame_turn_leaves_tasks_queued_during_app_borrows(cx: &mut crate::TestAppContext) {
+        let polls = std::cell::Cell::new(0);
+        let turn = || {
+            run_foreground_turn(|| {
+                polls.set(polls.get() + 1);
+                None
+            })
+        };
+        cx.update(|_| turn());
+        let first = cx.app.borrow();
+        let second = cx.app.borrow();
+        drop(first);
+        turn();
+        assert_eq!(polls.get(), 0);
+        drop(second);
+        turn();
+        assert_eq!(polls.get(), 1);
+    }
+
+    #[test]
+    fn frame_turn_cannot_nest_in_a_queued_or_drained_task() {
+        for direct in [true, false] {
+            let (runnable, task) = async_task::Builder::new()
+                .metadata(crate::RunnableMeta::new_with_callers_location())
+                .spawn(
+                    |_| async {
+                        run_foreground_turn(|| panic!("polled the queue inside a foreground task"));
+                    },
+                    |_| {},
+                );
+            if direct {
+                run_foreground_task(runnable);
+            } else {
+                let mut queued = Some(runnable);
+                run_foreground_turn(|| queued.take());
+            }
+            assert!(task.is_finished());
+            assert!(!crate::app::ForegroundScope::active());
+        }
+    }
 
     #[test]
     fn blocked_receivers_end_when_the_sender_drops() {

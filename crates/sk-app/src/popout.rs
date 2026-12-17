@@ -106,6 +106,40 @@ fn publish_env(id: u64, node: u32, window: &Window, cx: &App) {
     sk_tree::set_env_for(id, env);
 }
 
+#[derive(Default)]
+struct Show {
+    epoch: u64,
+    asked: Option<Instant>,
+    drawn: bool,
+    shown: bool,
+    first_place: Option<(Option<f32>, Option<f32>, f32, f32)>,
+}
+
+impl Show {
+    fn request(&mut self, visible: bool) {
+        self.epoch += 1;
+        self.asked = visible.then(Instant::now);
+        self.drawn = false;
+        self.shown = false;
+    }
+
+    fn complete(&mut self, epoch: u64) -> Option<Duration> {
+        if self.epoch != epoch {
+            return None;
+        }
+        self.first_place = None;
+        self.shown = true;
+        if !self.drawn {
+            return None;
+        }
+        Some(self.asked.take()?.elapsed())
+    }
+
+    fn draw(&mut self) -> bool {
+        self.asked.is_some() && !std::mem::replace(&mut self.drawn, true) && self.shown
+    }
+}
+
 struct Popout {
     node: u32,
     id: WindowId,
@@ -148,15 +182,10 @@ struct Popout {
     content_protection: bool,
     /// `EnumDisplayMonitors` index a cover window covers; `None` = the main window's.
     monitor: Option<usize>,
-    /// `(x, y, width, height)` in CSS px a window created hidden takes on its first show; `None` once placed and for cover windows.
-    first_place: Option<(Option<f32>, Option<f32>, f32, f32)>,
     /// Last declarative geometry; unrelated prop updates preserve user placement.
     requested_bounds: [Option<f32>; 4],
-    show_asked: Option<Instant>,
-    show_drawn: Option<Instant>,
+    show: Show,
     last_show_ms: f64,
-    /// Bumped by every show and hide, so a deferred tidy-up can tell the window was shown since.
-    epoch: u64,
     /// As of its latest frame.
     scale: f32,
     /// Client area in CSS px, as of its latest frame.
@@ -190,7 +219,9 @@ fn want_child(id: WindowId) {
     }) else {
         return;
     };
-    if !crate::popout_mac::attach(view, main_view(), always_on_top) {
+    if crate::window::fullscreen_changing()
+        || !crate::popout_mac::attach(view, main_view(), always_on_top)
+    {
         pend_child(id);
     }
 }
@@ -215,7 +246,7 @@ fn drop_child(id: WindowId, view: usize) {
 /// From a task: `addChildWindow:` can call back into gpui.
 #[cfg(target_os = "macos")]
 pub(crate) fn attach_pending(cx: &mut App) {
-    if PENDING_CHILDREN.with(|p| p.borrow().is_empty()) {
+    if PENDING_CHILDREN.with(|p| p.borrow().is_empty()) || crate::window::fullscreen_changing() {
         return;
     }
     cx.spawn(async move |_| {
@@ -791,7 +822,7 @@ host_fn!(fn sk_window_set_options(g, args) {
         w.monitor = opts.monitor;
         let bounds_moved = w.requested_bounds != opts.bounds && !w.cover;
         w.requested_bounds = opts.bounds;
-        if let Some((x, y, width, height)) = w.first_place.as_mut() {
+        if let Some((x, y, width, height)) = w.show.first_place.as_mut() {
             if bounds_moved {
                 *x = opts.bounds[0].or(*x);
                 *y = opts.bounds[1].or(*y);
@@ -1735,18 +1766,17 @@ fn open_now(
                     ignore_mouse_events: opts.ignore_mouse_events,
                     content_protection: opts.content_protection,
                     monitor: opts.monitor,
-                    // gpui never applied the bounds of a window created hidden; they apply on its first show (not for cover windows).
                     requested_bounds: opts.bounds,
-                    first_place: ((!opts.visible || hidden_first) && !opts.cover).then_some((
-                        opts.x,
-                        opts.y,
-                        opts.width,
-                        opts.height,
-                    )),
-                    show_asked: None,
-                    show_drawn: None,
+                    show: Show {
+                        first_place: ((!opts.visible || hidden_first) && !opts.cover).then_some((
+                            opts.x,
+                            opts.y,
+                            opts.width,
+                            opts.height,
+                        )),
+                        ..Show::default()
+                    },
                     last_show_ms: 0.0,
-                    epoch: 0,
                     scale: first_frame.0,
                     viewport: first_frame.1,
                 })
@@ -1782,6 +1812,8 @@ fn open_now(
                 let still_shown =
                     POPOUTS.with(|p| p.borrow().iter().any(|w| w.id == id && w.visible));
                 if still_shown {
+                    // The initial draw can publish its metrics before POPOUTS contains this window.
+                    let _ = handle.update(cx, |_, window, _| report_metrics(key, node, window));
                     report_show(cx, id, on_event, opened_at.elapsed());
                     #[cfg(target_os = "macos")]
                     if !opts.taskbar {
@@ -1854,20 +1886,19 @@ const TIDY_AFTER: Duration = Duration::from_millis(500);
 /// show its previous picture until the next vsync. A cover window is placed on its monitor first so
 /// that frame is already monitor-sized.
 fn show_now(id: WindowId, cx: &mut App) {
-    let Some((handle, hwnd, cover, activate, first, monitor, on_top)) = POPOUTS.with(|p| {
+    let Some((handle, hwnd, cover, activate, first, monitor, on_top, epoch)) = POPOUTS.with(|p| {
         let mut p = p.borrow_mut();
         let w = p.iter_mut().find(|w| w.id == id)?;
-        w.epoch += 1;
-        w.show_asked = Some(Instant::now());
-        w.show_drawn = None;
+        w.show.request(true);
         Some((
             w.handle,
             w.hwnd,
             w.cover,
             w.activate,
-            w.first_place.take(),
+            w.show.first_place,
             w.monitor,
             w.always_on_top,
+            w.show.epoch,
         ))
     }) else {
         return;
@@ -1876,6 +1907,7 @@ fn show_now(id: WindowId, cx: &mut App) {
         #[cfg(not(target_os = "windows"))]
         posix::show(
             id,
+            epoch,
             handle,
             cover,
             first.and_then(|(x, y, _, _)| x.zip(y)),
@@ -1899,24 +1931,34 @@ fn show_now(id: WindowId, cx: &mut App) {
     let activate = activate && !crate::quiet::never_focus();
     // Outside this update: the draw takes the app.
     cx.spawn(async move |cx| {
+        if !show_current(id, epoch) {
+            return;
+        }
         if let Some(r) = target {
             popout_win::set_rect(hwnd, r);
             // A frame drawn while it was being placed is not the show's.
             cx.update(|_| {
                 POPOUTS.with(|p| {
-                    if let Some(w) = p.borrow_mut().iter_mut().find(|w| w.id == id) {
-                        w.show_drawn = None;
+                    if let Some(w) = p
+                        .borrow_mut()
+                        .iter_mut()
+                        .find(|w| w.id == id && w.show.epoch == epoch)
+                    {
+                        w.show.drawn = false;
                     }
                 })
             });
         }
         popout_win::paint_now(hwnd);
+        if !show_current(id, epoch) {
+            return;
+        }
         popout_win::show(hwnd, activate);
         // Whatever became topmost while it was hidden would stay above it.
         if on_top {
             crate::window::set_always_on_top_hwnd(hwnd, true);
         }
-        cx.update(|cx| shown(id, cx));
+        cx.update(|cx| shown(id, epoch, cx));
     })
     .detach();
 }
@@ -1930,17 +1972,22 @@ fn warm_small(hwnd: isize) {
     }
 }
 
-/// If the first frame was not drawn before the show, [`frame_drawn`] reports it later.
-fn shown(id: WindowId, cx: &mut App) {
-    let Some((on_event, asked, drawn)) = POPOUTS.with(|p| {
-        let p = p.borrow();
-        let w = p.iter().find(|w| w.id == id)?;
-        Some((w.on_event, w.show_asked, w.show_drawn))
-    }) else {
-        return;
-    };
-    if let (Some(asked), Some(_)) = (asked, drawn) {
-        report_show(cx, id, on_event, Instant::now().duration_since(asked));
+fn show_current(id: WindowId, epoch: u64) -> bool {
+    POPOUTS.with(|p| {
+        p.borrow()
+            .iter()
+            .any(|w| w.id == id && w.show.epoch == epoch && w.visible)
+    })
+}
+
+fn shown(id: WindowId, epoch: u64, cx: &mut App) {
+    let report = POPOUTS.with(|p| {
+        let mut p = p.borrow_mut();
+        let w = p.iter_mut().find(|w| w.id == id && w.visible)?;
+        Some((w.on_event, w.show.complete(epoch)?))
+    });
+    if let Some((on_event, took)) = report {
+        report_show(cx, id, on_event, took);
     }
 }
 
@@ -1949,7 +1996,6 @@ fn report_show(cx: &mut App, id: WindowId, on_event: u64, took: Duration) {
     let viewport = POPOUTS.with(|p| {
         let mut p = p.borrow_mut();
         let w = p.iter_mut().find(|w| w.id == id)?;
-        w.show_asked = None;
         w.last_show_ms = ms;
         Some((w.viewport, w.scale))
     });
@@ -1977,21 +2023,10 @@ fn frame_drawn(id: u64, window: &Window, cx: &mut App) {
         w.scale = window.scale_factor();
         let size = window.viewport_size();
         w.viewport = (f32::from(size.width), f32::from(size.height));
-        let asked = w.show_asked?;
-        if w.show_drawn.is_some() {
-            return None;
-        }
-        let now = Instant::now();
-        w.show_drawn = Some(now);
-        // Drawn while hidden (usual): `shown` reports instead.
-        #[cfg(target_os = "windows")]
-        let visible = popout_win::is_visible(w.hwnd);
-        #[cfg(not(target_os = "windows"))]
-        let visible = window.vn_is_shown();
-        visible.then_some((w.id, w.on_event, now.duration_since(asked)))
+        w.show.draw().then_some((w.id, w.show.epoch))
     });
-    if let Some((wid, on_event, took)) = report {
-        cx.defer(move |cx| report_show(cx, wid, on_event, took));
+    if let Some((wid, epoch)) = report {
+        cx.defer(move |cx| shown(wid, epoch, cx));
     }
 }
 
@@ -2002,9 +2037,8 @@ fn hide_now(id: WindowId, cx: &mut App) {
     let Some((hwnd, epoch, on_event, cover)) = POPOUTS.with(|p| {
         let mut p = p.borrow_mut();
         let w = p.iter_mut().find(|w| w.id == id)?;
-        w.epoch += 1;
-        w.show_asked = None;
-        Some((w.hwnd, w.epoch, w.on_event, w.cover))
+        w.show.request(false);
+        Some((w.hwnd, w.show.epoch, w.on_event, w.cover))
     }) else {
         return;
     };
@@ -2052,7 +2086,7 @@ fn still_hidden(id: WindowId, epoch: u64, cx: &mut App) -> bool {
     let Some((handle, hwnd)) = POPOUTS.with(|p| {
         let p = p.borrow();
         let w = p.iter().find(|w| w.id == id)?;
-        (w.epoch == epoch && !w.visible).then_some((w.handle, w.hwnd))
+        (w.show.epoch == epoch && !w.visible).then_some((w.handle, w.hwnd))
     }) else {
         return false;
     };
@@ -2248,6 +2282,41 @@ pub fn install(rt: &JsRuntime) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn report_show_once_after_native_show_and_draw_in_either_order() {
+        let mut show = Show::default();
+        show.request(true);
+        assert!(!show.draw());
+        assert!(!show.draw());
+        assert!(show.complete(show.epoch).is_some());
+        assert!(!show.draw());
+        assert!(show.complete(show.epoch).is_none());
+
+        show.request(true);
+        assert!(show.complete(show.epoch).is_none());
+        assert!(show.draw());
+        assert!(show.complete(show.epoch).is_some());
+        assert!(!show.draw());
+    }
+
+    #[test]
+    fn a_cancelled_show_cannot_consume_the_first_draw_after_reopening() {
+        let bounds = (Some(50.), Some(30.), 320., 160.);
+        let mut show = Show {
+            first_place: Some(bounds),
+            ..Show::default()
+        };
+        show.request(true);
+        let stale = show.epoch;
+        show.request(false);
+        show.request(true);
+        assert!(!show.draw());
+        assert!(show.complete(stale).is_none());
+        assert_eq!(show.first_place, Some(bounds));
+        assert!(show.complete(show.epoch).is_some());
+        assert_eq!(show.first_place, None);
+    }
+
     #[test]
     fn live_partial_bounds_preserve_frame_and_untouched_dimensions() {
         let window = [90, 70, 530, 420];

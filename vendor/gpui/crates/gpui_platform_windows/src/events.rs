@@ -169,6 +169,19 @@ struct DrawWindowGuard<'a> {
     coordinator: &'a DrawCoordinator,
 }
 
+impl DrawWindowGuard<'_> {
+    fn finish(self, elapsed: std::time::Duration, queue: &PriorityQueueReceiver<RunnableVariant>) {
+        drop(self);
+        let period = std::time::Duration::from_nanos(
+            gpui::present_feedback::vblank_clock().map_or(16_666_667, |clock| clock.period_ns),
+        );
+        if elapsed >= period {
+            let mut queue = queue.clone();
+            gpui::queue::run_foreground_turn(|| queue.try_pop().ok().flatten());
+        }
+    }
+}
+
 impl Drop for DrawWindowGuard<'_> {
     fn drop(&mut self) {
         self.coordinator.drawing.set(false);
@@ -199,6 +212,13 @@ impl WindowsWindowInner {
             WM_SIZE => self.handle_size_msg(wparam, lparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
             WM_SIZING => self.handle_sizing(handle, wparam.0 as u32, lparam),
+            WM_WINDOWPOSCHANGED => {
+                // SAFETY: WM_WINDOWPOSCHANGED supplies this WINDOWPOS until we return.
+                if unsafe { (*(lparam.0 as *const WINDOWPOS)).flags }.contains(SWP_SHOWWINDOW) {
+                    self.remember_cursor(handle);
+                }
+                None
+            }
             WM_WINDOWPOSCHANGING => self.handle_window_pos_changing(handle, wparam, lparam),
             WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
@@ -627,10 +647,8 @@ impl WindowsWindowInner {
             }
             Some(0)
         } else if wparam.0 == SIZE_MOVE_LOOP_TIMER_ID {
-            let mut runnables = self.main_receiver.clone().try_iter();
-            while let Some(Ok(runnable)) = runnables.next() {
-                WindowsDispatcher::execute_runnable(runnable);
-            }
+            let mut queue = self.main_receiver.clone();
+            gpui::queue::run_foreground_turn(|| queue.try_pop().ok().flatten());
             self.handle_paint_msg(handle)
         } else {
             None
@@ -666,7 +684,7 @@ impl WindowsWindowInner {
         // A background HWND only receives captured mouse input over its visible client area.
         if !over_client && self.state.mouse_position.get() != Some(position) {
             crate::frame_pacing::wake_frames();
-            self.dispatch_mouse_move(position, Some(MouseButton::Left));
+            self.dispatch_mouse_move(position, Some(MouseButton::Left), None);
         }
         true
     }
@@ -733,27 +751,32 @@ impl WindowsWindowInner {
         }
         self.restore_cursor_after_hide();
 
-        let x = lparam.signed_loword() as f32;
-        let y = lparam.signed_hiword() as f32;
-        let new_position = logical_point(x, y, scale_factor);
-        self.dispatch_mouse_move(new_position, pressed_button)
+        let x = i32::from(lparam.signed_loword());
+        let y = i32::from(lparam.signed_hiword());
+        let client = POINT { x, y };
+        let mut screen = client;
+        // SAFETY: the client point belongs to the window handling this message.
+        let position = unsafe { ClientToScreen(handle, &mut screen) }
+            .as_bool()
+            .then_some((screen, client));
+        let new_position = logical_point(x as f32, y as f32, scale_factor);
+        self.dispatch_mouse_move(new_position, pressed_button, position)
     }
 
     fn dispatch_mouse_move(
         &self,
         new_position: Point<Pixels>,
         pressed_button: Option<MouseButton>,
+        position: Option<(POINT, POINT)>,
     ) -> Option<isize> {
         self.state.mouse_press.moved(new_position);
 
-        // Suppress synthetic WM_MOUSEMOVE events that Windows fires when a window
-        // repaints under the cursor (e.g. command palette opening). These are not
-        // real mouse movements and should not move the editor cursor or clobber
-        // selections. A real move always has a different position OR a button held.
-        if pressed_button.is_none() && Some(new_position) == self.state.mouse_position.get() {
-            return Some(1);
-        }
-        let Some(mut func) = self.state.callbacks.input.take() else {
+        let Some(mut func) = self
+            .state
+            .callbacks
+            .input
+            .take_move(position, pressed_button.is_some())
+        else {
             return Some(1);
         };
 
@@ -980,6 +1003,7 @@ impl WindowsWindowInner {
     fn handle_mouse_leave_msg(&self) -> Option<isize> {
         self.state.hovered.set(false);
         self.state.mouse_position.set(None);
+        self.state.callbacks.input.reset_motion(None);
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
         self.state.cursor_visible.store(true, Ordering::Relaxed);
@@ -1782,16 +1806,25 @@ impl WindowsWindowInner {
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
         self.restore_cursor_after_hide();
 
-        let mut func = self.state.callbacks.input.take()?;
-        let scale_factor = self.state.scale_factor.get();
-
-        let mut cursor_point = POINT {
+        let screen = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
         };
-        unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+        let mut client = screen;
+        // SAFETY: the output is a writable point for this window.
+        unsafe { ScreenToClient(handle, &mut client) }
+            .ok()
+            .log_err()?;
+        let mut func = self
+            .state
+            .callbacks
+            .input
+            .take_move(Some((screen, client)), false)?;
+        let scale_factor = self.state.scale_factor.get();
+        let position = logical_point(client.x as f32, client.y as f32, scale_factor);
+        self.state.mouse_position.set(Some(position));
         let input = PlatformInput::MouseMove(MouseMoveEvent {
-            position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
+            position,
             pressed_button: None,
             modifiers: current_modifiers(),
         });
@@ -2022,11 +2055,26 @@ impl WindowsWindowInner {
         Some(0)
     }
 
+    fn remember_cursor(&self, handle: HWND) {
+        let mut screen = POINT::default();
+        // SAFETY: both points are writable and the window is handling its show message.
+        let position = unsafe { GetCursorPos(&mut screen) }.ok().and_then(|_| {
+            let mut client = screen;
+            unsafe { ScreenToClient(handle, &mut client) }
+                .as_bool()
+                .then_some((screen, client))
+        });
+        self.state.callbacks.input.on_show(self.is_popup, position);
+    }
+
     fn handle_window_visibility_changed(
         self: &Rc<Self>,
         handle: HWND,
         wparam: WPARAM,
     ) -> Option<isize> {
+        if wparam.0 == 1 {
+            self.remember_cursor(handle);
+        }
         self.report_visibility();
         if wparam.0 == 1 {
             self.draw_window(handle, false);
@@ -2146,7 +2194,7 @@ impl WindowsWindowInner {
     #[inline]
     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
         log::trace!(target: "gpui_platform_windows::vsync", "{} paint-begin hwnd={:?}", crate::present_feedback::qpc_ns(crate::present_feedback::qpc()), handle);
-        let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
+        let Some(guard) = self.state.draw_coordinator.try_begin_draw() else {
             log::debug!("deferring re-entrant draw of window {handle:?}");
             if force_render {
                 self.state.force_render_pending.set(true);
@@ -2160,6 +2208,7 @@ impl WindowsWindowInner {
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
             return Some(0);
         };
+        let started = std::time::Instant::now();
         let mut request_frame = self.state.callbacks.request_frame.take()?;
 
         self.state.direct_manipulation.update();
@@ -2197,6 +2246,7 @@ impl WindowsWindowInner {
         log::trace!(target: "gpui_platform_windows::vsync", "{} paint-end hwnd={:?}", crate::present_feedback::qpc_ns(crate::present_feedback::qpc()), handle);
         unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
+        guard.finish(started.elapsed(), &self.main_receiver);
         Some(0)
     }
 
@@ -2823,6 +2873,114 @@ fn fit_sizing_rect(
         rect.top = rect.bottom.saturating_sub(h);
     } else {
         rect.bottom = rect.top.saturating_add(h);
+    }
+}
+
+#[cfg(test)]
+mod foreground_tests {
+    use super::{
+        Cell, HWND, Rc, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WindowsPlatform, window_from_hwnd,
+    };
+    use gpui::{
+        AppContext, Application, Bounds, EmptyView, WindowBounds, WindowKind, WindowOptions, point,
+        px, size,
+    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[test]
+    fn an_overdue_paint_releases_the_shared_guard_before_a_popup_draws() {
+        use std::{
+            sync::{Arc, atomic::Ordering},
+            time::Duration,
+        };
+        let (sender, queue) = gpui::PriorityQueueReceiver::new();
+        let dispatcher = Arc::new(crate::dispatcher::WindowsDispatcher::new(
+            sender,
+            HWND::default(),
+            0,
+        ));
+        dispatcher.wake_posted.store(true, Ordering::Release);
+        let executor = gpui::ForegroundExecutor::new(dispatcher);
+        let main = Rc::new(super::DrawCoordinator::new());
+        let popup = main.clone();
+        let guard = main.try_begin_draw().unwrap();
+        assert!(popup.try_begin_draw().is_none());
+        let painted = Rc::new(Cell::new(false));
+        let result = painted.clone();
+        executor
+            .spawn(async move {
+                let _paint = popup.try_begin_draw().unwrap();
+                painted.set(true);
+            })
+            .detach();
+        guard.finish(Duration::MAX, &queue);
+        assert!(result.get());
+    }
+
+    #[test]
+    fn synchronous_show_does_not_run_tasks_inside_the_window_update() {
+        let app = Application::new_inaccessible(Rc::new(WindowsPlatform::new(false).unwrap()));
+        let painted = Rc::new(Cell::new(false));
+        let delivered = Rc::new(Cell::new(None));
+        let result = (painted.clone(), delivered.clone());
+        app.run(move |cx| {
+            let open = cx.open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    kind: WindowKind::PopUp,
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(-30000.), px(-30000.)),
+                        size(px(32.), px(32.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| EmptyView),
+            );
+            cx.spawn(async move |cx| {
+                let window = open.await.unwrap();
+                let updating = Rc::new(Cell::new(true));
+                window
+                    .update(cx, |_, window, cx| {
+                        let RawWindowHandle::Win32(raw) =
+                            HasWindowHandle::window_handle(window).unwrap().as_raw()
+                        else {
+                            unreachable!()
+                        };
+                        let hwnd = HWND(raw.hwnd.get() as _);
+                        let inner = window_from_hwnd(hwnd).unwrap();
+                        let previous = inner.state.callbacks.request_frame.replace(Some(Box::new(
+                            move |_| {
+                                let period = gpui::present_feedback::vblank_clock()
+                                    .map_or(16_666_667, |clock| clock.period_ns);
+                                let start = std::time::Instant::now();
+                                while start.elapsed().as_nanos() < period as u128 {
+                                    std::hint::spin_loop();
+                                }
+                                painted.set(true);
+                            },
+                        )));
+                        let active = updating.clone();
+                        cx.foreground_executor()
+                            .spawn(async move {
+                                delivered.set(Some(active.get()));
+                            })
+                            .detach();
+                        // SAFETY: this live, non-activating window belongs to the test thread.
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                        }
+                        inner.state.callbacks.request_frame.set(previous);
+                    })
+                    .unwrap();
+                updating.set(false);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(result.0.get());
+        assert_eq!(result.1.get(), Some(false));
     }
 }
 

@@ -154,7 +154,12 @@ pub(super) fn show(mut host: Host, content: Content, cx: &mut App) {
             // Frames it had submitted before its paint at the new place.
             #[cfg(windows)]
             let since = _cx
-                .update(|cx| handle.update(cx, |_, window, _| window.vn_frames_submitted()))
+                .update(|cx| {
+                    handle.update(cx, |_, window, _| {
+                        window.vn_share_pointer(&place.pointer);
+                        window.vn_frames_submitted()
+                    })
+                })
                 .ok()
                 .unwrap_or(0);
             plat::prepare(&native, &place);

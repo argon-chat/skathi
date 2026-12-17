@@ -1202,7 +1202,11 @@ pub fn init(cfg: &Config, window: &mut Window, cx: &mut gpui::App) {
         let mut app = app.clone();
         foreground
             .spawn(async move {
-                let _ = handle.update(&mut app, |_, window, cx| platform_changed(window, cx));
+                let _ = handle.update(&mut app, |_, window, cx| {
+                    platform_changed(window, cx);
+                    #[cfg(target_os = "macos")]
+                    crate::popout::attach_pending(cx);
+                });
             })
             .detach();
     });
@@ -1306,6 +1310,12 @@ fn platform_changed(window: &mut Window, cx: &mut gpui::App) {
         with_commit(|window, cx| pump(window, cx));
         JsRuntime::with(|rt| rt.ctx().drain_microtasks());
     });
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn fullscreen_changing() -> bool {
+    FULLSCREEN_TARGET.get().is_some()
+        || NATIVE_FULLSCREEN_EVENTS.with(|events| !events.borrow().is_empty())
 }
 
 /// On another virtual desktop. A hidden page like a minimised one, but gpui keeps asking it to

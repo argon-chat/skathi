@@ -98,6 +98,7 @@ struct DisplayLinkSubscriber {
     id: SubscriberId,
     frame_requests: DispatchRetained<DispatchSource>,
     signal: Arc<PlatformFrameSignal>,
+    interval_ns: Arc<std::sync::atomic::AtomicU64>,
 }
 
 // SAFETY: Both fields wrapping raw pointers are refcounted handles to
@@ -129,11 +130,22 @@ fn debug_assert_main_thread() {
 unsafe extern "C" fn display_link_output_callback(
     _display_link_out: *mut sys::CVDisplayLink,
     current_time: *const sys::CVTimeStamp,
-    _output_time: *const sys::CVTimeStamp,
+    output_time: *const sys::CVTimeStamp,
     _flags_in: i64,
     _flags_out: *mut i64,
     display_id: *mut c_void,
 ) -> i32 {
+    // SAFETY: CoreVideo owns the output timestamp for the duration of this callback.
+    let period = unsafe { output_time.as_ref() }.and_then(|time| {
+        if time.flags & sys::kCVTimeStampVideoRefreshPeriodValid == 0 || time.video_time_scale <= 0
+        {
+            return None;
+        }
+        let seconds = time.video_refresh_period as f64 / time.video_time_scale as f64;
+        (0.001..=0.1)
+            .contains(&seconds)
+            .then(|| (seconds * 1e9).round() as u64)
+    });
     let signal_at = PlatformFrameSignal::capture(|| {
         // Instant cannot be constructed from Mach ticks, so sample both clock domains.
         let current_host_time = objc2_core_video::CVGetCurrentHostTime();
@@ -156,6 +168,11 @@ unsafe extern "C" fn display_link_output_callback(
                 subscriber
                     .signal
                     .record(signal_at, FrameRequestSource::NativeCallback);
+            }
+            if let Some(period) = period {
+                subscriber
+                    .interval_ns
+                    .store(period, std::sync::atomic::Ordering::Relaxed);
             }
             subscriber.frame_requests.merge_data(1);
         }
@@ -193,6 +210,7 @@ fn subscribe(
     display_id: CGDirectDisplayID,
     frame_requests: DispatchRetained<DispatchSource>,
     signal: Arc<PlatformFrameSignal>,
+    interval_ns: Arc<std::sync::atomic::AtomicU64>,
 ) -> Result<SubscriberId> {
     debug_assert_main_thread();
 
@@ -235,6 +253,7 @@ fn subscribe(
             id: subscriber_id,
             frame_requests,
             signal,
+            interval_ns,
         });
         let link_to_start = if entry.running {
             None
@@ -311,12 +330,14 @@ pub struct MetalFrames {
     /// Whether GPUI asked for a frame since the current update began.
     woken: Cell<bool>,
     updates: Cell<u64>,
+    last_target: Cell<f64>,
     watching: Cell<bool>,
     stall_watch: RefCell<Option<Box<dyn Fn(u64)>>>,
 }
 
 impl MetalFrames {
     pub fn replace(&self, source: Option<MetalFrameSource>) {
+        self.last_target.set(0.);
         *self.source.borrow_mut() = source;
     }
 
@@ -358,6 +379,12 @@ impl MetalFrames {
         paused == Some(false) && self.woken.get() && self.updates.get() == updates
     }
 
+    pub fn target_interval(&self, target: f64) -> Option<Duration> {
+        let previous = self.last_target.replace(target);
+        let delta = target - previous;
+        (previous > 0. && (0.001..=0.1).contains(&delta)).then(|| Duration::from_secs_f64(delta))
+    }
+
     pub fn note_update(&self) {
         self.updates.set(self.updates.get() + 1);
     }
@@ -385,6 +412,9 @@ impl MetalFrames {
     /// asked for another frame while it ran. Returns whether it paused.
     pub fn end_frame(&self, used_drawable: bool) -> bool {
         let pause = !used_drawable && !self.woken.get();
+        if pause {
+            self.last_target.set(0.);
+        }
         if pause && let Some(source) = self.source.borrow().as_ref() {
             source.set_paused(true);
         }
@@ -399,6 +429,7 @@ pub struct WindowFrameSource {
     frame_requests: DispatchRetained<DispatchSource>,
     registration: Option<(CGDirectDisplayID, SubscriberId)>,
     signal: Arc<PlatformFrameSignal>,
+    interval_ns: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl WindowFrameSource {
@@ -421,13 +452,18 @@ impl WindowFrameSource {
             frame_requests,
             registration: None,
             signal: Arc::new(PlatformFrameSignal::new()),
+            interval_ns: Arc::default(),
         }
     }
 
     pub fn start(&mut self, display_id: CGDirectDisplayID) -> Result<()> {
         self.stop();
-        let subscriber_id =
-            subscribe(display_id, self.frame_requests.clone(), self.signal.clone())?;
+        let subscriber_id = subscribe(
+            display_id,
+            self.frame_requests.clone(),
+            self.signal.clone(),
+            self.interval_ns.clone(),
+        )?;
         self.registration = Some((display_id, subscriber_id));
         Ok(())
     }
@@ -440,6 +476,11 @@ impl WindowFrameSource {
         })
     }
 
+    pub fn target_interval(&self) -> Option<Duration> {
+        let ns = self.interval_ns.load(std::sync::atomic::Ordering::Relaxed);
+        (ns > 0).then(|| Duration::from_nanos(ns))
+    }
+
     pub fn take_signal(&self) -> Option<(Instant, FrameRequestSource)> {
         self.signal.take()
     }
@@ -449,6 +490,8 @@ impl WindowFrameSource {
             unsubscribe(display_id, subscriber_id);
         }
         self.signal.take();
+        self.interval_ns
+            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -695,4 +738,20 @@ mod tests {
             ..Default::default()
         }
     }
+}
+
+#[test]
+fn metal_period_follows_the_display_cap_and_resets_after_a_pause() {
+    let frames = MetalFrames::default();
+    assert_eq!(frames.target_interval(1.), None);
+    assert_eq!(
+        frames.target_interval(1. + 1. / 60.),
+        Some(Duration::from_secs_f64(1. / 60.))
+    );
+    assert_eq!(
+        frames.target_interval(1. + 1. / 40.),
+        Some(Duration::from_secs_f64(1. / 120.))
+    );
+    frames.end_frame(false);
+    assert_eq!(frames.target_interval(1.05), None);
 }

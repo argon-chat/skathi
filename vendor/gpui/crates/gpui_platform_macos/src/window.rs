@@ -1521,6 +1521,38 @@ impl MacWindow {
                 state.lock().frame_source = FrameSource::View(frames);
             }
             state.lock().resume_paced_presentation();
+            let mut retries = state.lock().renderer.recovery_requests();
+            let weak = Rc::downgrade(&state);
+            let timer = background.clone();
+            foreground
+                .spawn(async move {
+                    use futures::StreamExt;
+                    while retries.next().await.is_some() {
+                        loop {
+                            let Some(state) = weak.upgrade() else { return };
+                            let Some(mut lock) = live_state(&state) else {
+                                return;
+                            };
+                            match lock.renderer.poll_recovery() {
+                                Some(false) => return,
+                                Some(true) => {
+                                    lock.force_next_frame = true;
+                                    match &lock.frame_source {
+                                        FrameSource::View(frames) => frames.wake(),
+                                        FrameSource::Metal(frames) => frames.wake(),
+                                        FrameSource::DisplayLink(_) => {}
+                                    }
+                                    break;
+                                }
+                                None => {}
+                            }
+                            drop(lock);
+                            drop(state);
+                            timer.timer(Duration::from_millis(16)).await;
+                        }
+                    }
+                })
+                .detach();
             if let Some(metal_frames) = &metal_frames {
                 let weak = Rc::downgrade(&state);
                 metal_frames.set_stall_watch(move |updates| {
@@ -3228,6 +3260,8 @@ impl PlatformWindow for MacWindow {
                 .occlusionState()
                 .contains(NSWindowOcclusionState::Visible),
             "is_visible": window.isVisible(),
+            "alpha": window.alphaValue(),
+            "ignores_mouse_events": window.ignoresMouseEvents(),
             "has_shadow": window.hasShadow(),
             "is_key_window": window.isKeyWindow(),
             "is_main_window": window.isMainWindow(),
@@ -4531,7 +4565,11 @@ fn report_fullscreen_to(
     if matches!(event, gpui::WindowFullscreenTransition::Will(true)) {
         resize_drag::cancel(window_state);
     }
-    let callback = window_state.lock().fullscreen_changed.clone();
+    let callback = {
+        let mut state = window_state.lock();
+        state.player_chrome.pending_toggle = None;
+        state.fullscreen_changed.clone()
+    };
     if let Some(callback) = callback {
         callback(event);
     }
@@ -5404,16 +5442,24 @@ extern "C" fn step(view: *mut c_void) {
         return;
     };
     if let Some(mut callback) = lock.request_frame_callback.take() {
-        let signal = match &lock.frame_source {
-            FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
+        let source = match &lock.frame_source {
+            FrameSource::DisplayLink(source) => source.as_ref(),
+            FrameSource::Metal(_) => lock.occluded_frames.as_ref(),
             _ => None,
         };
+        let signal = source.and_then(WindowFrameSource::take_signal);
         let (signal_at, signal_source) = signal.map_or(
             (None, FrameRequestSource::NativeCallback),
             |(at, source)| (Some(at), source),
         );
+        let interval = source
+            .and_then(WindowFrameSource::target_interval)
+            .unwrap_or_else(|| lock.renderer.refresh_interval());
+        let force_render = std::mem::take(&mut lock.force_next_frame);
+        let started = std::time::Instant::now();
         drop(lock);
         callback(RequestFrameOptions {
+            force_render,
             signal_at,
             signal_source,
             ..Default::default()
@@ -5424,6 +5470,7 @@ extern "C" fn step(view: *mut c_void) {
         lock.request_frame_callback = Some(callback);
         drop(lock);
         native_views::check_pointer_after_frame(&window_state);
+        crate::AppleDispatcher::finish_frame(started, interval);
     }
 }
 
@@ -5481,6 +5528,10 @@ fn metal_frame(
     lock.renderer
         .set_frame_target(update.targetPresentationTimestamp());
     let force_render = std::mem::take(&mut lock.force_next_frame);
+    let interval = metal_frames
+        .target_interval(update.targetPresentationTimestamp())
+        .unwrap_or_else(|| lock.renderer.refresh_interval());
+    let started = std::time::Instant::now();
     drop(lock);
     metal_frames.begin_frame();
     callback(RequestFrameOptions {
@@ -5500,6 +5551,7 @@ fn metal_frame(
     metal_frames.end_frame(used_drawable);
     drop(lock);
     native_views::check_pointer_after_frame(window_state);
+    crate::AppleDispatcher::finish_frame(started, interval);
 }
 
 fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
@@ -5514,9 +5566,15 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
+    let interval = frames
+        .target_interval()
+        .unwrap_or_else(|| lock.renderer.refresh_interval());
+    let force_render = std::mem::take(&mut lock.force_next_frame);
+    let started = std::time::Instant::now();
     drop(lock);
     frames.begin_frame();
     callback(RequestFrameOptions {
+        force_render,
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
@@ -5526,6 +5584,7 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     }
     frames.end_frame();
     native_views::check_pointer_after_frame(window_state);
+    crate::AppleDispatcher::finish_frame(started, interval);
 }
 
 /// Draws immediately after a key press instead of waiting up to a full refresh

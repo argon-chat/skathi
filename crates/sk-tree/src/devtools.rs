@@ -296,6 +296,7 @@ pub fn computed_styles(id: u32) -> Option<Vec<(&'static str, String)>> {
 
 /// The `--shading` effect each state of `id` resolved to, `base` first; `none` is left out.
 pub fn shading(id: u32) -> Vec<(&'static str, gpui::EffectSpec)> {
+    tree::flush_pending_style();
     tree::read_tree(|t| {
         t.node(id)
             .and_then(|n| n.computed.as_ref())
@@ -325,6 +326,7 @@ fn shading_states(cs: &sk_css::ComputedStates) -> Vec<(&'static str, gpui::Effec
 /// Elements in document order whose computed style paints a `--shading` effect in some state, or
 /// whose inline style declares one.
 pub fn shading_nodes() -> Vec<u32> {
+    tree::flush_pending_style();
     tree::read_tree(|t| {
         elements_in_document_order(t)
             .into_iter()
@@ -514,6 +516,36 @@ pub fn click(id: u32, x: f32, y: f32, button: f64, window: &mut Window, cx: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effects_follow_a_pressure_change_before_the_next_paint() {
+        let (id, other) = tree::with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("div");
+            let id = t.create_element(tag);
+            let other = t.create_element(tag);
+            t.insert(id, root, 0);
+            t.insert(other, root, 0);
+            t.set_class(other, "panel");
+            (id, other)
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            ".panel { --shading: frost(0.6) }
+             @media (currently-compute-pressure: critical) { div { --shading: none !important } }",
+        ));
+        set_inline_style(id, "--shading", Some(("noise(0.3)", false)));
+        crate::flush_changes();
+        assert_eq!(shading_nodes(), vec![id, other]);
+        let env = crate::env();
+        crate::set_env(sk_css::Env {
+            compute_pressure: sk_css::ComputePressure::Critical,
+            ..env
+        });
+        assert_eq!(shading_nodes(), vec![id]);
+        assert!(shading(id).is_empty());
+        crate::set_env(env);
+        assert_eq!(shading(id).len(), 1);
+    }
 
     /// `tag: 0` means "this node has no tag" — `create_text` and `create_anchor` both set it.
     #[test]

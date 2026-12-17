@@ -28,6 +28,7 @@ use crate::tree::{self, Tree};
 use crate::{windows, EventPayload};
 
 thread_local! {
+    static REFUSED_BUILD: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
     static MODELS: RefCell<HashMap<u32, Rc<EditorShared>>> = RefCell::new(HashMap::new());
     static STATES: RefCell<HashMap<u32, gpui::Entity<EditorState>>> = RefCell::new(HashMap::new());
 }
@@ -883,9 +884,39 @@ unsafe fn dom_rect(g: *mut c_void, b: gpui::Bounds<gpui::Pixels>) -> u64 {
 /// Lines past this many are answered from their estimated boxes rather than laid out for a read.
 const LAY_OUT_FOR_READ: usize = 512;
 
+fn force_geometry() {
+    let build = crate::render::build_count();
+    crate::sync_layout_by(crate::perf::SyncCaller::Bounds);
+    if crate::render::build_count() == build {
+        REFUSED_BUILD.set(Some((build, crate::LOCAL_TREE_REVISION.get())));
+    }
+}
+
+fn may_force_geometry() -> bool {
+    !crate::in_input_dispatch()
+        && !crate::IN_SYNC_LAYOUT.get()
+        && (REFUSED_BUILD.get()
+            != Some((
+                crate::render::build_count(),
+                crate::LOCAL_TREE_REVISION.get(),
+            ))
+            || crate::VIEWPORT_LAYOUT_PENDING.get()
+            || tree::read_tree(|tree| tree.is_dirty()))
+}
+
+fn geometry_for_read(shared: &EditorShared) -> std::cell::Ref<'_, sk_elements::editor::Geometry> {
+    if crate::layout_owed() && may_force_geometry() {
+        force_geometry();
+    }
+    shared.geometry.borrow()
+}
+
 /// Before a geometry read about lines off screen: lays them out in a frame drawn now, as a
 /// browser's forced reflow does. Long spans keep their estimates.
 fn lay_out_for_read(id: u32, shared: &EditorShared, lines: std::ops::Range<usize>) {
+    if crate::in_input_dispatch() || crate::IN_SYNC_LAYOUT.get() {
+        return;
+    }
     {
         let mut g = shared.geometry.borrow_mut();
         if !g.is_shown() || lines.len() > LAY_OUT_FOR_READ || !g.request(lines) {
@@ -893,7 +924,7 @@ fn lay_out_for_read(id: u32, shared: &EditorShared, lines: std::ops::Range<usize
         }
     }
     repaint(id);
-    crate::sync_layout();
+    force_geometry();
 }
 
 /// A content rectangle in window coordinates, as `getBoundingClientRect()` reports.
@@ -911,7 +942,7 @@ host_fn!(fn rects_for(g, args) {
         let (Ok(from), Ok(to)) = (position(g, args.arg(0).0), position(g, args.arg(1).0)) else {
             return UNDEF;
         };
-        let lines = shared.geometry.borrow().lines_of(from.min(to), to.max(from));
+        let lines = geometry_for_read(&shared).lines_of(from.min(to), to.max(from));
         lay_out_for_read(id, &shared, lines);
         let geometry = shared.geometry.borrow();
         let rects: Vec<_> = geometry
@@ -932,7 +963,7 @@ host_fn!(fn caret_rect(g, args) {
     unsafe {
         let (id, shared) = editor_or_throw!(g, args.this().0);
         let head = shared.core.borrow().selection().head;
-        let lines = shared.geometry.borrow().lines_of(head, head);
+        let lines = geometry_for_read(&shared).lines_of(head, head);
         lay_out_for_read(id, &shared, lines);
         let geometry = shared.geometry.borrow();
         let b = geometry
@@ -952,7 +983,7 @@ host_fn!(fn position_at(g, args) {
         };
         let p = gpui::point(gpui::px(x as f32), gpui::px(y as f32));
         let line = {
-            let geometry = shared.geometry.borrow();
+            let geometry = geometry_for_read(&shared);
             geometry.client_to_content(p).map(|c| geometry.line_at_y(c.y))
         };
         if let Some(n) = line {
@@ -1067,4 +1098,68 @@ host_fn!(fn install_on(g, args) {
 
 pub(crate) fn install(rt: &JsRuntime) {
     rt.register("__sk_editor_install", 1, install_on as *const c_void);
+}
+
+#[test]
+fn editor_reads_retry_a_refused_draw_only_after_a_change() {
+    thread_local! {
+        static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    crate::set_sync_layout(|| CALLS.set(CALLS.get() + 1));
+    let shared = EditorShared::new();
+    let node = tree::with_tree(|tree| tree.create_root());
+    for name in ["first", "second"] {
+        tree::with_tree(|tree| tree.set_class(node, name));
+        for _ in 0..100 {
+            drop(geometry_for_read(&shared));
+        }
+    }
+    assert_eq!(CALLS.get(), 2);
+    assert!(crate::layout_owed());
+}
+
+#[test]
+fn a_flush_on_another_thread_does_not_retry_a_refused_draw() {
+    crate::set_sync_layout(|| {});
+    let shared = EditorShared::new();
+    tree::with_tree(|tree| {
+        let root = tree.create_root();
+        tree.set_class(root, "first");
+    });
+    drop(geometry_for_read(&shared));
+    std::thread::spawn(|| {
+        tree::with_tree(|tree| {
+            let root = tree.create_root();
+            tree.set_class(root, "other");
+        });
+        assert!(crate::flush_changes());
+    })
+    .join()
+    .unwrap();
+    assert!(crate::layout_owed());
+    assert!(!may_force_geometry());
+}
+
+#[test]
+fn editor_retries_after_a_wrapping_change_flushed_without_a_build() {
+    let shared = EditorShared::new();
+    tree::set_stylesheet(".narrow { width: 80px }".into());
+    let node = tree::with_tree(|t| {
+        let root = t.create_root();
+        let tag = t.intern("sk-editor");
+        let node = t.create_element(tag);
+        t.insert(node, root, 0);
+        node
+    });
+    crate::set_sync_layout(|| {});
+    drop(geometry_for_read(&shared));
+    let before = crate::render::build_count();
+    tree::with_tree(|t| t.set_class(node, "narrow"));
+    assert!(crate::flush_changes());
+    assert_eq!(before, crate::render::build_count());
+    assert!(!tree::read_tree(|tree| tree.is_dirty()));
+    crate::set_sync_layout(crate::render::note_build);
+    drop(geometry_for_read(&shared));
+    assert_eq!(crate::render::build_count(), before + 1);
+    assert!(!crate::layout_owed());
 }

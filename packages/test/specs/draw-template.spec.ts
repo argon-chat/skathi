@@ -14,11 +14,11 @@ const dir = mkdtempSync(join(WORK_DIR, "draw-template-"));
 const profile = `sk-test-${basename(dir)}`;
 create(dir, { name: "Drawing", template: "draw" });
 const entry = relative(REPO, join(dir, "src/main.ts")).replaceAll("\\", "/");
-const host = () =>
+const host = (height = 700) =>
   launch({
     app: entry,
     label: "draw-template",
-    window: [1000, 700],
+    window: [1000, height],
     env: { SK_APP_NAME: profile },
   });
 let app!: SkApp;
@@ -39,7 +39,7 @@ afterAll(async () => {
   }
 });
 
-async function crashAndRestart() {
+async function crashAndRestart(height = 700) {
   const pid = app.pid;
   await app.close();
   const deadline = Date.now() + 8_000;
@@ -52,7 +52,7 @@ async function crashAndRestart() {
     if (Date.now() >= deadline) throw new Error(`Host ${pid} survived the forced shutdown.`);
     await Bun.sleep(50);
   }
-  app = await host();
+  app = await host(height);
 }
 
 /** The editor, whatever a failed test or attempt left behind: a host that is gone, an open replay. */
@@ -550,16 +550,49 @@ describe.if(RUNS)("the draw template", () => {
     await line(300, 500, 400, 500);
     await attrIs("strokes", "0");
     const fitSeconds = 3;
-    await app.eval(`{
-      const start = performance.now();
-      globalThis.__fitElapsed = 0;
-      window.__draw.play({fitTo: ${fitSeconds}, hideUi: true}).then(() => globalThis.__fitElapsed = performance.now() - start);
-    }`);
-    const elapsed = await until(
-      async () => Number(await app.eval("globalThis.__fitElapsed || 0")),
-      (v) => v > 0,
-    );
-    expect(Math.abs(elapsed - fitSeconds * 1000)).toBeLessThan(500);
+    const target = fitSeconds * 1000;
+    // Keep real animation frames, but give playback frames immediately before and at the deadline.
+    try {
+      await app.eval(`{
+        const native = performance.now;
+        const descriptor = Object.getOwnPropertyDescriptor(performance, "now");
+        globalThis.__restoreClock = () => {
+          if (descriptor) Object.defineProperty(performance, "now", descriptor);
+          else delete performance.now;
+          return performance.now === native;
+        };
+        const start = Math.ceil(performance.now());
+        let elapsed = 0, finished = false;
+        performance.now = () => start + elapsed;
+        globalThis.__fitEnd = "";
+        // Register before play so each tick sees the new time, including the first one.
+        requestAnimationFrame(() => {
+          elapsed = ${target - 1};
+          requestAnimationFrame(() => {
+            const early = finished;
+            elapsed = ${target};
+            requestAnimationFrame(() => {
+              globalThis.__fitEnd = early ? "early" : finished ? "on time" : "late";
+            });
+          });
+        });
+        window.__draw.play({fitTo: ${fitSeconds}, hideUi: true}).then(() => { finished = true; });
+      }`);
+      const end = await until(
+        async () => String(await app.eval("globalThis.__fitEnd")),
+        (value) => value !== "",
+      );
+      expect(end).toBe("on time");
+    } finally {
+      expect(
+        await app.eval(`(() => {
+          const restored = globalThis.__restoreClock();
+          delete globalThis.__restoreClock;
+          delete globalThis.__fitEnd;
+          return restored;
+        })()`),
+      ).toBe(true);
+    }
     await attrIs("strokes", "11");
     await press("Escape");
     await app.eval(`window.__draw.seek(${duration * 0.45})`);
@@ -589,7 +622,7 @@ describe.if(RUNS)("the draw template", () => {
     await click("#new-drawing");
     await attrIs("strokes", "0");
     await click("#recording");
-    await click("#record-new");
+    if ((await attr("recording")) === "stopped") await click("#record-new");
     await click("#record-start");
     await attrIs("recording", "recording");
     await press("p");
@@ -615,6 +648,7 @@ describe.if(RUNS)("the draw template", () => {
     }, Boolean);
     // No pointerup and no window.close(). Only the incremental journal can supply this stroke.
     await attrIs("strokes", "1");
+    const viewport = Number(await app.eval("innerHeight"));
     await crashAndRestart();
     await attrIs("recording", "recording");
     await attrIs("strokes", "2");
@@ -626,8 +660,21 @@ describe.if(RUNS)("the draw template", () => {
       ],
       [true, true],
     );
-    await crashAndRestart();
+    await crashAndRestart(660);
     await attrIs("strokes", "2");
+    await attrIs("ready", "true");
+    await app.eval(`resizeBy(0, ${viewport} - innerHeight); true`);
+    await until(
+      async () => Number(await app.eval("innerHeight")),
+      (height) => height === viewport,
+    );
+    await inkIs(
+      [
+        [390, 240],
+        [390, 370],
+      ],
+      [true, true],
+    );
     await app.expectNoErrors();
   }, 60_000);
 });

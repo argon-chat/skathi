@@ -5,7 +5,10 @@ import { launch, WINDOWS } from "../src/index";
 test.if(WINDOWS)(
   "closed menu HWNDs stay hidden, reopen with new content, and expire when idle",
   async () => {
-    const app = await launch({ app: "packages/test/fixtures/context-menu/src/main.ts", label: "menu-reuse" });
+    const app = await launch({
+      app: "packages/test/fixtures/context-menu/src/main.ts",
+      label: "menu-reuse",
+    });
     const user32 = dlopen("user32.dll", {
       GetWindow: { args: [FFIType.u64, FFIType.u32], returns: FFIType.u64 },
       IsWindow: { args: [FFIType.u64], returns: FFIType.bool },

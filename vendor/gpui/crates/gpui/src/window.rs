@@ -382,10 +382,14 @@ pub(crate) fn draw_in_progress() -> bool {
 }
 
 /// A frame's callbacks or draw can close its window, leaving nothing to present or schedule.
-fn window_closed(cx: &crate::AsyncApp, id: WindowId) -> bool {
+fn window_unavailable(cx: &crate::AsyncApp, id: WindowId) -> bool {
     cx.app
         .upgrade()
-        .is_some_and(|app| !app.is_borrowed() && !app.borrow().windows.contains_key(id))
+        .is_none_or(|app| app.is_borrowed() || !app.borrow().windows.contains_key(id))
+}
+
+async fn window_available(cx: &crate::AsyncApp, id: WindowId) -> bool {
+    cx.available().await && !window_unavailable(cx, id)
 }
 
 /// vue-native fork: how a window's frame request went, for an embedder's frame meter.
@@ -2071,6 +2075,67 @@ impl WindowGlyphCache {
     }
 }
 
+/// Native hover is suspended while a live connection drives this window or its popups.
+#[derive(Clone, Default)]
+pub struct PointerControl(Rc<RefCell<(u64, Weak<()>)>>);
+
+static POINTER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl PartialEq for PointerControl {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl PointerControl {
+    /// A one-shot HTTP command has no persistent connection.
+    pub fn drive(&self, connection: Weak<()>) {
+        if connection.strong_count() != 0 {
+            self.0
+                .replace((POINTER_GENERATION.load(SeqCst), connection));
+        }
+    }
+
+    /// Relinquish this connection's pointer without disconnecting.
+    pub fn release(&self, connection: &Weak<()>) {
+        if self.0.borrow().1.ptr_eq(connection) {
+            self.0.take();
+        }
+    }
+
+    /// Revoke all connections when the listener is stopped.
+    pub fn revoke_all() {
+        POINTER_GENERATION.fetch_add(1, SeqCst);
+    }
+
+    /// Whether native input would displace a scripted pointer.
+    pub fn driven(&self) -> bool {
+        let state = self.0.borrow();
+        state.1.strong_count() != 0 && state.0 == POINTER_GENERATION.load(SeqCst)
+    }
+}
+
+#[test]
+fn scripted_pointer_belongs_to_a_connection_and_its_window_group() {
+    let owner = PointerControl::default();
+    let popup = owner.clone();
+    let other = PointerControl::default();
+    let first = Arc::new(());
+    let second = Arc::new(());
+    owner.drive(Arc::downgrade(&first));
+    assert!(popup.driven());
+    assert!(!other.driven());
+    popup.drive(Arc::downgrade(&second));
+    owner.release(&Arc::downgrade(&first));
+    assert!(owner.driven());
+    drop(second);
+    assert!(!popup.driven());
+    popup.drive(Arc::downgrade(&first));
+    assert!(owner.driven());
+    owner.release(&Arc::downgrade(&first));
+    assert!(!popup.driven());
+}
+
 /// Group opacity nests no deeper than this; every renderer draws an isolated layer nested
 /// eight deep inline, without its composite, and a mask takes one more.
 const VN_GROUP_OPACITY_MAX_DEPTH: usize = 6;
@@ -2233,6 +2298,7 @@ pub struct Window {
     active: Rc<Cell<bool>>,
     /// vue-native fork: [`Window::set_assume_active`].
     assume_active: bool,
+    pointer_control: PointerControl,
     visibility: WindowVisibility,
     pub(crate) visibility_observers:
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
@@ -2646,8 +2712,11 @@ fn report_bounds_changed(
     cx.foreground_executor()
         .clone()
         .spawn(async move {
+            let live = window_available(&cx, handle.window_id()).await;
             deferred.set(false);
-            // Fails only when the window closed meanwhile; then there is nothing to report.
+            if !live {
+                return;
+            }
             handle
                 .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
                 .ok();
@@ -2851,6 +2920,9 @@ impl Window {
             cx.foreground_executor()
                 .spawn(async move {
                     while activation_receiver.recv().await.is_ok() {
+                        if !window_available(&async_cx, handle.window_id()).await {
+                            break;
+                        }
                         handle
                             .update(&mut async_cx, |_, window, _| window.refresh())
                             .with_context(|| {
@@ -2868,6 +2940,9 @@ impl Window {
             cx.foreground_executor()
                 .spawn(async move {
                     while deactivation_receiver.recv().await.is_ok() {
+                        if !window_available(&async_cx, handle.window_id()).await {
+                            break;
+                        }
                         handle
                             .update(&mut async_cx, |_, window, _| window.refresh())
                             .with_context(|| {
@@ -2885,6 +2960,9 @@ impl Window {
             cx.foreground_executor()
                 .spawn(async move {
                     while let Ok(request) = action_receiver.recv().await {
+                        if !window_available(&async_cx, handle.window_id()).await {
+                            break;
+                        }
                         handle
                             .update(&mut async_cx, |_, window, cx| {
                                 window.handle_a11y_action(request, cx);
@@ -2908,6 +2986,9 @@ impl Window {
                 // Native destruction can re-enter while the app is borrowed.
                 // Schedule both operations without borrowing the app here.
                 cx.spawn(async move |cx| {
+                    if !cx.available().await {
+                        return;
+                    }
                     cx.update(|cx| {
                         // App-driven closure may already have removed the window.
                         if cx.windows.contains_key(window_id) {
@@ -2983,6 +3064,9 @@ impl Window {
                     deferred_force_render |= request_frame_options.force_render;
                     #[cfg(feature = "profiler")]
                     profiler::journal::record_reentrant_frame_skipped(window_id, Instant::now());
+                    return;
+                }
+                if window_unavailable(&cx, handle.window_id()) {
                     return;
                 }
                 // Take the deferred flag first: `||` short-circuits, and leaving
@@ -3118,7 +3202,7 @@ impl Window {
                             )
                         })
                         .log_err();
-                    if window_closed(&cx, handle.window_id()) {
+                    if window_unavailable(&cx, handle.window_id()) {
                         return;
                     }
                 }
@@ -3165,7 +3249,7 @@ impl Window {
                         })
                         .log_err();
                 }
-                if window_closed(&cx, handle.window_id()) {
+                if window_unavailable(&cx, handle.window_id()) {
                     return;
                 }
 
@@ -3267,6 +3351,9 @@ impl Window {
                 // synchronously invoke this callback while App is already borrowed.
                 foreground_executor
                     .spawn(async move {
+                        if !window_available(&cx, handle.window_id()).await {
+                            return;
+                        }
                         handle
                             .update(&mut cx, |_, window, cx| window.appearance_changed(cx))
                             .with_context(|| {
@@ -3351,6 +3438,9 @@ impl Window {
             move |active| {
                 handle
                     .update(&mut cx, |_, window, cx| {
+                        if window.pointer_control.driven() {
+                            return;
+                        }
                         window.hovered.set(active);
                         let was_inside = std::mem::replace(&mut window.pointer_inside, active);
                         window
@@ -3386,11 +3476,8 @@ impl Window {
                         cx.foreground_executor()
                             .clone()
                             .spawn(async move {
-                                // A native modal loop can pump the executor before the App borrow ends.
-                                while cx.app.upgrade().is_some_and(|app| app.is_borrowed()) {
-                                    cx.background_executor()
-                                        .timer(Duration::from_millis(16))
-                                        .await;
+                                if !window_available(&cx, handle.window_id()).await {
+                                    return;
                                 }
                                 let _ = handle.update(&mut cx, |_, window, cx| {
                                     window.dispatch_cancelled_releases(&pending, cx);
@@ -3403,6 +3490,11 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.dispatch_cancelled_releases(&deferred_releases, cx);
+                        if window.pointer_control.driven()
+                            && matches!(&event, PlatformInput::MouseMove(_) | PlatformInput::MouseExited(_) | PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_) | PlatformInput::Scroll(_))
+                        {
+                            return DispatchEventResult::default();
+                        }
                         // Desktop hover can reach a background test window between a scripted
                         // Tab and its next paint. Scripted pointer input goes straight to dispatch_event.
                         if window.assume_active
@@ -3636,6 +3728,7 @@ impl Window {
             button_layout_observers: SingleSubscriberSet::new(),
             active,
             assume_active: false,
+            pointer_control: PointerControl::default(),
             visibility,
             visibility_observers: SingleSubscriberSet::new(),
             vn_effect_pointer: VnEffectPointer::new(hovered.get()),
@@ -4637,6 +4730,9 @@ impl Window {
 
         let window = self.handle;
         cx.defer(move |cx| {
+            if !cx.windows.contains_key(window.window_id()) {
+                return;
+            }
             window
                 .update(cx, |_, window, cx| {
                     let node_id = window.focus_node_id_in_rendered_frame(focus_id);
@@ -4903,7 +4999,9 @@ impl Window {
         }
         self.viewport_size = self.platform_window.content_size();
         cx.sync_window_update_display(self);
-        self.mouse_position = self.platform_window.mouse_position();
+        if !self.pointer_control.driven() {
+            self.mouse_position = self.platform_window.mouse_position();
+        }
 
         self.refresh();
 
@@ -10709,6 +10807,20 @@ impl Window {
         self.vn_key_event_seq
     }
 
+    /// The pointer shared by a window and its popups.
+    pub fn vn_pointer_control(&self) -> &PointerControl {
+        &self.pointer_control
+    }
+
+    /// Use the owner's pointer for a popup, including subsequent sessions.
+    pub fn vn_share_pointer(&mut self, control: &PointerControl) {
+        self.pointer_control = control.clone();
+        if control.driven() {
+            self.pointer_inside = false;
+            self.mouse_position = point(px(-1.), px(-1.));
+        }
+    }
+
     /// vue-native fork: is the pointer in this window? `false` once it has
     /// left (a `MouseExited`, the end of a file drag over it), `true` again at
     /// the next pointer event here. [`Window::mouse_position`] keeps the last
@@ -14021,24 +14133,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_a_window_closed_by_its_own_frame_logs_no_error(cx: &mut TestAppContext) {
-        struct Errors;
-        thread_local!(static ERRORS: Cell<usize> = const { Cell::new(0) });
-        impl log::Log for Errors {
-            fn enabled(&self, metadata: &log::Metadata) -> bool {
-                metadata.level() == log::Level::Error
-            }
-            fn log(&self, record: &log::Record) {
-                if self.enabled(record.metadata()) {
-                    ERRORS.with(|errors| errors.set(errors.get() + 1));
-                }
-            }
-            fn flush(&self) {}
-        }
-        if log::set_logger(&Errors).is_ok() {
-            log::set_max_level(log::LevelFilter::Error);
-        }
+    fn nested_modal_loop_defers_callbacks_until_the_last_borrow_ends(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        let platform = cx.test_window(window.into());
+        let before = crate::support::LOGGED_ERRORS.get();
+        let app = cx.app.clone();
+        let outer = app.borrow();
+        let inner = app.borrow();
+        platform.simulate_decorations_change(crate::Decorations::Client {
+            tiling: Default::default(),
+        });
+        platform.simulate_close();
+        cx.run_until_parked();
+        drop(inner);
+        cx.run_until_parked();
+        assert!(outer.windows.contains_key(window.window_id()));
+        drop(outer);
+        cx.run_until_parked();
+        assert!(!app.borrow().windows.contains_key(window.window_id()));
+        assert_eq!(crate::support::LOGGED_ERRORS.get(), before);
+    }
 
+    #[gpui::test]
+    fn test_a_window_closed_by_its_own_frame_logs_no_error(cx: &mut TestAppContext) {
+        use crate::support::LOGGED_ERRORS;
         let window = cx.add_window(|_, _| EmptyView);
         let platform_window = cx.test_window(window.into());
         window
@@ -14047,13 +14165,17 @@ mod tests {
                 window.on_next_frame(|window, _| window.remove_window());
             })
             .expect("window exists");
-        let before = ERRORS.with(Cell::get);
+        let before = LOGGED_ERRORS.get();
+        platform_window.simulate_decorations_change(crate::Decorations::Client {
+            tiling: Default::default(),
+        });
         platform_window.simulate_frame_request(RequestFrameOptions {
             require_presentation: true,
             ..Default::default()
         });
         assert!(!cx.app.borrow().windows.contains_key(window.window_id()));
-        assert_eq!(ERRORS.with(Cell::get), before);
+        cx.run_until_parked();
+        assert_eq!(LOGGED_ERRORS.get(), before);
     }
 
     #[cfg(feature = "profiler")]
@@ -17782,6 +17904,43 @@ mod vn_assume_active_tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().track_focus(&self.handle)
         }
+    }
+
+    #[gpui::test]
+    fn desktop_hover_resumes_after_the_pointer_client_disconnects(cx: &mut TestAppContext) {
+        use std::sync::Arc;
+        let handle: crate::AnyWindowHandle = cx
+            .open_window(size(px(200.), px(200.)), |_, _| EmptyView)
+            .into();
+        let mut platform = cx.test_window(handle);
+        let motion = |x| {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(x), px(40.)),
+                ..Default::default()
+            })
+        };
+        let client = Arc::new(());
+        handle
+            .update(cx, |_, window, cx| {
+                window.vn_pointer_control().drive(Arc::downgrade(&client));
+                window.dispatch_event(motion(20.), cx);
+            })
+            .unwrap();
+        platform.simulate_input(motion(80.));
+        platform.simulate_hover_status_change(false);
+        handle
+            .update(cx, |_, window, _| {
+                assert!(window.vn_pointer_inside());
+                assert_eq!(window.mouse_position().x, px(20.));
+            })
+            .unwrap();
+        drop(client);
+        platform.simulate_input(motion(90.));
+        handle
+            .update(cx, |_, window, _| {
+                assert_eq!(window.mouse_position().x, px(90.));
+            })
+            .unwrap();
     }
 
     #[gpui::test]

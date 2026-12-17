@@ -10,6 +10,7 @@ pub(super) struct PlayerChrome {
     pub(super) button_opacity: Option<f32>,
     /// AppKit owns the window from will-enter until did-exit (including cancelled transitions).
     pub(super) fullscreen: bool,
+    pub(super) pending_toggle: Option<Rc<()>>,
     /// The requested windowed level. Sheets and popups keep their own native roles.
     pub(super) windowed_level: Option<NSInteger>,
     /// An attached window with an explicit level stays at least as high as its parent.
@@ -558,6 +559,12 @@ pub(super) fn toggle_fullscreen(state: &Rc<Mutex<MacWindowState>>, fade: bool) {
                 (s.native_window, s.player_chrome.windowed_behavior)
             };
             let window = unsafe { &*raw.cast::<NSWindow>() };
+            let target = !state.lock().is_fullscreen();
+            if window.isMiniaturized() {
+                finish_fullscreen(&state, !target);
+                report_fullscreen_to(&state, gpui::WindowFullscreenTransition::Cancelled(target));
+                return;
+            }
             if let Some(behavior) = behavior {
                 let auxiliary = NSWindowCollectionBehavior::CanJoinAllSpaces
                     | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -588,9 +595,42 @@ pub(super) fn toggle_fullscreen(state: &Rc<Mutex<MacWindowState>>, fade: bool) {
                     let _: () = msg_send![class!(CATransaction), flush];
                 }
             }
+            let request = Rc::new(());
+            state.lock().player_chrome.pending_toggle = Some(request.clone());
             unsafe {
                 let _: () = msg_send![raw, toggleFullScreen: ptr::null_mut::<AnyObject>()];
             }
+            // AppKit may decline the request without sending any delegate notification.
+            let timer = {
+                let s = state.lock();
+                if s.player_chrome.pending_toggle.is_none() {
+                    return;
+                }
+                s.background_executor.timer(Duration::from_secs(1))
+            };
+            timer.await;
+            let fullscreen = {
+                let s = state.lock();
+                if s.closed.load(Ordering::Acquire)
+                    || !s
+                        .player_chrome
+                        .pending_toggle
+                        .as_ref()
+                        .is_some_and(|id| Rc::ptr_eq(id, &request))
+                {
+                    return;
+                }
+                s.is_fullscreen()
+            };
+            finish_fullscreen(&state, fullscreen);
+            report_fullscreen_to(
+                &state,
+                if fullscreen == target {
+                    gpui::WindowFullscreenTransition::Did(target)
+                } else {
+                    gpui::WindowFullscreenTransition::Cancelled(target)
+                },
+            );
         })
         .detach();
 }

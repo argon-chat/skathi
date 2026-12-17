@@ -265,6 +265,15 @@ impl DisplayLinkFrames {
         self.demand.can_draw_early()
     }
 
+    /// The two presentation targets straddling this tick, even after skipped callbacks.
+    pub fn target_interval(&self) -> Option<std::time::Duration> {
+        let link = self.link.borrow();
+        let delta = link.link.targetTimestamp() - link.link.timestamp();
+        (0.001..=0.1)
+            .contains(&delta)
+            .then(|| std::time::Duration::from_secs_f64(delta))
+    }
+
     pub fn begin_frame(&self) {
         self.demand.begin_frame();
     }

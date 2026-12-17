@@ -1125,7 +1125,20 @@ impl WaylandWindowStatePtr {
         // timer owned the render-loop wakeup.
         self.state.borrow_mut().pending_frame_callback = None;
         if self.frame_loop.get() == FrameLoop::AwaitingCallback {
+            let start = Instant::now();
+            let period = self
+                .state
+                .borrow()
+                .display
+                .as_ref()
+                .and_then(|(_, output)| output.refresh_interval)
+                .unwrap_or(Duration::from_micros(16_667));
             self.frame(signal_at, FrameRequestSource::NativeCallback);
+            if start.elapsed() >= period {
+                let client = self.state.borrow().client.get_client();
+                let ready = client.borrow().common.borrow().ready.clone();
+                ready.run_turn();
+            }
         }
     }
 

@@ -112,6 +112,10 @@ async function socket(port: number): Promise<Report["network"]> {
 
 self.onmessage = async (event) => {
   const ask = event.data;
+  if (ask.kind === "echo") {
+    self.postMessage({ echo: (await socket(ask.port)).echo });
+    return;
+  }
   if (ask.kind === "listen") {
     const heard: string[] = [];
     for (const type of ["change", "online", "offline"]) network.addEventListener(type, () => heard.push(type));

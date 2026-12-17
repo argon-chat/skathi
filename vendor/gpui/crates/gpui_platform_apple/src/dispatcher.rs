@@ -19,7 +19,60 @@ use std::{ffi::c_void, ptr::NonNull, time::Duration};
 
 pub struct AppleDispatcher;
 
+#[cfg(target_os = "macos")]
+mod foreground {
+    use super::*;
+    use std::{collections::VecDeque, sync::Mutex};
+
+    struct Ready {
+        tasks: VecDeque<RunnableVariant>,
+        posted: bool,
+    }
+
+    static READY: Mutex<Ready> = Mutex::new(Ready {
+        tasks: VecDeque::new(),
+        posted: false,
+    });
+
+    pub(super) fn enqueue(task: RunnableVariant) {
+        let mut ready = READY.lock().unwrap();
+        ready.tasks.push_back(task);
+        if !ready.posted {
+            ready.posted = true;
+            DispatchQueue::main().exec_async(dispatch);
+        }
+    }
+
+    fn dispatch() {
+        let task = {
+            let mut ready = READY.lock().unwrap();
+            let task = ready.tasks.pop_front();
+            ready.posted = !ready.tasks.is_empty();
+            if ready.posted {
+                DispatchQueue::main().exec_async(dispatch);
+            }
+            task
+        };
+        if let Some(task) = task {
+            gpui::queue::run_foreground_task(task);
+        }
+    }
+
+    pub(super) fn drain() {
+        gpui::queue::run_foreground_turn(|| READY.lock().unwrap().tasks.pop_front());
+    }
+}
+
 impl AppleDispatcher {
+    /// Give ready tasks up to 2 ms only after a frame used its display interval.
+    #[cfg(target_os = "macos")]
+    pub fn finish_frame(started: std::time::Instant, interval: Duration) {
+        if started.elapsed() >= interval {
+            assert!(NSThread::isMainThread_class());
+            foreground::drain();
+        }
+    }
+
     pub fn new() -> Self {
         Self
     }
@@ -49,9 +102,11 @@ impl PlatformDispatcher for AppleDispatcher {
     }
 
     fn dispatch_on_main_thread(&self, runnable: RunnableVariant, _priority: Priority) {
-        let context = runnable.into_raw().as_ptr() as *mut c_void;
+        #[cfg(target_os = "macos")]
+        foreground::enqueue(runnable);
+        #[cfg(not(target_os = "macos"))]
         unsafe {
-            DispatchQueue::main().exec_async_f(context, trampoline);
+            DispatchQueue::main().exec_async_f(runnable.into_raw().as_ptr().cast(), trampoline);
         }
     }
 

@@ -190,7 +190,7 @@ impl<T> Drop for PriorityQueueCalloopSender<T> {
 }
 
 pub struct PriorityQueueCalloopReceiver<T> {
-    receiver: PriorityQueueReceiver<T>,
+    pub(super) receiver: PriorityQueueReceiver<T>,
     source: calloop::ping::PingSource,
     ping: calloop::ping::Ping,
 }
