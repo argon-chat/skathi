@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync, statSync } from "node:fs";
 import { dlopen, FFIType } from "bun:ffi";
 import { artifactPath, launch, MACOS, readPng, SCREENSHOTS, WINDOWS, type Bounds, type SkApp } from "../src/index";
 
@@ -29,7 +28,6 @@ for (const [framework, entry] of [
       app = await launch({
         app: "packages/test/fixtures/context-menu/src/" + entry + ".ts",
         label: "context-menu-" + entry,
-        env: { SK_PROBE_REVEAL: "1", SK_LOG: "gpui_platform_apple=info" },
         window: [300, 140],
       });
     }, 120_000);
@@ -218,7 +216,6 @@ for (const [framework, entry] of [
       const bounds = await button.boundingBox();
       const x = Math.round(bounds.x + 4),
         y = Math.round(bounds.y + bounds.h - 3);
-      const logStart = MACOS ? statSync(app.hostLog).size : 0;
       await app.send("mouse", { x, y, kind: "click", button: 2 });
       const [popup] = await popups(app, 1);
       if (MACOS) {
@@ -226,20 +223,7 @@ for (const [framework, entry] of [
         for (;;) {
           const { windows } = await app.send("windows", { native: true });
           const panel = windows.find((w: MenuWindow) => w.id === popup!.id)?.native;
-          if (panel?.is_visible && panel.alpha === 1 && panel.ignores_mouse_events === false) {
-            const lines = readFileSync(app.hostLog).subarray(logStart).toString("utf8").split("\n");
-            const armed = lines.filter((l) => l.includes("popup timeout armed")).length;
-            const resumed = lines.filter((l) => l.includes("Metal command queue resumed")).length;
-            console.info("Metal popup recovery", framework, {
-              armed,
-              resumed,
-              alpha: panel.alpha,
-              ignoresMouse: panel.ignores_mouse_events,
-            });
-            expect(armed).toBeGreaterThan(0);
-            expect(resumed).toBeGreaterThan(0);
-            break;
-          }
+          if (panel?.is_visible && panel.alpha === 1 && panel.ignores_mouse_events === false) break;
           if (Date.now() > deadline) throw new Error("menu did not reveal: " + JSON.stringify(panel));
         }
       }

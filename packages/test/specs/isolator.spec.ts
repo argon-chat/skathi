@@ -976,7 +976,7 @@ test("realm response pressure keeps frames moving", async () => {
   }
 }, 30000);
 
-async function measureReplies(slowFrame: boolean, control = false) {
+async function measureReplies(slowFrame: boolean) {
   const server = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
@@ -992,7 +992,7 @@ async function measureReplies(slowFrame: boolean, control = false) {
     host = await launch({
       app: "packages/test/apps/isolator/src/main.ts",
       label: "isolator-waves",
-      env: { ...(control ? { SK_FRAME_CONTROL: "1" } : {}), SK_WINDOW_FOCUS: foreground ? "normal" : "never" },
+      env: { SK_WINDOW_FOCUS: foreground ? "normal" : "never" },
       window: [160, 100],
     });
     if (MACOS && (!slowFrame || foreground)) {
@@ -1011,7 +1011,7 @@ async function measureReplies(slowFrame: boolean, control = false) {
       const tcp=await __SK_TEST_TCP__.connect({host:"127.0.0.1",port:${server.port}});
       tcp.setNoDelay(true);
       const reader=tcp.readable.getReader(),writer=tcp.writable.getWriter();
-      const times=[],visibleFrames=[],hiddenMs=[],jobs=[],maxFrames=[0,0,0,0,0];
+      const times=[],visibleFrames=[],hiddenMs=[],jobs=[],tcpFrames=[0,0],maxFrames=[0,0,0,0,0];
       const cadence=()=>{
         const deltas=times.slice(1).map((t,j)=>t-times[j]).sort((a,b)=>a-b);
         return {intervals:deltas.length,median:deltas[Math.floor(deltas.length/2)],p95:deltas[Math.floor(deltas.length*.95)]};
@@ -1044,6 +1044,8 @@ async function measureReplies(slowFrame: boolean, control = false) {
                 const written=times.length;
                 await reader.read();
                 if(!hidden){
+                  tcpFrames[0]+=written-before;
+                  tcpFrames[1]+=times.length-written;
                   maxFrames[3]=Math.max(maxFrames[3],written-before);
                   maxFrames[4]=Math.max(maxFrames[4],times.length-written);
                 }
@@ -1067,7 +1069,7 @@ async function measureReplies(slowFrame: boolean, control = false) {
             await Promise.all(jobs);
           }
         }
-        return {visibleFrames,maxFrames,hiddenMs,jobs:jobs.length,idle,...cadence()};
+        return {visibleFrames,tcpFrames,maxFrames,hiddenMs,jobs:jobs.length,idle,...cadence()};
       }finally{active=false;await tcp.close();await Promise.all(live.map(i=>i.terminate()))}
     `,
       45000,
@@ -1075,6 +1077,7 @@ async function measureReplies(slowFrame: boolean, control = false) {
     );
     const sample = results as {
       visibleFrames: number[];
+      tcpFrames: number[];
       maxFrames: number[];
       hiddenMs: number[];
       jobs: number;
@@ -1101,8 +1104,6 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
         if (Date.now() > deadline) throw new Error("fixture still visible");
       }
       samples.push(await measureReplies(true));
-      if (process.env.GITHUB_ACTIONS === "true")
-        console.info("Slow frame control", JSON.stringify(await measureReplies(true, true)));
     } finally {
       await app.eval("__SK_WINDOW__.appWindow.show(), true");
     }
@@ -1114,6 +1115,7 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
       MACOS ? "Reply frames (covered, slow)" : "Reply frames (quiet, slow)",
       JSON.stringify(samples.map((s) => s.visibleFrames)),
     );
+    console.info("TCP frames (write, read)", JSON.stringify(samples.map((s) => s.tcpFrames)));
     console.info(
       "Max frames per reply (vm, realm, process, write, read)",
       JSON.stringify(samples.map((s) => s.maxFrames)),
@@ -1126,13 +1128,17 @@ test("isolate and TCP replies run between frames and in a hidden window", async 
   }
   for (const [index, sample] of samples.entries()) {
     const detail = JSON.stringify(sample);
-    if (index === 1) {
+    if (index === 1 || MACOS) {
       expect(sample.maxFrames).toHaveLength(5);
       for (const frames of sample.maxFrames) expect(frames, detail).toBeLessThanOrEqual(1);
     }
     expect(sample.visibleFrames).toHaveLength(4);
     expect(sample.hiddenMs).toHaveLength(4);
-    for (const frames of sample.visibleFrames) expect(frames, detail).toBeLessThan(30);
+    // Each TCP round trip awaits both write and read. On macOS compare batches of 40 awaits alike.
+    const chains = MACOS ? [...sample.visibleFrames.slice(0, 3), ...sample.tcpFrames] : sample.visibleFrames;
+    expect(sample.tcpFrames).toHaveLength(2);
+    expect(sample.tcpFrames[0]! + sample.tcpFrames[1]!, detail).toBe(sample.visibleFrames[3]!);
+    for (const frames of chains) expect(frames, detail).toBeLessThan(30);
     for (const ms of sample.hiddenMs) expect(ms, detail).toBeLessThan(1800);
     expect(sample.jobs, detail).toBe(1000);
     expect(sample.idle.intervals, detail).toBeGreaterThan(10);

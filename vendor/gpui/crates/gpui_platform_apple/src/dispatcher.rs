@@ -101,18 +101,7 @@ impl PlatformDispatcher for AppleDispatcher {
 
     fn dispatch_on_main_thread(&self, runnable: RunnableVariant, _priority: Priority) {
         #[cfg(target_os = "macos")]
-        {
-            static BASELINE: std::sync::LazyLock<bool> =
-                std::sync::LazyLock::new(|| std::env::var_os("SK_FRAME_CONTROL").is_some());
-            if *BASELINE {
-                unsafe {
-                    DispatchQueue::main()
-                        .exec_async_f(runnable.into_raw().as_ptr().cast(), trampoline);
-                }
-            } else {
-                foreground::enqueue(runnable);
-            }
-        }
+        foreground::enqueue(runnable);
         #[cfg(not(target_os = "macos"))]
         unsafe {
             DispatchQueue::main().exec_async_f(runnable.into_raw().as_ptr().cast(), trampoline);
