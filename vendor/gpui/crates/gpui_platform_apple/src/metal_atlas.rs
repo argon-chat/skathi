@@ -275,6 +275,7 @@ impl PlatformAtlas for MetalAtlas {
         };
         // The renderer's own queue, as in `write_bytes`: earlier reads of this tile, then the
         // copy, then the next draw.
+        state.backend.errors.check_capacity()?;
         let command = state
             .backend
             .command_queue
@@ -728,6 +729,7 @@ impl MetalAtlasTexture {
         .context("allocating atlas staging buffer")?;
         // commandBuffer (unlike commandBufferWithUnretainedReferences) retains
         // both staging and destination resources through GPU completion.
+        errors.check_capacity()?;
         let command = queue
             .commandBuffer()
             .context("creating atlas upload command buffer")?;

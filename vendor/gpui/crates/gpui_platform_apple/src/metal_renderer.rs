@@ -135,6 +135,8 @@ enum DisplayLinkMode {
 #[derive(Default)]
 pub(crate) struct CommandErrors {
     reported: Mutex<std::collections::BTreeSet<(String, isize)>>,
+    progress: Mutex<QueueProgress>,
+    released: parking_lot::Condvar,
     needs_probe: AtomicBool,
     retry: OnceLock<futures::channel::mpsc::UnboundedSender<()>>,
     faulted: Mutex<std::collections::BTreeSet<u32>>,
@@ -142,8 +144,73 @@ pub(crate) struct CommandErrors {
     window: bool,
 }
 
+const QUEUE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Default)]
+struct QueueProgress {
+    submitted: u64,
+    completed: u64,
+    watching: bool,
+}
+
 impl CommandErrors {
+    pub(crate) fn check_capacity(&self) -> Result<()> {
+        if self.device_lost.get().is_some() {
+            anyhow::bail!("Metal stopped drawing this window. Reopen it to resume.");
+        }
+        // newCommandQueue blocks on its 65th buffer. Leave room for a draw and its recovery fence.
+        let mut progress = self.progress.lock();
+        if progress.submitted - progress.completed >= 62 {
+            self.released
+                .wait_for(&mut progress, std::time::Duration::from_millis(16));
+            if progress.submitted - progress.completed >= 62 {
+                drop(progress);
+                self.request_probe();
+                anyhow::bail!("Metal queue is full. Retry after the window redraws.");
+            }
+        }
+        Ok(())
+    }
+
+    fn submitted(self: &Arc<Self>) {
+        if !self.window {
+            return;
+        }
+        let mut progress = self.progress.lock();
+        progress.submitted += 1;
+        if !progress.watching {
+            progress.watching = true;
+            self.watch(progress.submitted);
+        }
+    }
+
+    // A stalled queue may never call a completion handler. Arm just one timer per active queue.
+    fn watch(self: &Arc<Self>, target: u64) {
+        use dispatch2::{DispatchQueue, DispatchTime};
+        let weak = Arc::downgrade(self);
+        let when = DispatchTime::NOW.time(QUEUE_TIMEOUT.as_nanos() as i64);
+        let _ = DispatchQueue::main().after(when, move || {
+            if let Some(errors) = weak.upgrade() {
+                errors.check_progress(target);
+            }
+        });
+    }
+
+    fn check_progress(self: &Arc<Self>, target: u64) {
+        let mut progress = self.progress.lock();
+        if progress.completed < target {
+            progress.watching = false;
+            drop(progress);
+            self.request_probe();
+        } else if progress.completed < progress.submitted {
+            self.watch(progress.submitted);
+        } else {
+            progress.watching = false;
+        }
+    }
+
     pub(crate) fn observe(self: &Arc<Self>, command: &ProtocolObject<dyn MTLCommandBuffer>) {
+        self.submitted();
         let errors = self.clone();
         let done = RcBlock::new(
             move |command: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
@@ -156,6 +223,10 @@ impl CommandErrors {
     }
 
     fn completed(&self, command: &ProtocolObject<dyn MTLCommandBuffer>, effects: &[u32]) {
+        if self.window {
+            self.progress.lock().completed += 1;
+            self.released.notify_all();
+        }
         if command.status() != objc2_metal::MTLCommandBufferStatus::Error {
             return;
         }
@@ -195,6 +266,10 @@ impl CommandErrors {
             }
             _ => return,
         }
+        self.request_probe();
+    }
+
+    fn request_probe(&self) {
         if !self.needs_probe.swap(true, Ordering::AcqRel)
             && let Some(retry) = self.retry.get()
         {
@@ -254,7 +329,7 @@ pub struct MetalRenderer {
     /// vue-native: those whose outcome has not been reported yet.
     presented: Arc<Mutex<presented::Presents>>,
     errors: Arc<CommandErrors>,
-    last_recovery: Option<std::time::Instant>,
+    recoveries: [Option<std::time::Instant>; 2],
     probe: Option<QueueProbe>,
     disabled_effects: std::collections::BTreeSet<u32>,
     frame_effects: Vec<u32>,
@@ -331,6 +406,7 @@ impl MetalRenderer {
         // https://developer.apple.com/documentation/metal/managing-your-game-window-for-metal-in-macos
         layer.setOpaque(!transparent);
         layer.setMaximumDrawableCount(3);
+        layer.setAllowsNextDrawableTimeout(true);
         // Allow texture reading for visual tests and UI automation screenshots
         // (captures without ScreenCaptureKit). Only debug builds pay the
         // presentation cost, even when `test-support` is compiled in.
@@ -531,7 +607,7 @@ impl MetalRenderer {
             presents: 0,
             presented: Arc::default(),
             errors,
-            last_recovery: None,
+            recoveries: [None; 2],
             probe: None,
             disabled_effects: Default::default(),
             frame_effects: Vec::new(),
@@ -774,30 +850,36 @@ impl MetalRenderer {
         &mut self,
         size: Size<DevicePixels>,
         command: &ProtocolObject<dyn MTLCommandBuffer>,
-    ) -> bool {
-        let Some((expected, ready)) = &self.drawable_ready else {
-            return false;
-        };
+    ) -> Option<impl Fn() + use<>> {
+        let (expected, ready) = self.drawable_ready.as_ref()?;
         let Some(ready) = ready.upgrade().filter(|r| !r.load(Ordering::Acquire)) else {
             self.drawable_ready = None;
-            return false;
+            return None;
         };
         if *expected != size {
-            return false;
+            return None;
         }
+        // A reveal needs both a scheduled present and successful GPU completion, in either order.
+        let first = Arc::new(AtomicBool::new(false));
+        let acknowledge = move || {
+            if first.swap(true, Ordering::AcqRel) {
+                ready.store(true, Ordering::Release);
+            }
+        };
+        let completed = acknowledge.clone();
         let done = RcBlock::new(
             move |buffer: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                 // SAFETY: Metal passes this command buffer to its own completion handler.
                 if unsafe { buffer.as_ref() }.status()
                     == objc2_metal::MTLCommandBufferStatus::Completed
                 {
-                    ready.store(true, Ordering::Release);
+                    completed();
                 }
             },
         );
         // SAFETY: Metal copies the block, which owns its signal until completion.
         unsafe { command.addCompletedHandler(RcBlock::as_ptr(&done)) };
-        true
+        Some(acknowledge)
     }
 
     /// Nominal period for presentation feedback and the frame budget when the link has no timestamps.
@@ -871,7 +953,7 @@ impl MetalRenderer {
             match probe.completion.try_recv() {
                 Ok(true) => {}
                 Err(std::sync::mpsc::TryRecvError::Empty)
-                    if probe.sent.elapsed() < std::time::Duration::from_secs(5) =>
+                    if probe.sent.elapsed() < QUEUE_TIMEOUT =>
                 {
                     return None;
                 }
@@ -884,7 +966,12 @@ impl MetalRenderer {
             self.probe = None;
             // All failed frames ahead of this fence belong to one recovery attempt.
             self.errors.needs_probe.store(false, Ordering::Release);
-            for id in std::mem::take(&mut *self.errors.faulted.lock()) {
+            let faulted = std::mem::take(&mut *self.errors.faulted.lock());
+            if faulted.is_empty() {
+                self.recoveries.rotate_right(1);
+                self.recoveries[0] = Some(std::time::Instant::now());
+            }
+            for id in faulted {
                 if self.disabled_effects.insert(id) {
                     let app = gpui::app_effects();
                     let name = app
@@ -896,7 +983,6 @@ impl MetalRenderer {
                     ));
                 }
             }
-            self.last_recovery = Some(std::time::Instant::now());
             self.backdrop = Default::default();
             self.vn_layers = Default::default();
             self.warm_backdrop();
@@ -906,12 +992,14 @@ impl MetalRenderer {
             return Some(true);
         }
         if self.errors.faulted.lock().is_empty()
-            && self
-                .last_recovery
-                .is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(60))
+            && self.recoveries[1]
+                .is_some_and(|oldest| oldest.elapsed() < std::time::Duration::from_secs(60))
         {
+            backdrop::effects_advisory(
+                "Metal stopped drawing this window after repeated GPU failures. Simplify the CSS effects or custom shaders and reopen the window.",
+            );
             self.errors
-                .lose_device("repeated Metal command failures within one minute");
+                .lose_device("metal-recovery-limit: three GPU failures within one minute");
             return Some(false);
         }
         let Some(probe) = self.command_queue.commandBuffer() else {
@@ -1014,18 +1102,32 @@ impl MetalRenderer {
         };
         self.report_present(&layer, &drawable, &command_buffer, target);
         let reveal = self.signal_drawable_ready(viewport_size, &command_buffer);
-        if reveal && !self.presents_with_transaction {
+        if reveal.is_some() && !self.presents_with_transaction {
             layer.setPresentsWithTransaction(true);
         }
-        if self.presents_with_transaction || reveal {
+        if self.presents_with_transaction || reveal.is_some() {
+            let (send, scheduled) = std::sync::mpsc::sync_channel(1);
+            let block = RcBlock::new(
+                move |_: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                    let _ = send.try_send(());
+                },
+            );
+            // SAFETY: Metal copies the handler and it owns the sender.
+            unsafe { command_buffer.addScheduledHandler(RcBlock::as_ptr(&block)) };
             command_buffer.commit();
-            command_buffer.waitUntilScheduled();
-            drawable.present();
+            if scheduled.recv_timeout(self.refresh_interval()).is_ok() {
+                drawable.present();
+                if let Some(acknowledge) = &reveal {
+                    acknowledge();
+                }
+            } else if let Some(retry) = self.errors.retry.get() {
+                let _ = retry.unbounded_send(());
+            }
         } else {
             command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
             command_buffer.commit();
         }
-        if reveal && !self.presents_with_transaction {
+        if reveal.is_some() && !self.presents_with_transaction {
             layer.setPresentsWithTransaction(false);
         }
         self.submitted_target = link_target;
@@ -1138,6 +1240,7 @@ impl MetalRenderer {
         let atlas_frame = self.sprite_atlas.begin_frame();
         let frame_resources = Cell::new(Some((writer.finish(), surface_textures, atlas_frame)));
         let errors = self.errors.clone();
+        errors.submitted();
         let effects = mem::take(&mut self.frame_effects);
         let block = RcBlock::new(
             move |command: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
@@ -1252,8 +1355,19 @@ impl MetalRenderer {
             blit.endEncoding();
         }
 
+        let (send, completion) = std::sync::mpsc::sync_channel(1);
+        let done = RcBlock::new(
+            move |_: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                let _ = send.try_send(());
+            },
+        );
+        // SAFETY: A late completion only sees a disconnected channel.
+        unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&done)) };
         command_buffer.commit();
-        command_buffer.waitUntilCompleted();
+        if completion.recv_timeout(QUEUE_TIMEOUT).is_err() {
+            self.errors.request_probe();
+            anyhow::bail!("Metal readback timed out. Retry after the window redraws.");
+        }
         if let Some(error) = command_buffer.error() {
             anyhow::bail!("Metal offscreen render failed: {error}");
         }
@@ -1322,6 +1436,7 @@ impl MetalRenderer {
         viewport_size: Size<DevicePixels>,
         surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+        self.errors.check_capacity()?;
         let command_queue = self.command_queue.clone();
         let command_buffer = command_queue
             .commandBuffer()
@@ -2798,12 +2913,17 @@ mod tests {
             completion,
         });
         assert_eq!(renderer.poll_recovery(), None);
-        let err = renderer
-            .render_scene_to_image(&Scene::default(), size(DevicePixels(8), DevicePixels(8)))
-            .unwrap_err();
-        assert!(err.to_string().contains("recovery in progress"));
+        assert!(
+            renderer
+                .render_scene_to_image(&Scene::default(), size(DevicePixels(8), DevicePixels(8)))
+                .is_err()
+        );
         done.send(true)?;
         assert_eq!(renderer.poll_recovery(), Some(true));
+        let mut retries = renderer.recovery_requests();
+        renderer.errors.progress.lock().submitted = 1;
+        renderer.errors.check_progress(1);
+        retries.try_recv()?;
         let (_pending, completion) = std::sync::mpsc::sync_channel(1);
         renderer.probe = Some(QueueProbe {
             sent: std::time::Instant::now() - std::time::Duration::from_secs(6),
@@ -2811,6 +2931,43 @@ mod tests {
         });
         assert_eq!(renderer.poll_recovery(), Some(false));
         assert!(renderer.errors.device_lost.get().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_metal_errors_report_once_per_window_even_with_a_pending_probe() -> Result<()> {
+        use objc2_metal::MTLCommandBufferError as Code;
+        let mut reports = gpui::observe_metal_device_loss();
+        for code in [Code::AccessRevoked, Code::DeviceRemoved, Code::PageFault] {
+            let mut renderer = MetalRenderer::new_headless(Default::default())?;
+            renderer.errors = Arc::new(CommandErrors {
+                window: true,
+                ..Default::default()
+            });
+            renderer.errors.failed(Code::Timeout, &[], "timeout");
+            assert_eq!(renderer.poll_recovery(), None);
+            renderer.errors.failed(code, &[], "terminal");
+            renderer.errors.failed(code, &[], "later buffer");
+            assert_eq!(renderer.poll_recovery(), Some(false));
+            reports.try_recv()?;
+            assert!(reports.try_recv().is_err());
+        }
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        renderer.errors = Arc::new(CommandErrors {
+            window: true,
+            ..Default::default()
+        });
+        for _ in 0..2 {
+            renderer.errors.failed(Code::Internal, &[], "discarded");
+            assert_eq!(renderer.poll_recovery(), None);
+            finish_probe(&mut renderer)?;
+            assert!(reports.try_recv().is_err());
+        }
+        renderer.errors.failed(Code::Timeout, &[], "timeout");
+        assert_eq!(renderer.poll_recovery(), Some(false));
+        reports.try_recv()?;
+        assert_eq!(renderer.poll_recovery(), Some(false));
+        assert!(reports.try_recv().is_err());
         Ok(())
     }
 
@@ -2846,9 +3003,12 @@ mod tests {
         renderer
             .errors
             .failed(Code::Timeout, &[], "another timeout");
-        let err = renderer.render_scene_to_image(&scene, size).unwrap_err();
-        assert!(err.to_string().contains("Metal device lost"));
-        assert!(err.to_string().contains("repeated Metal command failures"));
+        assert_eq!(renderer.poll_recovery(), None);
+        finish_probe(&mut renderer)?;
+        renderer.render_scene_to_image(&scene, size)?;
+        renderer.errors.failed(Code::Timeout, &[], "third timeout");
+        assert!(renderer.render_scene_to_image(&scene, size).is_err());
+        assert!(renderer.errors.device_lost.get().is_some());
         assert_eq!(renderer.poll_recovery(), Some(false));
         Ok(())
     }

@@ -1533,22 +1533,20 @@ impl MacWindow {
                             let Some(mut lock) = live_state(&state) else {
                                 return;
                             };
-                            let ready = lock.renderer.poll_recovery();
-                            drop(lock);
-                            match ready {
+                            match lock.renderer.poll_recovery() {
                                 Some(false) => return,
                                 Some(true) => {
-                                    request_immediate_frame(
-                                        &state,
-                                        RequestFrameOptions {
-                                            force_render: true,
-                                            ..Default::default()
-                                        },
-                                    );
+                                    lock.force_next_frame = true;
+                                    match &lock.frame_source {
+                                        FrameSource::View(frames) => frames.wake(),
+                                        FrameSource::Metal(frames) => frames.wake(),
+                                        FrameSource::DisplayLink(_) => {}
+                                    }
                                     break;
                                 }
                                 None => {}
                             }
+                            drop(lock);
                             drop(state);
                             timer.timer(Duration::from_millis(16)).await;
                         }
@@ -5457,9 +5455,11 @@ extern "C" fn step(view: *mut c_void) {
         let interval = source
             .and_then(WindowFrameSource::target_interval)
             .unwrap_or_else(|| lock.renderer.refresh_interval());
+        let force_render = std::mem::take(&mut lock.force_next_frame);
         let started = std::time::Instant::now();
         drop(lock);
         callback(RequestFrameOptions {
+            force_render,
             signal_at,
             signal_source,
             ..Default::default()
@@ -5569,10 +5569,12 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let interval = frames
         .target_interval()
         .unwrap_or_else(|| lock.renderer.refresh_interval());
+    let force_render = std::mem::take(&mut lock.force_next_frame);
     let started = std::time::Instant::now();
     drop(lock);
     frames.begin_frame();
     callback(RequestFrameOptions {
+        force_render,
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
