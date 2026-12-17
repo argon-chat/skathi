@@ -1,7 +1,8 @@
-import { afterAll, expect, test } from "bun:test";
-import { launch, needs, type SkApp } from "../src/index";
+import { afterAll, expect } from "bun:test";
+import { launch, type SkApp } from "../src/index";
+import { requires, webgpu } from "./_capabilities";
 
-const WEBGPU = await needs("webgpu");
+const test = requires(await webgpu());
 const T = 60_000;
 
 const apps: SkApp[] = [];
@@ -9,7 +10,7 @@ afterAll(async () => {
   for (const app of apps) await app.close();
 });
 
-test.skipIf(!WEBGPU)(
+test(
   "a worker runs an imported .slang compute shader on its own device and transfers the values to the page",
   async () => {
     const app = await launch({

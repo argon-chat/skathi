@@ -730,7 +730,18 @@ mod tests {
     fn native_dx12_video_bridge_returns_source_before_decoder_reuses_it() -> Result<()> {
         let device = Device::new()?;
         assert!(device.existing_video_bridge().is_none());
-        let bridge = device.video_bridge()?;
+        let bridge = match device.video_bridge() {
+            Err(e)
+                if e.downcast_ref::<windows::core::Error>()
+                    .is_some_and(|error| {
+                        error.code() == windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED
+                    }) =>
+            {
+                eprintln!("skipping video bridge: {e:#}");
+                return Ok(());
+            }
+            result => result?,
+        };
         let context = unsafe { bridge.device.GetImmediateContext()? };
         let mut source: Option<ID3D11Texture2D> = None;
         unsafe {

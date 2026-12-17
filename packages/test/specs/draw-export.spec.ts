@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { create } from "../../cli/cli/create";
 import { appDataDir, launch, needs, REPO, WORK_DIR } from "../src/index";
+import { requires, webgpu } from "./_capabilities";
 
-const it = (await needs("webgpu", "dialogs")) ? test : test.skip;
+const it = requires((await needs("dialogs")) ? await webgpu({ highPerformance: true }) : "host built without dialogs");
 
 it("Draw prepares the recording before Save As, preserves the destination on failure and retries", async () => {
   mkdirSync(WORK_DIR, { recursive: true });

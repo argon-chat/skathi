@@ -4,6 +4,9 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { expect, launch, readPng, SCREENSHOTS } from "../src/index";
+import { requires, videoBridge } from "./_capabilities";
+
+const missingVideo = await videoBridge();
 
 const app = await launch({ app: "popout", window: [620, 460], label: "popout" });
 afterAll(() => app.close());
@@ -305,7 +308,7 @@ describe("pop-out", () => {
     T,
   );
 
-  test(
+  requires(missingVideo)(
     "a <video> plays inside a pop-out",
     async () => {
       await app.locator(".pop-player").click();

@@ -1,11 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { dlopen, FFIType } from "bun:ffi";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { create } from "../../cli/cli/create";
-import { appDataDir, launch, needs, REPO, WORK_DIR } from "../src/index";
+import { appDataDir, launch, REPO, WORK_DIR } from "../src/index";
+import { requires, webgpu } from "./_capabilities";
 
-const it = (await needs("webgpu")) ? test : test.skip;
+const it = requires(await webgpu({ highPerformance: true }));
 
 it("the native drawing journal retries conflicts, restores drafts and replays sketchbook commands", async () => {
   mkdirSync(WORK_DIR, { recursive: true });

@@ -70,6 +70,7 @@ pub const WEBKIT_APPLIED: &[&str] = &[
     "order",
     "perspective",
     "perspective-origin",
+    "text-decoration-color",
     "text-fill-color",
     "text-size-adjust",
     "text-stroke",

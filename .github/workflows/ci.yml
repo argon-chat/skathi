@@ -253,6 +253,16 @@ jobs:
             echo "$left"
             exit 1
           fi
+      - if: runner.os == 'Windows'
+        name: Offscreen D3D12 renderer tests
+        working-directory: vendor/gpui
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        # Two tests create HWNDs and one measures GPU time on hardware.
+        run: >-
+          cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
+          directx12:: -- --include-ignored --test-threads=1 --nocapture
+          --skip native_live_resize --skip popup_renderers_share_pipelines --skip native_faded_cards_frame_cost
       - if: runner.os == 'macOS'
         name: macOS platform regressions
         working-directory: vendor/gpui
@@ -390,6 +400,51 @@ jobs:
           path: |
             .sk-test-artifacts/
             packages/test/.sk-test/logs/
+          if-no-files-found: ignore
+          include-hidden-files: true
+
+  e2e-windows:
+    name: E2E (Windows x64)
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/native
+        with:
+          target: x86_64-pc-windows-msvc
+      - name: shadcn app dependencies
+        run: bun install --frozen-lockfile --cwd apps/shadcn
+      - uses: ./.github/actions/css-checker
+      - name: Host
+        run: cargo build --locked -p sk-app --target x86_64-pc-windows-msvc
+      # WARP shares the CPU with the host. Run one spec file at a time.
+      - name: Specs
+        working-directory: packages/test
+        env:
+          RUST_BACKTRACE: "1"
+          SK_TEST_WER_DIR: ${{ runner.environment == 'github-hosted' && format('{0}\packages\test\.sk-test\crashdumps', github.workspace) || '' }}
+        run: bun ci.ts --skip-once
+      - if: failure()
+        name: Windows application faults
+        run: |
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -like '*sk-app-sktest-*' } |
+            Select-Object -ExpandProperty Message
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-x86_64-pc-windows-msvc
+          path: |
+            .sk-test-artifacts/
+            packages/test/.sk-test/logs/
+            packages/test/.sk-test/crashdumps/
           if-no-files-found: ignore
           include-hidden-files: true
 

@@ -15,6 +15,9 @@ import {
   type Bounds,
   type SkApp,
 } from "../src/index";
+import { requires, videoBridge } from "./_capabilities";
+
+const missingVideo = await videoBridge();
 
 const EXE = join(REPO, "target", TARGET, "debug", "examples", `surface${EXE_SUFFIX}`);
 const build = spawnSync("cargo", ["build", "-p", "sk-app", "--target", TARGET, "--example", "surface"], {
@@ -230,7 +233,7 @@ test.skipIf(!SCREENSHOTS)(
 );
 
 // gpui's Linux backend has no render_to_image: there the pixel checks are skipped.
-test.skipIf(!SCREENSHOTS)(
+requires(missingVideo, test.skipIf(!SCREENSHOTS))(
   "frames from each path fill their element under object-fit, radius and z-order",
   async () => {
     // [b, g, r, a]
@@ -289,7 +292,7 @@ test(
   T,
 );
 
-test(
+requires(missingVideo)(
   "a producer thread renders at the painted size, frame after frame",
   async () => {
     await call("animate", "live");
@@ -399,7 +402,7 @@ async function handOverHalf(names: string[]) {
   expect(heard.at(-1)).toEndWith(`:${s.display.outputHdr}`);
 }
 
-test.skipIf(!WINDOWS)(
+requires(missingVideo, test.skipIf(!WINDOWS))(
   "half-float frames from the CPU, D3D11, keyed-mutex, D3D12 and shared D3D12 paths show clamped through the sRGB curve",
   async () => {
     await handOverHalf(["cpu-rgba16f", "texture-rgba16f", "shared-rgba16f", "d3d12-rgba16f", "d3d12-shared-rgba16f"]);

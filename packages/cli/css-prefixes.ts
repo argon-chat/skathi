@@ -72,6 +72,7 @@ export const WEBKIT_APPLIED: readonly string[] = [
   "order",
   "perspective",
   "perspective-origin",
+  "text-decoration-color",
   "text-fill-color",
   "text-size-adjust",
   "text-stroke",

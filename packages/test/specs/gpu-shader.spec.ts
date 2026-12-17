@@ -1,13 +1,15 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildsBlobs } from "../../cli/effects/gpu-shader";
 import { resolveCompiler } from "../../cli/effects/redslangc";
-import { EDITION, featureExe, launch, needs, packagedExe, REPO, type SkApp, WORK_DIR } from "../src/index";
+import { EDITION, featureExe, launch, packagedExe, REPO, type SkApp, WORK_DIR } from "../src/index";
+import { requires, webgpu } from "./_capabilities";
 
 const T = 120_000;
-const WEBGPU = await needs("webgpu");
+const native = await webgpu();
+const vulkan = await webgpu({ backend: "vulkan" });
 const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
 /** Whether redslangc builds DXIL here: it does not on Windows arm64. */
 const DXIL = process.platform === "win32" && compiler !== null && (await buildsBlobs(compiler, "dxil"));
@@ -155,7 +157,7 @@ function devBuild(blobs: string, ext: string) {
   return { dist, files };
 }
 
-test.skipIf(!WEBGPU || process.platform === "darwin")(
+requires(vulkan)(
   "SPIR-V blobs on Vulkan give what the WGSL gives, and SK_GPU_PASSTHROUGH=0 runs the WGSL",
   async () => {
     const { dist, files } = devBuild("spirv", ".spv");
@@ -178,7 +180,7 @@ test.skipIf(!WEBGPU || process.platform === "darwin")(
   T,
 );
 
-test.skipIf(!WEBGPU || process.platform !== "win32" || !DXIL)(
+requires(DXIL ? native : "DXIL compiler unavailable")(
   "DXIL blobs on the renderer's D3D12 device give what the WGSL gives, and SK_GPU_PASSTHROUGH=0 runs the WGSL",
   async () => {
     const { dist } = devBuild("dxil", ".dxil");
@@ -217,7 +219,7 @@ test.skipIf(!WEBGPU || process.platform !== "win32" || !DXIL)(
   T,
 );
 
-test.skipIf(!WEBGPU || !METAL)(
+requires(METAL ? native : "metallib compiler unavailable")(
   "metallib blobs on Metal give what the WGSL gives, and SK_GPU_PASSTHROUGH=0 runs the WGSL",
   async () => {
     const { dist, files } = devBuild("metallib", ".metallib");
@@ -302,7 +304,7 @@ async function cachedRun(data: string, label: string, end: "quit" | "settled" | 
   return { got, cache };
 }
 
-test.skipIf(!WEBGPU || process.platform === "darwin")(
+requires(vulkan)(
   "a Vulkan device keeps its pipeline cache between launches, and a damaged cache is dropped and written again",
   async () => {
     const data = join(WORK_DIR, "gpu-shader", `pipeline-cache-${process.pid}`);
@@ -351,7 +353,7 @@ test.skipIf(!WEBGPU || process.platform === "darwin")(
   4 * T,
 );
 
-test.skipIf(!WEBGPU)(
+requires(native)(
   "in dev, a .slang import renders and computes through loadShader, its bind groups and its structs",
   async () => {
     const app = await launch({
@@ -365,7 +367,9 @@ test.skipIf(!WEBGPU)(
   T,
 );
 
-test.skipIf(!WEBGPU || EDITION !== "desktop")(
+requires(
+  EDITION === "desktop" ? (native ?? (process.platform === "darwin" ? null : vulkan)) : "requires a desktop package",
+)(
   "a built app loads the same shader sets, and the blobs of its platform, from its payload",
   async () => {
     const appDir = join(WORK_DIR, "gpu-shader", `app-${process.pid}`);

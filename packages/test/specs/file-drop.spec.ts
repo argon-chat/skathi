@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect as expectLocator, launch, WAYLAND, WORK_DIR } from "../src/index";
+import { expect as expectLocator, launch, POLL_MS, WAYLAND, WORK_DIR } from "../src/index";
 
 const app = await launch({
   app: "packages/test/fixtures/file-drop/src/main.ts",
@@ -127,9 +127,16 @@ test("Svelte receives drops in the correct native window", async () => {
   try {
     await svelte.locator("#open").click();
     await svelte.locator("#svelte-child").waitFor();
-    const wins = (await svelte.send("windows")).windows as { id: number; title: string }[];
-    const child = wins.find((w) => w.title === "File drop");
-    expect(child).toBeDefined();
+    // The subtree mounts before the native window finishes opening.
+    const deadline = Date.now() + 5000;
+    let child: { id: number } | undefined;
+    while (!child) {
+      const wins = (await svelte.send("windows")).windows as { id: number; kind: string; title: string }[];
+      child = wins.find((w) => w.kind === "popout" && w.title === "File drop");
+      if (child) break;
+      if (Date.now() >= deadline) throw new Error("Missing File drop pop-out: " + JSON.stringify(wins));
+      await Bun.sleep(POLL_MS);
+    }
     // Only the pop-out root listens for moves. Press a non-draggable child so the runtime
     // does not arm a document-wide mousemove listener for HTML drag and drop.
     await svelte.eval(`(() => {
@@ -139,13 +146,13 @@ test("Svelte receives drops in the correct native window", async () => {
       });
     })()`);
     const down = await svelte.send("mouse", { kind: "down", selector: "#svelte-child" });
-    const outside = { window: child!.id, x: -10, y: Number(down.y) };
+    const outside = { window: child.id, x: -10, y: Number(down.y) };
     await svelte.send("mouse", { ...outside, kind: "move", held: true });
     await expectLocator(svelte.locator(".sk-window-root")).toHaveClass("held-outside");
     await svelte.send("mouse", { ...outside, kind: "up" });
 
     expect(
-      (await svelte.send("drag-files", { kind: "drop", window: child!.id, selector: "#svelte-child", paths: [file] }))
+      (await svelte.send("drag-files", { kind: "drop", window: child.id, selector: "#svelte-child", paths: [file] }))
         .dropEffect,
     ).toBe("copy");
     await expectLocator(svelte.locator("#svelte-child")).toHaveText("video.txt");
@@ -168,7 +175,7 @@ test("Svelte receives drops in the correct native window", async () => {
       // Mouse moves are coalesced until the next frame, which starts the native drag.
       await svelte.locator(`#drag-source[data-drag-starts="${++dragStarts}"]`).waitFor();
     }
-    const target = { selector: "#svelte-child", window: child!.id };
+    const target = { selector: "#svelte-child", window: child.id };
     await startDocumentDrag(true);
     await svelte.send("drag-document", { kind: "enter", ...target });
     expect((await svelte.send("drag-document", { kind: "over", ...target })).dropEffect).toBe("move");

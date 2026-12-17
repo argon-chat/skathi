@@ -67,6 +67,7 @@ describe("appWindow.startDragging()", () => {
   test.skipIf(!WINDOWS)(
     "from a native press: the page runs during the move",
     async () => {
+      await app!.send("mouse", { kind: "release" });
       const hwnd = await app!.hwnd();
       const at = JSON.parse(
         await app!.eval(`JSON.stringify((() => {

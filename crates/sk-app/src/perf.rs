@@ -123,6 +123,7 @@ struct Roll {
     head: usize,
     filled: usize,
     frames: u64,
+    process: ReplyStats,
     last: Option<Instant>,
     boot: Instant,
     first_frame: Option<Instant>,
@@ -137,6 +138,7 @@ thread_local! {
         head: 0,
         filled: 0,
         frames: 0,
+        process: ReplyStats::default(),
         last: None,
         boot: Instant::now(),
         first_frame: None,
@@ -149,6 +151,7 @@ pub struct Snapshot {
     pub work: Vec<f32>,
     pub flags: Vec<u8>,
     pub frames: u64,
+    pub process: ReplyStats,
     pub boot_to_first_frame_ms: Option<f32>,
     pub uptime_ms: f32,
 }
@@ -214,10 +217,57 @@ pub fn snapshot() -> Snapshot {
             work,
             flags,
             frames: r.frames,
+            process: r.process,
             boot_to_first_frame_ms: r.first_frame.map(|f| ms_since(r.boot, f)),
             uptime_ms: ms_since(r.boot, Instant::now()),
         }
     })
+}
+
+#[cfg(sk_devtools)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ReplyStats {
+    pub count: u64,
+    pub frames: u64,
+    pub max_frames: u64,
+}
+
+#[cfg(sk_devtools)]
+impl ReplyStats {
+    fn delivered(&mut self, ready: Option<u64>, now: u64) {
+        let frames = now.saturating_sub(ready.unwrap_or(now));
+        self.count += 1;
+        self.frames += frames;
+        self.max_frames = self.max_frames.max(frames);
+    }
+}
+
+#[cfg(all(test, sk_devtools))]
+#[test]
+fn process_replies_count_only_frames_after_enqueue() {
+    let mut stats = ReplyStats::default();
+    stats.delivered(None, 4);
+    stats.delivered(Some(9), 9);
+    stats.delivered(Some(10), 12);
+    stats.delivered(Some(12), 13);
+    assert_eq!((stats.count, stats.frames, stats.max_frames), (4, 3, 2));
+}
+
+#[cfg(sk_devtools)]
+static FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(sk_devtools)]
+pub(crate) fn process_reply_frame() -> u64 {
+    FRAME.load(Ordering::Acquire)
+}
+
+#[cfg(sk_devtools)]
+pub(crate) fn delivered_process_reply(ready: Option<u64>) {
+    ROLL.with(|r| {
+        let mut r = r.borrow_mut();
+        let frame = r.frames;
+        r.process.delivered(ready, frame);
+    });
 }
 
 #[cfg(sk_devtools)]
@@ -241,6 +291,7 @@ fn roll_frame(now: Instant) {
             r.filled = (r.filled + 1).min(ROLL_LEN);
             r.frames += 1;
         }
+        FRAME.store(r.frames, Ordering::Release);
         r.last = Some(now);
     });
 }

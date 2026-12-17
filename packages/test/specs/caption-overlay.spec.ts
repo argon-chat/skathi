@@ -6,6 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { join } from "node:path";
 import { launch, ON_SCREEN, readPng, WORK_DIR } from "../src/index";
+import { requires, webgpu } from "./_capabilities";
 
 if (process.platform === "win32") {
   const user32 = dlopen("user32.dll", {
@@ -91,8 +92,9 @@ if (process.platform === "win32") {
     T,
   );
 
+  const missingGpu = await webgpu();
   for (const kind of ["webgpu", "2d", "iframe"] as const) {
-    test(
+    requires(kind === "webgpu" ? missingGpu : null)(
       `the buttons show and answer the hit test above a full-window ${kind}`,
       async () => {
         await app.eval(`__caption.use(${JSON.stringify(kind)}); "ok"`);

@@ -31,5 +31,6 @@ runs:
           ~/.cargo/git/db
         key: css-checker-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
     - name: Build the CSS checker
-      shell: bash
+      # Git Bash puts its link.exe ahead of MSVC for Cargo's host build scripts.
+      shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: bun scripts/css-engine.ts --ensure ${{ inputs.release == 'true' && '--release' || '' }}

@@ -2,9 +2,9 @@
 // ONCE specs cannot differ by OS, GPU or window system, so one leg runs them and the others pass
 // --skip-once. timings.json balances --shard.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, readdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import "./src/artifacts";
@@ -119,6 +119,16 @@ async function run(names: string[], options: string[] = []) {
     stdio: ["inherit", "inherit", summary ? "pipe" : "inherit"],
     env: { ...process.env, SK_TEST_ARTIFACTS_READY: "1" },
   });
+  // Fast-fail exceptions bypass the host's unhandled exception filter.
+  const dumps = process.env.SK_TEST_WER_DIR;
+  const key =
+    dumps && child.pid && process.platform === "win32" && process.env.GITHUB_ACTIONS === "true"
+      ? "HKLM\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\sk-app-sktest-" + child.pid + ".exe"
+      : null;
+  if (key && dumps) {
+    mkdirSync(dumps, { recursive: true });
+    execFileSync("reg.exe", ["add", key, "/v", "DumpFolder", "/t", "REG_EXPAND_SZ", "/d", dumps, "/f"]);
+  }
   const failures = new Map<string, string>();
   if (child.stderr) {
     let file = "";
@@ -132,6 +142,7 @@ async function run(names: string[], options: string[] = []) {
     });
   }
   await once(child, "close");
+  if (key) execFileSync("reg.exe", ["delete", key, "/f"]);
   if (child.exitCode !== 0) {
     process.exitCode = child.exitCode ?? 1;
     const phase = options.length ? "Parallel" : "Serial";

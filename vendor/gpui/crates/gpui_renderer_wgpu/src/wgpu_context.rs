@@ -9,6 +9,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::TextureFormat;
 
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
+#[derive(Debug)]
+pub struct NoHeadlessAdapter;
+
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
+impl std::fmt::Display for NoHeadlessAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No usable headless GPU adapter found")
+    }
+}
+
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
+impl std::error::Error for NoHeadlessAdapter {}
+
 #[derive(Clone)]
 pub struct WgpuContext {
     pub instance: wgpu::Instance,
@@ -209,6 +223,7 @@ impl WgpuContext {
                 let mut adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
                 Self::sort_adapters(&mut adapters, device_id_filter, None);
 
+                let mut device_error = None;
                 for adapter in adapters {
                     let adapter_info = adapter.get_info();
                     let Some(target_format) = Self::headless_target_format(&adapter) else {
@@ -235,11 +250,12 @@ impl WgpuContext {
                                 "Failed to create a headless device for adapter {:?}: {error:#}",
                                 adapter_info.name
                             );
+                            device_error = Some(error);
                         }
                     }
                 }
 
-                anyhow::bail!("No usable headless GPU adapter found")
+                Err(device_error.unwrap_or_else(|| NoHeadlessAdapter.into()))
             })?;
 
         Ok((

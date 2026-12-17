@@ -609,6 +609,20 @@ impl Process {
     }
     fn post(&self, envelope: Envelope) -> bool {
         let id = self.id;
+        #[cfg(sk_devtools)]
+        if matches!(envelope.frame, Frame::Settled(..))
+            && self.app.id == super::super::support::tasks::main()
+        {
+            let ready = Arc::new(OnceLock::new());
+            let stamp = ready.clone();
+            let sent = self.app.post(move |g| {
+                crate::perf::delivered_process_reply(stamp.get().copied());
+                super::deliver(g, id, envelope);
+            });
+            // Stamp after enqueue. Delivery racing the post itself has waited zero frames.
+            let _ = ready.set(crate::perf::process_reply_frame());
+            return sent;
+        }
         self.app.post(move |g| super::deliver(g, id, envelope))
     }
 

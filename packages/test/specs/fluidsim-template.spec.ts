@@ -4,11 +4,12 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
-import { afterAll, describe, expect as bunExpect, test } from "bun:test";
+import { afterAll, describe, expect as bunExpect } from "bun:test";
 import { create } from "../../cli/cli/create";
 import { compileAppEffects, writeEffectFiles } from "../../cli/effects/compile";
 import { resolveCompiler } from "../../cli/effects/redslangc";
-import { appDataDir, expect, launch, needs, REPO, type SkApp, WORK_DIR } from "../src/index";
+import { appDataDir, expect, launch, REPO, type SkApp, WORK_DIR } from "../src/index";
+import { requires, webgpu } from "./_capabilities";
 
 // A cold bake compiles the bake worker's pipelines and meshes the scene before the first frame.
 const T = 180_000;
@@ -16,13 +17,16 @@ mkdirSync(WORK_DIR, { recursive: true });
 const dir = join(WORK_DIR, `fluidsim-template-${process.pid}`);
 rmSync(dir, { recursive: true, force: true });
 const profile = `sk-test-${basename(dir)}`;
-create(dir, { name: "fluidsim-template", template: "fluidsim", platforms: ["windows"] });
-const entry = relative(REPO, join(dir, "src/main.ts")).split("\\").join("/");
 const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
-const RUNS = compiler !== null && (await needs("webgpu"));
+const missing = compiler
+  ? await webgpu({ highPerformance: true, features: ["float32-filterable"], timestamps: true })
+  : "shader compiler unavailable";
+const test = requires(missing);
 
 let app: SkApp | null = null;
-if (compiler !== null && RUNS) {
+if (compiler !== null && !missing) {
+  create(dir, { name: "fluidsim-template", template: "fluidsim", platforms: ["windows"] });
+  const entry = relative(REPO, join(dir, "src/main.ts")).split("\\").join("/");
   const effectsDir = join(dir, "effects");
   writeEffectFiles(effectsDir, (await compileAppEffects(dir, compiler)).files);
   app = await launch({
@@ -71,7 +75,7 @@ async function until<V>(read: () => Promise<V>, done: (value: V) => boolean, ms:
   return value;
 }
 
-describe.skipIf(!RUNS)("the fluidsim template", () => {
+describe("the fluidsim template", () => {
   test(
     "the water scene bakes, loads and puts its particles in the solver",
     async () => {

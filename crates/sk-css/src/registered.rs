@@ -399,7 +399,7 @@ impl CustomAnimationContext {
                             refinement: half.refinement.as_ref(),
                             font: half.font.as_ref(),
                             dynamic: half.dynamic.as_ref().map(|list| list.as_slice()),
-                            outline: half.extras.outline,
+                            extras: &half.extras,
                         },
                         &half.extras,
                     ));
@@ -466,7 +466,7 @@ impl CustomAnimationContext {
                 refinement: half.refinement.as_ref(),
                 font: half.font.as_ref(),
                 dynamic: half.dynamic.as_ref().map(|d| d.as_slice()),
-                outline: half.extras.outline,
+                extras: &half.extras,
             }
             .apply(
                 &vars,

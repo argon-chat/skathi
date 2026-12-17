@@ -83,6 +83,10 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     expect(code("display", "inline-grid-lanes")).toBe("SK4006");
     expect(code("grid-lanes-direction", "row")).toBeNull();
     expect(code("fit-tolerance", "5%")).toBeNull();
+    expect(code("order", "calc(12 * -1)")).toBeNull();
+    expect(code("grid-column-end", "calc(1 * -1)")).toBeNull();
+    expect(code("z-index", "calc(10 * -1)")).toBeNull();
+    expect(code("-webkit-text-decoration-color", "red")).toBeNull();
     expect(code("float", "--side(left)")).toBe("SK4001");
     expect(code("float", "inherit")).toBeNull();
     expect(code("-webkit-text-size-adjust", "100%")).toBeNull();

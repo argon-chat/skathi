@@ -4,6 +4,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { dlopen, FFIType } from "bun:ffi";
 import { launch, readPng } from "../src/index";
+import { printWindow, requires } from "./_capabilities";
 
 if (process.platform === "win32") {
   const user32 = dlopen("user32.dll", {
@@ -73,8 +74,9 @@ if (process.platform === "win32") {
   const luma = (c: Rgb) => (c[0] + c[1] + c[2]) / 3;
   const close = (a: Rgb, b: Rgb, tol = 6) => a.every((v, i) => Math.abs(v - b[i]!) <= tol);
 
+  const composed = requires(await printWindow());
   describe("backdrop", () => {
-    test(
+    composed(
       "opens on acrylic from sk.config.json: DWM's own, read back, and nothing advised",
       async () => {
         await sleep(500);
@@ -136,42 +138,46 @@ if (process.platform === "win32") {
       return seen.join("; ");
     };
 
-    test("an active frame draws the material itself, the same whichever material came before", async () => {
-      try {
-        const inactive = async () => {
-          await activeFrame(false);
-          await setBackdrop("acrylic");
-          return (await shoot()).mean;
-        };
-        expect(await agree(() => activeAfter("none", "acrylic"), inactive, false)).toBe("ok");
-        expect(
-          await agree(
-            () => activeAfter("none", "acrylic"),
-            () => activeAfter("none", "mica"),
-            false,
-          ),
-        ).toBe("ok");
-        for (const [from, to] of [
-          ["mica", "acrylic"],
-          ["mica-alt", "acrylic"],
-          ["acrylic", "mica"],
-          ["acrylic", "mica-alt"],
-        ]) {
+    composed(
+      "an active frame draws the material itself, the same whichever material came before",
+      async () => {
+        try {
+          const inactive = async () => {
+            await activeFrame(false);
+            await setBackdrop("acrylic");
+            return (await shoot()).mean;
+          };
+          expect(await agree(() => activeAfter("none", "acrylic"), inactive, false)).toBe("ok");
           expect(
             await agree(
-              () => activeAfter(from!, to!),
-              () => activeAfter("none", to!),
-              true,
+              () => activeAfter("none", "acrylic"),
+              () => activeAfter("none", "mica"),
+              false,
             ),
           ).toBe("ok");
+          for (const [from, to] of [
+            ["mica", "acrylic"],
+            ["mica-alt", "acrylic"],
+            ["acrylic", "mica"],
+            ["acrylic", "mica-alt"],
+          ]) {
+            expect(
+              await agree(
+                () => activeAfter(from!, to!),
+                () => activeAfter("none", to!),
+                true,
+              ),
+            ).toBe("ok");
+          }
+        } finally {
+          await activeFrame(false);
         }
-      } finally {
-        await activeFrame(false);
-      }
-      // The machine may be in use, so the foreground can move for its own reasons; what must not
-      // happen is that it moves to this window.
-      expect(user32.symbols.GetForegroundWindow()).not.toBe(hwnd);
-    }, 120_000);
+        // The machine may be in use, so the foreground can move for its own reasons; what must not
+        // happen is that it moves to this window.
+        expect(user32.symbols.GetForegroundWindow()).not.toBe(hwnd);
+      },
+      120_000,
+    );
 
     test(
       "acrylic follows appWindow.theme, dark and light, active or not",
