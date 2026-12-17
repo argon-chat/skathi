@@ -2578,6 +2578,13 @@ pub fn animation_overlay(
     ANIMATOR.with(|a| a.borrow().overlay(id, base, now))
 }
 
+pub fn animated_variable(id: u32, name: &str) -> Option<String> {
+    ANIMATOR.with(|a| {
+        a.borrow()
+            .animated_variable(id, name, std::time::Instant::now())
+    })
+}
+
 pub fn animated_extras(id: u32, now: std::time::Instant) -> Option<sk_css::Extras> {
     ANIMATOR.with(|animator| animator.borrow().animated_extras(id, now))
 }

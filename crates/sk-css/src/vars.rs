@@ -49,7 +49,7 @@ impl Vars {
         self.entries.len() + self.local.len()
     }
 
-    fn registration(&self, name: &str) -> Option<&crate::Registration> {
+    pub(crate) fn registration(&self, name: &str) -> Option<&crate::Registration> {
         self.registry.as_ref()?.get(name).map(Rc::as_ref)
     }
 

@@ -1244,7 +1244,15 @@ impl Track {
 pub struct Animator {
     nodes: HashMap<u32, Vec<Track>>,
     anims: HashMap<u32, Vec<AnimRun>>,
-    registered_samples: RefCell<HashMap<u32, (Instant, Rc<(StyleRefinement, crate::Extras)>)>>,
+    registered_samples: RefCell<
+        HashMap<
+            u32,
+            (
+                Instant,
+                Rc<(StyleRefinement, crate::Extras, Rc<crate::Vars>)>,
+            ),
+        >,
+    >,
     events: Vec<AnimEvent>,
     /// The held value of a settled state-driven track: the host strips the transitioned properties
     /// out of the rung it hands gpui, so this is all that keeps the hovered value on screen.
@@ -3324,6 +3332,13 @@ impl Animator {
         }
     }
 
+    pub fn animated_variable(&self, node: u32, name: &str, now: Instant) -> Option<String> {
+        self.registered_overlay(node, now)?
+            .2
+            .get(name)
+            .map(str::to_owned)
+    }
+
     pub fn animated_extras(&self, node: u32, now: Instant) -> Option<crate::Extras> {
         self.registered_overlay(node, now)
             .map(|sample| sample.1.clone())
@@ -3333,7 +3348,7 @@ impl Animator {
         &self,
         node: u32,
         now: Instant,
-    ) -> Option<Rc<(StyleRefinement, crate::Extras)>> {
+    ) -> Option<Rc<(StyleRefinement, crate::Extras, Rc<crate::Vars>)>> {
         if let Some((at, sample)) = self.registered_samples.borrow().get(&node) {
             if *at == now {
                 return Some(sample.clone());
@@ -3349,34 +3364,36 @@ impl Animator {
             let Some(progress) = run.paint_progress(now) else {
                 continue;
             };
-            for registration in &scope.registrations {
-                if scope.important_custom.contains(&registration.name) {
+            for name in &scope.registrations {
+                if scope.important_custom.contains(name) {
                     continue;
                 }
                 let declares = |step: &crate::Keyframe| {
-                    scope.keyframe_value(step, &registration.name).is_some()
+                    step.custom
+                        .as_ref()
+                        .is_some_and(|list| list.iter().any(|(key, _)| key == name))
                 };
                 let Some(segment) = run.frames.segment_steps(&declares, progress) else {
                     continue;
                 };
-                let implicit = scope
-                    .vars
-                    .get(&registration.name)
-                    .and_then(crate::registered::percentage)
-                    .unwrap_or(registration.initial);
-                let from = segment
-                    .from
-                    .and_then(|step| scope.keyframe_value(step, &registration.name))
-                    .unwrap_or(implicit);
-                let to = segment
-                    .to
-                    .and_then(|step| scope.keyframe_value(step, &registration.name))
-                    .unwrap_or(implicit);
+                let endpoint = |step: Option<&crate::Keyframe>| {
+                    step.and_then(|s| scope.keyframe_value(s, name))
+                        .or_else(|| {
+                            crate::registered::Value::parse(
+                                &scope.vars,
+                                name,
+                                scope.vars.get(name)?,
+                            )
+                        })
+                };
+                let (Some(from), Some(to)) = (endpoint(segment.from), endpoint(segment.to)) else {
+                    continue;
+                };
                 let t = segment
                     .easing
                     .unwrap_or(run.spec.easing)
                     .eval(segment.t.clamp(0., 1.));
-                samples.push((registration.name.clone(), from + (to - from) * t));
+                samples.push((name.clone(), from.mix(&to, t).css()));
                 context = Some(scope);
             }
         }

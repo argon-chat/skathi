@@ -349,7 +349,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     let default = sk_css::ComputedStates::default();
     let cs = t.node(id)?.computed.as_ref().unwrap_or(&default);
     if name.starts_with("--") {
-        return cs.vars.get(name).map(str::to_string);
+        return tree::animated_variable(id, name).or_else(|| cs.vars.get(name).map(str::to_string));
     }
     if sk_css::haptics::property(name) {
         return cs

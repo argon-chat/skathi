@@ -3899,28 +3899,25 @@ impl Engine {
                     states.sibling_values.count.or(start.sibling_values.count);
             }
         }
-        let animated_registrations: Vec<_> = registrations
-            .iter()
-            .filter(|_| !states.animations.is_empty())
-            .flat_map(|r| r.values())
-            .filter(|registration| {
-                states.animations.iter().any(|animation| {
-                    self.keyframes(&animation.name, env).is_some_and(|frames| {
-                        frames.steps.iter().any(|step| {
-                            step.custom.as_ref().is_some_and(|declarations| {
-                                declarations
-                                    .iter()
-                                    .any(|(name, _)| name == &registration.name)
-                            })
-                        })
-                    })
-                })
-            })
-            .filter_map(|reg| reg.animated())
-            .collect();
-        if !animated_registrations.is_empty() {
+        let mut animated = Vec::new();
+        for animation in states.animations.iter() {
+            if let Some(frames) = self.keyframes(&animation.name, env) {
+                for (name, _) in frames
+                    .steps
+                    .iter()
+                    .filter_map(|s| s.custom.as_deref())
+                    .flatten()
+                {
+                    if !animated.contains(name) {
+                        animated.push(name.clone());
+                    }
+                }
+            }
+        }
+        if !animated.is_empty() {
             states.custom_animation = Some(Rc::new(CustomAnimationContext::new(
-                animated_registrations,
+                animated,
+                &own_custom,
                 &states,
                 &matched,
                 inline,
@@ -11305,6 +11302,56 @@ mod tests {
                     TileLength::Fraction(crate::registered::percentage(initial).unwrap())
                 );
             }
+        }
+    }
+
+    #[test]
+    fn typed_keyframes_drive_aliases_and_lists() {
+        let engine = Engine::compile(
+            r#"
+            @property --n { syntax: "<number>"; inherits: false; initial-value: 0; }
+            @property --lengths { syntax: "<length>#"; inherits: false; initial-value: 2px, 3px; }
+            @property --t { syntax: "<time>"; inherits: false; initial-value: 1s; }
+            @property --a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+            @property --tone { syntax: "<color>"; inherits: false; initial-value: transparent; }
+            @property --tr { syntax: "<transform-list>"; inherits: false; initial-value: translateX(0px); }
+            @keyframes step {
+                to { --n: 1; --lengths: 4px, 9px; --t: 500ms; --a: 1turn; --tone:red; --tr: translateX(20px); }
+            }
+            .box { --alias: var(--n); opacity:var(--alias); animation: step 1s linear; }
+        "#,
+        );
+        let env = Env::default();
+        let states = engine.compute_node(
+            box_node(),
+            None,
+            &Rc::new(Vars::default()),
+            None,
+            &env,
+            &mut Vec::new(),
+        );
+        let mut animator = Animator::new();
+        let start = Instant::now();
+        animator.on_computed_animations(1, &states, start, &|n| {
+            engine.keyframes_for(n, &states.vars, &env, &mut Vec::new())
+        });
+        animator.tick(start);
+        let mid = start + Duration::from_millis(500);
+        let get = |name| animator.animated_variable(1, name, mid).unwrap();
+        assert_eq!(get("--alias").parse::<f32>(), Ok(0.5));
+        assert_eq!(
+            animator.overlay(1, &states.base, mid).unwrap().opacity,
+            Some(0.5)
+        );
+        for (name, expected) in [
+            ("--lengths", "3px, 6px"),
+            ("--a", "180deg"),
+            ("--t", "750ms"),
+            ("--tr", "translateX(10px)"),
+            ("--tone", "rgba(255,0,0,.5)"),
+        ] {
+            let read = |raw: &str| registered::Value::parse(&states.vars, name, raw).unwrap();
+            assert_eq!(read(&get(name)), read(expected), "{name}");
         }
     }
 

@@ -8385,7 +8385,7 @@ fn individual_transform(
     style.vn_transform
 }
 
-fn apply_transform(
+pub(crate) fn apply_transform(
     list: &lightningcss::properties::transform::TransformList,
     r: &mut StyleRefinement,
     diagnostics: &mut Vec<String>,
