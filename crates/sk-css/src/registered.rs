@@ -1,10 +1,10 @@
-//! Registered custom properties and percentage animations.
+//! Registered custom properties and typed interpolation.
 
 use crate::{mapper, vars, Decls, Env, Extras, Half, Vars};
 use gpui::{Refineable, StyleRefinement};
 use lightningcss::{
     traits::ToCss,
-    values::syntax::{Multiplier, ParsedComponent, SyntaxComponentKind, SyntaxString},
+    values::syntax::{Multiplier, ParsedComponent, SyntaxString},
 };
 use std::rc::Rc;
 
@@ -56,22 +56,6 @@ impl Registration {
             inherits,
             initial,
             viewport_initial,
-        })
-    }
-
-    pub(crate) fn animated(&self) -> Option<PercentageRegistration> {
-        if !matches!(
-            &self.syntax,
-            SyntaxString::Components(parts) if parts.len()==1
-                && parts[0].kind==SyntaxComponentKind::Percentage
-                && parts[0].multiplier==Multiplier::None
-        ) {
-            return None;
-        }
-        Some(PercentageRegistration {
-            layer: self.layer,
-            name: self.name.clone(),
-            initial: percentage(self.initial.as_deref()?)?,
         })
     }
 }
@@ -190,12 +174,135 @@ pub(crate) fn serialize(value: &ParsedComponent) -> Option<String> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PercentageRegistration {
-    pub layer: u16,
-    pub name: String,
-    pub initial: f32,
+pub(crate) enum Value {
+    Scalar(f32, &'static str),
+    Integer(i32),
+    LengthPercentage(f32, f32),
+    Color([f32; 4]),
+    Transform(Box<gpui::TransformSpec>),
+    List(Vec<Value>, &'static str),
+    Discrete(String),
 }
 
+impl Value {
+    pub fn parse(vars: &Vars, name: &str, raw: &str) -> Option<Self> {
+        let Some(reg) = vars.registration(name) else {
+            return Some(Self::Discrete(raw.to_owned()));
+        };
+        let mut input = lightningcss_parser::ParserInput::new(raw.trim());
+        let component = lightningcss_parser::Parser::new(&mut input)
+            .parse_entirely(|p| reg.syntax.parse_value(p))
+            .ok()?;
+        Self::component(&component).or_else(|| Some(Self::Discrete(raw.to_owned())))
+    }
+
+    fn component(value: &ParsedComponent) -> Option<Self> {
+        use ParsedComponent as P;
+        let transform = |list: &lightningcss::properties::transform::TransformList| {
+            let mut style = StyleRefinement::default();
+            let mut dropped = Vec::new();
+            mapper::apply_transform(list, &mut style, &mut dropped);
+            if !dropped.is_empty() {
+                return None;
+            }
+            style.vn_transform.map(|t| Self::Transform(Box::new(t)))
+        };
+        Some(match value {
+            P::Number(n) => Self::Scalar(*n, ""),
+            P::Integer(n) => Self::Integer(*n),
+            P::Length(l) => Self::Scalar(mapper::css_length_px(l).or_else(|| l.to_px())?, "px"),
+            P::Percentage(p) => Self::Scalar(p.0 * 100., "%"),
+            P::LengthPercentage(l) => {
+                let (fraction, px) = mapper::lp_linear(l)?;
+                Self::LengthPercentage(fraction * 100., px)
+            }
+            P::Time(time) => Self::Scalar(time.to_ms(), "ms"),
+            P::Angle(angle) => Self::Scalar(angle.to_degrees(), "deg"),
+            P::Color(color) => Self::Color(mapper::srgb(color)?),
+            P::TransformFunction(f) => {
+                transform(&lightningcss::properties::transform::TransformList(vec![
+                    f.clone()
+                ]))?
+            }
+            P::TransformList(list) => transform(list)?,
+            P::Repeated {
+                components,
+                multiplier,
+            } => Self::List(
+                components
+                    .iter()
+                    .map(Self::component)
+                    .collect::<Option<_>>()?,
+                if *multiplier == Multiplier::Comma {
+                    ", "
+                } else {
+                    " "
+                },
+            ),
+            _ => return None,
+        })
+    }
+
+    pub fn mix(&self, to: &Self, t: f32) -> Self {
+        self.interpolate(to, t)
+            .unwrap_or_else(|| if t < 0.5 { self } else { to }.clone())
+    }
+
+    pub fn interpolate(&self, to: &Self, t: f32) -> Option<Self> {
+        use Value::*;
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        Some(match (self, to) {
+            (Scalar(a, u), Scalar(b, v)) if u == v => Scalar(lerp(*a, *b), u),
+            (Integer(a), Integer(b)) => Integer((lerp(*a as f32, *b as f32) + 0.5).floor() as i32),
+            (LengthPercentage(a, x), LengthPercentage(b, y)) => {
+                LengthPercentage(lerp(*a, *b), lerp(*x, *y))
+            }
+            (Color(a), Color(b)) => {
+                let alpha = lerp(a[3], b[3]);
+                let channel = |i: usize| {
+                    if alpha <= 0. {
+                        0.
+                    } else {
+                        lerp(a[i] * a[3], b[i] * b[3]) / alpha
+                    }
+                };
+                Color([channel(0), channel(1), channel(2), alpha.clamp(0., 1.)])
+            }
+            (Transform(a), Transform(b)) => Transform(Box::new(a.interpolate(**b, t))),
+            (List(a, u), List(b, v)) if u == v && a.len() == b.len() => List(
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| x.interpolate(y, t))
+                    .collect::<Option<_>>()?,
+                u,
+            ),
+            _ => return None,
+        })
+    }
+
+    pub fn css(&self) -> String {
+        match self {
+            Self::Scalar(n, u) => format!("{n}{u}"),
+            Self::Integer(n) => n.to_string(),
+            Self::LengthPercentage(p, x) if *x == 0. => format!("{p}%"),
+            Self::LengthPercentage(p, x) if *p == 0. => format!("{x}px"),
+            Self::LengthPercentage(p, x) => format!(
+                "calc({p}% {} {}px)",
+                if *x < 0. { "-" } else { "+" },
+                x.abs()
+            ),
+            Self::Color([r, g, b, a]) => {
+                format!("rgba({} {} {} / {a})", r * 255., g * 255., b * 255.)
+            }
+            Self::Transform(t) if t.is_identity() => "matrix(1, 0, 0, 1, 0, 0)".into(),
+            Self::Transform(t) => mapper::transform_css(**t),
+            Self::List(parts, sep) => parts.iter().map(Self::css).collect::<Vec<_>>().join(sep),
+            Self::Discrete(s) => s.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn percentage(raw: &str) -> Option<f32> {
     let value = raw.trim().strip_suffix('%')?.trim().parse::<f32>().ok()?;
     value.is_finite().then_some(value / 100.)
@@ -219,11 +326,15 @@ impl CascadeHalf {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct CustomAnimationContext {
-    pub(crate) registrations: Vec<PercentageRegistration>,
+    functions: Rc<crate::functions::Table>,
+    parent_vars: Rc<Vars>,
+    chain: crate::container::Chain,
+    pub(crate) registrations: Vec<String>,
     pub(crate) vars: Rc<Vars>,
     pub(crate) important_custom: Vec<String>,
+    dependent: Vec<(String, String)>,
     cascade: Vec<CascadeHalf>,
     base: Rc<StyleRefinement>,
     extras: Extras,
@@ -233,9 +344,29 @@ pub struct CustomAnimationContext {
     font: gpui::Font,
     parent_font: gpui::Font,
 }
+#[cfg(test)]
+thread_local! {pub(crate) static BUILDS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
+
+impl std::fmt::Debug for CustomAnimationContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomAnimationContext")
+            .field("registrations", &self.registrations)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CustomAnimationContext {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
 impl CustomAnimationContext {
     pub(crate) fn new(
-        registrations: Vec<PercentageRegistration>,
+        functions: Rc<crate::functions::Table>,
+        parent_vars: Rc<Vars>,
+        registrations: Vec<String>,
+        dependent: &[Option<&(String, String)>],
         states: &crate::ComputedStates,
         matched: &[&crate::RuleEntry],
         inline: Option<&crate::InlineStyle>,
@@ -243,6 +374,8 @@ impl CustomAnimationContext {
         parent_font_size: f32,
         parent_font: &gpui::Font,
     ) -> Self {
+        #[cfg(test)]
+        BUILDS.set(BUILDS.get() + 1);
         let mut cascade = Vec::new();
         for important in [false, true] {
             for rule in crate::cascade(matched, important) {
@@ -287,8 +420,12 @@ impl CustomAnimationContext {
             }
         }
         Self {
+            functions,
+            parent_vars,
             registrations,
+            chain: crate::container::current_chain(),
             vars: states.vars.clone(),
+            dependent: dependent.iter().flatten().copied().cloned().collect(),
             important_custom,
             cascade,
             base: states.base.clone(),
@@ -301,14 +438,26 @@ impl CustomAnimationContext {
         }
     }
 
-    pub(crate) fn sample(&self, samples: &[(String, f32)]) -> (StyleRefinement, Extras) {
-        let declarations: Vec<(String, String)> = samples
-            .iter()
-            .map(|(name, value)| (name.clone(), format!("{}%", value * 100.)))
-            .collect();
-        let refs: Vec<_> = declarations.iter().collect();
+    pub(crate) fn inheritable(&self, name: &str) -> bool {
+        self.vars.registration(name).is_some_and(|r| r.inherits)
+    }
+
+    pub(crate) fn sample(
+        &self,
+        samples: &[(String, String)],
+    ) -> (StyleRefinement, Extras, Rc<Vars>) {
+        let _functions = crate::functions::Scope::enter(&self.functions, Some(&self.parent_vars));
+        let refs: Vec<_> = self.dependent.iter().chain(samples).collect();
         let mut quiet = Vec::new();
-        let vars = vars::resolve(&self.vars, &refs, &self.env, &mut quiet);
+        let vars = vars::resolve_from(
+            &self.vars,
+            &refs,
+            &self.env,
+            &mut quiet,
+            &self.vars,
+            samples,
+            &mut Vec::new(),
+        );
         let mut style = (*self.base).clone();
         let mut extras = self.extras.clone();
         for half in &self.cascade {
@@ -331,10 +480,10 @@ impl CustomAnimationContext {
                 &mut quiet,
             );
         }
-        (style.subtract(&self.base), extras)
+        (style.subtract(&self.base), extras, vars)
     }
 
-    pub(crate) fn keyframe_value(&self, step: &crate::Keyframe, name: &str) -> Option<f32> {
+    pub(crate) fn keyframe_value(&self, step: &crate::Keyframe, name: &str) -> Option<Value> {
         let raw = step
             .custom
             .as_ref()?
@@ -343,7 +492,19 @@ impl CustomAnimationContext {
             .find(|(key, _)| key == name)?
             .1
             .as_str();
+        let _functions = crate::functions::Scope::enter(&self.functions, Some(&self.parent_vars));
         let raw = vars::substitute_with(raw, &self.vars, &self.env).ok()?;
-        percentage(&raw)
+        let raw = if raw.trim().eq_ignore_ascii_case("initial") {
+            self.vars.registration(name)?.initial.as_deref()?
+        } else {
+            &raw
+        };
+        crate::container::with_chain(&self.chain, || {
+            mapper::with_own_font_size(self.font_size, || {
+                mapper::with_font_face(&self.font, || {
+                    mapper::with_font_basis(self.font_size, || Value::parse(&self.vars, name, raw))
+                })
+            })
+        })
     }
 }

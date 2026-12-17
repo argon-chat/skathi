@@ -186,6 +186,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "overflow-x",
     "overflow-y",
     "overflow",
+    "box-decoration-break",
     "scrollbar-gutter",
     "haptic",
     "haptic-trigger",
@@ -202,6 +203,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "touch-action",
     "transform",
     "transform-origin",
+    "transform-box",
     "zoom",
     "translate",
     "rotate",
@@ -353,7 +355,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     let default = sk_css::ComputedStates::default();
     let cs = t.node(id)?.computed.as_ref().unwrap_or(&default);
     if name.starts_with("--") {
-        return cs.vars.get(name).map(str::to_string);
+        return tree::animated_variable(id, name).or_else(|| cs.vars.get(name).map(str::to_string));
     }
     if sk_css::haptics::property(name) {
         return cs
@@ -488,9 +490,18 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 _ => format!("{x} {y}"),
             }
         }
-        // `auto` is the CSS initial value AND an exact description of what we do: gpui's scrollbars
-        // are overlays, so no gutter is ever reserved and none can be. (Reka's scroll lock reads it.)
-        "scrollbar-gutter" => "auto".into(),
+        "box-decoration-break" => if cs.extras.clone_decoration == Some(true) {
+            "clone"
+        } else {
+            "slice"
+        }
+        .into(),
+        "scrollbar-gutter" => match cs.extras.scrollbar_gutter {
+            Some(sk_css::ScrollbarGutter::Stable) => "stable",
+            Some(sk_css::ScrollbarGutter::Both) => "stable both-edges",
+            _ => "auto",
+        }
+        .into(),
         "content-visibility" => if overlay
             .as_ref()
             .and_then(|style| style.vn_content_hidden)
@@ -524,10 +535,38 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
         // The function list, not the `matrix()` a browser resolves to: it is what the cascade holds,
         // and floating-ui only tests it against `"none"`.
         "transform" => transform_text(cs.base.vn_transform),
-        // Resolved against the border box, as a browser's computed value is: Svelte's `flip` divides it
-        // by the size.
+        "transform-box" => {
+            use gpui::VnTransformBox as T;
+            match cs.base.vn_transform_box.unwrap_or_default() {
+                T::Content => "content-box",
+                T::Border => "border-box",
+                T::Fill => "fill-box",
+                T::Stroke => "stroke-box",
+                T::View => "view-box",
+            }
+            .into()
+        }
         "transform-origin" => {
-            let (w, h) = crate::render::bounds_of(id).map_or((0.0, 0.0), |(_, _, w, h)| (w, h));
+            let (mut w, mut h) =
+                crate::render::bounds_of(id).map_or((0.0, 0.0), |(_, _, w, h)| (w, h));
+            if let Some(zoom) = cs.effective_zoom {
+                w /= zoom;
+                h /= zoom;
+            }
+            if matches!(
+                cs.base.vn_transform_box,
+                Some(gpui::VnTransformBox::Content | gpui::VnTransformBox::Fill)
+            ) {
+                use gpui::{px, Refineable as _};
+                let mut style = gpui::Style::default();
+                style.refine(&cs.base);
+                let reference = style.transform_reference_box(
+                    gpui::Bounds::new(gpui::Point::default(), gpui::size(px(w), px(h))),
+                    px(sk_css::rem_basis()),
+                );
+                w = reference.size.width.into();
+                h = reference.size.height.into();
+            }
             let at = |len: gpui::TransformLength, size: f32| match len {
                 gpui::TransformLength::Pixels(px) => px,
                 gpui::TransformLength::Fraction(f) => f * size,
@@ -539,7 +578,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 .unwrap_or(gpui::TransformSpec::CENTRE_ORIGIN);
             format!("{}px {}px", at(ox, w), at(oy, h))
         }
-        "zoom" => "1".into(),
+        "zoom" => cs.extras.zoom.unwrap_or(1.).to_string(),
         "translate" => overlay
             .as_ref()
             .and_then(|style| style.vn_translate)
@@ -660,7 +699,9 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
         "width" | "height" => {
             let size = crate::svg::rect_dimension(t, id, name).unwrap_or_else(|| {
                 crate::render::bounds_of(id)
-                    .map(|(_, _, w, h)| if name == "width" { w } else { h })
+                    .map(|(_, _, w, h)| {
+                        (if name == "width" { w } else { h }) / cs.effective_zoom.unwrap_or(1.)
+                    })
                     .unwrap_or_default()
             });
             format!("{size}px")

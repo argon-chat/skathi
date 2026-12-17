@@ -13,7 +13,7 @@ on:
       tag:
         description: Release tag, thorvg-v<ThorVG version>-<build number>
         required: true
-        default: thorvg-v1.1.2-8
+        default: thorvg-v1.1.2-9
       only:
         description: Build only these keys, comma-separated (empty builds every key)
         required: false

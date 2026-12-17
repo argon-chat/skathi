@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Скопировать отчёт",
   "sk.crash.copied": "Скопировано",
   "sk.crash.close": "&Закрыть",
-  "sk.crash.version": "Версия {version}"
+  "sk.crash.version": "Версия {version}",
+  "sk.form.required": "Заполните это поле.",
+  "sk.form.number": "Введите число.",
+  "sk.form.email": "Введите корректный адрес электронной почты.",
+  "sk.form.url": "Введите полный URL.",
+  "sk.form.pattern": "Соблюдайте требуемый формат.",
+  "sk.form.length": "Проверьте длину значения.",
+  "sk.form.range": "Выберите значение с учётом диапазона и шага."
 }

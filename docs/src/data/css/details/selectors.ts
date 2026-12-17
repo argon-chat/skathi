@@ -1,7 +1,7 @@
 import type { Details } from "../../details";
 
 const DROPPED_PSEUDO_CLASS = [
-  "A rule that uses it is dropped with an advisory; the other selectors of its list, as in `.a, .b:invalid`, still apply.",
+  "A rule that uses it is dropped with an advisory; the other selectors of its list, as in `.a, .b:modal`, still apply.",
   "In `querySelector()`, `querySelectorAll()` and `matches()` it matches nothing and logs an advisory; nothing is thrown.",
 ];
 
@@ -829,28 +829,14 @@ current?.scrollIntoView();`,
   "pseudo-placeholder-shown": {
     examples: [
       {
-        title: "Instead: hide the clear button while the search is empty",
-        lang: "vue",
-        code: `<script setup lang="ts">
-import { ref } from "vue";
-const query = ref("");
-</script>
-
-<template>
-  <div class="search" :class="{ empty: query === '' }">
-    <input v-model="query" placeholder="Search" />
-    <button class="clear" @click="query = ''">Clear</button>
-  </div>
-</template>
-
-<style scoped>
-.search.empty .clear {
+        title: "Hide the clear button while the placeholder is visible",
+        lang: "css",
+        code: `input:placeholder-shown + .clear {
   display: none;
-}
-</style>`,
+}`,
       },
     ],
-    edgeCases: DROPPED_PSEUDO_CLASS,
+    edgeCases: ["An empty value alone is insufficient. Supply a placeholder on the input or textarea."],
   },
 
   "pseudo-read-only": {
@@ -938,78 +924,79 @@ const some = computed(() => rows.value.some(Boolean) && !all.value);
   "pseudo-valid": {
     examples: [
       {
-        title: "Instead: confirm a checked field from aria-invalid",
+        title: "Highlight a complete fieldset",
         lang: "css",
-        code: `.field[aria-invalid="false"] {
+        code: `fieldset:valid {
   border-color: #3fb950;
 }`,
       },
     ],
-    edgeCases: DROPPED_PSEUDO_CLASS,
+    edgeCases: ["Disabled controls do not affect a form's validity."],
   },
 
   "pseudo-invalid": {
     examples: [
       {
-        title: "Instead: flag an email field from computed validity",
-        lang: "vue",
-        code: `<script setup lang="ts">
-import { computed, ref } from "vue";
-const email = ref("");
-const invalid = computed(() => email.value !== "" && !email.value.includes("@"));
-</script>
-
-<template>
-  <input v-model="email" class="field" type="email" :aria-invalid="invalid" />
-</template>
-
-<style scoped>
-.field[aria-invalid="true"] {
+        title: "Flag a field as soon as its value is invalid",
+        lang: "css",
+        code: `input:invalid {
   border-color: #ff5c5c;
-}
-</style>`,
+}`,
       },
     ],
-    edgeCases: DROPPED_PSEUDO_CLASS,
+    edgeCases: ["An empty required field can match before the first edit. Use `:user-invalid` to delay feedback."],
+  },
+
+  "pseudo-in-range": {
+    examples: [
+      {
+        title: "Highlight an allowed amount",
+        lang: "css",
+        code: `input:in-range {
+  border-color: #3fb950;
+}`,
+      },
+    ],
+    edgeCases: ["A step mismatch can make an in-range value invalid."],
+  },
+
+  "pseudo-out-of-range": {
+    examples: [
+      {
+        title: "Mark a value outside its limits",
+        lang: "css",
+        code: `input:out-of-range {
+  border-color: #ff5c5c;
+}`,
+      },
+    ],
+    edgeCases: ["A time range can wrap past midnight when `min` is later than `max`."],
   },
 
   "pseudo-user-valid": {
     examples: [
       {
-        title: "Instead: confirm a field once the user has left it",
+        title: "Confirm a completed field",
         lang: "css",
-        code: `.field.touched:not(.invalid) {
+        code: `input:user-valid {
   border-color: #3fb950;
 }`,
       },
     ],
-    edgeCases: DROPPED_PSEUDO_CLASS,
+    edgeCases: ["Assigning a value from script does not count as a user edit."],
   },
 
   "pseudo-user-invalid": {
     examples: [
       {
-        title: "Instead: flag an empty name only after the field loses focus",
-        lang: "vue",
-        code: `<script setup lang="ts">
-import { computed, ref } from "vue";
-const name = ref("");
-const touched = ref(false);
-const invalid = computed(() => touched.value && name.value.trim() === "");
-</script>
-
-<template>
-  <input v-model="name" class="field" :class="{ invalid }" @blur="touched = true" />
-</template>
-
-<style scoped>
-.field.invalid {
-  border-color: #ff5c5c;
-}
-</style>`,
+        title: "Show the hint after an unsuccessful edit",
+        lang: "css",
+        code: `input:user-invalid + .hint {
+  color: #ff5c5c;
+}`,
       },
     ],
-    edgeCases: DROPPED_PSEUDO_CLASS,
+    edgeCases: ["A text field starts matching after an edit and blur, or after an attempted submission."],
   },
 
   "pseudo-link": { edgeCases: DROPPED_PSEUDO_CLASS },

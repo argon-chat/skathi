@@ -14,5 +14,12 @@
   "sk.crash.copy": "보고서 복사(&C)",
   "sk.crash.copied": "복사됨",
   "sk.crash.close": "닫기(&L)",
-  "sk.crash.version": "버전 {version}"
+  "sk.crash.version": "버전 {version}",
+  "sk.form.required": "이 입력란을 작성하세요.",
+  "sk.form.number": "숫자를 입력하세요.",
+  "sk.form.email": "올바른 이메일 주소를 입력하세요.",
+  "sk.form.url": "전체 URL을 입력하세요.",
+  "sk.form.pattern": "지정된 형식을 사용하세요.",
+  "sk.form.length": "입력한 내용의 길이를 확인하세요.",
+  "sk.form.range": "허용된 범위와 간격에 맞는 값을 선택하세요."
 }

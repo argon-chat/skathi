@@ -136,6 +136,10 @@ pub fn set_size_source(source: SizeSource) {
     SOURCE.with(|s| s.set(Some(source)));
 }
 
+pub(crate) fn current_chain() -> Chain {
+    CHAIN.with_borrow(Clone::clone)
+}
+
 /// Runs one element's cascade with `chain` as its query containers.
 pub fn with_chain<R>(chain: &Chain, f: impl FnOnce() -> R) -> R {
     struct Restore(Chain);

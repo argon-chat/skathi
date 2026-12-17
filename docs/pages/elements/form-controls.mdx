@@ -416,9 +416,35 @@ A `<label>` finds its control by `for`, or as its first labelable descendant. A 
 
 ## Forms
 
-A `<button type="submit">` and Enter in a text field fire the form's `submit` event; a reset button fires `reset`. `requestSubmit()` fires `submit` too. That is all a form does: there is no page to navigate to, so a `submit` you do not cancel only prints an advisory.
+A submit button, Enter in a text field and `form.requestSubmit()` validate the form before firing `submit`. Handle the event with `@submit.prevent` in Vue and send the data from your handler. A form cannot navigate to another page.
 
-No constraint validation runs, and a reset does not restore the fields' values. `form.submit()` fires no event.
+A reset button fires `reset`. Restore the field values in that handler. Calling `form.submit()` skips both validation and the event.
+
+### Constraint validation
+
+Use `required`, `type`, `pattern`, `minlength`, `maxlength`, `min`, `max` and `step` to describe the values a control accepts. A required radio group needs one selection. Disabled controls and read-only text fields are excluded. Check `field.willValidate` to see whether a field participates.
+
+```vue
+<template>
+  <form @submit.prevent="save">
+    <input name="email" type="email" required placeholder="Email" />
+    <button type="submit">Save</button>
+    <button type="submit" formnovalidate>Save draft</button>
+  </form>
+</template>
+
+<style>
+input:user-invalid {
+  border-color: #d11a36;
+}
+</style>
+```
+
+A failed submission fires a cancelable `invalid` event on each failing control and blocks `submit`. Listen in the capture phase on the form because the event does not bubble. The host focuses the first field whose event was not canceled and shows its `validationMessage`. Use `novalidate` on the form or `formnovalidate` on a submit button to skip the check.
+
+Call `checkValidity()` on a field or form to run the checks and fire the events. Use `reportValidity()` to show the message too. Read `field.validity` for live flags such as `valueMissing` or `patternMismatch` without firing events. For an application rule, call `field.setCustomValidity(message)` and pass an empty string when the error clears.
+
+`:valid` and `:invalid` update as you type. For feedback after an edit and blur or a submission attempt, use `:user-valid` and `:user-invalid`. Use `:in-range` and `:out-of-range` for range limits, and `:placeholder-shown` while the placeholder is visible.
 
 ## Not implemented
 

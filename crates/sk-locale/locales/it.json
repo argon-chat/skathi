@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Copia report",
   "sk.crash.copied": "Copiato",
   "sk.crash.close": "C&hiudi",
-  "sk.crash.version": "Versione {version}"
+  "sk.crash.version": "Versione {version}",
+  "sk.form.required": "Compila questo campo.",
+  "sk.form.number": "Inserisci un numero.",
+  "sk.form.email": "Inserisci un indirizzo email valido.",
+  "sk.form.url": "Inserisci un URL completo.",
+  "sk.form.pattern": "Usa il formato richiesto.",
+  "sk.form.length": "Controlla la lunghezza del testo.",
+  "sk.form.range": "Rispetta l’intervallo e il passo consentiti."
 }

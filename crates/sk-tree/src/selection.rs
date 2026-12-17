@@ -701,6 +701,7 @@ pub(crate) fn text_element(
     lead: usize,
     shown: &str,
     case: Option<TextTransform>,
+    fragment: Option<(&mut gpui::Interactivity, bool)>,
 ) -> AnyElement {
     let display = crate::render::transformed_text(shown, case);
     let range = if PAINTING.with(|c| c.get()) {
@@ -709,7 +710,7 @@ pub(crate) fn text_element(
         None
     };
     let record = RECORDING.with(|c| c.get());
-    if range.is_none() && !record {
+    if range.is_none() && !record && fragment.is_none() {
         return display.into_any_element();
     }
     let mut styled = StyledText::new(display);
@@ -719,6 +720,9 @@ pub(crate) fn text_element(
         if a < b {
             styled = styled.with_highlights([(a..b, highlight(t, holder))]);
         }
+    }
+    if let Some((parent, clone)) = fragment {
+        parent.vn_inline_text = Some((styled.layout().clone(), clone));
     }
     if record {
         Recorder {

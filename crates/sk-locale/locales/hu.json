@@ -14,5 +14,12 @@
   "sk.crash.copy": "Jelentés &másolása",
   "sk.crash.copied": "Másolva",
   "sk.crash.close": "&Bezárás",
-  "sk.crash.version": "Verzió: {version}"
+  "sk.crash.version": "Verzió: {version}",
+  "sk.form.required": "Töltse ki ezt a mezőt.",
+  "sk.form.number": "Adjon meg egy számot.",
+  "sk.form.email": "Adjon meg érvényes e-mail-címet.",
+  "sk.form.url": "Adjon meg egy teljes URL-t.",
+  "sk.form.pattern": "Használja az előírt formátumot.",
+  "sk.form.length": "Ellenőrizze a szöveg hosszát.",
+  "sk.form.range": "Tartsa be a megengedett tartományt és lépésközt."
 }

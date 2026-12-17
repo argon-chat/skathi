@@ -90,7 +90,8 @@ unsafe fn rect(g: *mut c_void, this: u64, kind: &str, painted: bool) -> Option<R
             (Some(r), _) => Some(if painted {
                 crate::dom::transformed(id).unwrap_or(r)
             } else {
-                r
+                let zoom = crate::zoom::factor(id);
+                (r.0 / zoom, r.1 / zoom, r.2 / zoom, r.3 / zoom)
             }),
             (None, stale) => {
                 if stale {
@@ -184,7 +185,7 @@ macro_rules! client_size {
             let Some(r) = (unsafe { rect(g, this, $kind, false) }) else {
                 return enc_f64(0.0);
             };
-            let border = unsafe { node_id(g, this) }.map_or([0.0; 4], scroll::border_px);
+            let border = unsafe { node_id(g, this) }.map_or([0.0; 4], scroll::scrollport_insets);
             enc_f64(round($pick(r, border)))
         });
     };

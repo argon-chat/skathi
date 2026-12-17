@@ -188,15 +188,70 @@ pub(crate) fn gc(live: &dyn Fn(u32) -> bool) {
     crate::snap::gc(live);
 }
 
-/// `id`'s border widths in px: top, right, bottom, left.
-pub(crate) fn border_px(id: u32) -> [f32; 4] {
+pub(crate) fn gutter(
+    extras: &sk_css::Extras,
+    style: &gpui::StyleRefinement,
+    root: bool,
+) -> [Pixels; 2] {
+    use sk_css::{ScrollbarGutter as G, ScrollbarWidth as W};
+    let Some(kind @ (G::Stable | G::Both)) = extras.scrollbar_gutter else {
+        return [px(0.); 2];
+    };
+    if !(root && style.overflow.y.is_none())
+        && matches!(extras.overflow_names(style)[1], "visible" | "clip")
+    {
+        return [px(0.); 2];
+    }
+    let width = match extras.scrollbar_width {
+        Some(W::None) => px(0.),
+        Some(W::Thin) => sk_elements::scrollbar::TRACK_THIN,
+        _ => sk_elements::scrollbar::TRACK_AUTO,
+    };
+    [if kind == G::Both { width } else { px(0.) }, width]
+}
+
+pub(crate) fn reserve_gutter(
+    style: &mut gpui::StyleRefinement,
+    extras: &sk_css::Extras,
+    root: bool,
+    rem: Pixels,
+) {
+    use gpui::DefiniteLength as L;
+    let [left, right] = gutter(extras, style, root);
+    for (padding, width) in [
+        (&mut style.padding.left, left),
+        (&mut style.padding.right, right),
+    ] {
+        if width == px(0.) {
+            continue;
+        }
+        *padding = Some(match *padding {
+            None => width.into(),
+            Some(L::Absolute(v)) => (v.to_pixels(rem) + width).into(),
+            Some(L::Fraction(fraction)) => L::Calc {
+                fraction,
+                pixels: width,
+            },
+            Some(L::Calc { fraction, pixels }) => L::Calc {
+                fraction,
+                pixels: pixels + width,
+            },
+        });
+    }
+}
+
+/// Insets from the border box to the scrollport, including stable gutters.
+pub(crate) fn scrollport_insets(id: u32) -> [f32; 4] {
     let rem = px(sk_css::rem_basis());
     tree::read_tree(|t| {
-        let b = &t.node(id)?.computed.as_ref()?.base.border_widths;
-        Some(
-            [b.top, b.right, b.bottom, b.left]
-                .map(|w| w.map_or(0.0, |w| f32::from(w.to_pixels(rem)))),
-        )
+        let cs = t.node(id)?.computed.as_ref()?;
+        let b = &cs.base.border_widths;
+        let mut insets = [b.top, b.right, b.bottom, b.left]
+            .map(|w| w.map_or(0.0, |w| f32::from(w.to_pixels(rem))));
+        let [left, right] = gutter(&cs.extras, &cs.base, id == t.root);
+        insets[1] += f32::from(right);
+        insets[3] += f32::from(left);
+        Some(insets)
     })
     .unwrap_or([0.0; 4])
 }
@@ -204,7 +259,7 @@ pub(crate) fn border_px(id: u32) -> [f32; 4] {
 /// `id`'s scrollport: its padding box, the rectangle scroll positions are measured from.
 pub(crate) fn scrollport(id: u32) -> Option<crate::windows::Rect> {
     let (x, y, w, h) = render::bounds_of(id)?;
-    let [t, r, b, l] = border_px(id);
+    let [t, r, b, l] = scrollport_insets(id);
     Some((x + l, y + t, (w - l - r).max(0.0), (h - t - b).max(0.0)))
 }
 
@@ -216,15 +271,16 @@ pub(crate) fn info(id: u32) -> Option<Info> {
 
 fn info_of(id: u32, handle: &ScrollHandle, stale: bool) -> Info {
     // gpui's offsets are <= 0 (the content is shifted up/left); CSS counts down/right as positive.
+    let zoom = crate::zoom::factor(id);
     let offset = handle.offset();
     let max = handle.max_offset();
     let size = handle.bounds().size;
-    let [bt, br, bb, bl] = border_px(id);
+    let [bt, br, bb, bl] = scrollport_insets(id);
     Info {
-        left: -f32::from(offset.x),
-        top: -f32::from(offset.y),
-        scroll_width: (f32::from(size.width) - bl - br).max(0.0) + f32::from(max.x),
-        scroll_height: (f32::from(size.height) - bt - bb).max(0.0) + f32::from(max.y),
+        left: -f32::from(offset.x) / zoom,
+        top: -f32::from(offset.y) / zoom,
+        scroll_width: (f32::from(size.width) / zoom - bl - br).max(0.0) + f32::from(max.x) / zoom,
+        scroll_height: (f32::from(size.height) / zoom - bt - bb).max(0.0) + f32::from(max.y) / zoom,
         stale,
     }
 }
@@ -242,16 +298,18 @@ pub(crate) fn set(
         .then(|| glide_target(id))
         .flatten()
         .unwrap_or_else(|| handle.offset());
+    let zoom = crate::zoom::factor(id);
     let want = Point {
-        x: left.map_or(current.x, |v| px(-v)),
-        y: top.map_or(current.y, |v| px(-v)),
+        x: left.map_or(current.x, |v| px(-v * zoom)),
+        y: top.map_or(current.y, |v| px(-v * zoom)),
     };
     let want = snapped(id, &handle, want, current, false, None);
     Some(apply(id, &handle, want, stale, smooth).0)
 }
 
 pub(crate) fn by(id: u32, dx: f32, dy: f32, behavior: Behavior) -> Option<Info> {
-    by_inner(id, dx, dy, behavior, true)
+    let zoom = crate::zoom::factor(id);
+    by_inner(id, dx * zoom, dy * zoom, behavior, true)
 }
 
 /// [`by`] without scroll snapping: a selection drag's autoscroll.
@@ -555,7 +613,7 @@ fn into_view_within(
         if viewport.size.width <= px(0.) && viewport.size.height <= px(0.) {
             continue;
         }
-        let [bt, br, bb, bl] = border_px(ancestor);
+        let [bt, br, bb, bl] = scrollport_insets(ancestor);
         let (vx, vy) = (
             f32::from(viewport.origin.x) + bl,
             f32::from(viewport.origin.y) + bt,

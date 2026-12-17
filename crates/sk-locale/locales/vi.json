@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Sao chép báo cáo",
   "sk.crash.copied": "Đã sao chép",
   "sk.crash.close": "Đó&ng",
-  "sk.crash.version": "Phiên bản {version}"
+  "sk.crash.version": "Phiên bản {version}",
+  "sk.form.required": "Điền vào trường này.",
+  "sk.form.number": "Nhập một số.",
+  "sk.form.email": "Nhập địa chỉ email hợp lệ.",
+  "sk.form.url": "Nhập URL đầy đủ.",
+  "sk.form.pattern": "Dùng định dạng bắt buộc.",
+  "sk.form.length": "Kiểm tra độ dài văn bản.",
+  "sk.form.range": "Chọn giá trị theo phạm vi và bước cho phép."
 }

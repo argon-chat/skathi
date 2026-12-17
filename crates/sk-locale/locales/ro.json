@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Copiază raportul",
   "sk.crash.copied": "Copiat",
   "sk.crash.close": "Î&nchide",
-  "sk.crash.version": "Versiunea {version}"
+  "sk.crash.version": "Versiunea {version}",
+  "sk.form.required": "Completează acest câmp.",
+  "sk.form.number": "Introdu un număr.",
+  "sk.form.email": "Introdu o adresă de e-mail validă.",
+  "sk.form.url": "Introdu un URL complet.",
+  "sk.form.pattern": "Folosește formatul cerut.",
+  "sk.form.length": "Verifică lungimea textului.",
+  "sk.form.range": "Respectă intervalul și pasul permise."
 }

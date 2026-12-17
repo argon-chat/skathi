@@ -326,6 +326,7 @@ interface RuntimeHost {
   anim: { calls: unknown[][]; notes: string; values: string | null };
   styleRejects: Set<string>;
   acceptCalls: string[];
+  validationResets: number[];
   inputSelectCalls: number[];
   inputSelectAnswer: boolean;
   /** `__sk_color_picker`: the ids asked for, and whether the in-window picker took them (false: the OS dialog). */
@@ -531,6 +532,7 @@ export function createRuntime(
     },
     styleRejects: new Set(),
     acceptCalls: [],
+    validationResets: [],
     inputSelectCalls: [],
     inputSelectAnswer: true,
     colorPickerCalls: [],
@@ -695,6 +697,9 @@ export function createRuntime(
     "__sk_bounds",
     "__sk_focus",
     "__sk_input_select",
+    "__sk_validation_install",
+    "__sk_validate_submission",
+    "__sk_reset_validation",
     "__sk_text_control_install",
     "__sk_editor_install",
     "__sk_reload",
@@ -810,6 +815,9 @@ export function createRuntime(
       host.inputSelectCalls.push(id);
       return host.inputSelectAnswer;
     },
+    () => {},
+    () => true,
+    (n: MirrorElement) => host.validationResets.push(n.__skId),
     () => {},
     () => {},
     () => {

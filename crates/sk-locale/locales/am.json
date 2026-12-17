@@ -14,5 +14,12 @@
   "sk.crash.copy": "ሪፖርቱን ቅዳ(&C)",
   "sk.crash.copied": "ተቀድቷል",
   "sk.crash.close": "ዝጋ(&L)",
-  "sk.crash.version": "ስሪት {version}"
+  "sk.crash.version": "ስሪት {version}",
+  "sk.form.required": "ይህን መስክ ይሙሉ።",
+  "sk.form.number": "ቁጥር ያስገቡ።",
+  "sk.form.email": "የሚሰራ የኢሜይል አድራሻ ያስገቡ።",
+  "sk.form.url": "ሙሉ URL ያስገቡ።",
+  "sk.form.pattern": "የሚፈለገውን ቅርጸት ይጠቀሙ።",
+  "sk.form.length": "የጽሑፉን ርዝመት ያረጋግጡ።",
+  "sk.form.range": "የተፈቀደውን ክልልና የእርምጃ መጠን ይጠብቁ።"
 }

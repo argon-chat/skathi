@@ -37,6 +37,39 @@ describe("scrollbars", () => {
     await settle(700);
   });
 
+  test(
+    "a stable gutter reserves the track width before and after overflow",
+    async () => {
+      await app.eval(`(() => {
+      const probe = document.createElement('div');
+      probe.id = 'gutter-probe';
+      probe.style.cssText = 'position:fixed;left:40px;top:40px;width:200px;height:80px;overflow:auto;scrollbar-gutter:stable';
+      const child = document.createElement('div');
+      child.style.cssText = 'width:100%;height:10px;flex-shrink:0';
+      probe.appendChild(child);
+      document.body.appendChild(probe);
+      return true;
+    })()`);
+      const measure = async (change: string) => {
+        await app.eval(`(() => {const el = document.getElementById('gutter-probe'); ${change};return true})()`);
+        return app.eval(`(() => {
+        const el = document.getElementById('gutter-probe'), child = el.firstElementChild.getBoundingClientRect();
+        return [el.clientWidth, Math.round(child.width), Math.round(child.x-el.getBoundingClientRect().x)];
+      })()`);
+      };
+      try {
+        expect(await measure("")).toEqual([186, 186, 0]);
+        expect(await measure('el.firstElementChild.style.height="180px"')).toEqual([186, 186, 0]);
+        expect(await measure('el.style.setProperty("scrollbar-gutter","both-edges stable")')).toEqual([172, 172, 14]);
+        expect(await measure('el.style.setProperty("scrollbar-width","thin")')).toEqual([184, 184, 8]);
+        expect(await measure('el.style.setProperty("scrollbar-width","none")')).toEqual([200, 200, 0]);
+      } finally {
+        await app.eval('document.getElementById("gutter-probe").remove(),true');
+      }
+    },
+    T,
+  );
+
   test.skipIf(!SCREENSHOTS)(
     "an overflow box paints a thumb once it has scrolled",
     async () => {

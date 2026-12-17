@@ -20,8 +20,8 @@ use gpui::{
     Window, WindowControlArea,
 };
 
-const TRACK_AUTO: Pixels = px(14.);
-const TRACK_THIN: Pixels = px(8.);
+pub const TRACK_AUTO: Pixels = px(14.);
+pub const TRACK_THIN: Pixels = px(8.);
 const INSET: Pixels = px(3.);
 const MIN_THUMB: Pixels = px(28.);
 const IDLE: Duration = Duration::from_millis(1200);

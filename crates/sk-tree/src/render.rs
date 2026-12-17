@@ -564,6 +564,9 @@ pub(crate) fn dispatch_anim_events(window: &mut Window, cx: &mut App) -> bool {
     let mut moved = false;
     for event in events {
         let code = match event.kind {
+            sk_css::AnimEventKind::TransitionRun => tree::EV_TRANSITIONRUN,
+            sk_css::AnimEventKind::TransitionStart => tree::EV_TRANSITIONSTART,
+            sk_css::AnimEventKind::TransitionCancel => tree::EV_TRANSITIONCANCEL,
             sk_css::AnimEventKind::TransitionEnd => tree::EV_TRANSITIONEND,
             sk_css::AnimEventKind::AnimationStart => tree::EV_ANIMATIONSTART,
             sk_css::AnimEventKind::AnimationEnd => tree::EV_ANIMATIONEND,
@@ -1322,7 +1325,10 @@ fn set_focus_slot(k: windows::WinKey, id: u32) {
     let old = windows::focused_node(k);
     windows::set_focused_node(k, id);
     if old != id {
-        tree::with_tree(|t| t.touch_focus_watchers(old, id));
+        tree::with_tree(|t| {
+            crate::validation::blur(t, old);
+            t.touch_focus_watchers(old, id);
+        });
     }
 }
 
@@ -1952,6 +1958,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
                     None,
                     None,
                     Stacking::default(),
+                    None,
                 )
             }
         }
@@ -2124,6 +2131,7 @@ fn build_fullscreen<V: 'static>(
             inherited.ws,
             inherited.align,
             Stacking::default(),
+            None,
         ))
         .into_any_element();
     probe_at(document_root, true, element)
@@ -2151,6 +2159,7 @@ fn build_detached_subtree<V: 'static>(
         inherited.ws,
         inherited.align,
         Stacking::default(),
+        None,
     );
     DocumentText(child, text.clone(), Some(inherited_light(t, id))).into_any()
 }
@@ -2255,7 +2264,7 @@ pub(crate) fn build_cached<V: 'static>(
     let open = OPEN_CONTEXTS.with(|c| std::mem::take(&mut *c.borrow_mut()));
     let (el, ids) = tree::read_tree(|t| {
         let el = build_node(
-            t, id, root, window, cx, now, ctx.drag, ctx.case, ctx.ws, ctx.align, ctx.stack,
+            t, id, root, window, cx, now, ctx.drag, ctx.case, ctx.ws, ctx.align, ctx.stack, None,
         );
         // The whole subtree: when this boundary replays nothing else carries a nested boundary's
         // rectangles (`cache::Entry::ids`).
@@ -2285,6 +2294,7 @@ fn build_node<V: 'static>(
     parent_ws: Option<sk_css::WhiteSpaceMode>,
     parent_align: Option<gpui::TextAlign>,
     parent_stack: Stacking,
+    fragment: Option<(&mut gpui::Interactivity, bool)>,
 ) -> AnyElement {
     let Some(node) = t.node(id) else {
         return Empty.into_any_element();
@@ -2388,8 +2398,9 @@ fn build_node<V: 'static>(
                 // (`crate::selection`).
                 text => {
                     let lead = text.as_ptr() as usize - collapsed.as_ptr() as usize;
-                    let text =
-                        crate::selection::text_element(t, id, &node.text, ws, lead, text, case);
+                    let text = crate::selection::text_element(
+                        t, id, &node.text, ws, lead, text, case, fragment,
+                    );
                     if synthetic_inline_item(t, node) {
                         let mut anonymous = div();
                         apply_inline_item_style(anonymous.style(), t, node);
@@ -2536,9 +2547,6 @@ fn build_node<V: 'static>(
                 // (`crate::bgimage`) so gradients and images keep CSS order; gpui keeps only the
                 // colour.
                 let bg_stack = extras.resolve_background_stack();
-                let bg_radii = bg_stack
-                    .as_ref()
-                    .map(|_| padding_box_radii(d.style(), window.rem_size()));
                 apply_background_layers(d.style(), &extras, bg_stack.is_some());
                 apply_background_clip_text(d.style(), &extras, id as u64);
                 apply_self_blur(d.style(), t, id, node, &extras);
@@ -2599,6 +2607,14 @@ fn build_node<V: 'static>(
                     let full = gpui::Length::Definite(gpui::relative(1.0));
                     style.size.width.get_or_insert(full);
                     style.size.height.get_or_insert(full);
+                }
+                if extras.scrollbar_gutter.is_some() {
+                    crate::scroll::reserve_gutter(
+                        d.style(),
+                        &extras,
+                        id == root,
+                        window.rem_size(),
+                    );
                 }
                 // `overflow: scroll|auto` on either axis, read off the final style so the root's
                 // viewport default counts. `track_scroll` supplies an offset that outlives the frame
@@ -2678,10 +2694,12 @@ fn build_node<V: 'static>(
                     }
                     if let Some(cs) = focus_styles {
                         if let Some(f) = cs.focus.clone() {
-                            d = d.focus(move |_| (*f).clone());
+                            let zoom = cs.effective_zoom;
+                            d = d.focus(move |_| crate::zoom::state(&f, zoom));
                         }
                         if let Some(f) = cs.focus_visible.clone() {
-                            d = d.focus_visible(move |_| (*f).clone());
+                            let zoom = cs.effective_zoom;
+                            d = d.focus_visible(move |_| crate::zoom::state(&f, zoom));
                         }
                     }
                 }
@@ -2765,6 +2783,7 @@ fn build_node<V: 'static>(
                                     ws,
                                     align,
                                     stacking.clone(),
+                                    None,
                                 );
                                 (atom, element, atom_align)
                             })
@@ -2840,8 +2859,8 @@ fn build_node<V: 'static>(
                     }
                     // The `bgimage` painter child goes first, so it paints under every real child
                     // (`crate::bgimage`).
-                    if let (Some(stack), Some(radii)) = (bg_stack, bg_radii) {
-                        kids.push(crate::bgimage::layer_element(id, stack, radii));
+                    if let Some(stack) = bg_stack {
+                        kids.push(crate::bgimage::layer_element(id, stack, d.style()));
                     }
                     let background_kids = kids.len();
                     if d.style().vn_content_hidden != Some(true) {
@@ -2905,6 +2924,7 @@ fn build_node<V: 'static>(
                                             ws,
                                             align,
                                             stacking.clone(),
+                                            None,
                                         ));
                                     }
                                 } else {
@@ -2914,6 +2934,15 @@ fn build_node<V: 'static>(
                             if !details || open {
                                 let start = kids.len();
                                 let _row = BuildingChildren::enter(t, node, &children);
+                                let fragment = extras
+                                    .clone_decoration
+                                    .filter(|_| {
+                                        joins_parent_lines(t, node)
+                                            || extras.inline_flow == Some(true)
+                                    })
+                                    .map(|clone| {
+                                        (gpui::InteractiveElement::interactivity(&mut d), clone)
+                                    });
                                 if !node.text.is_empty() {
                                     // Inline text from `setElementText` (an element whose only child is text).
                                     let collapsed = processed_text(
@@ -2926,7 +2955,7 @@ fn build_node<V: 'static>(
                                         let lead =
                                             text.as_ptr() as usize - collapsed.as_ptr() as usize;
                                         let text = crate::selection::text_element(
-                                            t, id, &node.text, ws, lead, text, case,
+                                            t, id, &node.text, ws, lead, text, case, fragment,
                                         );
                                         kids.push(crate::text_box::Trim::wrap(text_trim, text));
                                     }
@@ -2934,6 +2963,7 @@ fn build_node<V: 'static>(
                                     let sole_text = children.len() == 1
                                         && t.node(children[0])
                                             .is_some_and(|child| child.kind == Kind::Text);
+                                    let mut fragment = fragment.filter(|_| sole_text);
                                     kids.extend(children.into_iter().map(|c| {
                                         let element = build_node(
                                             t,
@@ -2947,6 +2977,7 @@ fn build_node<V: 'static>(
                                             ws,
                                             align,
                                             stacking.clone(),
+                                            fragment.take(),
                                         );
                                         crate::text_box::Trim::wrap(
                                             text_trim.filter(|_| sole_text),
@@ -2991,6 +3022,7 @@ fn build_node<V: 'static>(
                     }
                     if id == root {
                         kids.extend(crate::color_picker::layer(t, window, cx));
+                        kids.extend(crate::validation::bubble::layer(t, window));
                         kids.extend(crate::context_menu::layer(
                             t,
                             window,
@@ -3072,6 +3104,9 @@ fn apply_background_layers(
     extras: &sk_css::Extras,
     painted_by_child: bool,
 ) {
+    if extras.background_clips.is_some() {
+        style.vn_background_clips = Some(extras.resolve_background_clips());
+    }
     if extras.background_images.is_none() {
         return;
     }
@@ -3092,14 +3127,6 @@ pub(crate) struct PaddingRadii {
 }
 
 impl PaddingRadii {
-    pub(crate) fn resolve(
-        &self,
-        size: gpui::Size<gpui::Pixels>,
-        rem: gpui::Pixels,
-    ) -> gpui::Corners<gpui::Pixels> {
-        gpui::vn_resolve_corner_radii(&self.lengths, &self.relative, size, rem)
-    }
-
     fn is_square(&self) -> bool {
         let zero = gpui::AbsoluteLength::from(gpui::px(0.));
         let l = &self.lengths;
@@ -4187,12 +4214,17 @@ where
     // make gpui insert a hitbox.
     if cs.extras.pointer_events_none != Some(true) {
         if let Some(a) = cs.active.clone() {
-            e = e.active(move |_| (*a).clone());
+            let zoom = cs.effective_zoom;
+            e = e.active(move |_| crate::zoom::state(&a, zoom));
         }
         if let Some((anchor, style)) = cs.group_active.clone() {
-            e = e.group_active(group_name(anchor as u32), move |_| (*style).clone());
+            let zoom = cs.effective_zoom;
+            e = e.group_active(group_name(anchor as u32), move |_| {
+                crate::zoom::state(&style, zoom)
+            });
         }
     }
+    crate::zoom::apply(e.style(), cs);
     if crate::fullscreen::is_active(id) {
         crate::fullscreen::apply_style(e.style());
     }
@@ -5430,10 +5462,12 @@ fn build_img<V: 'static>(
         }
         if let Some(cs) = &node.computed {
             if let Some(f) = cs.focus.clone() {
-                e = e.focus(move |_| (*f).clone());
+                let zoom = cs.effective_zoom;
+                e = e.focus(move |_| crate::zoom::state(&f, zoom));
             }
             if let Some(f) = cs.focus_visible.clone() {
-                e = e.focus_visible(move |_| (*f).clone());
+                let zoom = cs.effective_zoom;
+                e = e.focus_visible(move |_| crate::zoom::state(&f, zoom));
             }
         }
     }
@@ -5623,10 +5657,12 @@ where
         }
         if let Some(cs) = &node.computed {
             if let Some(f) = cs.focus.clone() {
-                e = e.focus(move |_| (*f).clone());
+                let zoom = cs.effective_zoom;
+                e = e.focus(move |_| crate::zoom::state(&f, zoom));
             }
             if let Some(f) = cs.focus_visible.clone() {
-                e = e.focus_visible(move |_| (*f).clone());
+                let zoom = cs.effective_zoom;
+                e = e.focus_visible(move |_| crate::zoom::state(&f, zoom));
             }
         }
     }

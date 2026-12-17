@@ -61,7 +61,7 @@ export type Category = (typeof categories)[number];
 /** Section prose from the coverage page that applies to the whole category. Inline code is Markdown. */
 export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Transitions and animations":
-    "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform` and `--shading`. `@property` custom properties with the `<percentage>` syntax animate in `@keyframes` only. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
+    "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform` and `--shading`. Transitions and `@keyframes` also interpolate compatible typed custom properties registered with `@property` or `CSS.registerProperty()`. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
   "SVG properties in CSS":
     "App stylesheets use Skathi's cascade. An inline `<svg>` also has its own renderer, which reads presentation attributes, element styles and a `<style>` inside the SVG.",
   "Media features":
@@ -346,7 +346,6 @@ const SVG_FILTER =
   "Works on a shape inside SVG through its own style or filter attribute. For an app box, use `--shading`.";
 const STATE_LIMIT = "User-action states inside `:has()` are unsupported.";
 const STATES = ["pseudo-hover", "pseudo-active", "pseudo-focus", "pseudo-focus-visible", "pseudo-focus-within"];
-const FORM_STATE_ALT = "Key the style on an attribute or a class.";
 const SHADOW_DOM_LIMIT = "There is no shadow DOM, so it matches nothing.";
 const SVG_STYLE_ONLY =
   "The SVG renderer reads this property from the element's inline style or a stylesheet inside the SVG. An app stylesheet cannot set it.";
@@ -420,11 +419,9 @@ const stylesheets = section("Stylesheets", [
   feat(
     "feature-css-nesting",
     "CSS nesting",
-    PLAN,
-    "Writes a rule inside another rule (`.a { .b { } }`, `&`) so the inner selector is relative to the outer one.",
+    OK,
+    "Nest selectors with & or an implicit descendant. Nested @media, @supports, @container and @layer blocks keep the parent selector. Declarations after a nested rule retain their source order.",
     {
-      limitations: ["Nested rules are dropped without an advisory."],
-      workaround: "Write the rules flat.",
       aliases: ["nesting", "&", "nesting selector"],
     },
   ),
@@ -1697,13 +1694,7 @@ const backgrounds = section("Backgrounds and borders", [
     "background-clip",
     "Sets which box a background extends under: border, padding, content, or the text itself.",
     {
-      values: [
-        v("text", OK),
-        v("border-box", NO, "The background fills the padding box."),
-        v("padding-box", NO, "The background fills the padding box."),
-        v("content-box", NO, "The background fills the padding box."),
-      ],
-      limitations: ["Only `text` is supported; with other values the background fills the padding box."],
+      values: [v("text", OK), v("border-box", OK), v("padding-box", OK), v("content-box", OK)],
       aliases: ["background-clip: text", "gradient text"],
       related: ["webkit-text-fill-color", "background-origin"],
     },
@@ -1830,16 +1821,19 @@ const backgrounds = section("Backgrounds and borders", [
         "outline-width": "Sets the width of an element's outline.",
         "outline-color": "Sets the color of an element's outline.",
         "outline-style": "Sets the line style of an element's outline.",
-        "outline-offset": "Sets the space between an element's outline and its border.",
+        "outline-offset":
+          "Sets the gap from the border to the outline. Negative values move the outline inside the box.",
       }[name] ?? "",
       { related: OUTLINES.filter((s) => s !== name) },
     ),
   ),
-  prop(
-    "box-decoration-break",
-    NO,
-    "Sets how an element's decorations are drawn where it is split across lines, columns or pages.",
-  ),
+  prop("box-decoration-break", OK, "Sets how the decoration of an inline text box continues across a line break.", {
+    values: [
+      v("slice", OK, "Paint one continuous decoration and cut it at each line break."),
+      v("clone", OK, "Give each line its own padding, border, background and shadow."),
+    ],
+    aliases: ["-webkit-box-decoration-break"],
+  }),
 ]);
 
 const effects = section("Effects", [
@@ -2095,7 +2089,15 @@ const transforms = section("Transforms", [
     ],
     related: ["transform", "translate", "rotate"],
   }),
-  prop("transform-box", NO, "Sets the box that `transform` and `transform-origin` relate to.", {
+  prop("zoom", OK, "Scales an element and its descendants during layout.", {
+    notes: [
+      "Use a number or a percentage. Nested values multiply. The default is 1.",
+      "A zoomed box takes up its scaled size. Use `transform: scale()` to leave the surrounding layout in place.",
+    ],
+    related: ["transform"],
+  }),
+  prop("transform-box", OK, "Sets the reference box for percentage translations and `transform-origin`.", {
+    notes: ["For CSS layout boxes, `fill-box` uses the content box. `stroke-box` and `view-box` use the border box."],
     related: ["transform-origin"],
   }),
   prop("offset-path", NO, "Sets a path for an element to follow, for motion along a path.", {
@@ -2116,7 +2118,11 @@ const transitions = section("Transitions and animations", [
     },
   ),
   nativeProp("transition-property", "Sets which properties transition when their values change.", {
-    related: ["transition"],
+    notes: [
+      "Name a registered property such as `--progress` or include it with `all`. Transition events report the property name and `getComputedStyle()` returns the current value.",
+      "With `allow-discrete`, an unregistered custom property switches halfway through eased progress.",
+    ],
+    related: ["transition", "at-property", "transition-behavior"],
   }),
   nativeProp("transition-duration", "Sets how long a transition takes.", {
     related: ["transition"],
@@ -2292,7 +2298,10 @@ const scrolling = section("Scrolling", [
   nativeProp("scrollbar-color", "Sets the colors of an element's scrollbar thumb and track.", {
     related: ["scrollbar-width"],
   }),
-  prop("scrollbar-gutter", NO, "Reserves space for a scrollbar so the layout does not shift when it appears.", {
+  prop("scrollbar-gutter", OK, "Reserves space for a scrollbar so the layout does not shift when it appears.", {
+    notes: [
+      "`stable` reserves the track width even before the box overflows. Add `both-edges` for equal space on both sides. `scrollbar-width: none` reserves no space.",
+    ],
     related: ["scrollbar-width"],
   }),
   pe("::-webkit-scrollbar", NO, "Styles a scrollbar and its parts in WebKit and Blink browsers.", {
@@ -2898,12 +2907,14 @@ const selectors = section("Selectors", [
   ...(
     [
       [":placeholder-shown", "Matches an input or textarea that is showing its placeholder."],
-      [":valid", "Matches form fields whose content validates."],
-      [":invalid", "Matches form fields whose content does not validate."],
+      [":valid", "Matches a valid control or a form or fieldset with no invalid controls."],
+      [":invalid", "Matches an invalid control or its form or fieldset."],
+      [":in-range", "Matches a control whose value satisfies its range limits."],
+      [":out-of-range", "Matches a control whose value falls outside its range limits."],
       [":user-valid", "Matches form fields that validate after the user has interacted with them."],
       [":user-invalid", "Matches form fields that do not validate after the user has interacted with them."],
     ] as const
-  ).map(([name, summary]) => pc(name, NO, summary, { workaround: FORM_STATE_ALT })),
+  ).map(([name, summary]) => pc(name, OK, summary)),
   ...(
     [
       [":link", "Matches links that have not been visited."],
@@ -3064,11 +3075,9 @@ const atRules = section("At-rules", [
     notes: [
       "Typed properties store computed values. For example, an inherited `2em` length keeps the pixel size it had on the parent. The universal syntax `*` keeps token text.",
       "A missing value uses the registered initial value unless the property inherits a value from its parent. With `*` and no initial value, `var()` can supply a fallback.",
-      "Percentage registrations animate in `@keyframes`. Other syntaxes change discretely.",
+      "Transitions and `@keyframes` interpolate numbers, integers, lengths, percentages, colors, angles, times, transforms and compatible lists. Declarations that read the property through `var()` follow each frame.",
     ],
-    limitations: [
-      "Transitions and `element.animate()` do not interpolate a registered property; it snaps to its end value.",
-    ],
+    limitations: ["`element.animate()` does not interpolate registered custom properties."],
     related: ["custom-properties", "feature-tailwind-4"],
   }),
   at("@function", OK, "Defines a custom function that returns a value computed from its arguments.", {
@@ -3440,11 +3449,9 @@ const valuesAndUnits = section("Values and units", [
   fn("attr()", NO, "Uses the value of an attribute of the element in a property value.", { related: ["content"] }),
   kw("keyword-inherit", "inherit", PART, "Makes a property take its value from the parent element.", {
     notes: [
-      "Works on `border-radius` and its corners, on custom properties, and on properties that inherit anyway, such as `color` and `font-size`.",
+      "Works on `background-color`, `outline-color`, `border-color` and its sides, `border-radius` and its corners, on custom properties, and on properties that inherit anyway, such as `color` and `font-size`.",
     ],
-    limitations: [
-      "It does not undo a value that an earlier rule sets on the same element, and on other properties that do not inherit, such as `background-color`, it changes nothing. Neither case prints an advisory.",
-    ],
+    limitations: ["For other non-inherited properties, write the parent's value directly."],
     related: ["keyword-initial", "keyword-unset", "keyword-revert"],
   }),
   kw("keyword-initial", "initial", PART, "Sets a property to its initial value.", {

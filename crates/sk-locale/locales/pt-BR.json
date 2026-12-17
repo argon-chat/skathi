@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Copiar relatório",
   "sk.crash.copied": "Copiado",
   "sk.crash.close": "&Fechar",
-  "sk.crash.version": "Versão {version}"
+  "sk.crash.version": "Versão {version}",
+  "sk.form.required": "Preencha este campo.",
+  "sk.form.number": "Digite um número.",
+  "sk.form.email": "Digite um e-mail válido.",
+  "sk.form.url": "Digite um URL completo.",
+  "sk.form.pattern": "Use o formato solicitado.",
+  "sk.form.length": "Verifique o tamanho do texto.",
+  "sk.form.range": "Respeite o intervalo e o incremento permitidos."
 }

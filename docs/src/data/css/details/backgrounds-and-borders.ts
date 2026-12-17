@@ -459,7 +459,7 @@ defineProps<{ percent: number }>();
     edgeCases: [
       "With `text`, the element's own box paints no background; the color and every layer move into the glyphs.",
       "A `text-shadow` still draws behind the gradient-filled glyphs.",
-      "Any value other than `text` prints an advisory.",
+      "List one clip per layer. The last clip also applies to the background color.",
     ],
   },
   "background-origin": {
@@ -793,6 +793,20 @@ button.danger:focus-visible {
     ],
   },
   "box-decoration-break": {
-    edgeCases: ["A declaration prints an advisory and changes nothing."],
+    edgeCases: [
+      "Cloning works for plain text or a single text child. With mixed content, wrap each text run separately to repeat padding and rounded corners on every line.",
+    ],
+    examples: [
+      {
+        title: "Round both ends of each line of a highlight",
+        lang: "css",
+        code: `.highlight {
+  box-decoration-break: clone;
+  background: #ffe580;
+  padding-inline: 4px;
+  border-radius: 3px;
+}`,
+      },
+    ],
   },
 };

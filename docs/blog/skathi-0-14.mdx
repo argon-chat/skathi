@@ -1,7 +1,7 @@
 ---
 title: Skathi 0.14
 metaTitle: "Skathi 0.14"
-description: What has landed on master since 0.13.
+description: Tailwind CSS 4, form validation, wake locks, Web Crypto and windows that keep responding through slow frames.
 date: 2026-12-15
 draft: true
 tags: [release]
@@ -11,7 +11,23 @@ tags: [release]
 
 Giving a presentation on Linux? [`navigator.wakeLock`](/web-platform/navigator-wake-lock/) can now keep the screen on until you hide the window.
 
-[Isolates](/guides/isolates/) can keep the machine awake too, with the app’s permission. When the plugin clocks out, so do its holds.
+[Isolates](/guides/isolates/) can keep the machine awake too, with the app’s permission. When an isolate clocks out, so do its holds.
+
+## A red border when it helps
+
+An empty email field can be invalid the moment it appears. Give someone a chance to type before you turn it red.
+
+```html
+<form>
+  <label for="email">Email</label>
+  <input id="email" name="email" type="email" required class="border user-invalid:border-red-500" />
+  <button type="submit">Subscribe</button>
+</form>
+```
+
+Try typing just your name and tabbing out. Tailwind’s `user-invalid:` uses `:user-invalid`, which kicks in when you leave an edited field or try to submit the form. Finish the address and the field matches `:user-valid`. For feedback as you type, use `:valid` and `:invalid`.
+
+[Forms](/elements/form-controls/#constraint-validation) now check constraints on submission. If a field fails, Skathi stops the submission, focuses the first invalid field and shows a message beside it. Add a rule of your own with `field.setCustomValidity("Use your work email")` and clear it with `field.setCustomValidity("")`.
 
 ## A little more room
 
@@ -29,7 +45,31 @@ Give a button a `ring-2` that follows its text color. Fade a gradient at the edg
 
 Gradients now interpolate translucent stops with premultiplied alpha, so `linear-gradient(red, transparent)` fades without darkening in the middle.
 
+Nest a rule inside `@media` or `@container` and use `&` to refer to its parent. Register a length with `@property` and transition it to animate every place that reads it with `var()`.
+
+Give a wrapping highlight its own rounded ends on each line with `box-decoration-clone`. Use `scrollbar-gutter-stable` to reserve room before the first scroll.
+
 Set your colors in `@theme`, try `dark:bg-slate-900` and keep editing with `sk dev` running. Tailwind 3 apps can keep their config.
+
+Skathi now uses Taffy 0.17 for layout, including flexbox and grid.
+
+## One slow frame
+
+An isolate finishes a calculation while your window is busy drawing. On Windows, macOS and Wayland, ready replies from isolates, workers and the network now get a turn between slow frames.
+
+A runaway expression in a [Lottie animation](/elements/lottie/) could freeze the app or bring it down. The animation’s expressions now share 8 ms of CPU time when the file loads and a fresh 8 ms for each frame. Waiting for a turn on the CPU doesn’t eat into those 8 ms.
+
+If the expressions run over budget during loading, the file fails to load. During playback, the animation stops and any frame already on screen stays there. Either way, the element fires `error` and your other animations keep playing.
+
+## What stays on screen
+
+Set `opacity` on the container of a stack of overlapping photos and they fade together. You no longer see the photo underneath through the one on top.
+
+On Windows, nesting clips, masks, group opacity and effects more than eight layers deep could make the whole frame disappear. A mask counts twice. D3D12 now draws the content past that limit without the extra effects and warns you to nest fewer layers.
+
+On macOS, if a shader hangs, Skathi checks whether Metal can draw again without blocking the window. Once it can, Skathi redraws the whole scene. If the device is lost or the shader keeps hanging, embedders can use `HostContext::on_device_lost` to recreate the window or quit.
+
+The shader compiler, `redslangc` 0.6.0, now ships with its own DirectX Shader Compiler (DXC). The macOS build is for Apple silicon only.
 
 ## A PIN and a signature
 

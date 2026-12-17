@@ -3,3 +3,15 @@
 @theme {
   --color-brand: oklch(0.7 0.2 250);
 }
+
+@property --trail-length {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 40px;
+}
+
+.trail {
+  &.complete {
+    --trail-length: 120px;
+  }
+}

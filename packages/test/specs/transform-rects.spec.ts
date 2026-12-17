@@ -148,3 +148,71 @@ describe("IntersectionObserver", () => {
     T,
   );
 });
+
+test(
+  "nested zoom scales layout, translations and hit testing while preserving CSS lengths",
+  async () => {
+    await js(`(() => {
+      const outer = document.createElement("div");
+      outer.id = "zoom-outer";
+      outer.style.cssText = "position:absolute;left:20px;top:15px;width:120px;height:80px;font-size:10px;zoom:2;z-index:999";
+      const inner = document.createElement("div");
+      inner.id = "zoom-inner";
+      inner.style.cssText = "width:50%;height:2em;zoom:150%;transform:translate(5px, 10px);background:red";
+      inner.addEventListener("click", () => inner.setAttribute("data-hit", "true"));
+      outer.appendChild(inner);
+      document.body.appendChild(outer);
+      return 0;
+  })()`);
+    try {
+      bunExpect(await bcr("zoom-outer")).toEqual([40, 30, 240, 160]);
+      bunExpect(await bcr("zoom-inner")).toEqual([55, 60, 120, 60]);
+      bunExpect((await layout("zoom-inner")).slice(2)).toEqual([40, 20, 40, 20]);
+      bunExpect(
+        await js<string[]>(`(() => {
+          const css = getComputedStyle(document.getElementById("zoom-inner"));
+          return [css.zoom, css.width, css.height, css.fontSize];
+        })()`),
+      ).toEqual(["1.5", "40px", "20px", "10px"]);
+      await app.send("mouse", { kind: "click", x: 165, y: 110 });
+      bunExpect(await js<string | null>('document.getElementById("zoom-inner").getAttribute("data-hit")')).toBe("true");
+      await js('document.getElementById("zoom-outer").style.setProperty("zoom","1")');
+      bunExpect(await bcr("zoom-inner")).toEqual([27.5, 30, 60, 30]);
+    } finally {
+      await js('document.getElementById("zoom-outer").remove()');
+    }
+  },
+  T,
+);
+
+test(
+  "zoomed scroll extents and offsets use local CSS pixels",
+  async () => {
+    await js(`(() => {
+        const scroller = document.createElement("div");
+        scroller.id = "zoom-scroll";
+        scroller.style.cssText = "position:absolute;width:100px;height:80px;zoom:2;overflow:auto;scrollbar-width:none";
+        document.body.appendChild(scroller);
+    })()`);
+    try {
+      const measure = () =>
+        js<number[]>(`(() => {
+            const n=document.getElementById("zoom-scroll");
+            return [n.clientWidth,n.scrollWidth,n.clientHeight,n.scrollHeight,n.scrollTop];
+        })()`);
+      bunExpect(await measure()).toEqual([100, 100, 80, 80, 0]);
+      await js(`(() => {
+            const n=document.getElementById("zoom-scroll");
+            const child=document.createElement("div");
+            child.style.cssText="width:160px;height:160px;flex-shrink:0";
+            n.appendChild(child);
+            n.scrollTop=30;
+            n.scrollBy(0,20);
+        })()`);
+      bunExpect(await measure()).toEqual([100, 160, 80, 160, 50]);
+    } finally {
+      await js('document.getElementById("zoom-scroll").remove()');
+    }
+  },
+  T,
+);

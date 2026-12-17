@@ -309,6 +309,20 @@ pub struct Outline {
     pub style: BorderStyle,
 }
 
+impl Outline {
+    fn bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        let grow = |extent: Pixels| self.width + self.offset.max(-extent / 2.);
+        let x = grow(bounds.size.width);
+        let y = grow(bounds.size.height);
+        bounds.extend(Edges {
+            top: y,
+            right: x,
+            bottom: y,
+            left: x,
+        })
+    }
+}
+
 /// vue-native fork: one CSS `border-*-radius` corner, as its two radii. Each
 /// is a length, a percentage of the box (`Fraction`), or a linear `calc()`
 /// with one. See [`Style::vn_corner_radii`].
@@ -400,6 +414,23 @@ pub fn vn_resolve_corner_radii(
         bottom_left: circle(bottom_left),
     }
     .clamp_radii_for_quad_size(size)
+}
+
+/// CSS reference box for percentage translations and transform origins.
+#[derive(Copy, Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub enum VnTransformBox {
+    /// The content rectangle.
+    Content,
+    /// The outer border rectangle.
+    Border,
+    /// The fill bounds, mapped to content for layout boxes.
+    Fill,
+    /// The stroke bounds, mapped to the border for layout boxes.
+    Stroke,
+    /// The SVG viewport, mapped to the border for layout boxes.
+    #[default]
+    View,
 }
 
 /// vue-native fork: the box a `clip-path` is laid against (CSS Masking 1
@@ -698,6 +729,16 @@ pub struct Style {
     /// CSS lists layers top-first; this vector is bottom-first, so the mapper
     /// reverses.
     pub background_layers: Vec<Background>,
+    /// Color clip followed by the image clips in paint order. Empty uses the border box.
+    pub vn_background_clips: Vec<VnClipBox>,
+
+    /// CSS color inheritance is resolved per longhand after the cascade.
+    #[refineable]
+    pub vn_inherit_border: Edges<bool>,
+    /// Take the parent's computed background color.
+    pub vn_inherit_background: bool,
+    /// Take the parent's computed outline color.
+    pub vn_inherit_outline: bool,
 
     /// The border color of this element
     pub border_color: Option<Hsla>,
@@ -792,6 +833,8 @@ pub struct Style {
     /// when it was inserted and the pointer is mapped back through the inverse,
     /// so a rotated button is clickable where it is *drawn*.
     pub vn_transform: Option<TransformSpec>,
+    /// The reference box shared by the transform list and individual transforms.
+    pub vn_transform_box: VnTransformBox,
     /// A declared `transform-origin`. Cascades on its own, so it outranks the origin carried by a
     /// `vn_transform` from a rule that did not declare one.
     pub vn_transform_origin: Option<(TransformLength, TransformLength)>,
@@ -2115,7 +2158,27 @@ impl Style {
         }
     }
 
-    pub(crate) fn vn_mask_boxes(&self, bounds: Bounds<Pixels>, rem: Pixels) -> VnMaskBoxes {
+    /// Background painting area for a color or image layer.
+    pub fn background_clip(
+        &self,
+        index: usize,
+        bounds: Bounds<Pixels>,
+        rem: Pixels,
+    ) -> Option<ContentMask<Pixels>> {
+        let clip = *self.vn_background_clips.get(index)?;
+        if clip == VnClipBox::Border {
+            return None;
+        }
+        let (bounds, corner_radii) = self.vn_clip_box(clip, bounds, rem);
+        Some(ContentMask {
+            bounds,
+            corner_radii,
+            corner_shapes: CornerShapes::new(&self.vn_corner_shapes),
+        })
+    }
+
+    /// Border, padding and content rectangles with their inner corner radii.
+    pub fn vn_mask_boxes(&self, bounds: Bounds<Pixels>, rem: Pixels) -> VnMaskBoxes {
         [VnClipBox::Border, VnClipBox::Padding, VnClipBox::Content]
             .map(|b| self.vn_clip_box(b, bounds, rem))
     }
@@ -2192,7 +2255,17 @@ impl Style {
         (rect, corner_radii)
     }
 
-    /// The computed `transform-origin`, relative to the border box.
+    /// Resolves `transform-box` for an element with a CSS layout box.
+    pub fn transform_reference_box(&self, bounds: Bounds<Pixels>, rem: Pixels) -> Bounds<Pixels> {
+        match self.vn_transform_box {
+            VnTransformBox::Content | VnTransformBox::Fill => {
+                self.vn_clip_box(VnClipBox::Content, bounds, rem).0
+            }
+            _ => bounds,
+        }
+    }
+
+    /// The computed `transform-origin`, relative to the reference box.
     pub fn transform_origin(&self) -> (TransformLength, TransformLength) {
         self.vn_transform_origin
             .or(self.vn_transform.map(|t| t.origin))
@@ -2210,6 +2283,16 @@ impl Style {
         bounds: Bounds<Pixels>,
         scale_factor: f32,
     ) -> TransformationMatrix {
+        self.transform_matrix_with_rem(bounds, scale_factor, px(16.))
+    }
+
+    pub(crate) fn transform_matrix_with_rem(
+        &self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        rem: Pixels,
+    ) -> TransformationMatrix {
+        let bounds = self.transform_reference_box(bounds, rem);
         let origin = self.transform_origin();
         let scale = self.vn_scale.flatten().map(|scale| TransformSpec {
             scale,
@@ -2249,6 +2332,18 @@ impl Style {
         cx: &mut App,
         continuation: impl FnOnce(&mut Window, &mut App),
     ) {
+        self.vn_paint_inline(bounds, group, None, window, cx, continuation)
+    }
+
+    pub(crate) fn vn_paint_inline(
+        &self,
+        bounds: Bounds<Pixels>,
+        group: Option<f32>,
+        inline: Option<(crate::TextLayout, bool)>,
+        window: &mut Window,
+        cx: &mut App,
+        continuation: impl FnOnce(&mut Window, &mut App),
+    ) {
         // CSS `transform` applies to this element's whole painted output AND
         // to its subtree, so it is pushed around everything below — including
         // `continuation`, which is where the children paint. Layout has already
@@ -2266,7 +2361,7 @@ impl Style {
         let transformation = if self.vn_capture.is_some() {
             TransformationMatrix::unit()
         } else {
-            self.transform_matrix(bounds, window.scale_factor())
+            self.transform_matrix_with_rem(bounds, window.scale_factor(), window.rem_size())
         };
         let clip = self.vn_clip_mask(bounds, window.rem_size());
         let outline = self.vn_clip_outline(bounds, window.rem_size());
@@ -2295,6 +2390,25 @@ impl Style {
                     window.vn_with_mask(self, bounds, cx, |window, cx| {
                         window.vn_with_color_matrix(self.vn_color_matrix, |window| {
                             window.vn_with_isolation(self.vn_isolate, |window| {
+                                if let Some((text, clone)) = inline {
+                                    let align = self.text.text_align.unwrap_or_else(|| {
+                                        window.vn_text_style_unresolved().text_align
+                                    });
+                                    let rows = text.fragment_boxes(align);
+                                    if !rows.is_empty() {
+                                        let opened = group.map(|opacity| {
+                                            window.vn_push_group_opacity(opacity, element)
+                                        });
+                                        self.paint_fragments(
+                                            bounds, rows, clone, element, window, cx,
+                                        );
+                                        continuation(window, cx);
+                                        if let Some(opened) = opened {
+                                            window.vn_pop_group_opacity(opened);
+                                        }
+                                        return;
+                                    }
+                                }
                                 self.paint_shaded(bounds, group, element, window, cx, continuation)
                             })
                         })
@@ -2308,6 +2422,52 @@ impl Style {
             }
             paint(window)
         })
+    }
+
+    fn paint_fragments(
+        &self,
+        bounds: Bounds<Pixels>,
+        rows: Vec<Bounds<Pixels>>,
+        clone: bool,
+        element: u64,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let rem = window.rem_size();
+        let border = self.border_widths.to_pixels(rem);
+        let width = AbsoluteLength::Pixels(bounds.size.width);
+        let padding = self.padding.to_pixels(size(width, width), rem);
+        let before = point(border.left + padding.left, border.top + padding.top);
+        let after = point(border.right + padding.right, border.bottom + padding.bottom);
+        let total = rows
+            .iter()
+            .fold(before.x + after.x, |sum, row| sum + row.size.width);
+        let last = rows.len() - 1;
+        let mut offset = px(0.);
+        for (i, row) in rows.into_iter().enumerate() {
+            let mut fragment =
+                Bounds::from_corners(row.origin - before, row.bottom_right() + after);
+            let clip = if clone {
+                None
+            } else {
+                // Slice a single decoration at the same offsets as the text.
+                let mut clip = fragment;
+                if i > 0 {
+                    clip.origin.x += before.x;
+                    clip.size.width -= before.x;
+                }
+                if i < last {
+                    clip.size.width -= after.x;
+                }
+                fragment.origin.x -= offset;
+                fragment.size.width = total;
+                offset += row.size.width;
+                Some(ContentMask::rect(clip))
+            };
+            window.with_content_mask(clip, |window| {
+                self.paint_shaded(fragment, None, element, window, cx, |_, _| {});
+            });
+        }
     }
 
     /// The colour a [`VnMask::tint_leaf`] mask paints in, when nothing but a
@@ -2633,17 +2793,19 @@ impl Style {
             let mut border_color = representative_color(&color);
             border_color.a = 0.;
             let (color, widths) = fill(color);
-            window.paint_quad(
-                quad(
-                    bounds,
-                    corner_radii,
-                    color,
-                    widths,
-                    border_color,
-                    self.border_style,
+            window.with_content_mask(self.background_clip(0, bounds, rem_size), |window| {
+                window.paint_quad(
+                    quad(
+                        bounds,
+                        corner_radii,
+                        color,
+                        widths,
+                        border_color,
+                        self.border_style,
+                    )
+                    .corner_shapes(self.vn_corner_shapes),
                 )
-                .corner_shapes(self.vn_corner_shapes),
-            );
+            });
         }
 
         // The `background-image` stack, bottom layer first, each one its own
@@ -2651,24 +2813,26 @@ impl Style {
         // trick above is deliberately NOT repeated per layer: it exists to stop
         // the bottom fill's antialiased corner showing a seam against the
         // border, and a second quad carrying it would double-blend that seam.
-        for layer in &self.background_layers {
+        for (i, layer) in self.background_layers.iter().enumerate() {
             if layer.is_transparent() {
                 continue;
             }
             let mut border_color = representative_color(layer);
             border_color.a = 0.;
             let (layer, widths) = fill(*layer);
-            window.paint_quad(
-                quad(
-                    bounds,
-                    corner_radii,
-                    layer,
-                    widths,
-                    border_color,
-                    self.border_style,
+            window.with_content_mask(self.background_clip(i + 1, bounds, rem_size), |window| {
+                window.paint_quad(
+                    quad(
+                        bounds,
+                        corner_radii,
+                        layer,
+                        widths,
+                        border_color,
+                        self.border_style,
+                    )
+                    .corner_shapes(self.vn_corner_shapes),
                 )
-                .corner_shapes(self.vn_corner_shapes),
-            );
+            });
         }
 
         if !ring {
@@ -2768,7 +2932,7 @@ impl Style {
             .filter(|o| o.width > px(0.) && !o.color.is_transparent() && !ring)
         {
             let grow = outline.offset + outline.width;
-            let ring = bounds.dilate(grow);
+            let ring = outline.bounds(bounds);
             // Per corner: a square corner stays square (CSS does not round an
             // outline the box did not round), a rounded one grows with the ring.
             let radii = corner_radii.map(|r| {
@@ -2914,6 +3078,10 @@ impl Default for Style {
             flex_basis: Length::Auto,
             background: None,
             background_layers: Vec::new(),
+            vn_background_clips: Vec::new(),
+            vn_inherit_border: Edges::default(),
+            vn_inherit_background: false,
+            vn_inherit_outline: false,
             border_color: None,
             vn_border_colors: Edges::default(),
             border_style: BorderStyle::default(),
@@ -2927,6 +3095,7 @@ impl Default for Style {
             vn_effect_quality: crate::EffectQuality::Auto,
             vn_effect_fade: None,
             vn_transform: None,
+            vn_transform_box: VnTransformBox::View,
             vn_transform_origin: None,
             vn_translate: None,
             vn_rotate: None,
@@ -3521,6 +3690,24 @@ mod tests {
     use crate::{blue, green, px, red, yellow};
 
     use super::*;
+
+    #[test]
+    fn inset_outline_keeps_room_for_both_sides_on_each_axis() {
+        let bounds = Bounds::new(crate::point(px(10.), px(10.)), size(px(40.), px(10.)));
+        let mut outline = Outline {
+            width: px(2.),
+            offset: px(-4.),
+            color: blue(),
+            style: BorderStyle::Solid,
+        };
+        assert_eq!(outline.bounds(bounds), bounds.dilate(px(-2.)));
+        outline.offset = px(-8.);
+        let ring = outline.bounds(bounds);
+        assert_eq!(ring.size, size(px(28.), px(4.)));
+        assert_eq!(ring.center(), bounds.center());
+        outline.offset = px(-100.);
+        assert_eq!(outline.bounds(bounds).size, size(px(4.), px(4.)));
+    }
 
     #[test]
     fn test_basic_highlight_style_combination() {

@@ -3,7 +3,7 @@
 
 use crate::{catalog, mapper, Engine, InlineStyle, SvgPaint};
 use lightningcss::rules::CssRule;
-use lightningcss::selector::PseudoElement;
+use lightningcss::selector::{PseudoElement, Selector};
 use lightningcss::stylesheet::{ParserOptions, StyleSheet};
 use parcel_selectors::parser::Component;
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,7 @@ pub fn inspect(block: &Block) -> Vec<Diagnostic> {
         &block.nodes,
         block.tailwind,
         false,
+        None,
         Targets {
             svg: block.tag.as_deref() == Some("svg"),
             ..Targets::default()
@@ -142,6 +143,7 @@ fn visit(
     nodes: &[Node],
     tailwind: bool,
     keyframes: bool,
+    parent: Option<&[Selector]>,
     targets: Targets,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -164,12 +166,11 @@ fn visit(
                 start,
                 end,
             } => {
-                let targets = if keyframes {
-                    Targets::default()
+                if keyframes {
+                    visit(nodes, tailwind, false, None, Targets::default(), out);
                 } else {
-                    selectors(selector, nodes, (*start, *end), out)
-                };
-                visit(nodes, tailwind, false, targets, out);
+                    selectors(selector, nodes, (*start, *end), parent, tailwind, out);
+                }
             }
             Node::At {
                 name,
@@ -183,21 +184,21 @@ fn visit(
                 match name.as_str() {
                     // These are consumed by the bundler or carry descriptors instead of CSS properties.
                     "import" | "charset" | "font-face" => {}
-                    "layer" => visit(nodes, tailwind, false, Targets::default(), out),
+                    "layer" => visit(nodes, tailwind, false, parent, targets, out),
                     "tailwind" | "apply" | "variants" | "screen" | "theme" | "utility"
                     | "variant" | "custom-variant" | "reference" | "source" | "plugin"
                     | "config"
                         if tailwind => {}
                     "supports" => {
                         if crate::supports_condition_text(params) {
-                            visit(nodes, tailwind, false, Targets::default(), out);
+                            visit(nodes, tailwind, false, parent, targets, out);
                         }
                     }
                     "starting-style" if params.trim().is_empty() && body.is_some() => {
-                        visit(nodes, tailwind, false, targets, out);
+                        visit(nodes, tailwind, false, parent, targets, out);
                     }
                     "keyframes" | "-webkit-keyframes" | "-moz-keyframes" => {
-                        visit(nodes, tailwind, true, Targets::default(), out)
+                        visit(nodes, tailwind, true, None, Targets::default(), out)
                     }
                     _ => {
                         let mut src = format!("@{name} {params}");
@@ -229,7 +230,7 @@ fn visit(
                             );
                         } else if matches!(name.as_str(), "media" | "container" | "scope" | "layer")
                         {
-                            visit(nodes, tailwind, false, Targets::default(), out);
+                            visit(nodes, tailwind, false, parent, targets, out);
                         }
                     }
                 }
@@ -252,19 +253,49 @@ fn selectors(
     selector: &str,
     nodes: &[Node],
     at: (usize, usize),
+    parent: Option<&[Selector]>,
+    tailwind: bool,
     out: &mut Vec<Diagnostic>,
-) -> Targets {
-    let src = format!("{selector}{{{}}}", declarations(nodes));
+) {
+    let mut src = format!("{selector}{{{}}}", declarations(nodes));
+    if parent.is_some() {
+        src = format!("*{{{src}}}");
+    }
     let options = ParserOptions {
         error_recovery: true,
         ..Default::default()
     };
-    let Ok(sheet) = StyleSheet::parse(&src, options) else {
-        return Targets::default();
+    let mut sheet = StyleSheet::parse(&src, options).ok();
+    let style = sheet.as_mut().and_then(|sheet| {
+        let [CssRule::Style(style)] = sheet.rules.0.as_mut_slice() else {
+            return None;
+        };
+        if parent.is_some() {
+            let [CssRule::Style(child)] = style.rules.0.as_mut_slice() else {
+                return None;
+            };
+            Some(child)
+        } else {
+            Some(style)
+        }
+    });
+    let Some(style) = style else {
+        return visit(nodes, tailwind, false, None, Targets::default(), out);
     };
-    let [CssRule::Style(style)] = sheet.rules.0.as_slice() else {
-        return Targets::default();
-    };
+    if let Some(parent) = parent {
+        use lightningcss::traits::IntoOwned;
+        let parent: Vec<_> = parent.iter().cloned().map(IntoOwned::into_owned).collect();
+        if let Err(message) = crate::state_groups::bind_parents(&mut style.selectors.0, &parent) {
+            emit(
+                out,
+                at,
+                "SK4003",
+                message,
+                "Split the rule into simpler selectors.",
+            );
+            return;
+        }
+    }
     let common = mapper::convert_block(&style.declarations).diagnostics;
     let mut targets = Targets {
         svg: true,
@@ -323,7 +354,14 @@ fn selectors(
             }
         }
     }
-    targets
+    visit(
+        nodes,
+        tailwind,
+        false,
+        Some(&style.selectors.0),
+        targets,
+        out,
+    );
 }
 
 /// A colour brighter than SDR white that the renderer clips: written in a form that clips, past the
@@ -375,6 +413,8 @@ fn declaration(
     let entry = catalog::entry(base);
     if lower == "inherit"
         && !mapper::inherits(base)
+        && base != "zoom"
+        && !mapper::inherits_paint(base)
         && !name.contains("radius")
         && !name.starts_with("corner-")
         && entry.is_some_and(|e| e.status != catalog::Status::Unsupported)

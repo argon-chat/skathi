@@ -3,7 +3,7 @@
 //!
 //! gpui has no image fill, so an element with a `url()` layer gets one extra absolutely positioned
 //! child, first, that paints the whole stack bottom layer first; it takes no part in layout and no
-//! hitbox. Differences: the painting area is the padding box, a relative URL resolves against the
+//! hitbox. The positioning area is the padding box. A relative URL resolves against the
 //! app root (not the stylesheet), the image scrolls with content in a scroll container, `space` and
 //! `round` repeat plainly, and an animated GIF shows its first frame.
 
@@ -22,13 +22,18 @@ const MAX_TILES: usize = 4096;
 pub(crate) fn layer_element(
     id: u32,
     stack: Vec<PaintLayer>,
-    radii: crate::render::PaddingRadii,
+    parent: &gpui::StyleRefinement,
 ) -> AnyElement {
+    use gpui::Refineable as _;
+    let mut geometry = Box::<gpui::Style>::default();
+    geometry.refine(parent);
     let mut c = canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
-            let radii = radii.resolve(bounds.size, window.rem_size());
-            paint_stack(id, &stack, bounds, radii, window, cx)
+            let rem = window.rem_size();
+            let outer = bounds.extend(geometry.border_widths.to_pixels(rem));
+            let boxes = geometry.vn_mask_boxes(outer, rem);
+            paint_stack(id, &stack, boxes, &geometry.vn_background_clips, window, cx)
         },
     );
     let style = c.style();
@@ -44,25 +49,49 @@ pub(crate) fn layer_element(
 fn paint_stack(
     id: u32,
     stack: &[PaintLayer],
-    area: Bounds<Pixels>,
-    radii: Corners<Pixels>,
+    boxes: gpui::VnMaskBoxes,
+    clips: &[gpui::VnClipBox],
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (area, _) = boxes[1];
     if area.size.width <= px(0.) || area.size.height <= px(0.) {
         return;
     }
-    for layer in stack {
+    for (i, layer) in stack.iter().enumerate() {
+        let (clip, radii) = match clips.get(i + 1) {
+            Some(gpui::VnClipBox::Content) => boxes[2],
+            Some(gpui::VnClipBox::Padding) => boxes[1],
+            _ => boxes[0],
+        };
+        if clip.size.width <= px(0.) || clip.size.height <= px(0.) {
+            continue;
+        }
         match layer {
             PaintLayer::Gradient(background) => {
-                window.paint_quad(gpui::quad(
-                    area,
-                    radii,
-                    *background,
-                    gpui::Edges::default(),
-                    gpui::transparent_black(),
-                    gpui::BorderStyle::default(),
-                ));
+                let mut mask = gpui::ContentMask::rect(clip);
+                mask.corner_radii = radii;
+                window.with_content_mask(Some(mask), |window| {
+                    window.paint_quad(gpui::quad(
+                        boxes[0].0,
+                        boxes[0].1,
+                        {
+                            let scale = window.scale_factor();
+                            let offset = area.origin - boxes[0].0.origin;
+                            background.positioned_in(
+                                [f32::from(offset.x) * scale, f32::from(offset.y) * scale],
+                                [
+                                    f32::from(area.size.width) * scale,
+                                    f32::from(area.size.height) * scale,
+                                ],
+                                scale,
+                            )
+                        },
+                        gpui::Edges::default(),
+                        gpui::transparent_black(),
+                        gpui::BorderStyle::default(),
+                    ))
+                });
             }
             PaintLayer::Image {
                 url,
@@ -104,7 +133,13 @@ fn paint_stack(
                     f32::from(area.size.width),
                     f32::from(area.size.height),
                 );
-                let tiles = match tiles(frame, natural, *bg_size, *position, *repeat) {
+                let painted = (
+                    f32::from(clip.origin.x),
+                    f32::from(clip.origin.y),
+                    f32::from(clip.size.width),
+                    f32::from(clip.size.height),
+                );
+                let tiles = match tiles_in(frame, painted, natural, *bg_size, *position, *repeat) {
                     Ok(tiles) => tiles,
                     Err(count) => {
                         crate::render::warn_compat(
@@ -123,8 +158,8 @@ fn paint_stack(
                         origin: point(px(x), px(y)),
                         size: size(px(w), px(h)),
                     };
-                    let corners = corners_for(area, tile, radii);
-                    let _ = window.paint_image(area, tile, corners, image.clone(), 0, false);
+                    let corners = corners_for(clip, tile, radii);
+                    let _ = window.paint_image(clip, tile, corners, image.clone(), 0, false);
                 }
             }
         }
@@ -215,8 +250,20 @@ pub(crate) fn tiles(
     position: (TileLength, TileLength),
     repeat: (bool, bool),
 ) -> Result<Vec<(f32, f32, f32, f32)>, usize> {
+    tiles_in(area, area, natural, bg_size, position, repeat)
+}
+
+fn tiles_in(
+    origin: (f32, f32, f32, f32),
+    area: (f32, f32, f32, f32),
+    natural: Option<(f32, f32)>,
+    bg_size: BackgroundSize,
+    position: (TileLength, TileLength),
+    repeat: (bool, bool),
+) -> Result<Vec<(f32, f32, f32, f32)>, usize> {
+    let (ox, oy, ow, oh) = origin;
     let (ax, ay, aw, ah) = area;
-    let (tw, th) = tile_size((aw, ah), natural, bg_size);
+    let (tw, th) = tile_size((ow, oh), natural, bg_size);
     if !(tw > 0.0 && th > 0.0) || !tw.is_finite() || !th.is_finite() {
         return Ok(Vec::new());
     }
@@ -224,8 +271,8 @@ pub(crate) fn tiles(
         TileLength::Pixels(v) => v,
         TileLength::Fraction(f) => free * f,
     };
-    let x = offset(position.0, aw - tw);
-    let y = offset(position.1, ah - th);
+    let x = ox - ax + offset(position.0, ow - tw);
+    let y = oy - ay + offset(position.1, oh - th);
     let run = |origin: f32, tile: f32, extent: f32, repeats: bool| -> Vec<f32> {
         if !repeats {
             return vec![origin];
@@ -376,6 +423,21 @@ mod tests {
         let xs: Vec<f32> = t.iter().map(|t| t.0).collect();
         assert_eq!(xs, vec![-30.0, 10.0, 50.0, 90.0]);
         assert!(t.iter().all(|t| t.1 == 0.0));
+    }
+
+    #[test]
+    fn clipping_a_tile_does_not_move_its_positioning_area() {
+        let pos = (TileLength::Fraction(0.5), TileLength::Fraction(0.5));
+        let result = tiles_in(
+            (10., 10., 100., 60.),
+            (40., 15., 60., 50.),
+            Some((30., 20.)),
+            BackgroundSize::Explicit(None, None),
+            pos,
+            (false, false),
+        )
+        .unwrap();
+        assert_eq!(result, vec![(45., 30., 30., 20.)]);
     }
 
     #[test]

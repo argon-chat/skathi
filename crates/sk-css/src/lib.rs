@@ -92,8 +92,8 @@ pub use mapper::{
     viewport_basis, BackgroundLayer, BackgroundSize, BackgroundUrl, CurrentColorTargets, Decls,
     Extras, FontRelativeMetrics, InlineMotion, InlinePriority, InlineStyle, ListMarker, MaskBox,
     MaskClips, MaskCompositing, MaskImages, MaskLayer, MaskPatch, MaskStack, ObjectFit,
-    OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarWidth, SvgPaint, TextFill,
-    TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign, WhiteSpaceMode,
+    OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarGutter, ScrollbarWidth, SvgPaint,
+    TextFill, TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign, WhiteSpaceMode,
     WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
@@ -287,6 +287,7 @@ fn fold_over<D: MatchDom>(
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComputedStates {
+    pub effective_zoom: Option<f32>,
     pub base: Rc<StyleRefinement>,
     pub hover: Option<Rc<StyleRefinement>>,
     pub active: Option<Rc<StyleRefinement>>,
@@ -614,6 +615,129 @@ fn keep_base_svg_paint(extras: &mut Extras, before: SvgBase, diagnostics: &mut V
     extras.fill = fill;
     extras.stroke = stroke;
     extras.svg_presentation = presentation;
+}
+
+pub fn inherits_box_paint(states: &ComputedStates) -> bool {
+    let inherits = |s: &StyleRefinement| {
+        let b = &s.vn_inherit_border;
+        s.vn_inherit_background == Some(true)
+            || s.vn_inherit_outline == Some(true)
+            || [b.top, b.right, b.bottom, b.left].contains(&Some(true))
+    };
+    inherits(&states.base)
+        || states.group_focus.as_ref().is_some_and(|group| {
+            [&group.focus, &group.focus_visible, &group.focus_within]
+                .into_iter()
+                .flatten()
+                .any(|(_, v)| inherits(v))
+        })
+        || [
+            states.hover.as_deref(),
+            states.focus.as_deref(),
+            states.focus_within.as_deref(),
+            states.focus_visible.as_deref(),
+            states.active.as_deref(),
+            states.group_hover.as_ref().map(|v| v.1.as_ref()),
+            states.group_active.as_ref().map(|v| v.1.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(inherits)
+}
+
+fn inherit_paint(
+    style: &mut Rc<StyleRefinement>,
+    parent: Option<&StyleRefinement>,
+    current: Option<gpui::Hsla>,
+) {
+    let sides = &style.vn_inherit_border;
+    let inherit = [sides.top, sides.right, sides.bottom, sides.left];
+    if !inherit.contains(&Some(true))
+        && style.vn_inherit_background != Some(true)
+        && style.vn_inherit_outline != Some(true)
+    {
+        return;
+    }
+    let current = current.unwrap_or_else(gpui::black);
+    let r = Rc::make_mut(style);
+    if r.vn_inherit_background == Some(true) {
+        r.background = parent
+            .and_then(|p| p.background.clone())
+            .or_else(|| Some(gpui::Fill::Color(gpui::transparent_black().into())));
+    }
+    if r.vn_inherit_outline == Some(true) {
+        if let Some(ring) = &mut r.vn_outline {
+            ring.color = parent
+                .and_then(|p| p.vn_outline)
+                .map_or(current, |o| o.color);
+        }
+    }
+    let uniform = parent.and_then(|p| p.border_color).unwrap_or(current);
+    let colors = parent.map(|p| &p.vn_border_colors);
+    let b = &mut r.vn_border_colors;
+    for (flag, (slot, color)) in inherit.into_iter().zip([
+        (&mut b.top, colors.and_then(|b| b.top)),
+        (&mut b.right, colors.and_then(|b| b.right)),
+        (&mut b.bottom, colors.and_then(|b| b.bottom)),
+        (&mut b.left, colors.and_then(|b| b.left)),
+    ]) {
+        if flag == Some(true) {
+            *slot = Some(Some(color.flatten().unwrap_or(uniform)));
+        }
+    }
+    if inherit[0] == Some(true) {
+        r.border_color = b.top.flatten();
+    }
+}
+
+/// Fill explicit color inheritance after a cached rule fold, including generated boxes.
+pub fn resolve_inherited_paint(
+    states: &mut ComputedStates,
+    parent: Option<&StyleRefinement>,
+    current: Option<gpui::Hsla>,
+) {
+    inherit_paint(&mut states.base, parent, current);
+    for style in [
+        &mut states.hover,
+        &mut states.active,
+        &mut states.focus,
+        &mut states.focus_visible,
+        &mut states.focus_within,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        inherit_paint(style, parent, current);
+    }
+    for (_, style) in [&mut states.group_hover, &mut states.group_active]
+        .into_iter()
+        .flatten()
+    {
+        inherit_paint(style, parent, current);
+    }
+    if let Some(group) = &mut states.group_focus {
+        let group = Rc::make_mut(group);
+        for (_, style) in [
+            &mut group.focus,
+            &mut group.focus_visible,
+            &mut group.focus_within,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            inherit_paint(style, parent, current);
+        }
+    }
+    for slot in [&mut states.before, &mut states.after]
+        .into_iter()
+        .flatten()
+    {
+        let mut style = slot.style.clone();
+        inherit_paint(&mut style, Some(&states.base), states.color);
+        if !Rc::ptr_eq(&style, &slot.style) {
+            Rc::make_mut(slot).style = style;
+        }
+    }
 }
 
 pub fn resolve_inherited_radii(
@@ -1976,8 +2100,11 @@ impl Engine {
                 CssRule::Style(style) => {
                     if let Some(parent) = parent {
                         let mut bound = style.clone();
-                        for sel in &mut bound.selectors.0 {
-                            *sel = state_groups::bind_parent(sel.clone(), &parent.selectors.0);
+                        if let Err(message) =
+                            state_groups::bind_parents(&mut bound.selectors.0, &parent.selectors.0)
+                        {
+                            self.diagnostics.push(message.into());
+                            continue;
                         }
                         nested = bound;
                         &nested
@@ -2402,6 +2529,7 @@ impl Engine {
                         | CssRule::Media(_)
                         | CssRule::Supports(_)
                         | CssRule::Container(_)
+                        | CssRule::LayerBlock(_)
                 ) {
                     self.collect_scope(
                         std::slice::from_ref(nested),
@@ -2530,6 +2658,16 @@ impl Engine {
         inline_transitions: Option<&Rc<Vec<TransitionSpec>>>,
         env: &Env,
     ) -> ComputedStates {
+        if inline.is_none() && inline_transitions.is_none() {
+            return self.compute_node(
+                node,
+                None,
+                &Rc::new(Vars::default()),
+                None,
+                env,
+                &mut Vec::new(),
+            );
+        }
         self.compute_full(node, inline, inline_transitions, Extras::default(), env)
     }
 
@@ -2759,7 +2897,7 @@ impl Engine {
             custom_dependencies.extend(live_deps);
         }
         let has_starting = !starting && matched.iter().any(|rule| rule.starting);
-        if !starting {
+        if has_starting {
             matched.retain(|rule| !rule.starting);
         }
         let index_of = |r: &RuleEntry| r.index;
@@ -2867,20 +3005,34 @@ impl Engine {
             }
         }
         let registrations = self.registry(env);
-        let resolve_vars = |decls: &[&(String, String)], size, diagnostics: &mut Vec<String>| {
+        let mut dependent = Vec::new();
+        let resolve_vars = |decls: &[_],
+                            size,
+                            diagnostics: &mut Vec<String>,
+                            reads: &mut Vec<_>| {
             if let Some(registry) = &registrations {
                 mapper::with_font_basis(size, || {
-                    vars::resolve_registered(parent_vars, decls, registry, env, diagnostics)
+                    vars::resolve_registered(parent_vars, decls, reads, registry, env, diagnostics)
                 })
             } else {
-                vars::resolve(parent_vars, decls, env, diagnostics)
+                vars::resolve_from(
+                    parent_vars,
+                    decls,
+                    env,
+                    diagnostics,
+                    parent_vars,
+                    &[],
+                    reads,
+                )
             }
         };
         let (mut vars, schemed) = if registrations.is_some() {
-            mapper::noting_light_dark(|| resolve_vars(&own_custom, parent_font_size, diagnostics))
+            mapper::noting_light_dark(|| {
+                resolve_vars(&own_custom, parent_font_size, diagnostics, &mut dependent)
+            })
         } else {
             (
-                resolve_vars(&own_custom, parent_font_size, diagnostics),
+                resolve_vars(&own_custom, parent_font_size, diagnostics, &mut dependent),
                 false,
             )
         };
@@ -2891,7 +3043,7 @@ impl Engine {
             }
             let mut combined = own_custom.clone();
             combined.extend(state_custom[rung].iter().copied());
-            Some(resolve_vars(&combined, size, diagnostics))
+            Some(resolve_vars(&combined, size, diagnostics, &mut Vec::new()))
         };
         let mut state_vars: [Option<Rc<Vars>>; STATE_RUNGS] =
             std::array::from_fn(|i| resolve_state(i, parent_font_size, diagnostics));
@@ -2925,7 +3077,7 @@ impl Engine {
         let font_size = font_size.unwrap_or(parent_font_size);
         if registrations.is_some() {
             if (schemed || font_size != parent_font_size) && !own_custom.is_empty() {
-                vars = resolve_vars(&own_custom, font_size, diagnostics);
+                vars = resolve_vars(&own_custom, font_size, diagnostics, &mut dependent);
             }
             for (i, state) in state_vars.iter_mut().enumerate() {
                 let size = rung_font[i].unwrap_or(font_size);
@@ -3678,6 +3830,8 @@ impl Engine {
                 background_layers: r.background_layers.clone(),
                 border_color: r.border_color,
                 vn_border_colors: r.vn_border_colors.clone(),
+                vn_inherit_background: r.vn_inherit_background,
+                vn_inherit_border: r.vn_inherit_border.clone(),
                 opacity: r.opacity,
                 text: gpui::TextStyleRefinement {
                     color: r.text.color,
@@ -3692,7 +3846,9 @@ impl Engine {
                 .then(|| Rc::new(generated_dependencies)),
             custom_state_dependencies: (!custom_dependencies.is_empty())
                 .then(|| Rc::new(custom_dependencies)),
-            variable_input_rules: if !D::CASCADE_STATE || !self.state_custom {
+            variable_input_rules: if !D::CASCADE_STATE
+                || (!self.state_custom && registrations.is_none())
+            {
                 None
             } else {
                 let rules: Vec<_> = matched
@@ -3758,6 +3914,7 @@ impl Engine {
             color_swatch_wrapper: controls[3].take().map(ControlFold::finish),
             vars,
             custom_animation: None,
+            effective_zoom: None,
             color: effective_color,
             font_size,
             computed_font,
@@ -3801,28 +3958,68 @@ impl Engine {
                     states.sibling_values.count.or(start.sibling_values.count);
             }
         }
-        let animated_registrations: Vec<_> = registrations
-            .iter()
-            .filter(|_| !states.animations.is_empty())
-            .flat_map(|r| r.values())
-            .filter(|registration| {
-                states.animations.iter().any(|animation| {
-                    self.keyframes(&animation.name, env).is_some_and(|frames| {
-                        frames.steps.iter().any(|step| {
-                            step.custom.as_ref().is_some_and(|declarations| {
-                                declarations
-                                    .iter()
-                                    .any(|(name, _)| name == &registration.name)
-                            })
-                        })
-                    })
+        let mut animated = Vec::new();
+        for animation in states.animations.iter() {
+            if let Some(frames) = self.keyframes(&animation.name, env) {
+                for (name, _) in frames
+                    .steps
+                    .iter()
+                    .filter_map(|s| s.custom.as_deref())
+                    .flatten()
+                {
+                    if !animated.contains(name) {
+                        animated.push(name.clone());
+                    }
+                }
+            }
+        }
+        let custom_transition = states.transitions.iter().any(|spec| {
+            let named = match &spec.property {
+                TransitionProperty::Other(name) if name.starts_with("--") => Some(&**name),
+                TransitionProperty::All => None,
+                _ => return false,
+            };
+            if spec.allow_discrete {
+                return true;
+            }
+            let Some(registry) = &registrations else {
+                return false;
+            };
+            if let Some(name) = named {
+                let Some(reg) = registry.get(name) else {
+                    return false;
+                };
+                if reg.inherits {
+                    return true;
+                }
+            } else if registry.values().any(|reg| reg.inherits) {
+                return true;
+            }
+            let relevant =
+                |name: &str| named.map_or_else(|| registry.contains_key(name), |n| n == name);
+            let reads = |raw: &str| vars::references(raw, |key| key.is_none_or(relevant));
+            own_custom
+                .iter()
+                .any(|(name, raw)| relevant(name) || reads(raw))
+                || matched.iter().any(|rule| {
+                    rule.normal_custom
+                        .iter()
+                        .chain(&rule.important_custom)
+                        .any(|list| list.iter().any(|(name, _)| relevant(name)))
+                        || rule
+                            .normal_dynamic
+                            .iter()
+                            .chain(&rule.important_dynamic)
+                            .any(|list| list.iter().any(|(_, raw)| reads(raw)))
                 })
-            })
-            .filter_map(|reg| reg.animated())
-            .collect();
-        if !animated_registrations.is_empty() {
+                || inline.is_some_and(|i| i.dynamic.iter().any(|(_, raw)| reads(raw)))
+        });
+        if !animated.is_empty() || custom_transition {
             states.custom_animation = Some(Rc::new(CustomAnimationContext::new(
-                animated_registrations,
+                self.functions.clone(),
+                parent_vars.clone(),
+                animated,
+                &dependent,
                 &states,
                 &matched,
                 inline,
@@ -4435,6 +4632,13 @@ fn matches_from_props(pc: &PseudoClass<'_>) -> bool {
         | PseudoClass::Dir { .. }
         | PseudoClass::Disabled
         | PseudoClass::Enabled
+        | PseudoClass::Valid
+        | PseudoClass::Invalid
+        | PseudoClass::UserValid
+        | PseudoClass::UserInvalid
+        | PseudoClass::InRange
+        | PseudoClass::OutOfRange
+        | PseudoClass::PlaceholderShown(_)
         | PseudoClass::Checked
         | PseudoClass::Indeterminate
         | PseudoClass::Fullscreen(_)
@@ -6304,7 +6508,6 @@ mod tests {
         for selector in [
             ".box:visited",
             ".box:required",
-            ".box:placeholder-shown",
             ".box:target",
             ".box:lang(en)",
             ".box::first-line",
@@ -8029,6 +8232,63 @@ mod tests {
     }
 
     #[test]
+    fn selector_expansion_is_bounded_in_the_matcher_and_checker() {
+        use crate::diagnostics::{inspect, Block, Node};
+        let css = format!(".box{{{}opacity:.4{}}}", "& & {".repeat(20), "}".repeat(20));
+        let engine = Engine::compile(&css);
+        assert!(!engine.diagnostics.is_empty());
+        let mut nodes = vec![Node::Declaration {
+            name: "opacity".into(),
+            value: ".4".into(),
+            important: false,
+            start: 30,
+            end: 31,
+        }];
+        for i in (0..=20).rev() {
+            nodes = vec![Node::Rule {
+                selector: if i == 0 { ".box" } else { "& &" }.into(),
+                nodes,
+                start: i,
+                end: i + 1,
+            }];
+        }
+        let warnings = inspect(&Block {
+            nodes,
+            tag: None,
+            tailwind: false,
+        });
+        assert!(warnings.iter().any(|d| d.code == "SK4003" && d.start > 1));
+    }
+
+    #[test]
+    fn nesting_preserves_selector_positions_specificity_and_declaration_order() {
+        let doc = nested_doc();
+        for (css, index) in [
+            (".tab { & + .inner { opacity:.4 } }", 4),
+            (".tab { .inner & { opacity:.4 } }", 5),
+            ("a { &.tab { opacity:.4 } }", 3),
+            (".page { .nav { > .inner { & > a { opacity:.4 } } } }", 5),
+            (".page, #other { .tab { opacity:.4 } } .page .nav .tab { opacity:.8 }", 3),
+            (".tab { opacity:.2; & { opacity:.8 } opacity:.4 }", 3),
+            (".nav { @layer base { opacity:.4 } }", 2),
+            (".nav { @media (width >= 0px) { @supports (display:flex) { > a { opacity:.4 } } } }", 3),
+        ] {
+            let engine = Engine::compile(css);
+            let states = cascade(&engine, &doc, &Env::default());
+            assert_eq!(states[index-1].base.opacity, Some(0.4), "{css} {:?}", engine.diagnostics);
+        }
+        let engine = Engine::compile(".tab { &:hover { opacity:.4 } }");
+        assert_eq!(
+            cascade(&engine, &doc, &Env::default())[2]
+                .hover
+                .as_ref()
+                .unwrap()
+                .opacity,
+            Some(0.4)
+        );
+    }
+
+    #[test]
     fn scope_anchors_a_query_at_the_element_it_was_called_on() {
         let d = nested_doc();
         let all = refs(&d);
@@ -9377,6 +9637,44 @@ mod tests {
     }
 
     #[test]
+    fn inherited_colors_respect_later_longhands_and_cached_parent_values() {
+        let engine = Engine::compile(".nav { border-color:red green blue pink; background:cyan; outline:1px solid purple }
+         .tab { color:yellow; background-color:inherit; border-color:inherit; outline: 2px solid; outline-color:inherit }
+         .router-link-active { border-left-color: black }
+         .tab::after { content:''; background-color:inherit }
+         .field { background-color:inherit; background:red; outline-color:inherit; outline:1px solid blue }");
+        assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);
+        let mut styles = cascade(&engine, &doc(), &Env::default());
+        let parent = styles[0].base.clone();
+        for child in &mut styles[1..] {
+            resolve_inherited_paint(child, Some(&parent), None);
+        }
+        let first = &styles[1];
+        assert_eq!(first.base.background, parent.background);
+        assert!(first.base.background.is_some());
+        assert_eq!(
+            first.after.as_ref().unwrap().style.background,
+            parent.background
+        );
+        assert_eq!(
+            first.base.vn_outline.unwrap().color,
+            parent.vn_outline.unwrap().color
+        );
+        assert_eq!(first.base.vn_outline.unwrap().width, gpui::px(2.));
+        assert_eq!(first.base.vn_border_colors.left, Some(Some(gpui::black())));
+        assert_eq!(
+            first.base.vn_border_colors.bottom,
+            parent.vn_border_colors.bottom
+        );
+        assert_eq!(styles[2].base.vn_border_colors, parent.vn_border_colors);
+        assert_ne!(styles[3].base.background, parent.background);
+        assert_ne!(
+            styles[3].base.vn_outline.unwrap().color,
+            parent.vn_outline.unwrap().color
+        );
+    }
+
+    #[test]
     fn border_radius_inherit_takes_the_parents_radius() {
         use gpui::{AbsoluteLength, DefiniteLength, VnCornerRadius};
         let engine = Engine::compile(
@@ -9807,6 +10105,151 @@ mod tests {
     }
 
     #[test]
+    fn detached_transitions_cancel_once_with_the_active_time() {
+        let state = |n| {
+            animated(&format!(
+                r#"@property --n{{syntax:"<number>";inherits:false;initial-value:0;}}
+            .box{{opacity:{n};--n:{n};transition:opacity 1s linear 100ms, --n 1s linear -100ms}}"#
+            ))
+        };
+        let mut a = Animator::new();
+        let now = Instant::now();
+        a.on_computed(1, Some(&state(0)), &state(1), now);
+        let events = a.take_events();
+        assert_eq!(events.len(), 3);
+        assert!(events
+            .iter()
+            .any(|e| e.name == "opacity" && e.kind == AnimEventKind::TransitionRun));
+        a.finish_settled(now + Duration::from_millis(150));
+        let events = a.take_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, AnimEventKind::TransitionStart);
+        for _ in 0..2 {
+            a.retain_attached(|_| false, now + Duration::from_millis(300));
+        }
+        let events = a.take_events();
+        assert_eq!(events.len(), 2);
+        for e in events {
+            assert_eq!(e.kind, AnimEventKind::TransitionCancel);
+            assert_eq!(e.elapsed, if e.name == "opacity" { 0.2 } else { 0.4 });
+        }
+    }
+
+    #[test]
+    fn registered_transitions_replay_initials_functions_and_mixed_transforms() {
+        let state = |x, t: &str| {
+            animated(&format!(
+                r#"
+            @property --x{{syntax:"<length>";inherits:false;initial-value:{x}px}}
+            @property --t{{syntax:"<transform-function>";inherits:false;initial-value:translateX(1px)}}
+            @function --read-x(){{result:var(--x);}}
+            .box{{--t:{t};--alias:--read-x();width:var(--alias);transform:var(--t);transition:all 1s linear}}
+        "#
+            ))
+        };
+        let old = state(10, "translateX(20px)");
+        let new = state(30, "rotate(90deg)");
+        let mut a = Animator::new();
+        let now = Instant::now();
+        let mid = now + Duration::from_millis(500);
+        a.on_computed(1, Some(&old), &new, now);
+        assert_eq!(a.animated_variable(1, "--x", mid).as_deref(), Some("20px"));
+        assert_eq!(
+            a.animated_variable(1, "--alias", mid).as_deref(),
+            Some("20px")
+        );
+        let mixed = a.animated_variable(1, "--t", mid).unwrap();
+        assert!(mixed.contains("10px") && mixed.contains("45deg"), "{mixed}");
+    }
+
+    #[test]
+    fn replay_skips_functions_that_read_no_custom_properties() {
+        let state = |n| {
+            animated(&format!(
+                r#"
+            @property --n{{syntax:"<number>";inherits:false;initial-value:0}}
+            @function --constant(){{result:12px;}}
+            .box{{--n:{n};--fixed:--constant();width:var(--fixed);transition:--n 1s linear}}
+        "#
+            ))
+        };
+        let (old, new) = (state(0), state(1));
+        let mut a = Animator::new();
+        let now = Instant::now();
+        a.on_computed(1, Some(&old), &new, now);
+        functions::EVALUATIONS.set(0);
+        let mid = now + Duration::from_millis(500);
+        assert_eq!(
+            a.animated_variable(1, "--fixed", mid).as_deref(),
+            Some("12px")
+        );
+        assert_eq!(a.animated_variable(1, "--n", mid).as_deref(), Some("0.5"));
+        assert_eq!(functions::EVALUATIONS.get(), 0);
+    }
+
+    #[test]
+    fn a_registry_only_change_starts_a_track_without_a_consumer() {
+        let state = |n| {
+            animated(&format!(
+                r#"@property --n{{syntax:"<number>";inherits:false;initial-value:{n}}}.box{{transition:all 1s linear}}"#
+            ))
+        };
+        let (old, new) = (state(0), state(1));
+        assert!(new.custom_animation.is_none());
+        let mut a = Animator::new();
+        let now = Instant::now();
+        a.on_computed(1, Some(&old), &new, now);
+        assert_eq!(
+            a.animated_variable(1, "--n", now + Duration::from_millis(500))
+                .as_deref(),
+            Some("0.5")
+        );
+    }
+
+    #[test]
+    fn unsupported_registered_transforms_transition_discretely() {
+        let state = |x: &str| {
+            animated(&format!(
+                r#"
+            @property --t{{syntax:"<transform-function>";inherits:false;initial-value:rotate(0deg)}}
+            .box{{--t:{x};transition:--t 1s linear allow-discrete}}
+        "#
+            ))
+        };
+        let mut a = Animator::new();
+        let now = Instant::now();
+        let (old, new) = (state("rotateX(10deg)"), state("rotateY(20deg)"));
+        a.on_computed(1, Some(&old), &new, now);
+        for (ms, expected) in [(200, old), (700, new)] {
+            assert_eq!(
+                a.animated_variable(1, "--t", now + Duration::from_millis(ms))
+                    .as_deref(),
+                expected.vars.get("--t")
+            );
+        }
+    }
+
+    #[test]
+    fn zoom_resets_override_the_earlier_declaration() {
+        for value in ["initial", "unset", "revert"] {
+            let style = animated(&format!(".box{{zoom:inherit;zoom:2;zoom:{value}}}"));
+            assert_eq!(style.extras.zoom, Some(1.));
+            assert!(!style.extras.inherit_zoom);
+        }
+    }
+
+    #[test]
+    fn deferred_shorthands_preserve_later_literal_widths() {
+        let cs=animated(".box{--c:red;border-color:var(--c);border:1px solid blue;border-width:4px;border-left-width:6px;outline-color:var(--c);outline:2px solid green;outline-width:5px}");
+        assert_eq!(cs.base.border_widths.top, Some(gpui::px(4.).into()));
+        assert_eq!(cs.base.border_widths.left, Some(gpui::px(6.).into()));
+        assert_eq!(
+            cs.base.vn_outline.as_ref().unwrap().width,
+            gpui::px(5.).into()
+        );
+    }
+
+    #[test]
     fn a_finished_transition_reports_transitionend() {
         let old = animated(".box { opacity: 0; transition: opacity 200ms linear }");
         let new = animated(".box { opacity: 1; transition: opacity 200ms linear }");
@@ -9815,7 +10258,17 @@ mod tests {
         a.on_computed(1, Some(&old), &new, now);
 
         a.finish_settled(now + Duration::from_millis(100));
-        assert!(a.take_events().is_empty());
+        let events = a.take_events();
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| (e.kind, e.name.as_str(), e.elapsed))
+                .collect::<Vec<_>>(),
+            [
+                (AnimEventKind::TransitionRun, "opacity", 0.),
+                (AnimEventKind::TransitionStart, "opacity", 0.)
+            ]
+        );
 
         a.finish_settled(now + Duration::from_millis(250));
         let events = a.take_events();
@@ -11069,6 +11522,38 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_tailwind_color_transitions_build_no_custom_context() {
+        registered::BUILDS.set(0);
+        let states = animated(
+            r#"@property --tw-gradient-from {syntax:"<color>";inherits:false;initial-value:red}
+          .box {transition-property:color,background-color,--tw-gradient-from,--tw-gradient-to;transition-duration:1s}
+          .box:hover {background-color:blue}"#,
+        );
+        assert!(states.hover.is_some());
+        assert_eq!(registered::BUILDS.get(), 0);
+    }
+
+    #[test]
+    fn registered_keyframes_use_the_element_basis_and_initial_value() {
+        let engine = Engine::compile(
+            r#"@property --w{syntax:"<length>";inherits:false;initial-value:0px}
+          @keyframes g{from{--w:initial}to{--w:2em}}
+          .box{--w:10px;font-size:20px;width:var(--w);animation:g 1s linear}"#,
+        );
+        let env = Env::default();
+        let states = engine.compute(box_node(), None, &env);
+        let now = Instant::now();
+        let mut a = Animator::new();
+        a.on_computed_animations(1, &states, now, &|name| {
+            engine.keyframes_for(name, &states.vars, &env, &mut Vec::new())
+        });
+        let value = mapper::with_font_basis(12., || {
+            a.animated_variable(1, "--w", now + Duration::from_millis(500))
+        });
+        assert_eq!(value.as_deref(), Some("20px"));
+    }
+
+    #[test]
     fn registered_animation_implicit_endpoint_uses_each_elements_own_variables_and_pauses() {
         let engine = Engine::compile(
             r#"
@@ -11102,6 +11587,141 @@ mod tests {
                     TileLength::Fraction(crate::registered::percentage(initial).unwrap())
                 );
             }
+        }
+    }
+
+    #[test]
+    fn registered_transitions_retarget_and_shorten_on_reversal() {
+        let state = |n, spec: &str| {
+            animated(&format!(
+                r#"
+            @property --progress {{ syntax: "<number>"; inherits:false; initial-value: 0; }}
+            .box {{ --progress:{n}; --alias:var(--progress);opacity:var(--alias);transition:{spec}; }}
+        "#
+            ))
+        };
+        let old = state(0, "--progress 1s linear");
+        let new = state(1, "--progress 1s linear 100ms");
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut a = Animator::new();
+        a.on_computed(1, Some(&old), &new, start);
+        let events = |a: &mut Animator| {
+            a.take_events()
+                .into_iter()
+                .map(|e| {
+                    assert_eq!(e.name, "--progress");
+                    (e.kind, e.elapsed)
+                })
+                .collect::<Vec<_>>()
+        };
+        use AnimEventKind::*;
+        assert_eq!(events(&mut a), [(TransitionRun, 0.)]);
+        assert_eq!(a.moving_nodes(start).collect::<Vec<_>>(), [1]);
+        assert_eq!(a.overlay(1, &new.base, at(50)).unwrap().opacity, Some(0.));
+        a.finish_settled(at(350));
+        assert_eq!(
+            a.overlay(1, &new.base, at(350)).unwrap().opacity,
+            Some(0.25)
+        );
+        assert_eq!(events(&mut a), [(TransitionStart, 0.)]);
+        a.on_computed(1, Some(&new), &old, at(350));
+        assert_eq!(a.settles_at(), Some(at(600)));
+        assert_eq!(
+            events(&mut a),
+            [
+                (TransitionCancel, 0.25),
+                (TransitionRun, 0.),
+                (TransitionStart, 0.)
+            ]
+        );
+        assert_eq!(
+            a.overlay(1, &old.base, at(475)).unwrap().opacity,
+            Some(0.125)
+        );
+        assert!(a.finish_settled(at(600)));
+        assert_eq!(events(&mut a), [(TransitionEnd, 0.25)]);
+        assert!(a.is_idle());
+    }
+
+    #[test]
+    fn custom_transition_all_respects_overrides_and_discrete_behavior() {
+        let state = |amount, tag: &str, spec: &str| {
+            animated(&format!(
+                r#"
+            @property --Amount {{ syntax:"<length>";inherits:false;initial-value:0px; }}
+            .box {{ --Amount:{amount}px; --tag:{tag}; transition:{spec}; }}
+        "#
+            ))
+        };
+        let old = state(2, "red", "none");
+        let start = Instant::now();
+        for (spec, discrete) in [
+            ("all 1s linear", false),
+            ("all 1s linear, --tag 1s linear allow-discrete", true),
+        ] {
+            let new = state(10, "blue", spec);
+            let mut a = Animator::new();
+            a.on_computed(1, Some(&old), &new, start);
+            let value = |name, ms| {
+                a.animated_variable(1, name, start + Duration::from_millis(ms))
+                    .unwrap()
+            };
+            assert_eq!(value("--Amount", 250), "4px");
+            assert_eq!(value("--tag", 499), if discrete { "red" } else { "blue" });
+            assert_eq!(value("--tag", 500), "blue");
+            a.on_computed(1, Some(&new), &old, start + Duration::from_millis(750));
+            assert!(a.is_idle());
+        }
+    }
+
+    #[test]
+    fn typed_keyframes_drive_aliases_and_lists() {
+        let engine = Engine::compile(
+            r#"
+            @property --n { syntax: "<number>"; inherits: false; initial-value: 0; }
+            @property --lengths { syntax: "<length>#"; inherits: false; initial-value: 2px, 3px; }
+            @property --t { syntax: "<time>"; inherits: false; initial-value: 1s; }
+            @property --a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+            @property --tone { syntax: "<color>"; inherits: false; initial-value: transparent; }
+            @property --tr { syntax: "<transform-list>"; inherits: false; initial-value: translateX(0px); }
+            @keyframes step {
+                to { --n: 1; --lengths: 4px, 9px; --t: 500ms; --a: 1turn; --tone:red; --tr: translateX(20px); }
+            }
+            .box { --alias: var(--n); opacity:var(--alias); animation: step 1s linear; }
+        "#,
+        );
+        let env = Env::default();
+        let states = engine.compute_node(
+            box_node(),
+            None,
+            &Rc::new(Vars::default()),
+            None,
+            &env,
+            &mut Vec::new(),
+        );
+        let mut animator = Animator::new();
+        let start = Instant::now();
+        animator.on_computed_animations(1, &states, start, &|n| {
+            engine.keyframes_for(n, &states.vars, &env, &mut Vec::new())
+        });
+        animator.tick(start);
+        let mid = start + Duration::from_millis(500);
+        let get = |name| animator.animated_variable(1, name, mid).unwrap();
+        assert_eq!(get("--alias").parse::<f32>(), Ok(0.5));
+        assert_eq!(
+            animator.overlay(1, &states.base, mid).unwrap().opacity,
+            Some(0.5)
+        );
+        for (name, expected) in [
+            ("--lengths", "3px, 6px"),
+            ("--a", "180deg"),
+            ("--t", "750ms"),
+            ("--tr", "translateX(10px)"),
+            ("--tone", "rgba(255,0,0,.5)"),
+        ] {
+            let read = |raw: &str| registered::Value::parse(&states.vars, name, raw).unwrap();
+            assert_eq!(read(&get(name)), read(expected), "{name}");
         }
     }
 

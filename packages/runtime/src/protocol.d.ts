@@ -218,7 +218,10 @@ type SkEventCode =
   | 66 // touchstart
   | 67 // touchmove
   | 68 // touchend
-  | 69; // touchcancel
+  | 69 // touchcancel
+  | 70 // transitionrun
+  | 71 // transitionstart
+  | 72; // transitioncancel
 
 /** The document selection: `"anchor,anchorOffset,anchorOwn,focus,focusOffset,focusOwn"` (UTF-16 offsets), `""` for none. `own` 1 is an offset into an element's OWN text, which the runtime turns into a Text child. */
 declare function __sk_selection_get(): string;
@@ -256,6 +259,9 @@ declare function __sk_bounds(id: SkNodeId): SkRect;
 declare function __sk_focus(id: SkNodeId, op: 0 | 1): string;
 declare function __sk_input_select(id: SkNodeId): boolean;
 declare function __sk_input_select(id: SkNodeId, start: number, end: number, backward: boolean): boolean;
+declare function __sk_validation_install(control: object, form: object, input: object, button: object): void;
+declare function __sk_reset_validation(control: object): void;
+declare function __sk_validate_submission(form: object, submitter: object | null): boolean;
 /** Puts the native `selectionStart`, `selectionEnd`, `selectionDirection` and `setRangeText` on the text-control prototype. */
 declare function __sk_text_control_install(proto: object): void;
 /** Puts `<sk-editor>`'s native members (`value`, `dispatch`, `selections`, …) on its prototype. */

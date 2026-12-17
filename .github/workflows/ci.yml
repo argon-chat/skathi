@@ -265,6 +265,7 @@ jobs:
             metal_renderer::tests::drawable_readiness_requires_a_completed_frame_of_the_requested_size -- --exact
           cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
             -- --exact metal_renderer::tests::timeout_checks_the_queue_before_reusing_the_renderer \
+            metal_renderer::tests::readback_deadline_tracks_queue_completions \
             metal_renderer::tests::slow_metal_probe_keeps_the_window_alive_until_a_result_or_deadline \
             metal_renderer::tests::terminal_metal_errors_report_once_per_window_even_with_a_pending_probe \
             metal_renderer::tests::a_faulting_app_effect_is_disabled_only_on_its_renderer

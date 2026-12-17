@@ -151,7 +151,15 @@ const QUEUE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 struct QueueProgress {
     submitted: u64,
     completed: u64,
+    last_completion: Option<std::time::Instant>,
     watching: bool,
+}
+
+impl QueueProgress {
+    fn remaining(&self, start: std::time::Instant, now: std::time::Instant) -> std::time::Duration {
+        let progress = self.last_completion.map_or(start, |at| at.max(start));
+        QUEUE_TIMEOUT.saturating_sub(now.saturating_duration_since(progress))
+    }
 }
 
 impl CommandErrors {
@@ -181,7 +189,7 @@ impl CommandErrors {
         progress.submitted += 1;
         if !progress.watching {
             progress.watching = true;
-            self.watch(progress.submitted);
+            self.watch(progress.completed + 1);
         }
     }
 
@@ -204,7 +212,7 @@ impl CommandErrors {
             drop(progress);
             self.request_probe();
         } else if progress.completed < progress.submitted {
-            self.watch(progress.submitted);
+            self.watch(progress.completed + 1);
         } else {
             progress.watching = false;
         }
@@ -225,7 +233,10 @@ impl CommandErrors {
 
     fn completed(&self, command: &ProtocolObject<dyn MTLCommandBuffer>, effects: &[u32]) {
         if self.window {
-            self.progress.lock().completed += 1;
+            let mut progress = self.progress.lock();
+            progress.completed += 1;
+            progress.last_completion = Some(std::time::Instant::now());
+            drop(progress);
             self.released.notify_all();
         }
         if command.status() != objc2_metal::MTLCommandBufferStatus::Error {
@@ -1373,9 +1384,29 @@ impl MetalRenderer {
         // SAFETY: A late completion only sees a disconnected channel.
         unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&done)) };
         command_buffer.commit();
-        if completion.recv_timeout(QUEUE_TIMEOUT).is_err() {
-            self.errors.request_probe();
-            anyhow::bail!("Metal readback timed out. Retry after the window redraws.");
+        let start = std::time::Instant::now();
+        let mut remaining = QUEUE_TIMEOUT;
+        loop {
+            match completion.recv_timeout(remaining) {
+                Ok(()) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    self.errors.request_probe();
+                    anyhow::bail!(
+                        "Metal dropped the readback callback. Retry after the window redraws."
+                    );
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    remaining = self
+                        .errors
+                        .progress
+                        .lock()
+                        .remaining(start, std::time::Instant::now());
+                    if remaining.is_zero() {
+                        self.errors.request_probe();
+                        anyhow::bail!("Metal readback timed out. Retry after the window redraws.");
+                    }
+                }
+            }
         }
         if let Some(error) = command_buffer.error() {
             anyhow::bail!("Metal offscreen render failed: {error}");
@@ -2911,6 +2942,21 @@ mod tests {
         drain.waitUntilCompleted();
         assert_eq!(renderer.poll_recovery(), Some(true));
         Ok(())
+    }
+
+    #[test]
+    fn readback_deadline_tracks_queue_completions() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut queue = QueueProgress::default();
+        assert_eq!(queue.remaining(start, at(5)), Duration::ZERO);
+        queue.last_completion = Some(at(3));
+        assert_eq!(queue.remaining(start, at(5)), Duration::from_secs(3));
+        queue.last_completion = Some(at(7));
+        assert_eq!(queue.remaining(start, at(8)), Duration::from_secs(4));
+        assert_eq!(queue.remaining(start, at(12)), Duration::ZERO);
+        assert_eq!(queue.remaining(at(13), at(13)), QUEUE_TIMEOUT);
     }
 
     #[test]

@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Hisobotni nusxalash",
   "sk.crash.copied": "Nusxa olindi",
   "sk.crash.close": "&Yopish",
-  "sk.crash.version": "Versiya {version}"
+  "sk.crash.version": "Versiya {version}",
+  "sk.form.required": "Bu maydonni to‘ldiring.",
+  "sk.form.number": "Son kiriting.",
+  "sk.form.email": "To‘g‘ri elektron pochta manzilini kiriting.",
+  "sk.form.url": "To‘liq URL manzilini kiriting.",
+  "sk.form.pattern": "Kerakli formatdan foydalaning.",
+  "sk.form.length": "Matn uzunligini tekshiring.",
+  "sk.form.range": "Ruxsat etilgan oraliq va qadamga rioya qiling."
 }

@@ -73,6 +73,7 @@ mod toggle;
 mod touch;
 mod touch_gesture;
 mod tree;
+mod validation;
 mod vertical_align;
 #[cfg(feature = "video")]
 mod video;
@@ -86,6 +87,7 @@ mod view_transition_js;
 mod virtual_keyboard;
 mod waapi;
 pub mod windows;
+mod zoom;
 
 pub mod devtools;
 mod drag_source;
@@ -266,10 +268,13 @@ host_fn!(fn sk_set_prop(g, args) {
         unsafe { read_string(g, args.arg(2).0) }
     };
     perf::note_dom(perf::DomOp::Prop);
-    let (img_src, frame_attr, change) = tree::with_tree(|t| {
+    let (img_src, frame_attr, change, pattern) = tree::with_tree(|t| {
         let details = matches!(t.name(key), "open" | "name")
             && t.node(id).is_some_and(|n| t.name(n.tag) == "details");
         let was_open = details && t.prop(id, "open").is_some();
+        if t.name(key) == "value" {
+            validation::assigned(t, id);
+        }
         t.set_prop(id, key, value);
         let change = details.then(|| details::changed(t, id, key, was_open));
         if t.name(key) == "checked" {
@@ -277,10 +282,15 @@ host_fn!(fn sk_set_prop(g, args) {
         }
         let tag = t.node(id).map(|n| t.name(n.tag));
         let name = t.name(key);
-        (name == "src" && tag == Some("img"), tag == Some("iframe") && iframe::is_frame_attr(name), change)
+        let pattern = tag == Some("input") && matches!(name, "value" | "type" | "multiple" | "pattern")
+            && (t.prop(id, "pattern").is_some() || t.prop(id, ":pattern-mismatch").is_some());
+        (name == "src" && tag == Some("img"), tag == Some("iframe") && iframe::is_frame_attr(name), change, pattern)
     });
     if let Some(change) = change {
         unsafe { details::apply(g, change); }
+    }
+    if pattern {
+        unsafe { validation::pattern_changed(g, id); }
     }
     if frame_attr {
         iframe::note(id);
@@ -584,6 +594,7 @@ pub fn install(rt: &JsRuntime) {
     toggle::install(rt);
     pointer_lock::install(rt);
     text_control::install(rt);
+    validation::install(rt);
     editor::install(rt);
     observe::install(rt);
     font_api::install(rt);
@@ -1925,6 +1936,12 @@ fn dispatch_event_inner(
         sk_runtime::bridge::owe_drain();
     }
     JsRuntime::with(|rt| {
+        if event == tree::EV_INPUT {
+            tree::with_tree(|t| validation::input(t, node, payload));
+            unsafe {
+                validation::pattern_changed(rt.raw(), node);
+            }
+        }
         let key = payload.key.map(|k| rt.ctx().string(k));
         let (x, y) = at.map_or((Value::undefined(), Value::undefined()), |(x, y)| {
             (Value::double(x), Value::double(y))

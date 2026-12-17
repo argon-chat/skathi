@@ -4,7 +4,7 @@ import { isMirrorNode } from "./listeners";
 import { activate, activateWindowControl } from "./links";
 import { firstInTree } from "./labels";
 import { forEachDeep } from "./nodes";
-import { hasWarned, warnCompat } from "../compat";
+import { warnCompat } from "../compat";
 import { isRangeInput, syncRangeValue } from "./controls";
 import { propagate, propagateClick, withProps } from "./events";
 
@@ -39,11 +39,9 @@ defineDom("click", function (this: MirrorElement) {
   }
 });
 
-// Forms: submission. Divergences, each advised once: no constraint validation, no navigation after an uncancelled
-// submit, and reset does not restore control values.
-
 export const RUNTIME_FIRED_EVENTS = new Set<string>([
   "submit",
+  "invalid",
   "reset",
   "toggle",
   "fullscreenchange",
@@ -159,22 +157,6 @@ function adviseNoNavigation(via: string): void {
   );
 }
 
-function adviseNoValidation(form: MirrorElement): void {
-  if (hasWarned("form:validation")) return;
-  const constrained = formControls(form).some(
-    (c) =>
-      ["required", "pattern", "min", "max", "minlength", "maxlength"].some((a) => c.attrs?.[a] != null) ||
-      (c.tag === "input" && ["email", "url", "number"].includes(typeOf(c))),
-  );
-  if (!constrained) return;
-  warnCompat(
-    "form:validation",
-    "a <form> without novalidate is submitted WITHOUT constraint validation: required, pattern, " +
-      "type=email and the rest are not checked, no validation bubble is shown, and the submit event " +
-      "fires anyway. Validate in the submit handler (and add novalidate to say so)",
-  );
-}
-
 const submitting = new WeakSet<MirrorElement>();
 
 function submitForm(form: MirrorElement, submitter: MirrorElement | null, fromSubmitMethod: boolean): void {
@@ -184,10 +166,10 @@ function submitForm(form: MirrorElement, submitter: MirrorElement | null, fromSu
     return;
   }
   if (submitting.has(form)) return;
-  if (!hasFlag(form, "novalidate") && !(submitter && hasFlag(submitter, "formnovalidate"))) adviseNoValidation(form);
   submitting.add(form);
   let proceed = true;
   try {
+    if (!__sk_validate_submission(form, submitter)) return;
     const init = { bubbles: true, cancelable: true, submitter };
     const ev = SubmitEventClass
       ? new SubmitEventClass("submit", init)
@@ -205,6 +187,7 @@ function resetForm(form: MirrorElement): void {
   if (propagate(form, "reset", ev)) {
     const controls = formControls(form);
     for (const control of controls) {
+      __sk_reset_validation(control);
       if (!isRangeInput(control)) continue;
       control._rangeDirty = false;
       control._value = control.attrs.value ?? "";

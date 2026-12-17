@@ -165,6 +165,8 @@ const COLOR_VALUE_ATTRS = new Set(["value", "type", "alpha", "colorspace", "hdr"
 export function patchAttribute(el: MirrorElement, key: string, next: unknown): void {
   if (__DEV__) noteWrite(el);
   if (next == null || typeof next === "string" || typeof next === "number" || typeof next === "boolean") {
+    if (el.tag === "input" && key === "value")
+      __sk_set_prop(el.__skId, I(":value-attribute"), next == null ? undefined : String(next));
     __sk_set_prop(el.__skId, I(key), next == null ? undefined : String(next));
     if (key === "src" && el.tag === "img" && el.__skId) {
       if (next == null) pendingImages.delete(el);

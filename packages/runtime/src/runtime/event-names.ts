@@ -99,6 +99,9 @@ export const EV_CODES = {
   touchmove: 67,
   touchend: 68,
   touchcancel: 69,
+  transitionrun: 70,
+  transitionstart: 71,
+  transitioncancel: 72,
 } as const;
 
 /** `InputEvent.inputType` by host code: indexes sk-elements' `text_input::InputType` (lockstep, test/protocol-codes.test.ts). 0: none. */
@@ -169,7 +172,16 @@ export const POINTER_EVENTS = new Set<string>([
   "gotpointercapture",
   "lostpointercapture",
 ]);
-export const NOT_CANCELABLE = new Set<string>(["pointercancel", "gotpointercapture", "lostpointercapture", "select"]);
+export const NOT_CANCELABLE = new Set<string>([
+  "pointercancel",
+  "gotpointercapture",
+  "lostpointercapture",
+  "select",
+  "transitionrun",
+  "transitionstart",
+  "transitioncancel",
+  "transitionend",
+]);
 // Vue hyphenates an `@camelCase` listener prop (`onLoopComplete` -> "loop-complete"); accept both spellings and
 // fold them onto the camelCase name.
 const EVENT_ALIASES: Record<string, string | undefined> = {

@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Kopiér rapport",
   "sk.crash.copied": "Kopieret",
   "sk.crash.close": "&Luk",
-  "sk.crash.version": "Version {version}"
+  "sk.crash.version": "Version {version}",
+  "sk.form.required": "Udfyld dette felt.",
+  "sk.form.number": "Indtast et tal.",
+  "sk.form.email": "Indtast en gyldig mailadresse.",
+  "sk.form.url": "Indtast en fuld URL.",
+  "sk.form.pattern": "Brug det krævede format.",
+  "sk.form.length": "Kontrollér tekstens længde.",
+  "sk.form.range": "Overhold det tilladte interval og trinstørrelsen."
 }

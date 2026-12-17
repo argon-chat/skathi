@@ -98,6 +98,9 @@ impl Table {
     }
 }
 
+#[cfg(test)]
+thread_local! {pub(crate) static EVALUATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
+
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<Table>>> = const { RefCell::new(None) };
     static CALLS: RefCell<Vec<Rc<str>>> = const { RefCell::new(Vec::new()) };
@@ -146,6 +149,8 @@ pub(crate) fn call(
     env: &crate::Env,
     lookup: &mut dyn FnMut(&str) -> Result<Option<String>, VarError>,
 ) -> Result<String, VarError> {
+    #[cfg(test)]
+    EVALUATIONS.set(EVALUATIONS.get() + 1);
     let Some(table) = ACTIVE.with(|a| a.borrow().clone()) else {
         return Err(VarError::UnknownFunction(name.to_string()));
     };

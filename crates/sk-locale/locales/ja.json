@@ -14,5 +14,12 @@
   "sk.crash.copy": "レポートをコピー(&C)",
   "sk.crash.copied": "コピーしました",
   "sk.crash.close": "閉じる(&L)",
-  "sk.crash.version": "バージョン {version}"
+  "sk.crash.version": "バージョン {version}",
+  "sk.form.required": "この欄に入力してください。",
+  "sk.form.number": "数値を入力してください。",
+  "sk.form.email": "有効なメールアドレスを入力してください。",
+  "sk.form.url": "完全な URL を入力してください。",
+  "sk.form.pattern": "指定の形式で入力してください。",
+  "sk.form.length": "文字数を確認してください。",
+  "sk.form.range": "指定の範囲と刻み幅に合う値を選んでください。"
 }

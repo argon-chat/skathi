@@ -14,5 +14,12 @@
   "sk.crash.copy": "Bericht &kopieren",
   "sk.crash.copied": "Kopiert",
   "sk.crash.close": "&Schließen",
-  "sk.crash.version": "Version {version}"
+  "sk.crash.version": "Version {version}",
+  "sk.form.required": "Füllen Sie dieses Feld aus.",
+  "sk.form.number": "Geben Sie eine Zahl ein.",
+  "sk.form.email": "Geben Sie eine gültige E-Mail-Adresse ein.",
+  "sk.form.url": "Geben Sie eine vollständige URL ein.",
+  "sk.form.pattern": "Halten Sie das vorgegebene Format ein.",
+  "sk.form.length": "Prüfen Sie die Länge der Eingabe.",
+  "sk.form.range": "Beachten Sie den zulässigen Bereich und die Schrittweite."
 }

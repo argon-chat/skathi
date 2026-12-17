@@ -233,6 +233,23 @@ describe("forms: requestSubmit(), submit(), reset()", () => {
     expect(n).toBe(1);
   });
 
+  test("only an uncancelled reset clears validation on associated controls", () => {
+    const { rt, root, form, field, button, click } = formWorld({ button: "reset" });
+    const outside = rt.nodeOps.createElement("input");
+    rt.patchProp(form, "id", null, "owned");
+    rt.patchProp(outside, "form", null, "owned");
+    rt.nodeOps.insert(outside, root, null);
+    let cancel = true;
+    rt.patchProp(form, "onReset", null, (e: Event) => {
+      if (cancel) e.preventDefault();
+    });
+    click(button!);
+    expect(rt.host.validationResets).toEqual([]);
+    cancel = false;
+    click(button!);
+    expect(rt.host.validationResets).toEqual([field.__skId, button!.__skId, outside.__skId]);
+  });
+
   test("a reset button fires reset", () => {
     const { rt, form, button, click } = formWorld({ button: "reset" });
     let resets = 0;

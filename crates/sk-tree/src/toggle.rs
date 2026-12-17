@@ -10,7 +10,7 @@ use sk_runtime::redjs::webapi::util::*;
 use sk_runtime::JsRuntime;
 
 use crate::native_dom::{accessor, node_id, proto};
-use crate::tree::{self, Kind, Tree};
+use crate::tree::{self, Tree};
 use crate::windows;
 
 const CHECKED: &str = ":checked";
@@ -60,44 +60,9 @@ pub(crate) fn indeterminate(t: &Tree, id: u32) -> bool {
     flag(t, id, INDETERMINATE)
 }
 
-/// The other radios of `id`'s group: the same non-empty `name`, the same form owner, the same tree.
+/// The radios of `id`'s group: the same non-empty `name`, the same form owner, the same tree.
 fn group(t: &Tree, id: u32) -> Vec<u32> {
-    let Some(name) = t.prop(id, "name").filter(|n| !n.is_empty()) else {
-        return Vec::new();
-    };
-    let mut scope = id;
-    let mut cur = t.node(id).map_or(0, |n| n.parent);
-    for _ in 0..4096 {
-        let Some(n) = t.node(cur) else { break };
-        scope = cur;
-        if t.name(n.tag) == "form" {
-            break;
-        }
-        cur = n.parent;
-    }
-    let mut out = Vec::new();
-    let mut stack: Vec<u32> = t
-        .node(scope)
-        .map(|n| n.children.iter().rev().copied().collect())
-        .unwrap_or_default();
-    while let Some(c) = stack.pop() {
-        let Some(n) = t.node(c) else { continue };
-        if n.kind != Kind::Element {
-            stack.extend(n.children.iter().rev());
-            continue;
-        }
-        match t.name(n.tag) {
-            "form" => continue,
-            "input" => {
-                if c == id || (kind(t, c) == Some(Toggle::Radio) && t.prop(c, "name") == Some(name))
-                {
-                    out.push(c);
-                }
-            }
-            _ => stack.extend(n.children.iter().rev()),
-        }
-    }
-    out
+    crate::validation::radios(t, id)
 }
 
 fn set_checked(t: &mut Tree, id: u32, on: bool) {
@@ -189,6 +154,7 @@ host_fn!(fn toggle_end(_g, args) {
     let cancelled = args.arg(2).as_bool().unwrap_or(false);
     let changed = tree::with_tree(|t| end(t, id, token, cancelled));
     if changed && crate::haptics::in_native_click() {
+        tree::with_tree(|t| crate::validation::commit(t,id));
         sk_runtime::with_commit(|w,cx| crate::haptics::trigger(id, sk_css::haptics::Trigger::Change, crate::haptics::input_target(w), w,cx));
     }
     enc_bool(changed)

@@ -49,8 +49,17 @@ impl Vars {
         self.entries.len() + self.local.len()
     }
 
-    fn registration(&self, name: &str) -> Option<&crate::Registration> {
+    pub(crate) fn registration(&self, name: &str) -> Option<&crate::Registration> {
         self.registry.as_ref()?.get(name).map(Rc::as_ref)
+    }
+
+    pub(crate) fn changed_initials<'a>(&'a self, old: &'a Self) -> impl Iterator<Item = &'a str> {
+        self.registry
+            .iter()
+            .filter(move |r| old.registry.as_ref().is_none_or(|o| !Rc::ptr_eq(r, o)))
+            .flat_map(|r| r.keys())
+            .filter(|k| self.get(k) != old.get(k))
+            .map(String::as_str)
     }
 
     fn stored(&self, name: &str) -> Option<&str> {
@@ -203,7 +212,7 @@ impl VarChanges {
     }
 }
 
-fn references(text: &str, mut found: impl FnMut(Option<&str>) -> bool) -> bool {
+pub(crate) fn references(text: &str, mut found: impl FnMut(Option<&str>) -> bool) -> bool {
     let bytes = text.as_bytes();
     let mut cursor = 0;
     while let Some((open, kind)) = find_subst(bytes, cursor) {
@@ -228,9 +237,10 @@ fn references(text: &str, mut found: impl FnMut(Option<&str>) -> bool) -> bool {
     false
 }
 
-pub(crate) fn resolve_registered(
+pub(crate) fn resolve_registered<'a>(
     parent: &Rc<Vars>,
-    own: &[&(String, String)],
+    own: &[&'a (String, String)],
+    pending: &mut Vec<Option<&'a (String, String)>>,
     registry: &Rc<crate::registered::Registry>,
     env: &crate::Env,
     diagnostics: &mut Vec<String>,
@@ -252,7 +262,7 @@ pub(crate) fn resolve_registered(
         });
         &basis
     };
-    resolve_from(inherited, own, env, diagnostics, parent)
+    resolve_from(inherited, own, env, diagnostics, parent, &[], pending)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -536,35 +546,40 @@ pub(crate) fn substitute_with(
     })
 }
 
-enum Slot<'a> {
+enum Slot {
     Inherit,
-    Raw(&'a str),
+    Raw(usize),
     Done(String),
     Busy,
     Dropped,
 }
 
 fn force<'a>(
-    slots: &mut HashMap<&'a str, Slot<'a>>,
+    slots: &mut HashMap<&'a str, Slot>,
     parent: &Vars,
     env: &crate::Env,
     name: &str,
     diagnostics: &mut Vec<String>,
+    pending: &mut [Option<&'a (String, String)>],
 ) -> Result<Option<String>, VarError> {
     match slots.get(name) {
         None | Some(Slot::Inherit) => Ok(parent.get(name).map(str::to_string)),
         Some(Slot::Dropped) => Ok(None),
         Some(Slot::Done(v)) => Ok(Some(v.clone())),
         Some(Slot::Busy) => Err(VarError::Cycle(name.to_string())),
-        Some(Slot::Raw(_)) => {
-            let (key, raw) = match slots.get_key_value(name) {
-                Some((k, Slot::Raw(raw))) => (*k, *raw),
-                _ => unreachable!("checked Raw above"),
-            };
+        Some(Slot::Raw(index)) => {
+            let index = *index;
+            let (key, raw) = pending[index].expect("unresolved declaration");
+            let key = key.as_str();
             slots.insert(key, Slot::Busy);
+            let mut reads = false;
             let resolved = substitute(raw, env, &mut |inner| {
-                force(slots, parent, env, inner, diagnostics)
+                reads = true;
+                force(slots, parent, env, inner, diagnostics, pending)
             });
+            if !reads {
+                pending[index] = None;
+            }
             let resolved = if let Some(reg) = parent.registration(name) {
                 resolved
                     .ok()
@@ -633,22 +648,26 @@ pub(crate) fn is_wide_initial(raw: &str) -> bool {
     matches!(wide_keyword(raw), Some(Wide::Initial))
 }
 
+#[cfg(test)]
 pub(crate) fn resolve(
     parent: &Rc<Vars>,
     own: &[&(String, String)],
     env: &crate::Env,
     diagnostics: &mut Vec<String>,
 ) -> Rc<Vars> {
-    resolve_from(parent, own, env, diagnostics, parent)
+    resolve_from(parent, own, env, diagnostics, parent, &[], &mut Vec::new())
 }
 
-fn resolve_from(
+pub(crate) fn resolve_from<'a>(
     parent: &Rc<Vars>,
-    own: &[&(String, String)],
+    own: &[&'a (String, String)],
     env: &crate::Env,
     diagnostics: &mut Vec<String>,
     explicit: &Vars,
+    samples: &[(String, String)],
+    pending: &mut Vec<Option<&'a (String, String)>>,
 ) -> Rc<Vars> {
+    pending.clear();
     if own.is_empty() {
         return parent.clone();
     }
@@ -656,14 +675,16 @@ fn resolve_from(
         return parent.clone();
     }
 
-    let mut slots: HashMap<&str, Slot<'_>> = HashMap::with_capacity(own.len());
-    let mut pending = Vec::new();
-    for (name, raw) in own.iter().rev() {
+    let mut slots: HashMap<&str, Slot> = HashMap::with_capacity(own.len());
+    // Reuse the substitution worklist for replay, retaining only declarations that looked up a variable.
+    for &pair @ (name, raw) in own.iter().rev() {
         let std::collections::hash_map::Entry::Vacant(slot) = slots.entry(name) else {
             continue;
         };
         let reg = parent.registration(name);
         let value = match wide_keyword(raw) {
+            // Interpolated transforms can expand a single function into a list of used operations.
+            _ if samples.iter().any(|(key, _)| key == name) => Slot::Done(raw.clone()),
             Some(Wide::Initial) => reg
                 .and_then(|r| r.initial.clone())
                 .map_or(Slot::Dropped, Slot::Done),
@@ -677,8 +698,8 @@ fn resolve_from(
             }
             Some(Wide::Inherited) => Slot::Inherit,
             None if find_subst(raw.as_bytes(), 0).is_some() => {
-                pending.push(name.as_str());
-                Slot::Raw(raw)
+                pending.push(Some(pair));
+                Slot::Raw(pending.len() - 1)
             }
             None => {
                 let value = if let Some(reg) = reg {
@@ -698,8 +719,11 @@ fn resolve_from(
         };
         slot.insert(value);
     }
-    for name in pending {
-        if let Err(e) = force(&mut slots, parent, env, name, diagnostics) {
+    for i in 0..pending.len() {
+        let Some((name, _)) = pending[i] else {
+            continue;
+        };
+        if let Err(e) = force(&mut slots, parent, env, name, diagnostics, pending) {
             diagnostics.push(format!(
                 "`{name}` is invalid at computed-value time — {}",
                 e.describe()

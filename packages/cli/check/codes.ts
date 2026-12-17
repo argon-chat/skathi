@@ -329,8 +329,8 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "a CSS selector that never matches in Skathi",
     explanation:
-      "The selector uses a pseudo-class or pseudo-element the engine cannot answer (`:visited`, `:placeholder-shown`, `::first-line`, `::-webkit-scrollbar`, a hover state inside `:not()`), so the whole rule is dropped.",
-    example: "input:placeholder-shown {\n  opacity: 0.6;\n}",
+      "The selector uses a pseudo-class or pseudo-element the engine cannot answer (`:lang()`, `::first-line` or `::-webkit-scrollbar`), so the whole rule is dropped.",
+    example: "input:lang(fr) {\n  opacity: 0.6;\n}",
     fix: "Select on a class or data attribute the app sets from script, or use the property the help line names.",
   },
   {

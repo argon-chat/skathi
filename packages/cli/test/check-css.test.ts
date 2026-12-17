@@ -48,6 +48,24 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     expect(css(report(), "src/fine.css")).toEqual([]);
   });
 
+  test("only the compiled Tailwind preflight resets are silent", () => {
+    const reset = `@layer base {
+      *, :after, :before, ::backdrop { box-sizing: border-box }
+      table { border-collapse: collapse }
+      sub, sup { position: relative }
+      textarea { resize: vertical }
+      html, :host { -webkit-font-smoothing: antialiased; transform-style: flat }
+      ::-webkit-datetime-edit { display: inline-flex }
+    }`;
+    const author = ".editor { resize: vertical } table { border-collapse: collapse }";
+    const codes = (css: string, emitted: boolean | "compiled") =>
+      fileFindings("sheet.css", css, emitted).map((f) => f.code);
+    expect(codes(reset, "compiled")).toEqual([]);
+    expect(codes(reset, true)).toContain("SK4008");
+    expect(codes(reset + author, "compiled")).toEqual(codes(author, false));
+    expect(codes(`@layer base { ${author} }`, "compiled")).toEqual(["SK4002", "SK4001"]);
+  });
+
   test("a value is refused only as the catalog refuses it", () => {
     const code = (property: string, value: string) =>
       fileFindings("sample.css", `.box { ${property}: ${value} }`, false)[0]?.code ?? null;

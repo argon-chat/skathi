@@ -74,21 +74,29 @@ test("a transition interpolates an inherited hover token in both directions", as
   await app.eval(`
     const bar = document.getElementById("bar");
     let ends = 0;
+    bar.addEventListener("transitionstart", e => {
+      if(e.propertyName !== "width") return;
+      const turn=ends;
+      function sample(){
+        if(turn!==ends) return;
+        const w=bar.getBoundingClientRect().width;
+        if(w>20 && w<90) bar.setAttribute("data-intermediate", String(turn+1));
+        else requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+    });
     bar.addEventListener("transitionend", e => {
       if (e.propertyName === "width") bar.setAttribute("data-result", [++ends, Math.round(e.elapsedTime * 1000)].join(","));
     });
   `);
   const result = () => app.eval('document.getElementById("bar").getAttribute("data-result") || ""') as Promise<string>;
-  const frame = async () => {
-    const w = (await app.locator("#bar").boundingBox()).w;
-    return w > 20 && w < 90 ? "intermediate" : String(w);
-  };
+  const frame = () => app.eval('document.getElementById("bar").getAttribute("data-intermediate")') as Promise<string>;
   await app.locator("#motion").hover();
-  await eventually(frame, "intermediate");
+  await eventually(frame, "1");
   await eventually(width, "90");
   await eventually(result, "1,450");
   await resetPointer();
-  await eventually(frame, "intermediate");
+  await eventually(frame, "2");
   await eventually(width, "20");
   await eventually(result, "2,450");
 }, 25_000);
@@ -116,3 +124,78 @@ test("focus, focus-within and an active press update inherited tokens independen
   await app.locator("#other").focus();
   await eventually(tokens, "outside off up no");
 }, 25_000);
+
+test("a registered length drives layout and reports its transition lifecycle on reversal", async () => {
+  const track = app.locator("#track");
+  await resetPointer();
+  await eventually(async () => String((await track.boundingBox()).w), "30");
+  await app.eval(`
+    const track = document.getElementById("track");
+    const phases = [];
+    function reverse(){
+      if(phases.length!==2) return;
+      const extent=parseFloat(getComputedStyle(track).getPropertyValue("--extent"));
+      const width=track.getBoundingClientRect().width;
+      if(extent>50 && extent<160){
+        track.setAttribute("data-sample", [extent,width].join(","));
+        track.style.setProperty("--extent","30px");
+      } else if(extent<=50) requestAnimationFrame(reverse);
+    }
+    for (const phase of ["run", "start", "end", "cancel"]) {
+      track.addEventListener("transition" + phase, e => {
+        if (e.propertyName === "--extent") {
+          phases.push(e.cancelable ? "cancelable" : phase);
+          track.setAttribute("data-phases", phases.join(" "));
+          if(phase==="start" && phases.length===2)requestAnimationFrame(reverse);
+        }
+      });
+    }
+  `);
+  try {
+    await track.hover();
+    await eventually(
+      () => app.eval('document.getElementById("track").getAttribute("data-phases") || ""') as Promise<string>,
+      "run start cancel run start end",
+    );
+    const [extent, width] = (await app.eval(
+      'document.getElementById("track").getAttribute("data-sample").split(",").map(Number)',
+    )) as [number, number];
+    expect(extent).toBeGreaterThan(50);
+    expect(extent).toBeLessThan(160);
+    expect(Math.abs(extent - width)).toBeLessThan(2);
+    expect((await track.boundingBox()).w).toBe(30);
+  } finally {
+    await resetPointer();
+    await app.eval('document.getElementById("track").style.removeProperty("--extent")');
+  }
+}, 20_000);
+
+test("a runtime stylesheet keeps nested conditions and declaration order across container changes", async () => {
+  await resetPointer();
+  await app.eval(`(() => {
+    const sheet = document.createElement("style");
+    globalThis.nestedSheet = sheet;
+    sheet.textContent = [
+      "@layer dynamic { #parent { container-type: inline-size; } }",
+      "#parent {",
+      "  @media (width > 0px) { @supports (display: flex) {",
+      "    @container (width >= 50px) {",
+      "      & > .child { width: 15px; & { width: 25px; } width: 35px; }",
+      "    }",
+      "  } }",
+      "  @container (width < 50px) { .child { width: 18px; } }",
+      "}"
+    ].join(" ");
+    document.head.appendChild(sheet);
+  })()`);
+  const width = async () => String((await app.locator("#child").boundingBox()).w);
+  try {
+    await eventually(width, "35");
+    await app.eval('document.getElementById("parent").style.width = "40px"');
+    await eventually(width, "18");
+  } finally {
+    await app.eval(`document.getElementById("parent").style.removeProperty("width");
+      nestedSheet.remove(); delete globalThis.nestedSheet;`);
+  }
+  await eventually(width, "60");
+}, 20_000);

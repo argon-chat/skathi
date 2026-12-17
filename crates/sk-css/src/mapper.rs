@@ -179,6 +179,8 @@ pub struct Extras {
     /// earlier one gave, where leaving `content` unset says nothing.
     pub content_none: bool,
     pub background_clip_text: Option<bool>,
+    pub background_clips: Option<Rc<Vec<gpui::VnClipBox>>>,
+    pub background_last: u16,
     /// `-webkit-text-fill-color` overrides foreground `color`, independently of the background
     /// clipped behind the text.
     pub text_fill_color: Option<TextFill>,
@@ -208,6 +210,10 @@ pub struct Extras {
     pub blur: Option<f32>,
     pub filter_url: Option<Rc<str>>,
     pub scrollbar_width: Option<ScrollbarWidth>,
+    pub clone_decoration: Option<bool>,
+    pub zoom: Option<f32>,
+    pub inherit_zoom: bool,
+    pub scrollbar_gutter: Option<ScrollbarGutter>,
     pub scrollbar_color: Option<(gpui::Hsla, gpui::Hsla)>,
     pub overscroll_x: Option<OverscrollBehavior>,
     pub overscroll_y: Option<OverscrollBehavior>,
@@ -344,6 +350,13 @@ pub struct MaskStack {
     pub groups: Vec<MaskLayer>,
     pub layers: Vec<PaintLayer>,
     pub luminance: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollbarGutter {
+    Auto,
+    Stable,
+    Both,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -863,6 +876,7 @@ impl Extras {
         }
         if other.background_clip_text.is_some() {
             self.background_clip_text = other.background_clip_text;
+            self.background_clips = other.background_clips.clone();
         }
         if other.text_fill_color.is_some() {
             self.text_fill_color = other.text_fill_color;
@@ -883,6 +897,7 @@ impl Extras {
             self.background_key_color = other.background_key_color;
         }
         if other.background_images.is_some() {
+            self.background_last = other.background_last;
             self.background_images = other.background_images.clone();
             self.background_urls = other.background_urls.clone();
         }
@@ -912,6 +927,16 @@ impl Extras {
         }
         self.decoration.refine(&other.decoration);
         self.outline.refine(&other.outline);
+        if other.clone_decoration.is_some() {
+            self.clone_decoration = other.clone_decoration;
+        }
+        if other.zoom.is_some() {
+            self.zoom = other.zoom;
+            self.inherit_zoom = other.inherit_zoom;
+        }
+        if other.scrollbar_gutter.is_some() {
+            self.scrollbar_gutter = other.scrollbar_gutter;
+        }
         if other.scrollbar_width.is_some() {
             self.scrollbar_width = other.scrollbar_width;
         }
@@ -990,6 +1015,27 @@ impl Extras {
                         || cycled(m.repeat.as_ref(), i).is_some_and(|repeat| repeat != (true, true))
                 })
             })
+    }
+
+    /// One clip for the color, then one per painted quad or URL, bottom first.
+    pub fn resolve_background_clips(&self) -> Vec<gpui::VnClipBox> {
+        let Some(clips) = self.background_clips.as_deref() else {
+            return Vec::new();
+        };
+        let clip = |index: u16| clips[index as usize % clips.len()];
+        let images = self
+            .background_images
+            .iter()
+            .flat_map(|layers| layers.iter().map(|l| l.index));
+        let urls = self
+            .background_urls
+            .iter()
+            .flat_map(|layers| layers.iter().map(|l| l.index));
+        let mut order: Vec<_> = images.chain(urls).collect();
+        order.sort_unstable();
+        std::iter::once(clip(self.background_last))
+            .chain(order.into_iter().rev().map(clip))
+            .collect()
     }
 
     pub fn resolve_background_layers(&self) -> Vec<gpui::Background> {
@@ -1237,6 +1283,23 @@ fn variable_haptics(props: &[Property]) -> bool {
     })
 }
 
+fn overlaps_shorthand(earlier: &str, later: &str) -> bool {
+    if !["border", "outline", "background"]
+        .iter()
+        .any(|prefix| earlier.starts_with(prefix) && later.starts_with(prefix))
+    {
+        return false;
+    }
+    let a = PropertyId::from(earlier).longhands();
+    let b = PropertyId::from(later).longhands();
+    match (a, b) {
+        (Some(a), Some(b)) => a.iter().any(|id| b.contains(id)),
+        (Some(a), None) => a.iter().any(|id| id.name() == later),
+        (None, Some(b)) => b.iter().any(|id| id.name() == earlier),
+        _ => earlier == later,
+    }
+}
+
 fn channel(
     p: &Property,
     defer_haptics: bool,
@@ -1246,10 +1309,12 @@ fn channel(
     use lightningcss::properties::custom::CustomPropertyName;
     match p {
         _ if !dynamic.is_empty()
-            && matches!(p.property_id().name(), "background-image" | "background")
-            && dynamic
-                .iter()
-                .any(|(name, _)| matches!(name.as_str(), "background-image" | "background")) =>
+            && dynamic.iter().any(|(name, _)| {
+                let later = p.property_id();
+                let later = later.name();
+                let color = paint_channels(later);
+                (color != 0 && color & paint_channels(name) != 0) || overlaps_shorthand(name, later)
+            }) =>
         {
             value_text(p).map_or(Channel::Static, |value| {
                 Channel::Dynamic(p.property_id().name().into(), value)
@@ -1348,6 +1413,11 @@ fn channel(
             ) && !has_substitution(&u.value)
                 && !is_css_wide_keyword(&u.value)
                 && !mentions_current_color(&u.value) =>
+        {
+            Channel::Static
+        }
+        Property::Unparsed(u)
+            if inherits_paint(u.property_id.name()) && single_ident_is(&u.value, "inherit") =>
         {
             Channel::Static
         }
@@ -1764,13 +1834,15 @@ pub(crate) fn apply_dynamic(
     let from_siblings = siblings.is_some();
     let value = siblings.unwrap_or(value);
     if reset_to_default(name, value.trim(), r) {
+        set_paint_inheritance(r, paint_channels(name), false);
         if matches!(name, "background" | "background-image") {
             x.background_images = None;
             x.background_urls = None;
             x.background_key_color = None;
         }
         if name == "background" {
-            x.background_clip_text = None;
+            x.background_clip_text = Some(false);
+            x.background_clips = None;
             x.background_size = None;
             x.background_repeat = None;
             x.background_position = None;
@@ -4169,6 +4241,36 @@ fn mask_position(
     )
 }
 
+fn background_clips<'a>(
+    clips: impl Iterator<Item = &'a lightningcss::properties::background::BackgroundClip>,
+    x: &mut Extras,
+    diagnostics: &mut Vec<String>,
+) {
+    use gpui::VnClipBox as C;
+    use lightningcss::properties::background::BackgroundClip as B;
+    let mut boxes = Vec::new();
+    let mut text = false;
+    for clip in clips {
+        if boxes.is_empty() {
+            text = matches!(clip, B::Text);
+        }
+        boxes.push(match clip {
+            B::BorderBox | B::Text => C::Border,
+            B::PaddingBox => C::Padding,
+            B::ContentBox => C::Content,
+            B::Border => {
+                unsupported(diagnostics, "background-clip: border");
+                C::Border
+            }
+        });
+    }
+    x.background_clip_text = Some(text);
+    x.background_clips = boxes
+        .iter()
+        .any(|b| *b != C::Border)
+        .then(|| Rc::new(boxes));
+}
+
 fn collect_background_images<'a>(
     methods: &[Option<interpolation::Method>],
     images: impl Iterator<Item = &'a lightningcss::values::image::Image<'a>>,
@@ -4177,7 +4279,9 @@ fn collect_background_images<'a>(
 ) {
     let mut layers: Vec<BackgroundLayer> = Vec::new();
     let mut urls: Vec<BackgroundUrl> = Vec::new();
+    x.background_last = 0;
     for (index, image) in images.enumerate() {
+        x.background_last = index.min(u16::MAX as usize) as u16;
         if let lightningcss::values::image::Image::Url(u) = image {
             if !u.url.trim().is_empty() {
                 urls.push(BackgroundUrl {
@@ -5285,6 +5389,12 @@ fn font_features(
     Some(gpui::FontFeatures(std::sync::Arc::new(pairs)))
 }
 
+fn offset_px(p: &Property, value: &lightningcss::properties::custom::TokenList<'_>) -> Option<f32> {
+    use lightningcss::traits::Parse;
+    single_length_px(value)
+        .or_else(|| css_length_px(&CssLength::parse_string(&value_text(p)?).ok()?))
+}
+
 fn single_length_px(value: &lightningcss::properties::custom::TokenList<'_>) -> Option<f32> {
     use lightningcss::properties::custom::{Token, TokenOrValue};
     let mut found = None;
@@ -5459,6 +5569,51 @@ fn window_drag(
             );
             None
         }
+    }
+}
+
+fn zoom(value: &lightningcss::properties::custom::TokenList) -> Option<f32> {
+    use lightningcss::properties::custom::{Token, TokenOrValue};
+    let mut tokens = value
+        .0
+        .iter()
+        .filter(|v| !matches!(v, TokenOrValue::Token(Token::WhiteSpace(_))));
+    let n = match tokens.next()? {
+        TokenOrValue::Token(Token::Number { value, .. }) => *value,
+        TokenOrValue::Token(Token::Percentage { unit_value, .. }) => *unit_value,
+        TokenOrValue::Token(Token::Ident(s))
+            if ["normal", "initial", "unset", "revert", "inherit"]
+                .iter()
+                .any(|v| s.eq_ignore_ascii_case(v)) =>
+        {
+            1.
+        }
+        _ => return None,
+    };
+    (n.is_finite() && n >= 0. && tokens.next().is_none()).then_some(if n == 0. { 1. } else { n })
+}
+
+fn scrollbar_gutter(
+    value: &lightningcss::properties::custom::TokenList,
+) -> Option<ScrollbarGutter> {
+    use lightningcss::properties::custom::{Token, TokenOrValue};
+    let mut keywords = value.0.iter().filter_map(|t| match t {
+        TokenOrValue::Token(Token::WhiteSpace(_)) => None,
+        TokenOrValue::Token(Token::Ident(id)) => Some(id.as_ref().to_ascii_lowercase()),
+        _ => Some(String::new()),
+    });
+    let first = keywords.next()?;
+    let second = keywords.next();
+    if keywords.next().is_some() {
+        return None;
+    }
+    match (first.as_str(), second.as_deref()) {
+        ("auto" | "initial" | "unset", None) => Some(ScrollbarGutter::Auto),
+        ("stable", None) => Some(ScrollbarGutter::Stable),
+        ("stable", Some("both-edges")) | ("both-edges", Some("stable")) => {
+            Some(ScrollbarGutter::Both)
+        }
+        _ => None,
     }
 }
 
@@ -5755,6 +5910,29 @@ fn apply_with_interpolation(
     methods: &[Option<interpolation::Method>],
 ) {
     use Property::*;
+    if matches!(
+        p,
+        Border(_)
+            | BorderColor(_)
+            | BorderTop(_)
+            | BorderRight(_)
+            | BorderBottom(_)
+            | BorderLeft(_)
+            | BorderTopColor(_)
+            | BorderRightColor(_)
+            | BorderBottomColor(_)
+            | BorderLeftColor(_)
+            | BorderBlockStartColor(_)
+            | BorderBlockEndColor(_)
+            | BorderInlineStartColor(_)
+            | BorderInlineEndColor(_)
+            | Background(_)
+            | BackgroundColor(_)
+            | Outline(_)
+            | OutlineColor(_)
+    ) {
+        set_paint_inheritance(r, paint_channels(p.property_id().name()), false);
+    }
     match p {
         Display(d) => {
             use lightningcss::properties::display::{Display as D, DisplayOutside};
@@ -6033,6 +6211,17 @@ fn apply_with_interpolation(
                 }
             };
         }
+        TransformBox(value) => {
+            use gpui::VnTransformBox as T;
+            use lightningcss::properties::transform::TransformBox as B;
+            r.vn_transform_box = Some(match value {
+                B::BorderBox => T::Border,
+                B::ContentBox => T::Content,
+                B::FillBox => T::Fill,
+                B::StrokeBox => T::Stroke,
+                B::ViewBox => T::View,
+            });
+        }
         // Seeded with the initial `50% 50%` so declaring the origin alone does not spell
         // `transform: none`.
         TransformOrigin(pos, _) => {
@@ -6224,6 +6413,7 @@ fn apply_with_interpolation(
             None => unresolved_color(diagnostics, "background-color"),
         },
         Background(layers) => {
+            background_clips(layers.iter().map(|l| &l.clip), x, diagnostics);
             if let Some(last) = layers.last() {
                 if last.color == CssColor::CurrentColor {
                     x.current_color.0 |= CurrentColorTargets::BACKGROUND;
@@ -6299,18 +6489,13 @@ fn apply_with_interpolation(
             x.background_repeat = Some(Rc::new(list.iter().map(background_repeat).collect()));
         }
         BackgroundAttachment(_) | BackgroundOrigin(_) => {}
-        BackgroundClip(v, _) => {
-            use lightningcss::properties::background::BackgroundClip as BC;
-            if matches!(v.first(), Some(BC::Text)) {
-                x.background_clip_text = Some(true);
-            } else {
-                warn_once(
-                    diagnostics,
-                    "`background-clip` is ignored (v1) — the background always fills the padding \
-                     box (`padding-box`, the value a rounded box wants anyway)",
-                );
-            }
+        BoxDecorationBreak(value, _) => {
+            x.clone_decoration = Some(matches!(
+                value,
+                lightningcss::properties::text::BoxDecorationBreak::Clone
+            ));
         }
+        BackgroundClip(v, _) => background_clips(v.iter(), x, diagnostics),
         Mask(layers, _) => {
             let images = mask_images(layers.iter().map(|l| &l.image));
             x.mask_images = Some(images);
@@ -7326,7 +7511,7 @@ fn apply_with_interpolation(
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if name.0.as_ref() == "outline-offset" =>
             {
-                match single_length_px(&c.value) {
+                match offset_px(p, &c.value) {
                     Some(v) => {
                         outline_mut(r).offset = px(v);
                         x.outline.offset = Some(v);
@@ -7501,10 +7686,7 @@ fn apply_with_interpolation(
                 if single_ident_is(&c.value, "auto") {
                     x.underline_offset = Some(0.);
                 } else if is_css_wide_keyword(&c.value) {
-                } else if let Some(offset) = single_length_px(&c.value).or_else(|| {
-                    use lightningcss::traits::Parse;
-                    css_length_px(&CssLength::parse_string(&value_text(p)?).ok()?)
-                }) {
+                } else if let Some(offset) = offset_px(p, &c.value) {
                     x.underline_offset = Some(offset);
                     if let Some(u) = r.text.underline.as_mut() {
                         u.offset = px(offset);
@@ -7695,6 +7877,31 @@ fn apply_with_interpolation(
                 if let Some((paint, size)) = contain(&c.value, diagnostics) {
                     x.contain_paint = Some(paint);
                     x.contain_size = Some(size);
+                }
+            }
+            lightningcss::properties::custom::CustomPropertyName::Unknown(name)
+                if name.0.as_ref() == "zoom" =>
+            {
+                if let Some(factor) = zoom(&c.value) {
+                    x.zoom = Some(factor);
+                    x.inherit_zoom = single_ident_is(&c.value, "inherit");
+                } else {
+                    unsupported(
+                        diagnostics,
+                        "zoom (expected a nonnegative number or percentage)",
+                    );
+                }
+            }
+            lightningcss::properties::custom::CustomPropertyName::Unknown(name)
+                if name.0.as_ref() == "scrollbar-gutter" =>
+            {
+                if let Some(gutter) = scrollbar_gutter(&c.value) {
+                    x.scrollbar_gutter = Some(gutter);
+                } else {
+                    unsupported(
+                        diagnostics,
+                        "scrollbar-gutter (expected auto, stable or stable both-edges)",
+                    );
                 }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
@@ -8111,6 +8318,45 @@ fn apply_calc_size(
 /// mapper knows, which is to say invalid.
 mod interpolation;
 
+fn set_paint_inheritance(r: &mut StyleRefinement, channels: u8, inherit: bool) {
+    if channels == 0 {
+        return;
+    }
+    let sides = &mut r.vn_inherit_border;
+    for (i, flag) in [
+        &mut sides.top,
+        &mut sides.right,
+        &mut sides.bottom,
+        &mut sides.left,
+        &mut r.vn_inherit_background,
+        &mut r.vn_inherit_outline,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if channels & (1 << i) != 0 {
+            *flag = Some(inherit);
+        }
+    }
+}
+
+fn paint_channels(name: &str) -> u8 {
+    match name {
+        "border-color" | "border" => 15,
+        "border-top" | "border-top-color" | "border-block-start-color" => 1,
+        "border-right" | "border-right-color" | "border-inline-end-color" => 2,
+        "border-bottom" | "border-bottom-color" | "border-block-end-color" => 4,
+        "border-left" | "border-left-color" | "border-inline-start-color" => 8,
+        "background-color" | "background" => 16,
+        "outline-color" | "outline" => 32,
+        _ => 0,
+    }
+}
+
+pub(crate) fn inherits_paint(name: &str) -> bool {
+    name.ends_with("-color") && paint_channels(name) != 0
+}
+
 fn apply_unparsed(
     u: &lightningcss::properties::custom::UnparsedProperty,
     r: &mut StyleRefinement,
@@ -8231,7 +8477,15 @@ fn apply_unparsed(
         clip_path_unsupported(diagnostics, what.as_deref().unwrap_or("this value"));
         return true;
     }
-    if matches!(single_ident_raw(&u.value), Some("inherit")) {
+    if single_ident_is(&u.value, "inherit") {
+        let name = u.property_id.name();
+        if inherits_paint(name) {
+            if name == "outline-color" {
+                outline_mut(r);
+            }
+            set_paint_inheritance(r, paint_channels(name), true);
+            return true;
+        }
         let corners = match u.property_id {
             PropertyId::BorderRadius(_) => RadiusInherit::ALL,
             PropertyId::BorderTopLeftRadius(_) | PropertyId::BorderStartStartRadius => {
@@ -8370,7 +8624,7 @@ fn individual_transform(
     style.vn_transform
 }
 
-fn apply_transform(
+pub(crate) fn apply_transform(
     list: &lightningcss::properties::transform::TransformList,
     r: &mut StyleRefinement,
     diagnostics: &mut Vec<String>,
@@ -8924,7 +9178,7 @@ pub(crate) fn drop_static_insets(r: &mut StyleRefinement, x: &Extras) {
 }
 
 pub const INHERIT_DROPPED: &str =
-    "`inherit` is not resolved for a property that does not inherit (only for border-radius and corner-shape). Write the parent's value.";
+    "`inherit` is not resolved for this property. Write the parent's value.";
 
 /// The properties whose unset value is the parent's, so that ignoring `inherit` is honouring it.
 pub(crate) fn inherits(name: &str) -> bool {
@@ -10650,6 +10904,9 @@ mod tests {
         assert_eq!(o.style, gpui::BorderStyle::Solid);
         assert!((o.color.a - 1.0).abs() < 1e-3, "{o:?}");
 
+        let inset = clean("outline: 2px solid red; outline-offset: -4px");
+        assert_eq!(inset.vn_outline.unwrap().offset, px(-4.));
+
         let r = clean("outline: 2px solid #ff0000; outline: none");
         assert_eq!(r.vn_outline.unwrap().width, px(0.0));
 
@@ -10892,6 +11149,25 @@ mod tests {
                 TileLength::Fraction(-1.)
             );
         }
+    }
+
+    #[test]
+    fn background_clips_follow_image_indices_and_the_last_layer_color() {
+        use gpui::VnClipBox::{Border, Content, Padding};
+        let (x,_) = extras("background-image: linear-gradient(red, red), url(icon.png), none; background-clip:content-box, padding-box");
+        assert_eq!(
+            x.resolve_background_clips(),
+            vec![Content, Padding, Content]
+        );
+        let (x, _) = extras("background:linear-gradient(red, blue) padding-box, blue content-box");
+        assert_eq!(x.resolve_background_clips(), vec![Content, Padding]);
+        let (x, _) =
+            extras("background-clip: text; background: green; background-clip: border-box");
+        assert_eq!(x.background_clip_text, Some(false));
+        assert!(x.resolve_background_clips().is_empty());
+        let (x, _) =
+            extras("background-image: url(icon.png),none; background-clip:content-box,border-box");
+        assert_eq!(x.resolve_background_clips(), vec![Border, Content]);
     }
 
     #[test]
