@@ -192,6 +192,27 @@ panel.animate([{ transform: "translateX(0)" }, { transform: "translateX(240px)" 
 - **Avoid** move animations (`<TransitionGroup>` with a `-move` class, Svelte's `animate:flip`) on a list that changes every frame or holds thousands of items. Each update measures every item before and after it, and the second pass forces a layout.
 - `v-show` inside `<Transition>` switches `display` without the enter and leave phases. Use `v-if` for an animated show and hide.
 
+## Pack a gallery into columns
+
+For photos with different heights, let the layout engine choose a column as each image loads. The gallery below falls back to a regular grid when the experimental `grid-lanes` mode is unavailable.
+
+```css
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+@supports (display: grid-lanes) {
+  .gallery {
+    display: grid-lanes;
+    fit-tolerance: 0;
+  }
+}
+```
+
+With [`fit-tolerance`](/css/fit-tolerance/) set to zero, each photo goes into a shortest column. Leave it at `normal` to treat columns within `1em` of each other as tied.
+
 ## Measure layout at the right time
 
 Geometry reads behave differently from a browser's, and the difference affects correctness as well as speed.

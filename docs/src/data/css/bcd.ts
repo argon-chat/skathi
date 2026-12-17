@@ -11,6 +11,7 @@ export const overrides: Readonly<Record<string, string | null>> = {
   "feature-preprocessors": null,
   "feature-tailwind-3": null,
   "feature-tailwind-4": null,
+  "grid-lanes-direction": null,
   "feature-vendor-prefixes": null,
   "feature-css-nesting": "css.selectors.nesting",
   "feature-relative-colors": "css.types.color.rgb.relative_syntax",

@@ -597,6 +597,8 @@ const layout = section("Layout", [
       v("block", OK),
       v("flex", OK),
       v("grid", OK),
+      v("grid-lanes", OK, "Experimental. Each item stacks in the shortest available lane."),
+      v("inline-grid-lanes", PART, "Experimental. " + INLINE_DISPLAY_NOTE),
       v("none", OK),
       v(
         "flow-root",
@@ -612,6 +614,8 @@ const layout = section("Layout", [
       v("table and the other table values", NO, "Laid out as blocks; build tables with grid or flex rows."),
     ],
     aliases: [
+      "display: grid-lanes",
+      "display: inline-grid-lanes",
       "display: inline",
       "display: contents",
       "display: table",
@@ -713,9 +717,11 @@ const layout = section("Layout", [
     prop(`grid-template-${axis}`, PART, `Defines the sizes of a grid's ${axis}.`, {
       notes: [
         "Lengths, `%`, `fr`, `auto`, `min-content`, `max-content`, `minmax()` and `repeat()` including `auto-fill` / `auto-fit` are supported.",
+        "For grid lanes, `auto-fill` and `auto-fit` can repeat intrinsic tracks. Give each track outside the repetition a fixed minimum or maximum.",
       ],
       values: [
         v("none", OK, "Clears the explicit tracks."),
+        v("repeat(auto-fill, max-content)", OK, "An intrinsic size can set the number of repeated lanes."),
         v("fit-content()", NO),
         v("named lines", PART, "Track sizes are applied. The line names are ignored, so place items by line number."),
         v("subgrid", NO),
@@ -729,6 +735,30 @@ const layout = section("Layout", [
       aliases: ["fit-content()", "minmax()", "repeat()", "fr", "subgrid", "masonry"],
     }),
   ),
+  nativeProp("grid-lanes-direction", "Chooses the track axis of a grid lanes container.", {
+    experimental: true,
+    notes: ["CSS Grid Level 3 is still in draft. The property name and values may change."],
+    values: [
+      v("normal", OK, "Uses rows if only a row template is set. Otherwise it uses columns."),
+      v("column", OK, "Stack cards vertically in columns."),
+      v("row", OK, "Stack cards horizontally in rows."),
+    ],
+    related: ["display", "grid-template-columns", "grid-template-rows", "fit-tolerance"],
+  }),
+  nativeProp("fit-tolerance", "Sets how close a lane must be to the shortest lane to count as a tie.", {
+    experimental: true,
+    values: [
+      v("normal", OK, "Allow a difference of up to 1em."),
+      v("infinite", OK, "Place items in turn regardless of lane length."),
+      v(
+        "<length-percentage>",
+        OK,
+        "Use a nonnegative value. Percentages use the content box width for columns and height for rows.",
+      ),
+    ],
+    notes: ["Use `0` to always choose a shortest lane. A tie lets placement continue in order."],
+    related: ["display", "grid-lanes-direction", "grid-auto-flow"],
+  }),
   nativeSh("grid-column", "Places a grid item between column lines.", {
     notes: ["Line numbers and `span` are supported."],
     values: [v("named lines and areas", NO, "Place items by line number.")],
