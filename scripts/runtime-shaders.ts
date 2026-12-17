@@ -14,10 +14,18 @@ import { resolveCompiler } from "../packages/cli/effects/redslangc";
 
 const REPO = resolve(import.meta.dir, "..");
 const FRAGMENT = 2;
+const COMPUTE = 4;
 const UNFILTERABLE = { sampleType: "unfilterable-float", viewDimension: "2d", multisampled: false };
 
 /** Each shader and the bind group layouts of the pipelines that run it, as the Rust code creates them. */
-const SHADERS: { wgsl: string; groups: object[][] }[] = [
+const SHADERS: { wgsl: string; groups: object[][]; raw?: boolean }[] = [
+  {
+    wgsl: "vendor/redjs/redjs/webgpu/testdata/fill.wgsl",
+    groups: [
+      [{ binding: 0, visibility: COMPUTE, buffer: { type: "storage", hasDynamicOffset: false, minBindingSize: 0 } }],
+    ],
+    raw: true,
+  },
   {
     wgsl: "vendor/redjs/redjs/webgpu/shaders/video-copy.wgsl",
     groups: [
@@ -94,7 +102,7 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
-async function build(compiler: string, file: string, groups: object[][]): Promise<Uint8Array> {
+async function build(compiler: string, file: string, groups: object[][], raw = false): Promise<Uint8Array> {
   const wgsl = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
   const out = await codegen(compiler, wgsl, groups);
   if (out.ok !== true) throw new Error(`${file}: ${out.error ?? "redslangc could not translate it"}`);
@@ -133,6 +141,10 @@ async function build(compiler: string, file: string, groups: object[][]): Promis
     header.push(`entry ${e.name} ${first.function} ${first.code.length}`);
     blobs.push(first.code);
   }
+  if (raw) {
+    if (blobs.length !== 1) throw new Error(`${file}: raw DXIL requires a single entry point`);
+    return blobs[0]!;
+  }
   return Buffer.concat([Buffer.from(`${header.join("\n")}\n\n`), ...blobs]);
 }
 
@@ -145,7 +157,7 @@ const stale: string[] = [];
 for (const shader of SHADERS) {
   const source = join(REPO, shader.wgsl);
   const target = source.replace(/\.wgsl$/, ".dxil");
-  const built = await build(compiler, source, shader.groups);
+  const built = await build(compiler, source, shader.groups, shader.raw);
   const name = relative(REPO, target).replaceAll("\\", "/");
   if (check) {
     if (!existsSync(target) || !sameBytes(readFileSync(target), built)) stale.push(name);

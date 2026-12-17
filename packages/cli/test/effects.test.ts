@@ -6,7 +6,7 @@ import { deflateRawSync, gzipSync } from "node:zlib";
 import { effectFindings } from "../check";
 import { devEffectsWatch, EFFECTS_CHANGED, watchAppEffects } from "../cli/effects";
 import { compileAppEffects, EffectsError, writeEffectFiles } from "../effects/compile";
-import { resolveCompiler, unpack } from "../effects/redslangc";
+import { fetchCompiler, resolveCompiler, unpack } from "../effects/redslangc";
 import { FIXTURES } from "./check-fixtures";
 import { type Case, tableEffect } from "./shader-table";
 import * as blendTable from "./sk-blend-table";
@@ -77,6 +77,12 @@ function zip(files: Record<string, string>): Uint8Array<ArrayBuffer> {
 }
 
 describe("the release archives", () => {
+  test("Intel macOS gets supported build options before any download", async () => {
+    await expect(fetchCompiler({ platform: "macos", arch: "x64" })).rejects.toThrow(
+      /Intel macOS.*arm64 Bun on Apple silicon/,
+    );
+  });
+
   const files = { "redslangc-v0/redslangc": "binary", "redslangc-v0/licenses/slang.txt": "Apache", "._x": "mac" };
   test("a tar.gz unpacks to its files without the top directory", () => {
     const out = unpack(tar(files), "redslangc.tar.gz").map((f) => [f.name, new TextDecoder().decode(f.data)]);

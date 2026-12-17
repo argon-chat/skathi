@@ -1,7 +1,7 @@
 {
   "schema": 17,
   "slang": "2026.23.1+redslang.0c8c28d9",
-  "compiler": "redslangc 0.5.0",
+  "compiler": "redslangc 0.6.0",
   "kind": "builtin",
   "preludeSha256": "4019dedf1765f45a7e367853cab2131f8b5da0f764ba4111378c4c290a7f660b",
   "effects": [

@@ -219,6 +219,12 @@ export async function fetchCompiler(
   const key = assetKey(platform, options.arch);
   const asset = PIN.assets[key];
   if (!asset) {
+    if (key === "macos-x64") {
+      throw new ShaderCompilerError(
+        `redslangc ${PIN.version} no longer supports Intel macOS. Run sk with arm64 Bun on Apple silicon, ` +
+          "or compile shaders on Windows x64 or Linux x64/arm64.",
+      );
+    }
     throw new ShaderCompilerError(
       `redslangc ${PIN.version} has no prebuilt binary for ${key} (there are: ${Object.keys(PIN.assets).join(", ")}) — ` +
         `build it with \`cargo install --locked redslangc@${PIN.version}\` and set SK_REDSLANGC to its path`,
