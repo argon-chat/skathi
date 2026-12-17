@@ -42,11 +42,31 @@ describe.skipIf(!compiler)("the sequencer template", () => {
     "the meter is painted by the template's effect, and the starting pattern is on the grid",
     async () => {
       await expect(app!.locator(".row")).toHaveCount(6, { timeout: 30_000 });
-      const nodes = ((await app!.send("effects", { op: "list" })) as { nodes: { classes: string[]; effect: string }[] })
-        .nodes;
-      bunExpect([...new Set(nodes.map((n) => n.effect))].sort()).toEqual(["knob", "meter", "pad", "plate"]);
-      await expect(app!.locator(".row:nth-child(1) .step.on")).toHaveCount(5);
-      await shot("sequencer-idle.png");
+      const effects = async (pressure: "critical" | "nominal") => {
+        await app!.send("power", { scheme: "balanced", pressure });
+        const media = `matchMedia("(currently-power-scheme: balanced) and (currently-compute-pressure: ${pressure})").matches`;
+        const deadline = Date.now() + T / 2;
+        while (!(await app!.eval(media))) {
+          if (Date.now() >= deadline) throw new Error(`The sequencer did not reach ${pressure} pressure`);
+        }
+        const list: { nodes: { classes: string[]; effect: string | null; inline: string | null }[] } = await app!.send(
+          "effects",
+          { op: "list" },
+        );
+        return list.nodes;
+      };
+      try {
+        const reduced = await effects("critical");
+        const meter = reduced.find((node) => node.classes.includes("meter"));
+        bunExpect(meter?.inline).toMatch(/^meter\(/);
+        bunExpect(meter?.effect).toBeNull();
+        const nodes = await effects("nominal");
+        bunExpect([...new Set(nodes.map((n) => n.effect))].sort()).toEqual(["knob", "meter", "pad", "plate"]);
+        await expect(app!.locator(".row:nth-child(1) .step.on")).toHaveCount(5);
+        await shot("sequencer-idle.png");
+      } finally {
+        await app!.send("power", { scheme: "system", pressure: "system" });
+      }
     },
     T,
   );
