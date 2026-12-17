@@ -28,7 +28,7 @@ use crate::tree::{self, Tree};
 use crate::{windows, EventPayload};
 
 thread_local! {
-    static REFUSED_BUILD: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    static REFUSED_BUILD: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
     static MODELS: RefCell<HashMap<u32, Rc<EditorShared>>> = RefCell::new(HashMap::new());
     static STATES: RefCell<HashMap<u32, gpui::Entity<EditorState>>> = RefCell::new(HashMap::new());
 }
@@ -888,14 +888,14 @@ fn force_geometry() {
     let build = crate::render::build_count();
     crate::sync_layout_by(crate::perf::SyncCaller::Bounds);
     if crate::render::build_count() == build {
-        REFUSED_BUILD.set(Some(build));
+        REFUSED_BUILD.set(Some((build, crate::tree_revision())));
     }
 }
 
 fn may_force_geometry() -> bool {
     !crate::in_input_dispatch()
         && !crate::IN_SYNC_LAYOUT.get()
-        && (REFUSED_BUILD.get() != Some(crate::render::build_count())
+        && (REFUSED_BUILD.get() != Some((crate::render::build_count(), crate::tree_revision()))
             || crate::VIEWPORT_LAYOUT_PENDING.get()
             || tree::read_tree(|tree| tree.is_dirty()))
 }
@@ -910,7 +910,7 @@ fn geometry_for_read(shared: &EditorShared) -> std::cell::Ref<'_, sk_elements::e
 /// Before a geometry read about lines off screen: lays them out in a frame drawn now, as a
 /// browser's forced reflow does. Long spans keep their estimates.
 fn lay_out_for_read(id: u32, shared: &EditorShared, lines: std::ops::Range<usize>) {
-    if !may_force_geometry() {
+    if crate::in_input_dispatch() || crate::IN_SYNC_LAYOUT.get() {
         return;
     }
     {
@@ -1112,4 +1112,28 @@ fn editor_reads_retry_a_refused_draw_only_after_a_change() {
     }
     assert_eq!(CALLS.get(), 2);
     assert!(crate::layout_owed());
+}
+
+#[test]
+fn editor_retries_after_a_wrapping_change_flushed_without_a_build() {
+    let shared = EditorShared::new();
+    tree::set_stylesheet(".narrow { width: 80px }".into());
+    let node = tree::with_tree(|t| {
+        let root = t.create_root();
+        let tag = t.intern("sk-editor");
+        let node = t.create_element(tag);
+        t.insert(node, root, 0);
+        node
+    });
+    crate::set_sync_layout(|| {});
+    drop(geometry_for_read(&shared));
+    let before = crate::render::build_count();
+    tree::with_tree(|t| t.set_class(node, "narrow"));
+    assert!(crate::flush_changes());
+    assert_eq!(before, crate::render::build_count());
+    assert!(!tree::read_tree(|tree| tree.is_dirty()));
+    crate::set_sync_layout(crate::render::note_build);
+    drop(geometry_for_read(&shared));
+    assert_eq!(crate::render::build_count(), before + 1);
+    assert!(!crate::layout_owed());
 }

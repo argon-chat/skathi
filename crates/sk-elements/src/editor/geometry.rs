@@ -199,12 +199,19 @@ impl Geometry {
         self.index.heights.find(f32::from(y))
     }
 
-    /// Asks for `lines` to be laid out next frame; `false` when they all are already.
+    /// Returns true only for newly requested lines that still need layout.
     pub fn request(&mut self, lines: Range<usize>) -> bool {
-        let missing: Vec<usize> = lines.filter(|&n| self.laid(n).is_none()).collect();
-        let any = !missing.is_empty();
-        self.want.extend(missing);
-        any
+        let before = self.want.len();
+        for n in lines {
+            if self.laid(n).is_none() && self.want[..before].binary_search(&n).is_err() {
+                self.want.push(n);
+            }
+        }
+        if self.want.len() == before {
+            return false;
+        }
+        self.want.sort_unstable();
+        true
     }
 
     pub fn is_shown(&self) -> bool {
@@ -521,4 +528,15 @@ impl Geometry {
             });
         Some(Bounds::from_corners(min, max))
     }
+}
+
+#[test]
+fn offscreen_reads_request_each_missing_line_once_until_layout() {
+    let mut geometry = Geometry::default();
+    assert!(geometry.request(101..103));
+    assert!(!geometry.request(101..103));
+    assert!(geometry.request(100..102));
+    assert_eq!(geometry.want, [100, 101, 102]);
+    geometry.want.clear();
+    assert!(geometry.request(101..103));
 }
