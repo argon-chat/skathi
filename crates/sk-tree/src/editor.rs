@@ -888,14 +888,18 @@ fn force_geometry() {
     let build = crate::render::build_count();
     crate::sync_layout_by(crate::perf::SyncCaller::Bounds);
     if crate::render::build_count() == build {
-        REFUSED_BUILD.set(Some((build, crate::tree_revision())));
+        REFUSED_BUILD.set(Some((build, crate::LOCAL_TREE_REVISION.get())));
     }
 }
 
 fn may_force_geometry() -> bool {
     !crate::in_input_dispatch()
         && !crate::IN_SYNC_LAYOUT.get()
-        && (REFUSED_BUILD.get() != Some((crate::render::build_count(), crate::tree_revision()))
+        && (REFUSED_BUILD.get()
+            != Some((
+                crate::render::build_count(),
+                crate::LOCAL_TREE_REVISION.get(),
+            ))
             || crate::VIEWPORT_LAYOUT_PENDING.get()
             || tree::read_tree(|tree| tree.is_dirty()))
 }
@@ -1112,6 +1116,28 @@ fn editor_reads_retry_a_refused_draw_only_after_a_change() {
     }
     assert_eq!(CALLS.get(), 2);
     assert!(crate::layout_owed());
+}
+
+#[test]
+fn a_flush_on_another_thread_does_not_retry_a_refused_draw() {
+    crate::set_sync_layout(|| {});
+    let shared = EditorShared::new();
+    tree::with_tree(|tree| {
+        let root = tree.create_root();
+        tree.set_class(root, "first");
+    });
+    drop(geometry_for_read(&shared));
+    std::thread::spawn(|| {
+        tree::with_tree(|tree| {
+            let root = tree.create_root();
+            tree.set_class(root, "other");
+        });
+        assert!(crate::flush_changes());
+    })
+    .join()
+    .unwrap();
+    assert!(crate::layout_owed());
+    assert!(!may_force_geometry());
 }
 
 #[test]

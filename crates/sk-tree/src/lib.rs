@@ -601,6 +601,7 @@ thread_local! {
     static INPUT_DISPATCH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Set inside JS dispatches no gpui listener is under ([`off_input`]).
     static OFF_INPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LOCAL_TREE_REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// [`render::build_count`] at the last flush that took changes; while equal, nothing has laid it out.
     static FLUSHED_AT_BUILD: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     static VIEWPORT_LAYOUT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -722,7 +723,7 @@ pub fn flush_changes() -> bool {
     flush_changes_kind() != Flush::Unchanged
 }
 
-/// Like [`flush_changes`], but tells a wave a forced layout already drew from one that needs a draw.
+// The devtools listener reads the published revision from a different thread.
 static TREE_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Advances on every flush that found the tree changed, whichever path flushed it: a frame, an
@@ -731,6 +732,7 @@ pub fn tree_revision() -> u64 {
     TREE_REVISION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Like [`flush_changes`], but tells a wave a forced layout already drew from one that needs a draw.
 pub fn flush_changes_kind() -> Flush {
     let dirty = tree::with_tree(|t| t.take_dirty());
     let resized = VIEWPORT_LAYOUT_PENDING.replace(false);
@@ -746,7 +748,8 @@ pub fn flush_changes_kind() -> Flush {
         tree::with_tree(|t| t.release_freed());
     }
     if dirty || resized {
-        TREE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let revision = TREE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        LOCAL_TREE_REVISION.set(revision.wrapping_add(1));
         FLUSHED_AT_BUILD.with(|c| c.set(Some(render::build_count())));
     }
     let forced = !IN_SYNC_LAYOUT.with(|c| c.get()) && FLUSHED_BY_SYNC.with(|c| c.replace(false));
