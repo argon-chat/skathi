@@ -5405,19 +5405,21 @@ extern "C" fn step(view: *mut c_void) {
     let Some(mut lock) = live_state(&window_state) else {
         return;
     };
-    let signal = match &lock.frame_source {
-        FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
-        FrameSource::Metal(_) => lock
-            .occluded_frames
-            .as_ref()
-            .and_then(WindowFrameSource::take_signal),
-        _ => None,
-    };
     if let Some(mut callback) = lock.request_frame_callback.take() {
+        let signal = match &lock.frame_source {
+            FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
+            FrameSource::Metal(_) => lock
+                .occluded_frames
+                .as_ref()
+                .and_then(WindowFrameSource::take_signal),
+            _ => None,
+        };
         let (signal_at, signal_source) = signal.map_or(
             (None, FrameRequestSource::NativeCallback),
             |(at, source)| (Some(at), source),
         );
+        let interval = lock.renderer.refresh_interval();
+        let started = std::time::Instant::now();
         drop(lock);
         callback(RequestFrameOptions {
             signal_at,
@@ -5430,7 +5432,7 @@ extern "C" fn step(view: *mut c_void) {
         lock.request_frame_callback = Some(callback);
         drop(lock);
         native_views::check_pointer_after_frame(&window_state);
-        crate::AppleDispatcher::finish_frame();
+        crate::AppleDispatcher::finish_frame(started, interval);
     }
 }
 
@@ -5488,6 +5490,8 @@ fn metal_frame(
     lock.renderer
         .set_frame_target(update.targetPresentationTimestamp());
     let force_render = std::mem::take(&mut lock.force_next_frame);
+    let interval = lock.renderer.refresh_interval();
+    let started = std::time::Instant::now();
     drop(lock);
     metal_frames.begin_frame();
     callback(RequestFrameOptions {
@@ -5507,7 +5511,7 @@ fn metal_frame(
     metal_frames.end_frame(used_drawable);
     drop(lock);
     native_views::check_pointer_after_frame(window_state);
-    crate::AppleDispatcher::finish_frame();
+    crate::AppleDispatcher::finish_frame(started, interval);
 }
 
 fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
@@ -5522,6 +5526,8 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
+    let interval = lock.renderer.refresh_interval();
+    let started = std::time::Instant::now();
     drop(lock);
     frames.begin_frame();
     callback(RequestFrameOptions {
@@ -5534,7 +5540,7 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     }
     frames.end_frame();
     native_views::check_pointer_after_frame(window_state);
-    crate::AppleDispatcher::finish_frame();
+    crate::AppleDispatcher::finish_frame(started, interval);
 }
 
 /// Draws immediately after a key press instead of waiting up to a full refresh

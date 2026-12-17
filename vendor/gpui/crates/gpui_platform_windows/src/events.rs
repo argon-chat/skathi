@@ -169,6 +169,19 @@ struct DrawWindowGuard<'a> {
     coordinator: &'a DrawCoordinator,
 }
 
+impl DrawWindowGuard<'_> {
+    fn finish(self, elapsed: std::time::Duration, queue: &PriorityQueueReceiver<RunnableVariant>) {
+        drop(self);
+        let period = std::time::Duration::from_nanos(
+            gpui::present_feedback::vblank_clock().map_or(16_666_667, |clock| clock.period_ns),
+        );
+        if elapsed >= period {
+            let mut queue = queue.clone();
+            gpui::queue::run_foreground_turn(|| queue.try_pop().ok().flatten());
+        }
+    }
+}
+
 impl Drop for DrawWindowGuard<'_> {
     fn drop(&mut self) {
         self.coordinator.drawing.set(false);
@@ -2051,7 +2064,7 @@ impl WindowsWindowInner {
                 .as_bool()
                 .then_some((screen, client))
         });
-        self.state.callbacks.input.reset_motion(position);
+        self.state.callbacks.input.on_show(self.is_popup, position);
     }
 
     fn handle_window_visibility_changed(
@@ -2181,7 +2194,7 @@ impl WindowsWindowInner {
     #[inline]
     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
         log::trace!(target: "gpui_platform_windows::vsync", "{} paint-begin hwnd={:?}", crate::present_feedback::qpc_ns(crate::present_feedback::qpc()), handle);
-        let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
+        let Some(guard) = self.state.draw_coordinator.try_begin_draw() else {
             log::debug!("deferring re-entrant draw of window {handle:?}");
             if force_render {
                 self.state.force_render_pending.set(true);
@@ -2233,13 +2246,7 @@ impl WindowsWindowInner {
         log::trace!(target: "gpui_platform_windows::vsync", "{} paint-end hwnd={:?}", crate::present_feedback::qpc_ns(crate::present_feedback::qpc()), handle);
         unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
-        let period = std::time::Duration::from_nanos(
-            gpui::present_feedback::vblank_clock().map_or(16_666_667, |clock| clock.period_ns),
-        );
-        if started.elapsed() >= period {
-            let mut queue = self.main_receiver.clone();
-            gpui::queue::run_foreground_turn(|| queue.try_pop().ok().flatten());
-        }
+        guard.finish(started.elapsed(), &self.main_receiver);
         Some(0)
     }
 
@@ -2879,6 +2886,36 @@ mod foreground_tests {
         px, size,
     };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[test]
+    fn an_overdue_paint_releases_the_shared_guard_before_a_popup_draws() {
+        use std::{
+            sync::{Arc, atomic::Ordering},
+            time::Duration,
+        };
+        let (sender, queue) = gpui::PriorityQueueReceiver::new();
+        let dispatcher = Arc::new(crate::dispatcher::WindowsDispatcher::new(
+            sender,
+            HWND::default(),
+            0,
+        ));
+        dispatcher.wake_posted.store(true, Ordering::Release);
+        let executor = gpui::ForegroundExecutor::new(dispatcher);
+        let main = Rc::new(super::DrawCoordinator::new());
+        let popup = main.clone();
+        let guard = main.try_begin_draw().unwrap();
+        assert!(popup.try_begin_draw().is_none());
+        let painted = Rc::new(Cell::new(false));
+        let result = painted.clone();
+        executor
+            .spawn(async move {
+                let _paint = popup.try_begin_draw().unwrap();
+                painted.set(true);
+            })
+            .detach();
+        guard.finish(Duration::MAX, &queue);
+        assert!(result.get());
+    }
 
     #[test]
     fn synchronous_show_does_not_run_tasks_inside_the_window_update() {

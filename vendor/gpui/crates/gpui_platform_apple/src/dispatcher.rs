@@ -64,11 +64,13 @@ mod foreground {
 }
 
 impl AppleDispatcher {
-    /// Service the main executor when overdue display links run ahead of libdispatch.
+    /// Give ready tasks up to 2 ms only after a frame used its display interval.
     #[cfg(target_os = "macos")]
-    pub fn finish_frame() {
-        assert!(NSThread::isMainThread_class());
-        foreground::drain();
+    pub fn finish_frame(started: std::time::Instant, interval: Duration) {
+        if started.elapsed() >= interval {
+            assert!(NSThread::isMainThread_class());
+            foreground::drain();
+        }
     }
 
     pub fn new() -> Self {

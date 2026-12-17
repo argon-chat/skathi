@@ -1700,22 +1700,33 @@ test.each(LEVELS)(
           await opened(secure,"http://"+base+"/socket")];
       } finally { await plain.terminate(); await secure.terminate(); }
       const ended=i=>Promise.race([i.exited.then(e=>e.reason),new Promise(r=>setTimeout(()=>r("running"),15000))]);
-      const flooded=await create({net:{websocket:["ws://"+base+"/*"]}});
+      const pressure=async (message)=>{
+        const i=await create({net:{websocket:["ws://"+base+"/*"]}});
+        try {
+          const held=await i.evaluate("globalThis.held = new Blob([new Uint8Array(60<<20)]); held.size");
+          const reply=await i.evaluate("new Promise(r=>{const s=new WebSocket('ws://"+base+"/flood');s.onopen=()=>{s.send("+JSON.stringify(message)+");const until=performance.now()+8000;while(performance.now()<until){}r('survived')}})").catch(e=>e.code);
+          return [held,reply==="survived" ? i.state : await ended(i),reply];
+        } finally { await i.terminate(); }
+      };
+      const control="${level}"==="realm" ? await pressure("quiet") : null;
+      const flood=await pressure("flood");
       const blob=await create({modules:["skathi:fs"],fs:{read:[__SK_TEST_FILES__.dirs.data]}});
       try {
-        // Leave room for several unread messages without racing a full 64 MiB transfer against the realm watchdog.
-        const held=await flooded.evaluate("globalThis.held = new Blob([new Uint8Array(60<<20)]); held.size");
-        const waiting=flooded.evaluate("new Promise(r=>{const s=new WebSocket('ws://"+base+"/flood');s.onopen=()=>{s.send('flood');const until=performance.now()+8000;while(performance.now()<until){}r('survived')}})").catch(e=>e.code);
         const made=blob.evaluate("new Blob([new Uint8Array(80<<20)]).size").catch(e=>e.code);
-        return [checks,held,await ended(flooded),await waiting,await ended(blob),await made];
-      } finally { await flooded.terminate(); await blob.terminate(); }
+        return [control,checks,flood,await ended(blob),await made];
+      } finally { await blob.terminate(); }
     `,
       );
-      expect(result).toEqual([
+      const [control, ...checks] = result as unknown[];
+      if (level === "realm") {
+        expect<unknown[]>([
+          [60 << 20, "timeout", "timeout"],
+          [60 << 20, "running", "survived"],
+        ]).toContainEqual(control);
+      }
+      expect(checks).toEqual([
         ["open", "open", "TypeError", "TypeError", "TypeError"],
-        60 << 20,
-        "memory",
-        "memory",
+        [60 << 20, "memory", "memory"],
         "memory",
         "memory",
       ]);

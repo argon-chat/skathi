@@ -59,6 +59,10 @@ pub(super) struct WindowInput {
 }
 
 impl WindowInput {
+    pub(super) fn on_show(&self, popup: bool, position: Option<(POINT, POINT)>) {
+        self.reset_motion(if popup { position } else { None });
+    }
+
     pub(super) fn reset_motion(&self, position: Option<(POINT, POINT)>) {
         self.motion.set(position);
     }
@@ -213,7 +217,7 @@ mod tests {
         input.set(Some(Box::new(|_| DispatchEventResult::default())));
         let screen = POINT { x: -350, y: 120 };
         let client = POINT { x: 25, y: 30 };
-        input.reset_motion(Some((screen, client)));
+        input.on_show(true, Some((screen, client)));
         let deliver = |screen, client, dragging| {
             let Some(callback) = input.take_move(Some((screen, client)), dragging) else {
                 return false;
@@ -225,6 +229,8 @@ mod tests {
         let shifted = POINT { x: 20, ..client };
         assert!(deliver(screen, shifted, false));
         assert!(!deliver(screen, shifted, false));
+        input.on_show(false, Some((screen, shifted)));
+        assert!(deliver(screen, shifted, false));
         assert!(deliver(screen, shifted, true));
         assert!(deliver(POINT { x: -349, ..screen }, shifted, false));
         input.reset_motion(None);

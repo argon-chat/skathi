@@ -758,6 +758,11 @@ impl MetalRenderer {
         true
     }
 
+    /// Nominal display period used for presentation feedback.
+    pub fn refresh_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.refresh_ns)
+    }
+
     /// vue-native: the refresh interval of the screen the layer is on.
     pub fn set_refresh_interval(&mut self, interval: std::time::Duration) {
         if !interval.is_zero() {

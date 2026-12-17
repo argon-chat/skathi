@@ -201,7 +201,6 @@ pub struct WaylandWindowState {
     hovered: bool,
     redraw_requested: bool,
     presentation: PresentationState,
-    overran: bool,
     pending_frame_callback: Option<wl_callback::WlCallback>,
     in_progress_configure: Option<InProgressConfigure>,
     resize_throttle: bool,
@@ -736,7 +735,6 @@ impl WaylandWindowState {
             hovered: false,
             redraw_requested: false,
             presentation: PresentationState::Unpresented,
-            overran: false,
             pending_frame_callback: None,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
@@ -1122,10 +1120,6 @@ impl WaylandWindowStatePtr {
         self.frame_loop.set(FrameLoop::Parked);
     }
 
-    pub fn overran(&self) -> bool {
-        self.state.borrow().overran
-    }
-
     pub fn frame_callback_fired(&self, signal_at: Option<Instant>) {
         // Another wl_surface commit may have carried this callback while a retry
         // timer owned the render-loop wakeup.
@@ -1140,11 +1134,10 @@ impl WaylandWindowStatePtr {
                 .and_then(|(_, output)| output.refresh_interval)
                 .unwrap_or(Duration::from_micros(16_667));
             self.frame(signal_at, FrameRequestSource::NativeCallback);
-            self.state.borrow_mut().overran = start.elapsed() >= period;
-            if self.state.borrow().overran {
+            if start.elapsed() >= period {
                 let client = self.state.borrow().client.get_client();
-                let mut queue = client.borrow().common.borrow().ready.clone();
-                gpui::queue::run_foreground_turn(|| queue.try_pop().ok().flatten());
+                let ready = client.borrow().common.borrow().ready.clone();
+                ready.run_turn();
             }
         }
     }

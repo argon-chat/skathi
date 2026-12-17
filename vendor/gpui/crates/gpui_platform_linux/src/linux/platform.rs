@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     env,
     path::{Path, PathBuf},
     rc::Rc,
@@ -86,9 +87,35 @@ pub(crate) enum SystemPowerEvent {
     ModeChanged(PowerMode),
 }
 
-pub(crate) struct LinuxCommon {
+pub(crate) struct ForegroundQueue {
+    staged: RefCell<VecDeque<RunnableVariant>>,
     #[cfg(feature = "wayland")]
-    pub(crate) ready: gpui::PriorityQueueReceiver<RunnableVariant>,
+    receiver: gpui::PriorityQueueReceiver<RunnableVariant>,
+}
+
+impl ForegroundQueue {
+    fn run_idle(&self) {
+        let task = self.staged.borrow_mut().pop_front();
+        if let Some(task) = task {
+            gpui::queue::run_foreground_task(task);
+        }
+    }
+
+    #[cfg(feature = "wayland")]
+    pub(crate) fn run_turn(&self) {
+        // calloop can drain the receiver before the frame and run its idle callbacks afterwards.
+        let mut receiver = self.receiver.clone();
+        gpui::queue::run_foreground_turn(|| {
+            self.staged
+                .borrow_mut()
+                .pop_front()
+                .or_else(|| receiver.try_pop().ok().flatten())
+        });
+    }
+}
+
+pub(crate) struct LinuxCommon {
+    pub(crate) ready: Rc<ForegroundQueue>,
     pub(crate) background_executor: BackgroundExecutor,
     pub(crate) foreground_executor: ForegroundExecutor,
     pub(crate) text_system: Arc<dyn PlatformTextSystem>,
@@ -132,8 +159,11 @@ impl LinuxCommon {
         let background_executor = BackgroundExecutor::new(dispatcher.clone());
 
         let common = LinuxCommon {
-            #[cfg(feature = "wayland")]
-            ready: main_receiver.receiver.clone(),
+            ready: Rc::new(ForegroundQueue {
+                staged: RefCell::default(),
+                #[cfg(feature = "wayland")]
+                receiver: main_receiver.receiver.clone(),
+            }),
             background_executor,
             foreground_executor: ForegroundExecutor::new(dispatcher),
             text_system,
@@ -186,10 +216,12 @@ impl LinuxCommon {
         loop_handle
             .insert_source(main_receiver, {
                 let loop_handle = loop_handle.clone();
+                let ready = common.borrow().ready.clone();
                 move |event, _, _| {
                     if let calloop::channel::Event::Msg(runnable) = event {
-                        loop_handle
-                            .insert_idle(move |_| gpui::queue::run_foreground_task(runnable));
+                        ready.staged.borrow_mut().push_back(runnable);
+                        let ready = ready.clone();
+                        loop_handle.insert_idle(move |_| ready.run_idle());
                     }
                 }
             })
@@ -1906,6 +1938,33 @@ async fn await_idle_sleep_prevention(
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn frame_turn_runs_staged_tasks_before_tasks_posted_during_the_frame() -> anyhow::Result<()> {
+        let event_loop = EventLoop::<()>::try_new()?;
+        let (common, source, _) = LinuxCommon::new(event_loop.get_signal());
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let enqueue = |id| {
+            let order = order.clone();
+            common
+                .foreground_executor
+                .spawn(async move { order.borrow_mut().push(id) })
+                .detach();
+        };
+        enqueue(1);
+        enqueue(2);
+        for task in source.receiver.clone().try_iter() {
+            common.ready.staged.borrow_mut().push_back(task.unwrap());
+        }
+        enqueue(3);
+        common.ready.run_turn();
+        common.ready.run_idle();
+        common.ready.run_idle();
+        common.ready.run_turn();
+        assert_eq!(&*order.borrow(), &[1, 2, 3]);
+        Ok(())
+    }
 
     #[test]
     fn power_mode_callbacks_can_reenter_and_replace_themselves() -> anyhow::Result<()> {
