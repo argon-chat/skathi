@@ -4533,7 +4533,11 @@ fn report_fullscreen_to(
     if matches!(event, gpui::WindowFullscreenTransition::Will(true)) {
         resize_drag::cancel(window_state);
     }
-    let callback = window_state.lock().fullscreen_changed.clone();
+    let callback = {
+        let mut state = window_state.lock();
+        state.player_chrome.pending_toggle = None;
+        state.fullscreen_changed.clone()
+    };
     if let Some(callback) = callback {
         callback(event);
     }
