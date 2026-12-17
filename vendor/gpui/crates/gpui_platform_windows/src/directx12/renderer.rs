@@ -1114,8 +1114,8 @@ impl Renderer {
                 // Never map that generation again using the preceding frame's fence.
                 //
                 // An error raised before Execute (an effect that does not
-                // compile, a missing atlas page) left
-                // nothing for the GPU to read: the slot's uploads are reusable
+                // compile, a missing atlas page) left nothing for the GPU to
+                // read: the slot's uploads are reusable
                 // under its previous fence, and the next scene may well draw.
                 if self.gpu.submission_failed() {
                     self.skip_draws = true;
@@ -1202,9 +1202,9 @@ impl Renderer {
         let exceeded = depth > MAX_LAYER_DEPTH;
         if exceeded && !self.layer_limit_exceeded {
             let message = format!(
-                "D3D12 isolated layers exceed the limit of {MAX_LAYER_DEPTH} targets. \
-                 Deeper content paints without its clip or effect. Reduce the nesting of \
-                 clip shapes, masks and fades."
+                "`clip-path` shapes, masks, group `opacity` and layer effects nested more than \
+                 {MAX_LAYER_DEPTH} deep (a mask counts twice) are not applied below that depth: \
+                 the content inside paints without them. Nest fewer of them."
             );
             log::warn!("{message}");
             eprintln!("skathi: {message}");
