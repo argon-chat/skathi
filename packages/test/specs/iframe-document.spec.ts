@@ -3,6 +3,9 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { launch, readPng } from "../src/index";
+import { printWindow, requires } from "./_capabilities";
+
+const missingCapture = await printWindow();
 
 const app = await launch({
   app: "packages/test/fixtures/iframe/src/main.ts",
@@ -108,7 +111,7 @@ describe("<iframe> with a document", () => {
     T,
   );
 
-  it(
+  requires(missingCapture, it)(
     "the document shows in the element's box, composed under the page (R5.1, R5.2)",
     async () => {
       const shot = await app.send("screenshot", {

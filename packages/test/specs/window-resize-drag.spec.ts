@@ -119,6 +119,7 @@ describe("appWindow.startResizeDragging()", () => {
     "from a native press: the loop starts after the input dispatch and the page runs during it",
     async () => {
       const before = await bounds(app!);
+      await app!.send("mouse", { kind: "release" });
       const hwnd = await app!.hwnd();
       const at = JSON.parse(
         await app!.eval(`JSON.stringify((() => {

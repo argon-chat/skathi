@@ -18,9 +18,14 @@ import {
 import { arch, homedir, hostname, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { killTree, launch, needs, readPng, SCREENSHOTS, WINDOWS, type SkApp } from "../src/index";
+import { requires, webgpu } from "./_capabilities";
 
 const T = 60_000;
-const [WEBGPU, NOTIFICATIONS, NETWORK] = await Promise.all([needs("webgpu"), needs("notifications"), needs("network")]);
+const [missingGpu, NOTIFICATIONS, NETWORK] = await Promise.all([
+  webgpu({ timestamps: true }),
+  needs("notifications"),
+  needs("network"),
+]);
 const apps: SkApp[] = [];
 const started = new Map<number, RegExp>();
 afterAll(async () => {
@@ -401,7 +406,7 @@ describe.concurrent("skathi:* modules", () => {
     T,
   );
 
-  test.skipIf(!WEBGPU)(
+  requires(missingGpu)(
     "skathi:gpu lays a uniform struct out as the shader compiler does, times a pass and reads back",
     async () => {
       const app = await start();

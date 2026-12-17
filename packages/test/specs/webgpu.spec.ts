@@ -1,5 +1,6 @@
-import { afterAll, expect, test } from "bun:test";
-import { launch, needs } from "../src/index";
+import { afterAll, expect } from "bun:test";
+import { launch } from "../src/index";
+import { requires, webgpu, videoBridge } from "./_capabilities";
 
 const app = await launch({
   app: "packages/test/fixtures/events/src/main.ts",
@@ -11,9 +12,9 @@ afterAll(async () => {
 });
 
 const T = 60_000;
-const WEBGPU = await needs("webgpu");
+const missing = await webgpu();
 
-test.skipIf(!WEBGPU)(
+requires(missing ?? (await videoBridge()))(
   "a decoded video and its retained VideoFrame copy the same media pixels",
   async () => {
     const clip = await Bun.file(new URL("../fixtures/paint-only/src/clip-tiny.mp4", import.meta.url)).arrayBuffer();
@@ -111,7 +112,7 @@ async function inPage(body: string): Promise<unknown> {
   throw new Error("the page body never settled");
 }
 
-test.skipIf(!WEBGPU)(
+requires(missing ?? (await webgpu({ timestamps: true })))(
   "a canvas draws through a render bundle and indirect draws, with occlusion and timestamp queries",
   async () => {
     const got = await inPage(`

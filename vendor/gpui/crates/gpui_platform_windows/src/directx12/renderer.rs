@@ -3941,6 +3941,17 @@ mod tests {
         Ok(())
     }
 
+    fn comparison_renderer() -> Result<Option<gpui_renderer_wgpu::WgpuHeadlessRenderer>> {
+        match gpui_renderer_wgpu::WgpuHeadlessRenderer::new() {
+            Ok(renderer) => Ok(Some(renderer)),
+            Err(e) if e.is::<gpui_renderer_wgpu::NoHeadlessAdapter>() => {
+                eprintln!("skipping wgpu comparison: {e}");
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn offscreen(width: u32, height: u32) -> Result<Renderer> {
         offscreen_with_device(Device::new()?, width, height)
     }
@@ -5211,7 +5222,9 @@ mod tests {
     #[ignore = "requires a native D3D12 adapter and a wgpu adapter"]
     fn native_backdrop_saturation_and_wgpu_preserve_greys_and_scale_chroma() -> Result<()> {
         let mut native = offscreen(64, 64)?;
-        let mut wgpu = gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?;
+        let Some(mut wgpu) = comparison_renderer()? else {
+            return Ok(());
+        };
         let content_mask = mask(64., 64.);
         let blur = BackdropBlurRect {
             bounds: bounds(8., 8., 48., 48.),
@@ -5372,8 +5385,10 @@ mod tests {
 
         let native =
             offscreen(64, 64)?.render_to_image(&scene, WindowBackgroundAppearance::Transparent)?;
-        let wgpu = gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?
-            .render_scene_to_image(&scene, size(DevicePixels(64), DevicePixels(64)))?;
+        let Some(mut wgpu) = comparison_renderer()? else {
+            return Ok(());
+        };
+        let wgpu = wgpu.render_scene_to_image(&scene, size(DevicePixels(64), DevicePixels(64)))?;
         let differences: Vec<u8> = native
             .as_raw()
             .iter()
@@ -6217,7 +6232,10 @@ mod tests {
         let scene = scene();
         let native = offscreen(SIZE.0, SIZE.1)?
             .render_to_image(&scene, WindowBackgroundAppearance::Transparent)?;
-        let wgpu = gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?.render_scene_to_image(
+        let Some(mut wgpu) = comparison_renderer()? else {
+            return Ok(());
+        };
+        let wgpu = wgpu.render_scene_to_image(
             &scene,
             size(DevicePixels(SIZE.0 as i32), DevicePixels(SIZE.1 as i32)),
         )?;

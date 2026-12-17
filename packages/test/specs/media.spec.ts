@@ -1,6 +1,9 @@
 import { afterAll, expect, test } from "bun:test";
 import { launch } from "../src/index";
 import { collectGarbage } from "./_gc";
+import { requires, videoBridge } from "./_capabilities";
+
+const missingVideo = await videoBridge();
 
 const app = await launch({
   app: "packages/test/fixtures/events/src/main.ts",
@@ -27,12 +30,12 @@ async function inPage(body: string): Promise<unknown> {
   throw new Error("the page body never settled");
 }
 
-test(
-  "an element feeds its Web Audio analyser across source changes",
-  async () => {
-    const wav = Bun.file(new URL("../../../apps/hello/assets/chirp-mono-22k.wav", import.meta.url));
-    const src = "data:audio/wav;base64," + Buffer.from(await wav.arrayBuffer()).toString("base64");
-    for (const tag of ["audio", "video"]) {
+for (const tag of ["audio", "video"]) {
+  requires(tag === "video" ? missingVideo : null)(
+    "The " + tag + " element feeds its Web Audio analyser across source changes",
+    async () => {
+      const wav = Bun.file(new URL("../../../apps/hello/assets/chirp-mono-22k.wav", import.meta.url));
+      const src = "data:audio/wav;base64," + Buffer.from(await wav.arrayBuffer()).toString("base64");
       const got = await inPage(`
       const ctx = new AudioContext(), el = document.createElement(${JSON.stringify(tag)});
       if (el.tagName.toLowerCase() === "video") document.getElementById("root").appendChild(el);
@@ -64,10 +67,10 @@ test(
       } finally { el.pause(); el.remove(); await ctx.close(); }
     `);
       expect(got).toEqual({ ok: "heard both sources" });
-    }
-  },
-  T,
-);
+    },
+    T,
+  );
+}
 
 test(
   "getUserMedia refuses with NotAllowedError, and no input is named",

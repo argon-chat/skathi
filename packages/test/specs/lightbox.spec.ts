@@ -15,6 +15,9 @@ import {
   WINDOWS,
 } from "../src/index";
 import { png } from "../fixtures/http-images/server";
+import { requires, videoBridge } from "./_capabilities";
+
+const missingVideo = await videoBridge();
 
 const T = 120_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -591,7 +594,7 @@ describe.skipIf(!WINDOWS)("lightbox", () => {
     T,
   );
 
-  test(
+  requires(missingVideo)(
     "a muted preview is silent, the viewer's video is heard, and closing the viewer silences it",
     async () => {
       await ensureItems();
@@ -652,7 +655,7 @@ describe.skipIf(!WINDOWS)("lightbox", () => {
     T,
   );
 
-  test(
+  requires(missingVideo)(
     "a video taken out of the document is paused, hears it, and stays paused when it comes back",
     async () => {
       await app.eval(

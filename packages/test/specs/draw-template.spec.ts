@@ -2,17 +2,19 @@
 // restored from IndexedDB after a restart, a view that pans and zooms without touching them, and
 // the canvas tools: shapes, lasso selection, the eyedropper, symmetry, layer merging and SVG export.
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { create } from "../../cli/cli/create";
-import { appDataDir, launch, needs, readPng, REPO, SCREENSHOTS, type SkApp, WORK_DIR } from "../src/index";
+import { appDataDir, launch, readPng, REPO, SCREENSHOTS, type SkApp, WORK_DIR } from "../src/index";
+import { requires, webgpu } from "./_capabilities";
 
-const RUNS = SCREENSHOTS && (await needs("webgpu"));
+const missing = SCREENSHOTS ? await webgpu({ highPerformance: true }) : "screenshots unavailable";
+const test = requires(missing);
+const RUNS = !missing;
 mkdirSync(WORK_DIR, { recursive: true });
 const dir = mkdtempSync(join(WORK_DIR, "draw-template-"));
 const profile = `sk-test-${basename(dir)}`;
-create(dir, { name: "Drawing", template: "draw" });
 const entry = relative(REPO, join(dir, "src/main.ts")).replaceAll("\\", "/");
 const host = (height = 700) =>
   launch({
@@ -22,7 +24,10 @@ const host = (height = 700) =>
     env: { SK_APP_NAME: profile },
   });
 let app!: SkApp;
-if (RUNS) app = await host();
+if (RUNS) {
+  create(dir, { name: "Drawing", template: "draw" });
+  app = await host();
+}
 afterAll(async () => {
   if (RUNS) await app.close();
   rmSync(dir, { recursive: true, force: true });
@@ -171,7 +176,7 @@ async function storedStrokes(): Promise<string> {
   );
 }
 
-describe.if(RUNS)("the draw template", () => {
+describe("the draw template", () => {
   test("the eraser end erases only the active layer, then the pen returns; undo and redo replay it", async () => {
     await attrIs("ready", "true");
     await app.eval('__SK_WINDOW__.appWindow.theme = "light"');

@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { launch, LINUX, type SkApp } from "../src/index";
+import { audioEndpoints, requires } from "./_capabilities";
 
 const T = 90_000;
 const ENTRY = "packages/test/fixtures/mic/src/main.ts";
@@ -230,14 +231,23 @@ test.skipIf(LINUX)(
     expect(await listed(app, "audioinput")).toBe(
       "err:NotAllowedError: Permission denied: microphone capture is switched off for this process.",
     );
-    expect(await listed(app, "audioinput", false)).toBe("ok:/");
-    expect(await listed(app, "audiooutput")).toMatch(/^ok:default\/[^,]+/);
     await app.eval("__SK_TEST_MIC__.appPermissions.request('microphone'), 0");
     await Bun.sleep(300);
     expect(await app.questions()).toEqual([]);
     const info = await app.permissions();
     expect(info.decisions.map((d) => `${d.name}:${d.decision}`)).toEqual(["microphone:allow"]);
     expect(existsSync(join(dirname(info.file!), "permissions.json"))).toBe(true);
+  },
+  T,
+);
+
+requires(audioEndpoints(), test.skipIf(LINUX))(
+  "capture denial anonymises the input and preserves the default output",
+  async () => {
+    await app?.close();
+    const denied = await host("deny", "endpoints");
+    expect(await listed(denied, "audioinput", false)).toBe("ok:/");
+    expect(await listed(denied, "audiooutput")).toMatch(/^ok:default\/[^,]+/);
   },
   T,
 );

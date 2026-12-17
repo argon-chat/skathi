@@ -23,6 +23,9 @@ import { readPayload } from "../../cli/cli/payload";
 import { writeSkpk, type SkpkInput } from "../../cli/cli/skpk";
 import { buildApp } from "../../cli/cli/build-app";
 import { withFirstFrame } from "./_first-frame";
+import { requires, videoBridge } from "./_capabilities";
+
+const missingVideo = await videoBridge();
 
 const T = 60_000;
 const HOST_T = 20 * 60_000;
@@ -207,7 +210,7 @@ describe.skipIf(!DESKTOP)("a packaged hello", () => {
   );
 
   // macOS CI: the payload's <img> and <video> never paint.
-  test.skipIf(!SCREENSHOTS || MACOS)(
+  requires(missingVideo, test.skipIf(!SCREENSHOTS || MACOS))(
     "<img> and <video> resolve relative srcs out of the payload",
     async () => {
       await app.locator(".tab").nth(3).click();

@@ -1,5 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { type Bounds, launch, type SkApp, ON_SCREEN, readPng, SCREENSHOTS, WINDOWS } from "../src/index";
+import { requires, videoBridge } from "./_capabilities";
+
+const missingVideo = await videoBridge();
 
 const W = 360;
 let app: SkApp;
@@ -45,7 +48,7 @@ async function digest(b: Bounds): Promise<string> {
 const near = (got: [number, number, number], want: [number, number, number]) =>
   got.every((v, i) => Math.abs(v - want[i]!) <= 8);
 
-test.skipIf(!SCREENSHOTS || !WINDOWS)(
+requires(missingVideo, test.skipIf(!SCREENSHOTS || !WINDOWS))(
   "a playing, visible <video> is shown by presents, not builds",
   async () => {
     const deadline = Date.now() + 15_000;

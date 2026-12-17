@@ -261,7 +261,7 @@ jobs:
         # Two tests create HWNDs and one measures GPU time on hardware.
         run: >-
           cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
-          directx12:: -- --include-ignored --test-threads=1
+          directx12:: -- --include-ignored --test-threads=1 --nocapture
           --skip native_live_resize --skip popup_renderers_share_pipelines --skip native_faded_cards_frame_cost
       - if: runner.os == 'macOS'
         name: macOS platform regressions
@@ -428,7 +428,14 @@ jobs:
         working-directory: packages/test
         env:
           RUST_BACKTRACE: "1"
+          SK_TEST_WER_DIR: ${{ runner.environment == 'github-hosted' && format('{0}\packages\test\.sk-test\crashdumps', github.workspace) || '' }}
         run: bun ci.ts --skip-once
+      - if: failure()
+        name: Windows application faults
+        run: |
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -like '*sk-app-sktest-*' } |
+            Select-Object -ExpandProperty Message
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -436,6 +443,7 @@ jobs:
           path: |
             .sk-test-artifacts/
             packages/test/.sk-test/logs/
+            packages/test/.sk-test/crashdumps/
           if-no-files-found: ignore
           include-hidden-files: true
 
