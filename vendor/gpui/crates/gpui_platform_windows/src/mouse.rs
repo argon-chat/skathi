@@ -15,21 +15,6 @@ use windows::Win32::{
     },
 };
 
-// Windows may synthesize a move when a window appears or moves under the cursor.
-#[derive(Default)]
-pub(super) struct MouseMotion(Cell<Option<POINT>>);
-
-impl MouseMotion {
-    pub(super) fn reset(&self, screen: Option<POINT>) {
-        self.0.set(screen);
-    }
-
-    pub(super) fn moved(&self, screen: POINT, dragging: bool) -> bool {
-        let previous = self.0.replace(Some(screen));
-        dragging || previous != Some(screen)
-    }
-}
-
 pub(super) fn primary_button_down() -> bool {
     // GetAsyncKeyState reports physical buttons even when Windows swaps their roles.
     let key = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } == 0 {
@@ -70,9 +55,28 @@ type InputCallback = Box<dyn FnMut(PlatformInput) -> DispatchEventResult>;
 pub(super) struct WindowInput {
     callback: Cell<Option<InputCallback>>,
     cancelled: Cell<MODIFIERKEYS_FLAGS>,
+    motion: Cell<Option<(POINT, POINT)>>,
 }
 
 impl WindowInput {
+    pub(super) fn reset_motion(&self, position: Option<(POINT, POINT)>) {
+        self.motion.set(position);
+    }
+
+    pub(super) fn take_move(
+        &self,
+        position: Option<(POINT, POINT)>,
+        dragging: bool,
+    ) -> Option<InputCallback> {
+        // Windows synthesizes moves on show. Moving the window can still change the client point.
+        if !dragging && position.is_some() && self.motion.get() == position {
+            return None;
+        }
+        let callback = self.take()?;
+        self.motion.set(position);
+        Some(callback)
+    }
+
     pub(super) fn take(&self) -> Option<InputCallback> {
         self.callback.take()
     }
@@ -204,20 +208,39 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, WM_MBUTTONDOWN, WM_RBUTTONDOWN};
 
     #[test]
-    fn showing_or_moving_a_window_under_the_pointer_is_not_a_mouse_move() {
-        let motion = MouseMotion::default();
-        let cursor = POINT { x: -350, y: 120 };
-        motion.reset(Some(cursor));
-        assert!(!motion.moved(cursor, false));
-        let next = POINT {
-            x: cursor.x + 1,
-            ..cursor
+    fn a_stationary_pointer_updates_hover_when_the_client_origin_moves() {
+        let input = WindowInput::default();
+        input.set(Some(Box::new(|_| DispatchEventResult::default())));
+        let screen = POINT { x: -350, y: 120 };
+        let client = POINT { x: 25, y: 30 };
+        input.reset_motion(Some((screen, client)));
+        let deliver = |screen, client, dragging| {
+            let Some(callback) = input.take_move(Some((screen, client)), dragging) else {
+                return false;
+            };
+            input.set(Some(callback));
+            true
         };
-        assert!(motion.moved(next, false));
-        assert!(!motion.moved(next, false));
-        assert!(motion.moved(next, true));
-        motion.reset(None);
-        assert!(motion.moved(next, false));
+        assert!(!deliver(screen, client, false));
+        let shifted = POINT { x: 20, ..client };
+        assert!(deliver(screen, shifted, false));
+        assert!(!deliver(screen, shifted, false));
+        assert!(deliver(screen, shifted, true));
+        assert!(deliver(POINT { x: -349, ..screen }, shifted, false));
+        input.reset_motion(None);
+        assert!(deliver(screen, shifted, false));
+    }
+
+    #[test]
+    fn a_move_during_an_input_callback_can_be_delivered_again() {
+        let input = WindowInput::default();
+        let at = Some((POINT { x: 4, y: 5 }, POINT { x: 1, y: 2 }));
+        assert!(input.take_move(at, false).is_none());
+        input.set(Some(Box::new(|_| DispatchEventResult::default())));
+        let callback = input.take_move(at, false).unwrap();
+        input.set(Some(callback));
+        assert!(input.take_move(at, false).is_none());
+        assert!(input.take().is_some());
     }
 
     #[test]

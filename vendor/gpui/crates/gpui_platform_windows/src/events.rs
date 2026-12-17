@@ -199,6 +199,13 @@ impl WindowsWindowInner {
             WM_SIZE => self.handle_size_msg(wparam, lparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
             WM_SIZING => self.handle_sizing(handle, wparam.0 as u32, lparam),
+            WM_WINDOWPOSCHANGED => {
+                // SAFETY: WM_WINDOWPOSCHANGED supplies this WINDOWPOS until we return.
+                if unsafe { (*(lparam.0 as *const WINDOWPOS)).flags }.contains(SWP_SHOWWINDOW) {
+                    self.remember_cursor(handle);
+                }
+                None
+            }
             WM_WINDOWPOSCHANGING => self.handle_window_pos_changing(handle, wparam, lparam),
             WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
@@ -404,11 +411,6 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
-        // SAFETY: WM_WINDOWPOSCHANGING supplies this WINDOWPOS for the duration of the message.
-        let flags = unsafe { (*(lparam.0 as *const WINDOWPOS)).flags };
-        if flags.contains(SWP_SHOWWINDOW) {
-            self.remember_cursor();
-        }
         let interactive = self.size_move_loop.get();
         let constraints = self.state.size_constraints.get();
         if !interactive && constraints.aspect.is_none() {
@@ -669,7 +671,7 @@ impl WindowsWindowInner {
         // A background HWND only receives captured mouse input over its visible client area.
         if !over_client && self.state.mouse_position.get() != Some(position) {
             crate::frame_pacing::wake_frames();
-            self.dispatch_mouse_move(position, Some(MouseButton::Left));
+            self.dispatch_mouse_move(position, Some(MouseButton::Left), None);
         }
         true
     }
@@ -738,28 +740,30 @@ impl WindowsWindowInner {
 
         let x = i32::from(lparam.signed_loword());
         let y = i32::from(lparam.signed_hiword());
-        let mut screen = POINT { x, y };
+        let client = POINT { x, y };
+        let mut screen = client;
         // SAFETY: the client point belongs to the window handling this message.
-        if unsafe { ClientToScreen(handle, &mut screen) }.as_bool()
-            && !self
-                .state
-                .mouse_motion
-                .moved(screen, pressed_button.is_some())
-        {
-            return Some(1);
-        }
+        let position = unsafe { ClientToScreen(handle, &mut screen) }
+            .as_bool()
+            .then_some((screen, client));
         let new_position = logical_point(x as f32, y as f32, scale_factor);
-        self.dispatch_mouse_move(new_position, pressed_button)
+        self.dispatch_mouse_move(new_position, pressed_button, position)
     }
 
     fn dispatch_mouse_move(
         &self,
         new_position: Point<Pixels>,
         pressed_button: Option<MouseButton>,
+        position: Option<(POINT, POINT)>,
     ) -> Option<isize> {
         self.state.mouse_press.moved(new_position);
 
-        let Some(mut func) = self.state.callbacks.input.take() else {
+        let Some(mut func) = self
+            .state
+            .callbacks
+            .input
+            .take_move(position, pressed_button.is_some())
+        else {
             return Some(1);
         };
 
@@ -986,7 +990,7 @@ impl WindowsWindowInner {
     fn handle_mouse_leave_msg(&self) -> Option<isize> {
         self.state.hovered.set(false);
         self.state.mouse_position.set(None);
-        self.state.mouse_motion.reset(None);
+        self.state.callbacks.input.reset_motion(None);
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
         self.state.cursor_visible.store(true, Ordering::Relaxed);
@@ -1789,18 +1793,25 @@ impl WindowsWindowInner {
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
         self.restore_cursor_after_hide();
 
-        let mut cursor_point = POINT {
+        let screen = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
         };
-        if !self.state.mouse_motion.moved(cursor_point, false) {
-            return None;
-        }
-        let mut func = self.state.callbacks.input.take()?;
+        let mut client = screen;
+        // SAFETY: the output is a writable point for this window.
+        unsafe { ScreenToClient(handle, &mut client) }
+            .ok()
+            .log_err()?;
+        let mut func = self
+            .state
+            .callbacks
+            .input
+            .take_move(Some((screen, client)), false)?;
         let scale_factor = self.state.scale_factor.get();
-        unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+        let position = logical_point(client.x as f32, client.y as f32, scale_factor);
+        self.state.mouse_position.set(Some(position));
         let input = PlatformInput::MouseMove(MouseMoveEvent {
-            position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
+            position,
             pressed_button: None,
             modifiers: current_modifiers(),
         });
@@ -2031,11 +2042,16 @@ impl WindowsWindowInner {
         Some(0)
     }
 
-    fn remember_cursor(&self) {
-        let mut cursor = POINT::default();
-        // SAFETY: the output is a writable POINT on this thread.
-        let position = unsafe { GetCursorPos(&mut cursor) }.ok().map(|_| cursor);
-        self.state.mouse_motion.reset(position);
+    fn remember_cursor(&self, handle: HWND) {
+        let mut screen = POINT::default();
+        // SAFETY: both points are writable and the window is handling its show message.
+        let position = unsafe { GetCursorPos(&mut screen) }.ok().and_then(|_| {
+            let mut client = screen;
+            unsafe { ScreenToClient(handle, &mut client) }
+                .as_bool()
+                .then_some((screen, client))
+        });
+        self.state.callbacks.input.reset_motion(position);
     }
 
     fn handle_window_visibility_changed(
@@ -2044,7 +2060,7 @@ impl WindowsWindowInner {
         wparam: WPARAM,
     ) -> Option<isize> {
         if wparam.0 == 1 {
-            self.remember_cursor();
+            self.remember_cursor(handle);
         }
         self.report_visibility();
         if wparam.0 == 1 {
