@@ -345,6 +345,7 @@ fn prepare_sources(src: &Path, out: &Path, files: &mut [PathBuf]) {
                     | "tvgPicture.cpp"
                     | "tvgText.cpp"
                     | "tvgJpgd.cpp"
+                    | "js-parser.cpp"
                     | "vm.cpp"
                     | "ecma-objects.cpp"
                     | "ecma-builtins.cpp"
@@ -381,6 +382,10 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
     };
     // Disabling FILE_IO leaves the path overloads and the JPEG file stream in the archive.
     match name {
+        "js-parser.cpp" => replace(
+            "  JERRY_ASSERT (status_flags & PARSER_IS_FUNCTION);",
+            "  if (ECMA_IS_VALUE_ERROR(sk_check_stack(&context_p, 0))) sk_abandon_context();\n  JERRY_ASSERT (status_flags & PARSER_IS_FUNCTION);",
+        ),
         "vm.cpp" => {
             // Share Jerry's stop counter and abort path between back edges and function calls.
             replace(
@@ -407,6 +412,11 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
             );
         }
         "ecma-objects.cpp" => {
+            // Charge the two linear membership scans before acquiring the descriptor.
+            replace(
+                "ecma_value_t get_desc = ecma_op_object_get_own_property_descriptor (obj_p, name_p, &prop_desc);",
+                "ecma_value_t get_desc = sk_search_expired(visited_names_p->item_count + return_names_p->item_count) ? sk_check_work() : ecma_op_object_get_own_property_descriptor (obj_p, name_p, &prop_desc);",
+            );
             replace(
                 "*length_p = (ecma_length_t) ecma_array_get_length (object_p);\n    return ECMA_VALUE_EMPTY;",
                 "*length_p = (ecma_length_t) ecma_array_get_length (object_p);\n    return sk_check_array(*length_p, ecma_op_object_is_fast_array(object_p));",
@@ -502,9 +512,6 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
             "  while (true)\n  {\n  }",
             "  (void)code;\n  sk_abandon_context();",
         ),
-        "tvgLottieProperty.h" if cfg!(feature = "expressions") => {
-            replace("    bool disabled = false;", "    bool disabled = false;\n    bool sampleCpu = false;");
-        }
         "tvgCapi.cpp" => {
             remove_function(&mut code, "TVG_API Tvg_Result tvg_picture_load(");
             remove_function(&mut code, "TVG_API Tvg_Result tvg_font_load(");
@@ -543,6 +550,7 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
             );
         }
         "tvgLottieExpressions.h" if cfg!(feature = "expressions") => {
+            replace("(*colorStop)(frameNo, fill, this);", "(*colorStop)(frameNo, fill, nullptr);");
             replace("        auto bm_rt = evaluate(frameNo, exp);", "        try {\n        auto bm_rt = evaluate(frameNo, exp);");
             replace("        jerry_value_free(bm_rt);\n        return true;", "        jerry_value_free(bm_rt);\n        return true;\n        } catch (SkAbandonedContext&) { return false; }");
             replace(
@@ -574,18 +582,24 @@ struct LottieExpressions
             // The native wiggle functions can loop without hitting a VM back edge.
             replace("o < octaves;", "o < octaves && !expired();");
             replace("i < repeat;", "i < repeat && !expired();");
-            replace("if (exp->disabled)", "if (exp->disabled || timedOut)");
-            replace(
-                "    buildGlobal(context, frameNo, exp);",
-                "    beginEvaluation(&exp, exp->sampleCpu);\n    buildGlobal(context, frameNo, exp);",
-            );
+            for (var, allocation) in [
+                ("name", "_name(args)"), ("name", "_name(args[0])"),
+                ("a", "_name(args[0])"), ("b", "_name(args[1])"), ("ret", "tvg::concat(a, b)"),
+            ] {
+                let line = format!("auto {var} = {allocation};");
+                replace(&line, &format!("{line} NameGuard guard_{var}{{{var}}};"));
+            }
+            for var in ["name", "a", "b", "ret"] {
+                replace(&format!("tvg::free({var});"), "");
+            }
+            replace("if (exp->disabled)", "Evaluation evaluation(exp);\n    if (exp->disabled || timedOut)");
             replace(
                 "void LottieExpressions::update(float curTime)\n{",
                 "void LottieExpressions::update(float curTime) try {\n    if (timedOut) return;",
             );
             replace(
                 "    //time, #current time in seconds",
-                "    beginEvaluation(&curTime, false);",
+                "    beginFrame(&curTime);",
             );
             replace(
                 "    jerry_value_free(time);\n}",

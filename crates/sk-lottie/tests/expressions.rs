@@ -61,7 +61,10 @@ fn a_runaway_expression_only_stops_its_own_animation() {
         let good = document("var $bm_rt = 20 + 60 * Math.sin(time);");
         let mut other = Animation::load_with(Backend::ThorVg, &good).unwrap();
         let dim = alpha(&mut other, 0);
+        let nested = format!("{}{}", "(function(){".repeat(5000), "})".repeat(5000));
         for code in [
+            nested.as_str(),
+            "var a=new Array(24000).fill(0); for (var k in a) break;",
             "try { while (true) {} } catch (e) { var $bm_rt = 100; }",
             "var $bm_rt = { get 0() { for (;;) {} } };",
             "var c=[1,2,3,4,5,6,7,8];for(var d=0;d<12;d++){var n=[c,c,c,c,c,c,c,c];n.toString=[].sort;n.valueOf=[].indexOf;c=n;} var $bm_rt=String(c).length;",
@@ -112,6 +115,37 @@ fn a_runaway_expression_only_stops_its_own_animation() {
             assert!(alpha(&mut other, 60) > dim);
             assert_eq!(alpha(&mut other, 0), dim);
         }
+
+        let mut gradient: serde_json::Value =
+            serde_json::from_slice(include_bytes!("fixtures/rectangle.json")).unwrap();
+        gradient["layers"][0]["shapes"][0]["it"][1] = serde_json::json!({
+            "ty":"gf", "t":1, "o":{"a":0,"k":100},
+            "s":{"a":0,"k":[0,0]}, "e":{"a":0,"k":[100,0]},
+            "g":{"p":2, "k":{"a":0,"k":[0,1,0,0,1,0,0,1]}, "x":"var $bm_rt = thisProperty;"}
+        });
+        let mut fill =
+            Animation::load_with(Backend::ThorVg, &serde_json::to_vec(&gradient).unwrap()).unwrap();
+        assert!(alpha(&mut fill, 0) > 0);
+        assert!(alpha(&mut fill, 1) > 0);
+
+        let cheap = document("for (var i=0;i<1000;i++) {} var $bm_rt=50;");
+        let mut single = Animation::load_with(Backend::ThorVg, &cheap).unwrap();
+        assert_eq!(alpha(&mut single, 1), 127);
+        let mut many: serde_json::Value = serde_json::from_slice(&cheap).unwrap();
+        let layer = many["layers"][0].clone();
+        many["layers"] = (1..=1000)
+            .map(|id| {
+                let mut layer = layer.clone();
+                layer["ind"] = id.into();
+                layer
+            })
+            .collect::<Vec<_>>()
+            .into();
+        assert!(matches!(
+            Animation::load_with(Backend::ThorVg, &serde_json::to_vec(&many).unwrap()),
+            Err(LottieError::ExpressionTimeout)
+        ));
+        assert_eq!(alpha(&mut single, 2), 127);
 
         let dense = document(
             "var a=new Array(65535).fill(50);a.push(50,50);var $bm_rt=a.indexOf(50)==0?50:0;a=null;",

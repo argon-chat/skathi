@@ -61,36 +61,51 @@ uint64_t threadTime()
 thread_local Clock::time_point started, nextCheck;
 thread_local uint64_t cpuStart;
 thread_local uintptr_t stackBase;
-thread_local bool timedOut, sampling, abandoned;
+thread_local bool timedOut, abandoned;
 thread_local unsigned arrayChecks, compared;
 
-void beginEvaluation(const void* base, bool sample)
+struct NameGuard {
+    char* value;
+    ~NameGuard() { tvg::free(value); }
+};
+
+struct Evaluation;
+thread_local Evaluation* active;
+
+struct Evaluation {
+    Evaluation* parent = active;
+    LottieExpression* expression;
+
+    explicit Evaluation(LottieExpression* exp) : expression(exp)
+    {
+        for (auto call = parent; call; call = call->parent) {
+            if (call->expression == exp) {
+                exp->disabled = true;
+                return;
+            }
+        }
+        active = this;
+    }
+    ~Evaluation() { active = parent; }
+};
+
+void beginFrame(const void* base)
 {
+    if (active) return;
     stackBase = reinterpret_cast<uintptr_t>(base);
     started = Clock::now();
     nextCheck = started + cpuLimit;
-    sampling = sample;
-    if (sample) cpuStart = threadTime();
+    cpuStart = threadTime();
     compared = arrayChecks = 0;
     JERRY_DEFINE_CURRENT_CONTEXT();
     JERRY_CONTEXT(vm_exec_stop_counter) = JERRY_CONTEXT(vm_exec_stop_frequency);
 }
 
-bool expired(LottieExpression* finished = nullptr)
+bool expired()
 {
     if (timedOut) return true;
     auto now = Clock::now();
     if (now - started >= wallLimit) return timedOut = true;
-    if (!sampling) {
-        if (finished) {
-            if (now >= nextCheck) finished->sampleCpu = true;
-            return false;
-        }
-        cpuStart = threadTime();
-        sampling = true;
-        nextCheck = now + cpuLimit;
-        return false;
-    }
     if (now < nextCheck) return false;
     auto cpu = threadTime();
     uint64_t used = cpuStart && cpu >= cpuStart ? cpu - cpuStart : 0;
@@ -185,11 +200,11 @@ jerry_value_t evaluateCode(LottieExpression* exp, jerry_value_t global)
     if (size >= 1024 && expired()) return jerry_undefined();
     auto result = jerry_eval(code, size, JERRY_PARSE_NO_OPTS);
     if (discardException(result)) {
-        exp->disabled = true;
+        if (!timedOut) exp->disabled = true;
         return jerry_undefined();
     }
     jerry_value_free(result);
-    return expired(exp) ? jerry_undefined() : readProperty(global, "$bm_rt");
+    return expired() ? jerry_undefined() : readProperty(global, "$bm_rt");
 }
 
 ecma_value_t stop()
