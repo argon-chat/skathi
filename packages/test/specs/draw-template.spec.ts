@@ -554,21 +554,44 @@ describe.if(RUNS)("the draw template", () => {
     // Keep real animation frames, but give playback frames immediately before and at the deadline.
     try {
       await app.eval(`{
+        const native = performance.now;
+        const descriptor = Object.getOwnPropertyDescriptor(performance, "now");
+        globalThis.__restoreClock = () => {
+          if (descriptor) Object.defineProperty(performance, "now", descriptor);
+          else delete performance.now;
+          return performance.now === native;
+        };
         const start = Math.ceil(performance.now());
-        let elapsed = 0;
+        let elapsed = 0, finished = false;
         performance.now = () => start + elapsed;
-        globalThis.__fitEnd = -1;
-        window.__draw.play({fitTo: ${fitSeconds}, hideUi: true}).then(() => globalThis.__fitEnd = elapsed);
-        elapsed = ${target - 1};
-        requestAnimationFrame(() => requestAnimationFrame(() => { elapsed = ${target}; }));
+        globalThis.__fitEnd = "";
+        // Register before play so each tick sees the new time, including the first one.
+        requestAnimationFrame(() => {
+          elapsed = ${target - 1};
+          requestAnimationFrame(() => {
+            const early = finished;
+            elapsed = ${target};
+            requestAnimationFrame(() => {
+              globalThis.__fitEnd = early ? "early" : finished ? "on time" : "late";
+            });
+          });
+        });
+        window.__draw.play({fitTo: ${fitSeconds}, hideUi: true}).then(() => { finished = true; });
       }`);
       const end = await until(
-        async () => Number(await app.eval("globalThis.__fitEnd")),
-        (value) => value >= 0,
+        async () => String(await app.eval("globalThis.__fitEnd")),
+        (value) => value !== "",
       );
-      expect(end).toBe(target);
+      expect(end).toBe("on time");
     } finally {
-      await app.eval("delete performance.now; delete globalThis.__fitEnd");
+      expect(
+        await app.eval(`(() => {
+          const restored = globalThis.__restoreClock();
+          delete globalThis.__restoreClock;
+          delete globalThis.__fitEnd;
+          return restored;
+        })()`),
+      ).toBe(true);
     }
     await attrIs("strokes", "11");
     await press("Escape");

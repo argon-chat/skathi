@@ -1696,7 +1696,7 @@ test.each(LEVELS)(
           return [held,reply==="survived" ? i.state : await ended(i),reply];
         } finally { await i.terminate(); }
       };
-      const control="${level}"==="realm" ? await pressure("quiet") : null;
+      const control=await pressure("quiet");
       const flood=await pressure("flood");
       const blob=await create({modules:["skathi:fs"],fs:{read:[__SK_TEST_FILES__.dirs.data]}});
       try {
@@ -1706,12 +1706,10 @@ test.each(LEVELS)(
     `,
       );
       const [control, ...checks] = result as unknown[];
-      if (level === "realm") {
-        expect<unknown[]>([
-          [60 << 20, "timeout", "timeout"],
-          [60 << 20, "running", "survived"],
-        ]).toContainEqual(control);
-      }
+      expect<unknown[]>([
+        [60 << 20, "timeout", "timeout"],
+        [60 << 20, "running", "survived"],
+      ]).toContainEqual(control);
       expect(checks).toEqual([
         ["open", "open", "TypeError", "TypeError", "TypeError"],
         [60 << 20, "memory", "memory"],
