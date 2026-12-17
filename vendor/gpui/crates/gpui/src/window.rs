@@ -4321,6 +4321,8 @@ impl Window {
         for refinement in &self.text_style_stack {
             style.refine(refinement);
         }
+        // Zero explicitly cancels a clamp in an earlier refinement. None leaves it untouched.
+        style.line_clamp = style.line_clamp.filter(|n| *n != 0);
         style
     }
 
@@ -14124,6 +14126,24 @@ mod tests {
                 assert_eq!(window.focus_generation, 0);
             })
             .expect("window exists");
+    }
+
+    #[gpui::test]
+    fn a_line_clamp_reset_clears_the_outer_clamp(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        window
+            .update(cx, |_, window, _| {
+                for (line_clamp, expected) in [(Some(3), Some(3)), (None, Some(3)), (Some(0), None)]
+                {
+                    window.text_style_stack.push(crate::TextStyleRefinement {
+                        line_clamp,
+                        ..Default::default()
+                    });
+                    assert_eq!(window.text_style().line_clamp, expected);
+                }
+                window.text_style_stack.clear();
+            })
+            .unwrap();
     }
 
     #[gpui::test]

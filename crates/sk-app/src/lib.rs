@@ -1620,6 +1620,11 @@ fn run_app() {
                 sk_css::set_font_aspect_source(move |font, aspect| {
                     aspect_system.font_aspect(aspect_system.resolve_font(font), aspect)
                 });
+                let line_system = cx.text_system().clone();
+                sk_css::set_normal_line_height_source(move |font, size, metrics, adjust| {
+                    let used = line_system.adjusted_font_size(font, gpui::px(size), adjust);
+                    f32::from(line_system.normal_line_height_with(font, used, metrics))
+                });
                 let metric_system = cx.text_system().clone();
                 let metric_text = RefCell::new((0usize, gpui::WindowTextSystem::new(metric_system.clone())));
                 sk_css::set_font_metric_source(move |font, size| {

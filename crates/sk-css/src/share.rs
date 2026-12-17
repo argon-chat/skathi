@@ -18,10 +18,12 @@ pub(crate) struct Key<'a> {
     parent_color: Option<gpui::Hsla>,
     env: &'a Env,
     bases: [u32; 5],
+    parent_line: crate::LineBasis,
     parent_font: &'a gpui::Font,
 }
 
 impl<'a> Key<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         generation: u64,
         rules: Box<[u32]>,
@@ -29,6 +31,7 @@ impl<'a> Key<'a> {
         parent_color: Option<gpui::Hsla>,
         parent_font_size: f32,
         parent_font: &'a gpui::Font,
+        parent_line: crate::LineBasis,
         env: &'a Env,
     ) -> Self {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -53,6 +56,7 @@ impl<'a> Key<'a> {
             parent_vars,
             parent_color,
             parent_font,
+            parent_line,
             env,
             bases,
         }
@@ -69,6 +73,7 @@ struct Entry {
     /// Rem and viewport bases plus the parent's font size: `em` values and an inherited font size
     /// follow from it, so cousins under different font sizes must not share.
     bases: [u32; 5],
+    parent_line: crate::LineBasis,
     parent_font: gpui::Font,
     states: ComputedStates,
 }
@@ -81,6 +86,7 @@ impl Entry {
             && color_bits(self.parent_color) == color_bits(key.parent_color)
             && self.env == *key.env
             && self.bases == key.bases
+            && self.parent_line == key.parent_line
             && self.parent_font == *key.parent_font
             && (Rc::ptr_eq(&self.parent_vars, key.parent_vars)
                 || *self.parent_vars == **key.parent_vars)
@@ -121,6 +127,7 @@ pub(crate) fn insert(key: Key<'_>, states: &ComputedStates) {
         env: *key.env,
         bases: key.bases,
         parent_font: key.parent_font.clone(),
+        parent_line: key.parent_line,
         states: states.clone(),
     };
     RING.with(|ring| {

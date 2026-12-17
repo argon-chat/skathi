@@ -208,7 +208,7 @@ const compact = ref(false);
     ],
     edgeCases: [
       "Each keyword turns on one OpenType feature: `tabular-nums` is `tnum`, `proportional-nums` `pnum`, `oldstyle-nums` `onum`, `lining-nums` `lnum`, `slashed-zero` `zero`, `diagonal-fractions` `frac`, `stacked-fractions` `afrc`, `ordinal` `ordn`.",
-      '`normal` sets nothing, so it does not undo `tabular-nums` from an earlier rule; write `font-feature-settings: "tnum" 0` instead.',
+      "`normal` clears numeric features and keeps unrelated tags such as `kern`.",
       "An unknown keyword drops the declaration with an advisory.",
       "It shares one feature list with `font-feature-settings`, `font-variant-ligatures` and `font-kerning`: a later rule or a child that sets any of them replaces the whole list.",
     ],
@@ -931,7 +931,7 @@ const expanded = ref(false);
   text-overflow: ellipsis;
 }
 </style>`,
-        note: "The clamp lives on its own class because `line-clamp: none` cannot undo it.",
+        note: "You can also override the clamp with `line-clamp: none`.",
       },
     ],
     edgeCases: [

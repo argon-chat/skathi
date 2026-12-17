@@ -341,7 +341,7 @@ pub const CATALOG: &[Entry] = &[
     e("letter-spacing", Supported, &["normal", "1px"], &[], ""),
     e("lighting-color", Unsupported, &[], &["red"], ""),
     e("line-break", Unsupported, &[], &["strict"], ""),
-    e("line-clamp", Partial, &["2"], &["none"], "`none` cannot undo an earlier clamp"),
+    e("line-clamp", Partial, &["2", "none", "unset"], &["0"], "Use none to remove an earlier clamp"),
     e("line-height", Supported, &["normal", "1.5"], &[], ""),
     e("line-leading", Supported, &["above", "split"], &[], ""),
     e("line-metrics", Supported, &["snapped", "auto"], &[], ""),
@@ -544,7 +544,7 @@ pub const CATALOG: &[Entry] = &[
     e("visibility", Supported, &["hidden", "visible"], &[], ""),
     e("-webkit-app-region", Supported, &["drag", "no-drag"], &[], ""),
     e("-webkit-box-reflect", Unsupported, &[], &["below"], ""),
-    e("-webkit-line-clamp", Partial, &["2"], &["none"], "`none` cannot undo an earlier clamp"),
+    e("-webkit-line-clamp", Partial, &["2", "none", "unset"], &["0"], "Use none to remove an earlier clamp"),
     e("-webkit-mask-composite", Partial, &["source-over", "source-out", "source-in", "xor"], &["clear"], "destination-out is supported for a two-layer border ring."),
     e("-webkit-tap-highlight-color", Dropped, &[], &["transparent"], ""),
     e("-webkit-text-fill-color", Supported, &["red", "transparent"], &[], ""),
@@ -779,6 +779,8 @@ mod tests {
         assert!(!supports("transition", "opacity 1s linear(0, 1)"));
         assert!(!supports("float", "left"));
         assert!(!supports("width", "red"));
+        assert!(!supports("justify-content", "baseline"));
+        assert!(supports("list-style-image", "none"));
         assert!(!supports("-moz-appearance", "none"));
         assert!(!supports("display", "flex; color: red"));
     }

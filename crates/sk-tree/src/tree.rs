@@ -1833,6 +1833,7 @@ impl Tree {
             paint: parent_computed.map(|c| inherited_paint(self, cur, c)),
             color: parent_computed.and_then(|c| c.color),
             font_size: parent_computed.map_or(ROOT_PARENT_FONT_SIZE, |c| c.font_size),
+            line: parent_computed.map(|c| c.line_basis).unwrap_or_default(),
             font: parent_computed
                 .map(|c| c.computed_font.clone())
                 .unwrap_or_default(),
@@ -1867,13 +1868,14 @@ impl Tree {
         CASCADE_SUBJECT.with(|c| c.set(id));
         let (mut states, reads_viewport) = sk_css::container::noting_viewport_fallback(|| {
             sk_css::container::with_chain(chain, || {
-                engine.compute_node_with_font(
+                engine.compute_node_with_text(
                     NodeRef { tree: self, id },
                     n.inline.as_deref(),
                     parent_vars,
                     parent_text.color,
                     parent_text.font_size,
                     &parent_text.font,
+                    parent_text.line,
                     env,
                     diagnostics,
                 )
@@ -2001,6 +2003,7 @@ impl Tree {
                 && old.font_size == states.font_size
                 && old.effective_zoom == states.effective_zoom
                 && old.computed_font == states.computed_font
+                && old.line_basis == states.line_basis
                 && old.extras.pointer_events_none == states.extras.pointer_events_none
                 && old.extras.container_type == states.extras.container_type
                 && old.extras.container_name == states.extras.container_name
@@ -2274,6 +2277,7 @@ impl Tree {
                             color: states.color,
                             font_size: states.font_size,
                             font: states.computed_font.clone(),
+                            line: states.line_basis,
                         };
                         let child_chain = if containers {
                             sk_css::container::Container::link(
@@ -2305,6 +2309,7 @@ impl Tree {
                                 && old.font_size == states.font_size
                                 && old.effective_zoom == states.effective_zoom
                                 && old.computed_font == states.computed_font
+                                && old.line_basis == states.line_basis
                                 && old.extras.pointer_events_none
                                     == states.extras.pointer_events_none
                                 && same_box_colors(old, &states)
@@ -3584,6 +3589,7 @@ struct Inherited {
     color: Option<gpui::Hsla>,
     font_size: f32,
     font: gpui::Font,
+    line: sk_css::LineBasis,
 }
 
 #[derive(Clone)]
@@ -6177,6 +6183,50 @@ mod tests {
             reported.lines().any(|l| l == "font-size=15px"),
             "getComputedStyle: {reported}"
         );
+    }
+
+    #[test]
+    fn line_units_track_inherited_numbers_and_computed_lengths() {
+        set_stylesheet(
+            ".ratio {line-height:2} .length {font-size:10px;line-height:150%} \
+             .leaf {font-size:12px;height:1lh}"
+                .into(),
+        );
+        let [(first, a), (_, b)] = with_tree(|tree| {
+            let root = tree.create_root();
+            let div = tree.intern("div");
+            ["ratio", "length"].map(|class| {
+                let parent = tree.create_element(div);
+                tree.set_class(parent, class);
+                tree.insert(parent, root, 0);
+                let child = tree.create_element(div);
+                tree.set_class(child, "leaf");
+                tree.insert(child, parent, 0);
+                (parent, child)
+            })
+        });
+        let heights = || {
+            read_tree(|tree| {
+                [a, b].map(|id| {
+                    tree.node(id)
+                        .unwrap()
+                        .computed
+                        .as_ref()
+                        .unwrap()
+                        .base
+                        .size
+                        .height
+                })
+            })
+        };
+        restyle_all();
+        assert_eq!(
+            heights(),
+            [Some(gpui::px(24.).into()), Some(gpui::px(15.).into())]
+        );
+        with_tree(|tree| tree.set_class(first, "length"));
+        restyle_all();
+        assert_eq!(heights(), [Some(gpui::px(15.).into()); 2]);
     }
 
     #[test]

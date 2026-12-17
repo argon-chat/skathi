@@ -87,14 +87,15 @@ pub fn image_rendering(vars: &Vars) -> &'static str {
 pub use mapper::{
     accepts_declaration, font_aspect, noting_viewport_units, parse_inline, parse_inline_full,
     parse_inline_style, parse_inline_with_transitions, rem_basis, set_font_aspect_source,
-    set_font_metric_source, set_font_source, set_rem_basis, set_underline_thickness_source,
-    set_viewport_basis, set_web_font_families, take_font_misses, uses_viewport_units,
-    viewport_basis, BackgroundLayer, BackgroundSize, BackgroundUrl, CurrentColorTargets, Decls,
-    Extras, FontRelativeMetrics, InlineMotion, InlinePriority, InlineStyle, ListMarker, MaskBox,
-    MaskClips, MaskCompositing, MaskImages, MaskLayer, MaskPatch, MaskStack, ObjectFit,
-    OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarGutter, ScrollbarWidth, SvgPaint,
-    TextFill, TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign, WhiteSpaceMode,
-    WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
+    set_font_metric_source, set_font_source, set_normal_line_height_source, set_rem_basis,
+    set_underline_thickness_source, set_viewport_basis, set_web_font_families, take_font_misses,
+    uses_viewport_units, viewport_basis, BackgroundLayer, BackgroundSize, BackgroundUrl,
+    CurrentColorTargets, Decls, Extras, FontRelativeMetrics, InlineMotion, InlinePriority,
+    InlineStyle, LineBasis, ListMarker, MaskBox, MaskClips, MaskCompositing, MaskImages, MaskLayer,
+    MaskPatch, MaskStack, ObjectFit, OverscrollBehavior, PaintLayer, RadiusInherit,
+    ScrollbarGutter, ScrollbarWidth, SvgPaint, TextFill, TextTransform, TileLength, TouchAction,
+    UserSelect, VerticalAlign, WhiteSpaceMode, WindowControl, WindowDrag, INITIAL_REM_BASIS,
+    INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
     backdrop_filter_css, box_shadow_css, parse_color, parse_color_in, rotate_css, scale_css,
@@ -333,11 +334,11 @@ pub struct ComputedStates {
     pub vars: Rc<Vars>,
     #[doc(hidden)]
     pub custom_animation: Option<Rc<CustomAnimationContext>>,
-    /// The effective `color` (own or threaded from the parent), kept only because `currentColor` is
-    /// a computed value that needs it; no other inherited text property is folded here.
+    /// The effective color, including inheritance, used to resolve currentColor.
     pub color: Option<gpui::Hsla>,
     pub font_size: f32,
     pub computed_font: gpui::Font,
+    pub line_basis: LineBasis,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1048,6 +1049,7 @@ impl<'a> Half<'a> {
         parent: f32,
         font: &gpui::Font,
         parent_font: &gpui::Font,
+        line: LineBasis,
         bucket: &mut StyleRefinement,
         extras: &mut Extras,
         diagnostics: &mut Vec<String>,
@@ -1067,6 +1069,7 @@ impl<'a> Half<'a> {
         self.extras
             .outline
             .merge_over(outline, &mut bucket.vn_outline);
+        let _line = self.font_relative().then(|| mapper::LineScope::enter(line));
         if let Some(list) = self.font {
             for p in list.iter() {
                 let at = if mapper::sets_font_size(p) {
@@ -1102,7 +1105,14 @@ impl<'a> Half<'a> {
         }
     }
 
-    fn font_descriptor(&self, vars: &Vars, env: &Env, into: &mut gpui::TextStyleRefinement) {
+    fn font_descriptor(
+        &self,
+        vars: &Vars,
+        env: &Env,
+        size: f32,
+        parent_font: &gpui::Font,
+        into: &mut gpui::TextStyleRefinement,
+    ) {
         let mut acc = StyleRefinement::default();
         acc.text = std::mem::take(into);
         if let Some(refinement) = self.refinement {
@@ -1110,41 +1120,55 @@ impl<'a> Half<'a> {
         }
         let mut extras = Extras::default();
         let mut quiet = Vec::new();
+        let descriptor_property = |name: &str| {
+            matches!(
+                name,
+                "font"
+                    | "font-family"
+                    | "font-weight"
+                    | "font-style"
+                    | "font-stretch"
+                    | "font-width"
+                    | "font-feature-settings"
+                    | "font-variant-numeric"
+                    | "font-variation-settings"
+                    | "font-size-adjust"
+                    | "line-height"
+                    | "line-metrics"
+            )
+        };
         if let Some(properties) = self.font {
-            for property in properties.iter().filter(|property| {
-                matches!(
-                    property,
-                    lightningcss::properties::Property::Font(_)
-                        | lightningcss::properties::Property::FontFamily(_)
-                        | lightningcss::properties::Property::FontWeight(_)
-                        | lightningcss::properties::Property::FontStyle(_)
-                        | lightningcss::properties::Property::FontStretch(_)
-                )
-            }) {
-                mapper::apply_at(
-                    property,
-                    mapper::rem_basis(),
-                    &mut acc,
-                    &mut extras,
-                    &mut quiet,
-                );
+            for property in properties
+                .iter()
+                .filter(|p| descriptor_property(p.property_id().name()))
+            {
+                mapper::with_font_face(parent_font, || {
+                    mapper::with_own_font_size(size, || {
+                        mapper::apply_at(property, size, &mut acc, &mut extras, &mut quiet)
+                    })
+                });
             }
         }
         if let Some(properties) = self.dynamic {
-            for (name, raw) in properties.iter().filter(|(name, _)| {
-                matches!(
-                    name.as_str(),
-                    "font"
-                        | "font-family"
-                        | "font-weight"
-                        | "font-style"
-                        | "font-stretch"
-                        | "font-width"
-                        | "font-feature-settings"
-                        | "font-variant-numeric"
-                )
-            }) {
-                mapper::apply_dynamic(name, raw, vars, env, &mut acc, &mut extras, &mut quiet);
+            for (name, raw) in properties
+                .iter()
+                .filter(|(name, _)| descriptor_property(name))
+            {
+                mapper::with_font_face(parent_font, || {
+                    mapper::with_own_font_size(size, || {
+                        mapper::with_font_basis(size, || {
+                            mapper::apply_dynamic(
+                                name,
+                                raw,
+                                vars,
+                                env,
+                                &mut acc,
+                                &mut extras,
+                                &mut quiet,
+                            )
+                        })
+                    })
+                });
             }
         }
         *into = acc.text;
@@ -2775,6 +2799,32 @@ impl Engine {
         env: &Env,
         diagnostics: &mut Vec<String>,
     ) -> ComputedStates {
+        self.compute_node_with_text(
+            node,
+            inline,
+            parent_vars,
+            parent_color,
+            parent_font_size,
+            parent_font,
+            LineBasis::default(),
+            env,
+            diagnostics,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_node_with_text<D: MatchDom>(
+        &self,
+        node: D,
+        inline: Option<&InlineStyle>,
+        parent_vars: &Rc<Vars>,
+        parent_color: Option<gpui::Hsla>,
+        parent_font_size: f32,
+        parent_font: &gpui::Font,
+        parent_line: LineBasis,
+        env: &Env,
+        diagnostics: &mut Vec<String>,
+    ) -> ComputedStates {
         self.compute_node_mode(
             node,
             inline,
@@ -2782,6 +2832,7 @@ impl Engine {
             parent_color,
             parent_font_size,
             parent_font,
+            parent_line,
             env,
             diagnostics,
             false,
@@ -2797,6 +2848,7 @@ impl Engine {
         parent_color: Option<gpui::Hsla>,
         parent_font_size: f32,
         parent_font: &gpui::Font,
+        parent_line: LineBasis,
         env: &Env,
         diagnostics: &mut Vec<String>,
         starting: bool,
@@ -2963,6 +3015,7 @@ impl Engine {
                 parent_color,
                 parent_font_size,
                 parent_font,
+                parent_line,
                 env,
             )
         });
@@ -2982,7 +3035,7 @@ impl Engine {
         }
         let parent_current = parent_color.unwrap_or_else(gpui::black);
         let current_color =
-            mapper::CurrentColorScope::enter(parent_current, guessed.unwrap_or(parent_current));
+            mapper::CurrentColorScope::enter(parent_color, guessed.unwrap_or(parent_current));
 
         // Duplicates stay (`vars::resolve` is last-wins in push order). Borrowed because Tailwind's
         // universal block is ~40 declarations per element.
@@ -3110,21 +3163,42 @@ impl Engine {
         }
         let mut descriptor = gpui::TextStyleRefinement::default();
         let mut rung_descriptors: [gpui::TextStyleRefinement; STATE_RUNGS] = Default::default();
+        let mut fold_descriptor = |half: Half<'_>, rung: Option<usize>| {
+            if rung.is_none() {
+                half.font_descriptor(&vars, env, font_size, parent_font, &mut descriptor);
+            }
+            // A percentage uses this state's font size. Later base rules can also override a state's leading.
+            for (i, target) in rung_descriptors.iter_mut().enumerate() {
+                if let Some(index) = rung {
+                    if index != i {
+                        continue;
+                    }
+                } else if rung_font[i].is_none()
+                    && state_vars[i].is_none()
+                    && target.line_height.is_none()
+                    && target.line_metrics.is_none()
+                    && target.font_size_adjust.is_none()
+                {
+                    continue;
+                }
+                let size = rung_font[i].unwrap_or(font_size);
+                let scope = state_vars[i].as_ref().unwrap_or(&vars);
+                half.font_descriptor(scope, env, size, parent_font, target);
+            }
+        };
         for &important in priorities {
             for rule in cascade(&matched, important)
                 .filter(|rule| rule.pseudo.is_none() && rule.ancestor.is_none())
             {
-                let rung = rung_of(rule.states);
-                let scope = rung
-                    .and_then(|index| state_vars[index].as_ref())
-                    .unwrap_or(&vars);
-                let target = rung.map_or(&mut descriptor, |index| &mut rung_descriptors[index]);
-                rule.half(important).font_descriptor(scope, env, target);
+                fold_descriptor(rule.half(important), rung_of(rule.states));
             }
             if let Some((half, _)) = inline.and_then(|i| Half::of_inline_at(i, important)) {
-                half.font_descriptor(&vars, env, &mut descriptor);
+                fold_descriptor(half, None);
             }
         }
+        let line_basis = parent_line.refine(&descriptor);
+        let rung_lines: [LineBasis; STATE_RUNGS] =
+            std::array::from_fn(|i| line_basis.refine(&rung_descriptors[i]));
         let computed_font = refine_font(parent_font, &descriptor);
         let rung_faces: [gpui::Font; STATE_RUNGS] =
             std::array::from_fn(|index| refine_font(&computed_font, &rung_descriptors[index]));
@@ -3189,6 +3263,7 @@ impl Engine {
                         parent_font_size,
                         &rung_faces[index],
                         parent_font,
+                        rung_lines[index],
                         bucket,
                         &mut scratch,
                         &mut quiet,
@@ -3204,6 +3279,7 @@ impl Engine {
                         parent_font_size,
                         &computed_font,
                         parent_font,
+                        line_basis,
                         bucket,
                         &mut scratch,
                         &mut quiet,
@@ -3245,6 +3321,7 @@ impl Engine {
                                 parent_font_size,
                                 &rung_faces[index],
                                 parent_font,
+                                rung_lines[index],
                                 into,
                                 &mut scratch,
                                 &mut quiet,
@@ -3275,6 +3352,7 @@ impl Engine {
                                 parent_font_size,
                                 &computed_font,
                                 parent_font,
+                                line_basis,
                                 into,
                                 &mut scratch,
                                 &mut quiet,
@@ -3318,6 +3396,7 @@ impl Engine {
                                 font_size,
                                 &computed_font,
                                 &computed_font,
+                                line_basis,
                                 &mut slot.0,
                                 &mut slot.1,
                                 diagnostics,
@@ -3347,6 +3426,7 @@ impl Engine {
                             font_size,
                             &computed_font,
                             &computed_font,
+                            line_basis,
                             &mut slot.0,
                             &mut slot.1,
                             diagnostics,
@@ -3381,6 +3461,7 @@ impl Engine {
                         font_size,
                         &computed_font,
                         &computed_font,
+                        line_basis,
                         &mut slot.0,
                         &mut slot.1,
                         diagnostics,
@@ -3442,6 +3523,7 @@ impl Engine {
                         parent_font_size,
                         &computed_font,
                         parent_font,
+                        line_basis,
                         bucket,
                         &mut extras,
                         diagnostics,
@@ -3497,6 +3579,7 @@ impl Engine {
                     parent_font_size,
                     rung.map_or(&computed_font, |index| &rung_faces[index]),
                     parent_font,
+                    rung.map_or(line_basis, |i| rung_lines[i]),
                     bucket,
                     &mut extras,
                     diagnostics,
@@ -3525,6 +3608,7 @@ impl Engine {
                     parent_font_size,
                     &computed_font,
                     parent_font,
+                    line_basis,
                     &mut base,
                     &mut extras,
                     diagnostics,
@@ -3633,7 +3717,10 @@ impl Engine {
                 let scope = state_vars[i].as_ref().unwrap_or(&vars);
                 if state_vars[i].is_some() {
                     *seen = true;
-                } else if size == font_size && rung_faces[i] == computed_font {
+                } else if size == font_size
+                    && rung_faces[i] == computed_font
+                    && rung_lines[i] == line_basis
+                {
                     continue;
                 }
                 let mut again = StyleRefinement::default();
@@ -3650,6 +3737,7 @@ impl Engine {
                             parent_font_size,
                             &rung_faces[i],
                             parent_font,
+                            rung_lines[i],
                             &mut again,
                             &mut scratch,
                             &mut quiet,
@@ -3665,6 +3753,7 @@ impl Engine {
                             parent_font_size,
                             &rung_faces[i],
                             parent_font,
+                            rung_lines[i],
                             &mut again,
                             &mut scratch,
                             &mut quiet,
@@ -3724,6 +3813,7 @@ impl Engine {
                 parent_color,
                 parent_font_size,
                 parent_font,
+                parent_line,
                 env,
                 diagnostics,
                 starting,
@@ -3934,6 +4024,7 @@ impl Engine {
             color: effective_color,
             font_size,
             computed_font,
+            line_basis,
         };
         if has_starting
             && !states.transitions.is_empty()
@@ -3946,6 +4037,7 @@ impl Engine {
                 parent_color,
                 parent_font_size,
                 parent_font,
+                parent_line,
                 env,
                 diagnostics,
                 true,
@@ -11142,6 +11234,98 @@ mod tests {
         );
         assert_eq!(computed.font_size, 11.0);
         assert_eq!(computed.base.size.width, Some(gpui::px(11.0 * 0.8).into()));
+    }
+
+    #[test]
+    fn normal_line_units_use_the_host_metrics_and_refresh_the_cache() {
+        let engine = Engine::compile(
+            ".box {height:1lh;font-size:13px;line-height:normal;line-metrics:snapped}",
+        );
+        let measure = || {
+            engine
+                .compute(box_node(), None, &Env::default())
+                .base
+                .size
+                .height
+        };
+        for extra in [3., 5.] {
+            set_normal_line_height_source(move |_, size, metrics, _| {
+                assert_eq!(metrics, gpui::LineMetrics::Snapped);
+                size + extra
+            });
+            assert_eq!(measure(), Some(gpui::px(13. + extra).into()));
+        }
+        mapper::clear_normal_line_height_source();
+    }
+
+    #[test]
+    fn line_units_use_the_final_line_height_in_each_state() {
+        let state = animated(
+            ".box {height:2lh;min-block-size:1lh;max-height:var(--bound); \
+             --bound:3lh;--leading:150%;line-height:var(--leading);font-size:12px} \
+             .box:hover {line-height:2}",
+        );
+        assert_eq!(state.base.size.height, Some(gpui::px(36.).into()));
+        assert_eq!(state.base.min_size.height, Some(gpui::px(18.).into()));
+        assert_eq!(state.base.max_size.height, Some(gpui::px(54.).into()));
+        assert_eq!(state.hover.unwrap().size.height, Some(gpui::px(48.).into()));
+        let shorthand = animated(".box {font:12px/1.5em serif;block-size:1lh}");
+        assert_eq!(shorthand.base.size.height, Some(gpui::px(18.).into()));
+    }
+
+    #[test]
+    fn line_units_recompute_percentage_leading_and_respect_important_on_hover() {
+        let resized = animated(
+            ".box {font-size:10px;line-height:150%;height:1lh} .box:hover {font-size:20px}",
+        );
+        assert_eq!(
+            resized.hover.unwrap().size.height,
+            Some(gpui::px(30.).into())
+        );
+        let custom = animated(
+            ".box {font-size:10px;--leading:1;line-height:var(--leading);height:1lh} \
+             .box:hover {--leading:3}",
+        );
+        assert_eq!(
+            custom.hover.unwrap().size.height,
+            Some(gpui::px(30.).into())
+        );
+        let important = animated(
+            ".box {font-size:10px;line-height:2!important} .box:hover {height:1lh;line-height:3}",
+        );
+        assert_eq!(
+            important.hover.unwrap().size.height,
+            Some(gpui::px(20.).into())
+        );
+    }
+
+    #[test]
+    fn text_resets_override_earlier_rules_and_preserve_unrelated_features() {
+        let state = animated(
+            ".box {color:red;line-clamp:3;font-kerning:none;font-variant-numeric:tabular-nums} \
+             .box {color:currentColor;-webkit-line-clamp:unset;font-variant-numeric:normal}",
+        );
+        assert_eq!(state.base.text.color, None);
+        assert_eq!(state.base.text.line_clamp, Some(0));
+        assert_eq!(&*state.computed_font.features.0, &[("kern".into(), 0)]);
+        let parent = animated(
+            ".box {color:green;font-feature-settings:'liga' 0;font-variation-settings:'wdth' 90}",
+        );
+        let child = Engine::compile(
+            ".box {color:red;font-feature-settings:'kern' 0;font-variation-settings:'wght' 600} \
+             .box {color:currentColor;font-feature-settings:inherit;font-variation-settings:inherit}",
+        )
+        .compute_node_with_font(
+            box_node(), None, &parent.vars, parent.color, 16., &parent.computed_font,
+            &Env::default(), &mut Vec::new(),
+        );
+        assert_eq!(child.color, parent.color);
+        assert_eq!(child.base.text.color, parent.color);
+        assert_eq!(child.computed_font.features, parent.computed_font.features);
+        assert_eq!(
+            child.computed_font.variations,
+            parent.computed_font.variations
+        );
     }
 
     #[test]

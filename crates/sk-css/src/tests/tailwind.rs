@@ -573,6 +573,83 @@ fn trail_lines() {
 }
 
 #[test]
+fn gradient_directions_and_mask_angles_apply_with_companion_stops() {
+    let dir = fixture();
+    let engine = Engine::compile(&std::fs::read_to_string(dir.join("flat.css")).unwrap());
+    let candidates = std::fs::read_to_string(dir.join("candidates.txt")).unwrap();
+    let mut checked = [0; 2];
+    for utility in candidates.lines() {
+        let name = utility.trim_start_matches('-');
+        let stops = if name.starts_with("bg-linear-")
+            || name.starts_with("bg-conic-")
+            || matches!(name, "bg-radial" | "bg-conic")
+        {
+            "from-red-500 to-blue-500"
+        } else if name
+            .strip_prefix("mask-linear-")
+            .is_some_and(|v| v.parse::<u16>().is_ok())
+        {
+            "mask-linear-from-0% mask-linear-to-100%"
+        } else if name
+            .strip_prefix("mask-conic-")
+            .is_some_and(|v| v.parse::<u16>().is_ok())
+        {
+            "mask-conic-from-0% mask-conic-to-100%"
+        } else {
+            continue;
+        };
+        let classes = format!("{utility} {stops}");
+        let mut d = doc();
+        d.nodes[4].1 = &classes;
+        let states = cascade(&engine, &d, &Env::default());
+        let x = &states[3].extras;
+        if name.starts_with("bg-") {
+            assert!(
+                x.background_images
+                    .as_ref()
+                    .is_some_and(|images| images
+                        .iter()
+                        .any(|g| g.background.live_stops().len() >= 2)),
+                "{classes}"
+            );
+            checked[0] += 1;
+        } else {
+            assert!(
+                x.resolve_mask_stack()
+                    .is_some_and(|mask| mask.layers.iter().any(|g| match g {
+                        PaintLayer::Gradient(bg) => bg
+                            .live_stops()
+                            .windows(2)
+                            .any(|s| s[0].color.a != s[1].color.a),
+                        _ => false,
+                    })),
+                "{classes}"
+            );
+            checked[1] += 1;
+        }
+    }
+    assert_eq!(checked, [58, 36]);
+}
+
+#[test]
+fn tailwind_sizing_and_text_resets() {
+    let engine = Engine::compile(&std::fs::read_to_string(fixture().join("flat.css")).unwrap());
+    for classes in [
+        "h-lh min-h-lh max-h-lh leading-6 line-clamp-none normal-nums",
+        "block-lh min-block-lh max-block-lh leading-6 line-clamp-none normal-nums",
+    ] {
+        let mut d = doc();
+        d.nodes[4].1 = classes;
+        let states = cascade(&engine, &d, &Env::default());
+        let item = &states[3].base;
+        assert_eq!(item.size.height, Some(gpui::px(24.).into()));
+        assert_eq!(item.min_size.height, item.size.height);
+        assert_eq!(item.max_size.height, item.size.height);
+        assert_eq!(item.text.line_clamp, Some(0));
+    }
+}
+
+#[test]
 fn negative_tailwind_positions_use_integer_calculations() {
     use gpui::GridPlacement::Line;
     let engine = Engine::compile(&std::fs::read_to_string(fixture().join("flat.css")).unwrap());

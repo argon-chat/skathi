@@ -1317,7 +1317,22 @@ fn channel(
                 let color = paint_channels(later);
                 (color != 0 && color & paint_channels(name) != 0)
                     || overlaps_shorthand(name, later)
-                    || (matches!(later, "display" | "order" | "z-index") && name == later)
+                    || (matches!(
+                        later,
+                        "display"
+                            | "order"
+                            | "z-index"
+                            | "color"
+                            | "font-variation-settings"
+                            | "line-height"
+                    ) && name == later)
+                    || (matches!(later, "line-clamp" | "-webkit-line-clamp")
+                        && matches!(name.as_str(), "line-clamp" | "-webkit-line-clamp"))
+                    || (matches!(later, "font-feature-settings" | "font-variant-numeric")
+                        && matches!(
+                            name.as_str(),
+                            "font-feature-settings" | "font-variant-numeric"
+                        ))
                     || (grid_lines(later) & grid_lines(name) != 0)
                     || (matches!(later, "text-decoration" | "text-decoration-color")
                         && matches!(name.as_str(), "text-decoration" | "text-decoration-color"))
@@ -1609,7 +1624,7 @@ thread_local! {
     /// While an element computes: what `currentColor` stands for inside a colour function — the
     /// parent's colour in `color` itself, the element's own everywhere else — and whether a
     /// declaration read it.
-    static CURRENT_COLOR: std::cell::Cell<Option<(Hsla, Hsla)>> = const { std::cell::Cell::new(None) };
+    static CURRENT_COLOR: std::cell::Cell<Option<(Option<Hsla>, Hsla)>> = const { std::cell::Cell::new(None) };
     static CURRENT_COLOR_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1617,12 +1632,12 @@ thread_local! {
 /// computed `color`; [`CurrentColorScope::read`] says whether a second pass with the real one is
 /// needed.
 pub(crate) struct CurrentColorScope {
-    outer: Option<(Hsla, Hsla)>,
+    outer: Option<(Option<Hsla>, Hsla)>,
     outer_read: bool,
 }
 
 impl CurrentColorScope {
-    pub(crate) fn enter(parent: Hsla, own: Hsla) -> Self {
+    pub(crate) fn enter(parent: Option<Hsla>, own: Hsla) -> Self {
         Self {
             outer: CURRENT_COLOR.with(|c| c.replace(Some((parent, own)))),
             outer_read: CURRENT_COLOR_READ.with(|r| r.replace(false)),
@@ -1662,7 +1677,11 @@ fn current_color_substituted(name: &str, value: &str) -> Option<String> {
     }
     let (parent, own) = CURRENT_COLOR.with(std::cell::Cell::get)?;
     CURRENT_COLOR_READ.with(|r| r.set(true));
-    let c = gpui::Rgba::from(if name == "color" { parent } else { own });
+    let c = gpui::Rgba::from(if name == "color" {
+        parent.unwrap_or_else(gpui::black)
+    } else {
+        own
+    });
     // `rgb()` clips at SDR white; a colour above it keeps its light into the mix.
     let literal = if c.r.max(c.g).max(c.b) > 1.0 {
         format!("color(srgb {} {} {} / {})", c.r, c.g, c.b, c.a)
@@ -2097,7 +2116,7 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
         Some(Property::Custom(c))
             if name == "scrollbar-color" && mentions_current_color(&c.value) =>
         {
-            let _scope = CurrentColorScope::enter(gpui::black(), gpui::black());
+            let _scope = CurrentColorScope::enter(None, gpui::black());
             let mut x = Extras::default();
             apply_dynamic(
                 name,
@@ -2875,6 +2894,76 @@ fn length_value_px(v: &LengthValue) -> Option<f32> {
     }
 }
 
+/// Inherited inputs for sizing in line heights. A unitless multiplier follows the child's font size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LineBasis {
+    height: Option<DefiniteLength>,
+    metrics: gpui::LineMetrics,
+    adjust: gpui::FontSizeAdjust,
+}
+
+impl LineBasis {
+    pub(crate) fn refine(self, text: &gpui::TextStyleRefinement) -> Self {
+        Self {
+            height: text.line_height.or(self.height),
+            metrics: text.line_metrics.unwrap_or(self.metrics),
+            adjust: text.font_size_adjust.unwrap_or(self.adjust),
+        }
+    }
+
+    fn pixels(self) -> f32 {
+        let size = em_basis();
+        if let Some(height) = self.height.filter(|h| *h != gpui::line_height_normal()) {
+            return height.to_pixels(px(size).into(), px(rem_basis())).into();
+        }
+        FONT_FACE
+            .with(|face| {
+                let face = face.borrow();
+                let font = face.as_ref()?;
+                NORMAL_LINE_HEIGHT.with(|source| {
+                    source
+                        .borrow()
+                        .as_ref()
+                        .map(|f| f(font, size, self.metrics, self.adjust))
+                })
+            })
+            .unwrap_or(1.2 * size)
+    }
+}
+
+type NormalLineHeight = dyn Fn(&gpui::Font, f32, gpui::LineMetrics, gpui::FontSizeAdjust) -> f32;
+thread_local! {
+    static NORMAL_LINE_HEIGHT: std::cell::RefCell<Option<Box<NormalLineHeight>>> = const { std::cell::RefCell::new(None) };
+    static LINE_BASIS: std::cell::Cell<LineBasis> = std::cell::Cell::default();
+}
+
+/// Installs the host's line-height measurement for CSS normal.
+pub fn set_normal_line_height_source(
+    source: impl Fn(&gpui::Font, f32, gpui::LineMetrics, gpui::FontSizeAdjust) -> f32 + 'static,
+) {
+    NORMAL_LINE_HEIGHT.with(|slot| *slot.borrow_mut() = Some(Box::new(source)));
+    FONT_METRIC_GENERATION.with(|generation| generation.set(generation.get().wrapping_add(1)));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_normal_line_height_source() {
+    NORMAL_LINE_HEIGHT.with(|slot| *slot.borrow_mut() = None);
+    FONT_METRIC_GENERATION.with(|generation| generation.set(generation.get().wrapping_add(1)));
+}
+
+pub(crate) struct LineScope(LineBasis);
+
+impl LineScope {
+    pub(crate) fn enter(line: LineBasis) -> Self {
+        Self(LINE_BASIS.replace(line))
+    }
+}
+impl Drop for LineScope {
+    fn drop(&mut self) {
+        LINE_BASIS.set(self.0);
+    }
+}
+
 // CSS Values 4's fallback when the host cannot measure a font.
 const HALF_EM: f32 = 0.5;
 
@@ -3248,6 +3337,9 @@ pub(crate) fn lp_definite(lp: &LengthPercentage) -> Option<DefiniteLength> {
 
 fn lp_definite_on(lp: &LengthPercentage, axis: Option<u8>) -> Option<DefiniteLength> {
     match lp {
+        DimensionPercentage::Dimension(LengthValue::Lh(n)) if axis.is_some() => {
+            Some(px(n * LINE_BASIS.get().pixels()).into())
+        }
         DimensionPercentage::Dimension(v) => length_value_px(v).map(|p| px(p).into()),
         DimensionPercentage::Percentage(p) => Some(relative(p.0)),
         DimensionPercentage::Calc(c) => match calc_px(c, &lp_leaf_px) {
@@ -6408,9 +6500,10 @@ fn apply_with_interpolation(
         }
         AspectRatio(v) => r.aspect_ratio = Some(aspect_ratio(v.auto, v.ratio.as_ref())),
         Opacity(v) => r.opacity = Some(v.0),
-        // `color: currentColor` IS `color: inherit` — the property resolves against itself — and
-        // inheriting is what not writing the field does.
-        Color(CssColor::CurrentColor) => {}
+        Color(CssColor::CurrentColor) => {
+            note_font_relative();
+            r.text.color = CURRENT_COLOR.get().and_then(|(parent, _)| parent);
+        }
         Color(c) => match color(c) {
             Some(c) => r.text.color = Some(c),
             None => unresolved_color(diagnostics, "color"),
@@ -7614,9 +7707,15 @@ fn apply_with_interpolation(
             {
                 match single_number(&c.value) {
                     Some(n) if n >= 1.0 => r.text.line_clamp = Some(n as usize),
+                    _ if ["none", "unset", "initial"]
+                        .iter()
+                        .any(|v| single_ident_is(&c.value, v)) =>
+                    {
+                        r.text.line_clamp = Some(0);
+                    }
                     _ => unsupported(
                         diagnostics,
-                        "line-clamp: none — cannot undo an earlier clamp",
+                        "line-clamp needs a positive line count or none",
                     ),
                 }
             }
@@ -7738,6 +7837,39 @@ fn apply_with_interpolation(
                         | "font-kerning"
                 ) =>
             {
+                if name.0.as_ref() == "font-feature-settings"
+                    && single_ident_is(&c.value, "inherit")
+                {
+                    note_font_relative();
+                    r.text.font_features =
+                        FONT_FACE.with(|f| f.borrow().as_ref().map(|font| font.features.clone()));
+                    return;
+                }
+                if name.0.as_ref() == "font-variant-numeric" && single_ident_is(&c.value, "normal")
+                {
+                    note_font_relative();
+                    let previous = r.text.font_features.take().or_else(|| {
+                        FONT_FACE
+                            .with(|slot| slot.borrow().as_ref().map(|font| font.features.clone()))
+                    });
+                    if let Some(mut features) = previous {
+                        std::sync::Arc::make_mut(&mut features.0).retain(|(tag, _)| {
+                            !matches!(
+                                tag.as_str(),
+                                "lnum"
+                                    | "onum"
+                                    | "pnum"
+                                    | "tnum"
+                                    | "frac"
+                                    | "afrc"
+                                    | "ordn"
+                                    | "zero"
+                            )
+                        });
+                        r.text.font_features = Some(features);
+                    }
+                    return;
+                }
                 match font_features(&c.value, name.0.as_ref()) {
                     Some(features) if features.0.is_empty() => {}
                     Some(features) => {
@@ -7782,6 +7914,11 @@ fn apply_with_interpolation(
                 if name.0.as_ref() == "font-variation-settings" =>
             {
                 if is_css_wide_keyword(&c.value) {
+                    if single_ident_is(&c.value, "inherit") {
+                        note_font_relative();
+                        r.text.font_variations = FONT_FACE
+                            .with(|f| f.borrow().as_ref().map(|font| font.variations.clone()));
+                    }
                     return;
                 }
                 match value_text(p).and_then(|v| crate::font_variations(&v)) {

@@ -1344,7 +1344,7 @@ const typography = section("Typography and text", [
   nativeSh("line-clamp", "Limits a block's content to a number of lines.", {
     limitations: [
       "No ellipsis is drawn unless `text-overflow: ellipsis` is set too.",
-      "`none` and `0` print an advisory and cannot undo an earlier clamp; put the clamp on a class and remove the class instead.",
+      "Use `none` or `unset` to remove a clamp. A zero line count is invalid.",
     ],
     related: ["text-overflow"],
   }),
@@ -3337,8 +3337,8 @@ const valuesAndUnits = section("Values and units", [
       ["Q", "An absolute length unit: a quarter of a millimeter."],
     ] as const
   ).map(([name, summary]) => unit(name, PART, summary, ABSOLUTE_UNIT)),
-  unit("lh", NO, "A length equal to the element's computed line height.", {
-    limitations: ["Ignored without an advisory."],
+  unit("lh", PART, "A length equal to the element's computed line height.", {
+    limitations: ["Use a single length on width, height, inline-size, block-size or their min/max bounds."],
     related: ["unit-rlh"],
   }),
   unit("rlh", NO, "A length equal to the root element's computed line height.", {

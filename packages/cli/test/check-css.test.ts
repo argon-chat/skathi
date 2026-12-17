@@ -106,6 +106,10 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     expect(code("font-size-adjust", "from-font")).toBeNull();
     expect(code("font-size-adjust", "cap-height 0.7")).toBeNull();
     expect(code("font-size-adjust", "ic-height 1")).toBe("SK4002");
+    expect(code("height", "1lh")).toBeNull();
+    expect(code("-webkit-line-clamp", "unset")).toBeNull();
+    expect(code("line-clamp", "none")).toBeNull();
+    expect(code("line-clamp", "0")).toBe("SK4002");
   });
 
   test("content-sized fields and metric-based block trimming use the native CSS grammar", () => {
