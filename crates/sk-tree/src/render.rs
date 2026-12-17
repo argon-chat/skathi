@@ -4175,6 +4175,8 @@ where
     refine_drawn_states(e.style(), cs, id, now, |key, state| {
         tree::read_tree(|t| crate::live_state::drawn_focus_holds(t, key, state))
     });
+    cs.extras
+        .resolve_lane_templates(e.style(), |message| warn_compat(message, message));
     if e.style().display == Some(gpui::Display::GridLanes)
         && e.style().vn_fit_tolerance.unwrap_or_default() == gpui::FitTolerance::Normal
     {

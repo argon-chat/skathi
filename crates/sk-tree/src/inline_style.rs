@@ -90,7 +90,10 @@ fn valid_name(n: &str) -> bool {
 /// CSS "parse a list of declarations": `;` ends one only outside strings, comments and brackets. A
 /// repeated property keeps its last value and moves there, except that a normal one never overrides an
 /// earlier `!important`.
-pub fn parse_declarations(text: &str) -> Vec<(String, String, bool)> {
+fn parse_declarations(
+    text: &str,
+    mut grid_fallback: impl FnMut(&str, &str, bool),
+) -> Vec<(String, String, bool)> {
     let mut out: Vec<(String, String, bool)> = Vec::new();
     let mut flush = |seg: &str| {
         let Some(colon) = seg.find(':').filter(|&c| c > 0) else {
@@ -114,6 +117,12 @@ pub fn parse_declarations(text: &str) -> Vec<(String, String, bool)> {
         if let Some(at) = out.iter().position(|(n, _, _)| *n == name) {
             if out[at].2 && !important {
                 return;
+            }
+            if matches!(
+                name.as_str(),
+                "grid-template-columns" | "grid-template-rows"
+            ) {
+                grid_fallback(&name, &out[at].1, out[at].2);
             }
             out.remove(at);
         }
@@ -275,7 +284,12 @@ impl Tree {
         if self.node(id).is_none() {
             return;
         }
-        let next = parse_declarations(text);
+        // CSSOM exposes the winner, but an intrinsic auto-repeat can still lose at computed display.
+        let mut fallbacks = Vec::new();
+        let next = parse_declarations(text, |name, value, important| {
+            fallbacks.push((self.intern(name), joined(value, important)));
+        });
+        let previous = self.grid_fallbacks.remove(&id).unwrap_or_default();
         let old = self.style_entries(id);
         let kept = old
             .iter()
@@ -285,9 +299,10 @@ impl Tree {
             .iter()
             .filter(|(n, _, _)| !old.iter().any(|(k, _, _)| k == n))
             .map(|(n, _, _)| n.as_str());
-        let in_place = kept
-            .chain(added)
-            .eq(next.iter().map(|(n, _, _)| n.as_str()));
+        let in_place = previous == fallbacks
+            && kept
+                .chain(added)
+                .eq(next.iter().map(|(n, _, _)| n.as_str()));
         for (k, _, _) in &old {
             if !in_place || !next.iter().any(|(n, _, _)| n == k) {
                 let key = self.intern(k);
@@ -303,6 +318,9 @@ impl Tree {
             }
             let key = self.intern(name);
             self.set_style(id, key, joined(value, *important));
+        }
+        if !fallbacks.is_empty() {
+            self.grid_fallbacks.insert(id, fallbacks);
         }
         self.style_touched(id);
         if as_attribute {
@@ -335,7 +353,7 @@ mod tests {
     use crate::tree;
 
     fn parsed(text: &str) -> Vec<(String, String, bool)> {
-        parse_declarations(text)
+        parse_declarations(text, |_, _, _| {})
     }
     fn d(n: &str, v: &str, i: bool) -> (String, String, bool) {
         (n.into(), v.into(), i)

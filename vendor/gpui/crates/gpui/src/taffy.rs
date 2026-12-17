@@ -1118,10 +1118,7 @@ impl TaffyLayoutEngine {
             }
         }
         let layout = self.taffy.unrounded_layout(parent);
-        let grid = match self.taffy.detailed_layout_info(parent) {
-            DetailedLayoutInfo::Grid(grid) => Some(grid),
-            _ => None,
-        };
+        let info = self.taffy.detailed_layout_info(parent);
         let (w, h) = if absolute {
             let rtl = self.taffy.style(parent).ok()?.direction.is_rtl();
             let padding = TaffyRect {
@@ -1132,18 +1129,27 @@ impl TaffyLayoutEngine {
                 top: layout.border.top,
                 bottom: layout.size.height - layout.border.bottom - layout.scrollbar_size.height,
             };
-            let area = if let Some(grid) = grid {
-                grid.resolve_absolute_grid_area(
+            let direction = self.taffy.style(parent).ok()?.direction;
+            let area = match info {
+                DetailedLayoutInfo::Grid(grid) => grid.resolve_absolute_grid_area(
                     child.grid_row.clone(),
                     child.grid_column.clone(),
-                    self.taffy.style(parent).ok()?.direction,
+                    direction,
                     padding,
-                )
-            } else {
-                padding
+                ),
+                DetailedLayoutInfo::GridLanes(lanes) => lanes.resolve_absolute_grid_area(
+                    child.grid_row.clone(),
+                    child.grid_column.clone(),
+                    direction,
+                    padding,
+                ),
+                _ => padding,
             };
             (area.right - area.left, area.bottom - area.top)
-        } else if let Some(grid) = grid {
+        } else if matches!(
+            info,
+            DetailedLayoutInfo::Grid(_) | DetailedLayoutInfo::GridLanes(_)
+        ) {
             // Taffy stores grid areas in the source order of its visible, in-flow children.
             let index = self
                 .taffy
@@ -1154,8 +1160,25 @@ impl TaffyLayoutEngine {
                     })
                 })
                 .position(|id| id == node)?;
-            let (_, area) = grid.item_grid_area(index)?;
-            (area.width, area.height)
+            match info {
+                DetailedLayoutInfo::Grid(grid) => {
+                    let (_, area) = grid.item_grid_area(index)?;
+                    (area.width, area.height)
+                }
+                DetailedLayoutInfo::GridLanes(lanes) => {
+                    let item = lanes.items.get(index)?;
+                    let first = lanes.tracks.positions.get(item.start as usize - 1)?;
+                    let last = lanes.tracks.positions.get(item.end as usize - 2)?;
+                    let span = first.end.max(last.end) - first.start.min(last.start);
+                    // The stacking axis has no tracks and supplies no definite percentage basis.
+                    if lanes.columns().is_some() {
+                        (span, 0.)
+                    } else {
+                        (0., span)
+                    }
+                }
+                _ => return None,
+            }
         } else {
             (
                 layout.content_box_width() - layout.scrollbar_size.width,
@@ -2613,6 +2636,47 @@ mod tests {
         assert!(
             node_counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{node_counts:?}"
+        );
+    }
+
+    #[test]
+    fn percentage_basis_uses_the_lane_span_and_absolute_area() {
+        use taffy::prelude::TaffyMaxContent;
+        let mut engine = TaffyLayoutEngine::new();
+        let mut make =
+            |style, children: &[LayoutId]| engine.request_layout(style, Pixels(16.), 2., children);
+        let child = make(Style::default(), &[]);
+        let mut placed = Style::default();
+        placed.grid_location.get_or_insert_default().column =
+            crate::GridPlacement::Line(2)..crate::GridPlacement::Line(3);
+        placed.position = crate::Position::Absolute;
+        let abs = make(placed, &[]);
+        let parent = make(
+            Style {
+                display: Display::GridLanes,
+                size: size(Pixels(210.).into(), Pixels(80.).into()),
+                gap: size(Pixels(10.).into(), Pixels(10.).into()),
+                vn_grid_cols: Some(vec![
+                    crate::GridTrack::fixed(crate::GridTrackSize::Px(100.));
+                    2
+                ]),
+                ..Default::default()
+            },
+            &[child, abs],
+        );
+        engine
+            .taffy
+            .compute_layout(parent.into(), TaffySize::MAX_CONTENT)
+            .unwrap();
+        engine.layout_bounds(child, 2.);
+        engine.layout_bounds(abs, 2.);
+        assert_eq!(
+            engine.percentage_basis(child, 2.),
+            Some(size(Pixels(100.), Pixels(0.)))
+        );
+        assert_eq!(
+            engine.percentage_basis(abs, 2.),
+            Some(size(Pixels(100.), Pixels(80.)))
         );
     }
 

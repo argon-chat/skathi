@@ -241,7 +241,7 @@ pub const CATALOG: &[Entry] = &[
     e("cy", Supported, &["10px", "50%"], &[], ""),
     e("d", Unsupported, &[], &["path(\"M0 0L10 10\")"], ""),
     e("direction", Unsupported, &[], &["rtl"], "Left-to-right text only"),
-    e("display", Partial, &["flex", "grid", "grid-lanes", "inline-grid-lanes"], &[], "No line boxes; `contents` and the table values lay out as `block`"),
+    e("display", Partial, &["flex", "grid", "grid-lanes", "inline-grid-lanes", "block grid-lanes", "inline grid-lanes"], &[], "No line boxes; `contents` and the table values lay out as `block`"),
     e("dominant-baseline", Unsupported, &[], &["middle"], ""),
     e("dynamic-range-limit", Partial, &["standard", "no-limit", "dynamic-range-limit-mix(standard 30%, no-limit 70%)"], &[], "Bounds page colors above SDR white and `<sk-surface>` frames; images, effects and inline SVG not painted with `currentColor` stay at SDR white"),
     e("effect-quality", Supported, &["auto", "full", "reduced", "minimal"], &[], "Local quality for a shader declaring [SkQuality]"),

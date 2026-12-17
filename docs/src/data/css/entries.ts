@@ -599,6 +599,8 @@ const layout = section("Layout", [
       v("grid", OK),
       v("grid-lanes", OK, "Experimental. Each item stacks in the shortest available lane."),
       v("inline-grid-lanes", PART, "Experimental. " + INLINE_DISPLAY_NOTE),
+      v("block grid-lanes", OK, "Equivalent to grid-lanes."),
+      v("inline grid-lanes", PART, "Equivalent to inline-grid-lanes. " + INLINE_DISPLAY_NOTE),
       v("none", OK),
       v(
         "flow-root",

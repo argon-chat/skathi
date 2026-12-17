@@ -476,6 +476,22 @@ fn declaration(
     }
     above_white(base, value, at, out);
     let style = context.refinement.as_deref();
+    if matches!(base, "grid-template-columns" | "grid-template-rows")
+        && !style.is_some_and(|s| s.display == Some(gpui::Display::GridLanes))
+    {
+        let inline = crate::parse_inline_style(&format!("{base}:{value}"), &mut Vec::new());
+        inline
+            .extras
+            .resolve_lane_templates(&mut Default::default(), |msg| {
+                emit(
+                    out,
+                    at,
+                    "SK4002",
+                    msg,
+                    "Use fixed auto-repeat tracks for an ordinary grid.",
+                )
+            });
+    }
     let feature = match base {
         "mix-blend-mode" if lower == "plus-lighter" && !targets.snapshots => {
             emit(
@@ -613,6 +629,24 @@ mod tests {
             tailwind: false,
         });
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn intrinsic_auto_repeat_requires_a_lane_container() {
+        for display in ["grid", "grid-lanes", "block grid-lanes"] {
+            let findings = inspect(&Block {
+                nodes: vec![
+                    decl("display", display, 0),
+                    decl("grid-template-columns", "repeat(auto-fill,auto)", 12),
+                ],
+                tag: None,
+                tailwind: false,
+            });
+            assert_eq!(
+                findings.iter().any(|d| d.start == 12 && d.code == "SK4002"),
+                display == "grid"
+            );
+        }
     }
 
     #[test]

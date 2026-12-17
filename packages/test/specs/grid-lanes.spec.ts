@@ -45,6 +45,38 @@ async function computed(...names: string[]) {
   ) as string[];
 }
 
+test("ordinary grid ignores an intrinsic auto-repeat and keeps its earlier template", async () => {
+  const css = "display:grid;grid-template-columns:repeat(3,60px);grid-template-columns:repeat(auto-fill,auto)";
+  expect(await layout(css, [10, 10, 10])).toEqual([
+    [0, 0, 60, 10],
+    [60, 0, 60, 10],
+    [120, 0, 60, 10],
+  ]);
+  await app.eval('document.getElementById("lanes").style.width = "240px"');
+  expect((await boxes()).map(([x]) => x)).toEqual([0, 60, 120]);
+  await app.eval('document.getElementById("lanes").style.removeProperty("grid-template-columns")');
+  expect((await boxes()).map(([x]) => x)).toEqual([0, 0, 0]);
+});
+
+test("percentage comparisons use each lane's span and absolute area", async () => {
+  expect(
+    await layout("display:block grid-lanes;" + columns + ";height:120px", [
+      "height:20px;width:min(100%,150px)",
+      "height:20px;position:absolute;grid-column:2/3;top:10px;left:0;width:min(100%,150px)",
+      "height:20px;grid-column:span 2;width:min(100%,150px)",
+    ]),
+  ).toEqual([
+    [0, 0, 100, 20],
+    [110, 10, 100, 20],
+    [0, 30, 150, 20],
+  ]);
+  expect(
+    await layout("display:inline grid-lanes;grid-template-rows:30px 40px;gap:10px;height:80px", [
+      "width:20px;height:min(100%,50px)",
+    ]),
+  ).toEqual([[0, 0, 20, 30]]);
+});
+
 test("shortest column, gaps, spanning and explicit placement react to a height change", async () => {
   expect(await layout(columns, [60, 20, 10, "grid-column:span 2;height:20px", "grid-column:2;height:10px"])).toEqual([
     [0, 0, 100, 60],

@@ -400,6 +400,7 @@ pub struct Tree {
     prop_writes: u32,
     dirty_all: bool,
     inline_dirty_nodes: Vec<u32>,
+    pub(crate) grid_fallbacks: HashMap<u32, Vec<(u32, String)>>,
     style_flushed: bool,
     /// An inline `style` has used a `cq*` unit (sticky): the cascade then tracks query containers
     /// whatever the sheet says.
@@ -988,6 +989,7 @@ impl Tree {
             return;
         };
         self.details.forget(id);
+        self.grid_fallbacks.remove(&id);
         self.style_nodes.remove(&id);
         self.viewport_inline.remove(&id);
         self.viewport_styles.remove(&id);
@@ -1031,7 +1033,24 @@ impl Tree {
         self.free.append(&mut self.freed);
     }
 
+    fn inline_body(&self, id: u32, node: &Node) -> String {
+        self.grid_fallbacks
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .chain(&node.style)
+            .map(|(k, v)| format!("{}: {}", self.name(*k), v))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     pub fn set_style(&mut self, id: u32, key: u32, value: String) {
+        if let Some(fallbacks) = self.grid_fallbacks.get_mut(&id) {
+            fallbacks.retain(|(k, _)| *k != key);
+            if fallbacks.is_empty() {
+                self.grid_fallbacks.remove(&id);
+            }
+        }
         if let Some(n) = self.node_mut(id) {
             if value.is_empty() {
                 n.style.retain(|(k, _)| *k != key);
@@ -1671,12 +1690,7 @@ impl Tree {
         let n = self.node(self.root)?;
         let parsed;
         let inline: Option<&sk_css::InlineStyle> = if n.inline_dirty {
-            let body = n
-                .style
-                .iter()
-                .map(|(k, v)| format!("{}: {}", self.name(*k), v))
-                .collect::<Vec<_>>()
-                .join("; ");
+            let body = self.inline_body(self.root, n);
             parsed = (!body.is_empty())
                 .then(|| sk_css::parse_inline_style(&body, &mut Vec::new()))
                 .filter(|s| !s.is_empty());
@@ -1921,14 +1935,7 @@ impl Tree {
             if !self.node(id).is_some_and(|n| n.inline_dirty) {
                 continue; // freed, or already re-parsed (the list can repeat).
             }
-            let body = {
-                let n = self.node(id).unwrap();
-                n.style
-                    .iter()
-                    .map(|(k, v)| format!("{}: {}", self.name(*k), v))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            };
+            let body = self.inline_body(id, self.node(id).unwrap());
             let mut diags = Vec::new();
             let (parsed, viewport) = if body.is_empty() {
                 (None, false)
