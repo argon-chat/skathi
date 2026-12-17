@@ -5802,7 +5802,27 @@ fn apply_with_interpolation(
     methods: &[Option<interpolation::Method>],
 ) {
     use Property::*;
-    if !matches!(p, Unparsed(_)) {
+    if matches!(
+        p,
+        Border(_)
+            | BorderColor(_)
+            | BorderTop(_)
+            | BorderRight(_)
+            | BorderBottom(_)
+            | BorderLeft(_)
+            | BorderTopColor(_)
+            | BorderRightColor(_)
+            | BorderBottomColor(_)
+            | BorderLeftColor(_)
+            | BorderBlockStartColor(_)
+            | BorderBlockEndColor(_)
+            | BorderInlineStartColor(_)
+            | BorderInlineEndColor(_)
+            | Background(_)
+            | BackgroundColor(_)
+            | Outline(_)
+            | OutlineColor(_)
+    ) {
         set_paint_inheritance(r, paint_channels(p.property_id().name()), false);
     }
     match p {

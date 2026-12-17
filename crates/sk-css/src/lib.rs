@@ -2627,6 +2627,16 @@ impl Engine {
         inline_transitions: Option<&Rc<Vec<TransitionSpec>>>,
         env: &Env,
     ) -> ComputedStates {
+        if inline.is_none() && inline_transitions.is_none() {
+            return self.compute_node(
+                node,
+                None,
+                &Rc::new(Vars::default()),
+                None,
+                env,
+                &mut Vec::new(),
+            );
+        }
         self.compute_full(node, inline, inline_transitions, Extras::default(), env)
     }
 
@@ -2856,7 +2866,7 @@ impl Engine {
             custom_dependencies.extend(live_deps);
         }
         let has_starting = !starting && matched.iter().any(|rule| rule.starting);
-        if !starting {
+        if has_starting {
             matched.retain(|rule| !rule.starting);
         }
         let index_of = |r: &RuleEntry| r.index;
