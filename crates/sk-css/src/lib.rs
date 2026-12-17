@@ -92,8 +92,8 @@ pub use mapper::{
     viewport_basis, BackgroundLayer, BackgroundSize, BackgroundUrl, CurrentColorTargets, Decls,
     Extras, FontRelativeMetrics, InlineMotion, InlinePriority, InlineStyle, ListMarker, MaskBox,
     MaskClips, MaskCompositing, MaskImages, MaskLayer, MaskPatch, MaskStack, ObjectFit,
-    OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarWidth, SvgPaint, TextFill,
-    TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign, WhiteSpaceMode,
+    OverscrollBehavior, PaintLayer, RadiusInherit, ScrollbarGutter, ScrollbarWidth, SvgPaint,
+    TextFill, TextTransform, TileLength, TouchAction, UserSelect, VerticalAlign, WhiteSpaceMode,
     WindowControl, WindowDrag, INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{

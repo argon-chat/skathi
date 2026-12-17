@@ -440,6 +440,22 @@ fn bare_pseudo_parts_do_not_share_ineligible_styles() {
 }
 
 #[test]
+fn trail_layout_extras() {
+    for args in [&["--page"][..], &["--page", "--nested"]] {
+        let engine = Engine::compile(&generate(args));
+        let mut d = doc();
+        d.nodes[2].1 = "overflow-auto scrollbar-gutter-both outline-2 -outline-offset-2";
+        let states = cascade(&engine, &d, &Env::default());
+        let state = &states[1];
+        assert_eq!(
+            state.extras.scrollbar_gutter,
+            Some(crate::ScrollbarGutter::Both)
+        );
+        assert_eq!(state.base.vn_outline.unwrap().offset, gpui::px(-2.));
+    }
+}
+
+#[test]
 fn trail_lines() {
     use gpui::{BorderStyle as B, DecorationStyle as D};
     for args in [&["--page"][..], &["--page", "--nested"]] {

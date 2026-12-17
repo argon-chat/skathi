@@ -47,12 +47,10 @@ min-block-size 1 44fc9bb70052c4b2
 min-height 1 e0a3de9dd01b6394
 mix-blend-mode 16 5ca371f9342153e5
 order 12 cd219ff2a20d11c6
-outline-offset 5 51a9566b98c8f9ba
 perspective 6 6bb753dd2135150e
 perspective-origin 9 cdc85f31347d3fd5
 resize 4 5f1a3f8e5cd83696
 scale 1 a384d8879dbb796f
-scrollbar-gutter 3 2d1d6482da5fea52
 table-layout 2 3aca29b8703f8312
 transform 2 3e1c3e92daec3766
 transform-box 5 fda6417bae73507a

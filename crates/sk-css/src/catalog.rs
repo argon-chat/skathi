@@ -476,7 +476,7 @@ pub const CATALOG: &[Entry] = &[
     e("scroll-snap-stop", Supported, &["normal", "always"], &[], ""),
     e("scroll-snap-type", Supported, &["none", "x mandatory", "both proximity"], &[], ""),
     e("scrollbar-color", Supported, &["auto", "red blue"], &[], ""),
-    e("scrollbar-gutter", Unsupported, &[], &["stable"], ""),
+    e("scrollbar-gutter", Supported, &["auto", "stable", "stable both-edges"], &[], ""),
     e("scrollbar-width", Supported, &["none", "thin"], &[], ""),
     e("shape-rendering", Supported, &["auto", "crispEdges"], &[], ""),
     e("stop-color", Supported, &["red", "currentColor"], &[], ""),

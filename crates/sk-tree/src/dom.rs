@@ -430,9 +430,12 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 _ => format!("{x} {y}"),
             }
         }
-        // `auto` is the CSS initial value AND an exact description of what we do: gpui's scrollbars
-        // are overlays, so no gutter is ever reserved and none can be. (Reka's scroll lock reads it.)
-        "scrollbar-gutter" => "auto".into(),
+        "scrollbar-gutter" => match cs.extras.scrollbar_gutter {
+            Some(sk_css::ScrollbarGutter::Stable) => "stable",
+            Some(sk_css::ScrollbarGutter::Both) => "stable both-edges",
+            _ => "auto",
+        }
+        .into(),
         "content-visibility" => if overlay
             .as_ref()
             .and_then(|style| style.vn_content_hidden)

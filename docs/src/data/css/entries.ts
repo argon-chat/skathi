@@ -2259,7 +2259,10 @@ const scrolling = section("Scrolling", [
   nativeProp("scrollbar-color", "Sets the colors of an element's scrollbar thumb and track.", {
     related: ["scrollbar-width"],
   }),
-  prop("scrollbar-gutter", NO, "Reserves space for a scrollbar so the layout does not shift when it appears.", {
+  prop("scrollbar-gutter", OK, "Reserves space for a scrollbar so the layout does not shift when it appears.", {
+    notes: [
+      "`stable` reserves the track width even before the box overflows. Add `both-edges` for equal space on both sides. `scrollbar-width: none` reserves no space.",
+    ],
     related: ["scrollbar-width"],
   }),
   pe("::-webkit-scrollbar", NO, "Styles a scrollbar and its parts in WebKit and Blink browsers.", {

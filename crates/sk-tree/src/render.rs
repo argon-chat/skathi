@@ -2591,6 +2591,14 @@ fn build_node<V: 'static>(
                     style.size.width.get_or_insert(full);
                     style.size.height.get_or_insert(full);
                 }
+                if extras.scrollbar_gutter.is_some() {
+                    crate::scroll::reserve_gutter(
+                        d.style(),
+                        &extras,
+                        id == root,
+                        window.rem_size(),
+                    );
+                }
                 // `overflow: scroll|auto` on either axis, read off the final style so the root's
                 // viewport default counts. `track_scroll` supplies an offset that outlives the frame
                 // and makes gpui insert the hitbox and wheel listener that move it.

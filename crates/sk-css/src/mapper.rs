@@ -203,6 +203,7 @@ pub struct Extras {
     pub blur: Option<f32>,
     pub filter_url: Option<Rc<str>>,
     pub scrollbar_width: Option<ScrollbarWidth>,
+    pub scrollbar_gutter: Option<ScrollbarGutter>,
     pub scrollbar_color: Option<(gpui::Hsla, gpui::Hsla)>,
     pub overscroll_x: Option<OverscrollBehavior>,
     pub overscroll_y: Option<OverscrollBehavior>,
@@ -339,6 +340,13 @@ pub struct MaskStack {
     pub groups: Vec<MaskLayer>,
     pub layers: Vec<PaintLayer>,
     pub luminance: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollbarGutter {
+    Auto,
+    Stable,
+    Both,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -880,6 +888,9 @@ impl Extras {
         }
         self.decoration.refine(&other.decoration);
         self.outline.refine(&other.outline);
+        if other.scrollbar_gutter.is_some() {
+            self.scrollbar_gutter = other.scrollbar_gutter;
+        }
         if other.scrollbar_width.is_some() {
             self.scrollbar_width = other.scrollbar_width;
         }
@@ -5200,6 +5211,12 @@ fn font_features(
     Some(gpui::FontFeatures(std::sync::Arc::new(pairs)))
 }
 
+fn offset_px(p: &Property, value: &lightningcss::properties::custom::TokenList<'_>) -> Option<f32> {
+    use lightningcss::traits::Parse;
+    single_length_px(value)
+        .or_else(|| css_length_px(&CssLength::parse_string(&value_text(p)?).ok()?))
+}
+
 fn single_length_px(value: &lightningcss::properties::custom::TokenList<'_>) -> Option<f32> {
     use lightningcss::properties::custom::{Token, TokenOrValue};
     let mut found = None;
@@ -5374,6 +5391,30 @@ fn window_drag(
             );
             None
         }
+    }
+}
+
+fn scrollbar_gutter(
+    value: &lightningcss::properties::custom::TokenList,
+) -> Option<ScrollbarGutter> {
+    use lightningcss::properties::custom::{Token, TokenOrValue};
+    let mut keywords = value.0.iter().filter_map(|t| match t {
+        TokenOrValue::Token(Token::WhiteSpace(_)) => None,
+        TokenOrValue::Token(Token::Ident(id)) => Some(id.as_ref().to_ascii_lowercase()),
+        _ => Some(String::new()),
+    });
+    let first = keywords.next()?;
+    let second = keywords.next();
+    if keywords.next().is_some() {
+        return None;
+    }
+    match (first.as_str(), second.as_deref()) {
+        ("auto" | "initial" | "unset", None) => Some(ScrollbarGutter::Auto),
+        ("stable", None) => Some(ScrollbarGutter::Stable),
+        ("stable", Some("both-edges")) | ("both-edges", Some("stable")) => {
+            Some(ScrollbarGutter::Both)
+        }
+        _ => None,
     }
 }
 
@@ -7205,7 +7246,7 @@ fn apply_with_interpolation(
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if name.0.as_ref() == "outline-offset" =>
             {
-                match single_length_px(&c.value) {
+                match offset_px(p, &c.value) {
                     Some(v) => {
                         outline_mut(r).offset = px(v);
                         x.outline.offset = Some(v);
@@ -7380,10 +7421,7 @@ fn apply_with_interpolation(
                 if single_ident_is(&c.value, "auto") {
                     x.underline_offset = Some(0.);
                 } else if is_css_wide_keyword(&c.value) {
-                } else if let Some(offset) = single_length_px(&c.value).or_else(|| {
-                    use lightningcss::traits::Parse;
-                    css_length_px(&CssLength::parse_string(&value_text(p)?).ok()?)
-                }) {
+                } else if let Some(offset) = offset_px(p, &c.value) {
                     x.underline_offset = Some(offset);
                     if let Some(u) = r.text.underline.as_mut() {
                         u.offset = px(offset);
@@ -7574,6 +7612,18 @@ fn apply_with_interpolation(
                 if let Some((paint, size)) = contain(&c.value, diagnostics) {
                     x.contain_paint = Some(paint);
                     x.contain_size = Some(size);
+                }
+            }
+            lightningcss::properties::custom::CustomPropertyName::Unknown(name)
+                if name.0.as_ref() == "scrollbar-gutter" =>
+            {
+                if let Some(gutter) = scrollbar_gutter(&c.value) {
+                    x.scrollbar_gutter = Some(gutter);
+                } else {
+                    unsupported(
+                        diagnostics,
+                        "scrollbar-gutter (expected auto, stable or stable both-edges)",
+                    );
                 }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
