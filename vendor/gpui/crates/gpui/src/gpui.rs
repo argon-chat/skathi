@@ -87,6 +87,7 @@ mod hot_reload;
     test,
     target_os = "windows",
     target_os = "linux",
+    target_os = "macos",
     target_family = "wasm",
     feature = "test-support"
 ))]
