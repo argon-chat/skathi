@@ -550,16 +550,26 @@ describe.if(RUNS)("the draw template", () => {
     await line(300, 500, 400, 500);
     await attrIs("strokes", "0");
     const fitSeconds = 3;
-    await app.eval(`{
-      const start = performance.now();
-      globalThis.__fitElapsed = 0;
-      window.__draw.play({fitTo: ${fitSeconds}, hideUi: true}).then(() => globalThis.__fitElapsed = performance.now() - start);
-    }`);
-    const elapsed = await until(
-      async () => Number(await app.eval("globalThis.__fitElapsed || 0")),
-      (v) => v > 0,
-    );
-    expect(Math.abs(elapsed - fitSeconds * 1000)).toBeLessThan(500);
+    const target = fitSeconds * 1000;
+    // Keep real animation frames, but give playback frames immediately before and at the deadline.
+    try {
+      await app.eval(`{
+        const start = Math.ceil(performance.now());
+        let elapsed = 0;
+        performance.now = () => start + elapsed;
+        globalThis.__fitEnd = -1;
+        window.__draw.play({fitTo: ${fitSeconds}, hideUi: true}).then(() => globalThis.__fitEnd = elapsed);
+        elapsed = ${target - 1};
+        requestAnimationFrame(() => requestAnimationFrame(() => { elapsed = ${target}; }));
+      }`);
+      const end = await until(
+        async () => Number(await app.eval("globalThis.__fitEnd")),
+        (value) => value >= 0,
+      );
+      expect(end).toBe(target);
+    } finally {
+      await app.eval("delete performance.now; delete globalThis.__fitEnd");
+    }
     await attrIs("strokes", "11");
     await press("Escape");
     await app.eval(`window.__draw.seek(${duration * 0.45})`);
