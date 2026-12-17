@@ -1,6 +1,5 @@
-// The WGSL that redjs and the host compile at run time on the WebGPU device, with DXIL built ahead of time next to
-// each file (checked in; see vendor/redjs/redjs/webgpu/src/precompiled.rs for the format). D3D12 runs the DXIL, so
-// these shaders work at a forced shader model without a DXC.
+// Runtime shaders store DXIL in the sk-dxil format from redjs's precompiled.rs, while the fill.wgsl test
+// fixture uses a raw blob. D3D12 runs these shaders at a forced shader model without a DXC.
 //
 //   bun scripts/runtime-shaders.ts            rebuild the .dxil files
 //   bun scripts/runtime-shaders.ts --check    fail if a .dxil differs from a fresh build

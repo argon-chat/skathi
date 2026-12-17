@@ -221,8 +221,8 @@ export async function fetchCompiler(
   if (!asset) {
     if (key === "macos-x64") {
       throw new ShaderCompilerError(
-        `redslangc ${PIN.version} no longer supports Intel macOS. Run sk with arm64 Bun on Apple silicon, ` +
-          "or compile shaders on Windows x64 or Linux x64/arm64.",
+        `redslangc ${PIN.version} has no Intel macOS build. Run the arm64 CLI on an Apple silicon Mac, ` +
+          "compile shaders on Windows x64 or Linux, or point SK_REDSLANGC at a compiler you built.",
       );
     }
     throw new ShaderCompilerError(
