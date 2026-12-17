@@ -591,6 +591,7 @@ struct Renderer {
     height: u32,
     skip_draws: bool,
     present_no_wait: bool,
+    layer_limit_exceeded: bool,
     layers: Vec<Arc<Target>>,
     /// vue-native: per nesting depth, the target a group's prerendered layers
     /// are drawn into together (`Scene::vn_prerendered_layers`), made only
@@ -762,6 +763,7 @@ impl Renderer {
             height: 1,
             skip_draws: false,
             present_no_wait: false,
+            layer_limit_exceeded: false,
             layers: Vec::new(),
             shared_layers: Vec::new(),
             snapshot: None,
@@ -914,6 +916,7 @@ impl Renderer {
         replacement.atlas = self.atlas.clone();
         replacement.skip_draws = true;
         replacement.present_no_wait = self.present_no_wait;
+        replacement.layer_limit_exceeded = self.layer_limit_exceeded;
         replacement.hdr_wanted = self.hdr_wanted;
         replacement.live_headroom = self.live_headroom;
         *self = replacement;
@@ -1111,7 +1114,7 @@ impl Renderer {
                 // Never map that generation again using the preceding frame's fence.
                 //
                 // An error raised before Execute (an effect that does not
-                // compile, layers nested too deep, a missing atlas page) left
+                // compile, a missing atlas page) left
                 // nothing for the GPU to read: the slot's uploads are reusable
                 // under its previous fence, and the next scene may well draw.
                 if self.gpu.submission_failed() {
@@ -1196,7 +1199,22 @@ impl Renderer {
         for capture in &scene.vn_captures {
             depth = depth.max(layer_depth(scene, capture.group as usize, 1)?);
         }
-        trim_scratch(&mut self.layers, depth, &mut self.idle_frames.layers);
+        let exceeded = depth > MAX_LAYER_DEPTH;
+        if exceeded && !self.layer_limit_exceeded {
+            let message = format!(
+                "D3D12 isolated layers exceed the limit of {MAX_LAYER_DEPTH} targets. \
+                 Deeper content paints without its clip or effect. Reduce the nesting of \
+                 clip shapes, masks and fades."
+            );
+            log::warn!("{message}");
+            eprintln!("skathi: {message}");
+        }
+        self.layer_limit_exceeded = exceeded;
+        trim_scratch(
+            &mut self.layers,
+            depth.min(MAX_LAYER_DEPTH),
+            &mut self.idle_frames.layers,
+        );
         let mut shared = shared_depth(scene, 0, 0);
         for capture in &scene.vn_captures {
             shared = shared.max(shared_depth(scene, capture.group as usize, 1));
@@ -1881,11 +1899,12 @@ fn rect_of(bounds: Bounds<DevicePixels>) -> RECT {
     }
 }
 
+fn draw_inline(layer: &VnLayer, depth: usize) -> bool {
+    // A mask needs a second target while the content is still live.
+    depth + usize::from(layer.fill_rule >> 1 != 0) >= MAX_LAYER_DEPTH
+}
+
 fn layer_depth(scene: &Scene, group: usize, depth: usize) -> Result<usize> {
-    ensure!(
-        depth <= MAX_LAYER_DEPTH,
-        "D3D12 isolated layer nesting exceeds {MAX_LAYER_DEPTH}"
-    );
     ensure!(
         group < scene.vn_group_count(),
         "D3D12 isolated layer group is out of range"
@@ -1898,8 +1917,15 @@ fn layer_depth(scene: &Scene, group: usize, depth: usize) -> Result<usize> {
                     .vn_layers
                     .get(index)
                     .context("D3D12 layer index is out of range")?;
+                if layer.snapshot_id().is_some() {
+                    continue;
+                }
+                if draw_inline(layer, depth) {
+                    required = MAX_LAYER_DEPTH + 1;
+                    continue;
+                }
                 // An effect layer that does not read its content draws no group.
-                if layer.group == 0 || layer.snapshot_id().is_some() {
+                if layer.group == 0 {
                     continue;
                 }
                 required = required.max(layer_depth(scene, layer.group as usize, depth + 1)?);
@@ -1916,14 +1942,13 @@ fn layer_depth(scene: &Scene, group: usize, depth: usize) -> Result<usize> {
 /// How many shared target slots drawing `group` at `depth` needs: every set
 /// of the deepest group drawn with prerendered layers (`Encoding::prerender`),
 /// whose slots are `depth * VN_PRERENDER_SETS + set`.
-/// [`layer_depth`] has checked the scene's ranges and nesting.
 fn shared_depth(scene: &Scene, group: usize, depth: usize) -> usize {
-    if depth > MAX_LAYER_DEPTH || group >= scene.vn_group_count() {
+    if depth >= MAX_LAYER_DEPTH || group >= scene.vn_group_count() {
         return 0;
     }
     let prerenders =
         (0..VN_PRERENDER_SETS).any(|set| !scene.vn_prerendered_layers(group, set).is_empty());
-    let mut required = if depth < MAX_LAYER_DEPTH && prerenders {
+    let mut required = if prerenders {
         (depth + 1) * VN_PRERENDER_SETS
     } else {
         0
@@ -1939,6 +1964,7 @@ fn shared_depth(scene: &Scene, group: usize, depth: usize) -> usize {
             // A prerendered group is plain: it holds no layers of its own.
             if layer.group == 0
                 || layer.snapshot_id().is_some()
+                || draw_inline(layer, depth)
                 || scene.vn_layer_prerendered(index).is_some()
             {
                 continue;
@@ -2580,15 +2606,49 @@ impl Encoding<'_> {
         target.to(self.list, SHADER_READ, self.changes);
         Ok(Some(target))
     }
+    // Inline nesting is unbounded. Walk it without growing the call stack or
+    // prerendering over the parent's shared targets for later siblings.
+    fn inline_group(&mut self, group: usize, depth: usize) -> Result<()> {
+        let scene = self.scene;
+        ensure!(
+            group < scene.vn_group_count(),
+            "D3D12 isolated layer group is out of range"
+        );
+        let mut stack = vec![(scene.vn_batches(group), 0..0)];
+        while let Some((batches, layers)) = stack.last_mut() {
+            if let Some(index) = layers.next() {
+                let layer = scene
+                    .vn_layers
+                    .get(index)
+                    .context("D3D12 layer index is out of range")?;
+                if layer.snapshot_id().is_some() || !draw_inline(layer, depth) {
+                    self.layer(index, depth)?;
+                } else if layer.group != 0 {
+                    let child = layer.group as usize;
+                    ensure!(
+                        child < scene.vn_group_count() && stack.len() < scene.vn_group_count(),
+                        "Invalid D3D12 isolated layer group"
+                    );
+                    stack.push((scene.vn_batches(child), 0..0));
+                }
+                continue;
+            }
+            match batches.next() {
+                Some(VnBatch::Primitives(batch)) => self.batch(batch)?,
+                Some(VnBatch::Layers(range)) => *layers = range,
+                None => {
+                    stack.pop();
+                }
+            }
+        }
+        Ok(())
+    }
     fn layer(&mut self, index: usize, depth: usize) -> Result<()> {
         let layer = *self
             .scene
             .vn_layers
             .get(index)
             .context("D3D12 layer index is out of range")?;
-        if let Some(effect) = self.scene.vn_effect_layer(index) {
-            return self.effect_layer(layer.group as usize, effect, depth);
-        }
         if let Some(id) = layer.snapshot_id() {
             let Some(snapshot) = self.vn_snapshots.get(&id).map(|s| s.target.clone()) else {
                 return Ok(());
@@ -2597,10 +2657,15 @@ impl Encoding<'_> {
             retain(&self.retained, snapshot.clone());
             return self.composite(index, layer.flags, &snapshot.sampled(), None);
         }
-        ensure!(
-            depth < MAX_LAYER_DEPTH,
-            "D3D12 isolated layer nesting exceeds {MAX_LAYER_DEPTH}"
-        );
+        if draw_inline(&layer, depth) {
+            if layer.group == 0 {
+                return Ok(());
+            }
+            return self.inline_group(layer.group as usize, depth);
+        }
+        if let Some(effect) = self.scene.vn_effect_layer(index) {
+            return self.effect_layer(layer.group as usize, effect, depth);
+        }
         // The composite covers only `layer.bounds`, inside the enclosing clip;
         // isolated pixels anywhere else can never reach the screen. A backdrop
         // read inside the group samples around its own bounds, so scenes with
@@ -2723,10 +2788,7 @@ impl Encoding<'_> {
         depth: usize,
         clip: RECT,
     ) -> Result<Arc<Target>> {
-        ensure!(
-            depth < MAX_LAYER_DEPTH,
-            "D3D12 isolated layer nesting exceeds {MAX_LAYER_DEPTH}"
-        );
+        debug_assert!(depth < MAX_LAYER_DEPTH);
         while self.layers.len() <= depth {
             self.layers.push(ResizeHeaps::target(
                 self.resize_heaps.as_deref_mut(),
@@ -3413,6 +3475,7 @@ pub struct DirectXRenderer {
     width: u32,
     height: u32,
     present_no_wait: bool,
+    layer_limit_exceeded: bool,
     hdr_wanted: Option<HdrOutput>,
     live_headroom: Option<f32>,
 }
@@ -3432,6 +3495,7 @@ impl DirectXRenderer {
             width: 1,
             height: 1,
             present_no_wait: false,
+            layer_limit_exceeded: false,
             hdr_wanted: None,
             live_headroom: None,
         })
@@ -3447,6 +3511,7 @@ impl DirectXRenderer {
             width: 1,
             height: 1,
             present_no_wait: false,
+            layer_limit_exceeded: false,
             hdr_wanted: None,
             live_headroom: None,
         })
@@ -3508,6 +3573,7 @@ impl DirectXRenderer {
             log::error!("waiting for the GPU before releasing the renderer: {error:#}");
         }
         (self.width, self.height) = (live.width, live.height);
+        self.layer_limit_exceeded = live.layer_limit_exceeded;
         self.hdr_wanted = live.hdr_wanted;
         self.live_headroom = live.live_headroom;
         drop(live);
@@ -3530,6 +3596,7 @@ impl DirectXRenderer {
         live.atlas = self.atlas.clone();
         live.skip_draws = true;
         live.present_no_wait = self.present_no_wait;
+        live.layer_limit_exceeded = self.layer_limit_exceeded;
         live.hdr_wanted = self.hdr_wanted;
         live.live_headroom = self.live_headroom;
         self.live = Some(live);
@@ -3875,7 +3942,10 @@ mod tests {
     }
 
     fn offscreen(width: u32, height: u32) -> Result<Renderer> {
-        let gpu = Device::new()?;
+        offscreen_with_device(Device::new()?, width, height)
+    }
+
+    fn offscreen_with_device(gpu: Arc<Device>, width: u32, height: u32) -> Result<Renderer> {
         Ok(Renderer {
             hwnd: HWND(ptr::null_mut()),
             atlas: Arc::new(Atlas::new(gpu.clone())),
@@ -3893,6 +3963,7 @@ mod tests {
             height,
             skip_draws: false,
             present_no_wait: false,
+            layer_limit_exceeded: false,
             layers: Vec::new(),
             shared_layers: Vec::new(),
             snapshot: None,
@@ -4500,6 +4571,112 @@ mod tests {
             capture: None,
             opacity: Some(VnOpacity { group_id: 0, value }),
         }
+    }
+
+    fn nested_clips(depth: usize) -> Scene {
+        let mut scene = Scene::default();
+        for level in 1..=depth {
+            let width = if level == depth { 8. } else { 16. };
+            scene.vn_push_isolation(VnIsolation {
+                opacity: None,
+                ..fade(0., 0., width, 16., 1.)
+            });
+        }
+        scene.insert_primitive(quad(
+            bounds(0., 0., 16., 16.),
+            rgb(0xff0000),
+            mask(16., 16.),
+        ));
+        for _ in 0..depth {
+            scene.vn_pop_isolation();
+        }
+        scene.finish();
+        scene
+    }
+
+    #[::core::prelude::v1::test]
+    fn native_eighth_clip_is_applied_and_ninth_paints_inline() -> Result<()> {
+        let Ok(gpu) = Device::new() else {
+            eprintln!("Skipping isolated layer test because D3D12 is unavailable");
+            return Ok(());
+        };
+        let mut renderer = offscreen_with_device(gpu, 16, 16)?;
+        let descriptor = DXGI_SWAP_CHAIN_DESC1 {
+            Width: 16,
+            Height: 16,
+            Format: FORMAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: BUFFERS as u32,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            ..Default::default()
+        };
+        // A composition chain can present without attaching a visual to a window.
+        let chain: IDXGISwapChain3 = unsafe {
+            renderer
+                .gpu
+                .dxgi_factory
+                .CreateSwapChainForComposition(&renderer.gpu.queue, &descriptor, None)?
+                .cast()?
+        };
+        renderer.back_buffers = Renderer::buffers(&renderer.gpu, &chain, 16, 16, FORMAT)?;
+        renderer.swap_chain = Some(chain);
+        let transparent = WindowBackgroundAppearance::Transparent;
+        for depth in [9, 128, 8, 9] {
+            let scene = nested_clips(depth);
+            assert!(renderer.draw(&scene, transparent)?);
+            assert_eq!(renderer.layer_limit_exceeded, depth > 8);
+            let image = renderer.render_to_image(&scene, transparent)?;
+            let red = [255, 0, 0, 255];
+            assert_eq!(image.get_pixel(4, 8).0, red);
+            assert_eq!(
+                image.get_pixel(12, 8).0,
+                if depth == 8 { [0; 4] } else { red }
+            );
+            assert!(renderer.layers.len() <= 8);
+            assert!(renderer.shared_layers.len() <= 8 * VN_PRERENDER_SETS);
+        }
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    fn native_inline_mask_leaves_the_last_target_and_shared_siblings_intact() -> Result<()> {
+        let Ok(gpu) = Device::new() else {
+            eprintln!("Skipping mask test because D3D12 is unavailable");
+            return Ok(());
+        };
+        let mut renderer = offscreen_with_device(gpu, 16, 16)?;
+        let mut scene = Scene::default();
+        let area = bounds(0., 0., 16., 16.);
+        let content_mask = mask(16., 16.);
+        for _ in 0..7 {
+            scene.vn_push_isolation(fade(0., 0., 16., 16., 1.));
+        }
+        scene.vn_push_isolation(fade(0., 0., 16., 16., 1.));
+        scene.vn_push_isolation(fade(0., 0., 16., 16., 0.5));
+        scene.insert_primitive(quad(area, rgb(0xff0000), content_mask));
+        scene.vn_pop_isolation();
+        scene.vn_begin_mask(false);
+        scene.insert_primitive(quad(bounds(0., 0., 2., 2.), rgb(0xffffff), content_mask));
+        scene.vn_pop_isolation();
+        scene.vn_push_isolation(fade(8., 0., 8., 16., 1.));
+        scene.insert_primitive(quad(area, rgb(0x0000ff), content_mask));
+        scene.vn_pop_isolation();
+        for _ in 0..7 {
+            scene.vn_pop_isolation();
+        }
+        scene.finish();
+        let image = renderer.render_to_image(&scene, WindowBackgroundAppearance::Transparent)?;
+        assert!(renderer.layer_limit_exceeded);
+        close_channel(image.get_pixel(4, 8).0[0], 128);
+        assert_eq!(image.get_pixel(12, 8).0, [0, 0, 255, 255]);
+        assert_eq!(renderer.layers.len(), 8);
+        assert_eq!(renderer.shared_layers.iter().flatten().count(), 1);
+        Ok(())
     }
 
     /// gpui_wgpu's and gpui_apple's `fades_drawn_in_one_shared_pass_composite_in_paint_order`.
