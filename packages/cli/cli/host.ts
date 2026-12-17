@@ -543,7 +543,6 @@ export function hostCargoArgs(variant: Variant, extra: string[] = [], edition: E
     else args[at + 1] = [args[at + 1], ...extra].join(",");
   }
   const platform = currentPlatform();
-  requireHostArch(platform, process.arch);
   // rust-lld ships with rustc; sk-app/build.rs gives it /OPT:SAFEICF, which link.exe lacks (~5 MB).
   const linker = platform === "windows" ? ["--config", 'target.x86_64-pc-windows-msvc.linker="rust-lld"'] : [];
   return ["build", "--release", "-p", editionPackage(edition), ...hostsFor(platform).cargoTarget, ...linker, ...args];

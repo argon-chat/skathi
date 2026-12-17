@@ -67,9 +67,6 @@ fn main() {
                     .unwrap_or_else(|e| fail(&format!("copying {}: {e}", lib.display())));
                 true
             }
-            None if env::var("TARGET").as_deref() == Ok("x86_64-apple-darwin") => fail(
-                "No prebuilt ThorVG library for Intel Macs. Set SK_THORVG_FROM_SOURCE=1 to build ThorVG from source or use an Apple silicon Mac.",
-            ),
             None => match prebuilt(&out_dir, is_msvc, lib_file) {
                 Ok(linked) => linked,
                 Err(message) => {
@@ -127,6 +124,9 @@ fn prebuilt_key(is_msvc: bool) -> String {
 fn prebuilt(out_dir: &Path, is_msvc: bool, lib_file: &str) -> Result<bool, String> {
     if !default_features() {
         return Ok(false);
+    }
+    if env::var("TARGET").as_deref() == Ok("x86_64-apple-darwin") {
+        fail("No prebuilt ThorVG library for Intel Macs. Set SK_THORVG_FROM_SOURCE=1 to build ThorVG from source or use an Apple silicon Mac.");
     }
     let manifest = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("prebuilt.txt");
     let manifest =
@@ -348,6 +348,9 @@ fn prepare_sources(src: &Path, out: &Path, files: &mut [PathBuf]) {
                     | "vm.cpp"
                     | "ecma-objects.cpp"
                     | "ecma-builtins.cpp"
+                    | "ecma-function-object.cpp"
+                    | "ecma-builtin-array-prototype.cpp"
+                    | "ecma-builtin-helpers-sort.cpp"
                     | "ecma-builtin-helpers.cpp"
                     | "ecma-builtin-string-prototype.cpp"
                     | "ecma-helpers-string.cpp"
@@ -413,6 +416,18 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
                 "return ECMA_IS_VALUE_ERROR (len_number) ? len_number : sk_check_array(*length_p, false);\n} /* ecma_op_object_get_length */",
             );
         }
+        "ecma-function-object.cpp" => replace(
+            "\n  ecma_native_function_t *native_function_p = (ecma_native_function_t *) func_obj_p;",
+            "\n  if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&func_obj_p))) return ECMA_VALUE_ERROR;\n  ecma_native_function_t *native_function_p = (ecma_native_function_t *) func_obj_p;",
+        ),
+        "ecma-builtin-array-prototype.cpp" => replace(
+            "  ECMA_CHECK_STACK_USAGE ();",
+            "  if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&target))) return ECMA_VALUE_ERROR;\n  ECMA_CHECK_STACK_USAGE ();",
+        ),
+        "ecma-builtin-helpers-sort.cpp" => replace(
+            "      compare_value = sort_cb (",
+            "      if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&k))) return ECMA_VALUE_ERROR;\n      compare_value = sort_cb (",
+        ),
         "ecma-builtins.cpp" => {
             replace(
                 "#include \"ecma-builtins.h\"",
@@ -420,7 +435,8 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
             );
             replace(
                 "  ecma_value_t padded_arguments_list_p[3] =",
-                r#"  auto large = [](ecma_value_t value) {
+                r#"  if (ECMA_IS_VALUE_ERROR(sk_native_checkpoint(&func_obj_p))) return ECMA_VALUE_ERROR;
+  auto large = [](ecma_value_t value) {
     if (ecma_is_value_string(value)) return ecma_string_get_size(ecma_get_string_from_value(value)) >= 1024;
     return ecma_is_value_object(value) && ecma_is_typedarray(value)
            && ecma_typedarray_get_length(ecma_get_object_from_value(value)) >= 1024;
@@ -437,29 +453,32 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
             );
         }
         "ecma-builtin-helpers.cpp" => {
-            for (var, ptr) in [("ret_value", "current_p"), ("match_found", "str_current_p")] {
-                let init = format!("uint32_t {var} = UINT32_MAX;");
-                replace(&init, &format!("{init}\n  uint32_t compared = 0;"));
+            for ptr in ["current_p", "str_current_p"] {
                 let compare = format!("if (memcmp ({ptr}, search_str_utf8_p, search_str_size) == 0)");
-                replace(&compare, &format!(r#"if ((compared += search_str_size) >= 65536) {{
-      compared = 0;
-      if (sk_search_expired()) break;
-    }}
-    {compare}"#));
+                replace(&compare, &format!("if (sk_search_expired(search_str_size)) break;\n    {compare}"));
             }
         }
-        "ecma-builtin-string-prototype.cpp" => replace(
-            "  JMEM_DEFINE_LOCAL_ARRAY (str_buffer, total_size, lit_utf8_byte_t);",
-            "  if (total_size > skHeapLimit) return sk_reject_allocation();\n  JMEM_DEFINE_LOCAL_ARRAY (str_buffer, total_size, lit_utf8_byte_t);",
-        ),
+        "ecma-builtin-string-prototype.cpp" => {
+            replace(
+                "  JMEM_DEFINE_LOCAL_ARRAY (str_buffer, total_size, lit_utf8_byte_t);",
+                "  if (total_size > skHeapLimit) return sk_reject_allocation();\n  JMEM_DEFINE_LOCAL_ARRAY (str_buffer, total_size, lit_utf8_byte_t);",
+            );
+            for (head, size) in [
+                ("while (current_p < compare_end_p)\n  {", "separator_size"),
+                ("while (curr_p <= loop_end_p)\n    {", "search_size"),
+            ] {
+                replace(head, &format!(r#"{head}
+      if (sk_search_expired({size})) break;"#));
+            }
+        }
         "ecma-helpers-string.cpp" => {
             replace(
                 "  const lit_utf8_size_t initial_size = data_size + ECMA_ASCII_STRING_HEADER_SIZE;",
-                "  if (data_size > skHeapLimit - ECMA_ASCII_STRING_HEADER_SIZE) sk_heap_exhausted();\n  const lit_utf8_size_t initial_size = data_size + ECMA_ASCII_STRING_HEADER_SIZE;",
+                "  if (data_size > skHeapLimit - ECMA_ASCII_STRING_HEADER_SIZE) sk_abandon_context();\n  const lit_utf8_size_t initial_size = data_size + ECMA_ASCII_STRING_HEADER_SIZE;",
             );
             replace(
                 "  const lit_utf8_size_t new_size = header_p->current_size + required_size;",
-                "  if (header_p->current_size > skHeapLimit || required_size > skHeapLimit - header_p->current_size) sk_heap_exhausted();\n  const lit_utf8_size_t new_size = header_p->current_size + required_size;",
+                "  if (header_p->current_size > skHeapLimit || required_size > skHeapLimit - header_p->current_size) sk_abandon_context();\n  const lit_utf8_size_t new_size = header_p->current_size + required_size;",
             );
         }
         "ecma-arraybuffer-object.cpp" => replace(
@@ -481,7 +500,7 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
         }
         "jrt-fatals.cpp" => replace(
             "  while (true)\n  {\n  }",
-            "  if (code == JERRY_FATAL_OUT_OF_MEMORY) sk_heap_exhausted();\n  abort();",
+            "  (void)code;\n  sk_abandon_context();",
         ),
         "tvgLottieProperty.h" if cfg!(feature = "expressions") => {
             replace("    bool disabled = false;", "    bool disabled = false;\n    bool sampleCpu = false;");
@@ -525,10 +544,10 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
         }
         "tvgLottieExpressions.h" if cfg!(feature = "expressions") => {
             replace("        auto bm_rt = evaluate(frameNo, exp);", "        try {\n        auto bm_rt = evaluate(frameNo, exp);");
-            replace("        jerry_value_free(bm_rt);\n        return true;", "        jerry_value_free(bm_rt);\n        return true;\n        } catch (SkHeapExhausted&) { return false; }");
+            replace("        jerry_value_free(bm_rt);\n        return true;", "        jerry_value_free(bm_rt);\n        return true;\n        } catch (SkAbandonedContext&) { return false; }");
             replace(
                 "struct LottieExpressions\n{\n    static LottieExpressions* instance();",
-                r#"struct SkHeapExhausted {};
+                r#"struct SkAbandonedContext {};
 extern "C" bool sk_thorvg_take_timeout();
 struct LottieExpressions
 {
@@ -541,7 +560,7 @@ struct LottieExpressions
                 "static Key _lockKey;",
                 "static Key _lockKey;\n#include \"budget.h\"",
             );
-            // A fatal allocation abandons the arena without calling native finalizers.
+            // A fatal VM error abandons the arena without calling native finalizers.
             replace("tvg::malloc<ExpContent>(sizeof(ExpContent))", "static_cast<ExpContent*>(jmem_heap_alloc_block(sizeof(ExpContent)))");
             replace("tvg::free(native_p);", "jmem_heap_free_block(native_p, sizeof(ExpContent));");
             replace(
@@ -570,7 +589,7 @@ struct LottieExpressions
             );
             replace(
                 "    jerry_value_free(time);\n}",
-                "    jerry_value_free(time);\n} catch (SkHeapExhausted&) {}",
+                "    jerry_value_free(time);\n} catch (SkAbandonedContext&) {}",
             );
             replace(
                 "jerry_init(JERRY_INIT_EMPTY);",

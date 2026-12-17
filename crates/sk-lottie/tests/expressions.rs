@@ -64,6 +64,12 @@ fn a_runaway_expression_only_stops_its_own_animation() {
         for code in [
             "try { while (true) {} } catch (e) { var $bm_rt = 100; }",
             "var $bm_rt = { get 0() { for (;;) {} } };",
+            "var c=[1,2,3,4,5,6,7,8];for(var d=0;d<12;d++){var n=[c,c,c,c,c,c,c,c];n.toString=[].sort;n.valueOf=[].indexOf;c=n;} var $bm_rt=String(c).length;",
+            "var b=[];for(var i=0;i<1000;i++)b.push(i+0.5);var a=[];for(i=0;i<1000;i++)a.push(b);a.sort();var $bm_rt=50;",
+            "var s='a'.repeat(120000),t='a'.repeat(60000)+'b';var $bm_rt=s.split(t).length;",
+            "var a=[];a[0]=a;var $bm_rt=String(a).length;",
+            "var a=[];a[0]=a;var $bm_rt=a.flat(Infinity).length;",
+            "function f(o){return f(o,o,o,o,o,o,o,o,o,o,o,o,o,o,o,o,o,o,o,o)} var $bm_rt=f({});",
             "var $bm_rt = temporalWiggle(1e9, 1, 1, 0.5, 1);",
             "Math.sin = null; while (true) {}",
             "var $bm_rt = Array.prototype.indexOf.call({length: 10000000}, 1);",
@@ -93,13 +99,13 @@ fn a_runaway_expression_only_stops_its_own_animation() {
                 ),
                 "{code}"
             );
-            #[cfg(windows)]
-            assert!(thread_cpu() - start <= Duration::from_millis(500), "{code}");
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             {
                 let elapsed = thread_cpu() - start;
+                // GetThreadTimes charges whole scheduler ticks on Windows.
+                let bound = Duration::from_millis(if cfg!(windows) { 64 } else { 16 });
                 assert!(
-                    elapsed <= Duration::from_millis(16),
+                    elapsed <= bound,
                     "{code} used {elapsed:?} of CPU"
                 );
             }
@@ -249,12 +255,20 @@ fn a_preempted_expression_keeps_rendering() {
                 }
             }
         });
-        scope.spawn(move || {
-            start.wait();
-            pin();
-            for frame in 1..=90 {
-                assert_eq!(alpha(&mut anim, frame % 60), first);
-            }
-        });
+        start.wait();
+        // Each transfer must survive the first frame even if the new worker starts under load.
+        for _ in 0..3 {
+            anim = scope
+                .spawn(move || {
+                    pin();
+                    assert_eq!(alpha(&mut anim, 1), first);
+                    for frame in 2..=30 {
+                        assert_eq!(alpha(&mut anim, frame), first);
+                    }
+                    anim
+                })
+                .join()
+                .unwrap();
+        }
     });
 }

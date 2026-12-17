@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstdlib>
 #ifdef _WIN32
+#include <atomic>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -26,19 +27,24 @@ uint64_t threadTime()
     return QueryThreadCycleTime(GetCurrentThread(), &cycles) ? cycles : 0;
 }
 
-thread_local uint64_t cyclesPerMs;
+std::atomic<uint64_t> cyclesPerMs{0};
 
 // A preemption during calibration can only lower the measured rate.
-void calibrate()
+uint64_t calibrate()
 {
+    auto best = cyclesPerMs.load(std::memory_order_relaxed);
+    auto rate = best;
     for (int i = 0; i < 16; ++i) {
         auto start = Clock::now();
         auto first = threadTime();
-        while (Clock::now() - start < Micros(32)) YieldProcessor();
+        while (Clock::now() - start < Micros(i < 8 ? 4 : 32)) YieldProcessor();
         auto last = threadTime();
         auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
-        if (first && last > first) cyclesPerMs = std::max(cyclesPerMs, (last - first) * 1000000 / ns);
+        if (first && last > first) rate = std::max(rate, (last - first) * 1000000 / ns);
     }
+    // A worker can be preempted in every calibration slice when an animation changes threads.
+    while (rate > best && !cyclesPerMs.compare_exchange_weak(best, rate, std::memory_order_relaxed)) {}
+    return std::max(best, rate);
 }
 #else
 uint64_t threadTime()
@@ -56,7 +62,7 @@ thread_local Clock::time_point started, nextCheck;
 thread_local uint64_t cpuStart;
 thread_local uintptr_t stackBase;
 thread_local bool timedOut, sampling, abandoned;
-thread_local unsigned arrayChecks;
+thread_local unsigned arrayChecks, compared;
 
 void beginEvaluation(const void* base, bool sample)
 {
@@ -65,9 +71,9 @@ void beginEvaluation(const void* base, bool sample)
     nextCheck = started + cpuLimit;
     sampling = sample;
     if (sample) cpuStart = threadTime();
-    arrayChecks = 0;
+    compared = arrayChecks = 0;
     JERRY_DEFINE_CURRENT_CONTEXT();
-    JERRY_CONTEXT(vm_exec_stop_counter) = 2;
+    JERRY_CONTEXT(vm_exec_stop_counter) = JERRY_CONTEXT(vm_exec_stop_frequency);
 }
 
 bool expired(LottieExpression* finished = nullptr)
@@ -92,8 +98,9 @@ bool expired(LottieExpression* finished = nullptr)
     if (!cpuStart || cpu < cpuStart) cpuStart = cpu;
 #ifdef _WIN32
     // Recheck the rate on the current core before charging a whole budget.
-    if (used && used >= cyclesPerMs * cpuLimit.count() / 1000) calibrate();
-    used = cyclesPerMs ? used * 1000 / cyclesPerMs : 0;
+    auto rate = cyclesPerMs.load(std::memory_order_relaxed);
+    if (used && used >= rate * cpuLimit.count() / 1000) rate = calibrate();
+    used = rate ? used * 1000 / rate : 0;
 #endif
     if (used >= uint64_t(cpuLimit.count())) return timedOut = true;
     nextCheck = now + (cpuLimit - Micros(used));
@@ -108,7 +115,7 @@ jerry_value_t halt(void*)
 void installHalt()
 {
 #ifdef _WIN32
-    if (!cyclesPerMs) calibrate();
+    if (!cyclesPerMs.load(std::memory_order_relaxed)) calibrate();
 #endif
     JERRY_DEFINE_CURRENT_CONTEXT();
     JERRY_CONTEXT(vm_exec_stop_frequency) = 64;
@@ -214,8 +221,20 @@ ecma_value_t sk_check_work()
     return expired() ? stop() : ECMA_VALUE_EMPTY;
 }
 
-bool sk_search_expired()
+ecma_value_t sk_native_checkpoint(const void* here)
 {
+    if (ECMA_IS_VALUE_ERROR(sk_check_stack(here, 0))) return ECMA_VALUE_ERROR;
+    JERRY_DEFINE_CURRENT_CONTEXT();
+    if (--JERRY_CONTEXT(vm_exec_stop_counter)) return ECMA_VALUE_EMPTY;
+    JERRY_CONTEXT(vm_exec_stop_counter) = JERRY_CONTEXT(vm_exec_stop_frequency);
+    return sk_check_work();
+}
+
+bool sk_search_expired(size_t bytes)
+{
+    compared += bytes + 1;
+    if (compared < 65536) return false;
+    compared = 0;
     return expired();
 }
 
@@ -231,10 +250,10 @@ void sk_heap_pressure(size_t required)
 }
 
 // A partially written heap cannot be walked by the collector. Discard its arena after unwinding.
-[[noreturn]] void sk_heap_exhausted()
+[[noreturn]] void sk_abandon_context()
 {
     abandoned = timedOut = true;
-    throw SkHeapExhausted{};
+    throw SkAbandonedContext{};
 }
 
 ecma_value_t sk_reject_allocation()
