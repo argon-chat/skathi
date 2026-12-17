@@ -2455,25 +2455,34 @@ pub struct D3D12TextureHandle {
     pub ready_value: u64,
 }
 
-#[cfg(target_vendor = "apple")]
-static METAL_LOSS: std::sync::Mutex<Option<futures::channel::oneshot::Sender<String>>> =
+#[cfg(any(target_vendor = "apple", test))]
+static METAL_LOSS: std::sync::Mutex<Option<futures::channel::mpsc::UnboundedSender<String>>> =
     std::sync::Mutex::new(None);
 
-/// Receives the first unrecoverable renderer failure on the application's UI task.
-#[cfg(target_vendor = "apple")]
-pub fn observe_metal_device_loss() -> futures::channel::oneshot::Receiver<String> {
-    let (tx, rx) = futures::channel::oneshot::channel();
+/// Receives terminal renderer failures on the application's UI task.
+#[cfg(any(target_vendor = "apple", test))]
+pub fn observe_metal_device_loss() -> futures::channel::mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
     *METAL_LOSS.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
     rx
 }
 
 #[doc(hidden)]
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", test))]
 pub fn report_metal_device_loss(reason: String) {
-    let observer = METAL_LOSS.lock().unwrap_or_else(|p| p.into_inner()).take();
+    let observer = METAL_LOSS.lock().unwrap_or_else(|p| p.into_inner()).clone();
     if let Some(observer) = observer {
-        let _ = observer.send(reason);
+        let _ = observer.unbounded_send(reason);
     }
+}
+
+#[test]
+fn metal_losses_survive_window_recreation() {
+    let mut reports = observe_metal_device_loss();
+    report_metal_device_loss("first".into());
+    report_metal_device_loss("reopened".into());
+    assert_eq!(reports.try_recv().unwrap(), "first");
+    assert_eq!(reports.try_recv().unwrap(), "reopened");
 }
 
 /// vue-native fork: the Metal device and a command queue the renderer draws

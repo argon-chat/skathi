@@ -1210,14 +1210,16 @@ fn run_app() {
         shutdown::observe_appkit_termination();
         #[cfg(target_os = "macos")]
         {
-            let loss = gpui::observe_metal_device_loss();
+            use futures::StreamExt;
+            let mut loss = gpui::observe_metal_device_loss();
             cx.spawn(async move |cx| {
-                if let Ok(reason) = loss.await {
+                while let Some(reason) = loss.next().await {
                     if js::device_loss_handled(&reason) {
-                        return;
+                        continue;
                     }
                     shutdown::failed(format!("Metal device lost. Restart the app. {reason}"));
                     cx.update(|cx| cx.quit());
+                    break;
                 }
             })
             .detach();

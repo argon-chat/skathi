@@ -1521,6 +1521,40 @@ impl MacWindow {
                 state.lock().frame_source = FrameSource::View(frames);
             }
             state.lock().resume_paced_presentation();
+            let mut retries = state.lock().renderer.recovery_requests();
+            let weak = Rc::downgrade(&state);
+            let timer = background.clone();
+            foreground
+                .spawn(async move {
+                    use futures::StreamExt;
+                    while retries.next().await.is_some() {
+                        loop {
+                            let Some(state) = weak.upgrade() else { return };
+                            let Some(mut lock) = live_state(&state) else {
+                                return;
+                            };
+                            let ready = lock.renderer.poll_recovery();
+                            drop(lock);
+                            match ready {
+                                Some(false) => return,
+                                Some(true) => {
+                                    request_immediate_frame(
+                                        &state,
+                                        RequestFrameOptions {
+                                            force_render: true,
+                                            ..Default::default()
+                                        },
+                                    );
+                                    break;
+                                }
+                                None => {}
+                            }
+                            drop(state);
+                            timer.timer(Duration::from_millis(16)).await;
+                        }
+                    }
+                })
+                .detach();
             if let Some(metal_frames) = &metal_frames {
                 let weak = Rc::downgrade(&state);
                 metal_frames.set_stall_watch(move |updates| {
@@ -5410,19 +5444,19 @@ extern "C" fn step(view: *mut c_void) {
         return;
     };
     if let Some(mut callback) = lock.request_frame_callback.take() {
-        let signal = match &lock.frame_source {
-            FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
-            FrameSource::Metal(_) => lock
-                .occluded_frames
-                .as_ref()
-                .and_then(WindowFrameSource::take_signal),
+        let source = match &lock.frame_source {
+            FrameSource::DisplayLink(source) => source.as_ref(),
+            FrameSource::Metal(_) => lock.occluded_frames.as_ref(),
             _ => None,
         };
+        let signal = source.and_then(WindowFrameSource::take_signal);
         let (signal_at, signal_source) = signal.map_or(
             (None, FrameRequestSource::NativeCallback),
             |(at, source)| (Some(at), source),
         );
-        let interval = lock.renderer.refresh_interval();
+        let interval = source
+            .and_then(WindowFrameSource::target_interval)
+            .unwrap_or_else(|| lock.renderer.refresh_interval());
         let started = std::time::Instant::now();
         drop(lock);
         callback(RequestFrameOptions {
@@ -5494,7 +5528,9 @@ fn metal_frame(
     lock.renderer
         .set_frame_target(update.targetPresentationTimestamp());
     let force_render = std::mem::take(&mut lock.force_next_frame);
-    let interval = lock.renderer.refresh_interval();
+    let interval = metal_frames
+        .target_interval(update.targetPresentationTimestamp())
+        .unwrap_or_else(|| lock.renderer.refresh_interval());
     let started = std::time::Instant::now();
     drop(lock);
     metal_frames.begin_frame();
@@ -5530,7 +5566,9 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
-    let interval = lock.renderer.refresh_interval();
+    let interval = frames
+        .target_interval()
+        .unwrap_or_else(|| lock.renderer.refresh_interval());
     let started = std::time::Instant::now();
     drop(lock);
     frames.begin_frame();

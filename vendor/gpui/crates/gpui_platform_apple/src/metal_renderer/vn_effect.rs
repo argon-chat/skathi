@@ -72,6 +72,9 @@ impl MetalRenderer {
         let mut steps = Vec::new();
         for draw in &scene.vn_effect_draws {
             let mut quad = draw.quad;
+            if self.disabled_effects.contains(&quad.effect_id) {
+                quad.flags &= !EFFECT_FLAG_HISTORY;
+            }
             if quad.has_history() {
                 state.sync_app_effect(device, quad.effect_id);
             }
@@ -250,11 +253,17 @@ impl MetalRenderer {
             let instance = base + index;
             // An effect whose pipeline did not build leaves its share to the
             // content as it is.
-            let (effect_id, backdrop) = match state.effect(quad.effect_id) {
+            let pipeline = state
+                .effect(quad.effect_id)
+                .filter(|_| !self.disabled_effects.contains(&quad.effect_id));
+            let (effect_id, backdrop) = match pipeline {
                 Some(_) => (quad.effect_id, quad.needs_backdrop()),
                 None if quad.needs_content() => (effect_id::CONTENT, false),
                 None => continue,
             };
+            if effect_id >= effect_id::COUNT && !self.frame_effects.contains(&effect_id) {
+                self.frame_effects.push(effect_id);
+            }
             let textures = if backdrop {
                 Some(self.snapshot_layer_backdrop(
                     draw,

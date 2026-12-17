@@ -200,9 +200,9 @@ impl<'a> HostContext<'a> {
         crate::js::on_reload(hook);
     }
 
-    /// Handles terminal Metal device loss on the UI thread in place of the default failed exit.
-    /// The latest hook replaces any earlier one. A panic falls back to the default.
-    pub fn on_device_lost(&self, hook: impl FnOnce(&str) + 'static) {
+    /// Handles each terminal Metal loss on the UI thread instead of the default failed exit.
+    /// The affected window can no longer draw. Quit or recreate it. A panic triggers the default.
+    pub fn on_device_lost(&self, hook: impl Fn(&str) + 'static) {
         crate::js::on_device_lost(hook);
     }
 
@@ -326,9 +326,12 @@ mod tests {
     fn device_loss_defaults_to_exit_unless_the_embedder_handles_it() {
         assert!(!crate::js::device_loss_handled("lost"));
         let context = HostContext::installed(None);
-        context.on_device_lost(|reason| assert_eq!(reason, "removed"));
+        let losses = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = losses.clone();
+        context.on_device_lost(move |reason| log.borrow_mut().push(reason.to_owned()));
         assert!(crate::js::device_loss_handled("removed"));
-        assert!(!crate::js::device_loss_handled("again"));
+        assert!(crate::js::device_loss_handled("again"));
+        assert_eq!(*losses.borrow(), ["removed", "again"]);
         context.on_device_lost(|_| panic!("hook failed"));
         assert!(!crate::js::device_loss_handled("failed"));
     }
