@@ -1936,14 +1936,7 @@ fn dispatch_event_inner(
     }
     JsRuntime::with(|rt| {
         if event == tree::EV_INPUT {
-            tree::with_tree(|t| {
-                validation::edit(
-                    t,
-                    node,
-                    payload.key,
-                    payload.key.is_none() || payload.b == 1.,
-                )
-            });
+            tree::with_tree(|t| validation::input(t, node, payload));
             unsafe {
                 validation::pattern_changed(rt.raw(), node);
             }

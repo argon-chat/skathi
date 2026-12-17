@@ -187,6 +187,7 @@ function resetForm(form: MirrorElement): void {
   if (propagate(form, "reset", ev)) {
     const controls = formControls(form);
     for (const control of controls) {
+      __sk_reset_validation(control);
       if (!isRangeInput(control)) continue;
       control._rangeDirty = false;
       control._value = control.attrs.value ?? "";

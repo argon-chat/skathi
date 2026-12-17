@@ -10,7 +10,7 @@ import {
   nodesById,
   tighten,
 } from "./nodes";
-import { ControlProto, FormProto, ElementProto, SkEditorProto, TextControlProto, TextProto } from "./protos";
+import { elementProto, TextProto } from "./protos";
 import { childList, touchDom } from "./collections";
 import { I } from "./event-names";
 import { WINDOW_ROOT, windowRoots } from "../skwindow";
@@ -27,18 +27,7 @@ export function mk(id: SkNodeId, kind: 1, tag: string): MirrorElement;
 export function mk(id: SkNodeId, kind: 2 | 3, tag: string): MirrorText;
 export function mk(id: SkNodeId, kind: MirrorKind, tag: string): MirrorNode;
 export function mk(id: SkNodeId, kind: MirrorKind, tag: string): MirrorNode {
-  const proto =
-    kind !== 1
-      ? TextProto
-      : tag === "input" || tag === "textarea"
-        ? TextControlProto
-        : tag === "form"
-          ? FormProto
-          : tag === "select" || tag === "button" || tag === "fieldset" || tag === "output"
-            ? ControlProto
-            : tag === "sk-editor"
-              ? SkEditorProto
-              : ElementProto;
+  const proto = kind === 1 ? elementProto(tag) : TextProto;
   const n = Object.create(proto) as MirrorNodeInit;
   n.__skId = id;
   n.kind = kind;

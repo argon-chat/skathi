@@ -5,6 +5,7 @@ pub(crate) use api::{install, pattern_changed};
 
 use crate::tree::{Kind, Tree};
 use crate::{render, toggle};
+use std::{cell::RefCell, collections::HashMap};
 
 #[derive(Default, Debug)]
 struct Validity {
@@ -101,18 +102,6 @@ fn in_order(t: &Tree, root: u32) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
-pub(super) fn form_owner(t: &Tree, id: u32) -> Option<u32> {
-    if let Some(name) = t.prop(id, "form") {
-        if name.is_empty() {
-            return None;
-        }
-        return in_order(t, root(t, id))
-            .find(|&n| t.prop(n, "id") == Some(name))
-            .filter(|&n| tag(t, n) == "form");
-    }
-    ancestors(t, id).find(|&n| tag(t, n) == "form")
-}
-
 fn control(t: &Tree, id: u32) -> bool {
     matches!(
         tag(t, id),
@@ -120,24 +109,84 @@ fn control(t: &Tree, id: u32) -> bool {
     )
 }
 
-fn controls(t: &Tree, id: u32) -> impl Iterator<Item = u32> + '_ {
-    let form = tag(t, id) == "form";
-    in_order(t, if form { root(t, id) } else { id })
-        .filter(move |&n| n != id && control(t, n) && (!form || form_owner(t, n) == Some(id)))
+#[derive(Default)]
+struct RadioGroup {
+    members: Vec<u32>,
+    required: bool,
+    checked: bool,
+}
+
+#[derive(Default)]
+struct Groups {
+    forms: HashMap<u32, Vec<u32>>,
+    radios: HashMap<u32, usize>,
+    groups: Vec<RadioGroup>,
+}
+
+impl Groups {
+    fn build(t: &Tree, root: u32) -> Self {
+        let mut ids = HashMap::new();
+        let mut listed = Vec::new();
+        for n in in_order(t, root) {
+            if let Some(id) = t.prop(n, "id").filter(|s| !s.is_empty()) {
+                ids.entry(id).or_insert(n);
+            }
+            if control(t, n) {
+                listed.push(n);
+            }
+        }
+        let mut result = Self::default();
+        let mut names = HashMap::new();
+        for n in listed {
+            let owner = match t.prop(n, "form") {
+                Some(name) => ids.get(name).copied().filter(|&p| tag(t, p) == "form"),
+                None => ancestors(t, n).find(|&p| tag(t, p) == "form"),
+            };
+            if let Some(form) = owner {
+                result.forms.entry(form).or_default().push(n);
+            }
+            if toggle::kind(t, n) != Some(toggle::Toggle::Radio) {
+                continue;
+            }
+            let Some(name) = t.prop(n, "name").filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let index = *names.entry((owner, name)).or_insert_with(|| {
+                result.groups.push(RadioGroup::default());
+                result.groups.len() - 1
+            });
+            result.radios.insert(n, index);
+            let group = &mut result.groups[index];
+            group.members.push(n);
+            group.required |= flag(t, n, "required");
+            group.checked |= toggle::checked(t, n);
+        }
+        result
+    }
+
+    fn radio(&self, id: u32) -> Option<&RadioGroup> {
+        self.radios.get(&id).map(|&i| &self.groups[i])
+    }
+}
+
+fn groups<R>(t: &Tree, id: u32, f: impl FnOnce(&Groups) -> R) -> R {
+    let root = root(t, id);
+    f(t.validation
+        .groups
+        .borrow_mut()
+        .entry(root)
+        .or_insert_with(|| Groups::build(t, root)))
+}
+
+fn controls(t: &Tree, id: u32) -> Vec<u32> {
+    groups(t, id, |g| g.forms.get(&id).cloned().unwrap_or_default())
 }
 
 pub(super) fn radios(t: &Tree, id: u32) -> Vec<u32> {
-    let Some(name) = t.prop(id, "name").filter(|s| !s.is_empty()) else {
-        return vec![id];
-    };
-    let owner = form_owner(t, id);
-    in_order(t, root(t, id))
-        .filter(|&n| {
-            t.prop(n, "name") == Some(name)
-                && toggle::kind(t, n) == Some(toggle::Toggle::Radio)
-                && form_owner(t, n) == owner
-        })
-        .collect()
+    groups(t, id, |g| {
+        g.radio(id)
+            .map_or_else(|| vec![id], |group| group.members.clone())
+    })
 }
 
 fn select_missing(t: &Tree, id: u32) -> bool {
@@ -188,12 +237,26 @@ fn emails(value: &str) -> impl Iterator<Item = &str> {
 }
 
 fn current(t: &Tree, id: u32) -> &str {
-    t.prop(id, ":edit-value")
+    let value = t
+        .prop(id, ":edit-value")
         .or_else(|| t.prop(id, "value"))
-        .unwrap_or("")
+        .unwrap_or("");
+    if tag(t, id) == "input"
+        && t.prop(id, "type")
+            .is_some_and(|ty| ty.eq_ignore_ascii_case("email"))
+    {
+        value.trim_ascii()
+    } else {
+        value
+    }
 }
 
+#[cfg(test)]
+thread_local! { static EVALUATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 fn evaluate(t: &Tree, id: u32) -> Validity {
+    #[cfg(test)]
+    EVALUATIONS.set(EVALUATIONS.get() + 1);
     let name = tag(t, id);
     let mut v = Validity {
         user: flag(t, id, ":user-validity"),
@@ -238,9 +301,12 @@ fn evaluate(t: &Tree, id: u32) -> Validity {
         && value.is_empty()
         && t.prop(id, "placeholder").is_some();
     if input && ty == "radio" {
-        let group = radios(t, id);
-        v.missing = group.iter().any(|&n| flag(t, n, "required"))
-            && !group.iter().any(|&n| toggle::checked(t, n));
+        v.missing = groups(t, id, |g| {
+            g.radio(id).map_or_else(
+                || required && !toggle::checked(t, id),
+                |group| group.required && !group.checked,
+            )
+        });
     } else if required {
         v.missing = match (name, ty) {
             ("select", _) => select_missing(t, id),
@@ -296,13 +362,30 @@ struct Pseudo {
 }
 
 fn pseudo(t: &Tree, id: u32) -> Pseudo {
-    if matches!(tag(t, id), "form" | "fieldset") {
-        let valid = controls(t, id).all(|n| {
-            let v = evaluate(t, n);
-            !v.candidate || v.valid()
-        });
+    if let Some(&state) = t.validation.current.borrow().get(&id) {
+        return state;
+    }
+    let state = compute(t, id);
+    t.validation.current.borrow_mut().insert(id, state);
+    state
+}
+
+fn compute(t: &Tree, id: u32) -> Pseudo {
+    let container = tag(t, id);
+    if matches!(container, "form" | "fieldset") {
+        let valid = |n| pseudo(t, n).valid != Some(false);
+        let all_valid = if container == "form" {
+            controls(t, id)
+                .into_iter()
+                .filter(|&n| tag(t, n) != "fieldset")
+                .all(valid)
+        } else {
+            in_order(t, id)
+                .filter(|&n| control(t, n) && tag(t, n) != "fieldset")
+                .all(valid)
+        };
         return Pseudo {
-            valid: Some(valid),
+            valid: Some(all_valid),
             ..Default::default()
         };
     }
@@ -317,13 +400,55 @@ fn pseudo(t: &Tree, id: u32) -> Pseudo {
 
 #[derive(Default)]
 pub(crate) struct Observed {
-    states: std::cell::RefCell<std::collections::HashMap<u32, Pseudo>>,
-    pub dirty: bool,
+    states: RefCell<HashMap<u32, Pseudo>>,
+    current: RefCell<HashMap<u32, Pseudo>>,
+    groups: RefCell<HashMap<u32, Groups>>,
+    dirty: bool,
 }
 
 impl Observed {
+    pub fn invalidate(&mut self, regroup: bool) {
+        self.dirty = true;
+        self.current.get_mut().clear();
+        if regroup {
+            self.groups.get_mut().clear();
+        }
+    }
+
     pub fn forget(&mut self, id: u32) {
         self.states.get_mut().remove(&id);
+    }
+}
+
+pub(crate) fn text_changed(t: &mut Tree, id: u32) {
+    if t.validation.current.get_mut().is_empty() {
+        return;
+    }
+    if std::iter::once(id)
+        .chain(ancestors(t, id))
+        .any(|n| matches!(tag(t, n), "textarea" | "option"))
+    {
+        t.validation.invalidate(false);
+    }
+}
+
+pub(crate) fn subtree_changed(t: &mut Tree, child: u32, parent: u32) {
+    if t.validation.current.get_mut().is_empty() && t.validation.groups.get_mut().is_empty() {
+        return;
+    }
+    let affects = |id| {
+        matches!(
+            tag(t, id),
+            "form" | "fieldset" | "select" | "datalist" | "textarea" | "option"
+        )
+    };
+    if affects(parent)
+        || in_order(t, child)
+            .any(|n| control(t, n) || affects(n) || flag(t, n, "id") || tag(t, n) == "legend")
+    {
+        t.validation.invalidate(true);
+    } else {
+        text_changed(t, parent);
     }
 }
 
@@ -399,3 +524,16 @@ pub(crate) fn assigned(t: &mut Tree, id: u32) {
     write(t, id, ":user-edited", None);
     write(t, id, ":edit-value", None);
 }
+
+pub(crate) fn input(t: &mut Tree, id: u32, payload: &crate::EventPayload) {
+    let commit = payload.key.is_none()
+        || (payload.b == 1.
+            && tag(t, id) == "input"
+            && t.prop(id, "type").is_some_and(|ty| {
+                ty.eq_ignore_ascii_case("range") || ty.eq_ignore_ascii_case("color")
+            }));
+    edit(t, id, payload.key, commit);
+}
+
+#[cfg(test)]
+mod tests;

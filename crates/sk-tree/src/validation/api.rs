@@ -3,7 +3,12 @@ use crate::{
     native_dom::{accessor, method, node_by_id, node_id},
     tree,
 };
-use sk_runtime::redjs::{capi::JSClassRef, ffi::redjs_protect, glue, webapi::util::*};
+use sk_runtime::redjs::{
+    capi::JSClassRef,
+    ffi::{redjs_protect, redjs_unprotect},
+    glue,
+    webapi::util::*,
+};
 use sk_runtime::{host::global, host_fn, JsRuntime};
 use std::{cell::Cell, ffi::c_void};
 
@@ -18,6 +23,7 @@ struct Class {
     test: u64,
 }
 thread_local! {
+    static PATTERNS: RefCell<HashMap<String, Option<u64>>> = RefCell::new(HashMap::new());
     static CLASS: Cell<Class> = Cell::new(Class::default());
 }
 
@@ -92,7 +98,8 @@ host_fn!(fn set_custom(g, args) {
             );
         }
         if let Some(id) = node_id(g, args.this().0) {
-            let Some(value) = read_string(g, args.arg(0).0) else {
+            let Ok(s) = to_js_string(g, args.arg(0).0) else { return UNDEF };
+            let Some(value) = read_string(g, s) else {
                 return UNDEF;
             };
             let value = (!value.is_empty()).then_some(value);
@@ -108,21 +115,23 @@ unsafe fn validate(g: *mut c_void, this: u64, report: bool, submitter: Option<u3
             return true;
         };
         let invalid = tree::with_tree(|t| {
+            let ids = if tag(t, id) == "form" {
+                controls(t, id)
+            } else {
+                vec![id]
+            };
             if let Some(button) = submitter {
+                for &n in &ids {
+                    if matches!(tag(t, n), "input" | "textarea" | "select" | "button") {
+                        commit(t, n);
+                    }
+                }
                 if flag(t, id, "novalidate") || flag(t, button, "formnovalidate") {
                     return vec![];
                 }
             }
-            let ids = if tag(t, id) == "form" {
-                controls(t, id).collect()
-            } else {
-                vec![id]
-            };
             ids.into_iter()
                 .filter(|&n| {
-                    if submitter.is_some() && matches!(tag(t, n), "input" | "textarea" | "select") {
-                        write(t, n, ":user-validity", Some(String::new()));
-                    }
                     let v = evaluate(t, n);
                     v.candidate && !v.valid()
                 })
@@ -180,6 +189,17 @@ host_fn!(fn submit(g, args) {
     })
 });
 
+host_fn!(fn reset(g, args) {
+    if let Some(id) = unsafe { node_id(g, args.arg(0).0) } {
+        tree::with_tree(|t| {
+            assigned(t, id);
+            write(t, id, ":user-validity", None);
+        });
+        unsafe { pattern_changed(g, id); }
+    }
+    UNDEF
+});
+
 fn bypass_attr(id: u32) -> Option<&'static str> {
     tree::read_tree(|t| match tag(t, id) {
         "form" => Some("novalidate"),
@@ -215,21 +235,48 @@ host_fn!(fn set_bypass(g, args) {
 
 host_fn!(fn on_proto(g, args) {
     unsafe {
-        let target = args.arg(0).0;
-        method(g, target, "checkValidity", 0, check);
-        method(g, target, "reportValidity", 0, report);
-        if args.arg(1).as_bool().unwrap_or(false) {
-            accessor(g, target, "noValidate", bypass, Some(set_bypass));
-        } else {
-            accessor(g, target, "formNoValidate", bypass, Some(set_bypass));
-            method(g, target, "setCustomValidity", 1, set_custom);
-            accessor(g, target, "willValidate", will_validate, None);
-            accessor(g, target, "validity", validity, None);
-            accessor(g, target, "validationMessage", message, None);
+        let control = args.arg(0).0;
+        let form = args.arg(1).0;
+        for target in [form, control] {
+            method(g, target, "checkValidity", 0, check);
+            method(g, target, "reportValidity", 0, report);
         }
+        accessor(g, form, "noValidate", bypass, Some(set_bypass));
+        for target in [args.arg(2).0, args.arg(3).0] {
+            accessor(g, target, "formNoValidate", bypass, Some(set_bypass));
+        }
+        method(g, control, "setCustomValidity", 1, set_custom);
+        accessor(g, control, "willValidate", will_validate, None);
+        accessor(g, control, "validity", validity, None);
+        accessor(g, control, "validationMessage", message, None);
     }
     UNDEF
 });
+
+unsafe fn compiled_pattern(g: *mut c_void, pattern: String) -> Option<u64> {
+    if let Some(cached) = PATTERNS.with_borrow(|cache| cache.get(&pattern).copied()) {
+        return cached;
+    }
+    unsafe {
+        let c = CLASS.get();
+        let compile = |s: &str| call(g, c.regexp, UNDEF, &[js_string(g, s), js_string(g, "v")]);
+        let re = compile(&pattern)
+            .and_then(|_| compile(&format!("^(?:{pattern})$")))
+            .ok();
+        PATTERNS.with_borrow_mut(|cache| {
+            if cache.len() >= 64 {
+                for re in cache.drain().filter_map(|(_, re)| re) {
+                    redjs_unprotect(g, re);
+                }
+            }
+            if let Some(re) = re {
+                redjs_protect(g, re);
+            }
+            cache.insert(pattern, re);
+        });
+        re
+    }
+}
 
 pub(crate) unsafe fn pattern_changed(g: *mut c_void, id: u32) {
     let Some((pattern, value, multiple)) = tree::read_tree(|t| {
@@ -256,11 +303,7 @@ pub(crate) unsafe fn pattern_changed(g: *mut c_void, id: u32) {
             if value.is_empty() {
                 return false;
             }
-            let compile = |s: &str| call(g, c.regexp, UNDEF, &[js_string(g, s), js_string(g, "v")]);
-            if compile(&pattern).is_err() {
-                return false;
-            }
-            let Ok(re) = compile(&format!("^(?:{pattern})$")) else {
+            let Some(re) = compiled_pattern(g, pattern) else {
                 return false;
             };
             let matches =
@@ -276,7 +319,9 @@ pub(crate) unsafe fn pattern_changed(g: *mut c_void, id: u32) {
 }
 
 pub(crate) fn install(rt: &JsRuntime) {
-    rt.register("__sk_validation_install", 2, on_proto as *const c_void);
+    PATTERNS.with_borrow_mut(HashMap::clear);
+    rt.register("__sk_validation_install", 4, on_proto as *const c_void);
+    rt.register("__sk_reset_validation", 1, reset as *const c_void);
     rt.register("__sk_validate_submission", 2, submit as *const c_void);
     unsafe {
         let g = rt.raw();

@@ -1,6 +1,6 @@
 import { isMirrorEl } from "./controls";
 import { mark, vacant } from "./realm";
-import { ControlProto, FormProto, ElementProto, NodeProto, TextControlProto, TextProto } from "./protos";
+import { elementProto, ElementProto, NodeProto, TextProto } from "./protos";
 import type { MirrorElement, MirrorNode } from "./types";
 import { defineGlobal } from "./globals";
 import { BRANDS, HTMLCollectionProto, NodeListProto, isChildList } from "./collections";
@@ -31,13 +31,7 @@ for (const [name, spec] of Object.entries(TAG_CLASSES)) {
   const parentProto =
     (parentName &&
       (globalThis as unknown as Record<string, { prototype?: object } | undefined>)[parentName]?.prototype) ||
-    (tag === "INPUT" || tag === "TEXTAREA"
-      ? TextControlProto
-      : tag === "FORM"
-        ? FormProto
-        : ["BUTTON", "SELECT", "FIELDSET", "OUTPUT"].includes(tag)
-          ? ControlProto
-          : ElementProto);
+    elementProto(tag.toLowerCase());
   if (typeof existing === "function" && !ours) {
     // The ENGINE's class (redjs's HTMLImageElement, for `new Image()`) knows
     // nothing of mirror elements; extend its `instanceof` to cover them.

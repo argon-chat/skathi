@@ -256,7 +256,8 @@ declare function __sk_bounds(id: SkNodeId): SkRect;
 declare function __sk_focus(id: SkNodeId, op: 0 | 1): string;
 declare function __sk_input_select(id: SkNodeId): boolean;
 declare function __sk_input_select(id: SkNodeId, start: number, end: number, backward: boolean): boolean;
-declare function __sk_validation_install(proto: object, form: boolean): void;
+declare function __sk_validation_install(control: object, form: object, input: object, button: object): void;
+declare function __sk_reset_validation(control: object): void;
 declare function __sk_validate_submission(form: object, submitter: object | null): boolean;
 /** Puts the native `selectionStart`, `selectionEnd`, `selectionDirection` and `setRangeText` on the text-control prototype. */
 declare function __sk_text_control_install(proto: object): void;

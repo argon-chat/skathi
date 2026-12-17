@@ -738,7 +738,7 @@ impl Tree {
     }
 
     pub fn set_text(&mut self, id: u32, text: String) {
-        self.validation.dirty = true;
+        crate::validation::text_changed(self, id);
         if let Some(n) = self.node_mut(id) {
             // `:empty` reads whether a text child has data, so a text node gaining its first or
             // losing its last character restyles its element, looking through anchors.
@@ -765,13 +765,14 @@ impl Tree {
     }
 
     pub fn set_element_text(&mut self, id: u32, text: String) {
-        self.validation.dirty = true;
+        crate::validation::text_changed(self, id);
         let children = match self.node_mut(id) {
             Some(n) => std::mem::take(&mut n.children),
             None => return,
         };
         self.sibling_positions.get_mut().remove(&id);
         for c in children {
+            crate::validation::subtree_changed(self, c, id);
             self.free_subtree(c);
         }
         if let Some(n) = self.node_mut(id) {
@@ -792,12 +793,13 @@ impl Tree {
     /// Insert-or-move `child` under `parent`, before `anchor` (0 = append).
     /// Siblings are marked only if the cascade read the child list ([`Tree::child_list_changed`]).
     pub fn insert(&mut self, child: u32, parent: u32, anchor: u32) {
-        self.validation.dirty = true;
         if child == 0 || parent == 0 || child == anchor || self.node(parent).is_none() {
             return;
         }
         let old_parent = self.node(child).map(|n| n.parent).unwrap_or(0);
+        crate::validation::subtree_changed(self, child, parent);
         if old_parent != 0 {
+            crate::validation::text_changed(self, old_parent);
             let was_bare = self.bare_if_asked(old_parent);
             let at = self.detach(child);
             self.child_list_changed(old_parent, at, false, was_bare);
@@ -866,8 +868,8 @@ impl Tree {
     /// Vue calls remove once per unmounted subtree root: destroys native state and recycles every
     /// id.
     pub fn remove(&mut self, id: u32) {
-        self.validation.dirty = true;
         let parent = self.node(id).map(|n| n.parent).unwrap_or(0);
+        crate::validation::subtree_changed(self, id, parent);
         let element = self.node(id).is_some_and(|node| node.kind == Kind::Element);
         let was_bare = self.bare_if_asked(parent);
         let at = self.detach(id);
@@ -1077,6 +1079,7 @@ impl Tree {
                 | "step"
                 | ":checked"
                 | ":selected"
+                | "selected"
                 | ":user-validity"
                 | ":user-edited"
                 | ":custom-error"
@@ -1084,8 +1087,19 @@ impl Tree {
                 | ":pattern-mismatch"
                 | ":value-attribute"
                 | ":has-files"
-        ) {
-            self.validation.dirty = true;
+        ) && (self.name(key) == "id"
+            || self.node(id).is_some_and(|n| {
+                matches!(
+                    self.name(n.tag),
+                    "input" | "select" | "textarea" | "option" | "button" | "fieldset" | "output"
+                )
+            }))
+            && self.prop(id, self.name(key)) != value.as_deref()
+        {
+            self.validation.invalidate(matches!(
+                self.name(key),
+                "id" | "name" | "form" | "type" | ":checked" | "required"
+            ));
             crate::validation::bubble::dismiss(id);
         }
         let name = self.name(key);
