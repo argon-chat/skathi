@@ -27,6 +27,8 @@ Give a button a `ring-2` that follows its text color. Fade a gradient at the edg
 
 Gradients now interpolate translucent stops with premultiplied alpha, so `linear-gradient(red, transparent)` fades without darkening in the middle.
 
+Nest a rule inside `@media` or `@container` and use `&` to refer to its parent. Register a length with `@property` and transition it to animate every place that reads it with `var()`.
+
 Set your colors in `@theme`, try `dark:bg-slate-900` and keep editing with `sk dev` running. Tailwind 3 apps can keep their config.
 
 ## A PIN and a signature

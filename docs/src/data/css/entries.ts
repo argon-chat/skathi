@@ -2078,7 +2078,11 @@ const transitions = section("Transitions and animations", [
     },
   ),
   nativeProp("transition-property", "Sets which properties transition when their values change.", {
-    related: ["transition"],
+    notes: [
+      "Name a registered property such as `--progress` or include it with `all`. Transition events report the property name and `getComputedStyle()` returns the current value.",
+      "With `allow-discrete`, an unregistered custom property switches halfway through eased progress.",
+    ],
+    related: ["transition", "at-property", "transition-behavior"],
   }),
   nativeProp("transition-duration", "Sets how long a transition takes.", {
     related: ["transition"],
@@ -3029,11 +3033,9 @@ const atRules = section("At-rules", [
     notes: [
       "Typed properties store computed values. For example, an inherited `2em` length keeps the pixel size it had on the parent. The universal syntax `*` keeps token text.",
       "A missing value uses the registered initial value unless the property inherits a value from its parent. With `*` and no initial value, `var()` can supply a fallback.",
-      "Percentage registrations animate in `@keyframes`. Other syntaxes change discretely.",
+      "Transitions and `@keyframes` interpolate numbers, integers, lengths, percentages, colors, angles, times, transforms and compatible lists. Declarations that read the property through `var()` follow each frame.",
     ],
-    limitations: [
-      "Transitions and `element.animate()` do not interpolate a registered property; it snaps to its end value.",
-    ],
+    limitations: ["`element.animate()` does not interpolate registered custom properties."],
     related: ["custom-properties", "feature-tailwind-4"],
   }),
   at("@function", OK, "Defines a custom function that returns a value computed from its arguments.", {

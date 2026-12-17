@@ -498,6 +498,31 @@ fn trail_layout_extras() {
 }
 
 #[test]
+fn nested_trail_length_transitions_in_both_page_builds() {
+    for args in [&["--page"][..], &["--page", "--nested"]] {
+        let engine = Engine::compile(&generate(args));
+        let mut d = doc();
+        d.nodes[2].1 =
+            "trail w-(--trail-length) transition-[--trail-length] duration-300 ease-linear";
+        let before = cascade(&engine, &d, &Env::default());
+        d.nodes[2].1 = "trail complete w-(--trail-length) transition-[--trail-length] duration-300 ease-linear";
+        let after = cascade(&engine, &d, &Env::default());
+        let start = Instant::now();
+        let mut animator = Animator::new();
+        animator.on_computed(2, Some(&before[1]), &after[1], start);
+        let at = start + Duration::from_millis(150);
+        assert_eq!(
+            animator
+                .animated_variable(2, "--trail-length", at)
+                .as_deref(),
+            Some("80px")
+        );
+        let style = animator.overlay(2, &after[1].base, at).unwrap();
+        assert_eq!(style.size.width, Some(gpui::px(80.).into()));
+    }
+}
+
+#[test]
 fn trail_lines() {
     use gpui::{BorderStyle as B, DecorationStyle as D};
     for args in [&["--page"][..], &["--page", "--nested"]] {

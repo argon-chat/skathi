@@ -30,6 +30,9 @@
     >
       <span class="border-inherit bg-inherit outline-inherit">Contour lines</span>
     </div>
+    <div
+      class="trail complete h-2 w-(--trail-length) bg-brand transition-[--trail-length] duration-300 ease-linear"
+    ></div>
     <details class="open:opacity-80">
       <summary>Route notes</summary>
       Follow the ridge markers.
