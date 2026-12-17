@@ -269,6 +269,9 @@ nonminimal_bool = "allow"
 level = "allow"
 priority = -1
 
+[patch.crates-io]
+skathi-taffy = { path = "../taffy" }
+
 [patch.crates-io.async-process]
 git = "https://github.com/zed-industries/async-process.git"
 rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d"
