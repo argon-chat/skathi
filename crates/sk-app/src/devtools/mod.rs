@@ -47,6 +47,7 @@ const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 struct Job {
     generation: u64,
+    connection: std::sync::Weak<()>,
     req: Json,
     reply: Sender<String>,
 }
@@ -220,6 +221,7 @@ fn start_listener() {
 /// `accept()` cannot be interrupted by a flag, so the generation is bumped and we connect to
 /// ourselves: the loop wakes, sees the new generation and returns.
 fn stop_listener() {
+    gpui::PointerControl::revoke_all();
     leases::clear();
     picker::stop();
     trace::cancel_recording();
@@ -738,9 +740,10 @@ fn serve(stream: TcpStream) {
         serve_http(&line, reader, out);
         return;
     }
+    let connection = Arc::new(());
     loop {
         if !line.trim().is_empty() {
-            let response = handle_request(&line);
+            let response = handle_request(&line, Arc::downgrade(&connection));
             if out.write_all(response.as_bytes()).is_err() || out.write_all(b"\n").is_err() {
                 return;
             }
@@ -756,7 +759,7 @@ fn serve(stream: TcpStream) {
 
 /// One request line of JSON to one reply line. The token check lives here so both framings
 /// share it.
-fn handle_request(line: &str) -> String {
+fn handle_request(line: &str, connection: std::sync::Weak<()>) -> String {
     match json::parse(line) {
         None => err("request is not valid JSON"),
         Some(req) => {
@@ -789,7 +792,7 @@ fn handle_request(line: &str) -> String {
                         leases::refresh();
                         ok(Json::obj(vec![("renewed", Json::Bool(true))]))
                     }
-                    _ => submit(req, generation),
+                    _ => submit(req, generation, connection),
                 }
             }
         }
@@ -875,7 +878,7 @@ fn serve_http(request_line: &str, mut reader: BufReader<TcpStream>, mut out: Tcp
             }
             match String::from_utf8(body) {
                 Err(_) => reply("400 Bad Request", err("the request body is not UTF-8")),
-                Ok(text) => reply("200 OK", handle_request(&text)),
+                Ok(text) => reply("200 OK", handle_request(&text, std::sync::Weak::new())),
             }
         }
         _ => reply(
@@ -906,7 +909,7 @@ fn http_reply(out: &mut TcpStream, status: &str, body: &str) {
     let _ = out.flush();
 }
 
-fn submit(req: Json, generation: u64) -> String {
+fn submit(req: Json, generation: u64, connection: std::sync::Weak<()>) -> String {
     let (tx, rx): (Sender<String>, Receiver<String>) = mpsc::channel();
     {
         let mut queue = QUEUE.lock().unwrap();
@@ -915,6 +918,7 @@ fn submit(req: Json, generation: u64) -> String {
         }
         queue.push_back(Job {
             generation,
+            connection,
             req,
             reply: tx,
         });
@@ -987,6 +991,7 @@ pub fn pump() {
     };
     let Job {
         generation,
+        connection,
         req,
         reply,
     } = job;
@@ -994,7 +999,7 @@ pub fn pump() {
         let _ = reply.send(err("the app revoked this devtools session"));
         return;
     }
-    let response = run(&req, &reply, generation);
+    let response = run(&req, &reply, generation, connection);
     TARGET_WINDOW.with(|c| c.set(None));
     match response {
         Outcome::Background => {}
@@ -1077,7 +1082,12 @@ fn resume_pending(mut p: Pending) -> Option<Pending> {
     None
 }
 
-fn run(req: &Json, reply: &Sender<String>, generation: u64) -> Outcome {
+fn run(
+    req: &Json,
+    reply: &Sender<String>,
+    generation: u64,
+    connection: std::sync::Weak<()>,
+) -> Outcome {
     let cmd = req.get("cmd").and_then(Json::as_str).unwrap_or("");
     let window_arg = req.get("window").and_then(Json::as_f64).map(|w| w as u64);
     TARGET_WINDOW.with(|c| c.set(window_arg));
@@ -1141,6 +1151,7 @@ fn run(req: &Json, reply: &Sender<String>, generation: u64) -> Outcome {
             },
         ),
         "wheel" => cmd_wheel(
+            connection,
             arg("selector").as_deref(),
             num("index"),
             num("x"),
@@ -1182,7 +1193,12 @@ fn run(req: &Json, reply: &Sender<String>, generation: u64) -> Outcome {
             num("stage"),
             num("pressure"),
         ),
+        "mouse" if arg("kind").as_deref() == Some("release") => {
+            with_target(|window, _| window.vn_pointer_control().release(&connection));
+            ok(Json::Null)
+        }
         "mouse" => cmd_mouse(
+            connection,
             arg("selector").as_deref(),
             num("index"),
             num("x"),
@@ -2562,6 +2578,7 @@ fn cmd_mouse_pressure(
 /// Unlike `click` (synthesized into JS from a node id), content masks, paint order,
 /// `pointer-events` and hover all apply. No OS cursor moves.
 fn cmd_mouse(
+    connection: std::sync::Weak<()>,
     selector: Option<&str>,
     index: Option<f64>,
     x: Option<f64>,
@@ -2597,6 +2614,9 @@ fn cmd_mouse(
     };
     // Not `with_commit`: a coordinate needs its window, and a pop-out has its own client space.
     let done = in_window(node, |window, app| {
+        if cfg!(windows) {
+            window.vn_pointer_control().drive(connection);
+        }
         for input in mouse_inputs(kind, button, position, modifiers, &extras) {
             window.dispatch_event(input, app);
         }
@@ -2826,6 +2846,7 @@ fn parse_keystroke(spec: &str) -> Result<gpui::Keystroke, String> {
 
 /// Unlike `scroll` (which drives a `ScrollHandle` directly). Deltas are the DOM's: `dy > 0` scrolls down.
 fn cmd_wheel(
+    connection: std::sync::Weak<()>,
     selector: Option<&str>,
     index: Option<f64>,
     x: Option<f64>,
@@ -2858,6 +2879,9 @@ fn cmd_wheel(
     }
     let position = gpui::Point::new(gpui::px(point.0), gpui::px(point.1));
     let wheel = |window: &mut Window, app: &mut App| {
+        if cfg!(windows) {
+            window.vn_pointer_control().drive(connection);
+        }
         window.dispatch_event(
             gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
                 position,

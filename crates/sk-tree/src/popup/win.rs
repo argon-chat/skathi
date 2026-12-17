@@ -31,6 +31,7 @@ pub(super) struct Place {
     spot: [i32; 4],
     inset: i32,
     owner: isize,
+    pub(super) pointer: gpui::PointerControl,
     /// The monitor's origin, device px.
     monitor: (f32, f32),
     scale: f32,
@@ -58,6 +59,7 @@ pub(super) fn locate(
             spot,
             inset: (margin * s).round() as i32,
             owner: owner.0 as isize,
+            pointer: window.vn_pointer_control().clone(),
             monitor: (monitor.bounds.0, monitor.bounds.1),
             scale: s,
         },
@@ -104,6 +106,7 @@ pub(super) fn attach(
 ) -> Result<Native, &'static str> {
     let hwnd = hwnd(popup).ok_or("the popup window has no HWND")?;
     let owner = HWND(place.owner as *mut core::ffi::c_void);
+    popup.vn_share_pointer(&place.pointer);
     configure(hwnd, owner);
     if !menu {
         set_window_corner(popup, crate::context_menu::WindowCorner::None);
@@ -118,13 +121,8 @@ pub(super) fn attach(
     Ok(Native(hwnd))
 }
 
-fn scripted_pointer() -> bool {
-    static SCRIPTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SCRIPTED.get_or_init(|| std::env::var("SK_TEST_SCRIPTED_POPUPS").as_deref() == Ok("1"))
-}
-
 pub(super) fn begin_menu_hover(key: crate::windows::WinKey, place: &Place) {
-    if scripted_pointer() {
+    if place.pointer.driven() {
         crate::pointer::begin_menu_hover(key, gpui::point(px(-1.), px(-1.)));
         return;
     }
@@ -419,7 +417,7 @@ fn position(popup: HWND, [x, y, w, h]: [i32; 4], inset: i32, owner: Option<HWND>
             e.1 = inset;
             // Shown for a menu of its own again.
             if owner.is_some() {
-                e.2 = scripted_pointer();
+                e.2 = false;
             }
         }
     });

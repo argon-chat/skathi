@@ -28,7 +28,6 @@ for (const [framework, entry] of [
       app = await launch({
         app: "packages/test/fixtures/context-menu/src/" + entry + ".ts",
         label: "context-menu-" + entry,
-        env: { SK_TEST_SCRIPTED_POPUPS: "1" },
         window: [300, 140],
       });
     }, 120_000);
