@@ -90,7 +90,8 @@ unsafe fn rect(g: *mut c_void, this: u64, kind: &str, painted: bool) -> Option<R
             (Some(r), _) => Some(if painted {
                 crate::dom::transformed(id).unwrap_or(r)
             } else {
-                r
+                let zoom = crate::zoom::factor(id);
+                (r.0 / zoom, r.1 / zoom, r.2 / zoom, r.3 / zoom)
             }),
             (None, stale) => {
                 if stale {

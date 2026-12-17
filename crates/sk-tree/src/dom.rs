@@ -484,6 +484,10 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
         "transform-origin" => {
             let (mut w, mut h) =
                 crate::render::bounds_of(id).map_or((0.0, 0.0), |(_, _, w, h)| (w, h));
+            if let Some(zoom) = cs.effective_zoom {
+                w /= zoom;
+                h /= zoom;
+            }
             if matches!(
                 cs.base.vn_transform_box,
                 Some(gpui::VnTransformBox::Content | gpui::VnTransformBox::Fill)
@@ -509,7 +513,7 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 .unwrap_or(gpui::TransformSpec::CENTRE_ORIGIN);
             format!("{}px {}px", at(ox, w), at(oy, h))
         }
-        "zoom" => "1".into(),
+        "zoom" => cs.extras.zoom.unwrap_or(1.).to_string(),
         "translate" => overlay
             .as_ref()
             .and_then(|style| style.vn_translate)
@@ -630,7 +634,9 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
         "width" | "height" => {
             let size = crate::svg::rect_dimension(t, id, name).unwrap_or_else(|| {
                 crate::render::bounds_of(id)
-                    .map(|(_, _, w, h)| if name == "width" { w } else { h })
+                    .map(|(_, _, w, h)| {
+                        (if name == "width" { w } else { h }) / cs.effective_zoom.unwrap_or(1.)
+                    })
                     .unwrap_or_default()
             });
             format!("{size}px")

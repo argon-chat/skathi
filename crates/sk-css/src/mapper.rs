@@ -205,6 +205,7 @@ pub struct Extras {
     pub blur: Option<f32>,
     pub filter_url: Option<Rc<str>>,
     pub scrollbar_width: Option<ScrollbarWidth>,
+    pub zoom: Option<f32>,
     pub scrollbar_gutter: Option<ScrollbarGutter>,
     pub scrollbar_color: Option<(gpui::Hsla, gpui::Hsla)>,
     pub overscroll_x: Option<OverscrollBehavior>,
@@ -892,6 +893,9 @@ impl Extras {
         }
         self.decoration.refine(&other.decoration);
         self.outline.refine(&other.outline);
+        if other.zoom.is_some() {
+            self.zoom = other.zoom;
+        }
         if other.scrollbar_gutter.is_some() {
             self.scrollbar_gutter = other.scrollbar_gutter;
         }
@@ -5462,6 +5466,21 @@ fn window_drag(
     }
 }
 
+fn zoom(value: &lightningcss::properties::custom::TokenList) -> Option<f32> {
+    use lightningcss::properties::custom::{Token, TokenOrValue};
+    let mut tokens = value
+        .0
+        .iter()
+        .filter(|v| !matches!(v, TokenOrValue::Token(Token::WhiteSpace(_))));
+    let n = match tokens.next()? {
+        TokenOrValue::Token(Token::Number { value, .. }) => *value,
+        TokenOrValue::Token(Token::Percentage { unit_value, .. }) => *unit_value,
+        TokenOrValue::Token(Token::Ident(s)) if s.eq_ignore_ascii_case("normal") => 1.,
+        _ => return None,
+    };
+    (n.is_finite() && n >= 0. && tokens.next().is_none()).then_some(if n == 0. { 1. } else { n })
+}
+
 fn scrollbar_gutter(
     value: &lightningcss::properties::custom::TokenList,
 ) -> Option<ScrollbarGutter> {
@@ -7684,6 +7703,18 @@ fn apply_with_interpolation(
                 if let Some((paint, size)) = contain(&c.value, diagnostics) {
                     x.contain_paint = Some(paint);
                     x.contain_size = Some(size);
+                }
+            }
+            lightningcss::properties::custom::CustomPropertyName::Unknown(name)
+                if name.0.as_ref() == "zoom" =>
+            {
+                if let Some(factor) = zoom(&c.value) {
+                    x.zoom = Some(factor);
+                } else {
+                    unsupported(
+                        diagnostics,
+                        "zoom (expected a nonnegative number or percentage)",
+                    );
                 }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)

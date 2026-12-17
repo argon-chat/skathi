@@ -4177,6 +4177,7 @@ where
             e = e.group_active(group_name(anchor as u32), move |_| (*style).clone());
         }
     }
+    crate::zoom::apply(e.style(), cs);
     if crate::fullscreen::is_active(id) {
         crate::fullscreen::apply_style(e.style());
     }

@@ -562,7 +562,7 @@ pub const CATALOG: &[Entry] = &[
     e("x", Supported, &["10px", "50%"], &[], ""),
     e("y", Supported, &["10px", "50%"], &[], ""),
     e("z-index", Supported, &["auto", "10"], &[], ""),
-    e("zoom", Unsupported, &[], &["1.5"], ""),
+    e("zoom", Supported, &["1.5", "125%"], &[], ""),
 ];
 
 pub fn entry(name: &str) -> Option<&'static Entry> {

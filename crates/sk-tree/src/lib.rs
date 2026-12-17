@@ -86,6 +86,7 @@ mod view_transition_js;
 mod virtual_keyboard;
 mod waapi;
 pub mod windows;
+mod zoom;
 
 pub mod devtools;
 mod drag_source;

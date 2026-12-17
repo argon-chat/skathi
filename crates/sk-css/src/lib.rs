@@ -287,6 +287,7 @@ fn fold_over<D: MatchDom>(
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComputedStates {
+    pub effective_zoom: Option<f32>,
     pub base: Rc<StyleRefinement>,
     pub hover: Option<Rc<StyleRefinement>>,
     pub active: Option<Rc<StyleRefinement>>,
@@ -3856,6 +3857,7 @@ impl Engine {
             color_swatch_wrapper: controls[3].take().map(ControlFold::finish),
             vars,
             custom_animation: None,
+            effective_zoom: None,
             color: effective_color,
             font_size,
             computed_font,

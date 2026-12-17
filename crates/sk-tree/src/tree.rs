@@ -1747,6 +1747,7 @@ impl Tree {
         // `currentColor` resolves against the computed `color`, inherited when none is declared, so
         // the effective colour rides down beside the vars map.
         let inherited_text = Inherited {
+            zoom: parent_computed.and_then(|c| c.effective_zoom).unwrap_or(1.),
             paint: parent_computed.map(|c| c.base.clone()),
             color: parent_computed.and_then(|c| c.color),
             font_size: parent_computed.map_or(ROOT_PARENT_FONT_SIZE, |c| c.font_size),
@@ -1803,6 +1804,8 @@ impl Tree {
         // descendant back in (reka's `data-[state=open]:pointer-events-auto` overlay).
         let inert = states.extras.pointer_events_none.unwrap_or(parent_inert);
         states.extras.pointer_events_none = Some(inert);
+        let zoom = parent_text.zoom * states.extras.zoom.unwrap_or(1.);
+        states.effective_zoom = (zoom != 1. && zoom.is_finite() && zoom > 0.).then_some(zoom);
         sk_css::resolve_inherited_paint(
             &mut states,
             parent_text.paint.as_deref(),
@@ -1901,6 +1904,7 @@ impl Tree {
             let hands_down_the_same = old.vars == states.vars
                 && old.color == states.color
                 && old.font_size == states.font_size
+                && old.effective_zoom == states.effective_zoom
                 && old.computed_font == states.computed_font
                 && old.extras.pointer_events_none == states.extras.pointer_events_none
                 && old.extras.container_type == states.extras.container_type
@@ -2119,6 +2123,7 @@ impl Tree {
                             };
                         let inert = states.extras.pointer_events_none == Some(true);
                         let text = Inherited {
+                            zoom: states.effective_zoom.unwrap_or(1.),
                             paint: Some(states.base.clone()),
                             color: states.color,
                             font_size: states.font_size,
@@ -2152,6 +2157,7 @@ impl Tree {
                                 CascadeChange::All
                             } else if old.color == states.color
                                 && old.font_size == states.font_size
+                                && old.effective_zoom == states.effective_zoom
                                 && old.computed_font == states.computed_font
                                 && old.extras.pointer_events_none
                                     == states.extras.pointer_events_none
@@ -3348,6 +3354,7 @@ fn same_box_colors(a: &gpui::StyleRefinement, b: &gpui::StyleRefinement) -> bool
 
 #[derive(Clone, Debug, PartialEq)]
 struct Inherited {
+    zoom: f32,
     paint: Option<std::rc::Rc<gpui::StyleRefinement>>,
     color: Option<gpui::Hsla>,
     font_size: f32,
