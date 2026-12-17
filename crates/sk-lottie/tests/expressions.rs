@@ -26,6 +26,28 @@ fn thread_cpu() -> Duration {
     clock_gettime(ClockId::ThreadCPUTime).try_into().unwrap()
 }
 
+#[cfg(windows)]
+fn thread_cpu() -> Duration {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the thread pseudo-handle is valid and all four outputs are writable.
+    assert_ne!(
+        unsafe {
+            GetThreadTimes(
+                GetCurrentThread(),
+                &mut start,
+                &mut end,
+                &mut kernel,
+                &mut user,
+            )
+        },
+        0
+    );
+    let ticks = |v: FILETIME| (u64::from(v.dwHighDateTime) << 32) | u64::from(v.dwLowDateTime);
+    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // Keep this in its own test binary so a broken halt hook cannot strand other tests on ENGINE.
@@ -46,9 +68,23 @@ fn a_runaway_expression_only_stops_its_own_animation() {
             "Math.sin = null; while (true) {}",
             "var $bm_rt = Array.prototype.indexOf.call({length: 10000000}, 1);",
             "function f(n){return n?f(n-1)+f(n-1):0} var $bm_rt=f(45);",
+            "function f(n){return f(n+1)+1} var $bm_rt=f(0);",
+            "var s='a'.repeat(120000), t='a'.repeat(60000)+'b'; var $bm_rt=s.indexOf(t)<0?50:0;",
+            "var s='a'.repeat(120000), t='a'.repeat(60000)+'b'; var $bm_rt=s.lastIndexOf(t)<0?50:0;",
+            "var s='a'.repeat(120000), t='a'.repeat(60000)+'b'; for(var i=0;i<64;i++)s.indexOf(t);",
+            "var a=new Uint8Array(250000);for(var i=0;i<128;i++)a.reverse();var $bm_rt=50;",
+            "var $bm_rt='x'.repeat(1e6).length;",
+            "var $bm_rt=new Uint8Array(1000000).length;",
+            "var a=new Uint8Array(100000);a.sort();var $bm_rt=50;",
+            "var $bm_rt=new Array(1000).fill('x'.repeat(1000)).join('').length;",
+            "var a=[];a[70000]=50;var $bm_rt=a.indexOf(50);",
+            "var $bm_rt=new ArrayBuffer(1000000).byteLength;",
+            "var a=[];for(;;)a.push({});",
+            "var a=[];for(;;)a.push('a'.repeat(2048));",
+            "var a=[];for(;;)a.push(new Array(500).fill(1));",
         ] {
             let runaway = document(code);
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             let start = thread_cpu();
             assert!(
                 matches!(
@@ -57,6 +93,8 @@ fn a_runaway_expression_only_stops_its_own_animation() {
                 ),
                 "{code}"
             );
+            #[cfg(windows)]
+            assert!(thread_cpu() - start <= Duration::from_millis(500), "{code}");
             #[cfg(unix)]
             {
                 let elapsed = thread_cpu() - start;
@@ -68,6 +106,13 @@ fn a_runaway_expression_only_stops_its_own_animation() {
             assert!(alpha(&mut other, 60) > dim);
             assert_eq!(alpha(&mut other, 0), dim);
         }
+
+        let dense = document(
+            "var a=new Array(65535).fill(50);a.push(50,50);var $bm_rt=a.indexOf(50)==0?50:0;a=null;",
+        );
+        let mut array = Animation::load_with(Backend::ThorVg, &dense).unwrap();
+        assert_eq!(alpha(&mut array, 0), 127);
+        assert_eq!(alpha(&mut array, 1), 127);
 
         let later = document("if (time >= 0.5) { for (;;) {} } var $bm_rt = 50;");
         let mut bad = Animation::load_with(Backend::ThorVg, &later).unwrap();

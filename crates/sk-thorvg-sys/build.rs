@@ -270,8 +270,8 @@ fn compile(out_dir: &Path, is_msvc: bool) {
     if is_msvc {
         // The Windows SDK's `min`/`max` macros break tvgMath.h (C2059); upstream's meson passes the same define.
         build.define("NOMINMAX", None);
-        // The loaders use exceptions: /EHsc. cc-rs picks /MT from `+crt-static`, as .cargo/config.toml demands.
-        build.flag("/EHsc");
+        // Allow an exhausted VM to unwind through Jerry's C API. cc-rs picks /MT from `+crt-static`, as .cargo/config.toml demands.
+        build.flag("/EHs");
         // `pragma GCC`/`#warning` noise from ThorVG's bundled JerryScript.
         build.flag("/wd4068");
         // The prebuilt comes from a runner's MSVC; its vectorized STL algorithms (`__std_min_element_f_`
@@ -279,7 +279,11 @@ fn compile(out_dir: &Path, is_msvc: bool) {
         build.define("_USE_STD_VECTOR_ALGORITHMS", "0");
     } else {
         for flag in [
-            "-fno-exceptions",
+            if cfg!(feature = "expressions") {
+                "-fexceptions"
+            } else {
+                "-fno-exceptions"
+            },
             "-fno-rtti",
             "-fno-stack-protector",
             "-fno-math-errno",
@@ -328,6 +332,8 @@ fn prepare_sources(src: &Path, out: &Path, files: &mut [PathBuf]) {
         }
     }
     if cfg!(feature = "expressions") {
+        println!("cargo:rerun-if-changed=src/checks.h");
+        fs::copy("src/checks.h", out.join("checks.h")).unwrap();
         println!("cargo:rerun-if-changed=src/budget.h");
         fs::copy("src/budget.h", out.join("budget.h")).unwrap();
     }
@@ -341,6 +347,14 @@ fn prepare_sources(src: &Path, out: &Path, files: &mut [PathBuf]) {
                     | "tvgJpgd.cpp"
                     | "vm.cpp"
                     | "ecma-objects.cpp"
+                    | "ecma-builtins.cpp"
+                    | "ecma-builtin-helpers.cpp"
+                    | "ecma-builtin-string-prototype.cpp"
+                    | "ecma-helpers-string.cpp"
+                    | "ecma-arraybuffer-object.cpp"
+                    | "ecma-typedarray-object.cpp"
+                    | "jmem-heap.cpp"
+                    | "jrt-fatals.cpp"
                     | "tvgLoaderMgr.cpp"
             )
         {
@@ -352,6 +366,12 @@ fn prepare_sources(src: &Path, out: &Path, files: &mut [PathBuf]) {
 fn overlay(path: &Path, out: &Path) -> PathBuf {
     let name = path.file_name().unwrap().to_str().unwrap();
     let mut code = fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    if path
+        .components()
+        .any(|part| part.as_os_str() == "jerry-core")
+    {
+        code.insert_str(0, "#include \"checks.h\"\n");
+    }
     let mut replace = |from: &str, to: &str| {
         assert!(code.contains(from), "{name}: missing {from}");
         code = code.replace(from, to);
@@ -360,6 +380,10 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
     match name {
         "vm.cpp" => {
             // Share Jerry's stop counter and abort path between back edges and function calls.
+            replace(
+                "  JERRY_VLA (ecma_value_t, stack, frame_size + (sizeof (vm_frame_ctx_t) / sizeof (ecma_value_t)));",
+                "  if (ECMA_IS_VALUE_ERROR(sk_check_stack(&frame_size, frame_size * sizeof(ecma_value_t) + sizeof(vm_frame_ctx_t)))) return ECMA_VALUE_ERROR;\n  JERRY_VLA (ecma_value_t, stack, frame_size + (sizeof (vm_frame_ctx_t) / sizeof (ecma_value_t)));",
+            );
             let (_, halt) = code.split_once("#if JERRY_VM_HALT\n").unwrap();
             let (halt, _) = halt.split_once("#endif /* JERRY_VM_HALT */").unwrap();
             let check = halt
@@ -380,19 +404,87 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
             );
         }
         "ecma-objects.cpp" => {
-            // Native array methods can walk an arbitrary sparse length without executing bytecode.
-            replace(
-                "#include \"jcontext.h\"",
-                "#include \"jcontext.h\"\nextern \"C\" ecma_value_t sk_thorvg_check_length(ecma_length_t);",
-            );
             replace(
                 "*length_p = (ecma_length_t) ecma_array_get_length (object_p);\n    return ECMA_VALUE_EMPTY;",
-                "*length_p = (ecma_length_t) ecma_array_get_length (object_p);\n    return sk_thorvg_check_length(*length_p);",
+                "*length_p = (ecma_length_t) ecma_array_get_length (object_p);\n    return sk_check_array(*length_p, ecma_op_object_is_fast_array(object_p));",
             );
             replace(
                 "return len_number;\n} /* ecma_op_object_get_length */",
-                "return ECMA_IS_VALUE_ERROR (len_number) ? len_number : sk_thorvg_check_length(*length_p);\n} /* ecma_op_object_get_length */",
+                "return ECMA_IS_VALUE_ERROR (len_number) ? len_number : sk_check_array(*length_p, false);\n} /* ecma_op_object_get_length */",
             );
+        }
+        "ecma-builtins.cpp" => {
+            replace(
+                "#include \"ecma-builtins.h\"",
+                "#include \"ecma-builtins.h\"\n#include \"ecma-typedarray-object.h\"",
+            );
+            replace(
+                "  ecma_value_t padded_arguments_list_p[3] =",
+                r#"  auto large = [](ecma_value_t value) {
+    if (ecma_is_value_string(value)) return ecma_string_get_size(ecma_get_string_from_value(value)) >= 1024;
+    return ecma_is_value_object(value) && ecma_is_typedarray(value)
+           && ecma_typedarray_get_length(ecma_get_object_from_value(value)) >= 1024;
+  };
+  auto id = func_obj_p->u.built_in.id;
+  if (id == ECMA_BUILTIN_ID_STRING_PROTOTYPE || id == ECMA_BUILTIN_ID_STRING
+      || id == ECMA_BUILTIN_ID_TYPEDARRAY_PROTOTYPE || id == ECMA_BUILTIN_ID_TYPEDARRAY) {
+    bool sample = large(this_arg_value);
+    for (uint32_t i = 0; !sample && i < arguments_list_len; ++i) sample = large(arguments_list_p[i]);
+    if (sample && ECMA_IS_VALUE_ERROR(sk_check_work())) return ECMA_VALUE_ERROR;
+  }
+
+  ecma_value_t padded_arguments_list_p[3] ="#,
+            );
+        }
+        "ecma-builtin-helpers.cpp" => {
+            for (var, ptr) in [("ret_value", "current_p"), ("match_found", "str_current_p")] {
+                let init = format!("uint32_t {var} = UINT32_MAX;");
+                replace(&init, &format!("{init}\n  uint32_t compared = 0;"));
+                let compare = format!("if (memcmp ({ptr}, search_str_utf8_p, search_str_size) == 0)");
+                replace(&compare, &format!(r#"if ((compared += search_str_size) >= 65536) {{
+      compared = 0;
+      if (sk_search_expired()) break;
+    }}
+    {compare}"#));
+            }
+        }
+        "ecma-builtin-string-prototype.cpp" => replace(
+            "  JMEM_DEFINE_LOCAL_ARRAY (str_buffer, total_size, lit_utf8_byte_t);",
+            "  if (total_size > skHeapLimit) return sk_reject_allocation();\n  JMEM_DEFINE_LOCAL_ARRAY (str_buffer, total_size, lit_utf8_byte_t);",
+        ),
+        "ecma-helpers-string.cpp" => {
+            replace(
+                "  const lit_utf8_size_t initial_size = data_size + ECMA_ASCII_STRING_HEADER_SIZE;",
+                "  if (data_size > skHeapLimit - ECMA_ASCII_STRING_HEADER_SIZE) sk_heap_exhausted();\n  const lit_utf8_size_t initial_size = data_size + ECMA_ASCII_STRING_HEADER_SIZE;",
+            );
+            replace(
+                "  const lit_utf8_size_t new_size = header_p->current_size + required_size;",
+                "  if (header_p->current_size > skHeapLimit || required_size > skHeapLimit - header_p->current_size) sk_heap_exhausted();\n  const lit_utf8_size_t new_size = header_p->current_size + required_size;",
+            );
+        }
+        "ecma-arraybuffer-object.cpp" => replace(
+            "  ecma_object_t *array_buffer = ecma_arraybuffer_new_object (length_uint32);",
+            "  if (length_uint32 > skHeapLimit) { ecma_deref_object(proto_p); return sk_reject_allocation(); }\n  ecma_object_t *array_buffer = ecma_arraybuffer_new_object (length_uint32);",
+        ),
+        "ecma-typedarray-object.cpp" => replace(
+            "  if (byte_length > UINT32_MAX - sizeof (ecma_extended_object_t) - JMEM_ALIGNMENT + 1)",
+            "  if (byte_length > skHeapLimit) return sk_reject_allocation();\n  if (byte_length > UINT32_MAX - sizeof (ecma_extended_object_t) - JMEM_ALIGNMENT + 1)",
+        ),
+        "jmem-heap.cpp" => {
+            for size in ["size", "required_size"] {
+                let pressure = format!("  if (JERRY_CONTEXT (jmem_heap_allocated_size) + {size} >= JERRY_CONTEXT (jmem_heap_limit))");
+                replace(&pressure, &format!(r#"  if (JERRY_UNLIKELY(JERRY_CONTEXT (jmem_heap_allocated_size) + {size} > skHeapLimit)) {{
+    sk_heap_pressure({size});
+  }}
+{pressure}"#));
+            }
+        }
+        "jrt-fatals.cpp" => replace(
+            "  while (true)\n  {\n  }",
+            "  if (code == JERRY_FATAL_OUT_OF_MEMORY) sk_heap_exhausted();\n  abort();",
+        ),
+        "tvgLottieProperty.h" if cfg!(feature = "expressions") => {
+            replace("    bool disabled = false;", "    bool disabled = false;\n    bool sampleCpu = false;");
         }
         "tvgCapi.cpp" => {
             remove_function(&mut code, "TVG_API Tvg_Result tvg_picture_load(");
@@ -432,9 +524,12 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
             );
         }
         "tvgLottieExpressions.h" if cfg!(feature = "expressions") => {
+            replace("        auto bm_rt = evaluate(frameNo, exp);", "        try {\n        auto bm_rt = evaluate(frameNo, exp);");
+            replace("        jerry_value_free(bm_rt);\n        return true;", "        jerry_value_free(bm_rt);\n        return true;\n        } catch (SkHeapExhausted&) { return false; }");
             replace(
                 "struct LottieExpressions\n{\n    static LottieExpressions* instance();",
-                r#"extern "C" bool sk_thorvg_take_timeout();
+                r#"struct SkHeapExhausted {};
+extern "C" bool sk_thorvg_take_timeout();
 struct LottieExpressions
 {
     friend bool sk_thorvg_take_timeout();
@@ -446,6 +541,13 @@ struct LottieExpressions
                 "static Key _lockKey;",
                 "static Key _lockKey;\n#include \"budget.h\"",
             );
+            // A fatal allocation abandons the arena without calling native finalizers.
+            replace("tvg::malloc<ExpContent>(sizeof(ExpContent))", "static_cast<ExpContent*>(jmem_heap_alloc_block(sizeof(ExpContent)))");
+            replace("tvg::free(native_p);", "jmem_heap_free_block(native_p, sizeof(ExpContent));");
+            replace(
+                "tvg::free(static_cast<ExpContent*>(jerry_object_get_native_ptr(context.comp, &freeCb)));",
+                "if (auto prev = jerry_object_get_native_ptr(context.comp, &freeCb)) contentFree(prev, nullptr);",
+            );
             replace("jerry_object_set_sz(", "writeProperty(");
             replace("jerry_object_get_sz(", "readProperty(");
             replace("jerry_object_set_index(", "writeIndex(");
@@ -455,8 +557,20 @@ struct LottieExpressions
             replace("i < repeat;", "i < repeat && !expired();");
             replace("if (exp->disabled)", "if (exp->disabled || timedOut)");
             replace(
-                "auto& context = this->context();",
-                "auto& context = this->context();\n    beginEvaluation();",
+                "    buildGlobal(context, frameNo, exp);",
+                "    beginEvaluation(&exp, exp->sampleCpu);\n    buildGlobal(context, frameNo, exp);",
+            );
+            replace(
+                "void LottieExpressions::update(float curTime)\n{",
+                "void LottieExpressions::update(float curTime) try {\n    if (timedOut) return;",
+            );
+            replace(
+                "    //time, #current time in seconds",
+                "    beginEvaluation(&curTime, false);",
+            );
+            replace(
+                "    jerry_value_free(time);\n}",
+                "    jerry_value_free(time);\n} catch (SkHeapExhausted&) {}",
             );
             replace(
                 "jerry_init(JERRY_INIT_EMPTY);",

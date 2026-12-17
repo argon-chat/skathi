@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -8,7 +9,8 @@
 #else
 #include <time.h>
 #endif
-#include "jcontext.h"
+#include "checks.h"
+#include "ecma-gc.h"
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -18,63 +20,66 @@ constexpr Micros cpuLimit{8000};
 constexpr auto wallLimit = std::chrono::seconds(2);
 
 #ifdef _WIN32
-uint64_t threadCycles()
+uint64_t threadTime()
 {
     ULONG64 cycles;
     return QueryThreadCycleTime(GetCurrentThread(), &cycles) ? cycles : 0;
 }
 
-// Use the fastest sample so a descheduled calibration thread doesn't shrink the budget.
-uint64_t calibrate()
+thread_local uint64_t cyclesPerMs;
+
+// A preemption during calibration can only lower the measured rate.
+void calibrate()
 {
-    uint64_t rate = 0;
     for (int i = 0; i < 16; ++i) {
         auto start = Clock::now();
-        auto first = threadCycles();
+        auto first = threadTime();
         while (Clock::now() - start < Micros(32)) YieldProcessor();
-        auto last = threadCycles();
+        auto last = threadTime();
         auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
-        if (first && last > first) rate = std::max(rate, (last - first) * 1000 / ns);
+        if (first && last > first) cyclesPerMs = std::max(cyclesPerMs, (last - first) * 1000000 / ns);
     }
-    return rate;
 }
-#endif
-
-Micros threadTime()
+#else
+uint64_t threadTime()
 {
-#ifdef _WIN32
-    static const auto cyclesPerUs = calibrate();
-    auto cycles = threadCycles();
-    if (cyclesPerUs && cycles) return Micros(cycles / cyclesPerUs);
-#elif defined(__APPLE__) || defined(CLOCK_THREAD_CPUTIME_ID)
+#if defined(__APPLE__) || defined(CLOCK_THREAD_CPUTIME_ID)
     timespec ts;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
-        return std::chrono::seconds(ts.tv_sec) + Micros(ts.tv_nsec / 1000);
+        return uint64_t(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
 #endif
-    return Micros(-1);
+    return 0;
 }
+#endif
 
-thread_local Clock::time_point wallDeadline, nextCheck;
-thread_local Micros cpuStart;
-thread_local bool timedOut = false;
-thread_local bool sampling;
+thread_local Clock::time_point started, nextCheck;
+thread_local uint64_t cpuStart;
+thread_local uintptr_t stackBase;
+thread_local bool timedOut, sampling, abandoned;
+thread_local unsigned arrayChecks;
 
-void beginEvaluation()
+void beginEvaluation(const void* base, bool sample)
 {
-    wallDeadline = Clock::now() + wallLimit;
-    sampling = false;
-    // The top-level eval uses the first entry. Start timing at the first call or loop.
+    stackBase = reinterpret_cast<uintptr_t>(base);
+    started = Clock::now();
+    nextCheck = started + cpuLimit;
+    sampling = sample;
+    if (sample) cpuStart = threadTime();
+    arrayChecks = 0;
     JERRY_DEFINE_CURRENT_CONTEXT();
     JERRY_CONTEXT(vm_exec_stop_counter) = 2;
 }
 
-// Windows can overshoot by one check interval (at most 8 ms) plus the next VM checkpoint.
-bool expired(bool finished = false)
+bool expired(LottieExpression* finished = nullptr)
 {
+    if (timedOut) return true;
     auto now = Clock::now();
-    if (timedOut || now >= wallDeadline) return timedOut = true;
+    if (now - started >= wallLimit) return timedOut = true;
     if (!sampling) {
-        if (finished) return false;
+        if (finished) {
+            if (now >= nextCheck) finished->sampleCpu = true;
+            return false;
+        }
         cpuStart = threadTime();
         sampling = true;
         nextCheck = now + cpuLimit;
@@ -82,13 +87,17 @@ bool expired(bool finished = false)
     }
     if (now < nextCheck) return false;
     auto cpu = threadTime();
-    auto used = cpu - cpuStart;
-    if (cpuStart.count() < 0 || cpu < cpuStart || used >= cpuLimit) {
-        timedOut = true;
-    } else {
-        nextCheck = now + (cpuLimit - used);
-    }
-    return timedOut;
+    uint64_t used = cpuStart && cpu >= cpuStart ? cpu - cpuStart : 0;
+    // A missing or reset counter leaves only the wall backstop until a fresh sample.
+    if (!cpuStart || cpu < cpuStart) cpuStart = cpu;
+#ifdef _WIN32
+    // Recheck the rate on the current core before charging a whole budget.
+    if (used && used >= cyclesPerMs * cpuLimit.count() / 1000) calibrate();
+    used = cyclesPerMs ? used * 1000 / cyclesPerMs : 0;
+#endif
+    if (used >= uint64_t(cpuLimit.count())) return timedOut = true;
+    nextCheck = now + (cpuLimit - Micros(used));
+    return false;
 }
 
 jerry_value_t halt(void*)
@@ -98,7 +107,9 @@ jerry_value_t halt(void*)
 
 void installHalt()
 {
-    // ThorVG omits jerry_halt_handler from its subset of the API.
+#ifdef _WIN32
+    if (!cyclesPerMs) calibrate();
+#endif
     JERRY_DEFINE_CURRENT_CONTEXT();
     JERRY_CONTEXT(vm_exec_stop_frequency) = 64;
     JERRY_CONTEXT(vm_exec_stop_counter) = 64;
@@ -171,17 +182,64 @@ jerry_value_t evaluateCode(LottieExpression* exp, jerry_value_t global)
         return jerry_undefined();
     }
     jerry_value_free(result);
-    return expired(true) ? jerry_undefined() : readProperty(global, "$bm_rt");
-}
+    return expired(exp) ? jerry_undefined() : readProperty(global, "$bm_rt");
 }
 
-extern "C" ecma_value_t sk_thorvg_check_length(ecma_length_t length)
+ecma_value_t stop()
 {
-    if (length <= 65536 && (length < 1024 || !expired())) return ECMA_VALUE_EMPTY;
     timedOut = true;
     jcontext_raise_exception(ECMA_VALUE_TRUE);
     jcontext_set_abort_flag(true);
     return ECMA_VALUE_ERROR;
+}
+}
+
+ecma_value_t sk_check_stack(const void* here, size_t frame)
+{
+    auto address = reinterpret_cast<uintptr_t>(here);
+    auto used = address > stackBase ? address - stackBase : stackBase - address;
+    return used + frame > 256 * 1024 ? stop() : ECMA_VALUE_EMPTY;
+}
+
+ecma_value_t sk_check_array(ecma_length_t length, bool fast)
+{
+    if (!fast && length > 65536) return stop();
+    // An iterator reads length again for every element.
+    if (length >= 1024 && (!(arrayChecks++ % 64) || timedOut) && expired()) return stop();
+    return ECMA_VALUE_EMPTY;
+}
+
+ecma_value_t sk_check_work()
+{
+    return expired() ? stop() : ECMA_VALUE_EMPTY;
+}
+
+bool sk_search_expired()
+{
+    return expired();
+}
+
+void sk_heap_pressure(size_t required)
+{
+    if (timedOut) return;
+    JERRY_DEFINE_CURRENT_CONTEXT();
+    // Only live data counts. Leave the last quarter for the allocation and VM unwinding.
+    ecma_free_unused_memory(JMEM_PRESSURE_HIGH);
+    if (JERRY_CONTEXT(jmem_heap_allocated_size) + required <= skHeapLimit) return;
+    timedOut = true;
+    JERRY_CONTEXT(vm_exec_stop_counter) = 1;
+}
+
+// A partially written heap cannot be walked by the collector. Discard its arena after unwinding.
+[[noreturn]] void sk_heap_exhausted()
+{
+    abandoned = timedOut = true;
+    throw SkHeapExhausted{};
+}
+
+ecma_value_t sk_reject_allocation()
+{
+    return stop();
 }
 
 // The VM has unwound by now. Discard any changes the script made to the shared global object.
@@ -191,7 +249,14 @@ extern "C" bool sk_thorvg_take_timeout()
     timedOut = false;
     if (_exps) {
         auto& context = _exps->context();
-        _exps->clear(context);
+        if (abandoned) {
+#if JERRY_EXTERNAL_CONTEXT
+            jerry_port_context_free();
+#endif
+            abandoned = false;
+        } else {
+            _exps->clear(context);
+        }
         _exps->init(context);
     }
     return true;
