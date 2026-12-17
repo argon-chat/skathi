@@ -356,7 +356,15 @@ impl gpui::Element for BoundsProbe {
         record_bounds(self.id, bounds, ancestors, window);
         if let Some(size) = window.vn_unrounded_layout_size(*layout) {
             let size = (f32::from(size.width), f32::from(size.height));
-            windows::here(window, |w| w.exact_sizes.insert(self.id, size));
+            let lanes = window.grid_lane_tracks(*layout);
+            windows::here(window, |w| {
+                w.exact_sizes.insert(self.id, size);
+                if let Some(tracks) = lanes {
+                    w.lanes.insert(self.id, tracks);
+                } else if !w.lanes.is_empty() {
+                    w.lanes.remove(&self.id);
+                }
+            });
         }
         crate::containers::record_percentage_basis(self.id, || {
             let size = window.vn_percentage_basis(*layout)?;
@@ -462,6 +470,7 @@ pub(crate) fn gc_node_state() {
         w.prev_transformed.retain(|&id, _| live(id));
         w.exact_sizes.retain(|&id, _| live(id));
         w.prev_exact_sizes.retain(|&id, _| live(id));
+        w.lanes.retain(|&id, _| live(id));
         w.focus_subs.retain(|&id, _| live(id));
         w.haptics.gc(&live);
         w.effect_presses.gc(&live);
@@ -3247,7 +3256,7 @@ fn apply_inline_item_style(style: &mut gpui::StyleRefinement, t: &Tree, node: &c
         .and_then(|computed| computed.base.display);
     if !matches!(
         declared,
-        Some(gpui::Display::Flex) | Some(gpui::Display::Grid)
+        Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes)
     ) && style.size.width.is_none()
     {
         style.min_size.width.get_or_insert(gpui::px(0.0).into());
@@ -3335,7 +3344,9 @@ fn inline_level_element(t: &Tree, kid: &crate::tree::Node) -> bool {
     inline_level
         || !matches!(
             declared,
-            Some(gpui::Display::Block) | Some(gpui::Display::Grid) | Some(gpui::Display::Flex)
+            Some(gpui::Display::Block)
+                | Some(gpui::Display::Grid | gpui::Display::GridLanes)
+                | Some(gpui::Display::Flex)
         )
 }
 
@@ -3375,7 +3386,7 @@ fn blank_collapses_away(t: &Tree, id: u32, node: &crate::tree::Node) -> bool {
     let display = parent.computed.as_ref().and_then(|cs| cs.base.display);
     if matches!(
         display,
-        Some(gpui::Display::Flex) | Some(gpui::Display::Grid)
+        Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes)
     ) {
         return true;
     }
@@ -3470,7 +3481,7 @@ fn parent_is_flex_or_grid(t: &Tree, node: &crate::tree::Node) -> bool {
     };
     let display = parent.computed.as_ref().and_then(|cs| cs.base.display);
     match display {
-        Some(gpui::Display::Flex) | Some(gpui::Display::Grid) => true,
+        Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes) => true,
         _ => inline_row_applies(t, parent, display),
     }
 }
@@ -3874,7 +3885,7 @@ fn lays_out_items(node: &crate::tree::Node) -> bool {
     node.kind == Kind::Element
         && matches!(
             node.computed.as_ref().and_then(|cs| cs.base.display),
-            Some(gpui::Display::Flex) | Some(gpui::Display::Grid)
+            Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes)
         )
 }
 
@@ -3950,7 +3961,7 @@ fn advise_inline_level(
     let parent_display = parent.computed.as_ref().and_then(|cs| cs.base.display);
     if matches!(
         parent_display,
-        Some(gpui::Display::Flex) | Some(gpui::Display::Grid)
+        Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes)
     ) {
         return;
     }
@@ -4164,6 +4175,12 @@ where
     refine_drawn_states(e.style(), cs, id, now, |key, state| {
         tree::read_tree(|t| crate::live_state::drawn_focus_holds(t, key, state))
     });
+    if e.style().display == Some(gpui::Display::GridLanes)
+        && e.style().vn_fit_tolerance.unwrap_or_default() == gpui::FitTolerance::Normal
+    {
+        e.style().vn_fit_tolerance =
+            Some(gpui::FitTolerance::Length(gpui::px(cs.font_size).into()));
+    }
     // `pointer-events: none` means not interactive at all, so no gpui active rungs, which would
     // make gpui insert a hitbox.
     if cs.extras.pointer_events_none != Some(true) {
@@ -4366,7 +4383,7 @@ pub(crate) fn z_applies(extras: &sk_css::Extras, parent_display: Option<gpui::Di
     extras.positioned == Some(true)
         || matches!(
             parent_display,
-            Some(gpui::Display::Flex) | Some(gpui::Display::Grid)
+            Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes)
         )
 }
 

@@ -1835,15 +1835,15 @@ static HIGHLIGHT: Mutex<Option<Highlight>> = Mutex::new(None);
 
 /// The outline overlay for the highlighted node. Re-read from the bounds map every frame; it has
 /// no hitbox, so it cannot intercept input.
-pub fn highlight_overlay() -> Option<gpui::Div> {
+pub fn highlight_overlay() -> Option<gpui::Deferred> {
     overlay_for(crate::main_window_id(), 0)
 }
 
-pub fn popout_highlight_overlay(window: u64, root: u32) -> Option<gpui::Div> {
+pub fn popout_highlight_overlay(window: u64, root: u32) -> Option<gpui::Deferred> {
     overlay_for(Some(window), root)
 }
 
-fn overlay_for(window: Option<u64>, root: u32) -> Option<gpui::Div> {
+fn overlay_for(window: Option<u64>, root: u32) -> Option<gpui::Deferred> {
     use gpui::prelude::*;
     use gpui::{div, px, rgba};
     let mut slot = HIGHLIGHT.lock().unwrap();
@@ -1861,38 +1861,57 @@ fn overlay_for(window: Option<u64>, root: u32) -> Option<gpui::Div> {
     }
     // Not `node_info().bounds`: during render the live bounds map is cleared and not yet refilled.
     let (x, y, w, height) = sk_tree::painted_bounds_in(root, h.node)?;
+    let mut tracks = div().absolute().inset_0().overflow_hidden();
+    if let Some(lanes) = sk_tree::devtools::grid_lanes(root, h.node) {
+        for track in lanes.positions.into_iter().filter(|t| t.end > t.start) {
+            let stripe = div().absolute().border_color(rgba(0x8855ffff));
+            tracks = tracks.child(if lanes.columns {
+                stripe
+                    .left(px(track.start - 1.))
+                    .w(px(track.end - track.start))
+                    .h_full()
+                    .border_x_1()
+            } else {
+                stripe
+                    .top(px(track.start - 1.))
+                    .h(px(track.end - track.start))
+                    .w_full()
+                    .border_y_1()
+            });
+        }
+    }
     let label = h
         .label
         .clone()
         .unwrap_or_else(|| describe(h.node, w, height));
-    Some(
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .h(px(height))
-            .bg(rgba(0x6cb6ff30))
-            .border_1()
-            .border_color(rgba(0x6cb6ffcc))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(if y >= 20.0 { -19.0 } else { 1.0 }))
-                    .left(px(0.))
-                    .px(px(5.))
-                    .py(px(1.))
-                    .bg(rgba(0x1b2838f2))
-                    .border_1()
-                    .border_color(rgba(0x6cb6ffcc))
-                    .rounded(px(3.))
-                    .text_size(px(11.))
-                    .text_color(rgba(0xdceaffff))
-                    // An absolutely positioned box has no width of its own; without this the chip wraps.
-                    .whitespace_nowrap()
-                    .child(label),
-            ),
-    )
+    let overlay = div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(w))
+        .h(px(height))
+        .bg(rgba(0x6cb6ff30))
+        .border_1()
+        .border_color(rgba(0x6cb6ffcc))
+        .child(tracks)
+        .child(
+            div()
+                .absolute()
+                .top(px(if y >= 20.0 { -19.0 } else { 1.0 }))
+                .left(px(0.))
+                .px(px(5.))
+                .py(px(1.))
+                .bg(rgba(0x1b2838f2))
+                .border_1()
+                .border_color(rgba(0x6cb6ffcc))
+                .rounded(px(3.))
+                .text_size(px(11.))
+                .text_color(rgba(0xdceaffff))
+                // An absolutely positioned box has no width of its own; without this the chip wraps.
+                .whitespace_nowrap()
+                .child(label),
+        );
+    Some(gpui::deferred(overlay).with_priority(usize::MAX))
 }
 
 fn describe(id: u32, w: f32, h: f32) -> String {

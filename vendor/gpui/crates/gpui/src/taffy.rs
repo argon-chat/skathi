@@ -164,6 +164,15 @@ where
     }
 }
 
+/// Used lane track edges in logical pixels relative to the container border box.
+#[derive(Clone, Debug)]
+pub struct GridLaneTracks {
+    /// Columns stack downwards, rows stack across.
+    pub columns: bool,
+    /// Track intervals, including collapsed auto-fit tracks.
+    pub positions: Vec<std::ops::Range<f32>>,
+}
+
 pub struct TaffyLayoutEngine {
     taffy: TaffyTree<NodeContext>,
     contexts: SecondaryMap<DefaultKey, KeyedContext>,
@@ -366,7 +375,12 @@ impl TaffyLayoutEngine {
     /// CSS's order-modified document order for a flex or grid container's children; `None` when
     /// it is document order.
     fn order_modified(&self, style: &Style, children: &[LayoutId]) -> Option<Vec<LayoutId>> {
-        if self.orders.is_empty() || !matches!(style.display, Display::Flex | Display::Grid) {
+        if self.orders.is_empty()
+            || !matches!(
+                style.display,
+                Display::Flex | Display::Grid | Display::GridLanes
+            )
+        {
             return None;
         }
         let order = |id: &LayoutId| self.orders.get(id).copied().unwrap_or(0);
@@ -1162,6 +1176,25 @@ impl TaffyLayoutEngine {
             .map(|(origin, _)| *origin)
     }
 
+    pub(crate) fn grid_lane_tracks(&self, id: LayoutId, scale: f32) -> Option<GridLaneTracks> {
+        let taffy::DetailedLayoutInfo::GridLanes(info) = self.taffy.detailed_layout_info(id.0)
+        else {
+            return None;
+        };
+        if self.taffy.style(id.0).ok()?.display != taffy::Display::GridLanes {
+            return None;
+        }
+        Some(GridLaneTracks {
+            columns: info.columns().is_some(),
+            positions: info
+                .tracks
+                .positions
+                .iter()
+                .map(|line| line.start / scale..line.end / scale)
+                .collect(),
+        })
+    }
+
     /// vue-native fork: a laid-out node's border-box size before snapping, in logical pixels.
     pub(crate) fn vn_unrounded_size(
         &self,
@@ -1383,6 +1416,8 @@ layout_style! {
     vn_exact_size: Option<Size<Pixels>>,
     vn_grid_auto_cols: Option<Vec<crate::GridTrack>>,
     vn_grid_auto_flow: Option<crate::GridAutoFlow>,
+    vn_grid_lanes_direction: Option<crate::GridLanesDirection>,
+    vn_fit_tolerance: Option<crate::FitTolerance>,
     vn_grid_auto_rows: Option<Vec<crate::GridTrack>>,
     vn_grid_cols: Option<Vec<crate::GridTrack>>,
     vn_grid_cols_auto: Option<crate::GridAutoRepeat>,
@@ -1647,6 +1682,20 @@ impl LayoutStyle {
                         .collect()
                 })
                 .unwrap_or_default(),
+            grid_lanes_direction: match self.vn_grid_lanes_direction.unwrap_or_default() {
+                crate::GridLanesDirection::Normal => taffy::GridLanesDirection::Normal,
+                crate::GridLanesDirection::Row => taffy::GridLanesDirection::Row,
+                crate::GridLanesDirection::Column => taffy::GridLanesDirection::Column,
+            },
+            fit_tolerance: match self.vn_fit_tolerance.unwrap_or_default() {
+                crate::FitTolerance::Normal => {
+                    taffy::FitTolerance::length(f32::from(rem_size) * scale_factor)
+                }
+                crate::FitTolerance::Infinite => taffy::FitTolerance::INFINITE,
+                crate::FitTolerance::Length(value) => {
+                    taffy::FitTolerance(value.to_taffy(rem_size, scale_factor))
+                }
+            },
             grid_auto_flow: match self.vn_grid_auto_flow.unwrap_or_default() {
                 crate::GridAutoFlow::Row => taffy::GridAutoFlow::Row,
                 crate::GridAutoFlow::Column => taffy::GridAutoFlow::Column,

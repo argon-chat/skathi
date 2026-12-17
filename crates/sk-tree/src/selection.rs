@@ -454,7 +454,10 @@ fn is_block(t: &Tree, n: &Node) -> bool {
     }
     if let Some(parent) = t.node(n.parent) {
         let pd = parent.computed.as_ref().and_then(|cs| cs.base.display);
-        if matches!(pd, Some(gpui::Display::Flex) | Some(gpui::Display::Grid)) {
+        if matches!(
+            pd,
+            Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes)
+        ) {
             return true;
         }
     }

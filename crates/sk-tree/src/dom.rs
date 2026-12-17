@@ -175,6 +175,11 @@ fn bounds_now(id: u32) -> Option<(f32, f32, f32, f32)> {
 /// browser's computed style has no "absent", and a component that reads `display` expects a keyword, not "".
 pub const COMPUTED_PROPERTIES: &[&str] = &[
     "display",
+    "grid-lanes-direction",
+    "fit-tolerance",
+    "grid-auto-flow",
+    "grid-template-columns",
+    "grid-template-rows",
     "position",
     "visibility",
     "content-visibility",
@@ -384,6 +389,57 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     .flatten();
     let current_color = || current_color_in(t, id, overlay.as_ref(), std::time::Instant::now());
     Some(match name {
+        "grid-lanes-direction" => match cs.base.vn_grid_lanes_direction.unwrap_or_default() {
+            gpui::GridLanesDirection::Normal => "normal",
+            gpui::GridLanesDirection::Row => "row",
+            gpui::GridLanesDirection::Column => "column",
+        }
+        .into(),
+        "fit-tolerance" => match cs.base.vn_fit_tolerance.unwrap_or_default() {
+            gpui::FitTolerance::Normal => "normal".into(),
+            gpui::FitTolerance::Infinite => "infinite".into(),
+            gpui::FitTolerance::Length(value) => match value {
+                gpui::DefiniteLength::Absolute(v) => format!(
+                    "{}px",
+                    f32::from(v.to_pixels(gpui::px(sk_css::rem_basis())))
+                ),
+                gpui::DefiniteLength::Fraction(f) => format!("{}%", f * 100.),
+                gpui::DefiniteLength::Calc { fraction, pixels } => {
+                    let px = f32::from(pixels);
+                    let op = if px < 0. { "-" } else { "+" };
+                    format!("calc({}% {op} {}px)", fraction * 100., px.abs())
+                }
+            },
+        },
+        "grid-auto-flow" => match cs.base.vn_grid_auto_flow.unwrap_or_default() {
+            gpui::GridAutoFlow::Row => "row",
+            gpui::GridAutoFlow::Column => "column",
+            gpui::GridAutoFlow::RowDense => "dense",
+            gpui::GridAutoFlow::ColumnDense => "column dense",
+        }
+        .into(),
+        "grid-template-columns" | "grid-template-rows"
+            if cs.base.display == Some(gpui::Display::GridLanes) =>
+        {
+            let win = crate::windows::window_of_node_in(t, id);
+            crate::windows::peek(win, |w| {
+                let lanes = w.lanes.get(&id)?;
+                if lanes.columns != (name == "grid-template-columns") || lanes.positions.is_empty()
+                {
+                    return None;
+                }
+                Some(
+                    lanes
+                        .positions
+                        .iter()
+                        .map(|p| format!("{}px", p.end - p.start))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            })
+            .flatten()
+            .unwrap_or_else(|| "none".into())
+        }
         "display" => match overlay
             .as_ref()
             .and_then(|style| style.display)
@@ -393,6 +449,8 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
             gpui::Display::Block => "block",
             gpui::Display::Flex => "flex",
             gpui::Display::Grid => "grid",
+            gpui::Display::GridLanes if cs.extras.inline_level == Some(true) => "inline-grid-lanes",
+            gpui::Display::GridLanes => "grid-lanes",
             gpui::Display::None => "none",
         }
         .into(),

@@ -9181,6 +9181,16 @@ mod tests {
             "a property sk-css maps"
         );
         assert_eq!(
+            applies(
+                "@supports (display: grid-lanes) and (fit-tolerance: 5%) { .box { opacity: 0.5 } }"
+            ),
+            Some(0.5)
+        );
+        assert_eq!(
+            applies("@supports (grid-lanes-direction: across) { .box { opacity: 0.5 } }"),
+            None
+        );
+        assert_eq!(
             applies("@supports (shape-outside: none) { .box { opacity: 0.5 } }"),
             None,
             "a property it does not"

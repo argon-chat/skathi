@@ -163,7 +163,7 @@ pub use style::*;
 pub use styled::*;
 pub use subscription::*;
 pub use svg_renderer::*;
-pub use taffy::{AvailableSpace, LayoutId, VnRetainedLayoutStats};
+pub use taffy::{AvailableSpace, GridLaneTracks, LayoutId, VnRetainedLayoutStats};
 pub use text_system::*;
 pub use util::{FutureExt, Timeout};
 pub use view::*;

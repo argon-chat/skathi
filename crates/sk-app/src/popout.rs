@@ -73,7 +73,7 @@ impl Render for PopoutShell {
     }
 }
 
-fn popout_inspector_overlay(window: u64, root: u32) -> Option<gpui::Div> {
+fn popout_inspector_overlay(window: u64, root: u32) -> Option<gpui::Deferred> {
     #[cfg(sk_devtools)]
     {
         crate::devtools::popout_highlight_overlay(window, root)

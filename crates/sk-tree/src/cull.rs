@@ -414,7 +414,7 @@ pub(crate) fn placeholder(
     }
     let independent = matches!(
         cs.base.display,
-        Some(gpui::Display::Flex | gpui::Display::Grid)
+        Some(gpui::Display::Flex | gpui::Display::Grid | gpui::Display::GridLanes)
     ) || clips(cs.base.overflow.x)
         || clips(cs.base.overflow.y)
         || t.node(node.parent)
@@ -422,7 +422,7 @@ pub(crate) fn placeholder(
             .is_some_and(|p| {
                 matches!(
                     p.base.display,
-                    Some(gpui::Display::Flex | gpui::Display::Grid)
+                    Some(gpui::Display::Flex | gpui::Display::Grid | gpui::Display::GridLanes)
                 )
             });
     if !independent

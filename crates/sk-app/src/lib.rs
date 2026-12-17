@@ -790,7 +790,7 @@ impl Shell {
 }
 
 /// Lives in the shell, not the app's tree, so the inspector never appears in the tree it inspects.
-fn inspector_overlay() -> Option<gpui::Div> {
+fn inspector_overlay() -> Option<gpui::Deferred> {
     #[cfg(sk_devtools)]
     {
         devtools::highlight_overlay()

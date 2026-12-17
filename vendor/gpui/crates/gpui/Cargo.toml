@@ -88,7 +88,7 @@ serde_json = { workspace = true }
 slotmap = { workspace = true }
 smallvec = { workspace = true }
 stacksafe = { workspace = true, optional = true }
-taffy = { workspace = true, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "calc"] }
+taffy = { workspace = true, features = ["std", "taffy_tree", "flexbox", "grid", "grid_lanes", "block_layout", "calc"] }
 thiserror = { workspace = true }
 unicode-segmentation = { workspace = true }
 hdrhistogram = { workspace = true, optional = true }

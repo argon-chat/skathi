@@ -251,6 +251,32 @@ pub struct GridAutoRepeat {
     pub len: u16,
 }
 
+/// Track axis of a grid lanes container.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub enum GridLanesDirection {
+    /// Use rows only when the template specifies rows alone.
+    #[default]
+    Normal,
+    /// Row tracks with horizontal stacking.
+    Row,
+    /// Column tracks with vertical stacking.
+    Column,
+}
+
+/// How far apart lane ends can be and still count as tied.
+#[derive(Copy, Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub enum FitTolerance {
+    /// One em.
+    #[default]
+    Normal,
+    /// Always follow the placement cursor.
+    Infinite,
+    /// A distance or percentage of the grid-axis content size.
+    Length(DefiniteLength),
+}
+
 /// CSS `grid-auto-flow`: which axis the auto-placement algorithm fills, and
 /// whether it backfills holes.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -827,6 +853,12 @@ pub struct Style {
     /// CSS `grid-auto-flow` — the direction the auto-placement algorithm fills,
     /// and whether it packs densely.
     pub vn_grid_auto_flow: Option<GridAutoFlow>,
+
+    /// Track axis for grid lanes.
+    pub vn_grid_lanes_direction: Option<GridLanesDirection>,
+
+    /// Placement tolerance for grid lanes.
+    pub vn_fit_tolerance: Option<FitTolerance>,
 
     /// CSS `justify-items` — the inline-axis alignment this container gives its
     /// children. (`align_items` is the block axis; taffy honours both, gpui only
@@ -2913,6 +2945,8 @@ impl Default for Style {
             vn_grid_auto_cols: None,
             vn_grid_auto_rows: None,
             vn_grid_auto_flow: None,
+            vn_grid_lanes_direction: None,
+            vn_fit_tolerance: None,
             vn_justify_items: None,
             vn_justify_self: None,
             vn_outline: None,
@@ -3282,6 +3316,8 @@ pub enum Display {
     Flex,
     /// The children will follow the CSS Grid layout algorithm
     Grid,
+    /// Size tracks on one axis and stack items in the shortest available lanes.
+    GridLanes,
     /// The children will not be laid out, and will follow absolute positioning
     None,
 }
@@ -3433,6 +3469,7 @@ impl From<Display> for taffy::style::Display {
             Display::Block => Self::Block,
             Display::Flex => Self::Flex,
             Display::Grid => Self::Grid,
+            Display::GridLanes => Self::GridLanes,
             Display::None => Self::None,
         }
     }

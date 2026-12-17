@@ -363,6 +363,11 @@ pub fn matched_rules(id: u32) -> Option<Vec<sk_css::MatchedRule>> {
     })
 }
 
+pub fn grid_lanes(root: u32, id: u32) -> Option<gpui::GridLaneTracks> {
+    let win = crate::windows::window_of_root(root)?;
+    crate::windows::peek(win, |w| w.lanes.get(&id).cloned()).flatten()
+}
+
 pub fn overlay_bounds(id: u32) -> Option<(f32, f32, f32, f32)> {
     crate::render::painted_bounds(id)
 }

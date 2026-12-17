@@ -59,6 +59,7 @@ pub struct WindowState {
     /// must lay out at to match the frames that lay it out inline.
     pub exact_sizes: IdMap<(f32, f32)>,
     pub prev_exact_sizes: IdMap<(f32, f32)>,
+    pub lanes: HashMap<u32, gpui::GridLaneTracks>,
 
     pub pending_mouse_move: Option<PendingMouseMove>,
     /// The moves since the last delivered `mousemove`: its `movementX`/`movementY`.

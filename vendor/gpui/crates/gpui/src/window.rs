@@ -10432,6 +10432,13 @@ impl Window {
             .vn_unrounded_size(layout_id, self.scale_factor())
     }
 
+    /// Used grid lanes for the inspector and computed style.
+    pub fn grid_lane_tracks(&self, layout_id: LayoutId) -> Option<crate::GridLaneTracks> {
+        self.layout_engine
+            .as_ref()?
+            .grid_lane_tracks(layout_id, self.scale_factor())
+    }
+
     /// vue-native fork: see [`TaffyLayoutEngine::vn_set_root_origin`].
     pub(crate) fn vn_set_layout_root_origin(&mut self, root: LayoutId, origin: Point<f32>) {
         if let Some(engine) = self.layout_engine.as_mut() {
