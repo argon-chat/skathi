@@ -62,8 +62,13 @@ fn a_runaway_expression_only_stops_its_own_animation() {
         let mut other = Animation::load_with(Backend::ThorVg, &good).unwrap();
         let dim = alpha(&mut other, 0);
         let nested = format!("{}{}", "(function(){".repeat(5000), "})".repeat(5000));
+        // This rejects during parsing, before the VM runs. Loading also decodes the 70 KB document.
+        assert!(matches!(
+            Animation::load_with(Backend::ThorVg, &document(&nested)),
+            Err(LottieError::ExpressionTimeout)
+        ));
+        assert_eq!(alpha(&mut other, 0), dim);
         for code in [
-            nested.as_str(),
             "var a=new Array(24000).fill(0); for (var k in a) break;",
             "try { while (true) {} } catch (e) { var $bm_rt = 100; }",
             "var $bm_rt = { get 0() { for (;;) {} } };",
