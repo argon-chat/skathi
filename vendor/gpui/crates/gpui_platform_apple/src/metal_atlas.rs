@@ -45,6 +45,7 @@ impl Drop for MetalAtlasFrameGuard {
 }
 
 pub struct MetalAtlas {
+    errors: Arc<CommandErrors>,
     state: Mutex<AtlasState<MetalAtlasTextures>>,
     glyphs_invalidated: AtlasInvalidationFlag,
 }
@@ -59,7 +60,6 @@ impl MetalAtlas {
         let state = AtlasState::new(MetalAtlasTextures {
             device,
             command_queue,
-            errors,
             supports_shared_storage,
             monochrome_textures: AtlasTextureList::default(),
             polychrome_textures: AtlasTextureList::default(),
@@ -71,6 +71,7 @@ impl MetalAtlas {
         });
         let glyphs_invalidated = state.glyphs_invalidated_flag();
         MetalAtlas {
+            errors,
             state: Mutex::new(state),
             glyphs_invalidated,
         }
@@ -104,6 +105,7 @@ impl MetalAtlas {
         let Some(layout) = upload_layout(kind, size, bytes.len()) else {
             return Ok(None);
         };
+        self.errors.check_capacity()?;
         let mut state = self.state.lock();
         let existing = state.tile(key);
         let tile = match existing {
@@ -127,7 +129,7 @@ impl MetalAtlas {
         texture.upload_queued(
             &state.backend.device,
             &state.backend.command_queue,
-            &state.backend.errors,
+            &self.errors,
             tile.bounds,
             bytes,
             layout,
@@ -158,7 +160,6 @@ struct MetalAtlasTextures {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     /// vue-native fork: the renderer's queue, for `write_bytes` blits.
     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-    errors: Arc<CommandErrors>,
     supports_shared_storage: bool,
     monochrome_textures: AtlasTextureList<MetalAtlasTexture>,
     polychrome_textures: AtlasTextureList<MetalAtlasTexture>,
@@ -236,6 +237,7 @@ impl PlatformAtlas for MetalAtlas {
         else {
             return Ok(None);
         };
+        self.errors.check_capacity()?;
         let mut state = self.state.lock();
         let device: *const ProtocolObject<dyn MTLDevice> = &*state.backend.device;
         let (source, kind) = match source.pixelFormat() {
@@ -275,7 +277,6 @@ impl PlatformAtlas for MetalAtlas {
         };
         // The renderer's own queue, as in `write_bytes`: earlier reads of this tile, then the
         // copy, then the next draw.
-        state.backend.errors.check_capacity()?;
         let command = state
             .backend
             .command_queue
@@ -326,7 +327,7 @@ impl PlatformAtlas for MetalAtlas {
         });
         // SAFETY: Metal retains the block until it has run.
         unsafe { command.addCompletedHandler(RcBlock::as_ptr(&release)) };
-        state.backend.errors.observe(&command);
+        self.errors.observe(&command);
         command.commit();
         Ok(Some(tile))
     }
@@ -729,7 +730,6 @@ impl MetalAtlasTexture {
         .context("allocating atlas staging buffer")?;
         // commandBuffer (unlike commandBufferWithUnretainedReferences) retains
         // both staging and destination resources through GPU completion.
-        errors.check_capacity()?;
         let command = queue
             .commandBuffer()
             .context("creating atlas upload command buffer")?;

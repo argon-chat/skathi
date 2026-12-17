@@ -138,6 +138,7 @@ pub(crate) struct CommandErrors {
     progress: Mutex<QueueProgress>,
     released: parking_lot::Condvar,
     needs_probe: AtomicBool,
+    failed_since_probe: AtomicBool,
     retry: OnceLock<futures::channel::mpsc::UnboundedSender<()>>,
     faulted: Mutex<std::collections::BTreeSet<u32>>,
     device_lost: OnceLock<String>,
@@ -260,7 +261,9 @@ impl CommandErrors {
                 // Metal reports the buffer, not which of its app draws faulted.
                 self.faulted.lock().extend(effects);
             }
-            Code::Timeout | Code::Internal => {}
+            Code::Timeout | Code::Internal => {
+                self.failed_since_probe.store(true, Ordering::Release)
+            }
             Code::PageFault | Code::DeviceRemoved | Code::AccessRevoked => {
                 return self.lose_device(reason);
             }
@@ -967,7 +970,7 @@ impl MetalRenderer {
             // All failed frames ahead of this fence belong to one recovery attempt.
             self.errors.needs_probe.store(false, Ordering::Release);
             let faulted = std::mem::take(&mut *self.errors.faulted.lock());
-            if faulted.is_empty() {
+            if self.errors.failed_since_probe.swap(false, Ordering::AcqRel) && faulted.is_empty() {
                 self.recoveries.rotate_right(1);
                 self.recoveries[0] = Some(std::time::Instant::now());
             }
@@ -991,7 +994,8 @@ impl MetalRenderer {
         if !self.errors.needs_probe.load(Ordering::Acquire) {
             return Some(true);
         }
-        if self.errors.faulted.lock().is_empty()
+        if self.errors.failed_since_probe.load(Ordering::Acquire)
+            && self.errors.faulted.lock().is_empty()
             && self.recoveries[1]
                 .is_some_and(|oldest| oldest.elapsed() < std::time::Duration::from_secs(60))
         {
@@ -1115,7 +1119,10 @@ impl MetalRenderer {
             // SAFETY: Metal copies the handler and it owns the sender.
             unsafe { command_buffer.addScheduledHandler(RcBlock::as_ptr(&block)) };
             command_buffer.commit();
-            if scheduled.recv_timeout(self.refresh_interval()).is_ok() {
+            if scheduled
+                .recv_timeout(std::time::Duration::from_millis(250))
+                .is_ok()
+            {
                 drawable.present();
                 if let Some(acknowledge) = &reveal {
                     acknowledge();
@@ -1348,9 +1355,11 @@ impl MetalRenderer {
         // can read back the rendered data. Without this, get_bytes returns
         // stale zeros.
         if !uses_shared_storage {
-            let blit = command_buffer
-                .blitCommandEncoder()
-                .context("creating blit command encoder")?;
+            let Some(blit) = command_buffer.blitCommandEncoder() else {
+                // render_frame registered the completion that retires this submission.
+                command_buffer.commit();
+                anyhow::bail!("creating blit command encoder");
+            };
             blit.synchronizeResource(ProtocolObject::from_ref(&*target_texture));
             blit.endEncoding();
         }
@@ -2901,6 +2910,28 @@ mod tests {
         drain.commit();
         drain.waitUntilCompleted();
         assert_eq!(renderer.poll_recovery(), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn queue_health_checks_do_not_use_the_failure_budget() -> Result<()> {
+        use objc2_metal::MTLCommandBufferError as Code;
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        for failures in 0..=2 {
+            for _ in 0..3 {
+                renderer.errors.request_probe();
+                assert_eq!(renderer.poll_recovery(), None);
+                finish_probe(&mut renderer)?;
+            }
+            assert_eq!(renderer.recoveries.iter().flatten().count(), failures);
+            renderer.errors.failed(Code::Timeout, &[], "timeout");
+            if failures < 2 {
+                assert_eq!(renderer.poll_recovery(), None);
+                finish_probe(&mut renderer)?;
+            } else {
+                assert_eq!(renderer.poll_recovery(), Some(false));
+            }
+        }
         Ok(())
     }
 
