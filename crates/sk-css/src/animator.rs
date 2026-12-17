@@ -3093,6 +3093,7 @@ mod tests {
 struct AnimRun {
     spec: AnimationSpec,
     frames: Rc<Keyframes>,
+    properties: Box<[TransitionProperty]>,
     custom_context: Option<Rc<crate::CustomAnimationContext>>,
     start: Instant,
     pending: bool,
@@ -3103,6 +3104,17 @@ struct AnimRun {
 }
 
 impl AnimRun {
+    fn properties(frames: &Keyframes) -> Box<[TransitionProperty]> {
+        TransitionProperty::keyframed()
+            .filter(|property| {
+                frames
+                    .steps
+                    .iter()
+                    .any(|step| !matches!(slot_of(&step.style, property), Slot::Missing))
+            })
+            .collect()
+    }
+
     fn elapsed(&self, now: Instant) -> Duration {
         let raw = now.saturating_duration_since(self.start);
         let paused = self.paused_for
@@ -3212,7 +3224,10 @@ impl Animator {
                         _ => {}
                     }
                     run.spec = spec;
-                    run.frames = frames;
+                    if !Rc::ptr_eq(&run.frames, &frames) {
+                        run.properties = AnimRun::properties(&frames);
+                        run.frames = frames;
+                    }
                     run.custom_context = new.custom_animation.clone();
                     runs.push(run);
                 }
@@ -3220,6 +3235,7 @@ impl Animator {
                     runs.push(AnimRun {
                         paused_at: (spec.play_state == PlayState::Paused).then_some(now),
                         spec,
+                        properties: AnimRun::properties(&frames),
                         frames,
                         custom_context: new.custom_animation.clone(),
                         start: now,
@@ -3475,7 +3491,7 @@ impl Animator {
             };
             let r = out.get_or_insert_with(StyleRefinement::default);
             let keywords = self.keywords.contains(&node);
-            apply_keyframes(r, base, &run.frames, &run.spec, progress, keywords);
+            apply_keyframes(r, base, run, progress, keywords);
         }
         out
     }
@@ -3493,40 +3509,39 @@ impl Phase {
 fn apply_keyframes(
     out: &mut StyleRefinement,
     base: &StyleRefinement,
-    frames: &Keyframes,
-    spec: &AnimationSpec,
+    run: &AnimRun,
     progress: f32,
     keywords: bool,
 ) {
-    for property in TransitionProperty::keyframed() {
+    for property in &run.properties {
         let declares: &dyn Fn(&StyleRefinement) -> bool =
-            &|r: &StyleRefinement| slot_of(r, &property) != Slot::Missing;
-        let Some(segment) = frames.segment(declares, progress) else {
+            &|r: &StyleRefinement| slot_of(r, property) != Slot::Missing;
+        let Some(segment) = run.frames.segment(declares, progress) else {
             continue;
         };
         // Needed for Tailwind's `pulse` (`50% { opacity: .5 }` only): without the fallback both
         // ends are unset and the animation sits at 0.5.
-        let implicit = || match slot_of(base, &property) {
-            Slot::Missing => initial(&property).map_or(Slot::Missing, Slot::Value),
+        let implicit = || match slot_of(base, property) {
+            Slot::Missing => initial(property).map_or(Slot::Missing, Slot::Value),
             slot => slot,
         };
         let from = segment
             .from
-            .map(|k| keyframe_slot(&k.style, &property, base))
+            .map(|k| keyframe_slot(&k.style, property, base))
             .unwrap_or_else(implicit);
         let to = segment
             .to
-            .map(|k| keyframe_slot(&k.style, &property, base))
+            .map(|k| keyframe_slot(&k.style, property, base))
             .unwrap_or_else(implicit);
-        let (from, to) = size_pair(&from, &to, &property, keywords).unwrap_or((from, to));
-        let Some((a, b)) = keyframe_pair(from, to, segment.t, out, base, &property) else {
+        let (from, to) = size_pair(&from, &to, property, keywords).unwrap_or((from, to));
+        let Some((a, b)) = keyframe_pair(from, to, segment.t, out, base, property) else {
             continue;
         };
-        let easing = segment.easing.unwrap_or(spec.easing);
+        let easing = segment.easing.unwrap_or(run.spec.easing);
         install(
             out,
             base,
-            &property,
+            property,
             lerp(a, b, easing.eval(segment.t.clamp(0.0, 1.0))),
         );
     }
