@@ -2527,9 +2527,6 @@ fn build_node<V: 'static>(
                 // (`crate::bgimage`) so gradients and images keep CSS order; gpui keeps only the
                 // colour.
                 let bg_stack = extras.resolve_background_stack();
-                let bg_radii = bg_stack
-                    .as_ref()
-                    .map(|_| padding_box_radii(d.style(), window.rem_size()));
                 apply_background_layers(d.style(), &extras, bg_stack.is_some());
                 apply_background_clip_text(d.style(), &extras, id as u64);
                 apply_self_blur(d.style(), t, id, node, &extras);
@@ -2839,8 +2836,8 @@ fn build_node<V: 'static>(
                     }
                     // The `bgimage` painter child goes first, so it paints under every real child
                     // (`crate::bgimage`).
-                    if let (Some(stack), Some(radii)) = (bg_stack, bg_radii) {
-                        kids.push(crate::bgimage::layer_element(id, stack, radii));
+                    if let Some(stack) = bg_stack {
+                        kids.push(crate::bgimage::layer_element(id, stack, d.style()));
                     }
                     let background_kids = kids.len();
                     if d.style().vn_content_hidden != Some(true) {
@@ -3071,6 +3068,9 @@ fn apply_background_layers(
     extras: &sk_css::Extras,
     painted_by_child: bool,
 ) {
+    if extras.background_clips.is_some() {
+        style.vn_background_clips = Some(extras.resolve_background_clips());
+    }
     if extras.background_images.is_none() {
         return;
     }
@@ -3091,14 +3091,6 @@ pub(crate) struct PaddingRadii {
 }
 
 impl PaddingRadii {
-    pub(crate) fn resolve(
-        &self,
-        size: gpui::Size<gpui::Pixels>,
-        rem: gpui::Pixels,
-    ) -> gpui::Corners<gpui::Pixels> {
-        gpui::vn_resolve_corner_radii(&self.lengths, &self.relative, size, rem)
-    }
-
     fn is_square(&self) -> bool {
         let zero = gpui::AbsoluteLength::from(gpui::px(0.));
         let l = &self.lengths;

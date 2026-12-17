@@ -25,7 +25,9 @@
       <span class="bg-linear-to-r from-indigo-500 to-pink-500 mask-t-from-50% mask-x-from-75%">Elevation</span>
       <span class="bg-brand mask-radial-from-50% mask-conic-from-75%">Compass</span>
     </div>
-    <div class="overflow-auto scrollbar-gutter-both transform-content outline-2 -outline-offset-2">Contour lines</div>
+    <div class="overflow-auto scrollbar-gutter-both transform-content bg-clip-content outline-2 -outline-offset-2">
+      Contour lines
+    </div>
     <details class="open:opacity-80">
       <summary>Route notes</summary>
       Follow the ridge markers.

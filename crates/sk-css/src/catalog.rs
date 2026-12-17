@@ -102,7 +102,7 @@ pub const CATALOG: &[Entry] = &[
     e("background", Supported, &["red", "linear-gradient(red, blue)"], &[], ""),
     e("background-attachment", Ignored, &["scroll", "fixed"], &[], "A background scrolls with its element"),
     e("background-blend-mode", Unsupported, &[], &["multiply"], ""),
-    e("background-clip", Partial, &["text"], &["border-box", "content-box"], "Only `text`; the background fills the padding box"),
+    e("background-clip", Supported, &["text", "border-box", "padding-box", "content-box"], &[], ""),
     e("background-color", Supported, &["red", "transparent"], &[], ""),
     e("background-image", Supported, &["none", "url(a.png)"], &[], ""),
     e("background-origin", Ignored, &["border-box", "content-box"], &[], ""),

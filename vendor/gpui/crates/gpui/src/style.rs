@@ -703,6 +703,8 @@ pub struct Style {
     /// CSS lists layers top-first; this vector is bottom-first, so the mapper
     /// reverses.
     pub background_layers: Vec<Background>,
+    /// Color clip followed by the image clips in paint order. Empty uses the border box.
+    pub vn_background_clips: Vec<VnClipBox>,
 
     /// The border color of this element
     pub border_color: Option<Hsla>,
@@ -2116,7 +2118,27 @@ impl Style {
         }
     }
 
-    pub(crate) fn vn_mask_boxes(&self, bounds: Bounds<Pixels>, rem: Pixels) -> VnMaskBoxes {
+    /// Background painting area for a color or image layer.
+    pub fn background_clip(
+        &self,
+        index: usize,
+        bounds: Bounds<Pixels>,
+        rem: Pixels,
+    ) -> Option<ContentMask<Pixels>> {
+        let clip = *self.vn_background_clips.get(index)?;
+        if clip == VnClipBox::Border {
+            return None;
+        }
+        let (bounds, corner_radii) = self.vn_clip_box(clip, bounds, rem);
+        Some(ContentMask {
+            bounds,
+            corner_radii,
+            corner_shapes: CornerShapes::new(&self.vn_corner_shapes),
+        })
+    }
+
+    /// Border, padding and content rectangles with their inner corner radii.
+    pub fn vn_mask_boxes(&self, bounds: Bounds<Pixels>, rem: Pixels) -> VnMaskBoxes {
         [VnClipBox::Border, VnClipBox::Padding, VnClipBox::Content]
             .map(|b| self.vn_clip_box(b, bounds, rem))
     }
@@ -2654,17 +2676,19 @@ impl Style {
             let mut border_color = representative_color(&color);
             border_color.a = 0.;
             let (color, widths) = fill(color);
-            window.paint_quad(
-                quad(
-                    bounds,
-                    corner_radii,
-                    color,
-                    widths,
-                    border_color,
-                    self.border_style,
+            window.with_content_mask(self.background_clip(0, bounds, rem_size), |window| {
+                window.paint_quad(
+                    quad(
+                        bounds,
+                        corner_radii,
+                        color,
+                        widths,
+                        border_color,
+                        self.border_style,
+                    )
+                    .corner_shapes(self.vn_corner_shapes),
                 )
-                .corner_shapes(self.vn_corner_shapes),
-            );
+            });
         }
 
         // The `background-image` stack, bottom layer first, each one its own
@@ -2672,24 +2696,26 @@ impl Style {
         // trick above is deliberately NOT repeated per layer: it exists to stop
         // the bottom fill's antialiased corner showing a seam against the
         // border, and a second quad carrying it would double-blend that seam.
-        for layer in &self.background_layers {
+        for (i, layer) in self.background_layers.iter().enumerate() {
             if layer.is_transparent() {
                 continue;
             }
             let mut border_color = representative_color(layer);
             border_color.a = 0.;
             let (layer, widths) = fill(*layer);
-            window.paint_quad(
-                quad(
-                    bounds,
-                    corner_radii,
-                    layer,
-                    widths,
-                    border_color,
-                    self.border_style,
+            window.with_content_mask(self.background_clip(i + 1, bounds, rem_size), |window| {
+                window.paint_quad(
+                    quad(
+                        bounds,
+                        corner_radii,
+                        layer,
+                        widths,
+                        border_color,
+                        self.border_style,
+                    )
+                    .corner_shapes(self.vn_corner_shapes),
                 )
-                .corner_shapes(self.vn_corner_shapes),
-            );
+            });
         }
 
         if !ring {
@@ -2935,6 +2961,7 @@ impl Default for Style {
             flex_basis: Length::Auto,
             background: None,
             background_layers: Vec::new(),
+            vn_background_clips: Vec::new(),
             border_color: None,
             vn_border_colors: Edges::default(),
             border_style: BorderStyle::default(),

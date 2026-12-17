@@ -1663,13 +1663,7 @@ const backgrounds = section("Backgrounds and borders", [
     "background-clip",
     "Sets which box a background extends under: border, padding, content, or the text itself.",
     {
-      values: [
-        v("text", OK),
-        v("border-box", NO, "The background fills the padding box."),
-        v("padding-box", NO, "The background fills the padding box."),
-        v("content-box", NO, "The background fills the padding box."),
-      ],
-      limitations: ["Only `text` is supported; with other values the background fills the padding box."],
+      values: [v("text", OK), v("border-box", OK), v("padding-box", OK), v("content-box", OK)],
       aliases: ["background-clip: text", "gradient text"],
       related: ["webkit-text-fill-color", "background-origin"],
     },

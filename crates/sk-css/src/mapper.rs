@@ -174,6 +174,8 @@ pub struct Extras {
     /// earlier one gave, where leaving `content` unset says nothing.
     pub content_none: bool,
     pub background_clip_text: Option<bool>,
+    pub background_clips: Option<Rc<Vec<gpui::VnClipBox>>>,
+    pub background_last: u16,
     /// `-webkit-text-fill-color` overrides foreground `color`, independently of the background
     /// clipped behind the text.
     pub text_fill_color: Option<TextFill>,
@@ -839,6 +841,7 @@ impl Extras {
         }
         if other.background_clip_text.is_some() {
             self.background_clip_text = other.background_clip_text;
+            self.background_clips = other.background_clips.clone();
         }
         if other.text_fill_color.is_some() {
             self.text_fill_color = other.text_fill_color;
@@ -859,6 +862,7 @@ impl Extras {
             self.background_key_color = other.background_key_color;
         }
         if other.background_images.is_some() {
+            self.background_last = other.background_last;
             self.background_images = other.background_images.clone();
             self.background_urls = other.background_urls.clone();
         }
@@ -969,6 +973,27 @@ impl Extras {
                         || cycled(m.repeat.as_ref(), i).is_some_and(|repeat| repeat != (true, true))
                 })
             })
+    }
+
+    /// One clip for the color, then one per painted quad or URL, bottom first.
+    pub fn resolve_background_clips(&self) -> Vec<gpui::VnClipBox> {
+        let Some(clips) = self.background_clips.as_deref() else {
+            return Vec::new();
+        };
+        let clip = |index: u16| clips[index as usize % clips.len()];
+        let images = self
+            .background_images
+            .iter()
+            .flat_map(|layers| layers.iter().map(|l| l.index));
+        let urls = self
+            .background_urls
+            .iter()
+            .flat_map(|layers| layers.iter().map(|l| l.index));
+        let mut order: Vec<_> = images.chain(urls).collect();
+        order.sort_unstable();
+        std::iter::once(clip(self.background_last))
+            .chain(order.into_iter().rev().map(clip))
+            .collect()
     }
 
     pub fn resolve_background_layers(&self) -> Vec<gpui::Background> {
@@ -1741,7 +1766,8 @@ pub(crate) fn apply_dynamic(
             x.background_key_color = None;
         }
         if name == "background" {
-            x.background_clip_text = None;
+            x.background_clip_text = Some(false);
+            x.background_clips = None;
             x.background_size = None;
             x.background_repeat = None;
             x.background_position = None;
@@ -4095,6 +4121,36 @@ fn mask_position(
     )
 }
 
+fn background_clips<'a>(
+    clips: impl Iterator<Item = &'a lightningcss::properties::background::BackgroundClip>,
+    x: &mut Extras,
+    diagnostics: &mut Vec<String>,
+) {
+    use gpui::VnClipBox as C;
+    use lightningcss::properties::background::BackgroundClip as B;
+    let mut boxes = Vec::new();
+    let mut text = false;
+    for clip in clips {
+        if boxes.is_empty() {
+            text = matches!(clip, B::Text);
+        }
+        boxes.push(match clip {
+            B::BorderBox | B::Text => C::Border,
+            B::PaddingBox => C::Padding,
+            B::ContentBox => C::Content,
+            B::Border => {
+                unsupported(diagnostics, "background-clip: border");
+                C::Border
+            }
+        });
+    }
+    x.background_clip_text = Some(text);
+    x.background_clips = boxes
+        .iter()
+        .any(|b| *b != C::Border)
+        .then(|| Rc::new(boxes));
+}
+
 fn collect_background_images<'a>(
     methods: &[Option<interpolation::Method>],
     images: impl Iterator<Item = &'a lightningcss::values::image::Image<'a>>,
@@ -4103,7 +4159,9 @@ fn collect_background_images<'a>(
 ) {
     let mut layers: Vec<BackgroundLayer> = Vec::new();
     let mut urls: Vec<BackgroundUrl> = Vec::new();
+    x.background_last = 0;
     for (index, image) in images.enumerate() {
+        x.background_last = index.min(u16::MAX as usize) as u16;
         if let lightningcss::values::image::Image::Url(u) = image {
             if !u.url.trim().is_empty() {
                 urls.push(BackgroundUrl {
@@ -6191,6 +6249,7 @@ fn apply_with_interpolation(
             None => unresolved_color(diagnostics, "background-color"),
         },
         Background(layers) => {
+            background_clips(layers.iter().map(|l| &l.clip), x, diagnostics);
             if let Some(last) = layers.last() {
                 if last.color == CssColor::CurrentColor {
                     x.current_color.0 |= CurrentColorTargets::BACKGROUND;
@@ -6266,18 +6325,7 @@ fn apply_with_interpolation(
             x.background_repeat = Some(Rc::new(list.iter().map(background_repeat).collect()));
         }
         BackgroundAttachment(_) | BackgroundOrigin(_) => {}
-        BackgroundClip(v, _) => {
-            use lightningcss::properties::background::BackgroundClip as BC;
-            if matches!(v.first(), Some(BC::Text)) {
-                x.background_clip_text = Some(true);
-            } else {
-                warn_once(
-                    diagnostics,
-                    "`background-clip` is ignored (v1) — the background always fills the padding \
-                     box (`padding-box`, the value a rounded box wants anyway)",
-                );
-            }
-        }
+        BackgroundClip(v, _) => background_clips(v.iter(), x, diagnostics),
         Mask(layers, _) => {
             let images = mask_images(layers.iter().map(|l| &l.image));
             x.mask_images = Some(images);
@@ -10739,6 +10787,25 @@ mod tests {
                 TileLength::Fraction(-1.)
             );
         }
+    }
+
+    #[test]
+    fn background_clips_follow_image_indices_and_the_last_layer_color() {
+        use gpui::VnClipBox::{Border, Content, Padding};
+        let (x,_) = extras("background-image: linear-gradient(red, red), url(icon.png), none; background-clip:content-box, padding-box");
+        assert_eq!(
+            x.resolve_background_clips(),
+            vec![Content, Padding, Content]
+        );
+        let (x, _) = extras("background:linear-gradient(red, blue) padding-box, blue content-box");
+        assert_eq!(x.resolve_background_clips(), vec![Content, Padding]);
+        let (x, _) =
+            extras("background-clip: text; background: green; background-clip: border-box");
+        assert_eq!(x.background_clip_text, Some(false));
+        assert!(x.resolve_background_clips().is_empty());
+        let (x, _) =
+            extras("background-image: url(icon.png),none; background-clip:content-box,border-box");
+        assert_eq!(x.resolve_background_clips(), vec![Border, Content]);
     }
 
     #[test]

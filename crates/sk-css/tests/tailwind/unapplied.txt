@@ -9,7 +9,6 @@ backdrop-filter 1 d21a015fb4ce5294
 backface-visibility 2 20a6975053c29545
 background-attachment 3 647d910d8d212033
 background-blend-mode 16 cf92c17f6509465a
-background-clip 3 29f9dddc3e3c4134
 background-image 3 9798dfb7010e5da3
 background-origin 3 d56632e6ad98ef6c
 block-size 1 c286504f6bad47a1

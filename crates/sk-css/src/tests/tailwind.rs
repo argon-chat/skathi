@@ -465,7 +465,7 @@ fn trail_layout_extras() {
         let engine = Engine::compile(&generate(args));
         let mut d = doc();
         d.nodes[2].1 =
-            "overflow-auto scrollbar-gutter-both transform-content outline-2 -outline-offset-2";
+            "overflow-auto scrollbar-gutter-both transform-content bg-clip-content outline-2 -outline-offset-2";
         let states = cascade(&engine, &d, &Env::default());
         let state = &states[1];
         assert_eq!(
@@ -473,6 +473,10 @@ fn trail_layout_extras() {
             Some(crate::ScrollbarGutter::Both)
         );
         assert_eq!(state.base.vn_outline.unwrap().offset, gpui::px(-2.));
+        assert_eq!(
+            state.extras.resolve_background_clips(),
+            vec![gpui::VnClipBox::Content]
+        );
         assert_eq!(
             state.base.vn_transform_box,
             Some(gpui::VnTransformBox::Content)

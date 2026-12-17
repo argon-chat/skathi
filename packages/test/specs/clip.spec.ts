@@ -234,6 +234,40 @@ describe("box-shadow outside the border box (CSS Backgrounds 3 §7.1)", () => {
   );
 });
 
+test.skipIf(!SCREENSHOTS)(
+  "background-clip keeps each layer in its own box",
+  async () => {
+    await app.eval(`(() => {
+    const pad=document.createElement("div");
+    pad.id="background-clips";
+    pad.style.cssText="position:fixed;left:300px;top:200px;width:200px;height:90px;z-index:200;background:white";
+    ["background-color:red;background-clip:border-box",
+     "background-color:red;background-clip:padding-box",
+     "background:linear-gradient(blue,blue) content-box, red padding-box"].forEach((style,i)=>{
+      const box=document.createElement("div");
+      box.style.cssText="position:absolute;top:10px;left:"+(i*64+4)+"px;width:60px;height:60px;box-sizing:border-box;border:8px solid transparent;padding:8px;"+style;
+      pad.appendChild(box);
+    });
+    document.body.appendChild(pad);
+    return 0;
+  })()`);
+    try {
+      const pad = await box("#background-clips");
+      const s = await shoot();
+      const sample = (i: number, x: number) => s.at(pad.x + i * 64 + 4 + x, pad.y + 40);
+      bunExpect(red(sample(0, 4))).toBe(true);
+      bunExpect(white(sample(1, 4))).toBe(true);
+      bunExpect(red(sample(1, 12))).toBe(true);
+      bunExpect(white(sample(2, 4))).toBe(true);
+      bunExpect(red(sample(2, 12))).toBe(true);
+      bunExpect(blue(sample(2, 24))).toBe(true);
+    } finally {
+      await app.eval('document.getElementById("background-clips").remove(),0');
+    }
+  },
+  T,
+);
+
 describe("clip-path (CSS Masking 1 §5)", () => {
   // A rounded mask around the element's whole painting: background, border, shadow and subtree,
   // and its hit test, inside its transform (gpui `Style::sk_clip_path`).
