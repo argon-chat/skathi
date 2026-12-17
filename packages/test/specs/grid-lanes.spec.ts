@@ -66,7 +66,7 @@ test("shortest column, gaps, spanning and explicit placement react to a height c
 test("rows control the axis unless a direction overrides the templates", async () => {
   const row = "display:inline-grid-lanes;grid-template-rows:30px 40px;gap:10px;height:80px";
   const items = ["width:60px", "width:20px", "width:10px"];
-  const expected = [
+  const expected: Box[] = [
     [0, 0, 60, 30],
     [0, 40, 20, 40],
     [30, 40, 10, 40],
