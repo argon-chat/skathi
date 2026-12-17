@@ -67,6 +67,9 @@ fn main() {
                     .unwrap_or_else(|e| fail(&format!("copying {}: {e}", lib.display())));
                 true
             }
+            None if env::var("TARGET").as_deref() == Ok("x86_64-apple-darwin") => fail(
+                "No prebuilt ThorVG library for Intel Macs. Set SK_THORVG_FROM_SOURCE=1 to build ThorVG from source or use an Apple silicon Mac.",
+            ),
             None => match prebuilt(&out_dir, is_msvc, lib_file) {
                 Ok(linked) => linked,
                 Err(message) => {

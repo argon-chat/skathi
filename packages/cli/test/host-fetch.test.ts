@@ -97,6 +97,14 @@ function publish(manifest: Partial<HostManifest> = {}, bytes: Uint8Array<ArrayBu
 
 const fetchStandard = () => fetchHost({ variant: "standard", version: VERSION, platform: "windows", arch: "x64" });
 
+test("Intel macOS fails before requesting a host manifest", async () => {
+  publish();
+  await expect(fetchHost({ variant: "dev", version: VERSION, platform: "macos", arch: "x64" })).rejects.toThrow(
+    "Apple silicon",
+  );
+  expect(seen).toHaveLength(0);
+});
+
 test("downloads the host, checks it against hosts.json and caches it with its host.json", async () => {
   publish();
   process.env.GH_TOKEN = "t0ken";

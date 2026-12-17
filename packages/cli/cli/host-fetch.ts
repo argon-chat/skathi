@@ -22,6 +22,7 @@ import {
   icuDataPath,
   imageTemplatePath,
   inspectorContainerPath,
+  requireHostArch,
   resolveHost,
   type HostInfo,
   type ResolvedHost,
@@ -224,6 +225,7 @@ export async function fetchHost(options: FetchOptions): Promise<{ path: string; 
   const version = options.version ?? CLI_VERSION;
   const platform = options.platform ?? currentPlatform();
   const arch = options.arch ?? process.arch;
+  requireHostArch(platform, arch);
   const log = options.log ?? (() => {});
   const edition = options.edition ?? DESKTOP;
   const release = await readRelease(version);

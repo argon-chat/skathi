@@ -132,7 +132,7 @@ To compile every build, set `"aot"` in `sk.config.json`:
 
 `--no-aot` turns it off for one build. `sk dev` ignores the setting: it always runs the JavaScript, with hot reload.
 
-Use `--no-aot` to build for Intel Macs, Linux, or from a machine that cannot run the target's `sk-aot`.
+Use `--no-aot` to build for Linux or from a machine that cannot run the target's `sk-aot`.
 
 ### Where sk-aot comes from
 
@@ -569,11 +569,11 @@ The bundle runs from the image, and nothing falls back to the JIT. Once a proces
 
 ## Platform support
 
-| Target              | Build and run                                             |
-| ------------------- | --------------------------------------------------------- |
-| Windows x64         | On Windows x64. Release workloads can load native images. |
-| macOS arm64         | On macOS with Apple Silicon and an arm64 `sk-aot`.        |
-| macOS x64 and Linux | Use `--no-aot`.                                           |
+| Target      | Build and run                                             |
+| ----------- | --------------------------------------------------------- |
+| Windows x64 | On Windows x64. Release workloads can load native images. |
+| macOS arm64 | On macOS with Apple Silicon and an arm64 `sk-aot`.        |
+| Linux       | Use `--no-aot`.                                           |
 
 A workload you build yourself with `sk workload build` loads images only when it is built with the `native-aot` cargo feature.
 
