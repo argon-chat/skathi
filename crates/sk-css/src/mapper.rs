@@ -207,6 +207,7 @@ pub struct Extras {
     pub scrollbar_width: Option<ScrollbarWidth>,
     pub clone_decoration: Option<bool>,
     pub zoom: Option<f32>,
+    pub inherit_zoom: bool,
     pub scrollbar_gutter: Option<ScrollbarGutter>,
     pub scrollbar_color: Option<(gpui::Hsla, gpui::Hsla)>,
     pub overscroll_x: Option<OverscrollBehavior>,
@@ -899,6 +900,7 @@ impl Extras {
         }
         if other.zoom.is_some() {
             self.zoom = other.zoom;
+            self.inherit_zoom = other.inherit_zoom;
         }
         if other.scrollbar_gutter.is_some() {
             self.scrollbar_gutter = other.scrollbar_gutter;
@@ -1249,6 +1251,23 @@ fn variable_haptics(props: &[Property]) -> bool {
     })
 }
 
+fn overlaps_shorthand(earlier: &str, later: &str) -> bool {
+    if !["border", "outline", "background"]
+        .iter()
+        .any(|prefix| earlier.starts_with(prefix) && later.starts_with(prefix))
+    {
+        return false;
+    }
+    let a = PropertyId::from(earlier).longhands();
+    let b = PropertyId::from(later).longhands();
+    match (a, b) {
+        (Some(a), Some(b)) => a.iter().any(|id| b.contains(id)),
+        (Some(a), None) => a.iter().any(|id| id.name() == later),
+        (None, Some(b)) => b.iter().any(|id| id.name() == earlier),
+        _ => earlier == later,
+    }
+}
+
 fn channel(
     p: &Property,
     defer_haptics: bool,
@@ -1262,9 +1281,7 @@ fn channel(
                 let later = p.property_id();
                 let later = later.name();
                 let color = paint_channels(later);
-                (color != 0 && color & paint_channels(name) != 0)
-                    || (matches!(later, "background-image" | "background")
-                        && matches!(name.as_str(), "background-image" | "background"))
+                (color != 0 && color & paint_channels(name) != 0) || overlaps_shorthand(name, later)
             }) =>
         {
             value_text(p).map_or(Channel::Static, |value| {
@@ -5479,7 +5496,13 @@ fn zoom(value: &lightningcss::properties::custom::TokenList) -> Option<f32> {
     let n = match tokens.next()? {
         TokenOrValue::Token(Token::Number { value, .. }) => *value,
         TokenOrValue::Token(Token::Percentage { unit_value, .. }) => *unit_value,
-        TokenOrValue::Token(Token::Ident(s)) if s.eq_ignore_ascii_case("normal") => 1.,
+        TokenOrValue::Token(Token::Ident(s))
+            if ["normal", "initial", "unset", "revert", "inherit"]
+                .iter()
+                .any(|v| s.eq_ignore_ascii_case(v)) =>
+        {
+            1.
+        }
         _ => return None,
     };
     (n.is_finite() && n >= 0. && tokens.next().is_none()).then_some(if n == 0. { 1. } else { n })
@@ -7740,6 +7763,7 @@ fn apply_with_interpolation(
             {
                 if let Some(factor) = zoom(&c.value) {
                     x.zoom = Some(factor);
+                    x.inherit_zoom = single_ident_is(&c.value, "inherit");
                 } else {
                     unsupported(
                         diagnostics,

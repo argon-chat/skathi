@@ -172,7 +172,16 @@ export const POINTER_EVENTS = new Set<string>([
   "gotpointercapture",
   "lostpointercapture",
 ]);
-export const NOT_CANCELABLE = new Set<string>(["pointercancel", "gotpointercapture", "lostpointercapture", "select"]);
+export const NOT_CANCELABLE = new Set<string>([
+  "pointercancel",
+  "gotpointercapture",
+  "lostpointercapture",
+  "select",
+  "transitionrun",
+  "transitionstart",
+  "transitioncancel",
+  "transitionend",
+]);
 // Vue hyphenates an `@camelCase` listener prop (`onLoopComplete` -> "loop-complete"); accept both spellings and
 // fold them onto the camelCase name.
 const EVENT_ALIASES: Record<string, string | undefined> = {

@@ -617,6 +617,34 @@ fn keep_base_svg_paint(extras: &mut Extras, before: SvgBase, diagnostics: &mut V
     extras.svg_presentation = presentation;
 }
 
+pub fn inherits_box_paint(states: &ComputedStates) -> bool {
+    let inherits = |s: &StyleRefinement| {
+        let b = &s.vn_inherit_border;
+        s.vn_inherit_background == Some(true)
+            || s.vn_inherit_outline == Some(true)
+            || [b.top, b.right, b.bottom, b.left].contains(&Some(true))
+    };
+    inherits(&states.base)
+        || states.group_focus.as_ref().is_some_and(|group| {
+            [&group.focus, &group.focus_visible, &group.focus_within]
+                .into_iter()
+                .flatten()
+                .any(|(_, v)| inherits(v))
+        })
+        || [
+            states.hover.as_deref(),
+            states.focus.as_deref(),
+            states.focus_within.as_deref(),
+            states.focus_visible.as_deref(),
+            states.active.as_deref(),
+            states.group_hover.as_ref().map(|v| v.1.as_ref()),
+            states.group_active.as_ref().map(|v| v.1.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(inherits)
+}
+
 fn inherit_paint(
     style: &mut Rc<StyleRefinement>,
     parent: Option<&StyleRefinement>,
@@ -2072,8 +2100,11 @@ impl Engine {
                 CssRule::Style(style) => {
                     if let Some(parent) = parent {
                         let mut bound = style.clone();
-                        for sel in &mut bound.selectors.0 {
-                            *sel = state_groups::bind_parent(sel.clone(), &parent.selectors.0);
+                        if let Err(message) =
+                            state_groups::bind_parents(&mut bound.selectors.0, &parent.selectors.0)
+                        {
+                            self.diagnostics.push(message.into());
+                            continue;
                         }
                         nested = bound;
                         &nested
@@ -3801,7 +3832,9 @@ impl Engine {
                 .then(|| Rc::new(generated_dependencies)),
             custom_state_dependencies: (!custom_dependencies.is_empty())
                 .then(|| Rc::new(custom_dependencies)),
-            variable_input_rules: if !D::CASCADE_STATE || !self.state_custom {
+            variable_input_rules: if !D::CASCADE_STATE
+                || (!self.state_custom && registrations.is_none())
+            {
                 None
             } else {
                 let rules: Vec<_> = matched
@@ -3926,13 +3959,51 @@ impl Engine {
                 }
             }
         }
-        let custom_transition = states.transitions.iter().any(|spec| match &spec.property {
-            TransitionProperty::Other(name) => name.starts_with("--"),
-            TransitionProperty::All => registrations.is_some() || spec.allow_discrete,
-            _ => false,
+        let custom_transition = states.transitions.iter().any(|spec| {
+            let named = match &spec.property {
+                TransitionProperty::Other(name) if name.starts_with("--") => Some(&**name),
+                TransitionProperty::All => None,
+                _ => return false,
+            };
+            if spec.allow_discrete {
+                return true;
+            }
+            let Some(registry) = &registrations else {
+                return false;
+            };
+            if let Some(name) = named {
+                let Some(reg) = registry.get(name) else {
+                    return false;
+                };
+                if reg.inherits {
+                    return true;
+                }
+            } else if registry.values().any(|reg| reg.inherits) {
+                return true;
+            }
+            let relevant =
+                |name: &str| named.map_or_else(|| registry.contains_key(name), |n| n == name);
+            let reads = |raw: &str| vars::references(raw, |key| key.is_none_or(relevant));
+            own_custom
+                .iter()
+                .any(|(name, raw)| relevant(name) || reads(raw))
+                || matched.iter().any(|rule| {
+                    rule.normal_custom
+                        .iter()
+                        .chain(&rule.important_custom)
+                        .any(|list| list.iter().any(|(name, _)| relevant(name)))
+                        || rule
+                            .normal_dynamic
+                            .iter()
+                            .chain(&rule.important_dynamic)
+                            .any(|list| list.iter().any(|(_, raw)| reads(raw)))
+                })
+                || inline.is_some_and(|i| i.dynamic.iter().any(|(_, raw)| reads(raw)))
         });
         if !animated.is_empty() || custom_transition {
             states.custom_animation = Some(Rc::new(CustomAnimationContext::new(
+                self.functions.clone(),
+                parent_vars.clone(),
                 animated,
                 &own_custom,
                 &states,
@@ -8141,6 +8212,35 @@ mod tests {
     }
 
     #[test]
+    fn selector_expansion_is_bounded_in_the_matcher_and_checker() {
+        use crate::diagnostics::{inspect, Block, Node};
+        let css = format!(".box{{{}opacity:.4{}}}", "& & {".repeat(20), "}".repeat(20));
+        let engine = Engine::compile(&css);
+        assert!(!engine.diagnostics.is_empty());
+        let mut nodes = vec![Node::Declaration {
+            name: "opacity".into(),
+            value: ".4".into(),
+            important: false,
+            start: 30,
+            end: 31,
+        }];
+        for i in (0..=20).rev() {
+            nodes = vec![Node::Rule {
+                selector: if i == 0 { ".box" } else { "& &" }.into(),
+                nodes,
+                start: i,
+                end: i + 1,
+            }];
+        }
+        let warnings = inspect(&Block {
+            nodes,
+            tag: None,
+            tailwind: false,
+        });
+        assert!(warnings.iter().any(|d| d.code == "SK4003" && d.start > 1));
+    }
+
+    #[test]
     fn nesting_preserves_selector_positions_specificity_and_declaration_order() {
         let doc = nested_doc();
         for (css, index) in [
@@ -9975,6 +10075,126 @@ mod tests {
     }
 
     #[test]
+    fn detached_transitions_cancel_once_with_the_active_time() {
+        let state = |n| {
+            animated(&format!(
+                r#"@property --n{{syntax:"<number>";inherits:false;initial-value:0;}}
+            .box{{opacity:{n};--n:{n};transition:opacity 1s linear 100ms, --n 1s linear -100ms}}"#
+            ))
+        };
+        let mut a = Animator::new();
+        let now = Instant::now();
+        a.on_computed(1, Some(&state(0)), &state(1), now);
+        let events = a.take_events();
+        assert_eq!(events.len(), 3);
+        assert!(events
+            .iter()
+            .any(|e| e.name == "opacity" && e.kind == AnimEventKind::TransitionRun));
+        a.finish_settled(now + Duration::from_millis(150));
+        let events = a.take_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, AnimEventKind::TransitionStart);
+        for _ in 0..2 {
+            a.retain_attached(|_| false, now + Duration::from_millis(300));
+        }
+        let events = a.take_events();
+        assert_eq!(events.len(), 2);
+        for e in events {
+            assert_eq!(e.kind, AnimEventKind::TransitionCancel);
+            assert_eq!(e.elapsed, if e.name == "opacity" { 0.2 } else { 0.4 });
+        }
+    }
+
+    #[test]
+    fn registered_transitions_replay_initials_functions_and_mixed_transforms() {
+        let state = |x, t: &str| {
+            animated(&format!(
+                r#"
+            @property --x{{syntax:"<length>";inherits:false;initial-value:{x}px}}
+            @property --t{{syntax:"<transform-function>";inherits:false;initial-value:translateX(1px)}}
+            @function --read-x(){{result:var(--x);}}
+            .box{{--t:{t};--alias:--read-x();width:var(--alias);transform:var(--t);transition:all 1s linear}}
+        "#
+            ))
+        };
+        let old = state(10, "translateX(20px)");
+        let new = state(30, "rotate(90deg)");
+        let mut a = Animator::new();
+        let now = Instant::now();
+        let mid = now + Duration::from_millis(500);
+        a.on_computed(1, Some(&old), &new, now);
+        assert_eq!(a.animated_variable(1, "--x", mid).as_deref(), Some("20px"));
+        assert_eq!(
+            a.animated_variable(1, "--alias", mid).as_deref(),
+            Some("20px")
+        );
+        let mixed = a.animated_variable(1, "--t", mid).unwrap();
+        assert!(mixed.contains("10px") && mixed.contains("45deg"), "{mixed}");
+    }
+
+    #[test]
+    fn a_registry_only_change_starts_a_track_without_a_consumer() {
+        let state = |n| {
+            animated(&format!(
+                r#"@property --n{{syntax:"<number>";inherits:false;initial-value:{n}}}.box{{transition:all 1s linear}}"#
+            ))
+        };
+        let (old, new) = (state(0), state(1));
+        assert!(new.custom_animation.is_none());
+        let mut a = Animator::new();
+        let now = Instant::now();
+        a.on_computed(1, Some(&old), &new, now);
+        assert_eq!(
+            a.animated_variable(1, "--n", now + Duration::from_millis(500))
+                .as_deref(),
+            Some("0.5")
+        );
+    }
+
+    #[test]
+    fn unsupported_registered_transforms_transition_discretely() {
+        let state = |x: &str| {
+            animated(&format!(
+                r#"
+            @property --t{{syntax:"<transform-function>";inherits:false;initial-value:rotate(0deg)}}
+            .box{{--t:{x};transition:--t 1s linear allow-discrete}}
+        "#
+            ))
+        };
+        let mut a = Animator::new();
+        let now = Instant::now();
+        let (old, new) = (state("rotateX(10deg)"), state("rotateY(20deg)"));
+        a.on_computed(1, Some(&old), &new, now);
+        for (ms, expected) in [(200, old), (700, new)] {
+            assert_eq!(
+                a.animated_variable(1, "--t", now + Duration::from_millis(ms))
+                    .as_deref(),
+                expected.vars.get("--t")
+            );
+        }
+    }
+
+    #[test]
+    fn zoom_resets_override_the_earlier_declaration() {
+        for value in ["initial", "unset", "revert"] {
+            let style = animated(&format!(".box{{zoom:inherit;zoom:2;zoom:{value}}}"));
+            assert_eq!(style.extras.zoom, Some(1.));
+            assert!(!style.extras.inherit_zoom);
+        }
+    }
+
+    #[test]
+    fn deferred_shorthands_preserve_later_literal_widths() {
+        let cs=animated(".box{--c:red;border-color:var(--c);border:1px solid blue;border-width:4px;border-left-width:6px;outline-color:var(--c);outline:2px solid green;outline-width:5px}");
+        assert_eq!(cs.base.border_widths.top, Some(gpui::px(4.).into()));
+        assert_eq!(cs.base.border_widths.left, Some(gpui::px(6.).into()));
+        assert_eq!(
+            cs.base.vn_outline.as_ref().unwrap().width,
+            gpui::px(5.).into()
+        );
+    }
+
+    #[test]
     fn a_finished_transition_reports_transitionend() {
         let old = animated(".box { opacity: 0; transition: opacity 200ms linear }");
         let new = animated(".box { opacity: 1; transition: opacity 200ms linear }");
@@ -9983,7 +10203,17 @@ mod tests {
         a.on_computed(1, Some(&old), &new, now);
 
         a.finish_settled(now + Duration::from_millis(100));
-        assert!(a.take_events().is_empty());
+        let events = a.take_events();
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| (e.kind, e.name.as_str(), e.elapsed))
+                .collect::<Vec<_>>(),
+            [
+                (AnimEventKind::TransitionRun, "opacity", 0.),
+                (AnimEventKind::TransitionStart, "opacity", 0.)
+            ]
+        );
 
         a.finish_settled(now + Duration::from_millis(250));
         let events = a.take_events();
@@ -11237,52 +11467,35 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
-    fn registered_frame_timing() {
-        use std::hint::black_box;
-        for (label, effect) in [
-            ("transition", "transition: --offset 10s linear"),
-            ("keyframe", "animation: travel 10s linear infinite"),
-        ] {
-            let engine = Engine::compile(&format!(
-                r#"
-                @property --offset {{ syntax: "<percentage>"; inherits: false; initial-value: 0%; }}
-                @keyframes travel {{ to {{ --offset: -200%; }} }}
-                .box {{ background-position: var(--offset) 0; {effect}; }}
-            "#
-            ));
-            let env = Env::default();
-            let old = engine.compute(box_node(), None, &env);
-            let inline = parse_inline_style("--offset:-200%", &mut Vec::new());
-            let states = if label == "transition" {
-                engine.compute_node(
-                    box_node(),
-                    Some(&inline),
-                    &Rc::new(Vars::default()),
-                    None,
-                    &env,
-                    &mut Vec::new(),
-                )
-            } else {
-                engine.compute(box_node(), None, &env)
-            };
-            for _ in 0..6 {
-                let now = Instant::now();
-                let mut animator = Animator::new();
-                animator.on_computed(1, Some(&old), &states, now);
-                animator.on_computed_animations(1, &states, now, &|name| {
-                    engine.keyframes_for(name, &states.vars, &env, &mut Vec::new())
-                });
-                let start = Instant::now();
-                for i in 0..5000 {
-                    let t = now + Duration::from_millis(i);
-                    animator.tick(t);
-                    black_box(animator.overlay(1, &states.base, t));
-                    black_box(animator.animated_extras(1, t));
-                }
-                eprintln!("{label} {:?}", start.elapsed());
-            }
-        }
+    fn ordinary_tailwind_color_transitions_build_no_custom_context() {
+        registered::BUILDS.set(0);
+        let states = animated(
+            r#"@property --tw-gradient-from {syntax:"<color>";inherits:false;initial-value:red}
+          .box {transition-property:color,background-color,--tw-gradient-from,--tw-gradient-to;transition-duration:1s}
+          .box:hover {background-color:blue}"#,
+        );
+        assert!(states.hover.is_some());
+        assert_eq!(registered::BUILDS.get(), 0);
+    }
+
+    #[test]
+    fn registered_keyframes_use_the_element_basis_and_initial_value() {
+        let engine = Engine::compile(
+            r#"@property --w{syntax:"<length>";inherits:false;initial-value:0px}
+          @keyframes g{from{--w:initial}to{--w:2em}}
+          .box{--w:10px;font-size:20px;width:var(--w);animation:g 1s linear}"#,
+        );
+        let env = Env::default();
+        let states = engine.compute(box_node(), None, &env);
+        let now = Instant::now();
+        let mut a = Animator::new();
+        a.on_computed_animations(1, &states, now, &|name| {
+            engine.keyframes_for(name, &states.vars, &env, &mut Vec::new())
+        });
+        let value = mapper::with_font_basis(12., || {
+            a.animated_variable(1, "--w", now + Duration::from_millis(500))
+        });
+        assert_eq!(value.as_deref(), Some("20px"));
     }
 
     #[test]

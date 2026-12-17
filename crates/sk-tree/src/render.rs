@@ -2682,10 +2682,12 @@ fn build_node<V: 'static>(
                     }
                     if let Some(cs) = focus_styles {
                         if let Some(f) = cs.focus.clone() {
-                            d = d.focus(move |_| (*f).clone());
+                            let zoom = cs.effective_zoom;
+                            d = d.focus(move |_| crate::zoom::state(&f, zoom));
                         }
                         if let Some(f) = cs.focus_visible.clone() {
-                            d = d.focus_visible(move |_| (*f).clone());
+                            let zoom = cs.effective_zoom;
+                            d = d.focus_visible(move |_| crate::zoom::state(&f, zoom));
                         }
                     }
                 }
@@ -4189,10 +4191,14 @@ where
     // make gpui insert a hitbox.
     if cs.extras.pointer_events_none != Some(true) {
         if let Some(a) = cs.active.clone() {
-            e = e.active(move |_| (*a).clone());
+            let zoom = cs.effective_zoom;
+            e = e.active(move |_| crate::zoom::state(&a, zoom));
         }
         if let Some((anchor, style)) = cs.group_active.clone() {
-            e = e.group_active(group_name(anchor as u32), move |_| (*style).clone());
+            let zoom = cs.effective_zoom;
+            e = e.group_active(group_name(anchor as u32), move |_| {
+                crate::zoom::state(&style, zoom)
+            });
         }
     }
     crate::zoom::apply(e.style(), cs);
@@ -5433,10 +5439,12 @@ fn build_img<V: 'static>(
         }
         if let Some(cs) = &node.computed {
             if let Some(f) = cs.focus.clone() {
-                e = e.focus(move |_| (*f).clone());
+                let zoom = cs.effective_zoom;
+                e = e.focus(move |_| crate::zoom::state(&f, zoom));
             }
             if let Some(f) = cs.focus_visible.clone() {
-                e = e.focus_visible(move |_| (*f).clone());
+                let zoom = cs.effective_zoom;
+                e = e.focus_visible(move |_| crate::zoom::state(&f, zoom));
             }
         }
     }
@@ -5626,10 +5634,12 @@ where
         }
         if let Some(cs) = &node.computed {
             if let Some(f) = cs.focus.clone() {
-                e = e.focus(move |_| (*f).clone());
+                let zoom = cs.effective_zoom;
+                e = e.focus(move |_| crate::zoom::state(&f, zoom));
             }
             if let Some(f) = cs.focus_visible.clone() {
-                e = e.focus_visible(move |_| (*f).clone());
+                let zoom = cs.effective_zoom;
+                e = e.focus_visible(move |_| crate::zoom::state(&f, zoom));
             }
         }
     }

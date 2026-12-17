@@ -75,7 +75,18 @@ fn paint_stack(
                     window.paint_quad(gpui::quad(
                         boxes[0].0,
                         boxes[0].1,
-                        *background,
+                        {
+                            let scale = window.scale_factor();
+                            let offset = area.origin - boxes[0].0.origin;
+                            background.positioned_in(
+                                [f32::from(offset.x) * scale, f32::from(offset.y) * scale],
+                                [
+                                    f32::from(area.size.width) * scale,
+                                    f32::from(area.size.height) * scale,
+                                ],
+                                scale,
+                            )
+                        },
                         gpui::Edges::default(),
                         gpui::transparent_black(),
                         gpui::BorderStyle::default(),

@@ -1180,26 +1180,91 @@ struct Track {
     property: TransitionProperty,
     from: Animatable,
     to: Animatable,
+    clock: TransitionClock,
+}
+
+#[derive(Clone, Debug)]
+struct TransitionClock {
     start: Instant,
     delay: Delay,
     duration: Duration,
     easing: Easing,
+    started: bool,
+}
+
+impl TransitionClock {
+    pub fn end(&self) -> Instant {
+        self.start + self.delay.end_after(self.duration).unwrap_or(self.duration)
+    }
+
+    fn elapsed(&self, now: Instant) -> Option<Duration> {
+        self.delay.active(now.saturating_duration_since(self.start))
+    }
+
+    fn event(&self, node: u32, name: &str, kind: AnimEventKind, elapsed: Duration) -> AnimEvent {
+        AnimEvent {
+            node,
+            kind,
+            name: name.to_owned(),
+            elapsed: elapsed.min(self.duration).as_secs_f32(),
+        }
+    }
+
+    fn advance(
+        &mut self,
+        node: u32,
+        name: &str,
+        now: Instant,
+        events: &mut Vec<AnimEvent>,
+    ) -> bool {
+        if !self.started && self.elapsed(now).is_some() {
+            self.started = true;
+            events.push(self.event(
+                node,
+                name,
+                AnimEventKind::TransitionStart,
+                self.delay.skip(),
+            ));
+        }
+        if now >= self.end() {
+            events.push(self.event(node, name, AnimEventKind::TransitionEnd, self.duration));
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn cancel(
+        &mut self,
+        node: u32,
+        name: &str,
+        now: Instant,
+        events: &mut Vec<AnimEvent>,
+    ) {
+        if self.advance(node, name, now, events) {
+            events.push(self.event(
+                node,
+                name,
+                AnimEventKind::TransitionCancel,
+                self.elapsed(now).unwrap_or_default(),
+            ));
+        }
+    }
 }
 
 impl Track {
     fn progress(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.start);
-        let Some(running) = self.delay.active(elapsed) else {
+        let elapsed = now.saturating_duration_since(self.clock.start);
+        let Some(running) = self.clock.delay.active(elapsed) else {
             return 0.0;
         };
-        if self.duration.is_zero() {
+        if self.clock.duration.is_zero() {
             return 1.0;
         }
-        (running.as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0)
+        (running.as_secs_f32() / self.clock.duration.as_secs_f32()).clamp(0.0, 1.0)
     }
 
     fn value(&self, now: Instant) -> Animatable {
-        if now.saturating_duration_since(self.start) < self.delay.wait() {
+        if now.saturating_duration_since(self.clock.start) < self.clock.delay.wait() {
             return self.from.clone();
         }
         let progress = self.progress(now);
@@ -1217,7 +1282,7 @@ impl Track {
                 }
             }
             _ if self.property.is_discrete() => {
-                if self.easing.eval(progress) < 0.5 {
+                if self.clock.easing.eval(progress) < 0.5 {
                     self.from.clone()
                 } else {
                     self.to.clone()
@@ -1226,13 +1291,17 @@ impl Track {
             _ => lerp(
                 self.from.clone(),
                 self.to.clone(),
-                self.easing.eval(progress),
+                self.clock.easing.eval(progress),
             ),
         }
     }
 
     fn end(&self) -> Instant {
-        self.start + self.delay.end_after(self.duration).unwrap_or(self.duration)
+        self.clock.end()
+    }
+
+    fn cancel(&mut self, node: u32, now: Instant, events: &mut Vec<AnimEvent>) {
+        self.clock.cancel(node, self.property.name(), now, events);
     }
 
     fn finished(&self, now: Instant) -> bool {
@@ -1245,6 +1314,7 @@ pub struct Animator {
     nodes: HashMap<u32, Vec<Track>>,
     anims: HashMap<u32, Vec<AnimRun>>,
     variables: HashMap<u32, custom::Transitions>,
+    inherited_sources: HashSet<u32>,
     registered_samples: RefCell<
         HashMap<
             u32,
@@ -1286,11 +1356,15 @@ impl Animator {
     pub fn set_reduce_motion(&mut self, reduce_motion: bool) {
         if reduce_motion && !self.reduce_motion {
             self.registered_samples.get_mut().clear();
-            self.nodes.clear();
             let now = Instant::now();
+            for (node, tracks) in self.nodes.drain() {
+                for mut track in tracks {
+                    track.cancel(node, now, &mut self.events);
+                }
+            }
             for (node, mut group) in self.variables.drain() {
                 for track in &mut group.tracks {
-                    track.cancel(node, now, &mut self.events);
+                    track.clock.cancel(node, &track.name, now, &mut self.events);
                 }
             }
             for (node, runs) in std::mem::take(&mut self.anims) {
@@ -1320,7 +1394,7 @@ impl Animator {
         now: Instant,
     ) {
         if self.reduce_motion {
-            self.nodes.remove(&node);
+            self.cancel_tracks(node, now);
             return;
         }
         let before = old.filter(|old| {
@@ -1347,14 +1421,20 @@ impl Animator {
         if new.transitions.is_empty() {
             // The state hold goes with them: with nothing left to strip, the whole rung is gpui's
             // again and a leftover hold would double-apply it.
-            self.nodes.remove(&node);
+            self.cancel_tracks(node, now);
             self.states.remove(&node);
             return;
         }
 
         let properties = covered(&new.transitions);
         let mut tracks = self.nodes.remove(&node).unwrap_or_default();
-        tracks.retain(|t| properties.contains(&t.property));
+        tracks.retain_mut(|t| {
+            if properties.contains(&t.property) {
+                return true;
+            }
+            t.cancel(node, now, &mut self.events);
+            false
+        });
 
         for property in &properties {
             let Some(spec) = spec_for(&new.transitions, property) else {
@@ -1369,45 +1449,62 @@ impl Animator {
             };
             let to_slot = slot_inherited(&new.base, property, new.color, &new.extras);
 
-            match self.endpoints(node, from_slot, to_slot, property) {
-                Endpoints::Pair(from, to) => {
-                    if let Some(i) = index {
-                        if tracks[i].to == to {
-                            continue;
-                        }
-                    }
-                    if from == to || spec.is_instant() {
-                        if let Some(i) = index {
-                            tracks.remove(i);
-                        }
-                        continue;
-                    }
-                    let track = Track {
+            let endpoints = self.endpoints(node, from_slot, to_slot, property);
+            self.retarget(node, now, &mut tracks, property, spec, endpoints);
+        }
+
+        if !tracks.is_empty() {
+            self.nodes.insert(node, tracks);
+        }
+    }
+
+    fn retarget(
+        &mut self,
+        node: u32,
+        now: Instant,
+        tracks: &mut Vec<Track>,
+        property: &TransitionProperty,
+        spec: &TransitionSpec,
+        endpoints: Endpoints,
+    ) {
+        if let Some(i) = tracks.iter().position(|t| t.property == *property) {
+            if matches!(&endpoints, Endpoints::Pair(_, to) if &tracks[i].to == to) {
+                return;
+            }
+            tracks.remove(i).cancel(node, now, &mut self.events);
+        }
+        if let Endpoints::Pair(from, to) = endpoints {
+            if from != to && !spec.is_instant() {
+                let mut clock = TransitionClock {
+                    start: now,
+                    delay: spec.delay,
+                    duration: spec.duration,
+                    easing: spec.easing,
+                    started: false,
+                };
+                self.events.push(clock.event(
+                    node,
+                    property.name(),
+                    AnimEventKind::TransitionRun,
+                    clock.delay.skip(),
+                ));
+                if clock.advance(node, property.name(), now, &mut self.events) {
+                    tracks.push(Track {
                         property: property.clone(),
                         from,
                         to,
-                        start: now,
-                        delay: spec.delay,
-                        duration: spec.duration,
-                        easing: spec.easing,
-                    };
-                    match index {
-                        Some(i) => tracks[i] = track,
-                        None => tracks.push(track),
-                    }
-                }
-                Endpoints::Snap => {
-                    if let Some(i) = index {
-                        tracks.remove(i);
-                    }
+                        clock,
+                    });
                 }
             }
         }
+    }
 
-        if tracks.is_empty() {
-            self.nodes.remove(&node);
-        } else {
-            self.nodes.insert(node, tracks);
+    fn cancel_tracks(&mut self, node: u32, now: Instant) {
+        if let Some(tracks) = self.nodes.remove(&node) {
+            for mut track in tracks {
+                track.cancel(node, now, &mut self.events);
+            }
         }
     }
 
@@ -1423,8 +1520,9 @@ impl Animator {
     }
 
     pub fn cancel_transitions(&mut self, node: u32) {
-        self.remove_variables(node, Instant::now());
-        self.nodes.remove(&node);
+        let now = Instant::now();
+        self.remove_variables(node, now);
+        self.cancel_tracks(node, now);
         self.states.remove(&node);
     }
 
@@ -1437,7 +1535,7 @@ impl Animator {
     ) {
         if computed.transitions.is_empty() {
             self.states.remove(&node);
-            self.nodes.remove(&node);
+            self.cancel_tracks(node, now);
             return;
         }
         let properties = covered(&computed.transitions);
@@ -1470,7 +1568,7 @@ impl Animator {
         }
 
         if self.reduce_motion {
-            self.nodes.remove(&node);
+            self.cancel_tracks(node, now);
             if holds_anything {
                 self.states.insert(node, hold);
             } else {
@@ -1481,7 +1579,13 @@ impl Animator {
 
         let previous = self.states.get(&node).cloned();
         let mut tracks = self.nodes.remove(&node).unwrap_or_default();
-        tracks.retain(|t| properties.contains(&t.property));
+        tracks.retain_mut(|t| {
+            if properties.contains(&t.property) {
+                return true;
+            }
+            t.cancel(node, now, &mut self.events);
+            false
+        });
 
         for property in &properties {
             let Some(spec) = spec_for(&computed.transitions, property) else {
@@ -1503,44 +1607,11 @@ impl Animator {
                 s => s,
             };
 
-            match self.endpoints(node, from_slot, to_slot, property) {
-                Endpoints::Pair(from, to) => {
-                    if let Some(i) = index {
-                        if tracks[i].to == to {
-                            continue;
-                        }
-                    }
-                    if from == to || spec.is_instant() {
-                        if let Some(i) = index {
-                            tracks.remove(i);
-                        }
-                        continue;
-                    }
-                    let track = Track {
-                        property: property.clone(),
-                        from,
-                        to,
-                        start: now,
-                        delay: spec.delay,
-                        duration: spec.duration,
-                        easing: spec.easing,
-                    };
-                    match index {
-                        Some(i) => tracks[i] = track,
-                        None => tracks.push(track),
-                    }
-                }
-                Endpoints::Snap => {
-                    if let Some(i) = index {
-                        tracks.remove(i);
-                    }
-                }
-            }
+            let endpoints = self.endpoints(node, from_slot, to_slot, property);
+            self.retarget(node, now, &mut tracks, property, spec, endpoints);
         }
 
-        if tracks.is_empty() {
-            self.nodes.remove(&node);
-        } else {
+        if !tracks.is_empty() {
             self.nodes.insert(node, tracks);
         }
         if holds_anything {
@@ -1603,25 +1674,18 @@ impl Animator {
     /// Drops tracks that have reached their target, and says whether any did: the last frame that
     /// painted one showed a value short of its end, so one more frame must be drawn.
     pub fn finish_settled(&mut self, now: Instant) -> bool {
-        let mut events = Vec::new();
+        let mut settled = false;
         self.nodes.retain(|&node, tracks| {
-            tracks.retain(|t| {
-                if !t.finished(now) {
-                    return true;
-                }
-                events.push(AnimEvent {
-                    node,
-                    kind: AnimEventKind::TransitionEnd,
-                    name: t.property.name().to_string(),
-                    elapsed: t.duration.as_secs_f32(),
-                });
-                false
+            tracks.retain_mut(|t| {
+                let active = t
+                    .clock
+                    .advance(node, t.property.name(), now, &mut self.events);
+                settled |= !active;
+                active
             });
             !tracks.is_empty()
         });
-        let settled = self.settle_variables(now) || !events.is_empty();
-        self.events.append(&mut events);
-        settled
+        self.settle_variables(now) || settled
     }
 
     pub fn gc(&mut self, alive: &dyn Fn(u32) -> bool) {
@@ -1629,6 +1693,7 @@ impl Animator {
         self.variables.retain(|&id, _| alive(id));
         self.anims.retain(|&id, _| alive(id));
         self.registered_samples.get_mut().retain(|&id, _| alive(id));
+        self.inherited_sources.retain(|&id| alive(id));
         self.states.retain(|&id, _| alive(id));
         self.events.retain(|e| alive(e.node));
         // A script animation outlives its target in a browser (its clock and its promises are the
@@ -1640,14 +1705,34 @@ impl Animator {
 
     /// Detached targets lose CSS motion; script effects keep their clocks for reinsertion.
     pub fn retain_attached(&mut self, mut attached: impl FnMut(u32) -> bool, now: Instant) {
-        self.nodes.retain(|&id, _| attached(id));
-        self.variables.retain(|&id, _| attached(id));
+        self.events.retain(|event| {
+            matches!(
+                event.kind,
+                AnimEventKind::AnimationCancel | AnimEventKind::TransitionCancel
+            ) || attached(event.node)
+        });
+        self.nodes.retain(|&id, tracks| {
+            if attached(id) {
+                return true;
+            }
+            for track in tracks {
+                track.cancel(id, now, &mut self.events);
+            }
+            false
+        });
+        self.variables.retain(|&id, group| {
+            if attached(id) {
+                return true;
+            }
+            for track in &mut group.tracks {
+                track.clock.cancel(id, &track.name, now, &mut self.events);
+            }
+            false
+        });
         self.states.retain(|&id, _| attached(id));
         self.registered_samples
             .get_mut()
             .retain(|&id, _| attached(id));
-        self.events
-            .retain(|event| event.kind == AnimEventKind::AnimationCancel || attached(event.node));
         let detached: Vec<_> = self
             .anims
             .keys()
@@ -3254,6 +3339,13 @@ impl Animator {
         if runs.is_empty() {
             self.anims.remove(&node);
         } else {
+            if runs.iter().any(|r| {
+                r.custom_context
+                    .as_ref()
+                    .is_some_and(|scope| scope.registrations.iter().any(|k| scope.inheritable(k)))
+            }) {
+                self.inherited_sources.insert(node);
+            }
             self.anims.insert(node, runs);
         }
     }
@@ -3295,7 +3387,6 @@ impl Animator {
     }
 
     pub fn tick(&mut self, now: Instant) {
-        self.registered_samples.get_mut().clear();
         let mut events = Vec::new();
         for (&node, runs) in self.anims.iter_mut() {
             for run in runs.iter_mut() {
@@ -3383,6 +3474,34 @@ impl Animator {
         }
     }
 
+    /// The sample used for layout. A fresh clock read here can run a frame ahead of the box.
+    pub fn frame_variable(&self, node: u32, name: &str) -> Option<String> {
+        let samples = self.registered_samples.borrow();
+        let (_, sample) = samples.get(&node)?;
+        sample.2.get(name).map(str::to_owned)
+    }
+
+    /// Retire cancelled sources after the tree has restored their underlying values.
+    pub fn inherited_samples(&mut self, now: Instant) -> Vec<(u32, Option<Rc<crate::Vars>>)> {
+        if self.inherited_sources.is_empty() {
+            return Vec::new();
+        }
+        let mut sources = std::mem::take(&mut self.inherited_sources);
+        let mut samples = Vec::new();
+        sources.retain(|&node| {
+            let active = self.variables.contains_key(&node) || self.anims.contains_key(&node);
+            let sample = if active {
+                self.registered_overlay(node, now).map(|s| s.2.clone())
+            } else {
+                None
+            };
+            samples.push((node, sample));
+            active
+        });
+        self.inherited_sources = sources;
+        samples
+    }
+
     pub fn animated_variable(&self, node: u32, name: &str, now: Instant) -> Option<String> {
         self.registered_overlay(node, now)?
             .2
@@ -3400,6 +3519,9 @@ impl Animator {
         node: u32,
         now: Instant,
     ) -> Option<Rc<(StyleRefinement, crate::Extras, Rc<crate::Vars>)>> {
+        if self.anims.is_empty() && self.variables.is_empty() {
+            return None;
+        }
         if let Some((at, sample)) = self.registered_samples.borrow().get(&node) {
             if *at == now {
                 return Some(sample.clone());
@@ -3454,6 +3576,9 @@ impl Animator {
             }
             context = Some(&group.scope);
         }
+        if context.is_none() && !self.registered_samples.borrow().is_empty() {
+            self.registered_samples.borrow_mut().remove(&node);
+        }
         context.map(|scope| {
             let sample = Rc::new(scope.sample(&samples));
             self.registered_samples
@@ -3469,6 +3594,11 @@ impl Animator {
         base: &StyleRefinement,
         now: Instant,
     ) -> Option<StyleRefinement> {
+        if self.anims.is_empty() && self.variables.is_empty()
+            || !self.anims.contains_key(&node) && !self.variables.contains_key(&node)
+        {
+            return None;
+        }
         let runs = self.anims.get(&node).into_iter().flatten();
         let mut out = self
             .registered_overlay(node, now)

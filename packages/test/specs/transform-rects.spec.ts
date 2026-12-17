@@ -184,3 +184,35 @@ test(
   },
   T,
 );
+
+test(
+  "zoomed scroll extents and offsets use local CSS pixels",
+  async () => {
+    await js(`(() => {
+        const scroller = document.createElement("div");
+        scroller.id = "zoom-scroll";
+        scroller.style.cssText = "position:absolute;width:100px;height:80px;zoom:2;overflow:auto;scrollbar-width:none";
+        document.body.appendChild(scroller);
+    })()`);
+    try {
+      const measure = () =>
+        js<number[]>(`(() => {
+            const n=document.getElementById("zoom-scroll");
+            return [n.clientWidth,n.scrollWidth,n.clientHeight,n.scrollHeight,n.scrollTop];
+        })()`);
+      bunExpect(await measure()).toEqual([100, 100, 80, 80, 0]);
+      await js(`(() => {
+            const n=document.getElementById("zoom-scroll");
+            const child=document.createElement("div");
+            child.style.cssText="width:160px;height:160px;flex-shrink:0";
+            n.appendChild(child);
+            n.scrollTop=30;
+            n.scrollBy(0,20);
+        })()`);
+      bunExpect(await measure()).toEqual([100, 160, 80, 160, 50]);
+    } finally {
+      await js('document.getElementById("zoom-scroll").remove()');
+    }
+  },
+  T,
+);

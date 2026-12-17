@@ -793,6 +793,9 @@ button.danger:focus-visible {
     ],
   },
   "box-decoration-break": {
+    edgeCases: [
+      "Cloning works for plain text or a single text child. With mixed content, wrap each text run separately to repeat padding and rounded corners on every line.",
+    ],
     examples: [
       {
         title: "Round both ends of each line of a highlight",

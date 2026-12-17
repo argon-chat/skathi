@@ -271,15 +271,16 @@ pub(crate) fn info(id: u32) -> Option<Info> {
 
 fn info_of(id: u32, handle: &ScrollHandle, stale: bool) -> Info {
     // gpui's offsets are <= 0 (the content is shifted up/left); CSS counts down/right as positive.
+    let zoom = crate::zoom::factor(id);
     let offset = handle.offset();
     let max = handle.max_offset();
     let size = handle.bounds().size;
     let [bt, br, bb, bl] = scrollport_insets(id);
     Info {
-        left: -f32::from(offset.x),
-        top: -f32::from(offset.y),
-        scroll_width: (f32::from(size.width) - bl - br).max(0.0) + f32::from(max.x),
-        scroll_height: (f32::from(size.height) - bt - bb).max(0.0) + f32::from(max.y),
+        left: -f32::from(offset.x) / zoom,
+        top: -f32::from(offset.y) / zoom,
+        scroll_width: (f32::from(size.width) / zoom - bl - br).max(0.0) + f32::from(max.x) / zoom,
+        scroll_height: (f32::from(size.height) / zoom - bt - bb).max(0.0) + f32::from(max.y) / zoom,
         stale,
     }
 }
@@ -297,16 +298,18 @@ pub(crate) fn set(
         .then(|| glide_target(id))
         .flatten()
         .unwrap_or_else(|| handle.offset());
+    let zoom = crate::zoom::factor(id);
     let want = Point {
-        x: left.map_or(current.x, |v| px(-v)),
-        y: top.map_or(current.y, |v| px(-v)),
+        x: left.map_or(current.x, |v| px(-v * zoom)),
+        y: top.map_or(current.y, |v| px(-v * zoom)),
     };
     let want = snapped(id, &handle, want, current, false, None);
     Some(apply(id, &handle, want, stale, smooth).0)
 }
 
 pub(crate) fn by(id: u32, dx: f32, dy: f32, behavior: Behavior) -> Option<Info> {
-    by_inner(id, dx, dy, behavior, true)
+    let zoom = crate::zoom::factor(id);
+    by_inner(id, dx * zoom, dy * zoom, behavior, true)
 }
 
 /// [`by`] without scroll snapping: a selection drag's autoscroll.

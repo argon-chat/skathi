@@ -428,6 +428,8 @@ pub struct Tree {
     generated_focus: HashMap<u32, Vec<u32>>,
     custom_watchers: HashMap<(u64, sk_css::Interaction), std::collections::HashSet<u32>>,
     custom_marks: std::collections::HashSet<u32>,
+    sampled_vars: HashMap<u32, std::rc::Rc<sk_css::Vars>>,
+    prior_samples: HashMap<u32, std::rc::Rc<sk_css::Vars>>,
     names: Vec<String>,
     name_ids: HashMap<String, u32>,
 }
@@ -998,6 +1000,8 @@ impl Tree {
         self.viewport_inline.remove(&id);
         self.viewport_styles.remove(&id);
         self.custom_marks.remove(&id);
+        self.sampled_vars.remove(&id);
+        self.prior_samples.remove(&id);
         if let Some(deps) = node
             .computed
             .as_ref()
@@ -1740,7 +1744,7 @@ impl Tree {
             cur = p.parent;
         }
         let inherited = parent_computed
-            .map(|c| c.vars.clone())
+            .map(|c| self.sampled_vars.get(&cur).unwrap_or(&c.vars).clone())
             .unwrap_or_else(|| root_vars.clone());
         let inherited_inert =
             parent_computed.is_some_and(|c| c.extras.pointer_events_none == Some(true));
@@ -1748,7 +1752,8 @@ impl Tree {
         // the effective colour rides down beside the vars map.
         let inherited_text = Inherited {
             zoom: parent_computed.and_then(|c| c.effective_zoom).unwrap_or(1.),
-            paint: parent_computed.map(|c| c.base.clone()),
+            local_zoom: parent_computed.and_then(|c| c.extras.zoom).unwrap_or(1.),
+            paint: parent_computed.map(|c| inherited_paint(self, cur, c)),
             color: parent_computed.and_then(|c| c.color),
             font_size: parent_computed.map_or(ROOT_PARENT_FONT_SIZE, |c| c.font_size),
             font: parent_computed
@@ -1804,11 +1809,24 @@ impl Tree {
         // descendant back in (reka's `data-[state=open]:pointer-events-auto` overlay).
         let inert = states.extras.pointer_events_none.unwrap_or(parent_inert);
         states.extras.pointer_events_none = Some(inert);
+        if states.extras.inherit_zoom {
+            states.extras.zoom = Some(parent_text.local_zoom);
+        }
         let zoom = parent_text.zoom * states.extras.zoom.unwrap_or(1.);
+        if let Some((_, Some(watch))) = &parent_text.paint {
+            if sk_css::inherits_box_paint(&states) {
+                let deps = std::rc::Rc::make_mut(
+                    states
+                        .custom_state_dependencies
+                        .get_or_insert_with(Default::default),
+                );
+                deps.extend(watch.iter().copied());
+            }
+        }
         states.effective_zoom = (zoom != 1. && zoom.is_finite() && zoom > 0.).then_some(zoom);
         sk_css::resolve_inherited_paint(
             &mut states,
-            parent_text.paint.as_deref(),
+            parent_text.paint.as_ref().map(|(paint, _)| paint.as_ref()),
             parent_text.color,
         );
         let radii = sk_css::resolve_inherited_radii(&mut states, parent_radii);
@@ -1816,7 +1834,7 @@ impl Tree {
             let starting = std::rc::Rc::make_mut(starting);
             sk_css::resolve_inherited_paint(
                 starting,
-                parent_text.paint.as_deref(),
+                parent_text.paint.as_ref().map(|(paint, _)| paint.as_ref()),
                 parent_text.color,
             );
             sk_css::resolve_inherited_radii(starting, parent_radii);
@@ -1909,7 +1927,7 @@ impl Tree {
                 && old.extras.pointer_events_none == states.extras.pointer_events_none
                 && old.extras.container_type == states.extras.container_type
                 && old.extras.container_name == states.extras.container_name
-                && same_box_colors(&old.base, &states.base)
+                && same_box_colors(old, &states)
                 && sk_css::InheritedRadii::of(&old.base) == child_radii;
             if hands_down_the_same {
                 stored.push((id, states));
@@ -1921,6 +1939,32 @@ impl Tree {
             self.mark_restyle(id);
         }
         stored
+    }
+
+    fn sample_inheritance(
+        &mut self,
+        samples: Vec<(u32, Option<std::rc::Rc<sk_css::Vars>>)>,
+    ) -> bool {
+        for (id, sample) in samples {
+            let Some(base) = self
+                .node(id)
+                .and_then(|n| n.computed.as_ref())
+                .map(|cs| cs.vars.clone())
+            else {
+                continue;
+            };
+            let previous = match sample {
+                Some(vars) => self.sampled_vars.insert(id, vars),
+                None => self.sampled_vars.remove(&id),
+            };
+            let old = previous.as_ref().unwrap_or(&base);
+            let new = self.sampled_vars.get(&id).unwrap_or(&base);
+            if old != new {
+                self.prior_samples.entry(id).or_insert_with(|| old.clone());
+                self.dirty = true;
+            }
+        }
+        !self.prior_samples.is_empty()
     }
 
     fn restyle_with(&mut self, engine: &sk_css::Engine, env: &sk_css::Env) {
@@ -1991,10 +2035,16 @@ impl Tree {
         let settled = self.settle_self_marks(engine, env);
         let mut roots = self.restyle_roots();
         let custom_marks = std::mem::take(&mut self.custom_marks);
-        let selective = !custom_marks.is_empty() && !full && roots.is_empty() && settled.is_empty();
+        let prior_samples = std::mem::take(&mut self.prior_samples);
+        let local = !custom_marks.is_empty() || !prior_samples.is_empty();
+        let selective = local && !full && roots.is_empty() && settled.is_empty();
         let mut marked_paths = std::collections::HashSet::new();
-        if !custom_marks.is_empty() && !full {
-            for &id in roots.iter().chain(&custom_marks) {
+        if local && !full {
+            for &id in roots
+                .iter()
+                .chain(&custom_marks)
+                .chain(prior_samples.keys())
+            {
                 self.mark_restyle(id);
                 if selective {
                     let mut at = id;
@@ -2039,7 +2089,9 @@ impl Tree {
                     inherited_radii,
                     root_env,
                     this.container_chain(r, containers),
-                    if selective {
+                    if selective && prior_samples.contains_key(&r) && !custom_marks.contains(&r) {
+                        CascadeChange::Variables(root_vars.clone(), Default::default())
+                    } else if selective {
                         CascadeChange::Interaction
                     } else {
                         CascadeChange::All
@@ -2121,10 +2173,34 @@ impl Tree {
                                     Some((old.vars.clone(), inherited)),
                                 )
                             };
+                        let (vars, forwarded_changes) =
+                            if !this.sampled_vars.is_empty() || !prior_samples.is_empty() {
+                                let sampled = this.sampled_vars.get(&id).cloned().unwrap_or(vars);
+                                let delta =
+                                    if !matches!(delta, CascadeChange::All) && computed.is_none() {
+                                        prior_samples
+                                            .get(&id)
+                                            .map(|prior| {
+                                                (
+                                                    prior.clone(),
+                                                    std::rc::Rc::new(sk_css::VarChanges::between(
+                                                        prior, &sampled,
+                                                    )),
+                                                )
+                                            })
+                                            .or(forwarded_changes)
+                                    } else {
+                                        forwarded_changes
+                                    };
+                                (sampled, delta)
+                            } else {
+                                (vars, forwarded_changes)
+                            };
                         let inert = states.extras.pointer_events_none == Some(true);
                         let text = Inherited {
                             zoom: states.effective_zoom.unwrap_or(1.),
-                            paint: Some(states.base.clone()),
+                            local_zoom: states.extras.zoom.unwrap_or(1.),
+                            paint: Some(inherited_paint(this, id, states)),
                             color: states.color,
                             font_size: states.font_size,
                             font: states.computed_font.clone(),
@@ -2161,7 +2237,7 @@ impl Tree {
                                 && old.computed_font == states.computed_font
                                 && old.extras.pointer_events_none
                                     == states.extras.pointer_events_none
-                                && same_box_colors(&old.base, &states.base)
+                                && same_box_colors(old, &states)
                                 && sk_css::InheritedRadii::of(&old.base) == radii
                             {
                                 CascadeChange::Variables(old.vars.clone(), changes)
@@ -2591,10 +2667,7 @@ pub fn animation_overlay(
 }
 
 pub fn animated_variable(id: u32, name: &str) -> Option<String> {
-    ANIMATOR.with(|a| {
-        a.borrow()
-            .animated_variable(id, name, std::time::Instant::now())
-    })
+    ANIMATOR.with(|a| a.borrow().frame_variable(id, name))
 }
 
 pub fn animated_extras(id: u32, now: std::time::Instant) -> Option<sk_css::Extras> {
@@ -2740,7 +2813,10 @@ pub fn advance_animations() -> bool {
         // `tick` queues `animationstart`/`animationend`; it runs before `finish_settled` drops
         // settled transition tracks (the source of `transitionend`).
         a.tick(now);
-        a.finish_settled(now)
+        let settled = a.finish_settled(now);
+        let samples = a.inherited_samples(now);
+        drop(a);
+        settled | (!samples.is_empty() && with_tree(|t| t.sample_inheritance(samples)))
     })
 }
 
@@ -3341,7 +3417,20 @@ const REM_BASIS_PASSES: usize = 3;
 
 const ROOT_PARENT_FONT_SIZE: f32 = 16.0;
 
-fn same_box_colors(a: &gpui::StyleRefinement, b: &gpui::StyleRefinement) -> bool {
+fn same_box_colors(old: &sk_css::ComputedStates, next: &sk_css::ComputedStates) -> bool {
+    if old.extras.zoom != next.extras.zoom
+        || old.hover != next.hover
+        || old.active != next.active
+        || old.focus != next.focus
+        || old.focus_visible != next.focus_visible
+        || old.focus_within != next.focus_within
+        || old.group_hover != next.group_hover
+        || old.group_active != next.group_active
+        || old.group_focus != next.group_focus
+    {
+        return false;
+    }
+    let (a, b) = (&old.base, &next.base);
     a.border_color == b.border_color
         && a.vn_border_colors == b.vn_border_colors
         && a.vn_outline.map(|o| o.color) == b.vn_outline.map(|o| o.color)
@@ -3352,10 +3441,76 @@ fn same_box_colors(a: &gpui::StyleRefinement, b: &gpui::StyleRefinement) -> bool
         })
 }
 
+type ParentPaint = (
+    std::rc::Rc<gpui::StyleRefinement>,
+    Option<std::rc::Rc<Vec<(u64, sk_css::Interaction)>>>,
+);
+
+fn inherited_paint(tree: &Tree, id: u32, cs: &sk_css::ComputedStates) -> ParentPaint {
+    use gpui::Refineable as _;
+    use sk_css::Interaction::*;
+    let mut paint = cs.base.clone();
+    let mut deps = Vec::new();
+    let mut fold = |anchor: u64, state, style: &gpui::StyleRefinement| {
+        if style.background.is_none()
+            && style.border_color.is_none()
+            && style.vn_border_colors == Default::default()
+            && style.vn_outline.is_none()
+        {
+            return;
+        }
+        deps.push((anchor, state));
+        let key = anchor as u32;
+        let holds = match state {
+            Hover => is_hovered(key),
+            Active => crate::live_state::active_holds(tree, key),
+            _ => crate::live_state::focus_holds(tree, key, state),
+        };
+        if holds {
+            std::rc::Rc::make_mut(&mut paint).refine(style);
+        }
+    };
+    let key = u64::from(id);
+    if let Some(r) = &cs.focus_within {
+        fold(key, FocusWithin, r);
+    }
+    if let Some((k, r)) = &cs.group_hover {
+        fold(*k, Hover, r);
+    }
+    if let Some(r) = &cs.hover {
+        fold(key, Hover, r);
+    }
+    if let Some(g) = &cs.group_focus {
+        for (r, state) in [
+            (&g.focus_within, FocusWithin),
+            (&g.focus, Focus),
+            (&g.focus_visible, FocusVisible),
+        ] {
+            if let Some((k, r)) = r {
+                fold(*k, state, r);
+            }
+        }
+    }
+    if let Some(r) = &cs.focus {
+        fold(key, Focus, r);
+    }
+    if let Some(r) = &cs.focus_visible {
+        fold(key, FocusVisible, r);
+    }
+    if let Some((k, r)) = &cs.group_active {
+        fold(*k, Active, r);
+    }
+    if let Some(r) = &cs.active {
+        fold(key, Active, r);
+    }
+    (paint, (!deps.is_empty()).then(|| std::rc::Rc::new(deps)))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Inherited {
     zoom: f32,
-    paint: Option<std::rc::Rc<gpui::StyleRefinement>>,
+    local_zoom: f32,
+    paint: Option<ParentPaint>,
     color: Option<gpui::Hsla>,
     font_size: f32,
     font: gpui::Font,
@@ -3885,6 +4040,56 @@ mod tests {
     }
 
     #[test]
+    fn paint_inheritance_follows_parent_state_and_local_zoom() {
+        set_stylesheet(".nav {background-color:red;zoom:2}.nav:hover {background-color:blue}.tab{background-color:inherit;zoom:inherit}".into());
+        let (owner, child) = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let owner = t.create_element(div);
+            let child = t.create_element(div);
+            t.set_class(owner, "nav");
+            t.set_class(child, "tab");
+            t.insert(owner, root, 0);
+            t.insert(child, owner, 0);
+            (owner, child)
+        });
+        flush_motion_styles();
+        let background = || {
+            read_tree(|t| {
+                t.node(child)
+                    .unwrap()
+                    .computed
+                    .as_ref()
+                    .unwrap()
+                    .base
+                    .background
+                    .clone()
+            })
+        };
+        let red = background();
+        let blue = read_tree(|t| {
+            t.node(owner)
+                .unwrap()
+                .computed
+                .as_ref()
+                .unwrap()
+                .hover
+                .as_ref()
+                .unwrap()
+                .background
+                .clone()
+        });
+        assert_ne!(red, blue);
+        for (hover, expected) in [(true, blue), (false, red)] {
+            note_hover(owner, hover);
+            with_tree(|t| assert!(t.touch_hover_styled(owner)));
+            flush_pending_style();
+            assert_eq!(background(), expected);
+        }
+        assert_eq!(crate::zoom::factor(child), 4.);
+    }
+
+    #[test]
     fn negated_hover_recomputes_descendant_variable_readers() {
         set_stylesheet(
             ".owner {--x:.2} .owner:not(:hover) {--x:.8} .child {opacity:var(--x)}".into(),
@@ -3918,6 +4123,79 @@ mod tests {
             with_tree(|t| assert!(t.touch_hover_styled(owner)));
             flush_pending_style();
             assert_eq!(opacity(), Some(value));
+        }
+    }
+
+    #[test]
+    fn registered_motion_restyles_only_readers_through_idle_branches() {
+        for motion in [
+            ".group{transition:--p 1s linear}.group:hover{--p:1}",
+            ".group{animation:up 1s linear}@keyframes up{from{--p:0}to{--p:1}}",
+        ] {
+            set_stylesheet(format!(
+                r#"@property --p{{syntax:"<number>";inherits:true;initial-value:0}}.group{{--p:0}}.read{{opacity:var(--p)}}{motion}"#
+            ));
+            let (owner, idle, reader) = with_tree(|t| {
+                let mut p = t.create_root();
+                let tag = t.intern("div");
+                let [owner, idle, reader] = ["group", "idle", "read"].map(|class| {
+                    let id = t.create_element(tag);
+                    t.set_class(id, class);
+                    t.insert(id, p, 0);
+                    p = id;
+                    id
+                });
+                (owner, idle, reader)
+            });
+            restyle_all();
+            if motion.contains("transition") {
+                note_hover(owner, true);
+                with_tree(|t| assert!(t.touch_hover_styled(owner)));
+                flush_pending_style();
+            }
+            let start = ANIMATOR
+                .with(|a| {
+                    a.borrow()
+                        .settles_at()
+                        .map(|end| end - std::time::Duration::from_secs(1))
+                })
+                .unwrap_or_else(std::time::Instant::now);
+            let rev = |id| read_tree(|t| t.node(id).unwrap().computed_rev);
+            let before = rev(idle);
+            let at = |ms| {
+                let now = start + std::time::Duration::from_millis(ms);
+                let samples = ANIMATOR.with(|a| {
+                    let mut a = a.borrow_mut();
+                    a.tick(now);
+                    a.finish_settled(now);
+                    a.inherited_samples(now)
+                });
+                with_tree(|t| t.sample_inheritance(samples));
+                flush_pending_style();
+                read_tree(|t| {
+                    t.node(reader)
+                        .unwrap()
+                        .computed
+                        .as_ref()
+                        .unwrap()
+                        .base
+                        .opacity
+                        .unwrap()
+                })
+            };
+            at(0);
+            let mid = at(500);
+            assert_eq!(mid, 0.5, "{motion}");
+            assert_eq!(before, rev(idle));
+            assert_eq!(
+                at(1010),
+                if motion.contains("transition") {
+                    1.
+                } else {
+                    0.
+                }
+            );
+            note_hover(owner, false);
         }
     }
 

@@ -200,7 +200,11 @@ impl Value {
         use ParsedComponent as P;
         let transform = |list: &lightningcss::properties::transform::TransformList| {
             let mut style = StyleRefinement::default();
-            mapper::apply_transform(list, &mut style, &mut Vec::new());
+            let mut dropped = Vec::new();
+            mapper::apply_transform(list, &mut style, &mut dropped);
+            if !dropped.is_empty() {
+                return None;
+            }
             style.vn_transform.map(|t| Self::Transform(Box::new(t)))
         };
         Some(match value {
@@ -322,8 +326,11 @@ impl CascadeHalf {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct CustomAnimationContext {
+    functions: Rc<crate::functions::Table>,
+    parent_vars: Rc<Vars>,
+    chain: crate::container::Chain,
     pub(crate) registrations: Vec<String>,
     pub(crate) vars: Rc<Vars>,
     pub(crate) important_custom: Vec<String>,
@@ -337,8 +344,27 @@ pub struct CustomAnimationContext {
     font: gpui::Font,
     parent_font: gpui::Font,
 }
+#[cfg(test)]
+thread_local! {pub(crate) static BUILDS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
+
+impl std::fmt::Debug for CustomAnimationContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomAnimationContext")
+            .field("registrations", &self.registrations)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CustomAnimationContext {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
 impl CustomAnimationContext {
     pub(crate) fn new(
+        functions: Rc<crate::functions::Table>,
+        parent_vars: Rc<Vars>,
         registrations: Vec<String>,
         own: &[&(String, String)],
         states: &crate::ComputedStates,
@@ -348,6 +374,8 @@ impl CustomAnimationContext {
         parent_font_size: f32,
         parent_font: &gpui::Font,
     ) -> Self {
+        #[cfg(test)]
+        BUILDS.set(BUILDS.get() + 1);
         let mut cascade = Vec::new();
         for important in [false, true] {
             for rule in crate::cascade(matched, important) {
@@ -395,11 +423,14 @@ impl CustomAnimationContext {
         let dependent = own
             .iter()
             .rev()
-            .filter(|(name, raw)| seen.insert(name.as_str()) && raw.contains("var("))
+            .filter(|(name, raw)| seen.insert(name.as_str()) && vars::references(raw, |_| true))
             .map(|pair| (**pair).clone())
             .collect();
         Self {
+            functions,
+            parent_vars,
             registrations,
+            chain: crate::container::current_chain(),
             vars: states.vars.clone(),
             dependent,
             important_custom,
@@ -414,13 +445,20 @@ impl CustomAnimationContext {
         }
     }
 
+    pub(crate) fn inheritable(&self, name: &str) -> bool {
+        self.vars.registration(name).is_some_and(|r| r.inherits)
+    }
+
     pub(crate) fn sample(
         &self,
         samples: &[(String, String)],
     ) -> (StyleRefinement, Extras, Rc<Vars>) {
+        let _functions = crate::functions::Scope::enter(&self.functions, Some(&self.parent_vars));
         let refs: Vec<_> = self.dependent.iter().chain(samples).collect();
         let mut quiet = Vec::new();
-        let vars = vars::resolve(&self.vars, &refs, &self.env, &mut quiet);
+        let vars = vars::resolve_from(
+            &self.vars, &refs, &self.env, &mut quiet, &self.vars, samples,
+        );
         let mut style = (*self.base).clone();
         let mut extras = self.extras.clone();
         for half in &self.cascade {
@@ -455,7 +493,19 @@ impl CustomAnimationContext {
             .find(|(key, _)| key == name)?
             .1
             .as_str();
+        let _functions = crate::functions::Scope::enter(&self.functions, Some(&self.parent_vars));
         let raw = vars::substitute_with(raw, &self.vars, &self.env).ok()?;
-        Value::parse(&self.vars, name, &raw)
+        let raw = if raw.trim().eq_ignore_ascii_case("initial") {
+            self.vars.registration(name)?.initial.as_deref()?
+        } else {
+            &raw
+        };
+        crate::container::with_chain(&self.chain, || {
+            mapper::with_own_font_size(self.font_size, || {
+                mapper::with_font_face(&self.font, || {
+                    mapper::with_font_basis(self.font_size, || Value::parse(&self.vars, name, raw))
+                })
+            })
+        })
     }
 }

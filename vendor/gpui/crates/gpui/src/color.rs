@@ -1383,6 +1383,37 @@ impl Background {
         self
     }
 
+    /// Resolve tiles against a positioning area inside a larger painted quad, in device pixels.
+    pub fn positioned_in(mut self, origin: [f32; 2], size: [f32; 2], scale: f32) -> Self {
+        if !self.is_tiled() {
+            return self.tiled(
+                (size[0], size[1]),
+                (false, false),
+                (origin[0], origin[1]),
+                (false, false),
+                (true, true),
+            );
+        }
+        for axis in 0..2 {
+            let dimension = [BG_TILE_W_FRACTION, BG_TILE_H_FRACTION][axis];
+            let position = [BG_TILE_X_FRACTION, BG_TILE_Y_FRACTION][axis];
+            self.tile[axis] *= if self.flags & dimension != 0 {
+                size[axis]
+            } else {
+                scale
+            };
+            self.tile[axis + 2] = origin[axis]
+                + self.tile[axis + 2]
+                    * if self.flags & position != 0 {
+                        size[axis] - self.tile[axis]
+                    } else {
+                        scale
+                    };
+            self.flags &= !(dimension | position);
+        }
+        self
+    }
+
     /// Whether this background is painted as a repeated tile.
     pub fn is_tiled(&self) -> bool {
         self.flags & BG_TILED != 0
@@ -1564,6 +1595,28 @@ mod tests {
         assert!(!background.is_transparent());
         background.solid = hsla(0.0, 0.0, 0.0, 0.0);
         assert!(background.is_transparent());
+    }
+
+    #[test]
+    fn gradient_coordinates_follow_the_positioning_area() {
+        let bg = linear_gradient(
+            90.,
+            linear_color_stop(rgba(0xff0000ff), 0.25),
+            linear_color_stop(rgba(0x0000ffff), 1.),
+        );
+        let full = bg.positioned_in([10., 10.], [100., 80.], 1.);
+        assert_eq!(full.tile[2] + full.tile[0] * 0.25, 35.);
+        let half = bg
+            .tiled(
+                (0.5, 20.),
+                (true, false),
+                (0.5, 3.),
+                (true, false),
+                (true, false),
+            )
+            .positioned_in([10., 10.], [100., 80.], 2.);
+        assert_eq!(half.tile, [50., 40., 35., 16.]);
+        assert_ne!(half.flags & BG_NO_REPEAT_Y, 0);
     }
 
     #[test]

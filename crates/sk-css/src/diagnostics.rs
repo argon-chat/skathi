@@ -285,8 +285,15 @@ fn selectors(
     if let Some(parent) = parent {
         use lightningcss::traits::IntoOwned;
         let parent: Vec<_> = parent.iter().cloned().map(IntoOwned::into_owned).collect();
-        for sel in &mut style.selectors.0 {
-            *sel = crate::state_groups::bind_parent(sel.clone(), &parent);
+        if let Err(message) = crate::state_groups::bind_parents(&mut style.selectors.0, &parent) {
+            emit(
+                out,
+                at,
+                "SK4003",
+                message,
+                "Split the rule into simpler selectors.",
+            );
+            return;
         }
     }
     let common = mapper::convert_block(&style.declarations).diagnostics;
@@ -406,6 +413,7 @@ fn declaration(
     let entry = catalog::entry(base);
     if lower == "inherit"
         && !mapper::inherits(base)
+        && base != "zoom"
         && !mapper::inherits_paint(base)
         && !name.contains("radius")
         && !name.starts_with("corner-")

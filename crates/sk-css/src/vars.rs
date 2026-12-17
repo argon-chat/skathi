@@ -53,6 +53,15 @@ impl Vars {
         self.registry.as_ref()?.get(name).map(Rc::as_ref)
     }
 
+    pub(crate) fn changed_initials<'a>(&'a self, old: &'a Self) -> impl Iterator<Item = &'a str> {
+        self.registry
+            .iter()
+            .filter(move |r| old.registry.as_ref().is_none_or(|o| !Rc::ptr_eq(r, o)))
+            .flat_map(|r| r.keys())
+            .filter(|k| self.get(k) != old.get(k))
+            .map(String::as_str)
+    }
+
     fn stored(&self, name: &str) -> Option<&str> {
         self.local
             .iter()
@@ -203,7 +212,7 @@ impl VarChanges {
     }
 }
 
-fn references(text: &str, mut found: impl FnMut(Option<&str>) -> bool) -> bool {
+pub(crate) fn references(text: &str, mut found: impl FnMut(Option<&str>) -> bool) -> bool {
     let bytes = text.as_bytes();
     let mut cursor = 0;
     while let Some((open, kind)) = find_subst(bytes, cursor) {
@@ -252,7 +261,7 @@ pub(crate) fn resolve_registered(
         });
         &basis
     };
-    resolve_from(inherited, own, env, diagnostics, parent)
+    resolve_from(inherited, own, env, diagnostics, parent, &[])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -639,15 +648,16 @@ pub(crate) fn resolve(
     env: &crate::Env,
     diagnostics: &mut Vec<String>,
 ) -> Rc<Vars> {
-    resolve_from(parent, own, env, diagnostics, parent)
+    resolve_from(parent, own, env, diagnostics, parent, &[])
 }
 
-fn resolve_from(
+pub(crate) fn resolve_from(
     parent: &Rc<Vars>,
     own: &[&(String, String)],
     env: &crate::Env,
     diagnostics: &mut Vec<String>,
     explicit: &Vars,
+    samples: &[(String, String)],
 ) -> Rc<Vars> {
     if own.is_empty() {
         return parent.clone();
@@ -664,6 +674,8 @@ fn resolve_from(
         };
         let reg = parent.registration(name);
         let value = match wide_keyword(raw) {
+            // Interpolated transforms can expand a single function into a list of used operations.
+            _ if samples.iter().any(|(key, _)| key == name) => Slot::Done(raw.clone()),
             Some(Wide::Initial) => reg
                 .and_then(|r| r.initial.clone())
                 .map_or(Slot::Dropped, Slot::Done),

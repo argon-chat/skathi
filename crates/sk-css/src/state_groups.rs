@@ -65,7 +65,41 @@ pub(super) fn forgive<'i>(
     }
 }
 
-pub(super) fn bind_parent<'i>(mut sel: Selector<'i>, parents: &[Selector<'i>]) -> Selector<'i> {
+const NESTING_LIMIT: &str = "Nested selector expansion exceeds 4096 components or 64 levels. Simplify the parent list or use fewer nesting selectors.";
+
+pub(super) fn bind_parents<'i>(
+    selectors: &mut [Selector<'i>],
+    parents: &[Selector<'i>],
+) -> Result<(), &'static str> {
+    fn count(list: &[Selector], parent: usize, depth: u32) -> Result<usize, &'static str> {
+        if depth > 64 {
+            return Err(NESTING_LIMIT);
+        }
+        let mut total = 0;
+        for sel in list {
+            for c in sel.iter_raw_match_order() {
+                total += 1 + match c {
+                    Component::Nesting => parent,
+                    Component::Where(l) | Component::Is(l) | Component::Negation(l) => {
+                        count(l, parent, depth + 1)?
+                    }
+                    _ => 0,
+                };
+                if total > 4096 {
+                    return Err(NESTING_LIMIT);
+                }
+            }
+        }
+        Ok(total)
+    }
+    count(selectors, count(parents, 0, 0)?, 0)?;
+    for sel in selectors {
+        *sel = bind_parent(sel.clone(), parents);
+    }
+    Ok(())
+}
+
+fn bind_parent<'i>(mut sel: Selector<'i>, parents: &[Selector<'i>]) -> Selector<'i> {
     for c in sel.iter_mut_raw_match_order() {
         match c {
             Component::Nesting => *c = Component::Is(parents.to_vec().into()),

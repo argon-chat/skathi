@@ -42,6 +42,18 @@ pub(crate) fn apply(s: &mut StyleRefinement, cs: &sk_css::ComputedStates) {
     if cs.extras.zoom.is_some_and(|zoom| zoom != 1.) && s.text.font_size.is_none() {
         s.text.font_size = Some(px(cs.font_size).into());
     }
+    scale(s, z);
+}
+
+pub(crate) fn state(style: &StyleRefinement, zoom: Option<f32>) -> StyleRefinement {
+    let mut result = style.clone();
+    if let Some(z) = zoom {
+        scale(&mut result, z)
+    }
+    result
+}
+
+fn scale(s: &mut StyleRefinement, z: f32) {
     if z == 1. {
         return;
     }
@@ -178,4 +190,13 @@ pub(crate) fn apply(s: &mut StyleRefinement, cs: &sk_css::ComputedStates) {
         shadow.offset.y *= z;
         shadow.blur_radius *= z;
     }
+}
+
+#[test]
+fn active_padding_uses_the_same_zoom_as_base_padding() {
+    let mut active = StyleRefinement::default();
+    active.padding.left = Some(px(16.).into());
+    let pressed = state(&active, Some(2.));
+    assert_eq!(pressed.padding.left, Some(px(32.).into()));
+    assert_eq!(pressed.text.font_size, None);
 }
