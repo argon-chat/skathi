@@ -346,7 +346,6 @@ const SVG_FILTER =
   "Works on a shape inside SVG through its own style or filter attribute. For an app box, use `--shading`.";
 const STATE_LIMIT = "User-action states inside `:has()` are unsupported.";
 const STATES = ["pseudo-hover", "pseudo-active", "pseudo-focus", "pseudo-focus-visible", "pseudo-focus-within"];
-const FORM_STATE_ALT = "Key the style on an attribute or a class.";
 const SHADOW_DOM_LIMIT = "There is no shadow DOM, so it matches nothing.";
 const SVG_STYLE_ONLY =
   "The SVG renderer reads this property from the element's inline style or a stylesheet inside the SVG. An app stylesheet cannot set it.";
@@ -2866,12 +2865,14 @@ const selectors = section("Selectors", [
   ...(
     [
       [":placeholder-shown", "Matches an input or textarea that is showing its placeholder."],
-      [":valid", "Matches form fields whose content validates."],
-      [":invalid", "Matches form fields whose content does not validate."],
+      [":valid", "Matches a valid control or a form or fieldset with no invalid controls."],
+      [":invalid", "Matches an invalid control or its form or fieldset."],
+      [":in-range", "Matches a control whose value satisfies its range limits."],
+      [":out-of-range", "Matches a control whose value falls outside its range limits."],
       [":user-valid", "Matches form fields that validate after the user has interacted with them."],
       [":user-invalid", "Matches form fields that do not validate after the user has interacted with them."],
     ] as const
-  ).map(([name, summary]) => pc(name, NO, summary, { workaround: FORM_STATE_ALT })),
+  ).map(([name, summary]) => pc(name, OK, summary)),
   ...(
     [
       [":link", "Matches links that have not been visited."],

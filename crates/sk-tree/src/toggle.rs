@@ -60,7 +60,7 @@ pub(crate) fn indeterminate(t: &Tree, id: u32) -> bool {
     flag(t, id, INDETERMINATE)
 }
 
-/// The other radios of `id`'s group: the same non-empty `name`, the same form owner, the same tree.
+/// The radios of `id`'s group: the same non-empty `name`, the same form owner, the same tree.
 fn group(t: &Tree, id: u32) -> Vec<u32> {
     crate::validation::radios(t, id)
 }

@@ -30,62 +30,51 @@ test("ValidityState is live, constraint flags are independent and custom errors 
         const f = el("form"),
           n = el("input", { required: "", type: "email" }, f),
           v = n.validity;
-        const r = [
-          v instanceof ValidityState,
-          n.validity === v,
-          n.willValidate,
-          v.valueMissing,
-          n.checkValidity(),
-          n.validationMessage.length > 0,
-        ];
+        const r = {
+          live: [v instanceof ValidityState, n.validity === v, n.willValidate],
+          required: [v.valueMissing, n.checkValidity(), n.validationMessage.length > 0],
+        };
         n.value = "x";
-        r.push(v.valueMissing, v.typeMismatch);
+        r.email = [v.valueMissing, v.typeMismatch];
         n.multiple = true;
         n.value = "a@example.net, b@example.net";
-        r.push(v.valid);
+        r.multiple = v.valid;
         n.type = "url";
         n.value = "/relative";
-        r.push(v.typeMismatch);
+        r.relativeUrl = v.typeMismatch;
         n.value = "https://example.net";
-        r.push(v.valid);
+        r.absoluteUrl = v.valid;
         n.type = "text";
         n.pattern = "[\\\\p{Letter}&&\\\\p{ASCII}]+";
         n.value = "bç";
-        r.push(v.patternMismatch);
+        r.unicodeSets = v.patternMismatch;
         n.value = "abc";
-        r.push(v.valid);
+        r.wholeValue = v.valid;
         n.value = "!abc!";
-        r.push(v.patternMismatch);
+        r.anchored = v.patternMismatch;
         n.pattern = "[";
-        r.push(v.valid);
+        r.invalidPattern = v.valid;
         n.setCustomValidity("custom");
-        r.push(v.customError, f.checkValidity());
+        r.custom = [v.customError, f.checkValidity()];
         n.setCustomValidity("");
-        r.push(v.valid, f.checkValidity());
+        r.cleared = [v.valid, f.checkValidity()];
         f.remove();
         return r;
       `),
-  ).toEqual([
-    true,
-    true,
-    true,
-    true,
-    false,
-    true,
-    false,
-    true,
-    true,
-    true,
-    true,
-    true,
-    true,
-    true,
-    true,
-    true,
-    false,
-    true,
-    true,
-  ]);
+  ).toEqual({
+    live: [true, true, true],
+    required: [true, false, true],
+    email: [false, true],
+    multiple: true,
+    relativeUrl: true,
+    absoluteUrl: true,
+    unicodeSets: true,
+    wholeValue: true,
+    anchored: true,
+    invalidPattern: true,
+    custom: [true, false],
+    cleared: [true, true],
+  });
 });
 
 test("barred controls, required choices and external radio groups use the live form owner", async () => {
@@ -100,38 +89,44 @@ test("barred controls, required choices and external radio groups use the live f
           list = el("datalist", {}, f),
           nested = el("input", { required: "" }, list),
           ta = el("textarea", { required: "", readonly: "" }, f);
-        const r = [
-          active.willValidate,
-          off.willValidate,
-          hidden.willValidate,
-          nested.willValidate,
-          ta.willValidate,
-          f.checkValidity(),
-        ];
+        const r = {
+          candidates: [active, off, hidden, nested, ta].map(n => n.willValidate),
+          missingLegend: f.checkValidity(),
+        };
         active.value = "x";
-        r.push(f.checkValidity());
+        r.filledLegend = f.checkValidity();
         const c = el("input", { type: "checkbox", required: "" }, f);
-        r.push(c.validity.valueMissing);
+        r.unchecked = c.validity.valueMissing;
         c.checked = true;
         const a = el("input", { type: "radio", name: "choice", required: "" }, f),
           b = el("input", { type: "radio", name: "choice", form: "f-owner" });
-        r.push(b.validity.valueMissing);
+        r.groupMissing = b.validity.valueMissing;
         b.checked = true;
-        r.push(a.validity.valid, f.checkValidity());
+        r.groupSelected = [a.validity.valid, f.checkValidity()];
         const s = el("select", { required: "" }, f);
         el("option", { value: "" }, s);
         el("option", { value: "b" }, s);
-        r.push(s.validity.valueMissing);
+        r.placeholder = s.validity.valueMissing;
         s.value = "b";
-        r.push(s.validity.valid);
+        r.selection = s.validity.valid;
         s.value = "";
         s.multiple = true;
-        r.push(s.validity.valid);
+        r.multiple = s.validity.valid;
         b.remove();
         f.remove();
         return r;
       `),
-  ).toEqual([true, false, false, false, false, false, true, true, true, true, true, true, true, true]);
+  ).toEqual({
+    candidates: [true, false, false, false, false],
+    missingLegend: false,
+    filledLegend: true,
+    unchecked: true,
+    groupMissing: true,
+    groupSelected: [true, true],
+    placeholder: true,
+    selection: true,
+    multiple: true,
+  });
 });
 
 test("numeric controls use the attribute step base, date units and wrapping times", async () => {

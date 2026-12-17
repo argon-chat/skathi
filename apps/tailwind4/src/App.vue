@@ -20,6 +20,14 @@
       <span class="rounded-e-full">North</span><span class="text-clip -underline-offset-2">South</span>
     </div>
     <input required class="text-3xl caret-red-500 required:opacity-90 not-focus:p-2" value="Ridge trail" />
+    <input
+      required
+      type="number"
+      min="1"
+      max="9"
+      placeholder="Hikers"
+      class="valid:opacity-90 invalid:opacity-80 user-valid:opacity-70 user-invalid:opacity-60 in-range:opacity-50 out-of-range:opacity-40 placeholder-shown:opacity-30"
+    />
     <div class="flex gap-4 text-indigo-500">
       <span class="ring-2 inset-ring-2">Lookout</span>
       <span class="bg-linear-to-r from-indigo-500 to-pink-500 mask-t-from-50% mask-x-from-75%">Elevation</span>

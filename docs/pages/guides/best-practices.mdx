@@ -233,7 +233,7 @@ CSS warnings use the native stylesheet checker bundled with the CLI. They cover 
 Some browser behaviors have nothing to act on in a desktop app. Skathi keeps the API and prints a one-time advisory that says what to use instead. The common ones:
 
 - **Links.** A relative `<a href>` has no document to navigate, so it does nothing; use the router's link component for in-app navigation. Links and `window.open()` hand only `http`, `https` and `mailto` URLs to the system. To open another scheme the app trusts, call `appShell.openExternal(url)`. `appShell` also has `openPath()`, `showItemInFolder()` and `trashItem()`.
-- **Forms.** A submission never navigates, and constraint validation (`required`, `pattern`, `type=email`) is not run: the `submit` event fires anyway. Cancel the submission (`@submit.prevent` in Vue) and validate in the handler.
+- **Forms.** Use [constraint validation](/elements/form-controls/#constraint-validation) for field rules. Cancel `submit` with `@submit.prevent` in Vue and send the data yourself.
 - **Context menu.** There is no built-in context menu, not even in a text field. Call `preventDefault()` in a `contextmenu` handler and show your own.
 - **Stylesheets.** A `<link rel="stylesheet">` added to `document.head` is not loaded. Import the CSS from your code.
 - **The window.** Use [`appWindow`](/window-api/app-window/) for the window's state. Its reads such as `isMaximized()` are reactive in templates, `computed`, `$derived` and effects, so never poll them. The [Windows guide](/guides/windows/) covers the rest.

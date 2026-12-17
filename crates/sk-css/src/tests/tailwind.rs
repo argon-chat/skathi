@@ -44,6 +44,19 @@ fn trail_page() {
     assert_eq!(wide[1].base.grid_cols.map(|t| t.repeat), Some(2));
     assert!(wide[2].base.background.is_some());
     assert_eq!(wide[3].font_size, 30.);
+    for (class, state, opacity) in [
+        ("valid:opacity-90", ":valid", 0.9),
+        ("invalid:opacity-80", ":invalid", 0.8),
+        ("user-valid:opacity-70", ":user-valid", 0.7),
+        ("user-invalid:opacity-60", ":user-invalid", 0.6),
+        ("in-range:opacity-50", ":in-range", 0.5),
+        ("out-of-range:opacity-40", ":out-of-range", 0.4),
+        ("placeholder-shown:opacity-30", ":placeholder-shown", 0.3),
+    ] {
+        d.nodes[4] = ("input", class, 1, vec![(state, "")]);
+        let result = cascade(&engine, &d, &Env::default());
+        assert_eq!(result[3].base.opacity, Some(opacity), "{class}");
+    }
 }
 
 #[test]

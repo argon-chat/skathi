@@ -13,6 +13,15 @@
     color: red;
   }
 }
+input:lang(fr) {
+  opacity: 0.6;
+}
+input:valid,
+input:invalid,
+input:user-valid,
+input:user-invalid,
+input:in-range,
+input:out-of-range,
 input:placeholder-shown {
   opacity: 0.5;
 }
