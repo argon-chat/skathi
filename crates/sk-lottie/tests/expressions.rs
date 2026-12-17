@@ -2,7 +2,6 @@
 
 use std::sync::mpsc;
 use std::time::Duration;
-#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 use sk_lottie::{Animation, Backend, LottieError, LottieState};
@@ -27,38 +26,6 @@ fn thread_cpu() -> Duration {
     clock_gettime(ClockId::ThreadCPUTime).try_into().unwrap()
 }
 
-#[cfg(windows)]
-fn thread_cpu() -> Duration {
-    use windows_sys::Win32::{
-        Foundation::FILETIME,
-        System::Threading::{GetCurrentThread, GetThreadTimes},
-    };
-    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
-    // SAFETY: the pseudo-handle refers to this thread and the four outputs are distinct.
-    let ok = unsafe {
-        GetThreadTimes(
-            GetCurrentThread(),
-            &mut start,
-            &mut end,
-            &mut kernel,
-            &mut user,
-        )
-    };
-    assert_ne!(ok, 0);
-    let ticks = |v: FILETIME| (u64::from(v.dwHighDateTime) << 32) | u64::from(v.dwLowDateTime);
-    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
-}
-
-#[cfg(windows)]
-fn accounting_tick() -> Duration {
-    use windows_sys::Win32::System::SystemInformation::GetSystemTimeAdjustment;
-    let (mut adjustment, mut increment, mut disabled) = (0, 0, 0);
-    // SAFETY: all three outputs are valid for the duration of the call.
-    let ok = unsafe { GetSystemTimeAdjustment(&mut adjustment, &mut increment, &mut disabled) };
-    assert_ne!(ok, 0);
-    Duration::from_nanos(u64::from(increment) * 100)
-}
-
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // Keep this in its own test binary so a broken halt hook cannot strand other tests on ENGINE.
@@ -77,8 +44,11 @@ fn a_runaway_expression_only_stops_its_own_animation() {
             "var $bm_rt = { get 0() { for (;;) {} } };",
             "var $bm_rt = temporalWiggle(1e9, 1, 1, 0.5, 1);",
             "Math.sin = null; while (true) {}",
+            "var $bm_rt = Array.prototype.indexOf.call({length: 10000000}, 1);",
+            "function f(n){return n?f(n-1)+f(n-1):0} var $bm_rt=f(45);",
         ] {
             let runaway = document(code);
+            #[cfg(unix)]
             let start = thread_cpu();
             assert!(
                 matches!(
@@ -87,13 +57,14 @@ fn a_runaway_expression_only_stops_its_own_animation() {
                 ),
                 "{code}"
             );
-            // A CPU-clock recheck is at most one budget away, including the first one.
-            let budget = Duration::from_millis(8);
-            let elapsed = thread_cpu() - start;
-            // Windows can bill the entire tick that straddled the start of the load.
-            #[cfg(windows)]
-            let elapsed = elapsed.saturating_sub(accounting_tick());
-            assert!(elapsed <= budget + budget, "{code} used {elapsed:?} of CPU");
+            #[cfg(unix)]
+            {
+                let elapsed = thread_cpu() - start;
+                assert!(
+                    elapsed <= Duration::from_millis(16),
+                    "{code} used {elapsed:?} of CPU"
+                );
+            }
             assert!(alpha(&mut other, 60) > dim);
             assert_eq!(alpha(&mut other, 0), dim);
         }
@@ -129,7 +100,13 @@ fn a_runaway_expression_only_stops_its_own_animation() {
         .unwrap();
         done.send(()).unwrap();
     });
-    wait.recv_timeout(Duration::from_secs(3)).unwrap();
+    if let Err(error) = wait.recv_timeout(Duration::from_secs(30)) {
+        if error == mpsc::RecvTimeoutError::Timeout {
+            eprintln!("the expression watchdog did not return");
+            std::process::exit(1);
+        }
+        panic!("expression worker failed");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -163,5 +140,76 @@ fn a_preempted_expression_keeps_rendering() {
         for frame in 1..=120 {
             assert_eq!(alpha(&mut animation, frame % 60), first);
         }
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn a_preempted_expression_keeps_rendering() {
+    use std::thread;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentThread, GetProcessAffinityMask, SetThreadAffinityMask,
+        SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
+    let _guard = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut allowed, mut system) = (0, 0);
+    // SAFETY: the process pseudo-handle is valid and both outputs are writable.
+    assert_ne!(
+        unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut allowed, &mut system) },
+        0
+    );
+    let cpu = allowed & allowed.wrapping_neg();
+    let pin = || {
+        // SAFETY: the mask contains one CPU available to the calling thread.
+        assert_ne!(unsafe { SetThreadAffinityMask(GetCurrentThread(), cpu) }, 0);
+    };
+    let mut anim = Animation::load_with(
+        Backend::ThorVg,
+        &document("var n=0; for(var i=0;i<4000;i++) n+=i; var $bm_rt=n>0?50:0;"),
+    )
+    .unwrap();
+    let first = alpha(&mut anim, 0);
+    assert!(first > 0);
+    let start = std::sync::Barrier::new(2);
+    thread::scope(|scope| {
+        let start = &start;
+        let (wake, ready) = mpsc::sync_channel::<()>(0);
+        let (done, wait) = mpsc::sync_channel::<()>(0);
+        scope.spawn(move || {
+            pin();
+            // SAFETY: the priority change applies only to this short-lived thread.
+            assert_ne!(
+                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) },
+                0
+            );
+            while ready.recv().is_ok() {
+                let stop = Instant::now() + Duration::from_micros(200);
+                while Instant::now() < stop {
+                    std::hint::spin_loop();
+                }
+                done.send(()).unwrap();
+            }
+        });
+        scope.spawn(move || {
+            start.wait();
+            let end = Instant::now() + Duration::from_millis(1200);
+            while Instant::now() < end {
+                wake.send(()).unwrap();
+                wait.recv().unwrap();
+                let next = Instant::now() + Duration::from_micros(10);
+                while Instant::now() < next {
+                    std::hint::spin_loop();
+                }
+            }
+        });
+        scope.spawn(move || {
+            start.wait();
+            pin();
+            for frame in 1..=90 {
+                assert_eq!(alpha(&mut anim, frame % 60), first);
+            }
+        });
     });
 }

@@ -1,6 +1,9 @@
 #include <algorithm>
 #include <chrono>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #else
 #include <time.h>
@@ -11,16 +14,38 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using Micros = std::chrono::microseconds;
 constexpr Micros cpuLimit{8000};
-constexpr Micros wallLimit{250000};
+// Backstop if a native call stops making progress on the thread clock.
+constexpr auto wallLimit = std::chrono::seconds(2);
+
+#ifdef _WIN32
+uint64_t threadCycles()
+{
+    ULONG64 cycles;
+    return QueryThreadCycleTime(GetCurrentThread(), &cycles) ? cycles : 0;
+}
+
+// Use the fastest sample so a descheduled calibration thread doesn't shrink the budget.
+uint64_t calibrate()
+{
+    uint64_t rate = 0;
+    for (int i = 0; i < 16; ++i) {
+        auto start = Clock::now();
+        auto first = threadCycles();
+        while (Clock::now() - start < Micros(32)) YieldProcessor();
+        auto last = threadCycles();
+        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+        if (first && last > first) rate = std::max(rate, (last - first) * 1000 / ns);
+    }
+    return rate;
+}
+#endif
 
 Micros threadTime()
 {
 #ifdef _WIN32
-    FILETIME created, exited, kernel, user;
-    if (GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
-        auto ticks = [](FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
-        return Micros((ticks(kernel) + ticks(user)) / 10);
-    }
+    static const auto cyclesPerUs = calibrate();
+    auto cycles = threadCycles();
+    if (cyclesPerUs && cycles) return Micros(cycles / cyclesPerUs);
 #elif defined(__APPLE__) || defined(CLOCK_THREAD_CPUTIME_ID)
     timespec ts;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
@@ -32,46 +57,32 @@ Micros threadTime()
 thread_local Clock::time_point wallDeadline, nextCheck;
 thread_local Micros cpuStart;
 thread_local bool timedOut = false;
-#ifdef _WIN32
-thread_local Clock::time_point lastCheck;
-thread_local Clock::duration active;
-#endif
+thread_local bool sampling;
 
 void beginEvaluation()
 {
-    auto now = Clock::now();
-    cpuStart = threadTime();
-    wallDeadline = now + wallLimit;
-    nextCheck = now + cpuLimit;
-#ifdef _WIN32
-    lastCheck = now;
-    active = Clock::duration::zero();
-#endif
+    wallDeadline = Clock::now() + wallLimit;
+    sampling = false;
+    // The top-level eval uses the first entry. Start timing at the first call or loop.
+    JERRY_DEFINE_CURRENT_CONTEXT();
+    JERRY_CONTEXT(vm_exec_stop_counter) = 2;
 }
 
-bool expired()
+// Windows can overshoot by one check interval (at most 8 ms) plus the next VM checkpoint.
+bool expired(bool finished = false)
 {
     auto now = Clock::now();
     if (timedOut || now >= wallDeadline) return timedOut = true;
-#ifdef _WIN32
-    // GetThreadTimes can account a whole scheduler tick at once. Within that
-    // uncertainty, count short VM steps and exclude gaps between them.
-    auto step = now - lastCheck;
-    lastCheck = now;
-    if (step <= Micros(250)) active += step;
-    if (active >= cpuLimit) return timedOut = true;
-#endif
+    if (!sampling) {
+        if (finished) return false;
+        cpuStart = threadTime();
+        sampling = true;
+        nextCheck = now + cpuLimit;
+        return false;
+    }
     if (now < nextCheck) return false;
     auto cpu = threadTime();
     auto used = cpu - cpuStart;
-#ifdef _WIN32
-    static const Micros tick = [] {
-        DWORD adjustment, increment;
-        BOOL disabled;
-        return GetSystemTimeAdjustment(&adjustment, &increment, &disabled) ? Micros(increment / 10) : Micros(0);
-    }();
-    used = std::max(Micros(0), used - tick);
-#endif
     if (cpuStart.count() < 0 || cpu < cpuStart || used >= cpuLimit) {
         timedOut = true;
     } else {
@@ -152,14 +163,25 @@ jerry_value_t evaluateCode(LottieExpression* exp, jerry_value_t global)
 {
     if (timedOut) return jerry_undefined();
     auto code = reinterpret_cast<const jerry_char_t*>(exp->code);
-    auto result = jerry_eval(code, strlen(exp->code), JERRY_PARSE_NO_OPTS);
+    auto size = strlen(exp->code);
+    if (size >= 1024 && expired()) return jerry_undefined();
+    auto result = jerry_eval(code, size, JERRY_PARSE_NO_OPTS);
     if (discardException(result)) {
         exp->disabled = true;
         return jerry_undefined();
     }
     jerry_value_free(result);
-    return expired() ? jerry_undefined() : readProperty(global, "$bm_rt");
+    return expired(true) ? jerry_undefined() : readProperty(global, "$bm_rt");
 }
+}
+
+extern "C" ecma_value_t sk_thorvg_check_length(ecma_length_t length)
+{
+    if (length <= 65536 && (length < 1024 || !expired())) return ECMA_VALUE_EMPTY;
+    timedOut = true;
+    jcontext_raise_exception(ECMA_VALUE_TRUE);
+    jcontext_set_abort_flag(true);
+    return ECMA_VALUE_ERROR;
 }
 
 // The VM has unwound by now. Discard any changes the script made to the shared global object.

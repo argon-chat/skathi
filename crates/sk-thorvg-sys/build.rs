@@ -336,6 +336,8 @@ fn prepare_sources(src: &Path, out: &Path, files: &mut [PathBuf]) {
                     | "tvgPicture.cpp"
                     | "tvgText.cpp"
                     | "tvgJpgd.cpp"
+                    | "vm.cpp"
+                    | "ecma-objects.cpp"
                     | "tvgLoaderMgr.cpp"
             )
         {
@@ -353,6 +355,42 @@ fn overlay(path: &Path, out: &Path) -> PathBuf {
     };
     // Disabling FILE_IO leaves the path overloads and the JPEG file stream in the archive.
     match name {
+        "vm.cpp" => {
+            // Share Jerry's stop counter and abort path between back edges and function calls.
+            let (_, halt) = code.split_once("#if JERRY_VM_HALT\n").unwrap();
+            let (halt, _) = halt.split_once("#endif /* JERRY_VM_HALT */").unwrap();
+            let check = halt
+                .replace(
+                    "result = JERRY_CONTEXT",
+                    "ecma_value_t result = JERRY_CONTEXT",
+                )
+                .replace(
+                    "result = ECMA_VALUE_ERROR;\n              goto error;",
+                    "return ECMA_VALUE_ERROR;",
+                );
+            assert!(!check.contains("goto error"));
+            let entry = code.find("\nvm_run (").unwrap();
+            let body = entry + code[entry..].find("\n{\n").unwrap() + 3;
+            code.insert_str(
+                body,
+                &format!("  JERRY_DEFINE_CURRENT_CONTEXT ();\n{check}"),
+            );
+        }
+        "ecma-objects.cpp" => {
+            // Native array methods can walk an arbitrary sparse length without executing bytecode.
+            replace(
+                "#include \"jcontext.h\"",
+                "#include \"jcontext.h\"\nextern \"C\" ecma_value_t sk_thorvg_check_length(ecma_length_t);",
+            );
+            replace(
+                "*length_p = (ecma_length_t) ecma_array_get_length (object_p);\n    return ECMA_VALUE_EMPTY;",
+                "*length_p = (ecma_length_t) ecma_array_get_length (object_p);\n    return sk_thorvg_check_length(*length_p);",
+            );
+            replace(
+                "return len_number;\n} /* ecma_op_object_get_length */",
+                "return ECMA_IS_VALUE_ERROR (len_number) ? len_number : sk_thorvg_check_length(*length_p);\n} /* ecma_op_object_get_length */",
+            );
+        }
         "tvgCapi.cpp" => {
             remove_function(&mut code, "TVG_API Tvg_Result tvg_picture_load(");
             remove_function(&mut code, "TVG_API Tvg_Result tvg_font_load(");
