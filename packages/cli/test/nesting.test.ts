@@ -15,6 +15,7 @@ test("Vue and Svelte scope nested styles without losing the parent", async () =>
     { dev: false, filename: "Panel.svelte" },
   );
   expect(vue.code).toContain("[data-v-panel]");
+  if (svelte.css === null) throw new Error("Missing compiled component styles");
   expect(svelte.css).toMatch(/\.svelte-/);
   for (const css of [vue.code, svelte.css]) {
     expect(css).toContain("button");
