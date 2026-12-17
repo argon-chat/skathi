@@ -217,7 +217,9 @@ A path that is not in the package fails with a warning that says so. Svelte temp
 
 ## How it is drawn
 
-ThorVG reads images and fonts from the animation's embedded data. Each expression gets 8 ms to run. If it runs too long on the first frame, loading fails. On a later frame, playback stops and the last drawn frame stays visible. In either case, listen for `@error` in Vue or `onerror` in Svelte and read `event.detail.message`. Other animations keep playing.
+ThorVG reads images and fonts from the animation's embedded data. All expressions in one animation share an 8 ms CPU budget while it loads. Each frame gets a fresh 8 ms budget, shared by that frame's expressions. Time spent waiting for the CPU doesn't count toward the budget.
+
+If the expressions exceed the budget during loading, the load fails. During playback, a timeout stops the animation. The last displayed frame stays visible. If no frame has appeared yet, the element stays blank. In either case, listen for `@error` in Vue or `onerror` in Svelte and read `event.detail.message`. Other animations keep playing.
 
 Each `<lottie>` loads and parses its own copy of the animation. File reads, parsing and drawing run on one dedicated `sk-lottie` thread; in-memory sources (`data:`, `blob:`, packaged files) are copied on the UI thread first. The renderer is ThorVG, with a pure-Rust fallback. ThorVG draws what it understands, including expressions, and skips the rest. Two Bodymovin idioms ThorVG does not draw are rewritten before parsing, and the rewrite is reported as an advisory.
 
