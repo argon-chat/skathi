@@ -497,6 +497,9 @@ export function synthesize(
       case "scroll":
         if (typeof Event === "function") return new Event(name, common);
         break;
+      case "transitionrun":
+      case "transitionstart":
+      case "transitioncancel":
       case "transitionend":
         if (typeof TransitionEvent === "function")
           return new TransitionEvent(name, { ...common, propertyName: key ?? "", elapsedTime: a });
@@ -546,7 +549,7 @@ export function synthesize(
             )
           : name === "compositionstart" || name === "compositionupdate" || name === "compositionend"
             ? { data: typeof data === "string" ? data : "" }
-            : name === "transitionend"
+            : name.startsWith("transition")
               ? { propertyName: key ?? "", elapsedTime: a, pseudoElement: "" }
               : name === "animationstart" || name === "animationend" || name === "animationcancel"
                 ? { animationName: key ?? "", elapsedTime: a, pseudoElement: "" }

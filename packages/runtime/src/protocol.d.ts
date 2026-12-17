@@ -218,7 +218,10 @@ type SkEventCode =
   | 66 // touchstart
   | 67 // touchmove
   | 68 // touchend
-  | 69; // touchcancel
+  | 69 // touchcancel
+  | 70 // transitionrun
+  | 71 // transitionstart
+  | 72; // transitioncancel
 
 /** The document selection: `"anchor,anchorOffset,anchorOwn,focus,focusOffset,focusOwn"` (UTF-16 offsets), `""` for none. `own` 1 is an offset into an element's OWN text, which the runtime turns into a Text child. */
 declare function __sk_selection_get(): string;

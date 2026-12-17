@@ -99,6 +99,9 @@ export const EV_CODES = {
   touchmove: 67,
   touchend: 68,
   touchcancel: 69,
+  transitionrun: 70,
+  transitionstart: 71,
+  transitioncancel: 72,
 } as const;
 
 /** `InputEvent.inputType` by host code: indexes sk-elements' `text_input::InputType` (lockstep, test/protocol-codes.test.ts). 0: none. */

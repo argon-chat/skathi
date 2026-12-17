@@ -116,3 +116,38 @@ test("focus, focus-within and an active press update inherited tokens independen
   await app.locator("#other").focus();
   await eventually(tokens, "outside off up no");
 }, 25_000);
+
+test("a registered length drives layout and reports its transition lifecycle on reversal", async () => {
+  const track = app.locator("#track");
+  await resetPointer();
+  await eventually(async () => String((await track.boundingBox()).w), "30");
+  await app.eval(`
+    const track = document.getElementById("track");
+    const phases = [];
+    for (const phase of ["run", "start", "end", "cancel"]) {
+      track.addEventListener("transition" + phase, e => {
+        if (e.propertyName === "--extent") {
+          phases.push(phase);
+          track.setAttribute("data-phases", phases.join(" "));
+        }
+      });
+    }
+  `);
+  await track.hover();
+  await eventually(
+    () =>
+      app.eval(`(() => {
+        const node = document.getElementById("track");
+        const extent = parseFloat(getComputedStyle(node).getPropertyValue("--extent"));
+        const width = node.getBoundingClientRect().width;
+        return extent > 50 && extent < 160 && Math.abs(extent - width) < 2 ? "tracking" : [extent, width].join(",");
+      })()`) as Promise<string>,
+    "tracking",
+  );
+  await resetPointer();
+  await eventually(
+    () => app.eval('document.getElementById("track").getAttribute("data-phases") || ""') as Promise<string>,
+    "run start cancel run start end",
+  );
+  expect((await track.boundingBox()).w).toBe(30);
+}, 20_000);

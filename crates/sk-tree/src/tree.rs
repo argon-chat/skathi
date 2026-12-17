@@ -105,6 +105,9 @@ pub const EV_TOUCHSTART: u32 = 66;
 pub const EV_TOUCHMOVE: u32 = 67;
 pub const EV_TOUCHEND: u32 = 68;
 pub const EV_TOUCHCANCEL: u32 = 69;
+pub const EV_TRANSITIONRUN: u32 = 70;
+pub const EV_TRANSITIONSTART: u32 = 71;
+pub const EV_TRANSITIONCANCEL: u32 = 72;
 
 /// A node's listener bits, one per event code.
 pub type Listeners = u128;
@@ -178,6 +181,9 @@ pub const EVENT_NAMES: &[(u32, &str)] = &[
     (EV_TOUCHMOVE, "touchmove"),
     (EV_TOUCHEND, "touchend"),
     (EV_TOUCHCANCEL, "touchcancel"),
+    (EV_TRANSITIONRUN, "transitionrun"),
+    (EV_TRANSITIONSTART, "transitionstart"),
+    (EV_TRANSITIONCANCEL, "transitioncancel"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

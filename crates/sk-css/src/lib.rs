@@ -3914,7 +3914,12 @@ impl Engine {
                 }
             }
         }
-        if !animated.is_empty() {
+        let custom_transition = states.transitions.iter().any(|spec| match &spec.property {
+            TransitionProperty::Other(name) => name.starts_with("--"),
+            TransitionProperty::All => registrations.is_some() || spec.allow_discrete,
+            _ => false,
+        });
+        if !animated.is_empty() || custom_transition {
             states.custom_animation = Some(Rc::new(CustomAnimationContext::new(
                 animated,
                 &own_custom,
@@ -11302,6 +11307,91 @@ mod tests {
                     TileLength::Fraction(crate::registered::percentage(initial).unwrap())
                 );
             }
+        }
+    }
+
+    #[test]
+    fn registered_transitions_retarget_and_shorten_on_reversal() {
+        let state = |n, spec: &str| {
+            animated(&format!(
+                r#"
+            @property --progress {{ syntax: "<number>"; inherits:false; initial-value: 0; }}
+            .box {{ --progress:{n}; --alias:var(--progress);opacity:var(--alias);transition:{spec}; }}
+        "#
+            ))
+        };
+        let old = state(0, "--progress 1s linear");
+        let new = state(1, "--progress 1s linear 100ms");
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut a = Animator::new();
+        a.on_computed(1, Some(&old), &new, start);
+        let events = |a: &mut Animator| {
+            a.take_events()
+                .into_iter()
+                .map(|e| {
+                    assert_eq!(e.name, "--progress");
+                    (e.kind, e.elapsed)
+                })
+                .collect::<Vec<_>>()
+        };
+        use AnimEventKind::*;
+        assert_eq!(events(&mut a), [(TransitionRun, 0.)]);
+        assert_eq!(a.moving_nodes(start).collect::<Vec<_>>(), [1]);
+        assert_eq!(a.overlay(1, &new.base, at(50)).unwrap().opacity, Some(0.));
+        a.finish_settled(at(350));
+        assert_eq!(
+            a.overlay(1, &new.base, at(350)).unwrap().opacity,
+            Some(0.25)
+        );
+        assert_eq!(events(&mut a), [(TransitionStart, 0.)]);
+        a.on_computed(1, Some(&new), &old, at(350));
+        assert_eq!(a.settles_at(), Some(at(600)));
+        assert_eq!(
+            events(&mut a),
+            [
+                (TransitionCancel, 0.25),
+                (TransitionRun, 0.),
+                (TransitionStart, 0.)
+            ]
+        );
+        assert_eq!(
+            a.overlay(1, &old.base, at(475)).unwrap().opacity,
+            Some(0.125)
+        );
+        assert!(a.finish_settled(at(600)));
+        assert_eq!(events(&mut a), [(TransitionEnd, 0.25)]);
+        assert!(a.is_idle());
+    }
+
+    #[test]
+    fn custom_transition_all_respects_overrides_and_discrete_behavior() {
+        let state = |amount, tag: &str, spec: &str| {
+            animated(&format!(
+                r#"
+            @property --Amount {{ syntax:"<length>";inherits:false;initial-value:0px; }}
+            .box {{ --Amount:{amount}px; --tag:{tag}; transition:{spec}; }}
+        "#
+            ))
+        };
+        let old = state(2, "red", "none");
+        let start = Instant::now();
+        for (spec, discrete) in [
+            ("all 1s linear", false),
+            ("all 1s linear, --tag 1s linear allow-discrete", true),
+        ] {
+            let new = state(10, "blue", spec);
+            let mut a = Animator::new();
+            a.on_computed(1, Some(&old), &new, start);
+            let value = |name, ms| {
+                a.animated_variable(1, name, start + Duration::from_millis(ms))
+                    .unwrap()
+            };
+            assert_eq!(value("--Amount", 250), "4px");
+            assert_eq!(value("--tag", 499), if discrete { "red" } else { "blue" });
+            assert_eq!(value("--tag", 500), "blue");
+            a.on_computed(1, Some(&new), &old, start + Duration::from_millis(750));
+            assert!(a.is_idle());
         }
     }
 

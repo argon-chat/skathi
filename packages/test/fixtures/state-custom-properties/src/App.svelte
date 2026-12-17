@@ -1,3 +1,4 @@
+<div id="track"></div>
 <div class="row">
   <div id="self" class="box self"></div>
   <div id="parent" class="box">
@@ -42,6 +43,22 @@
 <button id="other">Other</button>
 
 <style>
+  @property --extent {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 30px;
+  }
+  #track {
+    position: absolute;
+    top: 72px;
+    left: 220px;
+    height: 24px;
+    width: var(--extent);
+    transition: --extent 800ms linear;
+  }
+  #track:hover {
+    --extent: 170px;
+  }
   .row {
     display: flex;
     gap: 12px;

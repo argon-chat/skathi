@@ -1244,6 +1244,7 @@ impl Track {
 pub struct Animator {
     nodes: HashMap<u32, Vec<Track>>,
     anims: HashMap<u32, Vec<AnimRun>>,
+    variables: HashMap<u32, custom::Transitions>,
     registered_samples: RefCell<
         HashMap<
             u32,
@@ -1269,6 +1270,7 @@ pub struct Animator {
     keywords: HashSet<u32>,
 }
 
+mod custom;
 mod script;
 pub use script::{
     script_keyframes, ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
@@ -1286,6 +1288,11 @@ impl Animator {
             self.registered_samples.get_mut().clear();
             self.nodes.clear();
             let now = Instant::now();
+            for (node, mut group) in self.variables.drain() {
+                for track in &mut group.tracks {
+                    track.cancel(node, now, &mut self.events);
+                }
+            }
             for (node, runs) in std::mem::take(&mut self.anims) {
                 for run in runs {
                     self.cancel_event(node, &run, now);
@@ -1327,8 +1334,12 @@ impl Animator {
             self.cancel_transitions(node);
         }
 
+        self.transition_variables(node, old, new, now);
         for spec in new.transitions.iter() {
             if let TransitionProperty::Other(name) = &spec.property {
+                if name.starts_with("--") {
+                    continue;
+                }
                 self.warn_once(format!("transition of {name} not animatable yet"));
             }
         }
@@ -1412,6 +1423,7 @@ impl Animator {
     }
 
     pub fn cancel_transitions(&mut self, node: u32) {
+        self.remove_variables(node, Instant::now());
         self.nodes.remove(&node);
         self.states.remove(&node);
     }
@@ -1569,6 +1581,10 @@ impl Animator {
         self.nodes
             .values()
             .any(|tracks| tracks.iter().any(|t| !t.finished(now)))
+            || self
+                .variables
+                .values()
+                .any(|v| v.tracks.iter().any(|t| t.end() > now))
     }
 
     pub fn settles_at(&self) -> Option<Instant> {
@@ -1576,6 +1592,11 @@ impl Animator {
             .values()
             .flat_map(|tracks| tracks.iter())
             .map(Track::end)
+            .chain(
+                self.variables
+                    .values()
+                    .flat_map(|v| v.tracks.iter().map(custom::VariableTrack::end)),
+            )
             .max()
     }
 
@@ -1598,13 +1619,14 @@ impl Animator {
             });
             !tracks.is_empty()
         });
-        let settled = !events.is_empty();
+        let settled = self.settle_variables(now) || !events.is_empty();
         self.events.append(&mut events);
         settled
     }
 
     pub fn gc(&mut self, alive: &dyn Fn(u32) -> bool) {
         self.nodes.retain(|&id, _| alive(id));
+        self.variables.retain(|&id, _| alive(id));
         self.anims.retain(|&id, _| alive(id));
         self.registered_samples.get_mut().retain(|&id, _| alive(id));
         self.states.retain(|&id, _| alive(id));
@@ -1619,6 +1641,7 @@ impl Animator {
     /// Detached targets lose CSS motion; script effects keep their clocks for reinsertion.
     pub fn retain_attached(&mut self, mut attached: impl FnMut(u32) -> bool, now: Instant) {
         self.nodes.retain(|&id, _| attached(id));
+        self.variables.retain(|&id, _| attached(id));
         self.states.retain(|&id, _| attached(id));
         self.registered_samples
             .get_mut()
@@ -1644,12 +1667,16 @@ impl Animator {
         self.registered_samples.get_mut().clear();
         self.nodes.clear();
         self.states.clear();
+        self.variables.clear();
         self.anims.clear();
         self.events.clear();
     }
 
     pub fn is_idle(&self) -> bool {
-        self.nodes.is_empty() && self.anims.is_empty() && self.scripts.is_empty()
+        self.nodes.is_empty()
+            && self.variables.is_empty()
+            && self.anims.is_empty()
+            && self.scripts.is_empty()
     }
 
     pub fn take_diagnostics(&mut self) -> Vec<String> {
@@ -3112,6 +3139,9 @@ impl AnimRun {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnimEventKind {
+    TransitionRun,
+    TransitionStart,
+    TransitionCancel,
     TransitionEnd,
     AnimationStart,
     AnimationEnd,
@@ -3314,7 +3344,12 @@ impl Animator {
             .iter()
             .filter(move |(_, list)| list.iter().any(|a| a.running(timeline)))
             .map(|(&node, _)| node);
-        tracks.chain(runs).chain(scripts)
+        let variables = self
+            .variables
+            .iter()
+            .filter(move |(_, group)| group.tracks.iter().any(|t| t.end() > now))
+            .map(|(&id, _)| id);
+        tracks.chain(variables).chain(runs).chain(scripts)
     }
 
     pub fn any_animation(&self, now: Instant) -> bool {
@@ -3354,7 +3389,7 @@ impl Animator {
                 return Some(sample.clone());
             }
         }
-        let runs = self.anims.get(&node)?;
+        let runs = self.anims.get(&node).into_iter().flatten();
         let mut context = None;
         let mut samples = Vec::new();
         for run in runs {
@@ -3397,6 +3432,12 @@ impl Animator {
                 context = Some(scope);
             }
         }
+        if let Some(group) = self.variables.get(&node) {
+            for track in &group.tracks {
+                samples.push((track.name.clone(), track.value(now).css()));
+            }
+            context = Some(&group.scope);
+        }
         context.map(|scope| {
             let sample = Rc::new(scope.sample(&samples));
             self.registered_samples
@@ -3412,7 +3453,7 @@ impl Animator {
         base: &StyleRefinement,
         now: Instant,
     ) -> Option<StyleRefinement> {
-        let runs = self.anims.get(&node)?;
+        let runs = self.anims.get(&node).into_iter().flatten();
         let mut out = self
             .registered_overlay(node, now)
             .map(|sample| sample.0.clone());

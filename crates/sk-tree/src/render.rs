@@ -555,6 +555,9 @@ pub(crate) fn dispatch_anim_events(window: &mut Window, cx: &mut App) -> bool {
     let mut moved = false;
     for event in events {
         let code = match event.kind {
+            sk_css::AnimEventKind::TransitionRun => tree::EV_TRANSITIONRUN,
+            sk_css::AnimEventKind::TransitionStart => tree::EV_TRANSITIONSTART,
+            sk_css::AnimEventKind::TransitionCancel => tree::EV_TRANSITIONCANCEL,
             sk_css::AnimEventKind::TransitionEnd => tree::EV_TRANSITIONEND,
             sk_css::AnimEventKind::AnimationStart => tree::EV_ANIMATIONSTART,
             sk_css::AnimEventKind::AnimationEnd => tree::EV_ANIMATIONEND,
