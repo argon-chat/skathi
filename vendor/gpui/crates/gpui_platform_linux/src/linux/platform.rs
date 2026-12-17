@@ -206,7 +206,7 @@ impl LinuxCommon {
 
     /// Registers the foreground executor and power listener on a loop shared with display clients.
     ///
-    /// Foreground runnables run as idle callbacks, after the loop has dispatched all pending events.
+    /// Idle callbacks and overrun frames consume the same staged runnables in order.
     pub(crate) fn register_sources(
         common: &Rc<RefCell<Self>>,
         loop_handle: &calloop::LoopHandle<'static, ()>,

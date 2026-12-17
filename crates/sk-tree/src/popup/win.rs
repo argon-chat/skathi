@@ -118,7 +118,16 @@ pub(super) fn attach(
     Ok(Native(hwnd))
 }
 
+fn scripted_pointer() -> bool {
+    static SCRIPTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SCRIPTED.get_or_init(|| std::env::var("SK_TEST_SCRIPTED_POPUPS").as_deref() == Ok("1"))
+}
+
 pub(super) fn begin_menu_hover(key: crate::windows::WinKey, place: &Place) {
+    if scripted_pointer() {
+        crate::pointer::begin_menu_hover(key, gpui::point(px(-1.), px(-1.)));
+        return;
+    }
     let mut cursor = POINT::default();
     // The popup has no non-client frame. Sample the desktop pointer after placement:
     // reusing an HWND changes the meaning of its cached client coordinates.
@@ -410,7 +419,7 @@ fn position(popup: HWND, [x, y, w, h]: [i32; 4], inset: i32, owner: Option<HWND>
             e.1 = inset;
             // Shown for a menu of its own again.
             if owner.is_some() {
-                e.2 = false;
+                e.2 = scripted_pointer();
             }
         }
     });

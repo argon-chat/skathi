@@ -1084,18 +1084,6 @@ test("isolate replies run between frames and in a hidden window", async () => {
   } else if (WAYLAND || WINDOWS) {
     samples.push(await measureReplies(true));
   }
-  if (process.env.GITHUB_ACTIONS && samples.length > 1) {
-    console.info(
-      MACOS ? "Reply frames (covered, slow)" : "Reply frames (quiet, slow)",
-      JSON.stringify(samples.map((s) => s.visibleFrames)),
-    );
-    console.info("Max frames per reply (vm, realm, process)", JSON.stringify(samples.map((s) => s.maxFrames)));
-    console.info(
-      "Frame intervals in ms",
-      JSON.stringify(samples.map(({ idle, intervals, median, p95 }) => ({ idle, busy: { intervals, median, p95 } }))),
-    );
-    console.info("Hidden reply chains in ms", JSON.stringify(samples.map((s) => s.hiddenMs)));
-  }
   for (const sample of samples) {
     const detail = JSON.stringify(sample);
     expect(sample.maxFrames).toHaveLength(3);
