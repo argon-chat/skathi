@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Kopiera rapport",
   "sk.crash.copied": "Kopierad",
   "sk.crash.close": "Stän&g",
-  "sk.crash.version": "Version {version}"
+  "sk.crash.version": "Version {version}",
+  "sk.form.required": "Fyll i det här fältet.",
+  "sk.form.number": "Ange ett tal.",
+  "sk.form.email": "Ange en giltig e-postadress.",
+  "sk.form.url": "Ange en fullständig URL.",
+  "sk.form.pattern": "Använd det angivna formatet.",
+  "sk.form.length": "Kontrollera textens längd.",
+  "sk.form.range": "Följ det tillåtna intervallet och steglängden."
 }

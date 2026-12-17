@@ -213,8 +213,10 @@ export function syncFileInput(el: MirrorElement): void {
   const had = fileStates.has(el);
   if (file && !had) {
     const state: FileState = { files: null, changed: () => {} };
-    state.changed = () =>
+    state.changed = () => {
+      __sk_set_prop(el.__skId, I(":has-files"), (state.files as ArrayLike<unknown> | null)?.length ? "" : undefined);
       __sk_set_prop(el.__skId, I(":file-label"), fileStatus(state.files as ArrayLike<{ name?: unknown }> | null));
+    };
     fileStates.set(el, state);
     const acc = fileAccessors(state, () => isFileInput(el));
     const flag = (k: string) => ({
@@ -250,6 +252,7 @@ export function syncFileInput(el: MirrorElement): void {
       delete (el as unknown as Record<string, unknown>)[k];
     el._value = "";
     __sk_set_prop(el.__skId, I(":file-label"), undefined);
+    __sk_set_prop(el.__skId, I(":has-files"), undefined);
   }
   for (const n of ["click", "keydown", "keyup"]) syncListenerFlag(el, n);
 }

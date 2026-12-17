@@ -14,5 +14,12 @@
   "sk.crash.copy": "複製報告(&C)",
   "sk.crash.copied": "已複製",
   "sk.crash.close": "關閉(&L)",
-  "sk.crash.version": "版本 {version}"
+  "sk.crash.version": "版本 {version}",
+  "sk.form.required": "請填寫此欄位。",
+  "sk.form.number": "請輸入數字。",
+  "sk.form.email": "請輸入有效的電子郵件地址。",
+  "sk.form.url": "請輸入完整的網址。",
+  "sk.form.pattern": "請使用指定的格式。",
+  "sk.form.length": "請檢查輸入內容的長度。",
+  "sk.form.range": "請依照允許的範圍和步長選擇數值。"
 }

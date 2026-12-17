@@ -1313,7 +1313,10 @@ fn set_focus_slot(k: windows::WinKey, id: u32) {
     let old = windows::focused_node(k);
     windows::set_focused_node(k, id);
     if old != id {
-        tree::with_tree(|t| t.touch_focus_watchers(old, id));
+        tree::with_tree(|t| {
+            crate::validation::blur(t, old);
+            t.touch_focus_watchers(old, id);
+        });
     }
 }
 
@@ -2982,6 +2985,7 @@ fn build_node<V: 'static>(
                     }
                     if id == root {
                         kids.extend(crate::color_picker::layer(t, window, cx));
+                        kids.extend(crate::validation::bubble::layer(t, window));
                         kids.extend(crate::context_menu::layer(
                             t,
                             window,

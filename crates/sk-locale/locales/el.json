@@ -14,5 +14,12 @@
   "sk.crash.copy": "Αντι&γραφή αναφοράς",
   "sk.crash.copied": "Αντιγράφηκε",
   "sk.crash.close": "&Κλείσιμο",
-  "sk.crash.version": "Έκδοση {version}"
+  "sk.crash.version": "Έκδοση {version}",
+  "sk.form.required": "Συμπληρώστε αυτό το πεδίο.",
+  "sk.form.number": "Εισαγάγετε έναν αριθμό.",
+  "sk.form.email": "Εισαγάγετε έγκυρη διεύθυνση email.",
+  "sk.form.url": "Εισαγάγετε πλήρη διεύθυνση URL.",
+  "sk.form.pattern": "Χρησιμοποιήστε την απαιτούμενη μορφή.",
+  "sk.form.length": "Ελέγξτε το μήκος του κειμένου.",
+  "sk.form.range": "Τηρήστε το επιτρεπόμενο εύρος και βήμα."
 }

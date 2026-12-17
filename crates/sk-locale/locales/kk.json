@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Есепті көшіру",
   "sk.crash.copied": "Көшірілді",
   "sk.crash.close": "&Жабу",
-  "sk.crash.version": "Нұсқа {version}"
+  "sk.crash.version": "Нұсқа {version}",
+  "sk.form.required": "Бұл өрісті толтырыңыз.",
+  "sk.form.number": "Сан енгізіңіз.",
+  "sk.form.email": "Жарамды электрондық пошта мекенжайын енгізіңіз.",
+  "sk.form.url": "Толық URL мекенжайын енгізіңіз.",
+  "sk.form.pattern": "Қажетті пішімді пайдаланыңыз.",
+  "sk.form.length": "Мәтін ұзындығын тексеріңіз.",
+  "sk.form.range": "Рұқсат етілген ауқым мен қадамды ескеріңіз."
 }

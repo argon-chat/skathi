@@ -4435,6 +4435,13 @@ fn matches_from_props(pc: &PseudoClass<'_>) -> bool {
         | PseudoClass::Dir { .. }
         | PseudoClass::Disabled
         | PseudoClass::Enabled
+        | PseudoClass::Valid
+        | PseudoClass::Invalid
+        | PseudoClass::UserValid
+        | PseudoClass::UserInvalid
+        | PseudoClass::InRange
+        | PseudoClass::OutOfRange
+        | PseudoClass::PlaceholderShown(_)
         | PseudoClass::Checked
         | PseudoClass::Indeterminate
         | PseudoClass::Fullscreen(_)
@@ -6304,7 +6311,6 @@ mod tests {
         for selector in [
             ".box:visited",
             ".box:required",
-            ".box:placeholder-shown",
             ".box:target",
             ".box:lang(en)",
             ".box::first-line",

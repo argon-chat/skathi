@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Raporu kopyala",
   "sk.crash.copied": "Kopyalandı",
   "sk.crash.close": "&Kapat",
-  "sk.crash.version": "Sürüm {version}"
+  "sk.crash.version": "Sürüm {version}",
+  "sk.form.required": "Bu alanı doldurun.",
+  "sk.form.number": "Bir sayı girin.",
+  "sk.form.email": "Geçerli bir e-posta adresi girin.",
+  "sk.form.url": "Tam bir URL girin.",
+  "sk.form.pattern": "İstenen biçimi kullanın.",
+  "sk.form.length": "Metnin uzunluğunu kontrol edin.",
+  "sk.form.range": "İzin verilen aralığa ve adım değerine uyun."
 }

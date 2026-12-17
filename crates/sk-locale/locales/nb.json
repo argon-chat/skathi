@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Kopier rapport",
   "sk.crash.copied": "Kopiert",
   "sk.crash.close": "&Lukk",
-  "sk.crash.version": "Versjon {version}"
+  "sk.crash.version": "Versjon {version}",
+  "sk.form.required": "Fyll ut dette feltet.",
+  "sk.form.number": "Skriv inn et tall.",
+  "sk.form.email": "Skriv inn en gyldig e-postadresse.",
+  "sk.form.url": "Skriv inn en fullstendig URL.",
+  "sk.form.pattern": "Bruk det angitte formatet.",
+  "sk.form.length": "Kontroller lengden på teksten.",
+  "sk.form.range": "Bruk tillatt område og trinnstørrelse."
 }

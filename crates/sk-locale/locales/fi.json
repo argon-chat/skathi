@@ -14,5 +14,12 @@
   "sk.crash.copy": "K&opioi raportti",
   "sk.crash.copied": "Kopioitu",
   "sk.crash.close": "&Sulje",
-  "sk.crash.version": "Versio {version}"
+  "sk.crash.version": "Versio {version}",
+  "sk.form.required": "Täytä tämä kenttä.",
+  "sk.form.number": "Anna luku.",
+  "sk.form.email": "Anna kelvollinen sähköpostiosoite.",
+  "sk.form.url": "Anna koko URL-osoite.",
+  "sk.form.pattern": "Käytä vaadittua muotoa.",
+  "sk.form.length": "Tarkista tekstin pituus.",
+  "sk.form.range": "Noudata sallittua arvoaluetta ja askelväliä."
 }

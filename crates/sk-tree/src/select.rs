@@ -83,6 +83,10 @@ pub(crate) fn option_label(t: &Tree, id: u32) -> String {
     if let Some(l) = t.prop(id, "label").filter(|l| !l.is_empty()) {
         return l.to_string();
     }
+    option_text(t, id)
+}
+
+pub(crate) fn option_text(t: &Tree, id: u32) -> String {
     let mut raw = String::new();
     collect_text(t, id, &mut raw, 0);
     raw.split([' ', '\t', '\n', '\x0c', '\r'])

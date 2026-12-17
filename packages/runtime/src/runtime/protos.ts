@@ -2,7 +2,11 @@
 // The bun test harness has no HTMLElement; a private prototype stands in so the DOM surface never lands on Object.prototype.
 export const ElementProto: object =
   typeof HTMLElement === "function" ? HTMLElement.prototype : Object.create(Object.prototype);
-export const TextControlProto: object = Object.create(ElementProto);
+export const ControlProto: object = Object.create(ElementProto);
+export const FormProto: object = Object.create(ElementProto);
+export const TextControlProto: object = Object.create(ControlProto);
+__sk_validation_install(ControlProto, false);
+__sk_validation_install(FormProto, true);
 export const SkEditorProto: object = Object.create(ElementProto);
 export const TextProto: object = Object.create(Object.prototype);
 /** `Node.prototype` once interfaces.ts installs `Node`: it carries the Node members too, so `Object.getOwnPropertyDescriptor(Node.prototype, "firstChild")` answers as in a browser. */

@@ -412,6 +412,13 @@ impl<'i, D: MatchDom, W: Observe> parcel_selectors::Element<'i> for El<D, W> {
                 let disabled = self.0.disabled(watched);
                 disabled == matches!(pc, PseudoClass::Disabled)
             }
+            PseudoClass::Valid => self.0.attr(":valid").is_some(),
+            PseudoClass::Invalid => self.0.attr(":invalid").is_some(),
+            PseudoClass::UserValid => self.0.attr(":user-valid").is_some(),
+            PseudoClass::UserInvalid => self.0.attr(":user-invalid").is_some(),
+            PseudoClass::InRange => self.0.attr(":in-range").is_some(),
+            PseudoClass::OutOfRange => self.0.attr(":out-of-range").is_some(),
+            PseudoClass::PlaceholderShown(_) => self.0.attr(":placeholder-shown").is_some(),
             PseudoClass::Checked => checked(&self.0, self.1.watch(self.0, Interaction::Checked)),
             PseudoClass::Required | PseudoClass::Optional => {
                 supports_required(&self.0)

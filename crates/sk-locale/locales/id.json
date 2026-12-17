@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Salin laporan",
   "sk.crash.copied": "Tersalin",
   "sk.crash.close": "&Tutup",
-  "sk.crash.version": "Versi {version}"
+  "sk.crash.version": "Versi {version}",
+  "sk.form.required": "Isi kolom ini.",
+  "sk.form.number": "Masukkan angka.",
+  "sk.form.email": "Masukkan alamat email yang valid.",
+  "sk.form.url": "Masukkan URL lengkap.",
+  "sk.form.pattern": "Gunakan format yang diminta.",
+  "sk.form.length": "Periksa panjang teks.",
+  "sk.form.range": "Ikuti rentang dan kelipatan yang diizinkan."
 }

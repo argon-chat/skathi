@@ -14,5 +14,12 @@
   "sk.crash.copy": "Zkopírovat &zprávu",
   "sk.crash.copied": "Zkopírováno",
   "sk.crash.close": "Za&vřít",
-  "sk.crash.version": "Verze {version}"
+  "sk.crash.version": "Verze {version}",
+  "sk.form.required": "Vyplňte toto pole.",
+  "sk.form.number": "Zadejte číslo.",
+  "sk.form.email": "Zadejte platnou e-mailovou adresu.",
+  "sk.form.url": "Zadejte úplnou adresu URL.",
+  "sk.form.pattern": "Použijte požadovaný formát.",
+  "sk.form.length": "Zkontrolujte délku textu.",
+  "sk.form.range": "Dodržte povolený rozsah a velikost kroku."
 }

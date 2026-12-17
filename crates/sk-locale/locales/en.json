@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Copy report",
   "sk.crash.copied": "Copied",
   "sk.crash.close": "C&lose",
-  "sk.crash.version": "Version {version}"
+  "sk.crash.version": "Version {version}",
+  "sk.form.required": "Fill in this field.",
+  "sk.form.number": "Enter a number.",
+  "sk.form.email": "Enter a valid email address.",
+  "sk.form.url": "Enter a full URL.",
+  "sk.form.pattern": "Use the required format.",
+  "sk.form.length": "Check the length of this entry.",
+  "sk.form.range": "Choose a value within the allowed range and step."
 }

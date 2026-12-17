@@ -14,5 +14,12 @@
   "sk.crash.copy": "रिपोर्ट कॉपी करें(&C)",
   "sk.crash.copied": "कॉपी हो गया",
   "sk.crash.close": "बंद करें(&L)",
-  "sk.crash.version": "संस्करण {version}"
+  "sk.crash.version": "संस्करण {version}",
+  "sk.form.required": "यह फ़ील्ड भरें।",
+  "sk.form.number": "कोई संख्या डालें।",
+  "sk.form.email": "मान्य ईमेल पता डालें।",
+  "sk.form.url": "पूरा URL डालें।",
+  "sk.form.pattern": "ज़रूरी फ़ॉर्मैट का इस्तेमाल करें।",
+  "sk.form.length": "टेक्स्ट की लंबाई जाँचें।",
+  "sk.form.range": "तय सीमा और अंतराल के अनुसार मान चुनें।"
 }

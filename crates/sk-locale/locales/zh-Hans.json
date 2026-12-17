@@ -14,5 +14,12 @@
   "sk.crash.copy": "复制报告(&C)",
   "sk.crash.copied": "已复制",
   "sk.crash.close": "关闭(&L)",
-  "sk.crash.version": "版本 {version}"
+  "sk.crash.version": "版本 {version}",
+  "sk.form.required": "请填写此字段。",
+  "sk.form.number": "请输入数字。",
+  "sk.form.email": "请输入有效的电子邮件地址。",
+  "sk.form.url": "请输入完整的网址。",
+  "sk.form.pattern": "请使用指定的格式。",
+  "sk.form.length": "请检查输入内容的长度。",
+  "sk.form.range": "请按允许的范围和步长选择数值。"
 }

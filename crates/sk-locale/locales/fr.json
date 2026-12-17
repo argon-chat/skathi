@@ -14,5 +14,12 @@
   "sk.crash.copy": "&Copier le rapport",
   "sk.crash.copied": "Copié",
   "sk.crash.close": "&Fermer",
-  "sk.crash.version": "Version {version}"
+  "sk.crash.version": "Version {version}",
+  "sk.form.required": "Remplissez ce champ.",
+  "sk.form.number": "Saisissez un nombre.",
+  "sk.form.email": "Saisissez une adresse e-mail valide.",
+  "sk.form.url": "Saisissez une URL complète.",
+  "sk.form.pattern": "Respectez le format demandé.",
+  "sk.form.length": "Vérifiez la longueur de la saisie.",
+  "sk.form.range": "Respectez la plage de valeurs et le pas autorisés."
 }

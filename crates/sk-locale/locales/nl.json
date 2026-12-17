@@ -14,5 +14,12 @@
   "sk.crash.copy": "Rapport &kopiëren",
   "sk.crash.copied": "Gekopieerd",
   "sk.crash.close": "S&luiten",
-  "sk.crash.version": "Versie {version}"
+  "sk.crash.version": "Versie {version}",
+  "sk.form.required": "Vul dit veld in.",
+  "sk.form.number": "Voer een getal in.",
+  "sk.form.email": "Voer een geldig e-mailadres in.",
+  "sk.form.url": "Voer een volledige URL in.",
+  "sk.form.pattern": "Gebruik de vereiste indeling.",
+  "sk.form.length": "Controleer de lengte van de invoer.",
+  "sk.form.range": "Houd rekening met het toegestane bereik en de stapgrootte."
 }
