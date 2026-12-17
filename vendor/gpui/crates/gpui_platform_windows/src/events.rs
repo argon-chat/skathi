@@ -627,10 +627,8 @@ impl WindowsWindowInner {
             }
             Some(0)
         } else if wparam.0 == SIZE_MOVE_LOOP_TIMER_ID {
-            let mut runnables = self.main_receiver.clone().try_iter();
-            while let Some(Ok(runnable)) = runnables.next() {
-                WindowsDispatcher::execute_runnable(runnable);
-            }
+            let mut queue = self.main_receiver.clone();
+            gpui::queue::run_foreground_turn(|| queue.try_pop().ok().flatten());
             self.handle_paint_msg(handle)
         } else {
             None
@@ -2831,6 +2829,84 @@ fn fit_sizing_rect(
         rect.top = rect.bottom.saturating_sub(h);
     } else {
         rect.bottom = rect.top.saturating_add(h);
+    }
+}
+
+#[cfg(test)]
+mod foreground_tests {
+    use super::{
+        Cell, HWND, Rc, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WindowsPlatform, window_from_hwnd,
+    };
+    use gpui::{
+        AppContext, Application, Bounds, EmptyView, WindowBounds, WindowKind, WindowOptions, point,
+        px, size,
+    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[test]
+    fn synchronous_show_does_not_run_tasks_inside_the_window_update() {
+        let app = Application::new_inaccessible(Rc::new(WindowsPlatform::new(false).unwrap()));
+        let painted = Rc::new(Cell::new(false));
+        let delivered = Rc::new(Cell::new(None));
+        let result = (painted.clone(), delivered.clone());
+        app.run(move |cx| {
+            let open = cx.open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    kind: WindowKind::PopUp,
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(-30000.), px(-30000.)),
+                        size(px(32.), px(32.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| EmptyView),
+            );
+            cx.spawn(async move |cx| {
+                let window = open.await.unwrap();
+                let updating = Rc::new(Cell::new(true));
+                window
+                    .update(cx, |_, window, cx| {
+                        let RawWindowHandle::Win32(raw) =
+                            HasWindowHandle::window_handle(window).unwrap().as_raw()
+                        else {
+                            unreachable!()
+                        };
+                        let hwnd = HWND(raw.hwnd.get() as _);
+                        let inner = window_from_hwnd(hwnd).unwrap();
+                        let previous = inner.state.callbacks.request_frame.replace(Some(Box::new(
+                            move |_| {
+                                let period = gpui::present_feedback::vblank_clock()
+                                    .map_or(16_666_667, |clock| clock.period_ns);
+                                let start = std::time::Instant::now();
+                                while start.elapsed().as_nanos() < period as u128 {
+                                    std::hint::spin_loop();
+                                }
+                                painted.set(true);
+                            },
+                        )));
+                        let active = updating.clone();
+                        cx.foreground_executor()
+                            .spawn(async move {
+                                delivered.set(Some(active.get()));
+                            })
+                            .detach();
+                        // SAFETY: this live, non-activating window belongs to the test thread.
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                        }
+                        inner.state.callbacks.request_frame.set(previous);
+                    })
+                    .unwrap();
+                updating.set(false);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(result.0.get());
+        assert_eq!(result.1.get(), Some(false));
     }
 }
 

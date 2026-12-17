@@ -54,10 +54,7 @@ mod foreground {
             task
         };
         if let Some(task) = task {
-            let meta = task.metadata();
-            gpui::profiler::update_running_task(meta.spawned, meta.location);
-            task.run();
-            gpui::profiler::save_task_timing();
+            gpui::queue::run_foreground_task(task);
         }
     }
 

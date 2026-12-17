@@ -123,7 +123,39 @@ impl std::fmt::Debug for AppBorrowError {
 
 impl std::error::Error for AppBorrowError {}
 
-struct BorrowEnd<'a>(&'a AppCell);
+thread_local! {
+    static FOREGROUND_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+// Native APIs can synchronously paint while an update or a main-thread task is on the stack.
+pub(crate) struct ForegroundScope;
+
+impl ForegroundScope {
+    fn enter() -> Self {
+        FOREGROUND_DEPTH.set(FOREGROUND_DEPTH.get() + 1);
+        Self
+    }
+
+    pub(crate) fn active() -> bool {
+        FOREGROUND_DEPTH.get() != 0
+    }
+
+    pub(crate) fn run(task: crate::RunnableVariant) {
+        let _scope = Self::enter();
+        let meta = task.metadata();
+        crate::profiler::update_running_task(meta.spawned, meta.location);
+        task.run();
+        crate::profiler::save_task_timing();
+    }
+}
+
+impl Drop for ForegroundScope {
+    fn drop(&mut self) {
+        FOREGROUND_DEPTH.set(FOREGROUND_DEPTH.get() - 1);
+    }
+}
+
+struct BorrowEnd<'a>(&'a AppCell, ForegroundScope);
 
 impl Drop for BorrowEnd<'_> {
     fn drop(&mut self) {
@@ -173,7 +205,7 @@ impl AppCell {
         }
         AppRef {
             borrow,
-            _end: BorrowEnd(self),
+            _end: BorrowEnd(self, ForegroundScope::enter()),
         }
     }
 
@@ -210,7 +242,7 @@ impl AppCell {
             .set(Some((std::panic::Location::caller(), "mutable")));
         Ok(AppRefMut {
             borrow,
-            _end: BorrowEnd(self),
+            _end: BorrowEnd(self, ForegroundScope::enter()),
         })
     }
 }

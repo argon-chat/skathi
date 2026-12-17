@@ -188,13 +188,8 @@ impl LinuxCommon {
                 let loop_handle = loop_handle.clone();
                 move |event, _, _| {
                     if let calloop::channel::Event::Msg(runnable) = event {
-                        loop_handle.insert_idle(move |_| {
-                            let location = runnable.metadata().location;
-                            let spawned = runnable.metadata().spawned;
-                            gpui::profiler::update_running_task(spawned, location);
-                            runnable.run();
-                            gpui::profiler::save_task_timing();
-                        });
+                        loop_handle
+                            .insert_idle(move |_| gpui::queue::run_foreground_task(runnable));
                     }
                 }
             })

@@ -2111,21 +2111,19 @@ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
             // Queue an overdue callback behind them, retaining the original signal.
             if window.overran() {
                 let surface_id = surface_id.clone();
-                let executor = client.borrow().common.borrow().foreground_executor.clone();
+                let idle = client.borrow().loop_handle.clone();
                 let client = Rc::downgrade(&client);
-                executor
-                    .spawn(async move {
-                        let Some(client) = client.upgrade() else {
-                            return;
-                        };
-                        let mut queue = client.borrow().common.borrow().ready.clone();
-                        gpui::queue::run_foreground_turn(|| queue.try_pop().ok().flatten());
-                        let window = get_window(&mut client.borrow_mut(), &surface_id);
-                        if let Some(window) = window {
-                            window.frame_callback_fired(signal_at);
-                        }
-                    })
-                    .detach();
+                idle.insert_idle(move |_| {
+                    let Some(client) = client.upgrade() else {
+                        return;
+                    };
+                    let mut queue = client.borrow().common.borrow().ready.clone();
+                    gpui::queue::run_foreground_turn(|| queue.try_pop().ok().flatten());
+                    let window = get_window(&mut client.borrow_mut(), &surface_id);
+                    if let Some(window) = window {
+                        window.frame_callback_fired(signal_at);
+                    }
+                });
             } else {
                 window.frame_callback_fired(signal_at);
             }
