@@ -1052,12 +1052,20 @@ impl Tree {
         self.free.append(&mut self.freed);
     }
 
-    fn inline_body(&self, id: u32, node: &Node) -> String {
+    fn inline_declarations<'a>(
+        &'a self,
+        id: u32,
+        node: &'a Node,
+    ) -> impl Iterator<Item = &'a (u32, String)> {
         self.grid_fallbacks
             .get(&id)
             .into_iter()
             .flatten()
             .chain(&node.style)
+    }
+
+    fn inline_body(&self, id: u32, node: &Node) -> String {
+        self.inline_declarations(id, node)
             .map(|(k, v)| format!("{}: {}", self.name(*k), v))
             .collect::<Vec<_>>()
             .join("; ")
@@ -1600,8 +1608,7 @@ impl Tree {
             .enumerate()
             .filter_map(|(i, n)| {
                 let n = n.as_ref()?;
-                n.style
-                    .iter()
+                self.inline_declarations(i as u32, n)
                     .any(|(_, v)| names_the_unit(v))
                     .then_some(i as u32)
             })
@@ -2195,7 +2202,7 @@ impl Tree {
                                 .filter(|((_, changes), old)| {
                                     !custom_marks.contains(&id)
                                         && !engine.reads_changed_vars(old, changes)
-                                        && !n.style.iter().any(|(k, value)| {
+                                        && !this.inline_declarations(id, n).any(|(k, value)| {
                                             changes.affects_declaration(this.name(*k), value)
                                         })
                                 });
@@ -6010,6 +6017,57 @@ mod tests {
 
     fn px_len(v: f32) -> Option<gpui::DefiniteLength> {
         Some(gpui::px(v).into())
+    }
+
+    fn ordinary_grid_with_fallback(value: &str) -> (u32, u32, u32) {
+        with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let owner = t.create_element(div);
+            t.set_class(owner, "owner");
+            t.insert(owner, root, 0);
+            let grid = t.create_element(div);
+            t.style_replace(
+                grid,
+                &format!("display:grid;grid-template-columns:{value};grid-template-columns:repeat(auto-fill,auto);grid-template-rows:{value};grid-template-rows:repeat(auto-fit,auto)"),
+                false,
+            );
+            t.insert(grid, owner, 0);
+            (root, owner, grid)
+        })
+    }
+
+    fn assert_grid_fallback(grid: u32, px: f32) {
+        flush_pending_style();
+        read_tree(|t| {
+            let style = &t.node(grid).unwrap().computed.as_ref().unwrap().base;
+            let tracks = Some(vec![gpui::GridTrack::fixed(gpui::GridTrackSize::Px(px))]);
+            assert_eq!(style.vn_grid_cols, tracks);
+            assert_eq!(style.vn_grid_rows, tracks);
+        });
+    }
+
+    #[test]
+    fn grid_fallback_follows_root_font_size() {
+        set_stylesheet(String::new());
+        let (root, _, grid) = ordinary_grid_with_fallback("10rem");
+        for size in [12, 18] {
+            with_tree(|t| {
+                let key = t.intern("font-size");
+                t.set_style(root, key, format!("{size}px"));
+            });
+            assert_grid_fallback(grid, 10. * size as f32);
+        }
+    }
+
+    #[test]
+    fn grid_fallback_follows_inherited_variables() {
+        set_stylesheet(".owner {--track:50px} .owner:hover {--track:80px}".into());
+        let (_, owner, grid) = ordinary_grid_with_fallback("var(--track)");
+        assert_grid_fallback(grid, 50.);
+        note_hover(owner, true);
+        with_tree(|t| assert!(t.touch_hover_styled(owner)));
+        assert_grid_fallback(grid, 80.);
     }
 
     /// The root's own `rem` is of the initial 16px, so `0.875rem` is a 14px basis and stays one:

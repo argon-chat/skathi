@@ -9812,6 +9812,35 @@ mod tests {
                         .box { animation: spin 1000ms linear }";
 
     #[test]
+    fn display_resets_and_lane_values_keep_source_order() {
+        use gpui::Display::{Flex, GridLanes, None as Hidden};
+        for keyword in ["initial", "unset", "revert", "inherit"] {
+            for value in [keyword.to_string(), format!("var(--missing, {keyword})")] {
+                let state = animated(&format!(".box {{display:inline-flex;display:{value}}}"));
+                if matches!(keyword, "initial" | "unset") {
+                    assert_eq!(state.base.display, None, "{value}");
+                    assert_eq!(state.extras.inline_level, None, "{value}");
+                    assert_eq!(state.extras.inline_flow, None, "{value}");
+                } else {
+                    assert_eq!(state.base.display, Some(Flex), "{value}");
+                    assert_eq!(state.extras.inline_level, Some(true), "{value}");
+                }
+            }
+        }
+        for (first, last, expected) in [
+            ("none", "grid-lanes", GridLanes),
+            ("grid-lanes", "none", Hidden),
+        ] {
+            for a in [first.to_string(), format!("var(--missing, {first})")] {
+                for b in [last.to_string(), format!("var(--missing, {last})")] {
+                    let state = animated(&format!(".box {{display:{a};display:{b}}}"));
+                    assert_eq!(state.base.display, Some(expected), "{a} then {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn background_gradients_cascade_in_declaration_order() {
         let layers = |decl: &str| {
             animated(&format!(

@@ -52,6 +52,23 @@ test("generated declarations distinguish ignored, dropped and implemented values
   expect(entriesBySlug.get("perspective")?.status).toBe("planned");
 });
 
+test("grid lanes have their own release without redating ordinary grid", () => {
+  for (const property of ["grid-lanes-direction", "fit-tolerance"]) {
+    expect(entriesBySlug.get(property)?.since).toBe("0.14.0");
+  }
+  for (const property of ["display", "grid-template-columns", "grid-template-rows"]) {
+    const entry = entriesBySlug.get(property)!;
+    expect(entry.since).toBe("0.2.0");
+    const values =
+      property === "display"
+        ? ["grid-lanes", "inline-grid-lanes", "block grid-lanes", "inline grid-lanes"]
+        : ["repeat(auto-fill, max-content)"];
+    for (const value of values) {
+      expect(entry.values?.find((sample) => sample.value === value)?.since).toBe("0.14.0");
+    }
+  }
+});
+
 test("native support, aliases and notes coexist with curated value history and platform restrictions", () => {
   const width = entriesBySlug.get("width");
   expect(width?.status).toBe("partial");

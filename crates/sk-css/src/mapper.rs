@@ -1313,7 +1313,9 @@ fn channel(
                 let later = p.property_id();
                 let later = later.name();
                 let color = paint_channels(later);
-                (color != 0 && color & paint_channels(name) != 0) || overlaps_shorthand(name, later)
+                (color != 0 && color & paint_channels(name) != 0)
+                    || overlaps_shorthand(name, later)
+                    || (later == "display" && name == later)
             }) =>
         {
             value_text(p).map_or(Channel::Static, |value| {
@@ -1397,7 +1399,8 @@ fn channel(
             if matches!(
                 u.property_id,
                 PropertyId::Display | PropertyId::GridAutoFlow
-            ) && !has_substitution(&u.value) =>
+            ) && !has_substitution(&u.value)
+                && !is_css_wide_keyword(&u.value) =>
         {
             Channel::Static
         }
@@ -1835,6 +1838,10 @@ pub(crate) fn apply_dynamic(
     let value = siblings.unwrap_or(value);
     if reset_to_default(name, value.trim(), r) {
         set_paint_inheritance(r, paint_channels(name), false);
+        if name == "display" {
+            x.inline_level = None;
+            x.inline_flow = None;
+        }
         if matches!(name, "background" | "background-image") {
             x.background_images = None;
             x.background_urls = None;

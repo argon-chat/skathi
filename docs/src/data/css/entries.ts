@@ -594,10 +594,10 @@ const layout = section("Layout", [
       v("block", OK),
       v("flex", OK),
       v("grid", OK),
-      v("grid-lanes", OK, "Experimental. Each item stacks in the shortest available lane."),
-      v("inline-grid-lanes", PART, "Experimental. " + INLINE_DISPLAY_NOTE),
-      v("block grid-lanes", OK, "Equivalent to grid-lanes."),
-      v("inline grid-lanes", PART, "Equivalent to inline-grid-lanes. " + INLINE_DISPLAY_NOTE),
+      v("grid-lanes", OK, "Experimental. Each item stacks in the shortest available lane.", "0.14.0"),
+      v("inline-grid-lanes", PART, "Experimental. " + INLINE_DISPLAY_NOTE, "0.14.0"),
+      v("block grid-lanes", OK, "Equivalent to grid-lanes.", "0.14.0"),
+      v("inline grid-lanes", PART, "Equivalent to inline-grid-lanes. " + INLINE_DISPLAY_NOTE, "0.14.0"),
       v("none", OK),
       v(
         "flow-root",
@@ -720,7 +720,7 @@ const layout = section("Layout", [
       ],
       values: [
         v("none", OK, "Clears the explicit tracks."),
-        v("repeat(auto-fill, max-content)", OK, "An intrinsic size can set the number of repeated lanes."),
+        v("repeat(auto-fill, max-content)", OK, "An intrinsic size can set the number of repeated lanes.", "0.14.0"),
         v("fit-content()", NO),
         v("named lines", PART, "Track sizes are applied. The line names are ignored, so place items by line number."),
         v("subgrid", NO),
@@ -735,6 +735,7 @@ const layout = section("Layout", [
     }),
   ),
   nativeProp("grid-lanes-direction", "Chooses the track axis of a grid lanes container.", {
+    since: "0.14.0",
     experimental: true,
     notes: ["CSS Grid Level 3 is still in draft. The property name and values may change."],
     values: [
@@ -745,6 +746,7 @@ const layout = section("Layout", [
     related: ["display", "grid-template-columns", "grid-template-rows", "fit-tolerance"],
   }),
   nativeProp("fit-tolerance", "Sets how close a lane must be to the shortest lane to count as a tie.", {
+    since: "0.14.0",
     experimental: true,
     values: [
       v("normal", OK, "Allow a difference of up to 1em."),
