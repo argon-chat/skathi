@@ -1,19 +1,82 @@
+#include <algorithm>
 #include <chrono>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 #include "jcontext.h"
 
 namespace {
 using Clock = std::chrono::steady_clock;
-thread_local Clock::time_point deadline;
+using Micros = std::chrono::microseconds;
+constexpr Micros cpuLimit{8000};
+constexpr Micros wallLimit{250000};
+
+Micros threadTime()
+{
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    if (GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
+        auto ticks = [](FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+        return Micros((ticks(kernel) + ticks(user)) / 10);
+    }
+#elif defined(__APPLE__) || defined(CLOCK_THREAD_CPUTIME_ID)
+    timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
+        return std::chrono::seconds(ts.tv_sec) + Micros(ts.tv_nsec / 1000);
+#endif
+    return Micros(-1);
+}
+
+thread_local Clock::time_point wallDeadline, nextCheck;
+thread_local Micros cpuStart;
 thread_local bool timedOut = false;
+#ifdef _WIN32
+thread_local Clock::time_point lastCheck;
+thread_local Clock::duration active;
+#endif
 
 void beginEvaluation()
 {
-    deadline = Clock::now() + std::chrono::milliseconds(8);
+    auto now = Clock::now();
+    cpuStart = threadTime();
+    wallDeadline = now + wallLimit;
+    nextCheck = now + cpuLimit;
+#ifdef _WIN32
+    lastCheck = now;
+    active = Clock::duration::zero();
+#endif
 }
 
 bool expired()
 {
-    if (Clock::now() >= deadline) timedOut = true;
+    auto now = Clock::now();
+    if (timedOut || now >= wallDeadline) return timedOut = true;
+#ifdef _WIN32
+    // GetThreadTimes can account a whole scheduler tick at once. Within that
+    // uncertainty, count short VM steps and exclude gaps between them.
+    auto step = now - lastCheck;
+    lastCheck = now;
+    if (step <= Micros(250)) active += step;
+    if (active >= cpuLimit) return timedOut = true;
+#endif
+    if (now < nextCheck) return false;
+    auto cpu = threadTime();
+    auto used = cpu - cpuStart;
+#ifdef _WIN32
+    static const Micros tick = [] {
+        DWORD adjustment, increment;
+        BOOL disabled;
+        return GetSystemTimeAdjustment(&adjustment, &increment, &disabled) ? Micros(increment / 10) : Micros(0);
+    }();
+    used = std::max(Micros(0), used - tick);
+#endif
+    if (cpuStart.count() < 0 || cpu < cpuStart || used >= cpuLimit) {
+        timedOut = true;
+    } else {
+        nextCheck = now + (cpuLimit - used);
+    }
     return timedOut;
 }
 

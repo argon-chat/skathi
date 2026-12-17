@@ -48,6 +48,9 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # `examples/compare.rs --png` writes a frame per file per backend; encoder only.
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["thread"] }
+
 [[example]]
 name = "normalize-neutrality"
 required-features = ["thorvg"]

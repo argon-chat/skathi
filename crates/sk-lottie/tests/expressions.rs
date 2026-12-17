@@ -13,12 +13,20 @@ fn document(code: &str) -> Vec<u8> {
 }
 
 fn alpha(animation: &mut Animation, frame: u32) -> u8 {
-    animation.render(frame, 100, 50).unwrap()[(25 * 100 + 50) * 4 + 3]
+    let Some(pixels) = animation.render(frame, 100, 50) else {
+        panic!("frame {frame}: {:?}", animation.error());
+    };
+    pixels[(25 * 100 + 50) * 4 + 3]
 }
+
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // Keep this in its own test binary so a broken halt hook cannot strand other tests on ENGINE.
 #[test]
 fn a_runaway_expression_only_stops_its_own_animation() {
+    let _guard = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (done, wait) = mpsc::channel();
     std::thread::spawn(move || {
         let good = document("var $bm_rt = 20 + 60 * Math.sin(time);");
@@ -40,7 +48,11 @@ fn a_runaway_expression_only_stops_its_own_animation() {
                 "{code}"
             );
             // Allow for scheduler jitter and debug-build parsing around the VM budget.
-            assert!(start.elapsed() < Duration::from_millis(100));
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(100),
+                "{code} took {elapsed:?}"
+            );
             assert!(alpha(&mut other, 60) > dim);
             assert_eq!(alpha(&mut other, 0), dim);
         }
@@ -63,10 +75,52 @@ fn a_runaway_expression_only_stops_its_own_animation() {
         state.play();
         assert!(!state.needs_frame());
 
-        std::thread::spawn(move || assert_eq!(alpha(&mut other, 0), dim))
-            .join()
-            .unwrap();
+        std::thread::spawn(move || {
+            assert!(matches!(bad.error(), Some(LottieError::ExpressionTimeout)));
+            assert!(other.error().is_none());
+            for _ in 0..120 {
+                assert_eq!(alpha(&mut other, 0), dim);
+                assert!(alpha(&mut other, 60) > dim);
+            }
+            assert!(other.error().is_none());
+        })
+        .join()
+        .unwrap();
         done.send(()).unwrap();
     });
     wait.recv_timeout(Duration::from_secs(3)).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_preempted_expression_keeps_rendering() {
+    use rustix::thread::{sched_getcpu, sched_setaffinity, CpuSet};
+    let _guard = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cpus = CpuSet::new();
+    cpus.set(sched_getcpu());
+    sched_setaffinity(None, &cpus).unwrap();
+
+    let data =
+        document("var n = 0; for (var i = 0; i < 500; ++i) n += i; var $bm_rt = n > 0 ? 50 : 0;");
+    let mut animation = Animation::load_with(Backend::ThorVg, &data).unwrap();
+    let first = alpha(&mut animation, 0);
+    assert!(first > 0);
+    let start = std::sync::Barrier::new(5);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                start.wait();
+                let until = Instant::now() + Duration::from_millis(300);
+                while Instant::now() < until {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+        start.wait();
+        for frame in 1..=120 {
+            assert_eq!(alpha(&mut animation, frame % 60), first);
+        }
+    });
 }
