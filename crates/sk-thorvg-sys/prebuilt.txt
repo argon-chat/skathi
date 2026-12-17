@@ -1,8 +1,8 @@
 # Static ThorVG builds that build.rs links instead of compiling thorvg/, made by
 # .github/workflows/thorvg.yml. `release` is the release's download URL; the other lines are its
 # SHA256SUMS, verbatim. A target without a line here compiles from source.
-release https://github.com/argon-chat/skathi/releases/download/thorvg-v1.1.2-5
-6c9365e33ec316b377397125f17e6d727add0dd38359b1247b09810ba97ddc73  thorvg-1.1.2-aarch64-apple-darwin.a.gz
-f40c39599d8dc81251882e275cd7a5bf6b87add4d7b754b0bc0553e6a17749cd  thorvg-1.1.2-x86_64-pc-windows-msvc-md.lib.gz
-47928c9601cd3cd67b79e76814deb2c0524a302e3ec5fcd39795abb0ad097e50  thorvg-1.1.2-x86_64-pc-windows-msvc-mt.lib.gz
-1a626b983978bc7d55871390f04345216305a9aa920005d082bf18f51f7366f1  thorvg-1.1.2-x86_64-unknown-linux-gnu.a.gz
+release https://github.com/argon-chat/skathi/releases/download/thorvg-v1.1.2-6
+e77c504fb32daf62b43e37025d84887a06491a882ae9aa40624e2cff601830ed  thorvg-1.1.2-aarch64-apple-darwin.a.gz
+c98262bcdf5741cffa8975af184e0902321fb34bf8bab0bb24b8eb7eeb6dd4b5  thorvg-1.1.2-x86_64-pc-windows-msvc-md.lib.gz
+41a12bbe528b823f7c1053eb815c4fca8280cccfe45354da5624c61713ecd1df  thorvg-1.1.2-x86_64-pc-windows-msvc-mt.lib.gz
+c1c00282a27da17e30e054c1b592194245359f90d05b6b8ad9d776ad4bc4f795  thorvg-1.1.2-x86_64-unknown-linux-gnu.a.gz
