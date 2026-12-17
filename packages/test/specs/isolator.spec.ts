@@ -1061,7 +1061,12 @@ async function measureReplies(slowFrame: boolean) {
       intervals: number;
       p95: number;
     };
-    return sample;
+    const { processReplies, processReplyFrames, maxProcessReplyFrames } = (await host.send("perf")) as {
+      processReplies: number;
+      processReplyFrames: number;
+      maxProcessReplyFrames: number;
+    };
+    return { ...sample, processReplies, processReplyFrames, maxProcessReplyFrames };
   } finally {
     await host?.close();
   }
@@ -1087,10 +1092,16 @@ test("isolate replies run between frames and in a hidden window", async () => {
   for (const sample of samples) {
     const detail = JSON.stringify(sample);
     expect(sample.maxFrames).toHaveLength(3);
-    for (const frames of sample.maxFrames) expect(frames, detail).toBeLessThanOrEqual(1);
+    // The process crosses a pipe in both directions. Count frames only once its reply is queued.
+    expect(sample.processReplies, detail).toBe(80);
+    expect(sample.maxProcessReplyFrames, detail).toBeLessThanOrEqual(1);
+    expect(sample.processReplyFrames, detail).toBeLessThan(30);
     expect(sample.visibleFrames).toHaveLength(3);
     expect(sample.hiddenMs).toHaveLength(3);
-    for (const frames of sample.visibleFrames) expect(frames, detail).toBeLessThan(30);
+    for (const index of [0, 1]) {
+      expect(sample.maxFrames[index], detail).toBeLessThanOrEqual(1);
+      expect(sample.visibleFrames[index], detail).toBeLessThan(30);
+    }
     for (const ms of sample.hiddenMs) expect(ms, detail).toBeLessThan(1800);
     expect(sample.jobs, detail).toBe(1000);
     expect(sample.idle.intervals, detail).toBeGreaterThan(10);

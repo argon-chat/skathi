@@ -3156,6 +3156,12 @@ fn perf_data() -> Json {
     let share = |flag: u8| Json::n(f64::from((snap.share(flag) * 1000.0).round() / 1000.0));
     Json::obj(vec![
         ("frames", Json::n(snap.frames as f64)),
+        ("processReplies", Json::n(snap.process.count as f64)),
+        ("processReplyFrames", Json::n(snap.process.frames as f64)),
+        (
+            "maxProcessReplyFrames",
+            Json::n(snap.process.max_frames as f64),
+        ),
         ("uptimeMs", Json::n(f64::from(snap.uptime_ms.round()))),
         (
             "bootMs",
