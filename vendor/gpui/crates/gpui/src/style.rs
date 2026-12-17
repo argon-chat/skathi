@@ -2300,6 +2300,18 @@ impl Style {
         cx: &mut App,
         continuation: impl FnOnce(&mut Window, &mut App),
     ) {
+        self.vn_paint_inline(bounds, group, None, window, cx, continuation)
+    }
+
+    pub(crate) fn vn_paint_inline(
+        &self,
+        bounds: Bounds<Pixels>,
+        group: Option<f32>,
+        inline: Option<(crate::TextLayout, bool)>,
+        window: &mut Window,
+        cx: &mut App,
+        continuation: impl FnOnce(&mut Window, &mut App),
+    ) {
         // CSS `transform` applies to this element's whole painted output AND
         // to its subtree, so it is pushed around everything below — including
         // `continuation`, which is where the children paint. Layout has already
@@ -2346,6 +2358,25 @@ impl Style {
                     window.vn_with_mask(self, bounds, cx, |window, cx| {
                         window.vn_with_color_matrix(self.vn_color_matrix, |window| {
                             window.vn_with_isolation(self.vn_isolate, |window| {
+                                if let Some((text, clone)) = inline {
+                                    let align = self.text.text_align.unwrap_or_else(|| {
+                                        window.vn_text_style_unresolved().text_align
+                                    });
+                                    let rows = text.fragment_boxes(align);
+                                    if !rows.is_empty() {
+                                        let opened = group.map(|opacity| {
+                                            window.vn_push_group_opacity(opacity, element)
+                                        });
+                                        self.paint_fragments(
+                                            bounds, rows, clone, element, window, cx,
+                                        );
+                                        continuation(window, cx);
+                                        if let Some(opened) = opened {
+                                            window.vn_pop_group_opacity(opened);
+                                        }
+                                        return;
+                                    }
+                                }
                                 self.paint_shaded(bounds, group, element, window, cx, continuation)
                             })
                         })
@@ -2359,6 +2390,52 @@ impl Style {
             }
             paint(window)
         })
+    }
+
+    fn paint_fragments(
+        &self,
+        bounds: Bounds<Pixels>,
+        rows: Vec<Bounds<Pixels>>,
+        clone: bool,
+        element: u64,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let rem = window.rem_size();
+        let border = self.border_widths.to_pixels(rem);
+        let width = AbsoluteLength::Pixels(bounds.size.width);
+        let padding = self.padding.to_pixels(size(width, width), rem);
+        let before = point(border.left + padding.left, border.top + padding.top);
+        let after = point(border.right + padding.right, border.bottom + padding.bottom);
+        let total = rows
+            .iter()
+            .fold(before.x + after.x, |sum, row| sum + row.size.width);
+        let last = rows.len() - 1;
+        let mut offset = px(0.);
+        for (i, row) in rows.into_iter().enumerate() {
+            let mut fragment =
+                Bounds::from_corners(row.origin - before, row.bottom_right() + after);
+            let clip = if clone {
+                None
+            } else {
+                // Slice a single decoration at the same offsets as the text.
+                let mut clip = fragment;
+                if i > 0 {
+                    clip.origin.x += before.x;
+                    clip.size.width -= before.x;
+                }
+                if i < last {
+                    clip.size.width -= after.x;
+                }
+                fragment.origin.x -= offset;
+                fragment.size.width = total;
+                offset += row.size.width;
+                Some(ContentMask::rect(clip))
+            };
+            window.with_content_mask(clip, |window| {
+                self.paint_shaded(fragment, None, element, window, cx, |_, _| {});
+            });
+        }
     }
 
     /// The colour a [`VnMask::tint_leaf`] mask paints in, when nothing but a

@@ -178,8 +178,13 @@ const open = ref(false);
     ],
     edgeCases: ["A declaration prints an advisory and changes nothing, and `getComputedStyle(el).scale` reads `none`."],
   },
+  zoom: {
+    edgeCases: [
+      "`getBoundingClientRect()` includes zoom. Computed lengths and `offsetWidth` stay in local CSS pixels.",
+    ],
+  },
   "transform-box": {
-    edgeCases: ["A declaration prints an advisory and changes nothing."],
+    edgeCases: ["For a padded card, `content-box` measures percentage translations from the area inside the padding."],
   },
   "offset-path": {
     edgeCases: ["A declaration prints an advisory and changes nothing."],

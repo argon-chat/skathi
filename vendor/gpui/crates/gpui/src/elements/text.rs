@@ -1049,6 +1049,43 @@ impl TextLayout {
         element_state.bounds = Some(bounds);
     }
 
+    pub(crate) fn fragment_boxes(&self, align: crate::TextAlign) -> Vec<Bounds<Pixels>> {
+        let state = self.0.borrow();
+        let Some(state) = state.as_ref() else {
+            return Vec::new();
+        };
+        let Some(bounds) = state.bounds else {
+            return Vec::new();
+        };
+        let mut boxes = Vec::new();
+        let mut y = bounds.origin.y;
+        for line in &state.lines {
+            let layout = &line.layout;
+            let source = &layout.unwrapped_layout;
+            let mut start = Pixels::ZERO;
+            for (i, row) in layout.line_boxes(state.line_height).iter().enumerate() {
+                let end = layout.wrap_boundaries.get(i).map_or(source.width, |b| {
+                    source.runs[b.run_ix].glyphs[b.glyph_ix].position.x
+                });
+                let width = end - start;
+                let spare = bounds.size.width - width;
+                let x = bounds.origin.x
+                    + match align {
+                        crate::TextAlign::Center => spare / 2.,
+                        crate::TextAlign::Right => spare,
+                        _ => Pixels::ZERO,
+                    };
+                boxes.push(Bounds::new(
+                    crate::point(x, y + row.top),
+                    crate::size(width, row.height),
+                ));
+                start = end;
+            }
+            y += line.size(state.line_height).height;
+        }
+        boxes
+    }
+
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
         self.paint_lines(TextPaintPass::All, window, cx)
             .with_context(|| format!("failed to paint {text}"))

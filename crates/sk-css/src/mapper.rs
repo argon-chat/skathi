@@ -205,6 +205,7 @@ pub struct Extras {
     pub blur: Option<f32>,
     pub filter_url: Option<Rc<str>>,
     pub scrollbar_width: Option<ScrollbarWidth>,
+    pub clone_decoration: Option<bool>,
     pub zoom: Option<f32>,
     pub scrollbar_gutter: Option<ScrollbarGutter>,
     pub scrollbar_color: Option<(gpui::Hsla, gpui::Hsla)>,
@@ -893,6 +894,9 @@ impl Extras {
         }
         self.decoration.refine(&other.decoration);
         self.outline.refine(&other.outline);
+        if other.clone_decoration.is_some() {
+            self.clone_decoration = other.clone_decoration;
+        }
         if other.zoom.is_some() {
             self.zoom = other.zoom;
         }
@@ -6357,6 +6361,12 @@ fn apply_with_interpolation(
             x.background_repeat = Some(Rc::new(list.iter().map(background_repeat).collect()));
         }
         BackgroundAttachment(_) | BackgroundOrigin(_) => {}
+        BoxDecorationBreak(value, _) => {
+            x.clone_decoration = Some(matches!(
+                value,
+                lightningcss::properties::text::BoxDecorationBreak::Clone
+            ));
+        }
         BackgroundClip(v, _) => background_clips(v.iter(), x, diagnostics),
         Mask(layers, _) => {
             let images = mask_images(layers.iter().map(|l| &l.image));

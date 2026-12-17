@@ -59,7 +59,7 @@ export const details: Details = {
   },
   "scrollbar-gutter": {
     edgeCases: [
-      "A `scrollbar-gutter` declaration is dropped with an advisory, and `CSS.supports()` returns `false` for it. Scrollbars here are overlays and take no layout space, so there is no shift to reserve against.",
+      "Set `stable both-edges` to keep a centered heading aligned as the panel fills. The reserved space tracks `scrollbar-width`.",
     ],
   },
   "pseudo-webkit-scrollbar": {

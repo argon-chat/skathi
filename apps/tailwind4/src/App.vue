@@ -28,7 +28,7 @@
     <div
       class="overflow-auto scrollbar-gutter-both transform-content bg-clip-content bg-brand border-red-500 outline-blue-500 outline-2 -outline-offset-2"
     >
-      <span class="border-inherit bg-inherit outline-inherit">Contour lines</span>
+      <span class="border-inherit bg-inherit outline-inherit box-decoration-clone [zoom:125%]">Contour lines</span>
     </div>
     <div
       class="trail complete h-2 w-(--trail-length) bg-brand transition-[--trail-length] duration-300 ease-linear"

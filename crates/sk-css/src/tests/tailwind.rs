@@ -465,8 +465,10 @@ fn trail_layout_extras() {
         let engine = Engine::compile(&generate(args));
         let mut d = doc();
         d.nodes[1].1 = "bg-brand border-red-500 outline-blue-500";
-        d.nodes[3].1 = "border-inherit bg-inherit outline-inherit";
+        d.nodes[3].1 = "border-inherit bg-inherit outline-inherit box-decoration-clone [zoom:125%]";
         let mut colors = cascade(&engine, &d, &Env::default());
+        assert_eq!(colors[2].extras.clone_decoration, Some(true));
+        assert_eq!(colors[2].extras.zoom, Some(1.25));
         let parent = colors[0].base.clone();
         resolve_inherited_paint(&mut colors[2], Some(&parent), None);
         let child = &colors[2].base;

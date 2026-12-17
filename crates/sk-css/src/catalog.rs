@@ -175,7 +175,7 @@ pub const CATALOG: &[Entry] = &[
     e("border-width", Supported, &["0", "2px"], &[], ""),
     e("bottom", Supported, &["auto", "10px"], &[], ""),
     e("box-align", Unsupported, &[], &["center"], ""),
-    e("box-decoration-break", Unsupported, &[], &["clone"], ""),
+    e("box-decoration-break", Supported, &["clone", "slice"], &[], ""),
     e("box-direction", Unsupported, &[], &["normal"], ""),
     e("box-flex", Unsupported, &[], &["1"], ""),
     e("box-flex-group", Unsupported, &[], &["1"], ""),

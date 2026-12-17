@@ -181,6 +181,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "overflow-x",
     "overflow-y",
     "overflow",
+    "box-decoration-break",
     "scrollbar-gutter",
     "haptic",
     "haptic-trigger",
@@ -431,6 +432,12 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 _ => format!("{x} {y}"),
             }
         }
+        "box-decoration-break" => if cs.extras.clone_decoration == Some(true) {
+            "clone"
+        } else {
+            "slice"
+        }
+        .into(),
         "scrollbar-gutter" => match cs.extras.scrollbar_gutter {
             Some(sk_css::ScrollbarGutter::Stable) => "stable",
             Some(sk_css::ScrollbarGutter::Both) => "stable both-edges",

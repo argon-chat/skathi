@@ -1946,6 +1946,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
                     None,
                     None,
                     Stacking::default(),
+                    None,
                 )
             }
         }
@@ -2118,6 +2119,7 @@ fn build_fullscreen<V: 'static>(
             inherited.ws,
             inherited.align,
             Stacking::default(),
+            None,
         ))
         .into_any_element();
     probe_at(document_root, true, element)
@@ -2145,6 +2147,7 @@ fn build_detached_subtree<V: 'static>(
         inherited.ws,
         inherited.align,
         Stacking::default(),
+        None,
     );
     DocumentText(child, text.clone(), Some(inherited_light(t, id))).into_any()
 }
@@ -2249,7 +2252,7 @@ pub(crate) fn build_cached<V: 'static>(
     let open = OPEN_CONTEXTS.with(|c| std::mem::take(&mut *c.borrow_mut()));
     let (el, ids) = tree::read_tree(|t| {
         let el = build_node(
-            t, id, root, window, cx, now, ctx.drag, ctx.case, ctx.ws, ctx.align, ctx.stack,
+            t, id, root, window, cx, now, ctx.drag, ctx.case, ctx.ws, ctx.align, ctx.stack, None,
         );
         // The whole subtree: when this boundary replays nothing else carries a nested boundary's
         // rectangles (`cache::Entry::ids`).
@@ -2279,6 +2282,7 @@ fn build_node<V: 'static>(
     parent_ws: Option<sk_css::WhiteSpaceMode>,
     parent_align: Option<gpui::TextAlign>,
     parent_stack: Stacking,
+    fragment: Option<(&mut gpui::Interactivity, bool)>,
 ) -> AnyElement {
     let Some(node) = t.node(id) else {
         return Empty.into_any_element();
@@ -2382,8 +2386,9 @@ fn build_node<V: 'static>(
                 // (`crate::selection`).
                 text => {
                     let lead = text.as_ptr() as usize - collapsed.as_ptr() as usize;
-                    let text =
-                        crate::selection::text_element(t, id, &node.text, ws, lead, text, case);
+                    let text = crate::selection::text_element(
+                        t, id, &node.text, ws, lead, text, case, fragment,
+                    );
                     if synthetic_inline_item(t, node) {
                         let mut anonymous = div();
                         apply_inline_item_style(anonymous.style(), t, node);
@@ -2764,6 +2769,7 @@ fn build_node<V: 'static>(
                                     ws,
                                     align,
                                     stacking.clone(),
+                                    None,
                                 );
                                 (atom, element, atom_align)
                             })
@@ -2904,6 +2910,7 @@ fn build_node<V: 'static>(
                                             ws,
                                             align,
                                             stacking.clone(),
+                                            None,
                                         ));
                                     }
                                 } else {
@@ -2913,6 +2920,15 @@ fn build_node<V: 'static>(
                             if !details || open {
                                 let start = kids.len();
                                 let _row = BuildingChildren::enter(t, node, &children);
+                                let fragment = extras
+                                    .clone_decoration
+                                    .filter(|_| {
+                                        joins_parent_lines(t, node)
+                                            || extras.inline_flow == Some(true)
+                                    })
+                                    .map(|clone| {
+                                        (gpui::InteractiveElement::interactivity(&mut d), clone)
+                                    });
                                 if !node.text.is_empty() {
                                     // Inline text from `setElementText` (an element whose only child is text).
                                     let collapsed = processed_text(
@@ -2925,7 +2941,7 @@ fn build_node<V: 'static>(
                                         let lead =
                                             text.as_ptr() as usize - collapsed.as_ptr() as usize;
                                         let text = crate::selection::text_element(
-                                            t, id, &node.text, ws, lead, text, case,
+                                            t, id, &node.text, ws, lead, text, case, fragment,
                                         );
                                         kids.push(crate::text_box::Trim::wrap(text_trim, text));
                                     }
@@ -2933,6 +2949,7 @@ fn build_node<V: 'static>(
                                     let sole_text = children.len() == 1
                                         && t.node(children[0])
                                             .is_some_and(|child| child.kind == Kind::Text);
+                                    let mut fragment = fragment.filter(|_| sole_text);
                                     kids.extend(children.into_iter().map(|c| {
                                         let element = build_node(
                                             t,
@@ -2946,6 +2963,7 @@ fn build_node<V: 'static>(
                                             ws,
                                             align,
                                             stacking.clone(),
+                                            fragment.take(),
                                         );
                                         crate::text_box::Trim::wrap(
                                             text_trim.filter(|_| sole_text),

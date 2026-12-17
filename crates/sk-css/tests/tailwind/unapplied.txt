@@ -1,6 +1,5 @@
 -moz-osx-font-smoothing 2 d10393fb7473db95
 -webkit-backdrop-filter 1 2eaf0fcde7563dac
--webkit-box-decoration-break 2 52f854c8f422298c
 -webkit-hyphens 1 246f1c40c9a5e37b
 -webkit-line-clamp 1 d635f926e45d1d7e
 -webkit-mask-image 1 e62c9b24934cc79e
@@ -14,7 +13,6 @@ background-origin 3 d56632e6ad98ef6c
 block-size 1 c286504f6bad47a1
 border-collapse 2 c818cc6ad5242b0f
 border-spacing 1 675c643a23cb3f1a
-box-decoration-break 2 84288d39315714ac
 break-after 8 fcd4b936d1fcada7
 break-before 8 6399c9be405101f5
 break-inside 4 a3718eb8a7f2e706

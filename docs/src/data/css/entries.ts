@@ -61,7 +61,7 @@ export type Category = (typeof categories)[number];
 /** Section prose from the coverage page that applies to the whole category. Inline code is Markdown. */
 export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Transitions and animations":
-    "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform` and `--shading`. `@property` custom properties with the `<percentage>` syntax animate in `@keyframes` only. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
+    "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform` and `--shading`. Transitions and `@keyframes` also interpolate compatible typed custom properties registered with `@property` or `CSS.registerProperty()`. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
   "SVG properties in CSS":
     "App stylesheets use Skathi's cascade. An inline `<svg>` also has its own renderer, which reads presentation attributes, element styles and a `<style>` inside the SVG.",
   "Media features":
@@ -1796,11 +1796,13 @@ const backgrounds = section("Backgrounds and borders", [
       { related: OUTLINES.filter((s) => s !== name) },
     ),
   ),
-  prop(
-    "box-decoration-break",
-    NO,
-    "Sets how an element's decorations are drawn where it is split across lines, columns or pages.",
-  ),
+  prop("box-decoration-break", OK, "Sets how the decoration of an inline text box continues across a line break.", {
+    values: [
+      v("slice", OK, "Paint one continuous decoration and cut it at each line break."),
+      v("clone", OK, "Give each line its own padding, border, background and shadow."),
+    ],
+    aliases: ["-webkit-box-decoration-break"],
+  }),
 ]);
 
 const effects = section("Effects", [
@@ -2055,6 +2057,13 @@ const transforms = section("Transforms", [
       "Applied after translation and rotation and before the transform list. A Z factor other than one produces an advisory.",
     ],
     related: ["transform", "translate", "rotate"],
+  }),
+  prop("zoom", OK, "Scales an element and its descendants during layout.", {
+    notes: [
+      "Use a number or a percentage. Nested values multiply. The default is 1.",
+      "A zoomed box takes up its scaled size. Use `transform: scale()` to leave the surrounding layout in place.",
+    ],
+    related: ["transform"],
   }),
   prop("transform-box", OK, "Sets the reference box for percentage translations and `transform-origin`.", {
     notes: ["For CSS layout boxes, `fill-box` uses the content box. `stroke-box` and `view-box` use the border box."],

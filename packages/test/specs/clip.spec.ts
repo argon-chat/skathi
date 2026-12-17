@@ -270,6 +270,73 @@ test.skipIf(!SCREENSHOTS)(
 );
 
 test.skipIf(!SCREENSHOTS)(
+  "a wrapped inline clones its edges and padding or slices a single decoration",
+  async () => {
+    await app.eval(`(() => {
+      const pad=document.createElement("div");
+      pad.id="broken-inline";
+      pad.style.cssText="position:fixed;left:300px;top:200px;width:280px;height:120px;z-index:200;background:white";
+      ["clone","slice"].forEach((mode,i)=>{
+        const col=document.createElement("div");
+        col.style.cssText="position:absolute;left:"+i*140+"px;top:0;width:120px";
+        const text=document.createElement("span");
+        text.style.cssText="display:inline;box-decoration-break:"+mode+";line-height:32px;font-size:16px;font-family:monospace;padding:0 6px;border:4px solid blue;background:red;color:red";
+        if (i) text.appendChild(document.createTextNode("xxxxxxxx xxxx"));
+        else text.textContent="xxxxxxxx xxxx";
+        col.appendChild(text);
+        pad.appendChild(col);
+      });
+      document.body.appendChild(pad);
+      return 0;
+    })()`);
+    try {
+      const pad = await box("#broken-inline");
+      const image = await shoot();
+      const at = (x: number, y: number) => image.at(pad.x + x, pad.y + y);
+      for (const x of [0, 140]) {
+        bunExpect(blue(at(x + 2, 20))).toBe(true);
+        bunExpect(red(at(x + 7, 20))).toBe(true);
+        bunExpect(red(at(x + 20, 52))).toBe(true);
+        bunExpect(white(at(x + 90, 52))).toBe(true);
+      }
+      bunExpect(blue(at(2, 52))).toBe(true);
+      bunExpect(red(at(7, 52))).toBe(true);
+      bunExpect(blue(at(142, 52))).toBe(false);
+      const rightEdge = (x: number) => Array.from({ length: 60 }, (_, i) => blue(at(x + 60 + i, 20))).some(Boolean);
+      bunExpect(rightEdge(0)).toBe(true);
+      bunExpect(rightEdge(140)).toBe(false);
+    } finally {
+      await app.eval('document.getElementById("broken-inline").remove(),0');
+    }
+  },
+  T,
+);
+
+test.skipIf(!SCREENSHOTS)(
+  "negative outline offset pulls the ring inside the border edge",
+  async () => {
+    await app.eval(`(() => {
+      const pad=document.createElement("div");
+      pad.id="inset-outline";
+      pad.style.cssText="position:fixed;left:300px;top:200px;width:100px;height:80px;z-index:200;background:red;outline:6px solid blue;outline-offset:-12px";
+      document.body.appendChild(pad);
+      return 0;
+    })()`);
+    try {
+      const pad = await box("#inset-outline");
+      const image = await shoot();
+      const at = (x: number) => image.at(pad.x + x, pad.y + 40);
+      bunExpect(red(at(3))).toBe(true);
+      bunExpect(blue(at(9))).toBe(true);
+      bunExpect(red(at(15))).toBe(true);
+    } finally {
+      await app.eval('document.getElementById("inset-outline").remove(),0');
+    }
+  },
+  T,
+);
+
+test.skipIf(!SCREENSHOTS)(
   "background-clip keeps each layer in its own box",
   async () => {
     await app.eval(`(() => {

@@ -2352,6 +2352,8 @@ pub struct Interactivity {
     /// vue-native fork: whether the element has children to paint; [`Div`]'s
     /// prepaint sets it.
     pub(crate) vn_has_children: bool,
+    /// The text that fragments this inline box and whether to clone its decoration.
+    pub vn_inline_text: Option<(crate::TextLayout, bool)>,
     pub(crate) key_context: Option<KeyContext>,
     pub(crate) focusable: bool,
     pub(crate) tracked_focus_handle: Option<FocusHandle>,
@@ -2898,7 +2900,8 @@ impl Interactivity {
                     let group = style.vn_opacity_group(self.vn_has_children);
                     let opacity = style.opacity.filter(|_| group.is_none());
                     window.with_element_opacity(opacity, |window| {
-                        style.vn_paint_grouped(bounds, group, window, cx, |window, cx| {
+                        let inline = self.vn_inline_text.clone();
+                        style.vn_paint_inline(bounds, group, inline, window, cx, |window, cx| {
                             window.with_text_style(
                                 style.text_style_for_bounds(bounds, window),
                                 |window| {
