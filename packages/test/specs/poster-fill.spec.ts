@@ -1,5 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { launch, readPng, SCREENSHOTS } from "../src/index";
+import { requires, videoBridge } from "./_capabilities";
+
+const missingVideo = await videoBridge();
 
 const W = 720;
 const app = await launch({
@@ -85,6 +88,13 @@ describe("a picture at width/height 100% fills its box", () => {
           expect({ cell, px, py, grey: grey(at(px!, py!)) }).toEqual({ cell, px, py, grey: false });
         }
       }
+    },
+    T,
+  );
+
+  requires(missingVideo, test.skipIf(!SCREENSHOTS))(
+    "`cover` crops a video poster with no grey at the edges",
+    async () => {
       const [x, y, w, h] = await rect("c-video");
       const at = await shoot();
       expect(grey(at(x + w / 2, y + h - 3))).toBe(false);
