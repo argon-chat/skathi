@@ -94,7 +94,7 @@ function transport(name: "storage" | "webgl", extra?: "subpixel" | "backdrop" | 
   return {
     name: extra ? `${name}_${extra}` : name,
     modules: extra ? ["main", extra] : ["main"],
-    files,
+    files: files.map((file) => `wgpu_renderer/reference/${file}`),
     preamble: extra === "subpixel" ? "enable dual_source_blending;\n" : "",
   };
 }
@@ -110,8 +110,8 @@ export const wgpuVariants: readonly WgpuVariant[] = [
   transport("webgl", "subpixel"),
   transport("storage", "backdrop"),
   transport("storage", "layer"),
-  standalone("blur", "shaders_blur.wgsl"),
-  standalone("effects", "shaders_effects.wgsl"),
-  standalone("hdr", "hdr_output.wgsl"),
+  standalone("blur", "wgpu_renderer/reference/shaders_blur.wgsl"),
+  standalone("effects", "wgpu_renderer/reference/shaders_effects.wgsl"),
+  standalone("hdr", "wgpu_renderer/reference/hdr_output.wgsl"),
   ...BUILTIN_EFFECTS.map((name) => standalone(name, `../effects/${name}.wgsl`)),
 ];

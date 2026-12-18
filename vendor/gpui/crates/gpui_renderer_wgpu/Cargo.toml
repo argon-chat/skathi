@@ -1,7 +1,7 @@
 [package]
 name = "skathi-gpui-wgpu"
 description = "wgpu renderer and cosmic-text text system for skathi-gpui"
-include = ["src/**/*", "build.rs", "effects/**/*", "LICENSE-APACHE", "NOTICE"]
+include = ["src/**/*", "effects/test/**/*", "LICENSE-APACHE", "NOTICE"]
 autoexamples = false
 autobenches = false
 version = { workspace = true }

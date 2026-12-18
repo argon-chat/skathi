@@ -3,10 +3,7 @@
 //! effect pipeline table.
 
 use super::shader_bindings as slot;
-use super::{
-    BACKDROP_SHADERS, BLUR_SHADERS, EFFECT_VERTEX_SHADER, GroupDraw, InstanceBinding,
-    WgpuBindGroupLayouts, WgpuRendererCore,
-};
+use super::{GroupDraw, InstanceBinding, WgpuBindGroupLayouts, WgpuRendererCore};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::support::collections::FxHashMap;
@@ -16,15 +13,6 @@ use gpui::{
 };
 use std::num::NonZeroU64;
 use std::ops::Range;
-
-include!(concat!(env!("OUT_DIR"), "/builtin_effects.rs"));
-
-const _: () = {
-    assert!(BUILTIN_EFFECT_COUNT == effect_id::COUNT as usize);
-    assert!(effect_id::FROST == 0);
-    assert!(effect_id::NOISE == 1);
-    assert!(effect_id::GLOW == 2);
-};
 
 const BLUR_TEXTURE_LEVELS: usize = MAX_BACKDROP_BLUR_KERNEL_LEVELS as usize;
 
@@ -1107,7 +1095,7 @@ impl WgpuBackdrop {
         // A half-float frame is an HDR window's: its blur keeps light above
         // SDR white, as `sk_finish` does with `sk_extended_range`.
         let extended = format == LINEAR_FORMAT;
-        let mut modules = ShaderModules::new(device, shaders, false);
+        let mut modules = ShaderModules::new(device, shaders);
         let (
             blur_downsample,
             blur_upsample,
@@ -1117,39 +1105,24 @@ impl WgpuBackdrop {
             effect_vertex,
             linear_pipelines,
         ) = capture_validation(device, || {
-            let [
-                pass_vertex,
-                down,
-                up,
-                down_extended,
-                up_extended,
-                linear,
-                copy,
-            ] = [
-                ("backdrop_pass_vertex", "vs_blur_pass"),
-                ("blur_downsample_fragment", "fs_blur_downsample"),
-                ("blur_upsample_fragment", "fs_blur_upsample"),
-                (
-                    "blur_downsample_extended_fragment",
-                    "fs_blur_downsample_extended",
-                ),
-                (
-                    "blur_upsample_extended_fragment",
-                    "fs_blur_upsample_extended",
-                ),
-                ("backdrop_linear_fragment", "fs_backdrop_linear"),
-                ("frame_copy_fragment", "fs_frame_copy"),
-            ]
-            .map(|(entry, legacy)| modules.stage(entry, legacy, BLUR_SHADERS));
-            let rect = if extended {
-                modules.stage(
-                    "blur_rect_extended_fragment",
-                    "fs_blur_rect_extended",
-                    BACKDROP_SHADERS,
-                )
+            let pass_vertex = modules.stage("backdrop_pass_vertex");
+            let down_extended = modules.stage("blur_downsample_extended_fragment");
+            let up_extended = modules.stage("blur_upsample_extended_fragment");
+            let down = if extended {
+                &down_extended
             } else {
-                modules.stage("blur_rect_fragment", "fs_blur_rect", BACKDROP_SHADERS)
+                &modules.stage("blur_downsample_fragment")
             };
+            let up = if extended {
+                &up_extended
+            } else {
+                &modules.stage("blur_upsample_fragment")
+            };
+            let rect = modules.stage(if extended {
+                "blur_rect_extended_fragment"
+            } else {
+                "blur_rect_fragment"
+            });
             let pass = |label, fragment, format| {
                 render_pipeline(
                     device,
@@ -1162,38 +1135,38 @@ impl WgpuBackdrop {
                 )
             };
             (
-                pass(
-                    "backdrop_blur_downsample",
-                    if extended { &down_extended } else { &down },
-                    format,
-                ),
-                pass(
-                    "backdrop_blur_upsample",
-                    if extended { &up_extended } else { &up },
-                    format,
-                ),
+                pass("backdrop_blur_downsample", down, format),
+                pass("backdrop_blur_upsample", up, format),
                 render_pipeline(
                     device,
                     "backdrop_blur_rect",
                     &blur_rect_layout,
-                    &modules.stage("blur_rect_vertex", "vs_blur_rect", BACKDROP_SHADERS),
+                    &modules.stage("blur_rect_vertex"),
                     &rect,
                     format,
                     None,
                 ),
-                pass("backdrop_frame_copy", &copy, format),
+                pass(
+                    "backdrop_frame_copy",
+                    &modules.stage("frame_copy_fragment"),
+                    format,
+                ),
                 render_pipeline(
                     device,
                     "vn_underlay",
                     &underlay_layout,
-                    &modules.stage("vn_underlay_vertex", "vs_vn_underlay", BACKDROP_SHADERS),
-                    &modules.stage("vn_underlay_fragment", "fs_vn_underlay", BACKDROP_SHADERS),
+                    &modules.stage("vn_underlay_vertex"),
+                    &modules.stage("vn_underlay_fragment"),
                     format,
                     Some(DESTINATION_OVER),
                 ),
-                modules.stage("effect_vertex", "vs_effect", EFFECT_VERTEX_SHADER),
+                modules.stage("effect_vertex"),
                 [
-                    pass("backdrop_linear", &linear, LINEAR_FORMAT),
+                    pass(
+                        "backdrop_linear",
+                        &modules.stage("backdrop_linear_fragment"),
+                        LINEAR_FORMAT,
+                    ),
                     pass("backdrop_linear_downsample", &down_extended, LINEAR_FORMAT),
                     pass("backdrop_linear_upsample", &up_extended, LINEAR_FORMAT),
                 ],
@@ -1202,14 +1175,14 @@ impl WgpuBackdrop {
         let [backdrop_linear, linear_downsample, linear_upsample] = linear_pipelines;
 
         let effects =
-            build_builtin_effect_pipelines(device, &effect_layout, &effect_vertex, format);
+            build_builtin_effect_pipelines(&mut modules, &effect_layout, &effect_vertex, format);
         let punch = capture_validation(device, || {
             render_pipeline(
                 device,
                 "effect_punch",
                 &effect_layout,
                 &effect_vertex,
-                &modules.stage("punch_fragment", "fs_punch", EFFECT_VERTEX_SHADER),
+                &modules.stage("punch_fragment"),
                 format,
                 Some(DESTINATION_OUT),
             )
@@ -1227,7 +1200,7 @@ impl WgpuBackdrop {
                 "effect_content",
                 &effect_layout,
                 &effect_vertex,
-                &modules.stage("content_fragment", "fs_content", EFFECT_VERTEX_SHADER),
+                &modules.stage("content_fragment"),
                 format,
                 Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             )
@@ -1480,29 +1453,29 @@ impl WgpuBackdrop {
 /// a whole, as on DirectX: one that does not build leaves a hole and a one-shot
 /// advisory.
 fn build_builtin_effect_pipelines(
-    device: &wgpu::Device,
+    modules: &mut ShaderModules<'_>,
     layout: &wgpu::PipelineLayout,
     vertex: &ShaderStage,
     format: wgpu::TextureFormat,
 ) -> Vec<Option<wgpu::RenderPipeline>> {
-    let mut pipelines = Vec::new();
-    for (index, &(name, wgsl)) in BUILTIN_EFFECT_WGSL.iter().enumerate() {
-        let pipeline = wgsl
-            .context("this build carries no shader for it")
-            .and_then(|wgsl| {
-                effect_pipeline(
-                    device,
-                    layout,
-                    vertex,
-                    name,
-                    wgsl,
-                    format,
-                    builtin_needs_backdrop(index),
-                )
-            });
+    let device = modules.device;
+    let mut pipelines = Vec::with_capacity(effect_id::FRAGMENTS.len());
+    for (index, entry) in effect_id::FRAGMENTS.into_iter().enumerate() {
+        let pipeline = capture_validation(device, || {
+            render_pipeline(
+                device,
+                entry,
+                layout,
+                vertex,
+                &modules.stage(entry),
+                format,
+                effect_blend(builtin_needs_backdrop(index)),
+            )
+        });
         pipelines.push(match pipeline {
             Ok(pipeline) => Some(pipeline),
             Err(error) => {
+                let name = effect_id::NAMES[index];
                 effects_advisory(&format!(
                     "`--shading: {name}(…)` is unavailable — its pipeline failed to build: {error:#}"
                 ));
@@ -1664,6 +1637,11 @@ fn app_effect_pipeline(
     Ok(AppEffectPipeline { shade, history })
 }
 
+fn effect_blend(needs_backdrop: bool) -> Option<wgpu::BlendState> {
+    // A backdrop effect rewrites every pixel from its snapshot. Other effects draw over it.
+    (!needs_backdrop).then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
+}
+
 fn effect_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -1679,10 +1657,15 @@ fn effect_pipeline(
             module: shader_module(device, &label, wgsl),
             entry: "effect_fragment",
         };
-        // A backdrop effect rewrites every pixel of its quad from its own
-        // snapshot. Any other is `sk_finish`'s premultiplied colour, drawn over.
-        let blend = (!needs_backdrop).then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        render_pipeline(device, &label, layout, vertex, &fragment, format, blend)
+        render_pipeline(
+            device,
+            &label,
+            layout,
+            vertex,
+            &fragment,
+            format,
+            effect_blend(needs_backdrop),
+        )
     })
 }
 
@@ -1695,39 +1678,21 @@ pub(super) struct ShaderStage {
 /// One pipeline build can share a module across several entries in the same shader set.
 pub(super) struct ShaderModules<'a> {
     device: &'a wgpu::Device,
-    shaders: &'a gpui::RenderShaders,
-    texture: bool,
+    set: &'a gpui::RenderShaderSet,
     modules: FxHashMap<&'a str, wgpu::ShaderModule>,
 }
 
 impl<'a> ShaderModules<'a> {
-    pub(super) fn new(
-        device: &'a wgpu::Device,
-        shaders: &'a gpui::RenderShaders,
-        texture: bool,
-    ) -> Self {
+    pub(super) fn new(device: &'a wgpu::Device, shaders: &'a gpui::RenderShaders) -> Self {
         Self {
             device,
-            shaders,
-            texture,
+            set: shaders.set().expect("wgpu renderer shader set"),
             modules: FxHashMap::default(),
         }
     }
 
-    pub(super) fn stage(
-        &mut self,
-        entry: &'static str,
-        legacy: &'static str,
-        fallback: &'static str,
-    ) -> ShaderStage {
-        let (source, entry) = match self
-            .shaders
-            .set()
-            .and_then(|set| set.wgsl(self.texture, entry))
-        {
-            Some(source) => (source, entry),
-            None => (fallback, legacy),
-        };
+    pub(super) fn stage(&mut self, entry: &'static str) -> ShaderStage {
+        let source = self.set.wgsl(false, entry).expect("validated WGSL stage");
         let module = self
             .modules
             .entry(source)
@@ -1866,6 +1831,7 @@ pub(super) fn effects_advisory(message: &str) {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::reference::{BACKDROP_SHADERS, BLUR_SHADERS, EFFECT_VERTEX_SHADER};
     use super::*;
     use gpui::{Bounds, ContentMask, Corners, ScaledPixels, point, size};
 
@@ -2010,8 +1976,12 @@ pub(super) mod tests {
     /// stage and the renderer's bind groups, laid out by slangc.
     #[test]
     fn generated_effect_stages_are_valid_and_match_the_rust_layouts() {
-        for (name, wgsl) in BUILTIN_EFFECT_WGSL {
-            let wgsl = wgsl.unwrap_or_else(|| panic!("{name}.wgsl is not embedded"));
+        let shaders = gpui::RenderShaders::for_wgpu();
+        let set = shaders.set().unwrap();
+        for (name, stage) in effect_id::NAMES.into_iter().zip(effect_id::FRAGMENTS) {
+            let wgsl = set
+                .wgsl(false, stage)
+                .unwrap_or_else(|| panic!("missing {stage}"));
             let fragment = module(wgsl);
             assert_eq!(
                 struct_layout(&fragment, "SkEffectQuad_std430_0"),
@@ -2051,7 +2021,7 @@ pub(super) mod tests {
                 fragment
                     .entry_points
                     .iter()
-                    .any(|entry| entry.name == "effect_fragment"),
+                    .any(|entry| entry.name == stage && entry.stage == naga::ShaderStage::Fragment),
                 "{name}"
             );
         }
@@ -2957,11 +2927,7 @@ pub(super) mod tests {
             let device = renderer.core.resources.device.clone();
             let layout = pipeline_layout(&device, "broken_effect_layout", &[]);
             let vertex = capture_validation(&device, || {
-                ShaderModules::new(&device, &renderer.core.shaders, false).stage(
-                    "effect_vertex",
-                    "vs_effect",
-                    EFFECT_VERTEX_SHADER,
-                )
+                ShaderModules::new(&device, &renderer.core.shaders).stage("effect_vertex")
             })?;
             let result = effect_pipeline(
                 &device,

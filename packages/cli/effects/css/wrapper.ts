@@ -48,7 +48,7 @@ function loadExpr(field: Field): string {
   return `float${field.components}(${parts.join(", ")})`;
 }
 
-export function realWrapper(effect: EffectSchema, fields: Field[]): string {
+export function realWrapper(effect: EffectSchema, fields: Field[], entry = ENTRY): string {
   const palette = fields.some((field) => field.colors)
     ? "[[vk::binding(0, 3)]]\nStructuredBuffer<float4> sk_colors : register(t14);\n"
     : "";
@@ -74,7 +74,7 @@ ${palette}// The varyings of the engine-owned vertex stage (gpui_platform_window
 // Slang's WGSL keeps \`nointerpolation\` on a struct it copies them into, and
 // naga rejects an interpolated member without a location.
 [shader("fragment")]
-float4 ${ENTRY}(nointerpolation uint sk_id : TEXCOORD0, float4 sk_position : SV_Position) : SV_Target
+float4 ${entry}(nointerpolation uint sk_id : TEXCOORD0, float4 sk_position : SV_Position) : SV_Target
 {
     EffectInput sk_in = sk_begin(sk_id, sk_position, ${effect.backdropLinear});
 

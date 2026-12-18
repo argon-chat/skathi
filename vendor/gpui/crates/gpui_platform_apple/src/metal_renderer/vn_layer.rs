@@ -577,10 +577,9 @@ fn encode_composite_into(
     viewport_size: gpui::Size<gpui::DevicePixels>,
 ) {
     encoder.setRenderPipelineState(pipeline);
-    // SAFETY: the bindings hold the scene's layers, segments and text
-    // backgrounds in the layouts shaders.metal declares through cbindgen, at
-    // the slots it reads them from; `index` is one of the layers. Metal retains
-    // the buffers and the source, and the viewport bytes are copied.
+    // SAFETY: the buffers use the shader set's validated layouts and binding
+    // slots. `index` is one of the layers. Metal retains the buffers and the
+    // source, and copies the viewport bytes.
     unsafe {
         encoder.setVertexBuffer_offset_atIndex(
             Some(&bindings.layers.buffer),
@@ -763,11 +762,32 @@ mod tests {
     #[test]
     #[ignore = "replaces the process-wide shader set, run on its own"]
     fn reloading_shaders_invalidates_compositing_pipelines_on_the_next_frame() -> Result<()> {
-        use gpui::shader_fixture::shader_set;
+        use gpui::{effect_id, shader_fixture::shader_set};
+
+        let check_effects = |renderer: &mut MetalRenderer| {
+            assert!(renderer.ensure_backdrop());
+            let backdrop = renderer.backdrop.ready().unwrap();
+            for id in 0..effect_id::COUNT {
+                assert!(
+                    backdrop.effect(id).is_some(),
+                    "{}",
+                    effect_id::NAMES[id as usize]
+                );
+            }
+        };
 
         gpui::set_render_shaders(shader_set("macos")?)?;
         let mut renderer = MetalRenderer::new_headless(Default::default())?;
-        assert!(renderer.ensure_backdrop());
+        let hdr = gpui::HdrOutput {
+            sdr_white: 1.0,
+            content_headroom: 4.0,
+        };
+        assert!(renderer.set_hdr_output(Some(hdr)));
+        render(&mut renderer, Scene::default())?;
+        assert!(renderer.set_hdr_output(None));
+        assert!(renderer.spare_pipelines.is_some());
+        assert!(renderer.light_limit_pipeline.is_some());
+        check_effects(&mut renderer);
         assert!(renderer.vn_composite_pipeline(0).is_some());
         assert!(
             renderer
@@ -779,6 +799,8 @@ mod tests {
         assert!(renderer.shaders.changed());
         render(&mut renderer, Scene::default())?;
         assert!(!renderer.shaders.changed());
+        assert!(renderer.spare_pipelines.is_none());
+        assert!(renderer.light_limit_pipeline.is_none());
         assert!(renderer.backdrop.ready().is_none());
         assert!(renderer.vn_layers.library.is_none());
         assert!(matches!(
@@ -789,8 +811,12 @@ mod tests {
             renderer.vn_layers.plus_lighter,
             PipelineState::Unbuilt
         ));
-        assert!(renderer.ensure_backdrop());
+        check_effects(&mut renderer);
         assert!(renderer.vn_composite_pipeline(0).is_some());
+        assert!(renderer.set_hdr_output(Some(hdr)));
+        render(&mut renderer, Scene::default())?;
+        assert!(renderer.light_limit_pipeline.is_some());
+        check_effects(&mut renderer);
         Ok(())
     }
 

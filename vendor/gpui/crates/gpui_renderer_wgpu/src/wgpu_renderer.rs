@@ -1,5 +1,7 @@
 mod backdrop;
 mod hdr;
+#[cfg(test)]
+mod reference;
 mod shader_bindings;
 mod vn_effect;
 mod vn_layer;
@@ -28,63 +30,6 @@ use std::sync::Arc;
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
 const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
-
-/// Shader variant for backends with storage buffer support.
-const STORAGE_BUFFER_SHADERS: &str = concat!(
-    include_str!("shaders.wgsl"),
-    include_str!("shaders_storage.wgsl"),
-    include_str!("shaders_decode.wgsl"),
-);
-
-/// Shader variant for adapters without storage buffers (WebGL2 and some OpenGL ES drivers).
-const WEBGL_SHADERS: &str = concat!(
-    include_str!("shaders.wgsl"),
-    include_str!("shaders_webgl.wgsl"),
-    include_str!("shaders_decode.wgsl"),
-);
-
-/// Subpixel text rendering requires dual-source blending, so it gets its own variants.
-const SUBPIXEL_STORAGE_BUFFER_SHADERS: &str = concat!(
-    "enable dual_source_blending;\n",
-    include_str!("shaders.wgsl"),
-    include_str!("shaders_storage.wgsl"),
-    include_str!("shaders_decode.wgsl"),
-    include_str!("shaders_subpixel.wgsl"),
-);
-
-/// The backdrop blur composite. Storage buffers only: the backdrop primitives
-/// are skipped on the WebGL2 transport.
-const BACKDROP_SHADERS: &str = concat!(
-    include_str!("shaders.wgsl"),
-    include_str!("shaders_storage.wgsl"),
-    include_str!("shaders_decode.wgsl"),
-    include_str!("shaders_backdrop.wgsl"),
-);
-
-/// The isolated layers' composite. Storage buffers only: on WebGL2 every group
-/// draws inline.
-const VN_LAYER_SHADERS: &str = concat!(
-    include_str!("shaders.wgsl"),
-    include_str!("shaders_storage.wgsl"),
-    include_str!("shaders_decode.wgsl"),
-    include_str!("shaders_vn_layer.wgsl"),
-);
-
-/// The blur pyramid passes, standalone: their bindings sit in group 0.
-const BLUR_SHADERS: &str = include_str!("shaders_blur.wgsl");
-
-/// The vertex stage of every `--shading` effect and the `<iframe>` punch's
-/// fragment stage, standalone: its group 0 is the DirectX-layout globals the
-/// generated fragment stages read.
-const EFFECT_VERTEX_SHADER: &str = include_str!("shaders_effects.wgsl");
-
-const SUBPIXEL_WEBGL_SHADERS: &str = concat!(
-    "enable dual_source_blending;\n",
-    include_str!("shaders.wgsl"),
-    include_str!("shaders_webgl.wgsl"),
-    include_str!("shaders_decode.wgsl"),
-    include_str!("shaders_subpixel.wgsl"),
-);
 
 fn least_common_multiple(left: u64, right: u64) -> u64 {
     let mut first = left;
@@ -134,7 +79,44 @@ pub struct WgpuSurfaceConfig {
     pub preferred_present_mode: Option<wgpu::PresentMode>,
 }
 
-type PipelineShader<'a> = (&'static str, Option<wgpu::ShaderSource<'a>>);
+struct PipelineShader<'a> {
+    vertex: wgpu::ShaderSource<'a>,
+    fragment: Option<wgpu::ShaderSource<'a>>,
+}
+
+impl<'a> PipelineShader<'a> {
+    fn new(vertex: &'a str, fragment: &'a str) -> Self {
+        Self {
+            vertex: wgpu::ShaderSource::Wgsl(vertex.into()),
+            fragment: (!std::ptr::eq(vertex, fragment))
+                .then(|| wgpu::ShaderSource::Wgsl(fragment.into())),
+        }
+    }
+
+    fn from_set(set: &'a gpui::RenderShaderSet, texture: bool, name: &str) -> Self {
+        let stage = |suffix| {
+            set.wgsl(texture, &format!("{name}_{suffix}"))
+                .expect("validated WGSL stage")
+        };
+        Self::new(stage("vertex"), stage("fragment"))
+    }
+
+    fn modules(
+        self,
+        device: &wgpu::Device,
+        label: &str,
+    ) -> (wgpu::ShaderModule, wgpu::ShaderModule) {
+        let module = |source| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source,
+            })
+        };
+        let vertex = module(self.vertex);
+        let fragment = self.fragment.map(module).unwrap_or_else(|| vertex.clone());
+        (vertex, fragment)
+    }
+}
 
 struct WgpuPipelines {
     quads: wgpu::RenderPipeline,
@@ -850,13 +832,12 @@ impl WgpuRendererCore {
     fn create_pipeline(
         device: &wgpu::Device,
         name: &str,
-        vs_entry: &str,
-        fs_entry: &str,
+        (vs_entry, vertex): (&str, &wgpu::ShaderModule),
+        (fs_entry, fragment): (&str, &wgpu::ShaderModule),
         globals_layout: &wgpu::BindGroupLayout,
         data_layout: &wgpu::BindGroupLayout,
         texture_layout: Option<&wgpu::BindGroupLayout>,
         color_targets: &[Option<wgpu::ColorTargetState>],
-        module: &wgpu::ShaderModule,
     ) -> wgpu::RenderPipeline {
         let mut bind_group_layouts = vec![Some(globals_layout), Some(data_layout)];
         bind_group_layouts.extend(texture_layout.map(Some));
@@ -870,13 +851,13 @@ impl WgpuRendererCore {
             label: Some(name),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
-                module,
+                module: vertex,
                 entry_point: Some(vs_entry),
                 buffers: &[],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module,
+                module: fragment,
                 entry_point: Some(fs_entry),
                 targets: color_targets,
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -903,7 +884,7 @@ impl WgpuRendererCore {
 
     #[cfg(not(target_family = "wasm"))]
     fn prepare_wgsl(
-        shaders: &mut [PipelineShader<'_>],
+        shaders: &mut [(&str, PipelineShader<'_>)],
         features: wgpu::Features,
         flags: wgpu::DownlevelFlags,
     ) {
@@ -914,13 +895,15 @@ impl WgpuRendererCore {
         options.capabilities = features_to_naga_capabilities(features, flags);
         let mut parser = wgsl::Frontend::new_with_options(options);
         let mut validator = create_validator(features, flags, ValidationFlags::all());
-        for (_, source) in shaders {
+        for source in shaders.iter_mut().flat_map(|(_, shader)| {
+            std::iter::once(&mut shader.vertex).chain(shader.fragment.as_mut())
+        }) {
             // Leave invalid WGSL intact so wgpu reports the original source and spans.
-            if let Some(wgpu::ShaderSource::Wgsl(code)) = source
+            if let wgpu::ShaderSource::Wgsl(code) = source
                 && let Ok(module) = parser.parse(code)
                 && validator.validate(&module).is_ok()
             {
-                *source = Some(wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)));
+                *source = wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module));
             }
         }
     }
@@ -956,64 +939,27 @@ impl WgpuRendererCore {
         }
         let dual_source_blending = dual_source_blending && device_has_feature;
 
-        let (shader_source, subpixel_shader_source) = if uses_texture_instance_data {
-            (WEBGL_SHADERS, SUBPIXEL_WEBGL_SHADERS)
-        } else {
-            (STORAGE_BUFFER_SHADERS, SUBPIXEL_STORAGE_BUFFER_SHADERS)
-        };
-        let legacy = std::cell::OnceCell::new();
+        let set = shaders.set().expect("wgpu renderer shader set");
         let shader = |name: &'static str| {
-            let source = shaders
-                .set()
-                .and_then(|set| set.wgsl(uses_texture_instance_data, &format!("{name}_vertex")));
             (
                 name,
-                source.map(|code| wgpu::ShaderSource::Wgsl(code.into())),
+                PipelineShader::from_set(set, uses_texture_instance_data, name),
             )
         };
-        let pipeline = |(name, source): PipelineShader<'_>,
-                        old: &str,
+        let pipeline = |(name, input): (&str, PipelineShader<'_>),
                         data: &wgpu::BindGroupLayout,
                         textured: bool,
                         target| {
-            let module;
-            let (shader, vertex, fragment) = if let Some(source) = source {
-                module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(name),
-                    source,
-                });
-                (
-                    &module,
-                    format!("{name}_vertex"),
-                    format!("{name}_fragment"),
-                )
-            } else {
-                let shader = if name == "subpixel_sprite" {
-                    module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: Some("gpui_subpixel_shaders"),
-                        source: wgpu::ShaderSource::Wgsl(subpixel_shader_source.into()),
-                    });
-                    &module
-                } else {
-                    legacy.get_or_init(|| {
-                        device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                            label: Some("gpui_shaders"),
-                            source: wgpu::ShaderSource::Wgsl(shader_source.into()),
-                        })
-                    })
-                };
-                (shader, format!("vs_{old}"), format!("fs_{old}"))
-            };
+            let (vertex, fragment) = input.modules(device, name);
             Self::create_pipeline(
                 device,
                 name,
-                &vertex,
-                &fragment,
+                (&format!("{name}_vertex"), &vertex),
+                (&format!("{name}_fragment"), &fragment),
                 &layouts.globals,
                 data,
                 textured.then_some(&layouts.texture),
                 &[Some(target)],
-                shader,
             )
         };
 
@@ -1030,10 +976,7 @@ impl WgpuRendererCore {
             write_mask: wgpu::ColorWrites::ALL,
         };
 
-        let primitive = |input: PipelineShader<'_>| {
-            let old = input.0;
-            pipeline(input, old, &layouts.instances, false, color_target.clone())
-        };
+        let primitive = |input| pipeline(input, &layouts.instances, false, color_target.clone());
         let first = || (primitive(shader("quad")), primitive(shader("shadow")));
         let pending = [
             "path_tile",
@@ -1047,8 +990,8 @@ impl WgpuRendererCore {
         #[cfg(not(target_family = "wasm"))]
         let mut pending = pending;
         #[cfg(not(target_family = "wasm"))]
-        let (quads, shadows) = if shaders.set().is_some()
-            && !wgpu::InstanceFlags::default().contains(wgpu::InstanceFlags::DEBUG)
+        let (quads, shadows) = if !wgpu::InstanceFlags::default()
+            .contains(wgpu::InstanceFlags::DEBUG)
             && let Some(core) = device.as_core()
             && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
         {
@@ -1067,23 +1010,10 @@ impl WgpuRendererCore {
         let [path_tile, underline, monochrome, polychrome] = pending;
         let path_tiles = primitive(path_tile);
         let underlines = primitive(underline);
-        let mono_sprites = pipeline(
-            monochrome,
-            "mono_sprite",
-            &layouts.instances,
-            true,
-            color_target.clone(),
-        );
-        let poly_sprites = pipeline(
-            polychrome,
-            "poly_sprite",
-            &layouts.instances,
-            true,
-            color_target.clone(),
-        );
+        let mono_sprites = pipeline(monochrome, &layouts.instances, true, color_target.clone());
+        let poly_sprites = pipeline(polychrome, &layouts.instances, true, color_target.clone());
         let surfaces = pipeline(
             shader("surface"),
-            "surface",
             &layouts.surfaces,
             false,
             color_target.clone(),
@@ -1105,7 +1035,6 @@ impl WgpuRendererCore {
 
             pipeline(
                 shader("subpixel_sprite"),
-                "subpixel_sprite",
                 &layouts.instances,
                 true,
                 wgpu::ColorTargetState {
@@ -1350,7 +1279,7 @@ impl WgpuRendererCore {
         let dual_source_blending = context.supports_dual_source_blending();
         let bind_group_layouts =
             Self::create_bind_group_layouts(&device, uses_texture_instance_data);
-        let shaders = gpui::RenderShaders::current();
+        let shaders = gpui::RenderShaders::for_wgpu();
         let pipelines = Self::create_pipelines(
             &device,
             &shaders,
@@ -1522,7 +1451,7 @@ impl WgpuRendererCore {
         );
 
         if self.shaders.changed() {
-            let shaders = gpui::RenderShaders::current();
+            let shaders = gpui::RenderShaders::for_wgpu();
             self.reload_hdr_pipeline(&shaders)?;
             self.shaders = shaders;
             self.rebuild_pipelines(self.target_format, self.alpha_mode);
@@ -2943,6 +2872,7 @@ impl RenderingParameters {
 
 #[cfg(test)]
 mod tests {
+    use super::reference::*;
     use super::*;
     use gpui::{
         Background, BorderStyle, ColorSpace, ContentMask, CornerShapes, Corners, Edges, Hsla,
@@ -3237,14 +3167,12 @@ mod tests {
                 };
                 let vertex = format!("{primitive}_vertex");
                 let fragment = format!("{primitive}_fragment");
-                let candidate = shaders
-                    .wgsl(texture, &vertex)
-                    .with_context(|| format!("missing {variant} WGSL for {vertex}"))?;
+                let candidate = PipelineShader::from_set(&shaders, texture, primitive);
                 let mut reference: Option<Vec<u8>> = None;
-                for (name, code, vertex, fragment) in [
+                for (name, input, vertex, fragment) in [
                     (
                         "reference",
-                        source,
+                        PipelineShader::new(source, source),
                         format!("vs_{legacy}"),
                         format!("fs_{legacy}"),
                     ),
@@ -3253,10 +3181,7 @@ mod tests {
                     let resources = &mut r.core.resources;
                     let layouts = &resources.bind_group_layouts;
                     let device = &resources.device;
-                    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: Some(variant),
-                        source: wgpu::ShaderSource::Wgsl(code.into()),
-                    });
+                    let (vs, fs) = input.modules(device, variant);
                     let timed = hardware && case.timed();
                     let mut times = Vec::new();
                     for i in 0..if timed { 21 } else { 1 } {
@@ -3264,8 +3189,8 @@ mod tests {
                         let pipeline = WgpuRendererCore::create_pipeline(
                             device,
                             label,
-                            &vertex,
-                            &fragment,
+                            (&vertex, &vs),
+                            (&fragment, &fs),
                             &layouts.globals,
                             &layouts.instances,
                             textured.then_some(&layouts.texture),
@@ -3274,7 +3199,6 @@ mod tests {
                                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                                 write_mask: wgpu::ColorWrites::ALL,
                             })],
-                            &module,
                         );
                         if i > 0 {
                             times.push(start.elapsed().as_secs_f64() * 1e3);
@@ -3537,19 +3461,66 @@ mod tests {
         let invalid = "invalid wgsl";
         let wrong_stage = "@compute @workgroup_size(1) fn main() { discard; }";
         let valid = "@compute @workgroup_size(1) fn main() {}";
-        let mut shaders = [invalid, wrong_stage, valid]
-            .map(|code| ("test", Some(wgpu::ShaderSource::Wgsl(code.into()))));
+        let mut shaders = [
+            ("split", PipelineShader::new(invalid, wrong_stage)),
+            ("shared", PipelineShader::new(valid, valid)),
+        ];
         WgpuRendererCore::prepare_wgsl(
             &mut shaders,
             wgpu::Features::empty(),
             wgpu::DownlevelFlags::empty(),
         );
-        for ((_, source), expected) in shaders[..2].iter().zip([invalid, wrong_stage]) {
-            assert!(
-                matches!(source, Some(wgpu::ShaderSource::Wgsl(code)) if code.as_ref() == expected)
-            );
+        let [(_, split), (_, shared)] = shaders;
+        assert!(matches!(split.vertex, wgpu::ShaderSource::Wgsl(code) if code == invalid));
+        assert!(
+            matches!(split.fragment, Some(wgpu::ShaderSource::Wgsl(code)) if code == wrong_stage)
+        );
+        assert!(matches!(shared.vertex, wgpu::ShaderSource::Naga(_)));
+        assert!(shared.fragment.is_none());
+    }
+
+    #[test]
+    fn packed_wgsl_has_the_required_stages_on_both_transports() {
+        use gpui::RenderShaderVariant::{Storage, Webgl};
+        use naga::{AddressSpace, ShaderStage, valid::Capabilities};
+
+        let shaders = gpui::RenderShaders::for_wgpu();
+        let set = shaders.set().unwrap();
+        for variant in [Storage, Webgl] {
+            let mut modules = FxHashMap::default();
+            for &entry in variant.required() {
+                let source = set.wgsl(variant == Webgl, entry).unwrap();
+                let module = modules.entry(source).or_insert_with(|| {
+                    let caps = if entry.starts_with("subpixel_sprite_") {
+                        Capabilities::DUAL_SOURCE_BLENDING
+                    } else {
+                        Capabilities::empty()
+                    };
+                    validate_wgsl(source, caps)
+                });
+                let stage = if entry.ends_with("_vertex") {
+                    ShaderStage::Vertex
+                } else {
+                    ShaderStage::Fragment
+                };
+                assert!(
+                    module
+                        .entry_points
+                        .iter()
+                        .any(|ep| ep.name == entry && ep.stage == stage),
+                    "{variant:?} {entry}"
+                );
+                if variant == Webgl || entry.starts_with("hdr_output_") {
+                    assert!(
+                        module
+                            .global_variables
+                            .iter()
+                            .all(|(_, v)| !matches!(v.space, AddressSpace::Storage { .. })),
+                        "{entry} requires storage buffers"
+                    );
+                }
+            }
         }
-        assert!(matches!(shaders[2].1, Some(wgpu::ShaderSource::Naga(_))));
     }
 
     #[test]
@@ -3587,10 +3558,7 @@ mod tests {
 
     #[test]
     fn hdr_output_shader_is_valid_wgsl() {
-        validate_wgsl(
-            include_str!("hdr_output.wgsl"),
-            naga::valid::Capabilities::empty(),
-        );
+        validate_wgsl(HDR_OUTPUT_SHADER, naga::valid::Capabilities::empty());
     }
 
     #[test]
@@ -3631,7 +3599,7 @@ mod tests {
             VN_LAYER_SHADERS,
             BLUR_SHADERS,
             EFFECT_VERTEX_SHADER,
-            include_str!("hdr_output.wgsl"),
+            HDR_OUTPUT_SHADER,
         ] {
             let module = naga::front::wgsl::parse_str(source).expect("shader should parse");
             for (_, variable) in module.global_variables.iter() {
@@ -3644,11 +3612,12 @@ mod tests {
         assert_eq!(actual, BTreeSet::from(expected));
     }
 
-    fn validate_wgsl(source: &str, capabilities: naga::valid::Capabilities) {
+    fn validate_wgsl(source: &str, capabilities: naga::valid::Capabilities) -> naga::Module {
         let module = naga::front::wgsl::parse_str(source).expect("shader should parse");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
             .validate(&module)
             .expect("shader should validate");
+        module
     }
 
     #[test]

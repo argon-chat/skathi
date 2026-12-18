@@ -1,5 +1,74 @@
 use super::*;
-use windows::{Win32::Graphics::Direct3D::Fxc::D3DReflect, core::Interface};
+use std::{collections::BTreeSet, ffi::CString};
+use windows::{
+    Win32::Graphics::Direct3D::{
+        Fxc::{
+            D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile, D3DReflect,
+        },
+        ID3DInclude,
+    },
+    core::{Interface, PCSTR, s},
+};
+
+const ALPHA_CORRECTION: &str = include_str!("../reference/alpha_correction.hlsl");
+const PRIMITIVES: &str = include_str!("../reference/shaders.hlsl");
+const EFFECTS: &str = concat!(
+    "#define SK_CONTENT_FRAGMENT\n",
+    include_str!("../reference/effects.hlsl")
+);
+const FROST: &str = include_str!("../../../effects/frost.hlsl");
+const NOISE: &str = include_str!("../../../effects/noise.hlsl");
+const GLOW: &str = include_str!("../../../effects/glow.hlsl");
+
+pub(super) fn compile_module(module: ShaderModule) -> Result<(Vec<u8>, Vec<u8>)> {
+    if let ShaderModule::Effect(effect) = module {
+        let fragment = match effect {
+            EffectShader::Frost => FROST,
+            EffectShader::Noise => NOISE,
+            EffectShader::Glow => GLOW,
+        };
+        return Ok((
+            compile(EFFECTS, "effect_vertex", true)?,
+            compile(fragment, "effect_fragment", false)?,
+        ));
+    }
+    let prefix = module_name(module);
+    Ok((
+        compile(PRIMITIVES, &format!("{prefix}_vertex"), true)?,
+        compile(PRIMITIVES, &format!("{prefix}_fragment"), false)?,
+    ))
+}
+
+fn compile(source: &str, entry: &str, vertex: bool) -> Result<Vec<u8>> {
+    let source = source.replace("#include \"alpha_correction.hlsl\"", ALPHA_CORRECTION);
+    let entry = CString::new(entry).context("Shader entry contains a NUL byte")?;
+    let mut bytecode = None;
+    let mut diagnostic = None;
+    let result = unsafe {
+        D3DCompile(
+            source.as_ptr().cast(),
+            source.len(),
+            s!("gpui-d3d12"),
+            None,
+            None::<&ID3DInclude>,
+            PCSTR(entry.as_ptr().cast()),
+            if vertex { s!("vs_5_1") } else { s!("ps_5_1") },
+            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            0,
+            &mut bytecode,
+            Some(&mut diagnostic),
+        )
+    };
+    if let Err(error) = result {
+        bail!(
+            "Compiling D3D12 shader {}: {error}; {}",
+            entry.to_string_lossy(),
+            diagnostic.as_ref().map(blob_message).unwrap_or_default()
+        );
+    }
+    let bytecode = bytecode.context("D3DCompile returned no bytecode")?;
+    Ok(bytes(&bytecode).to_vec())
+}
 
 #[test]
 fn shader_binding_slots_match_serialized_root_signature() -> Result<()> {
@@ -124,130 +193,220 @@ fn modules() -> impl Iterator<Item = ShaderModule> {
         ShaderModule::PolychromeSprite,
         ShaderModule::VnLayer,
         ShaderModule::VnUnderlay,
+        ShaderModule::BackdropLinear,
     ]
     .into_iter()
     .chain(EffectShader::ALL.into_iter().map(ShaderModule::Effect))
 }
 
-fn contract(bytecode: &[u8], vertex: bool) -> Result<String> {
-    ensure!(
-        bytecode.starts_with(b"DXBC"),
-        "native D3D12 shader must contain DXBC bytecode"
-    );
-    let mut raw = std::ptr::null_mut();
-    unsafe {
-        D3DReflect(
-            bytecode.as_ptr().cast(),
-            bytecode.len(),
-            &ID3D12ShaderReflection::IID,
-            &mut raw,
-        )
-    }?;
-    let reflection = unsafe { ID3D12ShaderReflection::from_raw(raw) };
-    let mut description = D3D12_SHADER_DESC::default();
-    unsafe { reflection.GetDesc(&mut description) }?;
-    ensure!(
-        description.Version & 0xff == 0x51,
-        "native shader must target model 5.1: {:#x}",
-        description.Version
-    );
-    ensure!(
-        description.Version >> 16 == u32::from(vertex),
-        "native shader stage is incorrect"
-    );
-    let mut fields = vec![format!(
-        "version={} flags={}",
-        description.Version, description.Flags
-    )];
-    for index in 0..description.BoundResources {
-        let mut resource = D3D12_SHADER_INPUT_BIND_DESC::default();
-        unsafe { reflection.GetResourceBindingDesc(index, &mut resource) }?;
-        let name = unsafe { resource.Name.to_string() }?;
-        resource.Name = PCSTR::null();
-        fields.push(format!("resource {name}: {resource:?}"));
-    }
-    for (input, count) in [
-        (true, description.InputParameters),
-        (false, description.OutputParameters),
-    ] {
+fn contract(vertex: &[u8], fragment: &[u8]) -> Result<BTreeSet<String>> {
+    let mut fields = BTreeSet::new();
+    for (bytecode, is_vertex) in [(vertex, true), (fragment, false)] {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the blob is live through reflection, which returns an owned interface.
+        unsafe {
+            D3DReflect(
+                bytecode.as_ptr().cast(),
+                bytecode.len(),
+                &ID3D12ShaderReflection::IID,
+                &mut raw,
+            )
+        }?;
+        let reflection = unsafe { ID3D12ShaderReflection::from_raw(raw) };
+        let mut description = D3D12_SHADER_DESC::default();
+        unsafe { reflection.GetDesc(&mut description) }?;
+        ensure!(
+            description.Version == (u32::from(is_vertex) << 16) | 0x51,
+            "expected a shader model 5.1 stage, got {:#x}",
+            description.Version
+        );
+        // A texture can move between stages. Only the pipeline's external interface is fixed.
+        for index in 0..description.BoundResources {
+            let mut resource = D3D12_SHADER_INPUT_BIND_DESC::default();
+            unsafe { reflection.GetResourceBindingDesc(index, &mut resource) }?;
+            fields.insert(format!(
+                "binding {:?} {}:{} count={}",
+                resource.Type, resource.Space, resource.BindPoint, resource.BindCount
+            ));
+        }
+        let count = if is_vertex {
+            description.InputParameters
+        } else {
+            description.OutputParameters
+        };
         for index in 0..count {
             let mut parameter = D3D12_SIGNATURE_PARAMETER_DESC::default();
             unsafe {
-                if input {
+                if is_vertex {
                     reflection.GetInputParameterDesc(index, &mut parameter)
                 } else {
                     reflection.GetOutputParameterDesc(index, &mut parameter)
                 }
             }?;
-            let name = unsafe { parameter.SemanticName.to_string() }?;
+            let name = unsafe { parameter.SemanticName.to_string() }?.to_ascii_uppercase();
             parameter.SemanticName = PCSTR::null();
-            fields.push(format!("signature input={input} {name}: {parameter:?}"));
+            fields.insert(format!("signature input={is_vertex} {name}: {parameter:?}"));
+        }
+        for index in 0..description.ConstantBuffers {
+            let buffer = unsafe { reflection.GetConstantBufferByIndex(index) }
+                .context("shader constant buffer missing")?;
+            let mut desc = D3D12_SHADER_BUFFER_DESC::default();
+            unsafe { buffer.GetDesc(&mut desc) }?;
+            fields.insert(format!("buffer {:?} size={}", desc.Type, desc.Size));
         }
     }
-    for index in 0..description.ConstantBuffers {
-        let buffer = unsafe { reflection.GetConstantBufferByIndex(index) }
-            .context("shader constant buffer missing")?;
-        let mut buffer_description = D3D12_SHADER_BUFFER_DESC::default();
-        unsafe { buffer.GetDesc(&mut buffer_description) }?;
-        let name = unsafe { buffer_description.Name.to_string() }?;
-        fields.push(format!(
-            "buffer {name}: size={} type={:?} flags={}",
-            buffer_description.Size, buffer_description.Type, buffer_description.uFlags
-        ));
-        for index in 0..buffer_description.Variables {
-            let variable = unsafe { buffer.GetVariableByIndex(index) }
-                .context("shader constant variable missing")?;
-            let mut variable_description = D3D12_SHADER_VARIABLE_DESC::default();
-            unsafe { variable.GetDesc(&mut variable_description) }?;
-            let variable_name = unsafe { variable_description.Name.to_string() }?;
-            fields.push(format!("variable {name}/{variable_name}: offset={} size={} flags={} textures={}:{} samplers={}:{}",
-                variable_description.StartOffset, variable_description.Size, variable_description.uFlags,
-                variable_description.StartTexture, variable_description.TextureSize,
-                variable_description.StartSampler, variable_description.SamplerSize));
-        }
-    }
-    fields.sort();
-    Ok(fields.join("\n"))
+    Ok(fields)
 }
 
 #[test]
-fn embedded_shader_contracts_match_current_sm51_hlsl() -> Result<()> {
+fn packed_sm51_stages_match_the_reference_pipeline_interfaces() -> Result<()> {
+    let programs = Programs {
+        shaders: gpui::RenderShaders::for_d3d12(),
+        variant: gpui::RenderShaderVariant::Dxbc,
+    };
     for module in modules() {
         let (expected_vertex, expected_fragment) =
             compile_module(module).with_context(|| format!("reference D3D12 shader {module:?}"))?;
-        let (vertex, fragment) = embedded::module(module);
-        for (artifact, reference, is_vertex) in [
-            (vertex, expected_vertex.as_slice(), true),
-            (fragment, expected_fragment.as_slice(), false),
-        ] {
-            assert_eq!(
-                contract(artifact, is_vertex)?,
-                contract(reference, is_vertex)?,
-                "embedded {module:?} vertex={is_vertex} must preserve resource bindings, signatures and constant layouts"
-            );
-        }
+        let (vertex, fragment) = programs.module(module)?;
+        assert_eq!(
+            contract(vertex, fragment)?,
+            contract(&expected_vertex, &expected_fragment)?,
+            "packed {module:?}"
+        );
+    }
+    let hdr = include_str!("../reference/hdr_output.hlsl");
+    for (source, vs, ps) in [
+        (hdr, "hdr_output_vertex", "hdr_output_fragment"),
+        (EFFECTS, "effect_vertex", "punch_fragment"),
+        (EFFECTS, "effect_vertex", "content_fragment"),
+    ] {
+        assert_eq!(
+            contract(programs.stage(vs)?, programs.stage(ps)?)?,
+            contract(&compile(source, vs, true)?, &compile(source, ps, false)?)?,
+            "packed {ps}"
+        );
     }
     Ok(())
 }
 
 #[test]
-fn embedded_artifacts_track_current_sources_and_transitive_includes() -> Result<()> {
-    for (path, expected_hash) in embedded::INPUTS {
-        let source = std::fs::read(path).with_context(|| format!("shader build input {path}"))?;
-        let hash = source.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3)
-        });
-        assert_eq!(
-            hash, *expected_hash,
-            "embedded shader artifacts must be rebuilt after {path} changes"
+#[ignore = "startup benchmark, run separately in release on a D3D12 device"]
+fn native_renderer_startup_cost() -> Result<()> {
+    use gpui::RenderShaderVariant::{Dxbc, Dxil};
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    if gpui::RenderShaders::current().set().is_none() {
+        let start = Instant::now();
+        let _shaders = gpui::RenderShaders::for_d3d12();
+        eprintln!(
+            "D3D12 load set: {:.4} ms",
+            start.elapsed().as_secs_f64() * 1e3
         );
     }
-    assert!(
-        embedded::INPUTS
-            .iter()
-            .any(|(path, _)| path.ends_with("alpha_correction.hlsl")),
-        "transitive shader includes must participate in rebuild tracking"
-    );
+    let device = super::super::device::Device::new()?;
+    let root = create_root_signature(&device.device)?;
+    let mut programs = Programs::new(&device.device);
+    let reference = WARM_MODULES
+        .iter()
+        .map(|&(module, _)| compile_module(module))
+        .collect::<Result<Vec<_>>>()?;
+    let variants = [
+        ("reference", None),
+        ("dxbc", Some(Dxbc)),
+        ("dxil", Some(Dxil)),
+    ];
+    let count = if programs.variant == Dxil { 3 } else { 2 };
+    let mut samples: [Vec<f64>; 3] = Default::default();
+    // Prime the driver cache, then rotate the first format across rounds.
+    for round in 0..=30 {
+        for offset in 0..count {
+            let i = (round + offset) % count;
+            let (_, variant) = variants[i];
+            if let Some(variant) = variant {
+                programs.variant = variant;
+            }
+            let mut states = Vec::with_capacity(WARM_MODULES.len());
+            let start = Instant::now();
+            for ((module, sample_count), (vs, ps)) in WARM_MODULES.into_iter().zip(&reference) {
+                let (vertex, fragment) = if variant.is_some() {
+                    programs.module(module)?
+                } else {
+                    (vs.as_slice(), ps.as_slice())
+                };
+                states.push(create_pipeline(
+                    &device.device,
+                    &root,
+                    vertex,
+                    fragment,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    sample_count,
+                    module_blend(module),
+                )?);
+            }
+            if round > 0 {
+                samples[i].push(start.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+    }
+    for ((label, _), times) in variants.into_iter().zip(samples).take(count) {
+        gpui::shader_fixture::report(
+            &format!("D3D12 {label} {} pipelines", WARM_MODULES.len()),
+            times,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native D3D12 adapter"]
+fn native_all_packed_programs_link_on_supported_shader_models() -> Result<()> {
+    use gpui::RenderShaderVariant::{Dxbc, Dxil};
+    let device = super::super::device::Device::new()?;
+    let format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    for variant in [Dxbc, Dxil] {
+        let mut pipelines = Pipelines::new(&device.device)?;
+        if variant == Dxil && pipelines.variant() != Dxil {
+            continue;
+        }
+        pipelines.programs.variant = variant;
+        for module in modules() {
+            pipelines
+                .pipeline(module, format, 1)
+                .with_context(|| format!("{variant:?} {module:?}"))?;
+        }
+        for id in [gpui::effect_id::PUNCH, gpui::effect_id::CONTENT] {
+            pipelines.effect(id, format, 1)?.context("missing effect")?;
+        }
+        pipelines.vn_plus_lighter(format)?;
+        pipelines.hdr_output(HISTORY_FORMAT)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native D3D12 adapter and reloads the process renderer set"]
+fn native_renderer_reload_replaces_cached_and_pending_pipelines() -> Result<()> {
+    let device = super::super::device::Device::new()?;
+    let format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    let mut cached = Pipelines::new(&device.device)?;
+    cached.pipeline(ShaderModule::Quad, format, 1)?;
+    let mut pending = Pipelines::new(&device.device)?;
+    pending.prewarm(format);
+    // Reload identical bytes from a distinct allocation so concurrent test images stay valid.
+    let replacement = gpui::shader_fixture::shader_set("d3d12")?;
+    let vertex = replacement
+        .module(cached.variant(), "effect_vertex")
+        .context("missing effect_vertex")?
+        .as_ptr();
+    assert_ne!(cached.programs.stage("effect_vertex")?.as_ptr(), vertex);
+    gpui::reload_render_shaders(replacement)?;
+    for pipelines in [&mut cached, &mut pending] {
+        let prior = pipelines.warmed.clone();
+        pipelines.refresh_shaders();
+        assert!(pipelines.cache.is_empty());
+        assert!(!Arc::ptr_eq(&prior, &pipelines.warmed));
+        assert_eq!(pipelines.programs.stage("effect_vertex")?.as_ptr(), vertex);
+        pipelines.pipeline(ShaderModule::Quad, format, 1)?;
+    }
     Ok(())
 }
 

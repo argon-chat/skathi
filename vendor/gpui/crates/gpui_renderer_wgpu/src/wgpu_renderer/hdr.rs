@@ -11,8 +11,6 @@ use gpui::HdrOutput;
 /// The surface and scene format of an HDR window.
 pub(super) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-const HDR_OUTPUT_SHADER: &str = include_str!("../hdr_output.wgsl");
-
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct HdrParams {
@@ -51,16 +49,16 @@ impl HdrState {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         shaders: &gpui::RenderShaders,
-        texture: bool,
     ) -> Result<wgpu::RenderPipeline> {
         capture_validation(device, || {
-            let mut modules = ShaderModules::new(device, shaders, texture);
+            // The fullscreen HDR pass uses no instance data on either transport.
+            let mut modules = ShaderModules::new(device, shaders);
             render_pipeline(
                 device,
                 "hdr_output",
                 &pipeline_layout(device, "hdr_output_layout", &[layout]),
-                &modules.stage("hdr_output_vertex", "vs_hdr_output", HDR_OUTPUT_SHADER),
-                &modules.stage("hdr_output_fragment", "fs_hdr_output", HDR_OUTPUT_SHADER),
+                &modules.stage("hdr_output_vertex"),
+                &modules.stage("hdr_output_fragment"),
                 HDR_FORMAT,
                 None,
             )
@@ -71,7 +69,6 @@ impl HdrState {
         device: &wgpu::Device,
         output: HdrOutput,
         shaders: &gpui::RenderShaders,
-        texture: bool,
     ) -> Result<Self> {
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -99,7 +96,7 @@ impl HdrState {
                 },
             ],
         });
-        let pipeline = Self::pipeline(device, &layout, shaders, texture)?;
+        let pipeline = Self::pipeline(device, &layout, shaders)?;
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hdr_output_params"),
             size: size_of::<HdrParams>() as u64,
@@ -119,12 +116,7 @@ impl HdrState {
 impl WgpuRendererCore {
     pub(super) fn reload_hdr_pipeline(&mut self, shaders: &gpui::RenderShaders) -> Result<()> {
         if let Some(state) = self.hdr.as_mut() {
-            state.pipeline = HdrState::pipeline(
-                &self.resources.device,
-                &state.layout,
-                shaders,
-                self.uses_texture_instance_data,
-            )?;
+            state.pipeline = HdrState::pipeline(&self.resources.device, &state.layout, shaders)?;
         }
         Ok(())
     }
@@ -145,12 +137,7 @@ impl WgpuRendererCore {
             _ => {}
         }
         self.hdr = match output {
-            Some(output) => match HdrState::new(
-                &self.resources.device,
-                output,
-                &self.shaders,
-                self.uses_texture_instance_data,
-            ) {
+            Some(output) => match HdrState::new(&self.resources.device, output, &self.shaders) {
                 Ok(state) => Some(Box::new(state)),
                 Err(error) => {
                     log::error!("HDR output is unavailable: {error:#}");

@@ -130,7 +130,7 @@
 //! rustflags = ["-C", "target-feature=+crt-static"]
 //! ```
 //!
-//! On macOS (arm64) it needs Xcode with its Metal toolchain (or the `runtime-shaders` feature) and
+//! On macOS (arm64) it needs the Xcode command line tools and
 //! `MACOSX_DEPLOYMENT_TARGET=13.0` or later. On Linux (x86_64), clang and the development
 //! packages of Wayland, xkbcommon, fontconfig and ALSA.
 //!
@@ -170,8 +170,8 @@
 //! On by default: `prod` (runs a payload; off, the host boots the dev output named by `SK_DIST`),
 //! `types` (native module declarations, with specta), `audio` (Web Audio), `storages` (localStorage, cookies and secrets on disk), `clipboard`,
 //! `indexeddb` and `webgpu`. Off: `battery` (the Battery Status API),
-//! `no-devtools` (compiles out the devtools protocol and the inspector) and `runtime-shaders`
-//! (macOS: compile the Metal shaders at startup).
+//! `no-devtools` (compiles out the devtools protocol and the inspector).
+//! The `runtime-shaders` feature is retained for compatibility. Renderer shaders are precompiled.
 //!
 //! # License
 //!
@@ -186,11 +186,11 @@ pub use sk_app::embed::serde;
 pub use sk_app::embed::DynamicRangeLimit;
 pub use sk_app::embed::TextRendering;
 pub use sk_app::embed::{
-    bytes, encrypt_local_storage_at, surface, Builder, Bytes, Call, Caller, D3D11Device,
-    D3D12Device, D3D12Fence, Declared, EmitError, Error, Exit, Function, Handle, Handler,
-    HostContext, HostCookie, HostFile, IntoModule, Job, Module, NativeBuffer, Reply, SameSite,
-    SharedTexture, SurfaceError, SurfaceEvent, SurfaceHandle, SurfaceInfo, SurfaceStats,
-    SurfaceWatch, Task, Typed,
+    bytes, encrypt_local_storage_at, reload_render_shaders, set_render_shaders, surface, Builder,
+    Bytes, Call, Caller, D3D11Device, D3D12Device, D3D12Fence, Declared, EmitError, Error, Exit,
+    Function, Handle, Handler, HostContext, HostCookie, HostFile, IntoModule, Job, Module,
+    NativeBuffer, Reply, SameSite, SharedTexture, SurfaceError, SurfaceEvent, SurfaceHandle,
+    SurfaceInfo, SurfaceStats, SurfaceWatch, Task, Typed,
 };
 pub use sk_app::embed::{
     isolate_partition, isolate_partitions, IsolateCookies, IsolateLocal, IsolatePartition,

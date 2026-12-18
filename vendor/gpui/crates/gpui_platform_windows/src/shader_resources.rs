@@ -23,8 +23,7 @@ pub(crate) enum ShaderModule {
     MonochromeSprite,
     SubpixelSprite,
     PolychromeSprite,
-    /// vue-native fork: an isolated layer's composite through its clip
-    /// shape (`vn_layer_*` in shaders.hlsl).
+    /// An isolated layer's composite through its clip shape.
     VnLayer,
     /// vue-native fork: an underlay source drawn under a backdrop snapshot
     /// (`vn_underlay_*`); the D3D12 renderer's only, D3D11 composites none.
@@ -32,10 +31,7 @@ pub(crate) enum ShaderModule {
     /// vue-native fork: a backdrop snapshot as linear light (`backdrop_linear_*`),
     /// for `gpui::BackdropEncoding::Linear`; the D3D12 renderer's only.
     BackdropLinear,
-    /// A `--shading` effect. Its two halves come from two different files:
-    /// the shared engine vertex stage from `src/effects.hlsl`, the
-    /// per-effect fragment stage from the checked-in slangc output under
-    /// `effects/`.
+    /// A built-in `--shading` effect sharing the renderer's effect vertex stage.
     Effect(EffectShader),
 }
 
@@ -43,10 +39,11 @@ pub(crate) enum ShaderModule {
 /// contract between this table, `gpui::effect_id` and the CSS registry in
 /// `crates/sk-effects` — all three have to agree.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+#[repr(u32)]
 pub(crate) enum EffectShader {
-    Frost,
-    Noise,
-    Glow,
+    Frost = gpui::effect_id::FROST,
+    Noise = gpui::effect_id::NOISE,
+    Glow = gpui::effect_id::GLOW,
 }
 
 impl EffectShader {
@@ -100,8 +97,7 @@ fn compile_error(result: windows::core::Result<()>, error_blob: Option<ID3DBlob>
 /// Compiles HLSL source at runtime; `name` is what fxc's messages call it.
 ///
 /// `entry` and `target` must be NUL-terminated. Optimisation follows the
-/// build profile: a debug build keeps the shader debuggable (and matches
-/// what the built-in hot-reload path does), a release build optimises.
+/// build profile: a debug build keeps the shader debuggable, a release build optimises.
 ///
 /// `#line` directives in the generated HLSL name the author's `.slang`, so
 /// an fxc diagnostic here points at their source, not at Slang's output.

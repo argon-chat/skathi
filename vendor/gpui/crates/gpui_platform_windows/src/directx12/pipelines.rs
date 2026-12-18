@@ -1,10 +1,7 @@
 mod shader_bindings;
 
 use self::shader_bindings as slot;
-#[cfg(test)]
-use std::ffi::CString;
 use std::{
-    borrow::Cow,
     mem::ManuallyDrop,
     sync::{
         Arc, Weak,
@@ -15,6 +12,7 @@ use std::{
 
 use parking_lot::Mutex;
 
+use crate::shader_resources::{EffectShader, ShaderModule};
 use anyhow::{Context as _, Result, bail, ensure};
 use windows::Win32::Graphics::{
     Direct3D::ID3DBlob,
@@ -23,16 +21,6 @@ use windows::Win32::Graphics::{
         DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
     },
 };
-#[cfg(test)]
-use windows::{
-    Win32::Graphics::Direct3D::{
-        Fxc::{D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile},
-        ID3DInclude,
-    },
-    core::{PCSTR, s},
-};
-
-use crate::shader_resources::{self, EffectShader, ShaderModule};
 
 pub(super) const ROOT_GLOBALS: u32 = 0;
 pub(super) const ROOT_BATCH: u32 = 1;
@@ -49,24 +37,6 @@ pub(super) const ROOT_EFFECT_COLORS: u32 = 9;
 pub(super) const TABLE_TEXTURES: usize = 5;
 /// `[SkHistory]` state textures.
 pub(super) const HISTORY_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
-
-#[cfg(test)]
-const ALPHA_CORRECTION: &str = include_str!("../alpha_correction.hlsl");
-#[cfg(test)]
-const PRIMITIVES: &str = include_str!("../shaders.hlsl");
-#[cfg(test)]
-const EFFECT_VERTEX: &str = include_str!("../effects.hlsl");
-#[cfg(test)]
-const FROST: &str = include_str!(concat!(env!("GPUI_D3D12_EFFECTS_HLSL_DIR"), "/frost.hlsl"));
-#[cfg(test)]
-const NOISE: &str = include_str!(concat!(env!("GPUI_D3D12_EFFECTS_HLSL_DIR"), "/noise.hlsl"));
-#[cfg(test)]
-const GLOW: &str = include_str!(concat!(env!("GPUI_D3D12_EFFECTS_HLSL_DIR"), "/glow.hlsl"));
-
-mod embedded {
-    use super::{EffectShader, ShaderModule};
-    include!(concat!(env!("OUT_DIR"), "/native_dx12_shaders.rs"));
-}
 
 struct CachedPipeline {
     key: PipelineKey,
@@ -85,7 +55,7 @@ enum PipelineKind {
     Primitive(ShaderModule),
     /// vue-native: an app effect, by [`AppFragment::id`].
     AppEffect(u64),
-    /// vue-native: `gpui::effect_id::PUNCH` — erases its quad (see [`PUNCH_FRAGMENT`]).
+    /// Erases the quad with destination-out blending.
     Punch,
     /// vue-native: `gpui::effect_id::CONTENT` — an effect layer's content as it is.
     Content,
@@ -116,126 +86,8 @@ struct AppWarm {
     fragments: Vec<Weak<AppFragment>>,
 }
 
-/// vue-native: the fragment stage of the punch. It shares the effects' vertex
-/// stage and instance buffer and writes only a coverage; the pipeline's blend
-/// ([`Blend::DestinationOut`]) multiplies what is in the target by one minus
-/// it, so the quad's rounded rect, inside its content mask, becomes
-/// transparent. The structs repeat `effects.hlsl`'s (the stride must match).
-const PUNCH_FRAGMENT: &str = r#"
-struct Bounds { float2 origin; float2 size; };
-struct Corners { float top_left; float top_right; float bottom_right; float bottom_left; };
-struct EffectQuad {
-    uint order;
-    uint effect_id;
-    Bounds bounds;
-    Bounds content_mask;
-    Corners content_mask_radii;
-    uint4 content_mask_shapes;
-    Corners corner_radii;
-    float params[32];
-    float opacity;
-    float time;
-    float bleed;
-    float backdrop_blur_radius;
-    float scale;
-    uint flags;
-    uint4 corner_shapes;
-    float backdrop_reach;
-    uint pad;
-};
-StructuredBuffer<EffectQuad> effect_quads: register(t1);
-
-float rounded_distance(float2 position, Bounds bounds, Corners radii) {
-    float2 half_size = bounds.size * 0.5;
-    float2 center = bounds.origin + half_size;
-    float2 p = position - center;
-    float radius = p.x < 0.0
-        ? (p.y < 0.0 ? radii.top_left : radii.bottom_left)
-        : (p.y < 0.0 ? radii.top_right : radii.bottom_right);
-    radius = min(radius, min(half_size.x, half_size.y));
-    float2 q = abs(p) - half_size + radius;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
-}
-
-float4 punch_fragment(nointerpolation uint effect_quad_id: TEXCOORD0, float4 position: SV_Position) : SV_Target {
-    EffectQuad quad = effect_quads[effect_quad_id];
-    float inside = saturate(0.5 - rounded_distance(position.xy, quad.bounds, quad.corner_radii));
-    float unmasked = saturate(0.5 - rounded_distance(position.xy, quad.content_mask, quad.content_mask_radii));
-    return float4(0.0, 0.0, 0.0, inside * unmasked * quad.opacity);
-}
-"#;
-
-/// vue-native: the fragment stage of `gpui::effect_id::CONTENT`, in the
-/// effects' vertex source.
-const CONTENT_FRAGMENT: &str = concat!(
-    "#define SK_CONTENT_FRAGMENT\n",
-    include_str!("../effects.hlsl")
-);
-
-/// vue-native: compiles [`PUNCH_FRAGMENT`]. At first use, like an app's own
-/// effect: it is needed only by a window that shows an `<iframe>`.
-fn compile_punch() -> Result<Vec<u8>> {
-    compile_fragment(PUNCH_FRAGMENT, c"gpui-d3d12-punch", c"punch_fragment")
-}
-
-/// vue-native: compiles [`CONTENT_FRAGMENT`], at the first effect layer.
-fn compile_content() -> Result<Vec<u8>> {
-    compile_fragment(CONTENT_FRAGMENT, c"gpui-d3d12-content", c"content_fragment")
-}
-
-/// vue-native: compiles `HDR_OUTPUT_HLSL`, the first time a window outputs HDR.
-fn compile_hdr_output() -> Result<(Vec<u8>, Vec<u8>)> {
-    let source = include_str!("../hdr_output.hlsl");
-    let stage = |entry: &str, target: &str| -> Result<Vec<u8>> {
-        let blob = shader_resources::compile_hlsl_source(source, "hdr_output.hlsl", entry, target)?;
-        Ok(bytes(&blob).to_vec())
-    };
-    Ok((
-        stage("hdr_output_vertex\0", "vs_5_1\0")?,
-        stage("hdr_output_fragment\0", "ps_5_1\0")?,
-    ))
-}
-
-fn compile_fragment(
-    source: &str,
-    name: &std::ffi::CStr,
-    entry: &std::ffi::CStr,
-) -> Result<Vec<u8>> {
-    use windows::Win32::Graphics::Direct3D::{
-        Fxc::{D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile},
-        ID3DInclude,
-    };
-    use windows::core::{PCSTR, s};
-    let mut bytecode = None;
-    let mut diagnostic = None;
-    let result = unsafe {
-        D3DCompile(
-            source.as_ptr().cast(),
-            source.len(),
-            PCSTR(name.as_ptr().cast()),
-            None,
-            None::<&ID3DInclude>,
-            PCSTR(entry.as_ptr().cast()),
-            s!("ps_5_1"),
-            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut bytecode,
-            Some(&mut diagnostic),
-        )
-    };
-    if let Err(error) = result {
-        bail!(
-            "Compiling the D3D12 shader {}: {error}; {}",
-            entry.to_string_lossy(),
-            diagnostic.as_ref().map(blob_message).unwrap_or_default()
-        );
-    }
-    let bytecode = bytecode.context("D3DCompile returned no bytecode")?;
-    Ok(bytes(&bytecode).to_vec())
-}
-
-fn module_name(module: ShaderModule) -> Option<&'static str> {
-    Some(match module {
+fn module_name(module: ShaderModule) -> &'static str {
+    match module {
         ShaderModule::Quad => "quad",
         ShaderModule::Shadow => "shadow",
         ShaderModule::BlurDownsample => "blur_downsample",
@@ -249,8 +101,8 @@ fn module_name(module: ShaderModule) -> Option<&'static str> {
         ShaderModule::VnLayer => "vn_layer",
         ShaderModule::VnUnderlay => "vn_underlay",
         ShaderModule::BackdropLinear => "backdrop_linear",
-        ShaderModule::Effect(_) => return None,
-    })
+        ShaderModule::Effect(effect) => gpui::effect_id::NAMES[effect as usize],
+    }
 }
 
 #[derive(Clone)]
@@ -278,19 +130,47 @@ impl Programs {
             gpui::RenderShaderVariant::Dxbc
         };
         Self {
-            shaders: gpui::RenderShaders::current(),
+            shaders: gpui::RenderShaders::for_d3d12(),
             variant,
         }
     }
 
-    fn program(&self, name: &str) -> Option<(&[u8], &[u8])> {
-        self.shaders.set()?.stages(self.variant, name)
+    fn stage(&self, entry: &str) -> Result<&[u8]> {
+        self.shaders
+            .set()
+            .and_then(|set| set.module(self.variant, entry))
+            .with_context(|| {
+                format!(
+                    "missing D3D12 {:?} shader {entry}, rebuild the renderer set",
+                    self.variant
+                )
+            })
     }
 
-    fn module(&self, module: ShaderModule) -> (&[u8], &[u8]) {
-        module_name(module)
-            .and_then(|name| self.program(name))
-            .unwrap_or_else(|| embedded::module(module))
+    fn program(&self, name: &str) -> Result<(&[u8], &[u8])> {
+        Ok((
+            self.stage(&format!("{name}_vertex"))?,
+            self.stage(&format!("{name}_fragment"))?,
+        ))
+    }
+
+    fn app_vertex(&self) -> Result<&[u8]> {
+        // App fragments target SM 5.1. D3D12 rejects a pipeline mixing DXBC and DXIL.
+        self.shaders
+            .set()
+            .and_then(|set| set.module(gpui::RenderShaderVariant::Dxbc, "effect_vertex"))
+            .context("missing DXBC effect vertex shader, rebuild the renderer set")
+    }
+
+    fn module(&self, module: ShaderModule) -> Result<(&[u8], &[u8])> {
+        if let ShaderModule::Effect(effect) = module {
+            Ok((
+                self.stage("effect_vertex")?,
+                self.stage(gpui::effect_id::FRAGMENTS[effect as usize])?,
+            ))
+        } else {
+            self.program(module_name(module))
+        }
     }
 }
 
@@ -340,13 +220,15 @@ impl Pipelines {
         shaders: &gpui::RenderShaderSet,
         variant: Option<gpui::RenderShaderVariant>,
     ) -> Result<Vec<f64>> {
+        let reference;
         let (vertex, fragment) = if let Some(variant) = variant {
-            let name = module_name(module).context("expected a primitive shader")?;
+            let name = module_name(module);
             shaders
                 .stages(variant, name)
                 .with_context(|| format!("missing {name} shaders"))?
         } else {
-            embedded::module(module)
+            reference = tests::compile_module(module)?;
+            (reference.0.as_slice(), reference.1.as_slice())
         };
         let key = PipelineKey {
             kind: PipelineKind::Primitive(module),
@@ -381,10 +263,14 @@ impl Pipelines {
 
     pub(super) fn refresh_shaders(&mut self) {
         if self.programs.shaders.changed() {
-            self.programs.shaders = gpui::RenderShaders::current();
+            self.programs.shaders = gpui::RenderShaders::for_d3d12();
             self.cache.clear();
             // The previous warmup may still publish into its own queue.
             self.warmed = Arc::default();
+            let formats = std::mem::take(&mut self.app_warm.lock().formats);
+            for format in formats {
+                self.prewarm(format);
+            }
         }
     }
 
@@ -449,7 +335,7 @@ impl Pipelines {
                     let Some(warmed) = warmed.upgrade() else {
                         return;
                     };
-                    match create_app_effect(&device, &root, &fragment, format) {
+                    match create_app_effect(&device, &root, &programs, &fragment, format) {
                         Ok(pipeline) => warmed.lock().push(pipeline),
                         Err(error) => {
                             log::warn!("D3D12 app effect warmup stopped: {error:#}");
@@ -474,6 +360,7 @@ impl Pipelines {
         let warmed = Arc::downgrade(&self.warmed);
         let warm = Arc::downgrade(&self.app_warm);
         let made = self.app_fragments_made.clone();
+        let programs = self.programs.clone();
         self.app_warmup
             .start("dx12-effect-warmup", &self.app_effects, move |effect| {
                 let fragment = compile_app_effect(effect, &made)?;
@@ -487,10 +374,10 @@ impl Pipelines {
                 };
                 let mut pipelines = formats
                     .into_iter()
-                    .map(|format| create_app_effect(&device, &root, &fragment, format))
+                    .map(|format| create_app_effect(&device, &root, &programs, &fragment, format))
                     .collect::<Result<Vec<_>>>()?;
                 if fragment.history {
-                    pipelines.push(create_app_history(&device, &root, &fragment)?);
+                    pipelines.push(create_app_history(&device, &root, &programs, &fragment)?);
                 }
                 warmed.lock().extend(pipelines);
                 Ok(fragment)
@@ -594,6 +481,7 @@ impl Pipelines {
     fn sync_app_effect(&mut self, index: usize, format: DXGI_FORMAT) {
         let Self {
             device,
+            programs,
             root_signature,
             cache,
             warmed,
@@ -614,11 +502,17 @@ impl Pipelines {
             cache.push(create_app_effect(
                 device,
                 root_signature,
+                programs,
                 &fragment,
                 format,
             )?);
             if fragment.history {
-                cache.push(create_app_history(device, root_signature, &fragment)?);
+                cache.push(create_app_history(
+                    device,
+                    root_signature,
+                    programs,
+                    &fragment,
+                )?);
             }
             if gpui::app_effect_prewarmed(&effect.name) {
                 app_warm.lock().fragments.push(Arc::downgrade(&fragment));
@@ -672,42 +566,26 @@ impl Pipelines {
         let bytecode_started = self.timings.then(Instant::now);
         let (vertex, fragment, blend) = match key.kind {
             PipelineKind::Primitive(module) => {
-                let (vertex, fragment) = self.programs.module(module);
-                (
-                    Cow::Borrowed(vertex),
-                    Cow::Borrowed(fragment),
-                    module_blend(module),
-                )
+                let (vertex, fragment) = self.programs.module(module)?;
+                (vertex, fragment, module_blend(module))
             }
             PipelineKind::Punch => (
-                Cow::Borrowed(embedded::effect_vertex()),
-                Cow::Owned(compile_punch()?),
+                self.programs.stage("effect_vertex")?,
+                self.programs.stage("punch_fragment")?,
                 Blend::DestinationOut,
             ),
             PipelineKind::Content => (
-                Cow::Borrowed(embedded::effect_vertex()),
-                Cow::Owned(compile_content()?),
+                self.programs.stage("effect_vertex")?,
+                self.programs.stage("content_fragment")?,
                 Blend::Premultiplied,
             ),
             PipelineKind::VnPlusLighter => {
-                let (vertex, fragment) = self.programs.module(ShaderModule::VnLayer);
-                (
-                    Cow::Borrowed(vertex),
-                    Cow::Borrowed(fragment),
-                    Blend::PlusLighter,
-                )
+                let (vertex, fragment) = self.programs.module(ShaderModule::VnLayer)?;
+                (vertex, fragment, Blend::PlusLighter)
             }
             PipelineKind::HdrOutput => {
-                if let Some((vertex, fragment)) = self.programs.program("hdr_output") {
-                    (
-                        Cow::Borrowed(vertex),
-                        Cow::Borrowed(fragment),
-                        Blend::Replace,
-                    )
-                } else {
-                    let (vertex, fragment) = compile_hdr_output()?;
-                    (Cow::Owned(vertex), Cow::Owned(fragment), Blend::Replace)
-                }
+                let (vertex, fragment) = self.programs.program("hdr_output")?;
+                (vertex, fragment, Blend::Replace)
             }
             PipelineKind::AppEffect(id) | PipelineKind::AppHistory(id) => {
                 let fragment = self
@@ -719,11 +597,7 @@ impl Pipelines {
                     PipelineKind::AppHistory(_) => Blend::Replace,
                     _ => app_effect_blend(fragment.needs_backdrop),
                 };
-                (
-                    Cow::Borrowed(embedded::effect_vertex()),
-                    Cow::Borrowed(&fragment.bytecode[..]),
-                    blend,
-                )
+                (self.programs.app_vertex()?, &fragment.bytecode[..], blend)
             }
         };
         let bytecode_time = bytecode_started.map(|started| started.elapsed());
@@ -731,8 +605,8 @@ impl Pipelines {
         let state = create_pipeline(
             &self.device,
             &self.root_signature,
-            &vertex,
-            &fragment,
+            vertex,
+            fragment,
             key.format,
             key.samples,
             blend,
@@ -977,7 +851,7 @@ fn create_primitive(
     format: DXGI_FORMAT,
     samples: u32,
 ) -> Result<ID3D12PipelineState> {
-    let (vertex, fragment) = programs.module(module);
+    let (vertex, fragment) = programs.module(module)?;
     create_pipeline(
         device,
         root,
@@ -1005,13 +879,14 @@ fn compile_app_effect(effect: &gpui::AppEffect, made: &AtomicU64) -> Result<Arc<
 fn create_app_effect(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
+    programs: &Programs,
     fragment: &AppFragment,
     format: DXGI_FORMAT,
 ) -> Result<CachedPipeline> {
     let state = create_pipeline(
         device,
         root,
-        embedded::effect_vertex(),
+        programs.app_vertex()?,
         &fragment.bytecode,
         format,
         1,
@@ -1030,12 +905,13 @@ fn create_app_effect(
 fn create_app_history(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
+    programs: &Programs,
     fragment: &AppFragment,
 ) -> Result<CachedPipeline> {
     let state = create_pipeline(
         device,
         root,
-        embedded::effect_vertex(),
+        programs.app_vertex()?,
         &fragment.bytecode,
         HISTORY_FORMAT,
         1,
@@ -1103,58 +979,6 @@ fn create_pipeline(
         ManuallyDrop::drop(&mut description.pRootSignature);
     }
     result.context("Creating GPUI D3D12 graphics pipeline")
-}
-
-#[cfg(test)]
-fn compile_module(module: ShaderModule) -> Result<(Vec<u8>, Vec<u8>)> {
-    if let ShaderModule::Effect(effect) = module {
-        let fragment = match effect {
-            EffectShader::Frost => FROST,
-            EffectShader::Noise => NOISE,
-            EffectShader::Glow => GLOW,
-        };
-        return Ok((
-            compile(EFFECT_VERTEX, "effect_vertex", true)?,
-            compile(fragment, "effect_fragment", false)?,
-        ));
-    }
-    let prefix = module_name(module).context("missing primitive name")?;
-    Ok((
-        compile(PRIMITIVES, &format!("{prefix}_vertex"), true)?,
-        compile(PRIMITIVES, &format!("{prefix}_fragment"), false)?,
-    ))
-}
-
-#[cfg(test)]
-fn compile(source: &str, entry: &str, vertex: bool) -> Result<Vec<u8>> {
-    let source = source.replace("#include \"alpha_correction.hlsl\"", ALPHA_CORRECTION);
-    let entry = CString::new(entry).context("Shader entry contains a NUL byte")?;
-    let mut bytecode = None;
-    let mut diagnostic = None;
-    let result = unsafe {
-        D3DCompile(
-            source.as_ptr().cast(),
-            source.len(),
-            s!("gpui-d3d12"),
-            None,
-            None::<&ID3DInclude>,
-            PCSTR(entry.as_ptr().cast()),
-            if vertex { s!("vs_5_1") } else { s!("ps_5_1") },
-            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut bytecode,
-            Some(&mut diagnostic),
-        )
-    };
-    if let Err(error) = result {
-        bail!(
-            "Compiling D3D12 shader {}: {error}; {}",
-            entry.to_string_lossy(),
-            diagnostic.as_ref().map(blob_message).unwrap_or_default()
-        );
-    }
-    let bytecode = bytecode.context("D3DCompile returned no bytecode")?;
-    Ok(bytes(&bytecode).to_vec())
 }
 
 fn bytes(blob: &ID3DBlob) -> &[u8] {

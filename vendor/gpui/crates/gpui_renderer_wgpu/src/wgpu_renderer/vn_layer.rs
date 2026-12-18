@@ -8,7 +8,7 @@ use super::backdrop::{
     effects_advisory, pipeline_layout, render_pipeline,
 };
 use super::shader_bindings as slot;
-use super::{GroupDraw, InstanceBinding, VN_LAYER_SHADERS, WgpuRendererCore, continue_pass};
+use super::{GroupDraw, InstanceBinding, WgpuRendererCore, continue_pass};
 use anyhow::Result;
 use gpui::{Scene, VN_PRERENDER_SETS, VnLayer, VnTextBackground, vn_layer_flags};
 use std::{collections::HashMap, mem::size_of};
@@ -94,7 +94,7 @@ impl VnLayerState {
 
 impl WgpuRendererCore {
     /// The frame's layers, then their clip segments and text backgrounds, as
-    /// `shaders_vn_layer.wgsl` reads them. `None` when the frame has no layer
+    /// the layer shader reads them. `None` when the frame has no layer
     /// or the transport cannot carry them; every group then draws inline.
     pub(super) fn write_vn_layers(
         &mut self,
@@ -401,13 +401,13 @@ impl WgpuRendererCore {
                 wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
             };
             *slot = match capture_validation(&device, || {
-                let mut modules = ShaderModules::new(&device, &self.shaders, false);
+                let mut modules = ShaderModules::new(&device, &self.shaders);
                 render_pipeline(
                     &device,
                     "vn_layer",
                     &layout,
-                    &modules.stage("vn_layer_vertex", "vs_vn_layer", VN_LAYER_SHADERS),
-                    &modules.stage("vn_layer_fragment", "fs_vn_layer", VN_LAYER_SHADERS),
+                    &modules.stage("vn_layer_vertex"),
+                    &modules.stage("vn_layer_fragment"),
                     format,
                     Some(blend),
                 )

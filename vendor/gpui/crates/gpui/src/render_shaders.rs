@@ -1,4 +1,4 @@
-mod entries;
+pub(crate) mod entries;
 
 use crate::RENDER_SHADER_LAYOUT_HASH;
 use anyhow::{Context, Result, ensure};
@@ -48,7 +48,23 @@ struct Module {
 const HOOKS_VERSION: u32 = 1;
 
 impl RenderShaderVariant {
-    fn required(self) -> &'static [&'static str] {
+    /// The variant used by the host's default renderer.
+    pub const fn native() -> Self {
+        if cfg!(windows) {
+            Self::Dxil
+        } else if cfg!(target_os = "macos") {
+            Self::Macos
+        } else if cfg!(all(target_os = "ios", target_env = "sim")) {
+            Self::Simulator
+        } else if cfg!(target_os = "ios") {
+            Self::Ios
+        } else {
+            Self::Storage
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn required(self) -> &'static [&'static str] {
         use RenderShaderVariant::*;
         match self {
             Dxbc | Dxil => entries::HLSL,
@@ -70,6 +86,25 @@ pub struct RenderShaderSet {
 }
 
 impl RenderShaderSet {
+    /// Validates a complete set for the running host, including its fallback devices.
+    pub fn for_host(bytes: impl Into<Cow<'static, [u8]>>) -> Result<Self> {
+        Self::for_backend(bytes, RenderShaderVariant::native())
+    }
+
+    fn for_backend(
+        bytes: impl Into<Cow<'static, [u8]>>,
+        variant: RenderShaderVariant,
+    ) -> Result<Self> {
+        let set = Self::parse(bytes)?;
+        ensure!(
+            set.entries.contains_key(&variant)
+                && (variant != RenderShaderVariant::Dxil
+                    || set.entries.contains_key(&RenderShaderVariant::Dxbc)),
+            "incompatible renderer shader set, rebuild the complete set for this platform"
+        );
+        Ok(set)
+    }
+
     /// Validates a packed set. A static byte slice is used in place.
     pub fn parse(bytes: impl Into<Cow<'static, [u8]>>) -> Result<Self> {
         let bytes = bytes.into();
@@ -208,6 +243,15 @@ impl RenderShaderSet {
                     "missing {variant:?} entry point {name}, rebuild the renderer shader set"
                 );
             }
+            if matches!(variant, Macos | Ios | Simulator) {
+                // Each Metal pipeline looks up both functions in the vertex stage's library.
+                for &(vertex, fragment) in entries::METAL_PAIRS {
+                    ensure!(
+                        modules[vertex] == modules[fragment],
+                        "Metal stages {vertex} and {fragment} must share a library, rebuild the renderer shader set"
+                    );
+                }
+            }
             ensure!(
                 modules.contains_key("final_color_vertex")
                     == modules.contains_key("final_color_fragment"),
@@ -303,12 +347,12 @@ fn check_d3d(code: &[u8], variant: RenderShaderVariant, entry: &str) -> Result<(
     Ok(())
 }
 
-static SHADERS: OnceLock<RwLock<Option<Arc<RenderShaderSet>>>> = OnceLock::new();
+static SHADERS: OnceLock<RwLock<Arc<RenderShaderSet>>> = OnceLock::new();
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Installs a shader set before the first renderer is created.
 pub fn set_render_shaders(set: RenderShaderSet) -> Result<()> {
-    SHADERS.set(RwLock::new(Some(Arc::new(set)))).map_err(|_| {
+    SHADERS.set(RwLock::new(Arc::new(set))).map_err(|_| {
         anyhow::anyhow!("a renderer or shader set is already active, use reload_render_shaders")
     })
 }
@@ -319,16 +363,13 @@ pub fn reload_render_shaders(set: RenderShaderSet) -> Result<()> {
         .get()
         .context("install a renderer shader set before reloading it")?
         .write();
-    let old = current
-        .as_ref()
-        .context("install a renderer shader set before reloading it")?;
-    for variant in old.entries.keys() {
+    for variant in current.entries.keys() {
         ensure!(
             set.entries.contains_key(variant),
             "replacement renderer set lacks {variant:?} support"
         );
     }
-    *current = Some(Arc::new(set));
+    *current = Arc::new(set);
     GENERATION.fetch_add(1, Ordering::Release);
     Ok(())
 }
@@ -341,23 +382,97 @@ pub struct RenderShaders {
 }
 
 impl RenderShaders {
-    /// Takes a consistent snapshot, including the case of no installed set.
+    /// Takes a snapshot without installing a default set.
     pub fn current() -> Self {
-        let current = SHADERS
-            .get_or_init(|| {
-                #[cfg(any(test, feature = "test-support"))]
-                if let Ok(target) = std::env::var("SK_RENDER_TEST_SET") {
-                    return RwLock::new(Some(Arc::new(
-                        crate::shader_fixture::shader_set(&target).expect("renderer test set"),
-                    )));
-                }
-                RwLock::new(None)
-            })
-            .read();
+        let current = SHADERS.get().map(RwLock::read);
         Self {
             generation: GENERATION.load(Ordering::Acquire),
-            set: current.clone(),
+            set: current.as_deref().cloned(),
         }
+    }
+
+    fn for_backend(
+        variant: RenderShaderVariant,
+        cache: &'static OnceLock<Arc<RenderShaderSet>>,
+        bytes: &'static [u8],
+    ) -> Self {
+        let default = || {
+            cache
+                .get_or_init(|| {
+                    Arc::new(
+                        RenderShaderSet::for_backend(bytes, variant)
+                            .expect("bundled renderer shader set"),
+                    )
+                })
+                .clone()
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        if SHADERS.get().is_none()
+            && let Ok(target) = std::env::var("SK_RENDER_TEST_SET")
+        {
+            SHADERS.get_or_init(|| {
+                RwLock::new(Arc::new(
+                    crate::shader_fixture::shader_set(&target).expect("renderer test set"),
+                ))
+            });
+        }
+        // A headless wgpu renderer must not claim the native window renderer's slot.
+        if variant == RenderShaderVariant::native() {
+            SHADERS.get_or_init(|| RwLock::new(default()));
+        }
+        let mut snapshot = Self::current();
+        // Headless wgpu and a native renderer can share a process, but not a bytecode format.
+        if !snapshot
+            .set()
+            .is_some_and(|set| set.entries.contains_key(&variant))
+        {
+            snapshot.set = Some(default());
+        }
+        snapshot
+    }
+
+    /// The installed set or the default for wgpu's two transports.
+    pub fn for_wgpu() -> Self {
+        static DEFAULT: OnceLock<Arc<RenderShaderSet>> = OnceLock::new();
+        Self::for_backend(
+            RenderShaderVariant::Storage,
+            &DEFAULT,
+            sk_render_shaders::WGPU,
+        )
+    }
+
+    /// The installed set or the default D3D12 shaders.
+    #[cfg(any(windows, test))]
+    pub fn for_d3d12() -> Self {
+        static DEFAULT: OnceLock<Arc<RenderShaderSet>> = OnceLock::new();
+        Self::for_backend(
+            RenderShaderVariant::Dxil,
+            &DEFAULT,
+            sk_render_shaders::D3D12,
+        )
+    }
+
+    /// The installed set or the default libraries for this Apple target.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn for_metal() -> Self {
+        static DEFAULT: OnceLock<Arc<RenderShaderSet>> = OnceLock::new();
+        #[cfg(target_os = "macos")]
+        let bytes = sk_render_shaders::MACOS;
+        #[cfg(all(target_os = "ios", target_env = "sim"))]
+        let bytes = sk_render_shaders::IOS_SIMULATOR;
+        #[cfg(all(target_os = "ios", not(target_env = "sim")))]
+        let bytes = sk_render_shaders::IOS;
+        Self::for_backend(RenderShaderVariant::native(), &DEFAULT, bytes)
+    }
+
+    /// Selects the process renderer before the host opens its first window.
+    pub fn for_host() -> Self {
+        #[cfg(windows)]
+        return Self::for_d3d12();
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        return Self::for_metal();
+        #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
+        Self::for_wgpu()
     }
 
     /// Checks for a replacement without locking on unchanged frames.
@@ -434,6 +549,21 @@ mod tests {
     }
 
     #[test]
+    fn metal_rejects_split_pipelines_before_replacing_the_active_set() {
+        let mut bytes = fixture(|header| {
+            let entries = header["modules"][0]["entries"].as_array_mut().unwrap();
+            entries.retain(|name| name != "quad_fragment");
+            header["modules"].as_array_mut().unwrap().push(json!({
+                "variant": "macos", "entries": ["quad_fragment"], "blob": 1
+            }));
+            header["blobs"] = json!([4, 4]);
+        });
+        bytes.extend(b"MTLB");
+        let error = RenderShaderSet::parse(bytes).unwrap_err();
+        assert!(error.to_string().contains("quad_fragment"));
+    }
+
+    #[test]
     fn apple_libraries_cover_the_metal_stages_on_each_platform() {
         for (variant, bytes) in [(Macos, MACOS), (Ios, IOS), (Simulator, IOS_SIMULATOR)] {
             let set = RenderShaderSet::parse(bytes).unwrap();
@@ -455,6 +585,9 @@ mod tests {
         assert_eq!(directx.layout_hash(), web.layout_hash());
         assert_eq!(directx.hooks_version(), web.hooks_version());
         for variant in [Dxbc, Dxil] {
+            for entry in crate::effect_id::FRAGMENTS {
+                assert!(directx.module(variant, entry).unwrap().starts_with(b"DXBC"));
+            }
             let (vs, ps) = directx.stages(variant, "quad").unwrap();
             assert!(vs.starts_with(b"DXBC") && ps.starts_with(b"DXBC"));
             assert_ne!(vs, ps);
@@ -467,9 +600,47 @@ mod tests {
     }
 
     #[test]
+    fn only_a_complete_set_for_this_host_can_be_installed_by_an_embedder() {
+        let native = RenderShaderVariant::native();
+        for (variant, bytes) in [
+            (Dxil, D3D12),
+            (Storage, WGPU),
+            (Macos, MACOS),
+            (Ios, IOS),
+            (Simulator, IOS_SIMULATOR),
+        ] {
+            assert_eq!(RenderShaderSet::for_host(bytes).is_ok(), variant == native);
+        }
+    }
+
+    #[test]
     fn live_sets_keep_old_frames_and_reject_incomplete_replacements() {
+        if RenderShaderVariant::native() != Storage {
+            assert!(
+                RenderShaders::for_wgpu()
+                    .set()
+                    .unwrap()
+                    .wgsl(true, "quad_fragment")
+                    .is_some()
+            );
+            assert!(RenderShaders::current().set().is_none());
+        }
         set_render_shaders(RenderShaderSet::parse(D3D12).unwrap()).unwrap();
         let old = RenderShaders::current();
+        assert!(
+            RenderShaders::for_d3d12()
+                .set()
+                .unwrap()
+                .stages(Dxbc, "quad")
+                .is_some()
+        );
+        assert!(
+            RenderShaders::for_wgpu()
+                .set()
+                .unwrap()
+                .wgsl(false, "quad_vertex")
+                .is_some()
+        );
         assert!(!old.changed());
         assert!(set_render_shaders(RenderShaderSet::parse(WGPU).unwrap()).is_err());
         assert!(reload_render_shaders(RenderShaderSet::parse(WGPU).unwrap()).is_err());

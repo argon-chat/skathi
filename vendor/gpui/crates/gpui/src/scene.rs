@@ -297,9 +297,6 @@ pub struct VnTextBackground {
 /// A snapshot composite ([`vn_layer_flags::SNAPSHOT`]) samples the snapshot
 /// instead: each device pixel maps through `source_transform` into the
 /// capture's device space, where the snapshot covers `source_rect`.
-///
-/// Keep in sync with `struct VnLayer` in `gpui_platform_windows/src/shaders.hlsl`
-/// (60 words); the renderer uploads this vector as it is.
 #[derive(Default, Debug, Copy, Clone)]
 #[repr(C)]
 #[allow(missing_docs)]
@@ -368,10 +365,6 @@ pub mod vn_underlay_flags {
 /// backdrop snapshot of the window's own target composites it under the page's
 /// pixels (destination-over), within `bounds` rounded by `corner_radii` and cut
 /// by `clip`. Sources stack in paint order, the last painted on top.
-///
-/// Keep in sync with `struct VnUnderlay` in `gpui_platform_windows/src/shaders.hlsl`,
-/// `gpui_renderer_wgpu/src/shaders_backdrop.wgsl` and `gpui_platform_apple/src/shaders.metal`
-/// (32 words); renderers upload it as it is.
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
 #[allow(missing_docs)]
@@ -2904,11 +2897,7 @@ impl PrimitiveBatch {
     }
 }
 
-/// Keep the field order in sync with `struct Quad` in
-/// `gpui_platform_windows/src/shaders.hlsl` (85 words / 340 bytes) — the DirectX
-/// renderer uploads this straight into a `StructuredBuffer` and
-/// `StructureByteStride` is `size_of::<Quad>()`, so the Rust layout IS the
-/// shader layout.
+/// A rectangle uploaded directly to the renderer's instance buffer.
 #[derive(Default, Debug, Copy, Clone)]
 #[repr(C)]
 #[expect(missing_docs)]
@@ -3033,6 +3022,8 @@ impl From<BackdropBlurRect> for Primitive {
 /// it: this enum, the pipeline table in `gpui_platform_windows`, and the registry in
 /// `sk-effects`.
 pub mod effect_id {
+    pub use crate::render_shaders::entries::{FRAGMENTS, NAMES};
+
     /// `frost(strength, radius?, tint?)` — blurred backdrop + crystalline
     /// grain + rim highlight. Reads the backdrop.
     pub const FROST: u32 = 0;
@@ -3041,7 +3032,7 @@ pub mod effect_id {
     /// `glow(color?, radius, strength)` — soft halo around the border box.
     pub const GLOW: u32 = 2;
     /// How many built-in effects exist.
-    pub const COUNT: u32 = 3;
+    pub const COUNT: u32 = NAMES.len() as u32;
     /// vue-native: not an effect a stylesheet can name. An [`super::EffectQuad`]
     /// with this id ERASES what was painted under it — its rounded rect, cut
     /// by its content mask, becomes transparent — so a surface composited
@@ -3558,11 +3549,6 @@ pub struct EffectCrossFade {
 /// with a disc, so the element's own SDF is exactly the drawn quad's plus
 /// `bleed` — which is how the shader recovers one from the other with a single
 /// add instead of a second bounds pair.
-///
-/// Keep the field order in sync with `struct EffectQuad` in
-/// `gpui_platform_windows/src/effects.hlsl` and with `struct VnEffectQuad` in the
-/// generated wrapper (`scripts/shaders.ts`).
-/// 66 words / 264 bytes: the shaders' `float2` bounds align it to 8.
 #[derive(Debug, Copy, Clone, Default)]
 #[repr(C)]
 #[expect(missing_docs)]

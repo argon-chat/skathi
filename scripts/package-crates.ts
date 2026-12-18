@@ -48,6 +48,7 @@ function packageAll(): void {
   });
   const steps: { dir: string; only?: string }[] = [
     ...(values.vendor ? VENDOR : []),
+    { dir: ".", only: "sk-render-shaders" },
     { dir: "vendor/gpui" },
     { dir: "." },
   ];
@@ -75,7 +76,7 @@ function packageAll(): void {
   const done: Package[] = [];
   for (const step of steps) {
     const cwd = join(ROOT, step.dir);
-    const these = publishable(cwd, step.only);
+    const these = publishable(cwd, step.only).filter((p) => !done.some((other) => p.name === other.name));
     writePatch(done);
     const cmd = ["cargo", "package", ...these.flatMap((p) => ["-p", p.name])];
     cmd.push("--target-dir", out, "--config", patch, "--allow-dirty");

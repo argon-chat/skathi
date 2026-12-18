@@ -15,7 +15,7 @@ export interface Target {
   /** The last lines of the generated header: what the renderer adds to this fragment stage. */
   note: string;
   /** Refuses code the renderer's pipeline layout cannot run. */
-  check: (code: string, file: string) => void;
+  check: (code: string, file: string, entry?: string) => void;
 }
 
 const OWN_RESOURCES =
@@ -59,9 +59,9 @@ const METAL_BINDINGS: Array<[at: string, name: string, what: string]> = [
   ["sampler(2)", "sk_repeat_sampler", "repeat"],
 ];
 
-function checkMetal(code: string, file: string): void {
-  const entry = new RegExp(`\\[\\[fragment\\]\\]\\s+\\w+\\s+${ENTRY}\\s*\\(([^{]*)\\)\\s*\\{`).exec(code);
-  if (!entry) throw new SchemaError(`${basename(file)}: the Metal output has no \`[[fragment]] ${ENTRY}\``);
+function checkMetal(code: string, file: string, name = ENTRY): void {
+  const entry = new RegExp(`\\[\\[fragment\\]\\]\\s+\\w+\\s+${name}\\s*\\(([^{]*)\\)\\s*\\{`).exec(code);
+  if (!entry) throw new SchemaError(`${basename(file)}: the Metal output has no \`[[fragment]] ${name}\``);
   if (!/\[\[flat\]\]\s+uint\s+sk_id_\d+\s+\[\[user\(TEXCOORD\)\]\]/.test(code)) {
     throw new SchemaError(`${basename(file)}: the Metal stage_in is not \`[[flat]] uint sk_id [[user(TEXCOORD)]]\``);
   }

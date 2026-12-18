@@ -355,9 +355,6 @@ pub fn shader_cache_dir() -> Option<PathBuf> {
     SHADER_CACHE_DIR.lock().clone()
 }
 
-/// The built-ins: ready without a warmup, or warmed with the renderer's backdrop.
-const BUILTIN_EFFECT_NAMES: [&str; 3] = ["frost", "noise", "glow"];
-
 /// [`app_effects`], without settling them before the host had its chance to [`set_app_effects`].
 fn app_effects_if_settled() -> Option<Arc<AppEffects>> {
     let settled = INSTALLED.lock().read || app_effects_dir().is_some();
@@ -569,7 +566,7 @@ impl<P: Send + 'static> AppEffectWarmup<P> {
         self.started = Some(generation);
         if let AppEffectsPrewarm::Only(names) = &prewarm {
             for name in names {
-                let known = BUILTIN_EFFECT_NAMES.contains(&name.as_str())
+                let known = crate::effect_id::NAMES.contains(&name.as_str())
                     || app.effects().iter().any(|effect| effect.name == *name);
                 if !known {
                     advisory(

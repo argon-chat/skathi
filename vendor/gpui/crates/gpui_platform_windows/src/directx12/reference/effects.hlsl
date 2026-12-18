@@ -131,4 +131,11 @@ float4 content_fragment(nointerpolation uint effect_quad_id: TEXCOORD0, float4 p
     float4 content = sk_content.SampleLevel(clamp_sampler, position.xy / global_viewport_size, 0.0);
     return content * (quad.opacity * unmasked);
 }
+
+float4 punch_fragment(nointerpolation uint effect_quad_id: TEXCOORD0, float4 position: SV_Position) : SV_Target {
+    EffectQuad quad = effect_quads[effect_quad_id];
+    float inside = saturate(0.5 - content_mask_distance(position.xy, quad.bounds, quad.corner_radii));
+    float unmasked = saturate(0.5 - content_mask_distance(position.xy, quad.content_mask, quad.content_mask_radii));
+    return float4(0.0, 0.0, 0.0, inside * unmasked * quad.opacity);
+}
 #endif

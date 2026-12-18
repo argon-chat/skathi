@@ -33,11 +33,6 @@ runs:
       with:
         targets: ${{ inputs.target }}
 
-    - if: runner.os == 'macOS'
-      name: Metal toolchain
-      shell: bash
-      run: xcrun -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
-
     # A hosted Ubuntu image has ~14 GB free; the toolchains nothing here uses take ~25 GB more.
     - if: runner.os == 'Linux' && runner.environment == 'github-hosted'
       name: Free disk space

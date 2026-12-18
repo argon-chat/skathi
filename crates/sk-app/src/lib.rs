@@ -1159,6 +1159,7 @@ pub(crate) fn run_embedded() {
 fn run_app() {
     // Before anything gpui does, so the renderer's boot messages are visible.
     install_logger();
+    gpui::RenderShaders::for_host();
     if !sk_desktop::args::process().host.devtools {
         notifications::initialize();
     }

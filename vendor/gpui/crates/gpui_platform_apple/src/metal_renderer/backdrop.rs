@@ -23,15 +23,6 @@ use objc2_metal::{
 };
 use std::{mem, ops::Range, ptr};
 
-include!(concat!(env!("OUT_DIR"), "/builtin_effects.rs"));
-
-const _: () = {
-    assert!(BUILTIN_EFFECT_COUNT == effect_id::COUNT as usize);
-    assert!(effect_id::FROST == 0);
-    assert!(effect_id::NOISE == 1);
-    assert!(effect_id::GLOW == 2);
-};
-
 const BLUR_TEXTURE_LEVELS: usize = MAX_BACKDROP_BLUR_KERNEL_LEVELS as usize;
 
 /// Frames the scratch targets may sit unused before release, as on D3D12:
@@ -150,7 +141,7 @@ pub(super) struct MetalBackdrop {
     vn_underlay: Pipeline,
     /// The built-ins, indexed by `EffectQuad::effect_id`. A hole keeps the
     /// numbering when one failed to build.
-    effects: Vec<Option<Pipeline>>,
+    effects: [Option<Pipeline>; effect_id::COUNT as usize],
     /// The app's own, `effect_id::COUNT` on.
     app_effects: gpui::AppEffectPipelines<AppEffectPipeline>,
     app_warmup: gpui::AppEffectWarmup<AppEffectPipeline>,
@@ -1041,7 +1032,7 @@ impl MetalBackdrop {
 
         let effect_library = shaders.library(device, "effect_vertex")?;
         let effect_vertex = function(&effect_library, "effect_vertex")?;
-        let effects = build_builtin_effect_pipelines(device, &effect_vertex, format);
+        let effects = build_builtin_effect_pipelines(device, shaders, &effect_vertex, format);
         let punch = function(&effect_library, "punch_fragment")
             .and_then(|fragment| {
                 backdrop_pipeline(
@@ -1450,43 +1441,37 @@ impl MetalBackdrop {
     }
 }
 
-/// The built-in `--shading` pipelines in `gpui::effect_id` order. Infallible as
-/// a whole, as on DirectX: one that does not build leaves a hole and a one-shot
-/// advisory.
 fn build_builtin_effect_pipelines(
     device: &ProtocolObject<dyn MTLDevice>,
+    shaders: &MetalShaders,
     vertex: &ProtocolObject<dyn MTLFunction>,
     format: MTLPixelFormat,
-) -> Vec<Option<Pipeline>> {
-    let mut pipelines = Vec::new();
-    for (index, &(name, msl)) in BUILTIN_EFFECT_MSL.iter().enumerate() {
-        let pipeline = msl
-            .context("this build carries no shader for it")
-            .and_then(|msl| {
-                frame_effect_pipeline(
+) -> [Option<Pipeline>; effect_id::COUNT as usize] {
+    std::array::from_fn(|index| {
+        let name = effect_id::NAMES[index];
+        let entry = effect_id::FRAGMENTS[index];
+        shaders
+            .library(device, entry)
+            .and_then(|library| effect_fragment(&library, entry))
+            .and_then(|fragment| {
+                effect_pipeline(
                     device,
                     vertex,
+                    &fragment,
                     name,
-                    msl,
-                    builtin_needs_backdrop(index),
                     format,
+                    builtin_needs_backdrop(index),
                 )
-            });
-        pipelines.push(match pipeline {
-            Ok(pipeline) => Some(pipeline),
-            Err(error) => {
+            })
+            .inspect_err(|error| {
                 effects_advisory(&format!(
                     "`--shading: {name}(…)` is unavailable — its pipeline failed to build: {error:#}"
                 ));
-                None
-            }
-        });
-    }
-    pipelines
+            })
+            .ok()
+    })
 }
 
-/// Compiles an effect's generated MSL at runtime: neither the built-ins nor
-/// an app's effects need the Metal toolchain.
 fn effect_library(
     device: &ProtocolObject<dyn MTLDevice>,
     msl: &str,
@@ -1507,10 +1492,11 @@ fn app_effect_pipeline(
 ) -> Result<AppEffectPipeline> {
     let (_, msl) = effect.metal.get("Metal shader")?;
     let library = effect_library(device, msl)?;
+    let fragment = effect_fragment(&library, "effect_fragment")?;
     let shade = effect_pipeline(
         device,
         vertex,
-        &library,
+        &fragment,
         &effect.name,
         format,
         effect.needs_backdrop,
@@ -1521,7 +1507,7 @@ fn app_effect_pipeline(
             effect_pipeline(
                 device,
                 vertex,
-                &library,
+                &fragment,
                 &format!("{}_history", effect.name),
                 HISTORY_FORMAT,
                 true,
@@ -1531,34 +1517,28 @@ fn app_effect_pipeline(
     Ok(AppEffectPipeline { shade, history })
 }
 
-/// An effect drawn into the frame, from its MSL.
-fn frame_effect_pipeline(
-    device: &ProtocolObject<dyn MTLDevice>,
-    vertex: &ProtocolObject<dyn MTLFunction>,
-    name: &str,
-    msl: &str,
-    needs_backdrop: bool,
-    format: MTLPixelFormat,
-) -> Result<Pipeline> {
-    let library = effect_library(device, msl)?;
-    effect_pipeline(device, vertex, &library, name, format, needs_backdrop)
+fn effect_fragment(
+    library: &ProtocolObject<dyn MTLLibrary>,
+    entry: &str,
+) -> Result<Retained<ProtocolObject<dyn MTLFunction>>> {
+    let fragment = library
+        .newFunctionWithName(&NSString::from_str(entry))
+        .with_context(|| format!("missing Metal effect entry `{entry}`"))?;
+    anyhow::ensure!(
+        fragment.functionType() == objc2_metal::MTLFunctionType::Fragment,
+        "`{entry}` must be a Metal fragment function"
+    );
+    Ok(fragment)
 }
 
 fn effect_pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
     vertex: &ProtocolObject<dyn MTLFunction>,
-    library: &ProtocolObject<dyn MTLLibrary>,
+    fragment: &ProtocolObject<dyn MTLFunction>,
     name: &str,
     format: MTLPixelFormat,
     needs_backdrop: bool,
 ) -> Result<Pipeline> {
-    let fragment = library
-        .newFunctionWithName(&NSString::from_str("effect_fragment"))
-        .context("its Metal source has no `effect_fragment`")?;
-    anyhow::ensure!(
-        fragment.functionType() == objc2_metal::MTLFunctionType::Fragment,
-        "`effect_fragment` must be a Metal fragment function"
-    );
     // A backdrop effect rewrites every pixel of its quad from its own
     // snapshot. Any other is `sk_finish`'s premultiplied colour, drawn over.
     let blend = if needs_backdrop {
@@ -1570,7 +1550,7 @@ fn effect_pipeline(
         device,
         &format!("effect_{name}"),
         vertex,
-        &fragment,
+        fragment,
         format,
         blend,
     )
@@ -2550,28 +2530,17 @@ pub(super) mod tests {
             .library(&renderer.device, "effect_vertex")?
             .newFunctionWithName(&NSString::from_str("effect_vertex"))
             .context("effect_vertex")?;
-        let broken = frame_effect_pipeline(
+        let broken = effect_library(
             &renderer.device,
-            &vertex,
-            "broken",
             "fragment float4 effect_fragment() { return oops; }",
-            false,
-            MTLPixelFormat::BGRA8Unorm,
         );
         assert!(
             broken.is_err(),
             "a shader that does not compile must be refused"
         );
         let kernel = effect_library(&renderer.device, "kernel void effect_fragment() {}")?;
-        let wrong_stage = effect_pipeline(
-            &renderer.device,
-            &vertex,
-            &kernel,
-            "wrong_stage",
-            MTLPixelFormat::BGRA8Unorm,
-            false,
-        )
-        .expect_err("a compute kernel cannot be used as a fragment function");
+        let wrong_stage = effect_fragment(&kernel, "effect_fragment")
+            .expect_err("a compute kernel cannot be used as a fragment function");
         assert!(wrong_stage.to_string().contains("fragment function"));
 
         // Virtual Metal devices can link incompatible varyings. Check the driver's result directly.
@@ -2581,9 +2550,7 @@ pub(super) mod tests {
              struct In { float4 tint [[user(TEXCOORD), flat]]; };\n\
              fragment float4 effect_fragment(In input [[stage_in]]) { return input.tint; }",
         )?;
-        let fragment = library
-            .newFunctionWithName(&NSString::from_str("effect_fragment"))
-            .context("effect_fragment")?;
+        let fragment = effect_fragment(&library, "effect_fragment")?;
         let descriptor = MTLRenderPipelineDescriptor::new();
         descriptor.setVertexFunction(Some(&vertex));
         descriptor.setFragmentFunction(Some(&fragment));
@@ -2596,7 +2563,7 @@ pub(super) mod tests {
         let mismatched = effect_pipeline(
             &renderer.device,
             &vertex,
-            &library,
+            &fragment,
             "mismatched",
             MTLPixelFormat::BGRA8Unorm,
             true,

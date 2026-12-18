@@ -4,12 +4,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(gles)");
 
-    // gpui_platform_apple's build script generates its Metal header from these sources.
     let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    println!(
-        "cargo::metadata=src_dir={}",
-        manifest_dir.join("src").display()
-    );
     // The `.rc` and manifest, for a dependent that embeds them in its own executables
     // (DEP_SKATHI_GPUI_WINDOWS_RESOURCES).
     println!(

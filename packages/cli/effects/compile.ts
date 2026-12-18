@@ -58,11 +58,19 @@ export interface EffectSource {
   source: string;
 }
 
+export type D3DFormat = "dxil" | "dxbc";
+
+interface EffectOptions {
+  formats?: readonly D3DFormat[];
+  renderer?: boolean;
+}
+
 export type Compiled = {
   file: string;
   effect: EffectSchema;
   /** The generated source per target, in `TARGETS` order. */
   outputs: Array<{ target: TargetName; code: string }>;
+  bytecode?: Partial<Record<D3DFormat, Buffer>>;
   reflection: unknown;
   sourceSha256: string;
   warnings: Problem[];
@@ -72,6 +80,7 @@ interface RunResult {
   modules: DeclaredModule[];
   ok: boolean;
   code: Partial<Record<TargetName, string>>;
+  bytecode?: Partial<Record<D3DFormat, Buffer>>;
   reflection: Reflection | null;
   messages: CompilerMessage[];
   diagnostics: string;
@@ -84,6 +93,7 @@ async function redslangc(
   entry: string,
   targets: Target[],
   includes: string[],
+  formats: readonly D3DFormat[] = [],
 ): Promise<RunResult> {
   const args = [
     "-",
@@ -96,6 +106,7 @@ async function redslangc(
     ...STD_MODULES.flatMap(([name, file]) => ["--import", `${name}=${file}`]),
     ...includes.flatMap((dir) => ["-I", dir]),
     ...targets.flatMap((t) => ["-t", t.spec]),
+    ...formats.flatMap((format) => ["-t", format]),
     "-e",
     entry,
     // Pinned even though no effect takes a matrix yet: Slang 2026.14 flipped this default.
@@ -110,7 +121,16 @@ async function redslangc(
     if (typeof text === "string") code[t.name] = text;
   }
   const modules = (out.json.declarations as { modules: DeclaredModule[] } | null)?.modules ?? [];
-  return { ...out, modules, code, reflection: (out.json.reflection as Reflection | null) ?? null };
+  const result: RunResult = { ...out, modules, code, reflection: (out.json.reflection as Reflection | null) ?? null };
+  if (out.ok && formats.length) {
+    result.bytecode = {};
+    for (const format of formats) {
+      const encoded = out.json[format];
+      if (typeof encoded !== "string") throw new ShaderCompilerError(`redslangc returned no ${format} for ${s.file}`);
+      result.bytecode[format] = Buffer.from(encoded, "base64");
+    }
+  }
+  return result;
 }
 
 /**
@@ -212,7 +232,12 @@ function header(effect: EffectSchema, s: EffectSource): string {
   );
 }
 
-async function compile(compiler: string, s: EffectSource, includes: string[]): Promise<Compiled> {
+async function compile(
+  compiler: string,
+  s: EffectSource,
+  includes: string[],
+  options: EffectOptions,
+): Promise<Compiled> {
   const userLines = s.source.split("\n").length;
 
   // Reflection only; the probe's cbuffer is dropped from the HLSL, which is discarded.
@@ -233,20 +258,33 @@ async function compile(compiler: string, s: EffectSource, includes: string[]): P
   });
   const { effect, fields } = buildSchema(probe.reflection, s.struct, basename(s.file));
 
-  const real = await redslangc(compiler, s, `${s.source}\n${realWrapper(effect, fields)}`, ENTRY, TARGETS, includes);
+  const entry = options.renderer ? `${effect.name}_fragment` : ENTRY;
+  const real = await redslangc(
+    compiler,
+    s,
+    `${s.source}\n${realWrapper(effect, fields, entry)}`,
+    entry,
+    TARGETS,
+    includes,
+    options.formats,
+  );
   if (!real.ok) throw failure(real, s, userLines);
   const top = header(effect, s);
   const outputs = TARGETS.map((target) => {
     const body = real.code[target.name];
     if (body === undefined) throw new ShaderCompilerError(`redslangc returned no ${target.name} for ${s.file}`);
-    target.check(body, s.file);
-    return { target: target.name, code: `${top}${target.note}\n${body}` };
+    target.check(body, s.file, entry);
+    return {
+      target: target.name,
+      code: options.renderer ? body.replaceAll("\r\n", "\n") : `${top}${target.note}\n${body}`,
+    };
   });
 
   return {
     file: s.file,
     effect,
     outputs,
+    ...(real.bytecode && { bytecode: real.bytecode }),
     reflection: bindings(real.reflection),
     sourceSha256: sha256(s.source),
     warnings: problemsOf(real.messages, s, userLines).filter((p) => p.severity !== "error"),
@@ -258,6 +296,7 @@ export async function compileEffects(
   compiler: string,
   sources: EffectSource[],
   includes: string[] = [],
+  options: EffectOptions = {},
 ): Promise<Compiled[]> {
   const results: Array<Compiled | Problem[]> = new Array(sources.length);
   let next = 0;
@@ -266,7 +305,7 @@ export async function compileEffects(
       const i = next++;
       const s = sources[i]!;
       try {
-        results[i] = await compile(compiler, s, includes);
+        results[i] = await compile(compiler, s, includes, options);
       } catch (e) {
         if (e instanceof EffectsError) results[i] = e.problems;
         else if (e instanceof SchemaError) results[i] = [schemaProblem(s.file, s.source, e)];

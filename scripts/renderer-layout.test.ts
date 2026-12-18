@@ -75,10 +75,9 @@ for (const platform of ["d3d12", "metal"] as const) {
   test(`the ${platform} registry covers the native shader entry points`, () => {
     const metal = platform === "metal";
     const root = join(crates, metal ? "gpui_platform_apple" : "gpui_platform_windows");
-    const files = metal
-      ? ["shaders.metal"]
-      : ["shaders.hlsl", "hdr_output.hlsl", "effects.hlsl", "directx12/pipelines.rs"];
-    const source = files.map((name) => readFileSync(join(root, "src", name), "utf8")).join("\n");
+    const files = metal ? ["shaders.metal"] : ["shaders.hlsl", "hdr_output.hlsl", "effects.hlsl"];
+    const reference = join(root, "src", metal ? "metal_renderer" : "directx12", "reference");
+    const source = files.map((name) => readFileSync(join(reference, name), "utf8")).join("\n");
     const actual = metal
       ? Array.from(
           source.matchAll(

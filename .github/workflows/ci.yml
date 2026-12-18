@@ -176,7 +176,7 @@ jobs:
           sudo -n apt-get install -y -q --no-install-recommends gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good gstreamer1.0-libav
           echo "SK_VIDEO_REQUIRE_GSTREAMER=1" >> "$GITHUB_ENV"
-      # The Metal renderer compiles these at run time; a library compile catches what Slang got wrong.
+      # Compile the standalone effect fixtures as well as the packed renderer below.
       - if: runner.os == 'macOS'
         name: Generated MSL compiles
         run: |
@@ -210,10 +210,9 @@ jobs:
           path: ${{ runner.temp }}/renderer-sets/*.rgba
           if-no-files-found: ignore
       - if: runner.os == 'macOS'
-        name: Run Metal renderer tests with the compiled set installed
+        name: Run Metal renderer tests with the default set
         env:
           SK_RENDER_FIXTURE_DIR: ${{ runner.temp }}/renderer-sets
-          SK_RENDER_TEST_SET: macos
         shell: bash
         run: |
           tests=(cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
@@ -322,6 +321,7 @@ jobs:
           cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
           directx12:: -- --include-ignored --test-threads=1 --nocapture
           --skip native_live_resize --skip popup_renderers_share_pipelines --skip native_faded_cards_frame_cost
+          --skip native_renderer_startup_cost
       - if: runner.os == 'macOS'
         name: macOS platform regressions
         working-directory: vendor/gpui
@@ -396,6 +396,9 @@ jobs:
       - uses: ./.github/actions/css-checker
       - name: Host
         run: cargo build --locked -p sk-app --target ${{ matrix.target }}
+      - if: runner.os == 'macOS'
+        name: Metal toolchain for window.gpu app builds
+        run: xcrun -sdk macosx metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         name: The iot host
         run: cargo build --locked -p sk-iot-host --target ${{ matrix.target }}
@@ -426,6 +429,7 @@ jobs:
           -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
           -- --exact --include-ignored --nocapture
           wgpu_renderer::tests::wgsl_preparation_keeps_parse_and_validation_errors_for_wgpu
+          wgpu_renderer::tests::packed_wgsl_has_the_required_stages_on_both_transports
           wgpu_renderer::tests::wgpu_slang_quads
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         name: Reload backdrop shaders on lavapipe
