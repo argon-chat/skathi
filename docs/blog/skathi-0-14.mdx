@@ -71,7 +71,7 @@ On Windows, nesting clips, masks, group opacity and effects more than eight laye
 
 On macOS, if a shader hangs, Skathi checks whether Metal can draw again without blocking the window. Once it can, Skathi redraws the whole scene. If the device is lost or the shader keeps hanging, embedders can use `HostContext::on_device_lost` to recreate the window or quit.
 
-The shader compiler, `redslangc` 0.6.0, now ships with its own DirectX Shader Compiler (DXC). The macOS build is for Apple silicon only.
+The shader compiler, `redslangc` 0.8.0, now ships with its own DirectX Shader Compiler (DXC) and signed Windows binaries. It can also emit GLSL for WebGL 2 and desktop OpenGL. The macOS build is for Apple silicon only.
 
 ## A warmer window
 
