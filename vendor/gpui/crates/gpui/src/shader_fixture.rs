@@ -127,6 +127,15 @@ impl Case {
     }
 
     pub fn check(self, label: &str, rgba: &[u8], width: u32) -> anyhow::Result<()> {
+        let result = self.check_pixels(label, rgba, width);
+        if result.is_err() && std::env::var_os("SK_RENDER_FIXTURE_DIR").is_some() {
+            let name = self.label();
+            std::fs::write(generated(&format!("{name}.candidate.rgba")), rgba)?;
+        }
+        result
+    }
+
+    fn check_pixels(self, label: &str, rgba: &[u8], width: u32) -> anyhow::Result<()> {
         let size = frame();
         anyhow::ensure!(
             width == size.width.0 as u32
@@ -174,6 +183,39 @@ impl Case {
             Self::Quads => {
                 for i in (0..10_000).step_by(7) {
                     probe(i % 100 * 16 + 8, i / 100 * 12 + 6, [69, 122, 207])?;
+                }
+                // Quad 8 is rgba(0xe26fb070) without a border, premultiplied over the clear frame.
+                probe(8 * 16 + 8, 6, [99, 49, 77])?;
+                // Quad 12 draws 1px slash stripes without a border: every pixel is the stripe
+                // colour at some coverage, and stripes alternate with clear gaps.
+                let color = [0x40, 0x98, 0x57];
+                let (mut peak, mut clear) = (0f32, false);
+                for y in 3..9 {
+                    for x in 12 * 16 + 4..12 * 16 + 12 {
+                        let value = pixel(x, y);
+                        let coverage = value[1] as f32 / color[1] as f32;
+                        anyhow::ensure!(
+                            value[..3]
+                                .iter()
+                                .zip(color)
+                                .all(|(&c, e)| (c as f32 - e as f32 * coverage).abs() <= 2.),
+                            "{label}: ({x}, {y}) is not {color:?} at any coverage: {value:?}"
+                        );
+                        peak = peak.max(coverage);
+                        clear |= value[..3] == [0; 3];
+                    }
+                }
+                anyhow::ensure!(
+                    peak > 0.75 && clear,
+                    "{label}: slash stripes peak at {peak} coverage, clear gap {clear}"
+                );
+                // Quad 20 draws a 3px checkerboard from its top left corner without a border.
+                for y in 3..9 {
+                    for x in 20 * 16 + 4..20 * 16 + 12 {
+                        let (dx, dy) = (x - 20 * 16 - 1, y - 1);
+                        let on = (dx / 3 + dy / 3) % 2 == 1;
+                        probe(x, y, if on { [0xa6, 0xc2, 0x80] } else { [0; 3] })?;
+                    }
                 }
                 Ok(())
             }
