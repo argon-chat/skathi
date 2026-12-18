@@ -3563,8 +3563,7 @@ pub struct EffectQuad {
     pub content_mask: ContentMask<ScaledPixels>,
     /// The element's corner radii, dilated by `bleed`.
     pub corner_radii: Corners<ScaledPixels>,
-    /// The effect's parameter block, [`EFFECT_PARAM_SLOTS`] long (a literal for
-    /// the Metal header cbindgen writes).
+    /// The effect's parameter block, [`EFFECT_PARAM_SLOTS`] long.
     pub params: [f32; 32],
     pub opacity: f32,
     /// Seconds on [`effect_clock_seconds`].

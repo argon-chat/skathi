@@ -338,7 +338,7 @@ impl RendererTimings {
 }
 
 #[repr(C)]
-struct GlobalParams {
+pub(super) struct GlobalParams {
     gamma_ratios: [f32; 4],
     viewport_size: [f32; 2],
     grayscale_enhanced_contrast: f32,
@@ -4010,7 +4010,10 @@ mod tests {
 
     fn offscreen_dxbc(width: u32, height: u32) -> Result<Renderer> {
         let renderer = offscreen(width, height)?;
-        renderer.pipelines.lock().select_test_dxbc();
+        renderer
+            .pipelines
+            .lock()
+            .select_test_variant(RenderShaderVariant::Dxbc);
         Ok(renderer)
     }
 
@@ -5081,7 +5084,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     #[ignore = "requires a D3D12 adapter and the renderer shader artifacts"]
-    fn native_slang_quads() -> Result<()> {
+    fn native_packed_renderer_scenes() -> Result<()> {
         use gpui::RenderShaderVariant::{Dxbc, Dxil};
         use gpui::shader_fixture::{Case, cases, frame, report, shader_set};
         let shaders = shader_set("d3d12")?;
@@ -5105,13 +5108,9 @@ mod tests {
                 Case::Monochrome => ShaderModule::MonochromeSprite,
                 Case::Polychrome => ShaderModule::PolychromeSprite,
             };
-            let mut reference: Vec<Vec<u8>> = Vec::new();
-            for (label, variant) in [
-                ("reference", None),
-                ("dxbc", Some(Dxbc)),
-                ("dxil", Some(Dxil)),
-            ] {
-                if variant == Some(Dxil) && !dxil {
+            let mut dxbc_images = Vec::new();
+            for (label, variant) in [("dxbc", Dxbc), ("dxil", Dxil)] {
+                if variant == Dxil && !dxil {
                     continue;
                 }
                 let timings = renderer
@@ -5121,12 +5120,13 @@ mod tests {
                 report(&format!("D3D12 {label} {name} pipeline"), timings);
                 for (i, (case, scene)) in scenes.iter().enumerate() {
                     let image =
-                        renderer.render_to_image(scene, WindowBackgroundAppearance::Opaque)?;
-                    if variant.is_none() {
-                        reference.push(image.into_raw());
+                        renderer.render_to_image(scene, WindowBackgroundAppearance::Transparent)?;
+                    let label = format!("D3D12 {label} {}", case.label());
+                    case.check(&label, image.as_raw(), width)?;
+                    if variant == Dxbc {
+                        dxbc_images.push(image.into_raw());
                     } else {
-                        let label = format!("D3D12 {label} {}", case.label());
-                        case.compare(&label, &reference[i], image.as_raw(), width)?;
+                        case.compare(&label, &dxbc_images[i], image.as_raw(), width)?;
                     }
                 }
                 if !gpu.is_software_emulated {
@@ -5199,12 +5199,8 @@ mod tests {
 
     #[::core::prelude::v1::test]
     #[ignore = "requires a D3D12 adapter"]
-    fn native_slang_noise_matches_reference() -> Result<()> {
-        use crate::shader_resources::EffectShader;
-        use gpui::RenderShaderVariant::{Dxbc, Dxil};
-
-        let mut renderer = offscreen(80, 60)?;
-        let dxil = renderer.pipelines.lock().supports_dxil();
+    fn native_slang_noise_matches_known_pixels() -> Result<()> {
+        let mut renderer = offscreen_dxbc(80, 60)?;
         let content_mask = mask(80., 60.);
         let mut scene = Scene::default();
         scene.insert_primitive(quad(content_mask.bounds, rgb(0x3a6df0), content_mask));
@@ -5219,23 +5215,34 @@ mod tests {
         });
         scene.finish();
 
-        let mut render = |variant| {
-            renderer
-                .pipelines
+        let dxbc = renderer.render_to_image(&scene, WindowBackgroundAppearance::Opaque)?;
+        for (x, y, expected) in [
+            (0, 0, [41, 77, 168, 255]),
+            (1, 1, [43, 81, 179, 255]),
+            (3, 3, [117, 153, 240, 255]),
+            (9, 12, [60, 84, 185, 255]),
+            (20, 22, [97, 153, 241, 255]),
+            (40, 30, [65, 124, 220, 255]),
+            (79, 59, [47, 85, 186, 255]),
+        ] {
+            let actual = dxbc.get_pixel(x, y).0;
+            assert!(
+                actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(&a, b)| a.abs_diff(b) <= 2),
+                "noise at ({x}, {y}): {actual:?} vs {expected:?}",
+            );
+        }
+        if renderer.pipelines.lock().supports_dxil() {
+            let mut dxil = offscreen_with_device(renderer.gpu.clone(), 80, 60)?;
+            dxil.pipelines
                 .lock()
-                .select_test_effect(EffectShader::Noise, FORMAT, variant)?;
-            renderer.render_to_image(&scene, WindowBackgroundAppearance::Opaque)
-        };
-        let reference = render(None)?;
-        assert!(reference.pixels().any(|p| p != reference.get_pixel(0, 0)));
-        for variant in [Dxbc, Dxil] {
-            if variant == Dxil && !dxil {
-                continue;
-            }
-            let image = render(Some(variant))?;
+                .select_test_variant(RenderShaderVariant::Dxil);
+            let image = dxil.render_to_image(&scene, WindowBackgroundAppearance::Opaque)?;
             gpui::shader_fixture::Case::Quads.compare(
-                &format!("D3D12 {variant:?} noise"),
-                reference.as_raw(),
+                "D3D12 DXBC vs DXIL noise",
+                dxbc.as_raw(),
                 image.as_raw(),
                 image.width(),
             )?;

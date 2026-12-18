@@ -17,7 +17,7 @@ pub fn generated(name: &str) -> PathBuf {
 pub fn shader_set(name: &str) -> anyhow::Result<crate::RenderShaderSet> {
     use anyhow::Context;
     let data = std::fs::read(generated(&format!("{name}.skrs"))).with_context(|| {
-        format!("run bun run renderer-shaders --target {name} before the renderer comparison")
+        format!("run bun run renderer-shaders --target {name} before the renderer tests")
     })?;
     crate::RenderShaderSet::parse(data)
 }
@@ -126,6 +126,78 @@ impl Case {
         !matches!(self, Self::Solid | Self::Corners)
     }
 
+    pub fn check(self, label: &str, rgba: &[u8], width: u32) -> anyhow::Result<()> {
+        let size = frame();
+        anyhow::ensure!(
+            width == size.width.0 as u32
+                && rgba.len() == (width * size.height.0 as u32 * 4) as usize,
+            "{label}: expected a full fixture frame"
+        );
+        let pixel = |x: u32, y: u32| {
+            let offset = ((y * width + x) * 4) as usize;
+            &rgba[offset..offset + 4]
+        };
+        let probe = |x, y, expected: [u8; 3]| {
+            let value = pixel(x, y);
+            anyhow::ensure!(
+                value[..3]
+                    .iter()
+                    .zip(expected)
+                    .all(|(&c, e)| c.abs_diff(e) <= 1),
+                "{label}: ({x}, {y}) expected RGB {expected:?}, got {value:?}"
+            );
+            Ok(())
+        };
+        match self {
+            Self::Solid => {
+                for (offset, value) in rgba.chunks_exact(4).enumerate() {
+                    let (x, y) = (offset as u32 % width, offset as u32 / width);
+                    let index = y / 12 * 100 + x / 16;
+                    let [_, r, g, b] = (index * 197_531).to_be_bytes();
+                    anyhow::ensure!(
+                        value == [r, g, b, 255],
+                        "{label}: ({x}, {y}) expected [{r}, {g}, {b}, 255], got {value:?}"
+                    );
+                }
+                Ok(())
+            }
+            Self::Corners => {
+                for (x, y, expected, what) in crate::corner_shape_fixture::expectations() {
+                    let value = pixel(x, y);
+                    anyhow::ensure!(
+                        value == expected,
+                        "{label}: {what} at ({x}, {y}): {value:?}"
+                    );
+                }
+                scene::check_corner_gradients(label, width, rgba)
+            }
+            Self::Quads => {
+                for i in (0..10_000).step_by(7) {
+                    probe(i % 100 * 16 + 8, i / 100 * 12 + 6, [69, 122, 207])?;
+                }
+                Ok(())
+            }
+            Self::Shadows => {
+                probe(40, 30, [0; 3])?;
+                probe(120, 30, [0; 3])?;
+                probe(200, 30, [79, 144, 204])
+            }
+            Self::Underlines => {
+                probe(840, 12, [247, 136, 70])?;
+                probe(840, 8, [0; 3])
+            }
+            // Sprite 6 samples the 12x12 atlas tile at pixel centres without a transform.
+            Self::Monochrome => {
+                probe(197, 8, [66, 100, 152])?;
+                probe(201, 8, [0; 3])
+            }
+            Self::Polychrome => {
+                probe(206, 4, [55, 20, 200])?;
+                probe(197, 4, [0; 3])
+            }
+        }
+    }
+
     fn within_tolerance(self, max_delta: u8, over_one: usize, pixels: usize) -> bool {
         match self {
             Self::Solid => max_delta == 0,
@@ -176,9 +248,6 @@ impl Case {
             &reference[i * 4..][..4],
             &candidate[i * 4..][..4]
         );
-        if matches!(self, Self::Corners) {
-            scene::check_corner_gradients(label, width, reference, candidate)?;
-        }
         Ok(())
     }
 }

@@ -2,8 +2,6 @@ mod backdrop;
 mod edr;
 mod final_color;
 mod presented;
-#[cfg(all(test, target_os = "macos"))]
-mod reference;
 mod shader_bindings;
 mod vn_effect;
 mod vn_layer;
@@ -2962,81 +2960,62 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "requires a Metal adapter and the renderer shader artifacts"]
-    fn metal_slang_quads() -> Result<()> {
-        use gpui::shader_fixture::{Case, cases, frame, report, shader_set};
-        let shaders = shader_set("macos")?;
+    #[ignore = "installs the process-wide Metal shader set, run on its own"]
+    fn metal_packed_renderer_scenes() -> Result<()> {
+        use gpui::shader_fixture::{cases, frame, generated, report};
+        let bytes = std::fs::read(generated("macos.skrs")).context("reading macos.skrs")?;
+        gpui::set_render_shaders(gpui::RenderShaderSet::for_host(bytes)?)?;
         let device = match MetalRenderer::create_device() {
             Ok(device) => device,
             Err(error) if std::env::var_os("CI").is_some() => {
-                eprintln!("Metal renderer comparison skipped, GPU unavailable: {error:#}");
+                eprintln!("Metal renderer scenes skipped, GPU unavailable: {error:#}");
                 return Ok(());
             }
             Err(error) => return Err(error),
         };
         let mut renderer = MetalRenderer::new_internal(device, None, true, Default::default())?;
-        let builtin = reference::library(&renderer.device)?;
-        let mut mismatches = Vec::new();
+        renderer
+            .shaders
+            .prepare_reload(&renderer.device, renderer.target_format)?;
         for (case, scene) in cases(renderer.sprite_atlas.as_ref())? {
+            let key = format!("Metal {}", case.label());
+            let image = renderer.render_scene_to_image(&scene, frame())?;
+            case.check(&key, image.as_raw(), image.width())?;
+            if !case.timed() {
+                continue;
+            }
             let primitive = case.primitive();
-            let label = case.label();
             let vertex = format!("{primitive}_vertex");
             let fragment = format!("{primitive}_fragment");
-            let candidate = MetalShaders::installed_library(&renderer.device, &shaders, &vertex)?;
-            let timed = case.timed();
-            let mut reference: Option<Vec<u8>> = None;
-            for (name, library) in [("reference", &builtin), ("Slang", &candidate)] {
-                let mut times = Vec::new();
-                for i in 0..if timed { 21 } else { 1 } {
-                    let start = std::time::Instant::now();
-                    let state = build_pipeline_state(
-                        &renderer.device,
-                        library,
-                        label,
-                        &vertex,
-                        &fragment,
-                        renderer.target_format,
-                        true,
-                    )?;
-                    if i > 0 {
-                        times.push(start.elapsed().as_secs_f64() * 1e3);
-                    }
-                    *match case {
-                        Case::Quads | Case::Solid | Case::Corners => {
-                            &mut renderer.quads_pipeline_state
-                        }
-                        Case::Shadows => &mut renderer.shadows_pipeline_state,
-                        Case::Underlines => &mut renderer.underlines_pipeline_state,
-                        Case::Monochrome => &mut renderer.monochrome_sprites_pipeline_state,
-                        Case::Polychrome => &mut renderer.polychrome_sprites_pipeline_state,
-                    } = state;
-                }
-                let key = format!("Metal {label} {name}");
-                let image = renderer.render_scene_to_image(&scene, frame())?;
-                if timed {
-                    report(&format!("{key} pipeline"), times);
-                    let mut times = Vec::new();
-                    for i in 0..120 {
-                        let buffer = renderer.render_scene(&scene, frame())?;
-                        buffer.waitUntilCompleted();
-                        anyhow::ensure!(buffer.status() == MTLCommandBufferStatus::Completed);
-                        if i >= 20 {
-                            times.push((buffer.GPUEndTime() - buffer.GPUStartTime()) * 1e3);
-                        }
-                    }
-                    report(&format!("{key} GPU"), times);
-                }
-                if let Some(expected) = &reference {
-                    if let Err(error) = case.compare(&key, expected, image.as_raw(), image.width())
-                    {
-                        mismatches.push(error.to_string());
-                    }
-                } else {
-                    reference = Some(image.into_raw());
+            let library = renderer.shaders.library(&renderer.device, &vertex)?;
+            let mut times = Vec::new();
+            for i in 0..21 {
+                let start = std::time::Instant::now();
+                let _pipeline = build_pipeline_state(
+                    &renderer.device,
+                    &library,
+                    case.label(),
+                    &vertex,
+                    &fragment,
+                    renderer.target_format,
+                    true,
+                )?;
+                if i > 0 {
+                    times.push(start.elapsed().as_secs_f64() * 1e3);
                 }
             }
+            report(&format!("{key} pipeline"), times);
+            let mut times = Vec::new();
+            for i in 0..120 {
+                let buffer = renderer.render_scene(&scene, frame())?;
+                buffer.waitUntilCompleted();
+                anyhow::ensure!(buffer.status() == MTLCommandBufferStatus::Completed);
+                if i >= 20 {
+                    times.push((buffer.GPUEndTime() - buffer.GPUStartTime()) * 1e3);
+                }
+            }
+            report(&format!("{key} GPU"), times);
         }
-        anyhow::ensure!(mismatches.is_empty(), "{}", mismatches.join("\n"));
         Ok(())
     }
 

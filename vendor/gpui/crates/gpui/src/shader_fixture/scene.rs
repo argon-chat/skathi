@@ -57,12 +57,7 @@ pub(super) fn corners() -> Scene {
     scene
 }
 
-pub(super) fn check_corner_gradients(
-    label: &str,
-    width: u32,
-    reference: &[u8],
-    candidate: &[u8],
-) -> Result<()> {
+pub(super) fn check_corner_gradients(label: &str, width: u32, image: &[u8]) -> Result<()> {
     // Clockwise from top right. CSS puts the two corners beside the target on the 50% line.
     let probes = [(3, 1), (3, 3), (1, 3), (1, 1)];
     for (corner, x, y, w, h) in corner_gradients() {
@@ -70,15 +65,13 @@ pub(super) fn check_corner_gradients(
             let expected = [191, 128, 64, 128][(i + 4 - usize::from(corner)) % 4];
             let (x, y) = (x + dx * w / 4, y + dy * h / 4);
             let offset = ((y * width + x) * 4) as usize;
-            for (name, image) in [("reference", reference), ("candidate", candidate)] {
-                let pixel = &image[offset..offset + 4];
-                // Dithering shifts RGB by up to 2/255 and alpha by 3/255 before blending.
-                anyhow::ensure!(
-                    pixel[..3].iter().all(|v| v.abs_diff(expected) <= 5) && pixel[3] >= 252,
-                    "{label} {name}: {w}x{h} gradient to corner {corner} at ({x}, {y}) \
-                     expected grey {expected}, got {pixel:?}"
-                );
-            }
+            let pixel = &image[offset..offset + 4];
+            // Dithering shifts RGB by up to 2/255 and alpha by 3/255 before blending.
+            anyhow::ensure!(
+                pixel[..3].iter().all(|v| v.abs_diff(expected) <= 5) && pixel[3] >= 252,
+                "{label}: {w}x{h} gradient to corner {corner} at ({x}, {y}) \
+                 expected grey {expected}, got {pixel:?}"
+            );
         }
     }
     Ok(())

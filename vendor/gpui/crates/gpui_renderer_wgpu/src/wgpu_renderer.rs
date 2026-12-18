@@ -2,8 +2,6 @@ mod backdrop;
 mod final_color;
 mod hdr;
 mod output;
-#[cfg(test)]
-mod reference;
 mod reload;
 mod shader_bindings;
 mod vn_effect;
@@ -2895,12 +2893,10 @@ impl RenderingParameters {
 
 #[cfg(test)]
 mod tests {
-    use super::reference::*;
     use super::*;
     use gpui::{
-        Background, BorderStyle, ColorSpace, ContentMask, CornerShapes, Corners, Edges, Hsla,
-        MonochromeSprite, PathCurve, PathPaint, PathTile, Point, PolychromeSprite, Quad, Shadow,
-        Size, SubpixelSprite, Underline, linear_color_stop, linear_gradient,
+        BorderStyle, ColorSpace, ContentMask, CornerShapes, Corners, Edges, Hsla, Point, Quad,
+        Size, linear_color_stop, linear_gradient,
     };
     #[cfg(target_os = "linux")]
     use gpui::{DevicePixels, PlatformHeadlessRenderer, Scene};
@@ -3150,12 +3146,47 @@ mod tests {
     }
 
     #[cfg(not(target_family = "wasm"))]
+    fn pipeline_times(core: &WgpuRendererCore, case: gpui::shader_fixture::Case) -> Vec<f64> {
+        use gpui::shader_fixture::Case;
+        let name = case.primitive();
+        let texture = core.uses_texture_instance_data;
+        let input = PipelineShader::from_set(core.shaders.set().unwrap(), texture, name);
+        let layouts = &core.resources.bind_group_layouts;
+        let textured = matches!(case, Case::Monochrome | Case::Polychrome);
+        let device = &core.resources.device;
+        let (vs, fs) = input.modules(device, name);
+        let vertex = format!("{name}_vertex");
+        let fragment = format!("{name}_fragment");
+        let mut times = Vec::new();
+        for i in 0..21 {
+            let start = std::time::Instant::now();
+            let _pipeline = WgpuRendererCore::create_pipeline(
+                device,
+                name,
+                (&vertex, &vs),
+                (&fragment, &fs),
+                &layouts.globals,
+                &layouts.instances,
+                textured.then_some(&layouts.texture),
+                &[Some(wgpu::ColorTargetState {
+                    format: core.target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            );
+            if i > 0 {
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        times
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     #[test]
-    #[ignore = "requires a wgpu adapter and the renderer shader artifacts"]
-    fn wgpu_slang_quads() -> anyhow::Result<()> {
+    #[ignore = "requires a wgpu adapter"]
+    fn wgpu_packed_renderer_scenes() -> anyhow::Result<()> {
         use gpui::PlatformHeadlessRenderer;
-        use gpui::shader_fixture::{Case, cases, frame, report, shader_set};
-        let shaders = shader_set("wgpu")?;
+        use gpui::shader_fixture::{cases, frame, report};
         let size = frame();
         let mut r = WgpuHeadlessRenderer::new()?;
         eprintln!("wgpu: {:?}", r.core.adapter_info);
@@ -3164,10 +3195,8 @@ mod tests {
         }
         let hardware = r.core.adapter_info.device_type != wgpu::DeviceType::Cpu;
         let scenes = cases(r.core.atlas.as_ref())?;
-        for (texture, variant, source) in [
-            (false, "storage", STORAGE_BUFFER_SHADERS),
-            (true, "texture", WEBGL_SHADERS),
-        ] {
+        let mut storage_images: Vec<Vec<u8>> = Vec::new();
+        for (texture, variant) in [(false, "storage"), (true, "texture")] {
             if !texture && r.context.uses_texture_instance_data() {
                 continue;
             }
@@ -3180,84 +3209,31 @@ mod tests {
                     texture,
                 );
             }
-            for (case, scene) in &scenes {
-                let primitive = case.primitive();
-                let label = case.label();
-                let (legacy, textured) = match case {
-                    Case::Monochrome => ("mono_sprite", true),
-                    Case::Polychrome => ("poly_sprite", true),
-                    _ => (primitive, false),
-                };
-                let vertex = format!("{primitive}_vertex");
-                let fragment = format!("{primitive}_fragment");
-                let candidate = PipelineShader::from_set(&shaders, texture, primitive);
-                let mut reference: Option<Vec<u8>> = None;
-                for (name, input, vertex, fragment) in [
-                    (
-                        "reference",
-                        PipelineShader::new(source, source),
-                        format!("vs_{legacy}"),
-                        format!("fs_{legacy}"),
-                    ),
-                    ("Slang", candidate, vertex, fragment),
-                ] {
-                    let resources = &mut r.core.resources;
-                    let layouts = &resources.bind_group_layouts;
-                    let device = &resources.device;
-                    let (vs, fs) = input.modules(device, variant);
-                    let timed = hardware && case.timed();
-                    let mut times = Vec::new();
-                    for i in 0..if timed { 21 } else { 1 } {
-                        let start = std::time::Instant::now();
-                        let pipeline = WgpuRendererCore::create_pipeline(
-                            device,
-                            label,
-                            (&vertex, &vs),
-                            (&fragment, &fs),
-                            &layouts.globals,
-                            &layouts.instances,
-                            textured.then_some(&layouts.texture),
-                            &[Some(wgpu::ColorTargetState {
-                                format: r.core.target_format,
-                                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
+            for (i, (case, scene)) in scenes.iter().enumerate() {
+                let key = format!("wgpu {variant} {}", case.label());
+                let image = r.render_scene_to_image(scene, size)?;
+                case.check(&key, image.as_raw(), image.width())?;
+                if !texture {
+                    storage_images.push(image.into_raw());
+                } else if let Some(expected) = storage_images.get(i) {
+                    case.compare(&key, expected, image.as_raw(), image.width())?;
+                }
+                if hardware && case.timed() {
+                    report(&format!("{key} pipeline"), pipeline_times(&r.core, *case));
+                    if r.core
+                        .resources
+                        .device
+                        .features()
+                        .contains(wgpu::Features::TIMESTAMP_QUERY)
+                    {
+                        report(
+                            &format!("{key} GPU"),
+                            frame_times(&mut r, scene, size, 100)?,
                         );
-                        if i > 0 {
-                            times.push(start.elapsed().as_secs_f64() * 1e3);
-                        }
-                        let pipelines = &mut resources.pipelines;
-                        *match case {
-                            Case::Quads | Case::Solid | Case::Corners => &mut pipelines.quads,
-                            Case::Shadows => &mut pipelines.shadows,
-                            Case::Underlines => &mut pipelines.underlines,
-                            Case::Monochrome => &mut pipelines.mono_sprites,
-                            Case::Polychrome => &mut pipelines.poly_sprites,
-                        } = pipeline;
-                    }
-                    let image = r.render_scene_to_image(scene, size)?;
-                    let key = format!("wgpu {variant} {label} {name}");
-                    if timed {
-                        report(&format!("{key} pipeline"), times);
-                        if r.core
-                            .resources
-                            .device
-                            .features()
-                            .contains(wgpu::Features::TIMESTAMP_QUERY)
-                        {
-                            report(
-                                &format!("{key} GPU"),
-                                frame_times(&mut r, scene, size, 100)?,
-                            );
-                        } else {
-                            eprintln!("wgpu: timestamps unavailable");
-                        }
-                    }
-                    if let Some(expected) = &reference {
-                        case.compare(&key, expected, image.as_raw(), size.width.0 as u32)?;
                     } else {
-                        reference = Some(image.into_raw());
+                        eprintln!("wgpu: timestamps unavailable");
                     }
+                    r.check_gpu_errors()?;
                 }
             }
         }
@@ -3624,6 +3600,9 @@ mod tests {
                         .any(|ep| ep.name == entry && ep.stage == stage),
                     "{variant:?} {entry}"
                 );
+                if stage == ShaderStage::Vertex {
+                    check_packed_bindings(module, entry, variant == Webgl);
+                }
                 if variant == Webgl || entry.starts_with("hdr_output_") {
                     assert!(
                         module
@@ -3637,93 +3616,104 @@ mod tests {
         }
     }
 
-    #[test]
-    fn webgl_shader_is_valid_wgsl_without_storage_buffers() {
-        assert!(!WEBGL_SHADERS.contains("var<storage"));
-        validate_wgsl(WEBGL_SHADERS, naga::valid::Capabilities::empty());
-    }
-
-    #[test]
-    fn storage_buffer_shader_is_valid_wgsl() {
-        validate_wgsl(STORAGE_BUFFER_SHADERS, naga::valid::Capabilities::empty());
-    }
-
-    #[test]
-    fn subpixel_storage_buffer_shader_is_valid_wgsl() {
-        validate_wgsl(
-            SUBPIXEL_STORAGE_BUFFER_SHADERS,
-            naga::valid::Capabilities::DUAL_SOURCE_BLENDING,
-        );
-    }
-
-    #[test]
-    fn subpixel_webgl_shader_is_valid_wgsl_without_storage_buffers() {
-        assert!(!SUBPIXEL_WEBGL_SHADERS.contains("var<storage"));
-        validate_wgsl(
-            SUBPIXEL_WEBGL_SHADERS,
-            naga::valid::Capabilities::DUAL_SOURCE_BLENDING,
-        );
-    }
-
-    #[test]
-    fn vn_layer_shader_is_valid_wgsl() {
-        validate_wgsl(VN_LAYER_SHADERS, naga::valid::Capabilities::empty());
-    }
-
-    #[test]
-    fn hdr_output_shader_is_valid_wgsl() {
-        validate_wgsl(HDR_OUTPUT_SHADER, naga::valid::Capabilities::empty());
-    }
-
-    #[test]
-    fn shader_binding_slots_match_wgsl() {
+    fn check_packed_bindings(module: &naga::Module, entry: &str, texture: bool) {
+        use naga::{AddressSpace, ImageClass, ImageDimension, ScalarKind, TypeInner};
         use slot::*;
-        use std::collections::BTreeSet;
 
-        let expected = [
-            ("globals", GROUP_GLOBALS, FRAME_GLOBALS),
-            ("effect_globals", GROUP_GLOBALS, FRAME_GLOBALS),
-            ("gamma_params", GROUP_GLOBALS, FRAME_GAMMA),
-            ("b_instances", GROUP_INSTANCES, INSTANCE_DATA),
-            ("t_instances", GROUP_INSTANCES, INSTANCE_DATA),
-            ("effect_quads", GROUP_INSTANCES, INSTANCE_DATA),
-            ("surface_locals", GROUP_INSTANCES, INSTANCE_DATA),
-            ("t_y", GROUP_INSTANCES, INSTANCE_Y_TEXTURE),
-            ("t_cb_cr", GROUP_INSTANCES, INSTANCE_CB_CR_TEXTURE),
-            ("s_surface", GROUP_INSTANCES, INSTANCE_SAMPLER),
-            ("t_sprite", GROUP_TEXTURES, TEXTURE_SOURCE),
-            ("s_sprite", GROUP_TEXTURES, TEXTURE_SAMPLER),
-            ("t_backdrop_page", GROUP_TEXTURES, TEXTURE_PAGE),
-            ("effect_sampler", GROUP_TEXTURES, TEXTURE_SAMPLER),
-            ("effect_content", GROUP_TEXTURES, TEXTURE_CONTENT),
-            ("t_vn_mask", GROUP_MASK, TEXTURE_SOURCE),
-            ("t_source", GROUP_GLOBALS, TEXTURE_SOURCE),
-            ("s_clamp", GROUP_GLOBALS, TEXTURE_SAMPLER),
-            ("params", GROUP_GLOBALS, OUTPUT_PARAMS),
-            ("hdr_scene", GROUP_GLOBALS, OUTPUT_SCENE),
-        ]
-        .map(|(name, group, binding)| (name.to_owned(), group, binding));
-        let mut actual = BTreeSet::new();
-        for source in [
-            STORAGE_BUFFER_SHADERS,
-            WEBGL_SHADERS,
-            SUBPIXEL_STORAGE_BUFFER_SHADERS,
-            SUBPIXEL_WEBGL_SHADERS,
-            BACKDROP_SHADERS,
-            VN_LAYER_SHADERS,
-            BLUR_SHADERS,
-            EFFECT_VERTEX_SHADER,
-            HDR_OUTPUT_SHADER,
-        ] {
-            let module = naga::front::wgsl::parse_str(source).expect("shader should parse");
-            for (_, variable) in module.global_variables.iter() {
-                if let Some(binding) = variable.binding {
-                    let name = variable.name.clone().expect("named shader resource");
-                    actual.insert((name, binding.group, binding.binding));
+        let mut actual = Vec::new();
+        for (_, var) in module.global_variables.iter() {
+            let Some(binding) = var.binding else { continue };
+            let kind = match (var.space, &module.types[var.ty].inner) {
+                (AddressSpace::Uniform, TypeInner::Struct { .. }) => "uniform",
+                (
+                    AddressSpace::Storage { access },
+                    TypeInner::Array {
+                        base,
+                        size: naga::ArraySize::Dynamic,
+                        stride: 4,
+                    },
+                ) if access == naga::StorageAccess::LOAD
+                    && module.types[*base].inner == TypeInner::Scalar(naga::Scalar::U32) =>
+                {
+                    "words"
                 }
-            }
+                (AddressSpace::Handle, TypeInner::Sampler { comparison: false }) => "sampler",
+                (
+                    AddressSpace::Handle,
+                    TypeInner::Image {
+                        dim: ImageDimension::D2,
+                        arrayed: false,
+                        class: ImageClass::Sampled { kind, multi: false },
+                    },
+                ) => match kind {
+                    ScalarKind::Uint => "texels",
+                    ScalarKind::Float => "texture",
+                    _ => panic!("{entry}: unexpected texture {kind:?}"),
+                },
+                other => panic!("{entry}: unexpected resource {other:?}"),
+            };
+            actual.push((binding.group, binding.binding, kind));
         }
-        assert_eq!(actual, BTreeSet::from(expected));
+
+        let frame = (GROUP_GLOBALS, FRAME_GLOBALS, "uniform");
+        let instances = (
+            GROUP_INSTANCES,
+            INSTANCE_DATA,
+            if texture { "texels" } else { "words" },
+        );
+        let source = (GROUP_TEXTURES, TEXTURE_SOURCE, "texture");
+        let sampler = (GROUP_TEXTURES, TEXTURE_SAMPLER, "sampler");
+        let mut expected = match entry {
+            "hdr_output_vertex" => vec![
+                (GROUP_GLOBALS, OUTPUT_PARAMS, "uniform"),
+                (GROUP_GLOBALS, OUTPUT_SCENE, "texture"),
+            ],
+            "backdrop_pass_vertex" => vec![
+                (GROUP_GLOBALS, TEXTURE_SOURCE, "texture"),
+                (GROUP_GLOBALS, TEXTURE_SAMPLER, "sampler"),
+            ],
+            "surface_vertex" => vec![
+                frame,
+                (GROUP_INSTANCES, INSTANCE_DATA, "uniform"),
+                (GROUP_INSTANCES, INSTANCE_Y_TEXTURE, "texture"),
+                (GROUP_INSTANCES, INSTANCE_CB_CR_TEXTURE, "texture"),
+                (GROUP_INSTANCES, INSTANCE_SAMPLER, "sampler"),
+            ],
+            "effect_vertex" => vec![
+                frame,
+                instances,
+                sampler,
+                (GROUP_TEXTURES, TEXTURE_CONTENT, "texture"),
+            ],
+            "blur_rect_vertex" => vec![
+                frame,
+                instances,
+                source,
+                sampler,
+                (GROUP_TEXTURES, TEXTURE_PAGE, "texture"),
+            ],
+            "vn_layer_vertex" => vec![
+                frame,
+                instances,
+                source,
+                sampler,
+                (GROUP_MASK, TEXTURE_SOURCE, "texture"),
+            ],
+            "monochrome_sprite_vertex" | "subpixel_sprite_vertex" => vec![
+                frame,
+                instances,
+                source,
+                sampler,
+                (GROUP_GLOBALS, FRAME_GAMMA, "uniform"),
+            ],
+            "polychrome_sprite_vertex" | "vn_underlay_vertex" => {
+                vec![frame, instances, source, sampler]
+            }
+            _ => vec![frame, instances],
+        };
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "{entry} texture={texture}");
     }
 
     fn validate_wgsl(source: &str, capabilities: naga::valid::Capabilities) -> naga::Module {
@@ -3734,41 +3724,6 @@ mod tests {
         module
     }
 
-    #[test]
-    fn webgl_record_sizes_match_shader_word_strides() {
-        // vue-native fork: Quad, Shadow, Underline and PolychromeSprite each
-        // grew a 6-word `transformation` (CSS `transform`), so every stride
-        // below moved by 6. `shaders_decode.wgsl`'s `load_*` cursors must move
-        // with them or the loader reads the next record's bytes.
-        //
-        // `Background` then grew from 18 words to 57 (eight colour stops,
-        // radial and conic geometry, repeat and tiling), which moved `Quad` and
-        // `PathRasterizationVertex` by another 39 each.
-        //
-        // Then every content mask grew its four corner radii, which moved each
-        // record below by 4, and the path vertex by 8: it carries the mask's
-        // own rect as well as the clipped one.
-        //
-        // `PolychromeSprite` then grew its `tint` (4 words) after the
-        // transformation.
-        //
-        // Upstream's path tiles replaced the path vertices and sprites, its
-        // shadows grew a blurred shape, and its sprites an animation id; the
-        // shadow also carries the element's own box here.
-        assert_eq!(std::mem::size_of::<Background>(), 57 * 4);
-        assert_eq!(std::mem::size_of::<Quad>(), 97 * 4);
-        assert_eq!(std::mem::size_of::<Shadow>(), 50 * 4);
-        assert_eq!(std::mem::size_of::<PathTile>(), 14 * 4);
-        assert_eq!(std::mem::size_of::<PathCurve>(), 10 * 4);
-        assert_eq!(std::mem::size_of::<PathPaint>(), 75 * 4);
-        assert_eq!(std::mem::size_of::<Underline>(), 30 * 4);
-        assert_eq!(std::mem::size_of::<MonochromeSprite>(), 38 * 4);
-        assert_eq!(std::mem::size_of::<SubpixelSprite>(), 36 * 4);
-        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 46 * 4);
-    }
-
-    /// vue-native fork: the 97 words `shaders_decode.wgsl`'s `load_quad`
-    /// reads, in its order.
     #[test]
     fn quad_words_match_the_shader_decoder() {
         let hsla = |h: f32| Hsla {

@@ -85,6 +85,3 @@ thiserror = { workspace = true }
 gpui = { workspace = true, features = ["test-support"] }
 objc2-core-video = { workspace = true, features = ["CVBase"] }
 tempfile = { workspace = true }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-cbindgen = { workspace = true }

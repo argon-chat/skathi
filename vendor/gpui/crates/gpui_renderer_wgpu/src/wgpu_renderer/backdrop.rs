@@ -1913,7 +1913,6 @@ pub(super) fn effects_advisory(message: &str) {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::reference::{BACKDROP_SHADERS, BLUR_SHADERS, EFFECT_VERTEX_SHADER};
     use super::*;
     use gpui::{Bounds, ContentMask, Corners, ScaledPixels, point, size};
 
@@ -2013,7 +2012,6 @@ pub(super) mod tests {
 
     fn effect_globals_offsets() -> Vec<u32> {
         use std::mem::offset_of;
-        let pad = offset_of!(EffectGlobals, pad);
         [
             offset_of!(EffectGlobals, gamma_ratios),
             offset_of!(EffectGlobals, viewport_size),
@@ -2021,8 +2019,7 @@ pub(super) mod tests {
             offset_of!(EffectGlobals, subpixel_enhanced_contrast),
             offset_of!(EffectGlobals, is_bgr),
             offset_of!(EffectGlobals, extended_range),
-            pad,
-            pad + 4,
+            offset_of!(EffectGlobals, pad),
         ]
         .into_iter()
         .map(|offset| offset as u32)
@@ -2030,23 +2027,11 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn backdrop_and_blur_shaders_are_valid_wgsl() {
-        module(BACKDROP_SHADERS);
-        module(BLUR_SHADERS);
-    }
-
-    #[test]
-    fn effect_vertex_stage_matches_the_rust_layouts() {
-        let vertex = module(EFFECT_VERTEX_SHADER);
+    fn packed_effect_vertex_reads_the_renderer_globals() {
+        let shaders = gpui::RenderShaders::for_wgpu();
+        let vertex = module(shaders.set().unwrap().wgsl(false, "effect_vertex").unwrap());
         assert_eq!(
-            struct_layout(&vertex, "EffectQuad"),
-            (
-                effect_quad_offsets(),
-                std::mem::size_of::<EffectQuad>() as u32
-            )
-        );
-        assert_eq!(
-            struct_layout(&vertex, "EffectGlobals"),
+            struct_layout(&vertex, "FrameGlobals_std140_0"),
             (
                 effect_globals_offsets(),
                 std::mem::size_of::<EffectGlobals>() as u32
@@ -2073,9 +2058,12 @@ pub(super) mod tests {
                 ),
                 "{name}"
             );
+            // The effect module declares the renderer's uint2 padding as two scalars.
+            let mut offsets = effect_globals_offsets();
+            offsets.push(std::mem::offset_of!(EffectGlobals, pad) as u32 + 4);
             assert_eq!(
                 struct_layout(&fragment, "SLANG_ParameterGroup_GlobalParams_std140_0"),
-                (effect_globals_offsets(), 48),
+                (offsets, std::mem::size_of::<EffectGlobals>() as u32),
                 "{name}"
             );
             let mut bindings: Vec<_> = fragment
@@ -2107,11 +2095,6 @@ pub(super) mod tests {
                 "{name}"
             );
         }
-    }
-
-    #[test]
-    fn blur_rects_are_the_words_the_shader_loads() {
-        assert_eq!(std::mem::size_of::<BackdropBlurRect>(), 32 * 4);
     }
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {

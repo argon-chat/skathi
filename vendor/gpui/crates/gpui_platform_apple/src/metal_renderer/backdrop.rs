@@ -2524,7 +2524,7 @@ pub(super) mod tests {
         Ok(())
     }
 
-    pub(in crate::metal_renderer) fn test_metallib(source: &str) -> Result<Vec<u8>> {
+    pub(in crate::metal_renderer) fn app_effect_metallib(source: &str) -> Result<Vec<u8>> {
         use std::{collections::BTreeMap, fs, process::Command};
 
         static LIBRARIES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
@@ -2538,12 +2538,16 @@ pub(super) mod tests {
             &["metal", "-c", "test.metal", "-o", "test.air"][..],
             &["metallib", "test.air", "-o", "test.metallib"],
         ] {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Compiling an app effect fixture blocks only the test thread"
+            )]
             let output = Command::new("xcrun")
                 .args(["-sdk", "macosx"])
                 .args(args)
                 .current_dir(dir.path())
                 .output()
-                .context("building a test library with the Xcode Metal toolchain")?;
+                .context("building an app effect fixture with the Xcode Metal toolchain")?;
             anyhow::ensure!(
                 output.status.success(),
                 "xcrun {} failed running the Metal test fixture: {}",
@@ -2581,7 +2585,7 @@ pub(super) mod tests {
         let library = effect_library(
             &renderer.device,
             "mismatched.metallib",
-            &test_metallib(
+            &app_effect_metallib(
                 "#include <metal_stdlib>\nusing namespace metal;\n\
              struct In { float4 tint [[user(TEXCOORD), flat]]; };\n\
              fragment float4 effect_fragment(In input [[stage_in]]) { return input.tint; }",
@@ -2652,7 +2656,7 @@ pub(super) mod tests {
     }
 
     fn solid(rgb: &str) -> Result<Vec<u8>> {
-        test_metallib(&format!(
+        app_effect_metallib(&format!(
             "#include <metal_stdlib>\nusing namespace metal;\n\
              fragment float4 effect_fragment() {{ return float4({rgb}, 1.0); }}"
         ))
@@ -2662,7 +2666,7 @@ pub(super) mod tests {
     #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn effect_fragments_receive_the_quad_index() -> Result<()> {
         let _app_effects = APP_EFFECTS.lock();
-        install_app_effect(test_metallib(
+        install_app_effect(app_effect_metallib(
             "#include <metal_stdlib>\nusing namespace metal;\n\
              struct In { uint id [[user(TEXCOORD), flat]]; };\n\
              fragment float4 effect_fragment(In input [[stage_in]]) {\n\
@@ -2827,7 +2831,7 @@ pub(super) mod tests {
         use gpui::{EffectTexture, Primitive, RenderImage};
 
         let _app_effects = APP_EFFECTS.lock();
-        install_app_effect(test_metallib(
+        install_app_effect(app_effect_metallib(
             "#include <metal_stdlib>\nusing namespace metal;\n\
              fragment float4 effect_fragment(float4 p [[position]],\n\
                  texture2d<float> t0 [[texture(3)]], texture2d<float> t1 [[texture(4)]],\n\
@@ -2968,7 +2972,7 @@ pub(super) mod tests {
                 ]}"#,
                 [(
                     "pass_linear.metallib".to_string(),
-                    test_metallib(include_str!("../../effects/test/pass_linear.metal"))?,
+                    app_effect_metallib(include_str!("../../effects/test/pass_linear.metal"))?,
                 )],
             )
             .map_err(anyhow::Error::msg)?,

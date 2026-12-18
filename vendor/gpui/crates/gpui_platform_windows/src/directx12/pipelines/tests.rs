@@ -1,5 +1,5 @@
 use super::*;
-use std::{collections::BTreeSet, ffi::CString};
+use std::collections::BTreeSet;
 use windows::{
     Win32::Graphics::Direct3D::{
         Fxc::{
@@ -7,98 +7,33 @@ use windows::{
         },
         ID3DInclude,
     },
-    core::{Interface, PCSTR, s},
+    core::{Interface, s},
 };
-
-const ALPHA_CORRECTION: &str = include_str!("../reference/alpha_correction.hlsl");
-const PRIMITIVES: &str = include_str!("../reference/shaders.hlsl");
-const EFFECTS: &str = concat!(
-    "#define SK_CONTENT_FRAGMENT\n",
-    include_str!("../reference/effects.hlsl")
-);
-const FROST: &str = include_str!("../../../effects/frost.hlsl");
-const NOISE: &str = include_str!("../../../effects/noise.hlsl");
-const GLOW: &str = include_str!("../../../effects/glow.hlsl");
-
-pub(super) fn compile_module(module: ShaderModule) -> Result<(Vec<u8>, Vec<u8>)> {
-    if let ShaderModule::Effect(effect) = module {
-        let fragment = match effect {
-            EffectShader::Frost => FROST,
-            EffectShader::Noise => NOISE,
-            EffectShader::Glow => GLOW,
-        };
-        return Ok((
-            compile(EFFECTS, "effect_vertex", true)?,
-            compile(fragment, "effect_fragment", false)?,
-        ));
-    }
-    let prefix = module_name(module);
-    Ok((
-        compile(PRIMITIVES, &format!("{prefix}_vertex"), true)?,
-        compile(PRIMITIVES, &format!("{prefix}_fragment"), false)?,
-    ))
-}
 
 impl Pipelines {
     pub(in crate::directx12) fn shader_snapshot(&self) -> gpui::RenderShaders {
         self.programs.shaders.clone()
     }
 
-    pub(in crate::directx12) fn select_test_dxbc(&mut self) {
+    pub(in crate::directx12) fn select_test_variant(&mut self, variant: gpui::RenderShaderVariant) {
         assert!(self.cache.is_empty());
-        self.programs.variant = gpui::RenderShaderVariant::Dxbc;
-    }
-
-    pub(in crate::directx12) fn select_test_effect(
-        &mut self,
-        effect: EffectShader,
-        format: DXGI_FORMAT,
-        variant: Option<gpui::RenderShaderVariant>,
-    ) -> Result<()> {
-        let module = ShaderModule::Effect(effect);
-        let key = PipelineKey {
-            kind: PipelineKind::Primitive(module),
-            format,
-            samples: 1,
-        };
-        let mut packed = self.programs.clone();
-        let reference;
-        let (vs, ps) = if let Some(variant) = variant {
-            packed.variant = variant;
-            packed.module(module)?
-        } else {
-            reference = compile_module(module)?;
-            (reference.0.as_slice(), reference.1.as_slice())
-        };
-        let state = create_pipeline(
-            &self.device,
-            &self.root_signature,
-            vs,
-            ps,
-            format,
-            key.samples,
-            module_blend(module),
-        )?;
-        self.cache.retain(|p| p.key != key);
-        self.cache.push(CachedPipeline { key, state });
-        Ok(())
+        self.programs.variant = variant;
     }
 }
 
-pub(super) fn compile(source: &str, entry: &str, vertex: bool) -> Result<Vec<u8>> {
-    let source = source.replace("#include \"alpha_correction.hlsl\"", ALPHA_CORRECTION);
-    let entry = CString::new(entry).context("Shader entry contains a NUL byte")?;
+pub(in crate::directx12) fn compile_test_fragment(source: &str) -> Result<Vec<u8>> {
     let mut bytecode = None;
     let mut diagnostic = None;
+    // SAFETY: the source and both output slots remain valid through compilation.
     let result = unsafe {
         D3DCompile(
             source.as_ptr().cast(),
             source.len(),
-            s!("gpui-d3d12"),
+            s!("app-effect-test"),
             None,
             None::<&ID3DInclude>,
-            PCSTR(entry.as_ptr().cast()),
-            if vertex { s!("vs_5_1") } else { s!("ps_5_1") },
+            s!("effect_fragment"),
+            s!("ps_5_1"),
             D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
             0,
             &mut bytecode,
@@ -107,8 +42,7 @@ pub(super) fn compile(source: &str, entry: &str, vertex: bool) -> Result<Vec<u8>
     };
     if let Err(error) = result {
         bail!(
-            "Compiling D3D12 shader {}: {error}; {}",
-            entry.to_string_lossy(),
+            "Compiling test app effect: {error}; {}",
             diagnostic.as_ref().map(blob_message).unwrap_or_default()
         );
     }
@@ -245,8 +179,37 @@ fn modules() -> impl Iterator<Item = ShaderModule> {
     .chain(EffectShader::ALL.into_iter().map(ShaderModule::Effect))
 }
 
-fn contract(vertex: &[u8], fragment: &[u8]) -> Result<BTreeSet<String>> {
-    let mut fields = BTreeSet::new();
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Binding {
+    Constants(u32, usize),
+    Structured(u32, usize),
+    Texture(u32),
+    Sampler(u32),
+}
+
+const GLOBALS: Binding = Binding::Constants(
+    slot::CONSTANT_GLOBALS,
+    size_of::<crate::directx12::renderer::GlobalParams>(),
+);
+const BATCH: Binding = Binding::Constants(slot::CONSTANT_BATCH, size_of::<[u32; 4]>());
+
+fn check_interface(
+    (vertex, fragment): (&[u8], &[u8]),
+    stride: Option<usize>,
+    dual_source: bool,
+    extra: &[Binding],
+) -> Result<()> {
+    use windows::Win32::Graphics::Direct3D::*;
+
+    let mut expected = BTreeSet::from_iter(extra.iter().copied());
+    if let Some(stride) = stride {
+        expected.extend([
+            GLOBALS,
+            BATCH,
+            Binding::Structured(slot::SRV_INSTANCES, stride),
+        ]);
+    }
+    let mut actual = BTreeSet::new();
     for (bytecode, is_vertex) in [(vertex, true), (fragment, false)] {
         let mut raw = std::ptr::null_mut();
         // SAFETY: the blob is live through reflection, which returns an owned interface.
@@ -270,14 +233,38 @@ fn contract(vertex: &[u8], fragment: &[u8]) -> Result<BTreeSet<String>> {
         for index in 0..description.BoundResources {
             let mut resource = D3D12_SHADER_INPUT_BIND_DESC::default();
             unsafe { reflection.GetResourceBindingDesc(index, &mut resource) }?;
-            fields.insert(format!(
-                "binding {:?} {}:{} count={}",
-                resource.Type, resource.Space, resource.BindPoint, resource.BindCount
-            ));
+            ensure!(
+                resource.Space == 0 && resource.BindCount == 1,
+                "unexpected resource {resource:?}"
+            );
+            let register = resource.BindPoint;
+            let size = || -> Result<usize> {
+                // SAFETY: the name and buffer both belong to the live reflection object.
+                let buffer = unsafe { reflection.GetConstantBufferByName(resource.Name) }
+                    .context("shader buffer missing")?;
+                let mut desc = D3D12_SHADER_BUFFER_DESC::default();
+                unsafe { buffer.GetDesc(&mut desc) }?;
+                Ok(desc.Size as usize)
+            };
+            actual.insert(match resource.Type {
+                D3D_SIT_CBUFFER => Binding::Constants(register, size()?),
+                D3D_SIT_STRUCTURED => Binding::Structured(register, size()?),
+                D3D_SIT_TEXTURE => Binding::Texture(register),
+                D3D_SIT_SAMPLER => Binding::Sampler(register),
+                kind => bail!("unexpected resource kind {kind:?}"),
+            });
         }
         let count = if is_vertex {
+            ensure!(
+                description.InputParameters == 1 + u32::from(stride.is_some()),
+                "unexpected vertex input count"
+            );
             description.InputParameters
         } else {
+            ensure!(
+                description.OutputParameters == 1 + u32::from(dual_source),
+                "unexpected fragment output count"
+            );
             description.OutputParameters
         };
         for index in 0..count {
@@ -289,48 +276,115 @@ fn contract(vertex: &[u8], fragment: &[u8]) -> Result<BTreeSet<String>> {
                     reflection.GetOutputParameterDesc(index, &mut parameter)
                 }
             }?;
-            let name = unsafe { parameter.SemanticName.to_string() }?.to_ascii_uppercase();
-            parameter.SemanticName = PCSTR::null();
-            fields.insert(format!("signature input={is_vertex} {name}: {parameter:?}"));
-        }
-        for index in 0..description.ConstantBuffers {
-            let buffer = unsafe { reflection.GetConstantBufferByIndex(index) }
-                .context("shader constant buffer missing")?;
-            let mut desc = D3D12_SHADER_BUFFER_DESC::default();
-            unsafe { buffer.GetDesc(&mut desc) }?;
-            fields.insert(format!("buffer {:?} size={}", desc.Type, desc.Size));
+            let (semantic, number, component, mask) = if is_vertex {
+                let name = if index == 0 {
+                    "SV_VertexID"
+                } else {
+                    "SV_InstanceID"
+                };
+                (name, 0, D3D_REGISTER_COMPONENT_UINT32, 1)
+            } else {
+                ("SV_Target", index, D3D_REGISTER_COMPONENT_FLOAT32, 15)
+            };
+            let name = unsafe { parameter.SemanticName.to_string() }?;
+            ensure!(
+                name.eq_ignore_ascii_case(semantic)
+                    && parameter.SemanticIndex == number
+                    && parameter.Register == index
+                    && parameter.ComponentType == component
+                    && parameter.Mask == mask,
+                "expected {semantic}{number} at register {index}, got {name} {parameter:?}"
+            );
         }
     }
-    Ok(fields)
+    ensure!(actual == expected, "expected {expected:?}, got {actual:?}");
+    Ok(())
 }
 
 #[test]
-fn packed_sm51_stages_match_the_reference_pipeline_interfaces() -> Result<()> {
+fn packed_sm51_stages_match_the_renderer_interface() -> Result<()> {
+    use Binding::{Sampler, Structured, Texture};
+    use ShaderModule::*;
+
     let programs = Programs {
         shaders: gpui::RenderShaders::for_d3d12(),
         variant: gpui::RenderShaderVariant::Dxbc,
     };
+    let source = Texture(slot::SRV_TEXTURE);
+    let clamp = Sampler(slot::SAMPLER_CLAMP);
+    let atlas = [source, Sampler(slot::SAMPLER_ATLAS)];
     for module in modules() {
-        let (expected_vertex, expected_fragment) =
-            compile_module(module).with_context(|| format!("reference D3D12 shader {module:?}"))?;
-        let (vertex, fragment) = programs.module(module)?;
-        assert_eq!(
-            contract(vertex, fragment)?,
-            contract(&expected_vertex, &expected_fragment)?,
-            "packed {module:?}"
-        );
+        let (stride, extra): (_, &[Binding]) = match module {
+            Quad => (Some(size_of::<gpui::Quad>()), &[]),
+            Shadow => (Some(size_of::<gpui::Shadow>()), &[]),
+            Underline => (Some(size_of::<gpui::Underline>()), &[]),
+            MonochromeSprite => (Some(size_of::<gpui::MonochromeSprite>()), &atlas),
+            PolychromeSprite => (Some(size_of::<gpui::PolychromeSprite>()), &atlas),
+            SubpixelSprite => (Some(size_of::<gpui::SubpixelSprite>()), &atlas),
+            BlurDownsample | BlurUpsample => (None, &[GLOBALS, source, clamp]),
+            BackdropLinear => (None, &[source]),
+            BlurRect => (
+                Some(size_of::<gpui::BackdropBlurRect>()),
+                &[source, clamp, Texture(slot::SRV_PAGE)],
+            ),
+            PathTile => (
+                Some(size_of::<gpui::PathTile>()),
+                &[
+                    Structured(slot::SRV_PATH_CURVES, size_of::<gpui::PathCurve>()),
+                    Structured(slot::SRV_PATH_PAINTS, size_of::<gpui::PathPaint>()),
+                ],
+            ),
+            VnLayer => (
+                Some(size_of::<gpui::VnLayer>()),
+                &[
+                    source,
+                    clamp,
+                    Texture(slot::SRV_MASK),
+                    Structured(slot::SRV_SEGMENTS, size_of::<[f32; 4]>()),
+                    Structured(
+                        slot::SRV_TEXT_BACKGROUNDS,
+                        size_of::<gpui::VnTextBackground>(),
+                    ),
+                ],
+            ),
+            VnUnderlay => (Some(size_of::<gpui::VnUnderlay>()), &[source, clamp]),
+            Effect(_) => (
+                Some(size_of::<gpui::EffectQuad>()),
+                &[
+                    source,
+                    clamp,
+                    Texture(slot::SRV_MASK),
+                    Texture(slot::SRV_CONTENT),
+                    Texture(slot::SRV_PAGE),
+                ],
+            ),
+        };
+        check_interface(
+            programs.module(module)?,
+            stride,
+            matches!(module_blend(module), Blend::Subpixel),
+            extra,
+        )
+        .with_context(|| format!("packed {module:?}"))?;
     }
-    let hdr = include_str!("../reference/hdr_output.hlsl");
-    for (source, vs, ps) in [
-        (hdr, "hdr_output_vertex", "hdr_output_fragment"),
-        (EFFECTS, "effect_vertex", "punch_fragment"),
-        (EFFECTS, "effect_vertex", "content_fragment"),
+    check_interface(
+        programs.program("hdr_output")?,
+        None,
+        false,
+        &[BATCH, source],
+    )
+    .context("packed HDR output")?;
+    for (entry, extra) in [
+        ("punch_fragment", &[][..]),
+        ("content_fragment", &[clamp, Texture(slot::SRV_CONTENT)][..]),
     ] {
-        assert_eq!(
-            contract(programs.stage(vs)?, programs.stage(ps)?)?,
-            contract(&compile(source, vs, true)?, &compile(source, ps, false)?)?,
-            "packed {ps}"
-        );
+        check_interface(
+            (programs.stage("effect_vertex")?, programs.stage(entry)?),
+            Some(size_of::<gpui::EffectQuad>()),
+            false,
+            extra,
+        )
+        .with_context(|| format!("packed {entry}"))?;
     }
     Ok(())
 }
@@ -351,37 +405,21 @@ fn native_renderer_startup_cost() -> Result<()> {
     let device = super::super::device::Device::new()?;
     let root = create_root_signature(&device.device)?;
     let mut programs = Programs::new(&device);
-    let reference = WARM_MODULES
-        .iter()
-        .map(|&(module, _)| compile_module(module))
-        .collect::<Result<Vec<_>>>()?;
-    let variants = [
-        ("reference", None),
-        ("dxbc", Some(Dxbc)),
-        ("dxil", Some(Dxil)),
-    ];
-    let count = if Programs::supports_dxil(&device.device) {
-        3
+    let variants: &[_] = if Programs::supports_dxil(&device.device) {
+        &[Dxbc, Dxil]
     } else {
-        2
+        &[Dxbc]
     };
-    let mut samples: [Vec<f64>; 3] = Default::default();
+    let mut samples = [Vec::new(), Vec::new()];
     // Prime the driver cache, then rotate the first format across rounds.
     for round in 0..=30 {
-        for offset in 0..count {
-            let i = (round + offset) % count;
-            let (_, variant) = variants[i];
-            if let Some(variant) = variant {
-                programs.variant = variant;
-            }
+        for offset in 0..variants.len() {
+            let i = (round + offset) % variants.len();
+            programs.variant = variants[i];
             let mut states = Vec::with_capacity(WARM_MODULES.len());
             let start = Instant::now();
-            for ((module, sample_count), (vs, ps)) in WARM_MODULES.into_iter().zip(&reference) {
-                let (vertex, fragment) = if variant.is_some() {
-                    programs.module(module)?
-                } else {
-                    (vs.as_slice(), ps.as_slice())
-                };
+            for (module, sample_count) in WARM_MODULES {
+                let (vertex, fragment) = programs.module(module)?;
                 states.push(create_pipeline(
                     &device.device,
                     &root,
@@ -397,9 +435,9 @@ fn native_renderer_startup_cost() -> Result<()> {
             }
         }
     }
-    for ((label, _), times) in variants.into_iter().zip(samples).take(count) {
+    for (variant, times) in variants.iter().zip(samples) {
         gpui::shader_fixture::report(
-            &format!("D3D12 {label} {} pipelines", WARM_MODULES.len()),
+            &format!("D3D12 {variant:?} {} pipelines", WARM_MODULES.len()),
             times,
         );
     }

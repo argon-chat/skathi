@@ -231,18 +231,12 @@ impl Pipelines {
         module: ShaderModule,
         format: DXGI_FORMAT,
         shaders: &gpui::RenderShaderSet,
-        variant: Option<gpui::RenderShaderVariant>,
+        variant: gpui::RenderShaderVariant,
     ) -> Result<Vec<f64>> {
-        let reference;
-        let (vertex, fragment) = if let Some(variant) = variant {
-            let name = module_name(module);
-            shaders
-                .stages(variant, name)
-                .with_context(|| format!("missing {name} shaders"))?
-        } else {
-            reference = tests::compile_module(module)?;
-            (reference.0.as_slice(), reference.1.as_slice())
-        };
+        let name = module_name(module);
+        let (vertex, fragment) = shaders
+            .stages(variant, name)
+            .with_context(|| format!("missing {variant:?} {name} shaders"))?;
         let key = PipelineKey {
             kind: PipelineKind::Primitive(module),
             format,
@@ -1123,6 +1117,4 @@ fn blob_message(blob: &ID3DBlob) -> String {
 mod tests;
 
 #[cfg(test)]
-pub(super) fn compile_test_fragment(source: &str) -> Result<Vec<u8>> {
-    tests::compile(source, "effect_fragment", false)
-}
+pub(super) use tests::compile_test_fragment;

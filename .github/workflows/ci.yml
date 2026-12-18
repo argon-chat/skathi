@@ -205,14 +205,14 @@ jobs:
           path: ${{ runner.temp }}/renderer-sets/*.skrs
           if-no-files-found: error
       - if: runner.os == 'macOS'
-        name: Compare renderer shaders on Metal
+        name: Draw renderer scenes on Metal
         id: metal_comparison
         env:
           SK_RENDER_FIXTURE_DIR: ${{ runner.temp }}/renderer-sets
         run: >-
           cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
           -p skathi-gpui-apple --lib --target ${{ matrix.target }}
-          metal_renderer::tests::metal_slang_quads -- --exact --ignored --nocapture
+          metal_renderer::tests::metal_packed_renderer_scenes -- --exact --ignored --nocapture
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure() && steps.metal_comparison.outcome == 'failure'
         with:
@@ -447,14 +447,14 @@ jobs:
           echo "SWAYSOCK=$(find "$XDG_RUNTIME_DIR" -type s -name 'sway-ipc.*.sock' -print -quit)" >> "$GITHUB_ENV"
           echo "SK_TEST_SWAY=1" >> "$GITHUB_ENV"
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
-        name: Compare renderer shaders on lavapipe
+        name: Draw renderer scenes on lavapipe
         run: >-
           cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
           -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
           -- --exact --include-ignored --nocapture
           wgpu_renderer::tests::wgsl_preparation_keeps_parse_and_validation_errors_for_wgpu
           wgpu_renderer::tests::packed_wgsl_has_the_required_stages_on_both_transports
-          wgpu_renderer::tests::wgpu_slang_quads
+          wgpu_renderer::tests::wgpu_packed_renderer_scenes
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         name: Keep drawing after a rejected renderer reload on lavapipe
         run: >-
@@ -660,11 +660,11 @@ jobs:
           [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
-      - name: Compare renderer shaders on Vulkan 1.1
+      - name: Draw renderer scenes on Vulkan 1.1
         run: >-
           cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
           -p skathi-gpui-wgpu --lib --target aarch64-unknown-linux-gnu
-          wgpu_renderer::tests::wgpu_slang_quads -- --exact --ignored --nocapture
+          wgpu_renderer::tests::wgpu_packed_renderer_scenes -- --exact --ignored --nocapture
       - name: Specs on the iot host
         id: iot_specs
         working-directory: packages/test

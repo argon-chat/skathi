@@ -303,7 +303,7 @@ impl MetalRenderer {
 
 #[cfg(test)]
 mod tests {
-    use super::super::backdrop::tests::{APP_EFFECTS, test_metallib};
+    use super::super::backdrop::tests::{APP_EFFECTS, app_effect_metallib};
     use super::*;
     use gpui::{
         Bounds, ContentMask, EFFECT_FLAG_NEEDS_CONTENT, Quad, Rgba, ScaledPixels, VnEffectDraw,
@@ -366,7 +366,7 @@ mod tests {
                     {"name": "swap", "backdrop": false, "metallib": "fx.metallib"},
                     {"name": "count", "backdrop": false, "history": true, "metallib": "fx.metallib"}
                 ]}"#,
-                [("fx.metallib".to_string(), test_metallib(EFFECTS_MSL)?)],
+                [("fx.metallib".to_string(), app_effect_metallib(EFFECTS_MSL)?)],
             )
             .map_err(anyhow::Error::msg)?,
         );
