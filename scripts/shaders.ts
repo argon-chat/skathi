@@ -3,6 +3,7 @@
 //
 //   bun scripts/shaders.ts                  regenerate the manifest and app-effect test fixtures
 //   bun scripts/shaders.ts --out <dir>      dump standalone built-in effects for inspection or tests
+//   bun scripts/shaders.ts --app-blobs --out <dir>   build the built-ins as app effects for renderer tests
 //   bun scripts/shaders.ts --check          fail if the checked-in files differ from a fresh compile
 //   bun scripts/shaders.ts --app <dir> --out <dir>
 //                                           compile an app's shaders/ into <dir>, for SK_EFFECTS_DIR=<dir>
@@ -12,10 +13,11 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import {
   BUILTIN_EFFECTS,
   compileAppEffects,
+  compileEffectBlobs,
   compileEffects,
   discover,
   EffectsError,
@@ -80,10 +82,17 @@ async function builtins(compiler: string, check: boolean) {
           : ""),
     );
   }
-  const compiled = await compileEffects(
-    compiler,
-    BUILTIN_EFFECTS.map((n) => byName.get(n)!),
-  );
+  const ordered = BUILTIN_EFFECTS.map((n) => byName.get(n)!);
+  const sourceOf = (file: string) => `crates/sk-effects/shaders/${basename(file)}`;
+  const out = flag("out");
+  if (process.argv.includes("--app-blobs")) {
+    if (!out || check) throw new Error("Use --app-blobs with --out <dir> to build native test effects.");
+    const app = await compileEffectBlobs(compiler, ordered, [], sourceOf);
+    if (app.warnings.length) console.warn(formatProblems(app.warnings));
+    writeEffectFiles(resolve(out), app.files, { prune: false });
+    return;
+  }
+  const compiled = await compileEffects(compiler, ordered);
   for (const c of compiled) {
     if (c.effect.name !== stemOf(c.file)) {
       throw new Error(
@@ -93,20 +102,23 @@ async function builtins(compiler: string, check: boolean) {
     }
     if (c.warnings.length) console.warn(formatProblems(c.warnings));
   }
-  const files = effectFiles("builtin", compiled, (f) => `crates/sk-effects/shaders/${basename(f)}`);
-  const out = flag("out");
+  const files = effectFiles("builtin", compiled, sourceOf);
   if (out) {
     if (check) throw new Error("Use --out to dump built-ins or --check to verify the checked-in manifest.");
     writeEffectFiles(resolve(out), files, { prune: false });
     return;
   }
   if (!existsSync(GPUI_CRATES)) throw new Error("GPUI sources are missing; restore the Skathi source checkout");
-  const tests = await compileAppEffects(TEST_SHADERS, compiler);
+  const dir = join(TEST_SHADERS, "shaders");
+  const posix = (file: string) => relative(TEST_SHADERS, file).split(/[\\/]/).join("/");
+  const fixtures = discover(dir, (file) => `${posix(file)}+wrapper`);
+  if (fixtures.problems.length) throw new EffectsError(fixtures.problems);
+  const tests = effectFiles("user", await compileEffects(compiler, fixtures.sources, [dir]), posix);
   const outputs = [
     { dir: GENERATED, files: files.filter((f) => f.name === "effects.json") },
     ...TEST_COPIES.map((copy) => ({
       dir: join(GPUI_CRATES, copy.crate, "effects/test"),
-      files: tests.files.filter((f) => copy.wants(f.name)),
+      files: tests.filter((f) => copy.wants(f.name)),
     })),
   ];
 

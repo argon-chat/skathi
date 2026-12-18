@@ -1,6 +1,6 @@
 //! Half-float surfaces: linear extended sRGB (scRGB, 1.0 = SDR white) shown on the 8-bit sRGB
 //! window. Each channel is clamped to [0, 1] (NaN to 0), then encoded with the exact sRGB curve
-//! gpui's gradients use; alpha is clamped and scaled. The CPU table and the GPU shaders below agree
+//! gpui's gradients use; alpha is clamped and scaled. The CPU table and the GPU shaders agree
 //! to within the GPU's float-to-unorm rounding.
 
 use std::sync::OnceLock;
@@ -76,95 +76,6 @@ pub(crate) fn rgba16f_to_bgra8(pixels: &[u16], width: u32, height: u32, stride: 
         }
     }
     out
-}
-
-/// The same mapping on the GPU: a fullscreen triangle that loads texel for pixel.
-#[cfg(windows)]
-pub(super) const HLSL: &str = r#"
-Texture2D<float4> frame : register(t0);
-
-float4 vs(uint id : SV_VertexID) : SV_Position {
-    float2 at = float2((id << 1) & 2, id & 2);
-    return float4(at * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-}
-
-float4 ps(float4 at : SV_Position) : SV_Target {
-    float4 texel = frame.Load(int3(at.xy, 0));
-    float3 c = saturate(texel.rgb);
-    float3 srgb = lerp(c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055, step(0.0031308, c));
-    return float4(srgb, saturate(texel.a));
-}
-"#;
-
-/// Compiles an entry point of [`HLSL`] once per process; device-independent bytecode.
-#[cfg(windows)]
-pub(super) fn bytecode(entry: Shader) -> Result<&'static [u8], String> {
-    use windows::core::PCSTR;
-    use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
-    use windows::Win32::Graphics::Direct3D::ID3DBlob;
-
-    static CODE: [OnceLock<Result<Vec<u8>, String>>; 4] = [
-        const { OnceLock::new() },
-        const { OnceLock::new() },
-        const { OnceLock::new() },
-        const { OnceLock::new() },
-    ];
-    let (index, name, target): (usize, &[u8], &[u8]) = match entry {
-        Shader::Vertex4 => (0, b"vs\0", b"vs_4_0\0"),
-        Shader::Pixel4 => (1, b"ps\0", b"ps_4_0\0"),
-        Shader::Vertex5 => (2, b"vs\0", b"vs_5_0\0"),
-        Shader::Pixel5 => (3, b"ps\0", b"ps_5_0\0"),
-    };
-    let blob_bytes = |blob: &ID3DBlob| {
-        // SAFETY: a blob's pointer covers its size for its life.
-        unsafe {
-            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
-        }
-        .to_vec()
-    };
-    CODE[index]
-        .get_or_init(|| {
-            let mut code: Option<ID3DBlob> = None;
-            let mut errors: Option<ID3DBlob> = None;
-            // SAFETY: the source, entry and target outlive the call; the names are NUL-terminated.
-            let compiled = unsafe {
-                D3DCompile(
-                    HLSL.as_ptr().cast(),
-                    HLSL.len(),
-                    PCSTR::from_raw(b"surface_rgba16f\0".as_ptr()),
-                    None,
-                    None,
-                    PCSTR::from_raw(name.as_ptr()),
-                    PCSTR::from_raw(target.as_ptr()),
-                    D3DCOMPILE_OPTIMIZATION_LEVEL3,
-                    0,
-                    &mut code,
-                    Some(&mut errors),
-                )
-            };
-            match (compiled, code) {
-                (Ok(()), Some(code)) => Ok(blob_bytes(&code)),
-                (result, _) => Err(format!(
-                    "compiling the half-float surface shader: {result:?} {}",
-                    errors
-                        .map(|e| String::from_utf8_lossy(&blob_bytes(&e)).into_owned())
-                        .unwrap_or_default()
-                )),
-            }
-        })
-        .as_deref()
-        .map_err(Clone::clone)
-}
-
-#[cfg(windows)]
-#[derive(Clone, Copy)]
-pub(super) enum Shader {
-    /// Direct3D 11, which may run at feature level 10.
-    Vertex4,
-    Pixel4,
-    /// Direct3D 12.
-    Vertex5,
-    Pixel5,
 }
 
 #[cfg(test)]

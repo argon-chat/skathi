@@ -322,6 +322,7 @@ export function cli(run: Run): Command {
         .option("--aot-inputs", "Keep the typed sources for a later AOT compile")
         .option("--aot-compiler <exe>", "Compile native images with this sk-aot binary (or SK_AOT_COMPILER)")
         .option("--shader-compiler <exe>", "Compile effect shaders with this redslangc (or SK_REDSLANGC)")
+        .option("--prebuilt-effects <dir>", "Use verified effect binaries from a build on the target OS")
         .addOption(hidden("--host <exe>"))
         .addOption(hidden("--variant <name>"))
         .addOption(hidden("--allow-workload-mismatch"))
@@ -360,6 +361,7 @@ export function cli(run: Run): Command {
         defines: o.define,
         aotInputs: o.aotInputs === true,
         shaderCompiler: o.shaderCompiler,
+        prebuiltEffects: o.prebuiltEffects,
         ...aot,
         color: errColor,
         platform,
@@ -444,6 +446,7 @@ export function cli(run: Run): Command {
       .option("--format <list>", "Only these formats, comma-separated (default: package.<os>.formats)")
       .option("--out <dir>", "Output directory (default: package.out, else <app>/dist/package)")
       .option("--no-build", "Package what the last sk publish wrote to <app>/dist/release")
+      .option("--prebuilt-effects <dir>", "Use verified effect binaries from a build on the target OS")
       .option("--from <dir>", "Package this folder instead of building, such as an embedding program's output")
       .option("--exe <file>", "With --from: the program inside the folder")
       .option("--config <path>", "An sk.config.json outside the app")
@@ -476,6 +479,7 @@ export function cli(run: Run): Command {
       formats: o.format?.split(",").filter((f) => f.trim()),
       out: o.out,
       build: o.build,
+      prebuiltEffects: o.prebuiltEffects,
       from: o.from,
       exe: o.exe,
       ...(o.aot === true && { aot: true }),

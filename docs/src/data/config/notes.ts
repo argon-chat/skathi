@@ -213,26 +213,22 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     example: 1.5,
   },
   effects: {
-    default: '`{ "prewarm": false, "cache": true }`',
+    default: '`{ "prewarm": false }`',
     example: { prewarm: ["glass"] },
   },
   "effects.prewarm": {
     default: "`false`",
     notes: [
-      "With `false` an app effect is compiled, and its pipelines created, in the first frame that draws it. That frame can take tens of milliseconds longer, a visible stutter when the effect first appears over moving content.",
-      "`true` builds every app effect on a background thread when the window opens and again after `sk dev` reloads the effects, so the first frame that draws one finds it ready. On macOS and Linux it also builds the backdrop pipelines and the built-in effects (`frost`, `glow`, `noise`) ahead; on Windows those are always built ahead. A frame that needs an effect still being built waits for that one.",
+      "`sk build` packages the compiled effects with the app. With `false`, the renderer creates an effect’s pipelines in the first frame that draws it. Pipeline creation can delay that frame.",
+      "`true` creates the pipelines for every app effect on a background thread when the window opens and again after `sk dev` reloads the effects, so the first frame that draws one finds it ready. On macOS and Linux it also builds the backdrop pipelines and the built-in effects (`frost`, `glow`, `noise`) ahead; on Windows those are always built ahead. A frame that needs an effect still being built waits for that one.",
       "A list builds only the effects it names, as `--shading` names them: the right choice for an app with many effects of which few are on screen early, or with a start-up CPU or memory budget. An empty list is `false`. A name that is not one of the app's effects is reported by `sk build` and ignored.",
     ],
     example: ["glass", "ripples"],
   },
   "effects.cache": {
-    default: "`true`",
     notes: [
-      "With `true` an app effect's compiled form is kept in the app's data folder, in `cache/shaders/dxbc` beside `cache/http`, and an unchanged effect is read from there at the next launch instead of compiled again. It follows `Builder::data_dir` and `SK_DATA_DIR`, and removing the app's data removes it.",
-      "It is used on Windows, where an effect's HLSL goes through fxc, which can take a second for a large effect. The entries are keyed by everything that decides fxc's output, so an edited effect or a new compiler gets a new entry; the folder is kept under 32 MB.",
-      "`false` compiles every effect at every launch and leaves the folder alone. `SK_SHADER_CACHE=0` does the same for one launch.",
+      "Deprecated. The CLI accepts this setting for older apps and ignores it. You can remove it. The renderer reads app shaders from the payload and no longer writes a separate bytecode cache.",
     ],
-    example: false,
   },
   textRendering: {
     default: '`"skathi-mode"` on Windows and Linux, `"optimized"` on macOS',

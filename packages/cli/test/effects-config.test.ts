@@ -19,14 +19,14 @@ function app(effects: unknown): string {
 }
 
 describe('"effects" in sk.config.json', () => {
-  test('"cache" is a boolean beside "prewarm"', () => {
-    expect(() => loadAppConfig(app({ cache: false }))).not.toThrow();
-    expect(() => loadAppConfig(app({ prewarm: ["glass"], cache: true }))).not.toThrow();
+  test('legacy "cache" booleans are ignored and "prewarm" is preserved', () => {
+    expect(loadAppConfig(app({ cache: false })).raw.effects).toEqual({});
+    expect(loadAppConfig(app({ prewarm: ["glass"], cache: true })).raw.effects).toEqual({ prewarm: ["glass"] });
     expect(() => loadAppConfig(app({ cache: "off" }))).toThrow(ConfigError);
     expect(() => loadAppConfig(app({ cache: 0 }))).toThrow(ConfigError);
   });
 
-  test("an unknown key names both known ones", () => {
-    expect(() => loadAppConfig(app({ cached: false }))).toThrow(/prewarm and cache/);
+  test("an unknown key points to the supported setting", () => {
+    expect(() => loadAppConfig(app({ cached: false }))).toThrow(/supported key is prewarm/);
   });
 });

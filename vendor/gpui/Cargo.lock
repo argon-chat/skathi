@@ -4513,6 +4513,7 @@ dependencies = [
  "seahash",
  "serde",
  "serde_json",
+ "sha2",
  "sk-render-shaders",
  "skathi-gpui-macros",
  "skathi-gpui-platform",
@@ -4571,6 +4572,7 @@ dependencies = [
  "pathfinder_geometry",
  "skathi-gpui",
  "smallvec",
+ "tempfile",
  "thiserror 2.0.21",
  "zed-font-kit",
 ]
@@ -4742,7 +4744,6 @@ dependencies = [
  "parking_lot",
  "rand 0.9.4",
  "raw-window-handle",
- "sha2",
  "skathi-gpui",
  "skathi-gpui-wgpu",
  "skrifa 0.44.0",

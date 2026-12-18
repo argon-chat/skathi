@@ -68,12 +68,10 @@ enum PipelineKind {
     HdrOutput,
 }
 
-/// vue-native: an app effect's fragment stage, compiled when the app's effects
-/// are installed or reloaded. A reload that changes the effect makes a new one,
-/// so pipelines cached under the old `id` are never served for the new source.
+/// A changed effect gets a new id so old and replacement pipelines can coexist during reload.
 struct AppFragment {
     id: u64,
-    bytecode: Box<[u8]>,
+    bytecode: Arc<[u8]>,
     needs_backdrop: bool,
     history: bool,
 }
@@ -160,12 +158,19 @@ impl Programs {
         ))
     }
 
-    fn app_vertex(&self) -> Result<&[u8]> {
-        // App fragments target SM 5.1. D3D12 rejects a pipeline mixing DXBC and DXIL.
-        self.shaders
-            .set()
-            .and_then(|set| set.module(gpui::RenderShaderVariant::Dxbc, "effect_vertex"))
-            .context("missing DXBC effect vertex shader, rebuild the renderer set")
+    fn app_fragment(&self, effect: &gpui::AppEffect, made: &AtomicU64) -> Result<Arc<AppFragment>> {
+        // D3D12 rejects a pipeline mixing DXBC and DXIL stages.
+        let (_, bytecode) = match self.variant {
+            gpui::RenderShaderVariant::Dxil => effect.dxil.get("DXIL")?,
+            gpui::RenderShaderVariant::Dxbc => effect.dxbc.get("DXBC")?,
+            other => bail!("unsupported D3D12 shader variant {other:?}"),
+        };
+        Ok(Arc::new(AppFragment {
+            id: made.fetch_add(1, Ordering::Relaxed) + 1,
+            bytecode: Arc::clone(bytecode),
+            needs_backdrop: effect.needs_backdrop,
+            history: effect.history,
+        }))
     }
 
     fn module(&self, module: ShaderModule) -> Result<(&[u8], &[u8])> {
@@ -193,7 +198,7 @@ pub(super) struct Pipelines {
     app_warm: Arc<Mutex<AppWarm>>,
     app_fragments_made: Arc<AtomicU64>,
     #[cfg(test)]
-    app_fragments_compiled_on_frame: usize,
+    app_fragments_loaded_on_frame: usize,
     timings: bool,
 }
 
@@ -337,25 +342,6 @@ impl Pipelines {
                 check(PipelineKind::AppHistory(effect.id), HISTORY_FORMAT)?;
             }
         }
-        // App effects use the DXBC vertex even on DXIL devices, including before their first draw.
-        if candidate.variant == gpui::RenderShaderVariant::Dxil
-            && let Ok(vertex) = candidate.app_vertex()
-            && Some(vertex) != self.programs.app_vertex().ok()
-        {
-            let dxbc = Programs {
-                shaders: candidate.shaders.clone(),
-                variant: gpui::RenderShaderVariant::Dxbc,
-            };
-            create_primitive(
-                &self.device,
-                &self.root_signature,
-                &dxbc,
-                ShaderModule::Effect(EffectShader::Frost),
-                sdr,
-                1,
-            )
-            .context("linking the DXBC effect vertex")?;
-        }
         Ok(prepared)
     }
 
@@ -372,7 +358,7 @@ impl Pipelines {
             app_warm: Arc::default(),
             app_fragments_made: Arc::default(),
             #[cfg(test)]
-            app_fragments_compiled_on_frame: 0,
+            app_fragments_loaded_on_frame: 0,
             timings: std::env::var_os("SK_DX12_TIMINGS").is_some_and(|value| value == "1"),
         })
     }
@@ -439,10 +425,7 @@ impl Pipelines {
         self.warm_app_effects();
     }
 
-    /// Compiles the app's effects that `gpui::set_app_effects_prewarm` selects
-    /// and that changed since the last sync, and creates their pipelines for
-    /// every prewarmed format, on a background thread; once per reload. Cheap
-    /// to call every frame.
+    /// Warms selected app pipelines for all known formats once per reload.
     pub fn warm_app_effects(&mut self) {
         let device = self.device.clone();
         let root = self.root_signature.clone();
@@ -452,7 +435,7 @@ impl Pipelines {
         let programs = self.programs.clone();
         self.app_warmup
             .start("dx12-effect-warmup", &self.app_effects, move |effect| {
-                let fragment = compile_app_effect(effect, &made)?;
+                let fragment = programs.app_fragment(effect, &made)?;
                 let (Some(warmed), Some(warm)) = (warmed.upgrade(), warm.upgrade()) else {
                     return Ok(fragment);
                 };
@@ -563,10 +546,7 @@ impl Pipelines {
         .map(Some)
     }
 
-    /// Catches up with `gpui::reload_app_effects`, taking each changed effect
-    /// from the warmup or else compiling it and creating its pipeline for
-    /// `format` here; a shader that fails either step keeps the effect's
-    /// previous pipeline.
+    /// Uses warmed pipelines when available. A failed replacement retains the previous effect.
     fn sync_app_effect(&mut self, index: usize, format: DXGI_FORMAT) {
         let Self {
             device,
@@ -581,13 +561,13 @@ impl Pipelines {
             ..
         } = self;
         #[cfg(test)]
-        let compiled_on_frame = &mut self.app_fragments_compiled_on_frame;
+        let loaded_on_frame = &mut self.app_fragments_loaded_on_frame;
         let synced = app_effects.sync_warmed_at(index, app_warmup, |effect| {
             #[cfg(test)]
             {
-                *compiled_on_frame += 1;
+                *loaded_on_frame += 1;
             }
-            let fragment = compile_app_effect(effect, app_fragments_made)?;
+            let fragment = programs.app_fragment(effect, app_fragments_made)?;
             cache.push(create_app_effect(
                 device,
                 root_signature,
@@ -719,7 +699,11 @@ impl Pipelines {
                     PipelineKind::AppHistory(_) => Blend::Replace,
                     _ => app_effect_blend(fragment.needs_backdrop),
                 };
-                (programs.app_vertex()?, &fragment.bytecode[..], blend)
+                (
+                    programs.stage("effect_vertex")?,
+                    &fragment.bytecode[..],
+                    blend,
+                )
             }
         })
     }
@@ -960,19 +944,6 @@ fn create_primitive(
     )
 }
 
-/// vue-native: compiles an app effect's HLSL; thread-safe.
-fn compile_app_effect(effect: &gpui::AppEffect, made: &AtomicU64) -> Result<Arc<AppFragment>> {
-    let (file, source) = effect.hlsl.get("HLSL")?;
-    let bytecode = crate::shader_cache::compile_hlsl(source, file, "effect_fragment\0", "ps_5_1\0")
-        .with_context(|| format!("compiling {file} failed"))?;
-    Ok(Arc::new(AppFragment {
-        id: made.fetch_add(1, Ordering::Relaxed) + 1,
-        bytecode: bytecode.into(),
-        needs_backdrop: effect.needs_backdrop,
-        history: effect.history,
-    }))
-}
-
 fn create_app_effect(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
@@ -983,7 +954,7 @@ fn create_app_effect(
     let state = create_pipeline(
         device,
         root,
-        programs.app_vertex()?,
+        programs.stage("effect_vertex")?,
         &fragment.bytecode,
         format,
         1,
@@ -1008,7 +979,7 @@ fn create_app_history(
     let state = create_pipeline(
         device,
         root,
-        programs.app_vertex()?,
+        programs.stage("effect_vertex")?,
         &fragment.bytecode,
         HISTORY_FORMAT,
         1,
@@ -1092,3 +1063,8 @@ fn blob_message(blob: &ID3DBlob) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn compile_test_fragment(source: &str) -> Result<Vec<u8>> {
+    tests::compile(source, "effect_fragment", false)
+}

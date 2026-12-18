@@ -188,7 +188,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   });
 }
 
-/** The app's shaders/*.slang, compiled as sk build would: one SK0005 per error, at the author's line. */
+/** Check all shader languages without requiring a target SDK. */
 export async function effectFindings(
   appRoot: string,
   progress: Progress = quietProgress,
@@ -211,7 +211,7 @@ export async function effectFindings(
     return [{ code: "SK0006", message, file: dir, range: ZERO_RANGE, related: [] }];
   }
   try {
-    await compileAppEffects(appRoot, compiler);
+    await compileAppEffects(appRoot, compiler, "wgpu");
     return [];
   } catch (e) {
     if (!(e instanceof EffectsError)) throw e;

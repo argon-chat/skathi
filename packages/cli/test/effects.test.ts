@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateRawSync, gzipSync } from "node:zlib";
 import { effectFindings } from "../check";
+import { buildApp, summary } from "../cli/build-app";
 import { devEffectsWatch, EFFECTS_CHANGED, watchAppEffects } from "../cli/effects";
+import { readPayload } from "../cli/payload";
+import { KIND, NAMES } from "../cli/skpk";
+import { sha256 } from "../effects/common/text";
 import { compileAppEffects, EffectsError, writeEffectFiles } from "../effects/compile";
 import { fetchCompiler, resolveCompiler, ShaderCompilerError, unpack } from "../effects/redslangc";
 import { FIXTURES } from "./check-fixtures";
@@ -100,6 +104,13 @@ describe("the release archives", () => {
 
 // The compiler: cached, named by SK_REDSLANGC, or downloaded (CI runs `bun run shaders:check` first).
 const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
+const formats =
+  process.platform === "win32"
+    ? ["dxil", "dxbc", "wgsl"]
+    : process.platform === "darwin"
+      ? ["metallib", "wgsl"]
+      : ["wgsl"];
+const target = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "wgpu";
 
 function app(files: Record<string, string>): string {
   const root = mkdtempSync(join(scratch, "app-"));
@@ -164,7 +175,7 @@ struct Gradient : IEffect {
       ],
     });
     expect(gradient.effect.params.at(-1)).toMatchObject({ kind: "colors", slot: 2, capacity: 16 });
-    expect(JSON.parse(built.files.at(-1)!.text).effects[0].params).toEqual(gradient.effect.params);
+    expect(JSON.parse(built.files.at(-1)!.data.toString()).effects[0].params).toEqual(gradient.effect.params);
     const code = Object.fromEntries(gradient.outputs.map((o) => [o.target, o.code]));
     expect(code.hlsl).toContain("register(t14)");
     expect(code.wgsl).toContain("@binding(0) @group(3)");
@@ -209,7 +220,7 @@ struct Gradient : IEffect {
       ],
     });
     expect(compiled.effect.signature).toContain("corners | red | soft-dots");
-    expect(JSON.parse(built.files.at(-1)!.text).effects[0].params).toEqual(compiled.effect.params);
+    expect(JSON.parse(built.files.at(-1)!.data.toString()).effects[0].params).toEqual(compiled.effect.params);
   });
 
   test("an imported enum takes a numeric default or defaults to its first case", async () => {
@@ -320,7 +331,10 @@ struct Tap : IEffect {
       clockWindow: 0.5,
     });
     expect(tap.effect.params[0]!.slot).toBe(7);
-    expect(JSON.parse(built.files.at(-1)!.text).effects[0]).toMatchObject({ pressParam: 0, releaseParam: 4 });
+    expect(JSON.parse(built.files.at(-1)!.data.toString()).effects[0]).toMatchObject({
+      pressParam: 0,
+      releaseParam: 4,
+    });
 
     for (const bad of [source.replace("float3 up", "float4 up"), source.replace("[SkRelease]", "[SkPress]")]) {
       await expect(compileAppEffects(app({ "tap.slang": bad }), compiler!)).rejects.toBeInstanceOf(EffectsError);
@@ -401,35 +415,107 @@ struct Grade : IEffect
     });
     const built = await compileAppEffects(root, compiler!);
     expect(built.compiled[0]!.effect).toMatchObject({ backdrop: true, backdropLinear: true });
-    expect(JSON.parse(built.files.at(-1)!.text).effects[0]).toMatchObject({ backdrop: true, backdropLinear: true });
+    expect(JSON.parse(built.files.at(-1)!.data.toString()).effects[0]).toMatchObject({
+      backdrop: true,
+      backdropLinear: true,
+    });
   });
 
-  test("compile to every target and a manifest that names them", async () => {
+  test("the app manifest hashes the exact WGSL and native binaries and carries no HLSL or MSL", async () => {
     const root = app({ "ripple.slang": RIPPLE });
     const built = await compileAppEffects(root, compiler!);
-    expect(built.files.map((f) => f.name)).toEqual(["ripple.hlsl", "ripple.wgsl", "ripple.metal", "effects.json"]);
-    const manifest = JSON.parse(built.files.at(-1)!.text);
-    expect(manifest.kind).toBe("user");
+    const names = formats.map((format) => `ripple.${format}`);
+    expect(built.files.map((f) => f.name)).toEqual([...names, "effects.json"]);
+    const manifest = JSON.parse(built.files.at(-1)!.data.toString());
+    expect(manifest).toMatchObject({ kind: "user", schema: 18, target });
     expect(manifest.effects[0]).toMatchObject({
       name: "ripple",
-      hlsl: "ripple.hlsl",
-      wgsl: "ripple.wgsl",
-      metal: "ripple.metal",
       source: "shaders/ripple.slang",
       signature: "ripple(<number:speed>, <color:tint>?)",
       animatedParam: 0,
     });
-    const metal = built.files.find((f) => f.name === "ripple.metal")!.text;
+    expect(manifest.effects[0].hlsl).toBeUndefined();
+    expect(manifest.effects[0].metal).toBeUndefined();
+    expect(Object.keys(manifest.effects[0].generatedSha256)).toEqual(formats);
+    for (const [i, format] of formats.entries()) {
+      const { name, data } = built.files[i]!;
+      expect(manifest.effects[0][format]).toBe(name);
+      expect(manifest.effects[0].generatedSha256[format]).toBe(sha256(data));
+      if (format === "wgsl") expect(data.toString()).toContain("fn effect_fragment");
+      else expect(data.toString("utf8", 0, 4)).toBe(format === "metallib" ? "MTLB" : "DXBC");
+    }
+    const metal = built.compiled[0]!.outputs.find((o) => o.target === "metal")!.code;
     expect(metal).toContain('#line 4 "shaders/ripple.slang+wrapper"');
     expect(metal).not.toContain(root.replace(/\\/g, "/"));
 
     const out = join(root, "out");
     mkdirSync(out);
-    writeFileSync(join(out, "gone.hlsl"), "");
+    const stale = ["hlsl", "metal", "dxil", "dxbc", "metallib", "wgsl"];
+    for (const suffix of stale) writeFileSync(join(out, `gone.${suffix}`), "");
     writeEffectFiles(out, built.files);
-    expect(JSON.parse(readFileSync(join(out, "effects.json"), "utf8")).effects).toHaveLength(1);
-    expect(() => readFileSync(join(out, "gone.hlsl"))).toThrow();
+    for (const file of built.files) expect(file.data).toEqual(readFileSync(join(out, file.name)));
+    for (const suffix of stale) expect(() => readFileSync(join(out, `gone.${suffix}`))).toThrow();
   });
+
+  test("sk build ships the effect files byte for byte and targets the requested OS", async () => {
+    const root = app({ "ripple.slang": RIPPLE });
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "main.ts"), "console.log('hello');\n");
+    writeFileSync(join(root, "sk.config.json"), JSON.stringify({ name: "effect-payload", version: "1.0.0" }));
+    for (const platform of [undefined, "linux"] as const) {
+      const result = await buildApp({ target: root, platform, payloadOnly: true, log: () => {} });
+      const expected = platform === "linux" ? ["wgsl"] : formats;
+      const payload = readPayload(readFileSync(result.skpk));
+      const entries = payload.entries.filter((e) => e.kind === KIND.EFFECT);
+      expect(entries.map((e) => e.name).sort()).toEqual(
+        ["effects.json", ...expected.map((format) => `ripple.${format}`)].map((s) => NAMES.EFFECTS_DIR + s).sort(),
+      );
+      for (const entry of entries) {
+        expect(Buffer.from(payload.bytes(entry))).toEqual(
+          readFileSync(join(result.effects!.dir, entry.name.slice(NAMES.EFFECTS_DIR.length))),
+        );
+      }
+      expect(summary(result)).toContain(expected.join(" · "));
+    }
+    const foreign = process.platform === "win32" ? "macos" : "windows";
+    await expect(buildApp({ target: root, platform: foreign, payloadOnly: true, log: () => {} })).rejects.toThrow(
+      /sk build --payload-only.*--prebuilt-effects/,
+    );
+  }, 60_000);
+
+  test("prebuilt effects must match this compiler, target, imports and native bytes", async () => {
+    const sources = {
+      "ripple.slang": RIPPLE.replace("import sk;", "import sk;\nimport styles;").replace(
+        "tint * input.coverage",
+        "tint * fade(input.coverage)",
+      ),
+      "styles.slang": "public float fade(float t) { return t * 0.75; }",
+    };
+    const root = app(sources);
+    const dir = join(root, "prebuilt");
+    const { files } = await compileAppEffects(app(sources), compiler!);
+    writeEffectFiles(dir, files);
+    const reuse = () => compileAppEffects(root, compiler!, target, dir);
+    expect((await reuse()).files).toEqual(files);
+    const original = JSON.parse(files.at(-1)!.data.toString());
+    for (const change of [{ compiler: "redslangc 0.0.1" }, { target: "simulator" }]) {
+      writeFileSync(join(dir, "effects.json"), JSON.stringify({ ...original, ...change }));
+      await expect(reuse()).rejects.toThrow(/--prebuilt-effects/);
+    }
+    writeEffectFiles(dir, files);
+    writeFileSync(join(dir, "ripple.wgsl"), "not the compiled effect");
+    await expect(reuse()).rejects.toThrow(/--prebuilt-effects/);
+    writeEffectFiles(dir, files);
+    writeFileSync(join(root, "shaders", "styles.slang"), "public float fade(float t) { return t * 0.5; }");
+    await expect(reuse()).rejects.toThrow(/--prebuilt-effects/);
+    if (target !== "wgpu") {
+      writeFileSync(join(root, "shaders", "styles.slang"), "public float fade(float t) { return t * 0.75; }");
+      writeFileSync(join(dir, files[0]!.name), files[0]!.data.subarray(0, 20));
+      await expect(reuse()).rejects.toThrow(/--prebuilt-effects/);
+      rmSync(join(dir, files[0]!.name));
+      await expect(reuse()).rejects.toThrow(/--prebuilt-effects/);
+    }
+  }, 30_000);
 
   test("a syntax error is reported at the author's line, every broken effect at once", async () => {
     const root = app({
@@ -472,12 +558,8 @@ struct Grade : IEffect
         [0, 1, 2].map((i) => [`table${i}.slang`, caseEffect(`table${i}`, all.slice(i * per, (i + 1) * per))]),
       ),
     );
-    const built = await compileAppEffects(root, compiler!);
-    expect(built.files.map((f) => f.name).filter((n) => n.startsWith("table0"))).toEqual([
-      "table0.hlsl",
-      "table0.wgsl",
-      "table0.metal",
-    ]);
+    const built = await compileAppEffects(root, compiler!, "wgpu");
+    expect(built.compiled[0]!.outputs.map((o) => o.target)).toEqual(["hlsl", "wgsl", "metal"]);
     expect(built.warnings.filter((w) => w.file.startsWith("sk/"))).toEqual([]);
   }, 30_000);
 });
@@ -558,12 +640,8 @@ describe.skipIf(!compiler)("sk.blend, sk.sdf and sk.ease", () => {
           ]),
         ),
       );
-      const built = await compileAppEffects(root, compiler!);
-      expect(built.files.map((f) => f.name).filter((n) => n.startsWith("table0"))).toEqual([
-        "table0.hlsl",
-        "table0.wgsl",
-        "table0.metal",
-      ]);
+      const built = await compileAppEffects(root, compiler!, "wgpu");
+      expect(built.compiled[0]!.outputs.map((o) => o.target)).toEqual(["hlsl", "wgsl", "metal"]);
       expect(built.warnings.filter((w) => w.file.startsWith("sk/"))).toEqual([]);
     }, 30_000);
   }
@@ -658,12 +736,8 @@ describe.skipIf(!compiler)("sk.noise, sk.sample and sk.light", () => {
           ]),
         ),
       );
-      const built = await compileAppEffects(root, compiler!);
-      expect(built.files.map((f) => f.name).filter((n) => n.startsWith("table0"))).toEqual([
-        "table0.hlsl",
-        "table0.wgsl",
-        "table0.metal",
-      ]);
+      const built = await compileAppEffects(root, compiler!, "wgpu");
+      expect(built.compiled[0]!.outputs.map((o) => o.target)).toEqual(["hlsl", "wgsl", "metal"]);
       expect(built.warnings.filter((w) => w.file.startsWith("sk/"))).toEqual([]);
     }, 60_000);
   }
@@ -782,6 +856,11 @@ test.skipIf(!compiler)(
       expect(message.dir).toBe(out);
       const manifest = JSON.parse(readFileSync(join(message.dir, "effects.json"), "utf8"));
       expect(manifest.effects[0].params.map((p: { name: string }) => p.name)).toContain("depth");
+      expect(manifest).toMatchObject({ schema: 18, target });
+      for (const format of formats) {
+        const file = readFileSync(join(message.dir, manifest.effects[0][format]));
+        expect(sha256(file)).toBe(manifest.effects[0].generatedSha256[format]);
+      }
     } finally {
       watch.close();
     }

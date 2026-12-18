@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   BUILTIN_EFFECTS,
@@ -11,6 +10,7 @@ import {
   EffectsError,
   stemOf,
 } from "../packages/cli/effects/compile";
+import { apple, type Apple, metallib } from "../packages/cli/effects/metallib";
 import { resolveCompiler, runCompiler } from "../packages/cli/effects/redslangc";
 import { generateRendererLayout } from "./renderer-layout";
 import { type Backend, primitives, rendererShaderRequest, rendererSources, rendererStages } from "./renderer-sources";
@@ -18,12 +18,6 @@ import { type Backend, primitives, rendererShaderRequest, rendererSources, rende
 const root = resolve(import.meta.dir, "..");
 const crate = join(root, "crates/sk-render-shaders");
 const hooksVersion = 1;
-const apple = {
-  macos: ["macosx", "-mmacosx-version-min=12.0"],
-  ios: ["iphoneos", "-mios-version-min=15.0"],
-  simulator: ["iphonesimulator", "-mios-simulator-version-min=15.0"],
-} as const;
-type Apple = keyof typeof apple;
 type Variant = "dxil" | "dxbc" | "storage" | "webgl" | Apple;
 export type Module = { entries: string[]; code: Buffer } & (
   { variant: "storage" | "webgl"; source?: never } | { variant: Exclude<Variant, "storage" | "webgl">; source: string }
@@ -158,19 +152,6 @@ function run(cmd: string, args: string[], cwd = root): void {
   const result = spawnSync(cmd, args, { cwd, stdio: "inherit", windowsHide: true });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed (exit ${result.status})`);
-}
-
-export function metallib(platform: Apple, source: string): Buffer {
-  const [sdk, min] = apple[platform];
-  const dir = mkdtempSync(join(tmpdir(), "sk-metal-"));
-  try {
-    writeFileSync(join(dir, "shader.metal"), source);
-    run("xcrun", ["-sdk", sdk, "metal", min, "-c", "shader.metal", "-o", "shader.air"], dir);
-    run("xcrun", ["-sdk", sdk, "metallib", "shader.air", "-o", "shader.metallib"], dir);
-    return readFileSync(join(dir, "shader.metallib"));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 }
 
 function entries(primitive: string, backend: Backend): string[] {

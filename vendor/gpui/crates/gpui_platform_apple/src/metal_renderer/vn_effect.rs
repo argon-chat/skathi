@@ -303,7 +303,7 @@ impl MetalRenderer {
 
 #[cfg(test)]
 mod tests {
-    use super::super::backdrop::tests::APP_EFFECTS;
+    use super::super::backdrop::tests::{APP_EFFECTS, test_metallib};
     use super::*;
     use gpui::{
         Bounds, ContentMask, EFFECT_FLAG_NEEDS_CONTENT, Quad, Rgba, ScaledPixels, VnEffectDraw,
@@ -362,11 +362,11 @@ mod tests {
         gpui::reload_app_effects(
             gpui::AppEffects::new(
                 "test",
-                r#"{"schema": 14, "effects": [
-                    {"name": "swap", "backdrop": false, "metal": "fx.metal"},
-                    {"name": "count", "backdrop": false, "history": true, "metal": "fx.metal"}
+                r#"{"schema": 18, "effects": [
+                    {"name": "swap", "backdrop": false, "metallib": "fx.metallib"},
+                    {"name": "count", "backdrop": false, "history": true, "metallib": "fx.metallib"}
                 ]}"#,
-                [("fx.metal".to_string(), EFFECTS_MSL.to_string())],
+                [("fx.metallib".to_string(), test_metallib(EFFECTS_MSL)?)],
             )
             .map_err(anyhow::Error::msg)?,
         );
@@ -459,6 +459,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn a_content_effect_draws_its_element_in_its_place_and_cross_fades_with_it() -> Result<()> {
         let _app_effects = APP_EFFECTS.lock();
         install_effects()?;
@@ -507,6 +508,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn a_history_steps_at_most_at_the_step_rate_and_starts_over() -> Result<()> {
         let _app_effects = APP_EFFECTS.lock();
         install_effects()?;
@@ -551,6 +553,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn a_content_effect_samples_its_own_images() -> Result<()> {
         use gpui::{EffectTexture, EffectTextureSet, RenderImage};
         use std::sync::Arc;

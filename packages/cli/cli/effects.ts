@@ -1,12 +1,14 @@
-// An app's own `--shading` effects in the sk commands: its shaders/*.slang compiled for every renderer
-// (HLSL, WGSL, MSL), so a build made on one OS runs on all three. `sk build` puts them into the payload
-// as `sk/effects/*` entries; `sk dev` writes them to dist/.sk-dev/effects and points the dev host there.
+// An app's own `--shading` effects in the sk commands: WGSL and any native shaders for the target.
+// `sk build` puts them into the payload as `sk/effects/*`. `sk dev` points the host at dist/.sk-dev/effects.
 
 import { existsSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { basename, join } from "node:path";
 import {
   appShadersDir,
+  BUILTIN_EFFECTS,
   compileAppEffects,
+  effectFormats,
+  effectTarget,
   EffectsError,
   formatProblems,
   hasAppEffects,
@@ -15,6 +17,7 @@ import {
 } from "../effects/compile";
 import { resolveCompiler, type ShaderCompiler } from "../effects/redslangc";
 import { ConfigError } from "./config";
+import type { Platform } from "./platform";
 import { KIND, NAMES, type SkpkInput } from "./skpk";
 import type { Progress } from "./term";
 
@@ -25,10 +28,8 @@ export interface BuiltEffects {
   inputs: SkpkInput[];
 }
 
-const enc = new TextEncoder();
-
 const effectInputs = (effects: AppEffects): SkpkInput[] =>
-  effects.files.map((f) => ({ name: `${NAMES.EFFECTS_DIR}${f.name}`, kind: KIND.EFFECT, data: enc.encode(f.text) }));
+  effects.files.map((f) => ({ name: `${NAMES.EFFECTS_DIR}${f.name}`, kind: KIND.EFFECT, data: f.data }));
 
 export function effectsFailure(e: EffectsError): ConfigError {
   const errors = e.problems.filter((p) => p.severity === "error");
@@ -43,10 +44,18 @@ export async function buildAppEffects(options: {
   appRoot: string;
   out: string;
   compiler?: string | undefined;
+  platform: Platform;
+  prebuilt?: string | undefined;
   progress: Progress;
 }): Promise<BuiltEffects | null> {
   const { appRoot, out, progress } = options;
-  if (!hasAppEffects(appRoot)) return null;
+  if (!hasAppEffects(appRoot)) {
+    if (options.prebuilt !== undefined)
+      throw new ConfigError(
+        "--prebuilt-effects requires matching app effects in shaders/*.slang. Remove the option or restore the sources.",
+      );
+    return null;
+  }
   progress.step("effects");
   const compiler = await resolveCompiler({
     named: options.compiler,
@@ -54,18 +63,17 @@ export async function buildAppEffects(options: {
     onBytes: (done, total) => progress.bytes(done, total),
   });
   let effects: AppEffects;
+  const target = effectTarget(options.platform);
   try {
-    effects = await compileAppEffects(appRoot, compiler.path);
+    effects = await compileAppEffects(appRoot, compiler.path, target, options.prebuilt);
   } catch (e) {
     throw e instanceof EffectsError ? effectsFailure(e) : e;
   }
   for (const line of formatProblems(effects.warnings).split("\n").filter(Boolean)) progress.warn(line);
   writeEffectFiles(out, effects.files);
-  progress.detail(`${effects.compiled.map((c) => c.effect.name).join(", ")} · hlsl, wgsl, metal`);
+  progress.detail(`${effects.compiled.map((c) => c.effect.name).join(", ")} · ${effectFormats(target).join(", ")}`);
   return { effects, compiler, inputs: effectInputs(effects) };
 }
-
-const BUILTIN_EFFECTS = ["frost", "noise", "glow"];
 
 /// sk.config.json "effects.prewarm" names that are not effects this app has; the host ignores them.
 export function unknownPrewarmNames(effects: unknown, built: BuiltEffects | null): string[] {

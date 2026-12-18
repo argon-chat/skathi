@@ -6672,6 +6672,7 @@ name = "sk-tree"
 version = "0.13.0"
 dependencies = [
  "block2 0.6.2",
+ "dispatch2",
  "futures",
  "image",
  "keycode",
@@ -6829,6 +6830,7 @@ dependencies = [
  "seahash",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sk-render-shaders",
  "skathi-gpui-macros",
  "skathi-taffy",
@@ -7043,7 +7045,6 @@ dependencies = [
  "parking_lot",
  "rand 0.9.5",
  "raw-window-handle",
- "sha2 0.10.9",
  "skathi-gpui",
  "skrifa 0.44.0",
  "smallvec",

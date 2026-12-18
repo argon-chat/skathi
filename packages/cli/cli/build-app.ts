@@ -14,8 +14,8 @@
 // of the workload's empty skimage.dll, image-sections.ts), and each worker's and worklet module's image into a
 // container of its own (`<name>.worker.image.dll`, `<name>.worklet.image.dll`, listed in sk/scripts.native.json); a
 // workload whose inspector is a container of its own puts `inspector.image.dll` there too. With `--aot` on macOS arm64
-// the containers are dylibs (image-macho.ts) in the bundle's Contents/Frameworks. The app's shaders/*.slang go in as `sk/effects/*` (effects.ts), every
-// renderer's target whatever the OS. A host that links only the root ICU locale gets the rest as `icu.skpk`
+// the containers are dylibs (image-macho.ts) in the bundle's Contents/Frameworks. The app's effect shaders go in
+// as `sk/effects/*` (effects.ts). A host that links only the root ICU locale gets the rest as `icu.skpk`
 // beside the payload, unless sk.config.json says "intl": "invariant". `sk publish` with "publishSingleFile"
 // writes nothing beside the exe: the ICU data and every asset go in the payload, the images into its own sections.
 
@@ -70,6 +70,7 @@ import {
   type Variant,
 } from "./config";
 import { buildAppEffects, unknownPrewarmNames, type BuiltEffects } from "./effects";
+import { effectFormats, effectTarget } from "../effects/compile";
 import { SHADERS_DIR } from "../effects/gpu-shader";
 import { stampElf, type ElfStampResult } from "./elf";
 import {
@@ -152,6 +153,8 @@ export interface BuildOptions {
   aotCompiler?: string | undefined;
   /** The redslangc that compiles the app's effect shaders instead of the pinned release. */
   shaderCompiler?: string | undefined;
+  /** A target build's effects directory, including effects.json and native binaries. */
+  prebuiltEffects?: string | undefined;
   /** The blobs window.gpu shaders get, as `SK_SHADER_BLOBS` names them, instead of the platform's default. */
   shaderBlobs?: string | undefined;
   /** Colors in a report that refuses the build. */
@@ -754,6 +757,8 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     appRoot: config.appRoot,
     out: join(work, "effects"),
     compiler: options.shaderCompiler,
+    platform,
+    prebuilt: options.prebuiltEffects,
     progress,
   });
   if (!effects) rmSync(join(work, "effects"), { recursive: true, force: true });
@@ -1222,7 +1227,9 @@ export function summary(r: BuildResult, color = false): string {
     row("payload", `${kib(r.payloadBytes)} ${p.dim(r.skpk)}`),
   );
   if (r.effects) {
-    lines.push(row("effects", `${r.effects.names.join(", ")} ${p.dim("hlsl · wgsl · metal")}`));
+    lines.push(
+      row("effects", `${r.effects.names.join(", ")} ${p.dim(effectFormats(effectTarget(r.platform)).join(" · "))}`),
+    );
   }
   if (r.native) {
     lines.push(
