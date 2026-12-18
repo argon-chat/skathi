@@ -1,7 +1,7 @@
 ---
 title: Skathi 0.14
 metaTitle: "Skathi 0.14"
-description: Tailwind CSS 4, forms that check themselves, wake locks, Web Crypto, a finalColor hook for the whole window, shaders compiled before launch, and windows that stay responsive through slow frames.
+description: A lot more CSS (cascade layers, nesting, animated custom properties, new selectors, borders and lines), enough for Tailwind CSS 4 to just work. Plus forms that check themselves, wake locks, Web Crypto, a finalColor hook and shaders compiled before launch.
 date: 2026-12-15
 draft: true
 tags: [release, css, tailwind, forms, power, crypto, shaders, rendering]
@@ -25,13 +25,13 @@ import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
 import Point from "../src/components/blog/Point.astro";
 import Points from "../src/components/blog/Points.astro";
 
-0.14 is the release where your Tailwind classes just work. Version 4, from `@theme` to `group-hover`, with no config file to keep alive.
+0.14 is a big one for CSS. Cascade layers, nesting, registered properties that animate, new selectors, new borders and lines. So much of it landed that Tailwind CSS 4 now simply works.
 
 Around it: forms that check their own fields, a way to keep the machine awake, real Web Crypto, and a hook that lets you tint the whole window. Under the hood, every shader now arrives compiled.
 
 <FeatureGrid label="What is new in 0.14">
-  <Feature icon="wand" title="Tailwind CSS 4" href="#tailwind-4-as-it-is" tone="pink">
-    Layers, nesting, media queries, group and peer states, and the v4 utilities.
+  <Feature icon="wand" title="A lot more CSS" href="#css-grew-up" tone="pink">
+    Layers, nesting, `@property` transitions, `:is()`, new media features, borders and lines.
   </Feature>
   <Feature icon="check-circle" title="Forms that check" href="#a-red-border-when-it-helps" tone="blue">
     Constraint validation on submit, and `:user-invalid` for errors at the right moment.
@@ -50,9 +50,52 @@ Around it: forms that check their own fields, a way to keep the machine awake, r
   </Feature>
 </FeatureGrid>
 
-## Tailwind 4, as it is
+## CSS grew up
 
-[Install Tailwind](/quick-start/), add `@import "tailwindcss";` to your stylesheet, and write the classes you already know. That's it.
+Here's a stylesheet that would have half-worked in 0.13:
+
+```css
+@layer base, components;
+
+@property --lift {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@layer components {
+  .card {
+    translate: 0 calc(var(--lift) * -1);
+    transition: --lift 150ms;
+
+    &:hover {
+      --lift: 4px;
+    }
+
+    @media (prefers-contrast: more) {
+      border: 2px double currentColor;
+    }
+  }
+}
+```
+
+Now all of it works. The layers decide who wins, the nested rules keep their scope, and the registered `--lift` animates everything that reads it.
+
+What else is new:
+
+- **Selectors.** `:is()` and `:where()` forgive what they can't match. `:not()` and sibling states let one element react to another's `:checked` or `:hover`.
+- **Media features.** `prefers-contrast`, `forced-colors`, `inverted-colors`, `orientation` and `scripting`.
+- **Borders and lines.** Dotted and double borders, each side its own. Text decorations in all five styles, with `overline` and `line-through` together. `text-align: justify` spreads words, and Chinese and Japanese characters, evenly.
+- **Sizing by the line.** `height: 1lh` is exactly one line tall, for skeletons and icons that sit on the baseline.
+- **Paint.** Masks combine with `mask-composite`. Translucent gradient stops fade out without a grey band. `box-decoration-break: clone` gives each line of a wrapped highlight its own rounded ends.
+- **Layout bits.** `scrollbar-gutter: stable`, `zoom`, the individual `scale` property, logical borders and corners, `place-content`, `text-wrap: balance` and `text-indent`.
+- **`display: grid-lanes`**, still experimental, [stacks a gallery](/guides/best-practices/#pack-a-gallery-into-columns) of different heights into the shortest column.
+
+Layout now runs on Taffy 0.17.
+
+### And so, Tailwind 4
+
+All of the above is what Tailwind CSS 4 is built on. [Install it](/quick-start/), add `@import "tailwindcss";`, and write the classes you already know.
 
 ```html
 <article class="group rounded-2xl p-4 sm:p-6 hover:scale-105 dark:bg-slate-900">
@@ -61,18 +104,7 @@ Around it: forms that check their own fields, a way to keep the machine awake, r
 </article>
 ```
 
-Stretch the window past 640 pixels and the card gets more room. Hover it and the title lights up. Switch the system to dark and the background follows.
-
-A few things that came along for the ride:
-
-- **`peer-checked`, `not-focus` and friends** style one element from the state of another.
-- **Nesting and `@property`.** Nest rules inside `@media` or `@container`, and transition a registered custom property to animate everything that reads it.
-- **Masks and rings.** `mask-x-from-75%` fades an edge, and `ring-2` follows the text colour.
-- **Borders and lines.** `border-dotted`, `overline decoration-double`, `text-justify`, and `h-lh` for a skeleton exactly one line tall.
-- **Better gradients.** A translucent stop fades out without the grey band in the middle.
-- **`display: grid-lanes`**, still experimental, [stacks a gallery](/guides/best-practices/#pack-a-gallery-into-columns) of different heights into the shortest column.
-
-Edit your `@theme` with `sk dev` running and the window keeps up. Apps on Tailwind 3 can keep their config. Layout now runs on Taffy 0.17.
+We check it against all 23,286 classes of Tailwind 4.3. At the start of this release, 119 groups of properties they set did nothing in Skathi. Now it's 36, and the bigger gaps are listed near the end of this post. Apps on Tailwind 3 can keep their config.
 
 ## A red border when it helps
 
@@ -158,7 +190,6 @@ Lottie got a seatbelt too. An expression stuck in a loop could freeze the app. N
 ## Small things that add up
 
 - **Grid placement from `calc()`.** Computed grid lines, `order` and `z-index` apply.
-- **Text decoration colours** set with the `-webkit-` prefix apply.
 - **Stored text survives a restart.** A string with an unpaired UTF-16 surrogate comes back exactly as written.
 - **Screenshots of a busy GPU on macOS** wait while the GPU is still making progress, instead of giving up.
 - **`redslangc` 0.8.0** ships its own DirectX Shader Compiler, signed Windows binaries, and GLSL for WebGL 2 and desktop OpenGL.
