@@ -36,7 +36,7 @@ export function rendererStages(primitive: string, backend: Backend): { vertex: s
     const stages = program[platform];
     if (!stages) return [];
     const shared =
-      (primitive === "effects" && stages.module === "effects") ||
+      stages.module === primitive ||
       (primitive === "blur" && (program.wgpu?.module === "blur" || program.name === "vn_light_limit")) ||
       (primitive === "blur_rect" && program.name === "blur_rect_extended");
     if (program.name !== primitive && !shared) return [];
