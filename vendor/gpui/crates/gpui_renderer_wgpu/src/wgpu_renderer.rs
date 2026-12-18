@@ -3214,7 +3214,15 @@ mod tests {
                 let image = r.render_scene_to_image(scene, size)?;
                 case.check(&key, image.as_raw(), image.width())?;
                 if !texture {
-                    storage_images.push(image.into_raw());
+                    // WebGL2 draws no backdrops, so the texture frame matches a
+                    // storage frame drawn without them.
+                    let backdrop = std::mem::replace(
+                        &mut r.core.resources.backdrop,
+                        backdrop::BackdropState::Unavailable,
+                    );
+                    let image = r.render_scene_to_image(scene, size);
+                    r.core.resources.backdrop = backdrop;
+                    storage_images.push(image?.into_raw());
                 } else if let Some(expected) = storage_images.get(i) {
                     case.compare(&key, expected, image.as_raw(), image.width())?;
                 }
