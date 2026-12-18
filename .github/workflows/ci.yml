@@ -210,17 +210,19 @@ jobs:
           path: ${{ runner.temp }}/renderer-sets/*.rgba
           if-no-files-found: ignore
       - if: runner.os == 'macOS'
-        name: Draw glyphs, blurred text and HDR surfaces with the Metal set installed
+        name: Run Metal renderer tests with the compiled set installed
         env:
           SK_RENDER_FIXTURE_DIR: ${{ runner.temp }}/renderer-sets
           SK_RENDER_TEST_SET: macos
-        run: >-
-          cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
-          -p skathi-gpui-apple --lib --target ${{ matrix.target }}
-          -- --exact --test-threads=1
-          metal_renderer::tests::glyph_coverage_is_blended_as_is_in_sdr_and_edr
-          metal_renderer::tests::a_blurred_text_shadow_composites_its_coverage_unaltered
-          metal_renderer::tests::hdr_output_preserves_signed_surfaces
+        shell: bash
+        run: |
+          tests=(cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+                 -p skathi-gpui-apple --lib --target ${{ matrix.target }})
+          "${tests[@]}" metal_renderer:: -- --test-threads=1
+          "${tests[@]}" metal_renderer::vn_layer::tests::reloading_shaders_invalidates_compositing_pipelines_on_the_next_frame \
+            -- --exact --ignored
+          SK_EFFECTS_DIR="$PWD/crates/sk-effects/generated" "${tests[@]}" \
+            metal_renderer::backdrop::tests::app_effects_from_the_effects_dir_compile_and_draw -- --exact --ignored
       - if: runner.os == 'Windows' || runner.os == 'macOS'
         name: Check precompiled renderer sets
         shell: bash

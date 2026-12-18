@@ -6,7 +6,7 @@
 use super::backdrop::{FrameTarget, create_target_texture, effects_advisory};
 use super::vn_effect::TRANSPARENT;
 use super::{
-    GroupDraw, InstanceBinding, InstanceBufferWriter, MetalRenderer, VnLayerInputIndex,
+    GroupDraw, InstanceBinding, InstanceBufferWriter, Library, MetalRenderer, VnLayerInputIndex,
     build_path_sprite_pipeline_state, build_premultiplied_pipeline_state,
     new_command_encoder_for_texture,
 };
@@ -35,6 +35,7 @@ type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 
 #[derive(Default)]
 pub(super) struct VnLayerState {
+    library: Option<Library>,
     pipeline: PipelineState,
     plus_lighter: PipelineState,
     /// One per nesting depth.
@@ -50,6 +51,14 @@ pub(super) struct VnLayerState {
     idle_frames: u32,
     /// What captures keep (`Scene::vn_captures`), by id; they outlive a resize.
     snapshots: HashMap<u64, Snapshot>,
+}
+
+impl VnLayerState {
+    pub(super) fn reset_pipelines(&mut self) {
+        self.library = None;
+        self.pipeline = PipelineState::Unbuilt;
+        self.plus_lighter = PipelineState::Unbuilt;
+    }
 }
 
 struct Snapshot {
@@ -319,13 +328,24 @@ impl MetalRenderer {
         flags: u32,
     ) -> Option<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
         let plus_lighter = flags & vn_layer_flags::PLUS_LIGHTER != 0;
-        let (device, library, format) = (&self.device, &self.library, self.target_format);
+        let (device, format) = (&self.device, self.target_format);
         let slot = if plus_lighter {
             &mut self.vn_layers.plus_lighter
         } else {
             &mut self.vn_layers.pipeline
         };
         if let PipelineState::Unbuilt = slot {
+            let library = match &mut self.vn_layers.library {
+                Some(library) => library,
+                vacant @ None => match self.shaders.library(device, "vn_layer_vertex") {
+                    Ok(library) => vacant.insert(library),
+                    Err(error) => {
+                        effects_advisory(&format!("layer shaders are unavailable: {error:#}"));
+                        *slot = PipelineState::Unavailable;
+                        return None;
+                    }
+                },
+            };
             let built = if plus_lighter {
                 build_premultiplied_pipeline_state(
                     device,
@@ -738,6 +758,41 @@ mod tests {
         0.2126, 0.7152, 0.0722, 0., 0., 0.2126, 0.7152, 0.0722, 0., 0., 0.2126, 0.7152, 0.0722, 0.,
         0., 0., 0., 0., 1., 0.,
     ];
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "replaces the process-wide shader set, run on its own"]
+    fn reloading_shaders_invalidates_compositing_pipelines_on_the_next_frame() -> Result<()> {
+        use gpui::shader_fixture::shader_set;
+
+        gpui::set_render_shaders(shader_set("macos")?)?;
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        assert!(renderer.ensure_backdrop());
+        assert!(renderer.vn_composite_pipeline(0).is_some());
+        assert!(
+            renderer
+                .vn_composite_pipeline(vn_layer_flags::PLUS_LIGHTER)
+                .is_some()
+        );
+
+        gpui::reload_render_shaders(shader_set("macos")?)?;
+        assert!(renderer.shaders.changed());
+        render(&mut renderer, Scene::default())?;
+        assert!(!renderer.shaders.changed());
+        assert!(renderer.backdrop.ready().is_none());
+        assert!(renderer.vn_layers.library.is_none());
+        assert!(matches!(
+            renderer.vn_layers.pipeline,
+            PipelineState::Unbuilt
+        ));
+        assert!(matches!(
+            renderer.vn_layers.plus_lighter,
+            PipelineState::Unbuilt
+        ));
+        assert!(renderer.ensure_backdrop());
+        assert!(renderer.vn_composite_pipeline(0).is_some());
+        Ok(())
+    }
 
     #[test]
     fn a_clip_path_cuts_its_group_to_the_shape() -> Result<()> {
