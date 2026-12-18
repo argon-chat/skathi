@@ -21,6 +21,8 @@ if (compiler) writeEffectFiles(effectsDir, (await compileAppEffects(dir, compile
 const app = await launch({
   app: entry,
   window: [1100, 760],
+  // Fit the desktop layout on a 1024px display. The sidebar is hidden at 1040 CSS px.
+  scale: 0.875,
   label: "player-template",
   ...(compiler ? { env: { SK_EFFECTS_DIR: effectsDir } } : {}),
 });

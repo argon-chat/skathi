@@ -22,6 +22,10 @@ afterAll(async () => {
 });
 
 const page = (name: string) => app.locator(`nav a[href="/${name}"]`).click();
+const show = async (selector: string) => {
+  await app.eval(`document.querySelector("${selector}").scrollIntoView({block:"center",behavior:"instant"})`);
+  await app.locator(selector).waitFor();
+};
 const choose = (label: string, value: string, instance = app) =>
   instance.eval(`{
   const el = document.querySelector(${JSON.stringify('select[aria-label="' + label + '"]')});
@@ -471,10 +475,6 @@ test("the device palette follows a pen and stops its texture on lift", async () 
 
 test("CSS feedback follows native activation, value changes, range limits and application snap points", async () => {
   await page("haptics");
-  const show = async (selector: string) => {
-    await app.eval(`document.querySelector("${selector}").scrollIntoView({block:"center",behavior:"instant"})`);
-    await app.locator(selector).waitFor();
-  };
   const next = async () => (await app.logs()).next;
   const gestures = async (since: number) =>
     (await app.logs(since)).entries.filter((e) => e.kind === "haptic").map((e) => e.text.split(" ")[0]);
@@ -524,6 +524,7 @@ test("the haptics button requests a pulse from the current device without a poin
 
 test("pressure, guide alignment and pen feedback use the active pointer", async () => {
   await page("graphics");
+  await show("canvas.pressure-pad");
   const pad = await app.locator("canvas.pressure-pad").boundingBox();
   await recordHaptics();
   const x = Math.round(pad.x + pad.w / 3);
