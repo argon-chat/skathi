@@ -78,6 +78,8 @@ if (process.platform === "darwin") {
   SERIAL.add("isolator");
   SERIAL.add("shader-noise");
   SERIAL.add("shader-noise-2");
+  SERIAL.add("shader-sample");
+  SERIAL.add("shader-sample-2");
   SERIAL.add("text-jitter");
 }
 
