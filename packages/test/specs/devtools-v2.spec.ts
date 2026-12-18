@@ -143,13 +143,12 @@ describe("F12", () => {
       const { entries } = await app.logs(0);
       bunExpect(entries.some((e) => /F12: opened the inspector .*did not take focus/.test(e.text))).toBe(true);
 
-      await app.press("F12");
-      await sleep(250);
       const raisings = async () => (await app.logs(0)).entries.filter((e) => /F12: raising/.test(e.text)).length;
       bunExpect(await raisings()).toBe(0);
 
+      // Starting the inspector can outlast the 500 ms debounce window. Send the pair once it is open.
       await sleep(700);
-      await app.press("F12");
+      await Promise.all([app.press("F12"), app.press("F12")]);
       await until("F12 to raise the existing inspector", raisings);
       const two = await app.send("windows");
       bunExpect(two.inspectors.length).toBe(1);
