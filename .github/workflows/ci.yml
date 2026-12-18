@@ -424,7 +424,9 @@ jobs:
         run: >-
           cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
           -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
-          wgpu_renderer::tests::wgpu_slang_quads -- --exact --ignored --nocapture
+          -- --exact --include-ignored --nocapture
+          wgpu_renderer::tests::wgsl_preparation_keeps_parse_and_validation_errors_for_wgpu
+          wgpu_renderer::tests::wgpu_slang_quads
       - if: runner.os == 'Linux'
         name: Isolate helper startup and host exit
         run: dbus-run-session -- cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.target }}

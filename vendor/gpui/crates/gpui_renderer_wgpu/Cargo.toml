@@ -43,6 +43,9 @@ unicode-bidi = { workspace = true }
 unicode-segmentation = { workspace = true }
 font-kit = { workspace = true, optional = true }
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+wgpu = { workspace = true, features = ["naga-ir"] }
+
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 wgpu = { workspace = true, features = ["std", "metal", "gles", "vulkan", "wgsl", "webgpu"] }
 
