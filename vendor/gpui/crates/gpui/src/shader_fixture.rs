@@ -130,7 +130,10 @@ impl Case {
         let result = self.check_pixels(label, rgba, width);
         if result.is_err() && std::env::var_os("SK_RENDER_FIXTURE_DIR").is_some() {
             let name = self.label();
-            std::fs::write(generated(&format!("{name}.candidate.rgba")), rgba)?;
+            let path = generated(&format!("{name}.candidate.rgba"));
+            if let Err(error) = std::fs::write(&path, rgba) {
+                eprintln!("{label}: could not save {}: {error}", path.display());
+            }
         }
         result
     }
