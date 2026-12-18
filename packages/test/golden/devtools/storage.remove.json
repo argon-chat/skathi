@@ -1,8 +1,0 @@
-{
-  "data": {
-    "area": "string",
-    "key": "string",
-    "removed": "boolean"
-  },
-  "ok": "boolean"
-}

@@ -1,7 +1,0 @@
-{
-  "data": {
-    "cancelled": "boolean",
-    "id": "number"
-  },
-  "ok": "boolean"
-}

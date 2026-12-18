@@ -1,8 +1,0 @@
-{
-  "data": {
-    "id": "number",
-    "scrollLeft": "number",
-    "scrollTop": "number"
-  },
-  "ok": "boolean"
-}

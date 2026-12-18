@@ -1,7 +1,0 @@
-{
-  "data": {
-    "chose": "string",
-    "id": "number"
-  },
-  "ok": "boolean"
-}

@@ -1,9 +1,0 @@
-{
-  "data": {
-    "focused": "number",
-    "kind": "string",
-    "x": "number",
-    "y": "number"
-  },
-  "ok": "boolean"
-}

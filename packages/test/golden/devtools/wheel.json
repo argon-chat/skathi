@@ -1,9 +1,0 @@
-{
-  "data": {
-    "dx": "number",
-    "dy": "number",
-    "x": "number",
-    "y": "number"
-  },
-  "ok": "boolean"
-}

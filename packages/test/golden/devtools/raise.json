@@ -1,7 +1,0 @@
-{
-  "data": {
-    "raised": "boolean",
-    "why": "string"
-  },
-  "ok": "boolean"
-}

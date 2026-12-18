@@ -1,7 +1,0 @@
-{
-  "data": {
-    "exception": "string",
-    "stack": "string"
-  },
-  "ok": "boolean"
-}

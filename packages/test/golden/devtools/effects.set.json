@@ -1,9 +1,0 @@
-{
-  "data": {
-    "applies": "boolean",
-    "diagnostics": [],
-    "id": "number",
-    "value": "string"
-  },
-  "ok": "boolean"
-}
