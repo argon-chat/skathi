@@ -1,43 +1,4 @@
-/*
-**
-**              Custom effects — the engine-owned VERTEX half
-**
-**  The `--shading` primitive family. One instanced quad per element, shaded by
-**  a swappable fragment pipeline; mechanically this is the backdrop blur with a
-**  parameter block, and it reuses that machinery wholesale (snapshot,
-**  Dual-Kawase pyramid, per-group re-snapshot, replace blend).
-**
-**  WHY THIS FILE EXISTS AT ALL — i.e. why the vertex stage is not authored in
-**  Slang like everything else under crates/sk-effects/shaders:
-**
-**    gpui clips every primitive with `float4 clip_distance : SV_ClipDistance`.
-**    Slang rejects that outright:
-**      error[E30701]: type 'vector<float,4>' is not valid for system value
-**      semantic 'SV_ClipDistance'; expected 'float' or 'float[]'
-**    Spelled as `float clip_distance[4] : SV_ClipDistance` Slang compiles it,
-**    but expands the array to SV_ClipDistance0..3, which fxc then rejects:
-**      error X4502: invalid output semantic 'SV_ClipDistance': Legal indices
-**      are in [0,1]
-**    `float2 cd0 : SV_ClipDistance0; float2 cd1 : SV_ClipDistance1;` — which
-**    WOULD be legal for fxc — goes back to the E30701 above.
-**
-**    RE-PROBED at vs_5_0 (2026-08-25, slangc 2026.12 + fxc 10.1): the X4502
-**    limit is a Shader Model 4 *and* 5 rule, so raising the effect profile did
-**    not lift it. There is no spelling that satisfies both compilers at any
-**    profile we can target, so the vertex entry point stays hand-written HLSL.
-**
-**  That is not a wart we tolerate — it is strictly better. An effect author
-**  cannot break the instance fetch, the device-position transform or the
-**  content-mask clip, because they never see them.
-**
-**  ONE vertex shader serves EVERY effect: the fragment half differs per effect,
-**  the vertex half never does.
-**
-**  Compiled at vs_5_0. The rest of gpui stays at 4_1 — only the effect
-**  pipelines require D3D feature level 11, and the renderer skips effect draws
-**  with a one-shot advisory below it.
-*/
-
+// All effects share the instance fetch, vertex transform and content mask.
 cbuffer GlobalParams: register(b0) {
     float4 gamma_ratios;
     float2 global_viewport_size;

@@ -4,14 +4,12 @@
 //   struct:     Glow
 //   source:     crates/sk-effects/shaders/glow.slang+wrapper
 //   signature:  glow(<color>?, <length:radius>, <number:strength>)
-//   slang:      2026.23.1+redslang.0c8c28d9
+//   slang:      2026.23.1+redslang.5e247803
 //   schema:     17
 //   src-sha256: de1d06dddb28503e5a23a3494d73227436591594943428bd0ecec042d3926caa
 //   output:     premultiplied RGBA, blended One, OneMinusSrcAlpha
 //
-// Compiled at ps_5_0 (effects only — the core gpui shaders stay at ps_4_1).
-// The VERTEX half lives in gpui_platform_windows/src/effects.hlsl and is shared by
-// every effect; Slang cannot author it (SV_ClipDistance, see that file).
+// The renderer supplies the shared vertex stage and clips the quad to its content mask.
 
 #pragma pack_matrix(row_major)
 #ifdef SLANG_HLSL_ENABLE_NVAPI

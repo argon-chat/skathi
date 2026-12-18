@@ -4,7 +4,7 @@
 //   struct:     Stops
 //   source:     shaders/stops.slang+wrapper
 //   signature:  stops(<colors:palette>)
-//   slang:      2026.23.1+redslang.0c8c28d9
+//   slang:      2026.23.1+redslang.5e247803
 //   schema:     17
 //   src-sha256: 2e8a3870d3930188d2cac63ee46c760ed1644c7d3db5f4c2e272fdc7e3a2ea17
 //   output:     premultiplied RGBA, blended One, OneMinusSrcAlpha

@@ -4,9 +4,7 @@
 // built-ins.
 //
 // An effect author writes one struct (`[SkEffect("ripple")] struct Ripple : IEffect { ... }`); see css/schema.ts.
-// The vertex stage is hand-written per renderer (gpui_platform_windows/src/effects.hlsl,
-// gpui_renderer_wgpu/src/shaders_effects.wgsl): gpui clips with `float4 : SV_ClipDistance` and no spelling of
-// that survives both Slang's front end and fxc.
+// The renderer supplies the shared vertex stage for all effects.
 
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";

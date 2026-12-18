@@ -7,7 +7,6 @@
 *.skpk binary
 *.dxil binary
 *.skrs binary
-crates/sk-render-shaders/generated/** linguist-generated=true
 *.woff binary
 *.woff2 binary
 *.ttf binary

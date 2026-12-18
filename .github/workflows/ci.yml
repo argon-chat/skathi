@@ -61,10 +61,16 @@ jobs:
       # Downloads the pinned redslangc, which the effect tests then use from the cache.
       - name: Generated effect shaders are current
         run: bun run shaders:check
-      - name: Check renderer source digests and WGSL packing
+      - name: Check renderer layouts, entry points and WGSL
         run: |
-          bun run renderer-shaders:check --from-generated --target wgpu
-          bun test scripts/renderer-shaders.test.ts
+          bun run renderer-shaders:check --dump-sources
+          bun test --timeout 30000 scripts/renderer-layout.test.ts scripts/renderer-shaders.test.ts scripts/renderer-final-color.test.ts
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: renderer-sources
+          path: crates/sk-render-shaders/generated/
+          if-no-files-found: ignore
       - name: Precompiled runtime shaders are current
         run: bun run runtime-shaders:check
       - uses: ./.github/actions/css-checker
@@ -178,21 +184,26 @@ jobs:
           for f in crates/sk-effects/generated/*.metal; do
             xcrun -sdk macosx metal -c "$f" -o /dev/null
           done
-          bun run renderer-shaders --from-generated --target macos --out-dir "$RUNNER_TEMP/renderer-sets"
-          bun run renderer-shaders --from-generated --target ios --out-dir "$RUNNER_TEMP/renderer-sets"
-          bun run renderer-shaders --from-generated --target simulator --out-dir "$RUNNER_TEMP/renderer-sets"
+      - if: runner.os == 'Windows' || runner.os == 'macOS'
+        name: Build native renderer sets from Slang
+        shell: bash
+        run: bun run renderer-shaders --out-dir "$RUNNER_TEMP/renderer-sets"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: runner.os == 'macOS'
+        if: runner.os == 'Windows' || runner.os == 'macOS'
         with:
-          name: renderer-metallibs
+          name: renderer-sets-${{ runner.os }}
           path: ${{ runner.temp }}/renderer-sets/*.skrs
           if-no-files-found: error
-      - if: runner.os == 'macOS'
-        name: Check precompiled Metal renderer libraries
+      - if: runner.os == 'Windows' || runner.os == 'macOS'
+        name: Check precompiled renderer sets
+        shell: bash
         run: |
-          for target in macos ios simulator; do
+          targets=(wgpu d3d12)
+          if [[ "$RUNNER_OS" == macOS ]]; then targets=(wgpu macos ios simulator); fi
+          for target in "${targets[@]}"; do
             cmp "crates/sk-render-shaders/sets/$target.skrs" "$RUNNER_TEMP/renderer-sets/$target.skrs"
           done
+          bun test --timeout 30000 scripts/renderer-final-color.test.ts
       - name: Check Web Crypto support table
         run: bun run webcrypto:check
       - name: Check out Web Crypto platform tests

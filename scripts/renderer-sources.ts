@@ -1,11 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { programs, wgpuVariants } from "../crates/sk-render-shaders/schema/entries";
-import { resolveCompiler, runCompiler } from "../packages/cli/effects/redslangc";
+import { runCompiler } from "../packages/cli/effects/redslangc";
 import { verifyRendererReflection } from "./renderer-layout";
 
 const ROOT = resolve(import.meta.dir, "../crates/sk-render-shaders");
-const GENERATED = join(ROOT, "generated");
 const variants = {
   hlsl: { extension: ".hlsl", target: "hlsl:sm_5_1", define: ["SK_D3D12"], platform: "d3d12" },
   metal: { extension: ".metal", target: "metal", define: ["SK_METAL"], platform: "metal" },
@@ -53,11 +52,11 @@ function source(name: string): string {
   return readFileSync(join(ROOT, "shaders", name), "utf8").replaceAll("\r\n", "\n");
 }
 
-export function rendererShaderRequest(primitive: Primitive, backend: Backend, nativeClip = true) {
+export function rendererShaderRequest(primitive: Primitive, backend: Backend) {
   const { target, define } = variants[backend];
   const name = primitive.endsWith("_sprite") ? "sprites.slang" : `${primitive}.slang`;
   // Metal's monochrome glyph pipeline clips the interpolated distance in the fragment stage.
-  const softClip = !nativeClip || target === "wgsl" || (target === "metal" && primitive === "monochrome_sprite");
+  const softClip = target === "wgsl" || (target === "metal" && primitive === "monochrome_sprite");
   const includes = [
     "common.slang",
     "layout.slang",
@@ -120,19 +119,14 @@ function validateWgsl(primitive: string, webgl: boolean) {
   };
 }
 
-export async function compileRendererSource(
-  compiler: string,
-  primitive: Primitive,
-  backend: Backend,
-  nativeClip = true,
-) {
+export async function compileRendererSource(compiler: string, primitive: Primitive, backend: Backend) {
   const { extension, target } = variants[backend];
   const file = primitive + extension;
   const stages = rendererStages(primitive, backend);
   if (!stages.length) throw new Error(`No renderer entry points for ${file}`);
   const key = backend === "webgl" ? "wgsl" : backend;
   const request = {
-    ...rendererShaderRequest(primitive, backend, nativeClip),
+    ...rendererShaderRequest(primitive, backend),
     "wgsl-reflection": target === "wgsl",
     codegen: target === "wgsl" ? validateWgsl(primitive, backend === "webgl") : undefined,
   };
@@ -155,7 +149,6 @@ export async function compileRendererSource(
       throw new Error(`${file} must pass the clip distances to the fragment stage.`);
     }
   } else if (
-    nativeClip &&
     (["quad", "shadow", "underline", "surface"].includes(primitive) || primitive.endsWith("_sprite")) &&
     !code.includes(backend === "metal" ? "[[clip_distance]]" : "SV_ClipDistance")
   ) {
@@ -164,42 +157,18 @@ export async function compileRendererSource(
   return { file, backend, primitive, code: code.replaceAll("\r\n", "\n").trimEnd() + "\n" };
 }
 
-export function readRendererSources() {
+export async function rendererSources(compiler: string, dumpDir?: string) {
   const sources: Awaited<ReturnType<typeof compileRendererSource>>[] = [];
-  for (const primitive of primitives) {
-    for (const backend of Object.keys(variants) as Backend[]) {
-      if (!rendererStages(primitive, backend).length) continue;
-      const file = primitive + variants[backend].extension;
-      sources.push({ primitive, backend, file, code: readFileSync(join(GENERATED, file), "utf8") });
-    }
-  }
-  return sources;
-}
-
-export async function rendererSources(compiler: string, check: boolean, nativeClip = true, directory = GENERATED) {
-  const sources: Awaited<ReturnType<typeof compileRendererSource>>[] = [];
-  if (!check) mkdirSync(directory, { recursive: true });
+  if (dumpDir) mkdirSync(dumpDir, { recursive: true });
   for (const primitive of primitives) {
     const backends = (Object.keys(variants) as Backend[]).filter(
       (backend) => rendererStages(primitive, backend).length,
     );
-    const outputs = await Promise.all(
-      backends.map((backend) => compileRendererSource(compiler, primitive, backend, nativeClip)),
-    );
+    const outputs = await Promise.all(backends.map((backend) => compileRendererSource(compiler, primitive, backend)));
     sources.push(...outputs);
-    for (const { file, code } of outputs) {
-      const path = join(directory, file);
-      if (!check) writeFileSync(path, code);
-      else if (!existsSync(path) || readFileSync(path, "utf8") !== code) {
-        throw new Error(`${file} is stale. Run bun run renderer-shaders.`);
-      }
+    if (dumpDir) {
+      for (const { file, code } of outputs) writeFileSync(join(dumpDir, file), code);
     }
   }
   return sources;
-}
-
-if (import.meta.main) {
-  const option = process.argv.indexOf("--compiler");
-  const { path } = await resolveCompiler({ named: option < 0 ? undefined : process.argv[option + 1] });
-  await rendererSources(path, process.argv.includes("--check"), !process.argv.includes("--soft-clip"));
 }

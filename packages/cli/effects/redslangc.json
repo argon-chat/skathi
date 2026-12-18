@@ -1,23 +1,23 @@
 {
-  "version": "0.6.0",
-  "slang": "2026.23.1+redslang.0c8c28d9",
-  "release": "https://github.com/argon-chat/redslangc/releases/download/v0.6.0",
+  "version": "0.7.0",
+  "slang": "2026.23.1+redslang.5e247803",
+  "release": "https://github.com/argon-chat/redslangc/releases/download/v0.7.0",
   "assets": {
     "windows-x64": {
-      "file": "redslangc-v0.6.0-x86_64-pc-windows-msvc.zip",
-      "sha256": "5bae6a1d67feed0cb1fb0c90b38a7d310c25ce8303178b24be97f7af0afbb371"
+      "file": "redslangc-v0.7.0-x86_64-pc-windows-msvc.zip",
+      "sha256": "2704d97ba72f797e63a986d8ee6d7e630564bd233b3251501ad6f6f5e88b8cef"
     },
     "linux-x64": {
-      "file": "redslangc-v0.6.0-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "541036eabc826289236207b5c01c7b8e60a9d17f3707bd05e82598efb37c86ea"
+      "file": "redslangc-v0.7.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "2f0bf6be6c27ed1cc4c0c219e2039ad89005f02e267a54a38b88e53e66e5222f"
     },
     "linux-arm64": {
-      "file": "redslangc-v0.6.0-aarch64-unknown-linux-gnu.tar.gz",
-      "sha256": "cc81e901b09034b30cc4f855e731cc447173e948b5a683d0d799d447f9341240"
+      "file": "redslangc-v0.7.0-aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "82df1faf0944c2edee564aa268e20834f1b370cf987f743fb0100b638f8b9ad8"
     },
     "macos-arm64": {
-      "file": "redslangc-v0.6.0-aarch64-apple-darwin.tar.gz",
-      "sha256": "e50364cfd9f0403d62d2b728b1320bccece5808ded061dff19752255c084437a"
+      "file": "redslangc-v0.7.0-aarch64-apple-darwin.tar.gz",
+      "sha256": "2a07b779d0c70c303c94a15d1b18a5cb2171bad360818c4369892e12c9f096b7"
     }
   }
 }

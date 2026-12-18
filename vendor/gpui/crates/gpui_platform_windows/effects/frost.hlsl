@@ -4,14 +4,12 @@
 //   struct:     Frost
 //   source:     crates/sk-effects/shaders/frost.slang+wrapper
 //   signature:  frost(<number:strength>, <length:radius>?, <color:tint>?)
-//   slang:      2026.23.1+redslang.0c8c28d9
+//   slang:      2026.23.1+redslang.5e247803
 //   schema:     17
 //   src-sha256: 9024d32ca088179a5696533d2e2277f02d429ad8a9b78b9e09f279a3ab5615da
 //   output:     premultiplied RGBA, written with blending disabled (it owns its quad)
 //
-// Compiled at ps_5_0 (effects only — the core gpui shaders stay at ps_4_1).
-// The VERTEX half lives in gpui_platform_windows/src/effects.hlsl and is shared by
-// every effect; Slang cannot author it (SV_ClipDistance, see that file).
+// The renderer supplies the shared vertex stage and clips the quad to its content mask.
 
 #pragma pack_matrix(row_major)
 #ifdef SLANG_HLSL_ENABLE_NVAPI

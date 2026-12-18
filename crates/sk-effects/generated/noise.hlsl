@@ -4,14 +4,12 @@
 //   struct:     Noise
 //   source:     crates/sk-effects/shaders/noise.slang+wrapper
 //   signature:  noise(<number:amount>, <length:scale>?, <number:speed>?)
-//   slang:      2026.23.1+redslang.0c8c28d9
+//   slang:      2026.23.1+redslang.5e247803
 //   schema:     17
 //   src-sha256: 4dca94745eb5795fef3b21c9d73c37a1c39707bf030e58a748f0ba393529ca9f
 //   output:     premultiplied RGBA, blended One, OneMinusSrcAlpha
 //
-// Compiled at ps_5_0 (effects only — the core gpui shaders stay at ps_4_1).
-// The VERTEX half lives in gpui_platform_windows/src/effects.hlsl and is shared by
-// every effect; Slang cannot author it (SV_ClipDistance, see that file).
+// The renderer supplies the shared vertex stage and clips the quad to its content mask.
 
 #pragma pack_matrix(row_major)
 #ifdef SLANG_HLSL_ENABLE_NVAPI

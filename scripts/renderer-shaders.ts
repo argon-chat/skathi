@@ -5,14 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { resolveCompiler, runCompiler } from "../packages/cli/effects/redslangc";
 import { generateRendererLayout } from "./renderer-layout";
-import {
-  type Backend,
-  primitives,
-  readRendererSources,
-  rendererShaderRequest,
-  rendererSources,
-  rendererStages,
-} from "./renderer-sources";
+import { type Backend, primitives, rendererShaderRequest, rendererSources, rendererStages } from "./renderer-sources";
 
 const root = resolve(import.meta.dir, "..");
 const crate = join(root, "crates/sk-render-shaders");
@@ -109,7 +102,7 @@ function entries(primitive: string, backend: Backend): string[] {
 }
 
 export async function compile(
-  compiler: string | undefined,
+  compiler: string,
   target: string,
   sources: Awaited<ReturnType<typeof rendererSources>>,
 ): Promise<Module[]> {
@@ -118,10 +111,9 @@ export async function compile(
     const names = entries(primitive, backend);
     if (target === "d3d12") {
       if (backend !== "hlsl") continue;
-      if (!compiler) throw new Error("Building D3D12 shaders requires redslangc. Omit --from-generated.");
       const formats = process.platform === "win32" ? (["dxbc", "dxil"] as const) : (["dxil"] as const);
       for (const entry of names) {
-        const request = { ...rendererShaderRequest(primitive, "hlsl", true), target: formats, entry: [entry] };
+        const request = { ...rendererShaderRequest(primitive, "hlsl"), target: formats, entry: [entry] };
         const { ok, json, diagnostics } = await runCompiler(compiler, ["--request", "-"], JSON.stringify(request));
         for (const variant of formats) {
           const encoded = json[variant];
@@ -185,40 +177,16 @@ function test(): void {
   }
 }
 
-function sourceDigest(sources: ReturnType<typeof readRendererSources>): string {
-  const hash = createHash("sha256");
-  for (const { file, code } of sources) hash.update(file).update("\0").update(code).update("\0");
-  return hash.digest("hex");
-}
-
 async function inputs(check: boolean, out: string | undefined) {
-  const generated = join(out ?? crate, "generated");
-  if (process.argv.includes("--from-generated")) {
-    const sources = readRendererSources();
-    const meta: unknown = JSON.parse(readFileSync(join(crate, "generated/build.json"), "utf8"));
-    if (
-      !meta ||
-      typeof meta !== "object" ||
-      !("version" in meta) ||
-      typeof meta.version !== "string" ||
-      !("layout" in meta) ||
-      typeof meta.layout !== "string" ||
-      !("digest" in meta) ||
-      meta.digest !== sourceDigest(sources)
-    ) {
-      throw new Error("The generated renderer sources do not match their metadata. Regenerate them with redslangc.");
-    }
-    return { path: undefined, version: meta.version, layout: meta.layout, sources };
-  }
   const { path, version } = await resolveCompiler({ named: flag("compiler") });
   if (/^0\.[0-6]\./.test(version)) {
     throw new Error(`redslangc ${version} lacks per-target reflection. Set SK_REDSLANGC to redslangc 0.7.0 or later.`);
   }
   const layout = await generateRendererLayout(check, path);
   if (!out) requiredEntries(check);
-  const sources = await rendererSources(path, check, true, generated);
-  const metadata = JSON.stringify({ version, layout, digest: sourceDigest(sources) }, null, 2);
-  writeOutput(join(generated, "build.json"), Buffer.from(metadata + "\n"), check);
+  const dumpDir = process.argv.includes("--dump-sources") ? join(out ?? crate, "generated") : undefined;
+  const sources = await rendererSources(path, dumpDir);
+  if (dumpDir) console.log(`Wrote ${sources.length} shader sources to ${dumpDir}`);
   return { path, version, layout, sources };
 }
 
@@ -229,12 +197,7 @@ if (import.meta.main) {
     const check = process.argv.includes("--check");
     const target = flag("target");
     const out = flag("out-dir");
-    const native =
-      process.platform === "darwin"
-        ? Object.keys(apple)
-        : process.platform === "win32" && !process.argv.includes("--from-generated")
-          ? ["d3d12"]
-          : [];
+    const native = process.platform === "darwin" ? Object.keys(apple) : process.platform === "win32" ? ["d3d12"] : [];
     if (target && target in apple && process.platform !== "darwin") {
       throw new Error("Building a Metal shader library requires a Mac with Xcode.");
     }
