@@ -8,9 +8,11 @@ use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::support::collections::FxHashMap;
 use gpui::{
-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, HdrOutput, PrimitiveBatch, ScaledPixels, Scene,
-    Size, VnBatch, get_gamma_correction_ratios,
+    AtlasTextureId, DevicePixels, GpuSpecs, HdrOutput, PrimitiveBatch, Scene, Size, SurfaceBounds,
+    VnBatch, get_gamma_correction_ratios,
 };
+#[cfg(test)]
+use gpui::{Bounds, ScaledPixels};
 use log::warn;
 #[cfg(not(target_family = "wasm"))]
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -107,29 +109,6 @@ struct GlobalParams {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct PodBounds {
-    origin: [f32; 2],
-    size: [f32; 2],
-}
-
-impl From<Bounds<ScaledPixels>> for PodBounds {
-    fn from(bounds: Bounds<ScaledPixels>) -> Self {
-        Self {
-            origin: [bounds.origin.x.0, bounds.origin.y.0],
-            size: [bounds.size.width.0, bounds.size.height.0],
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct SurfaceParams {
-    bounds: PodBounds,
-    content_mask: PodBounds,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
 struct GammaParams {
     gamma_ratios: [f32; 4],
     grayscale_enhanced_contrast: f32,
@@ -137,6 +116,9 @@ struct GammaParams {
     is_bgr: u32,
     _pad: u32,
 }
+
+gpui::assert_renderer_globals_layout!(WgpuGlobals, GlobalParams);
+gpui::assert_renderer_globals_layout!(GammaParams, GammaParams);
 
 pub struct WgpuSurfaceConfig {
     pub size: Size<DevicePixels>,
@@ -301,6 +283,8 @@ impl WgpuResources {
 }
 
 struct WgpuRendererCore {
+    shaders: gpui::RenderShaders,
+    alpha_mode: wgpu::CompositeAlphaMode,
     resources: WgpuResources,
     atlas: Arc<WgpuAtlas>,
     gamma_offset: u64,
@@ -606,7 +590,13 @@ impl WgpuRenderer {
             .get_capabilities(&context.adapter)
             .color_spaces(hdr::HDR_FORMAT)
             .contains(wgpu::SurfaceColorSpaces::EXTENDED_SRGB_LINEAR);
-        let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
+        let core = WgpuRendererCore::new(
+            context,
+            atlas.clone(),
+            surface_format,
+            alpha_mode,
+            context.uses_texture_instance_data(),
+        );
 
         Ok(Self {
             context: gpu_context,
@@ -763,7 +753,7 @@ impl WgpuRendererCore {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: NonZeroU64::new(
-                            std::mem::size_of::<SurfaceParams>() as u64
+                            std::mem::size_of::<SurfaceBounds>() as u64
                         ),
                     },
                     count: None,
@@ -844,8 +834,64 @@ impl WgpuRendererCore {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn create_pipeline(
+        device: &wgpu::Device,
+        name: &str,
+        vs_entry: &str,
+        fs_entry: &str,
+        globals_layout: &wgpu::BindGroupLayout,
+        data_layout: &wgpu::BindGroupLayout,
+        texture_layout: Option<&wgpu::BindGroupLayout>,
+        color_targets: &[Option<wgpu::ColorTargetState>],
+        module: &wgpu::ShaderModule,
+    ) -> wgpu::RenderPipeline {
+        let mut bind_group_layouts = vec![Some(globals_layout), Some(data_layout)];
+        bind_group_layouts.extend(texture_layout.map(Some));
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(&format!("{name}_layout")),
+            bind_group_layouts: &bind_group_layouts,
+            immediate_size: 0,
+        });
+
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(name),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(vs_entry),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(fs_entry),
+                targets: color_targets,
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
     fn create_pipelines(
         device: &wgpu::Device,
+        shaders: &gpui::RenderShaders,
         layouts: &WgpuBindGroupLayouts,
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
@@ -879,19 +925,52 @@ impl WgpuRendererCore {
         } else {
             (STORAGE_BUFFER_SHADERS, SUBPIXEL_STORAGE_BUFFER_SHADERS)
         };
-        let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("gpui_shaders"),
-            source: wgpu::ShaderSource::Wgsl(shader_source.into()),
-        });
-
-        let subpixel_shader_module = if dual_source_blending {
-            Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("gpui_subpixel_shaders"),
-                source: wgpu::ShaderSource::Wgsl(subpixel_shader_source.into()),
-            }))
-        } else {
-            None
-        };
+        let legacy = std::cell::OnceCell::new();
+        let pipeline =
+            |name: &str, old: &str, data: &wgpu::BindGroupLayout, textured: bool, target| {
+                let code = shaders.set().and_then(|set| {
+                    set.wgsl(uses_texture_instance_data, &format!("{name}_vertex"))
+                });
+                let module;
+                let (shader, vertex, fragment) = if let Some(code) = code {
+                    module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some(name),
+                        source: wgpu::ShaderSource::Wgsl(code.into()),
+                    });
+                    (
+                        &module,
+                        format!("{name}_vertex"),
+                        format!("{name}_fragment"),
+                    )
+                } else {
+                    let shader = if name == "subpixel_sprite" {
+                        module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                            label: Some("gpui_subpixel_shaders"),
+                            source: wgpu::ShaderSource::Wgsl(subpixel_shader_source.into()),
+                        });
+                        &module
+                    } else {
+                        legacy.get_or_init(|| {
+                            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                                label: Some("gpui_shaders"),
+                                source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+                            })
+                        })
+                    };
+                    (shader, format!("vs_{old}"), format!("fs_{old}"))
+                };
+                Self::create_pipeline(
+                    device,
+                    name,
+                    &vertex,
+                    &fragment,
+                    &layouts.globals,
+                    data,
+                    textured.then_some(&layouts.texture),
+                    &[Some(target)],
+                    shader,
+                )
+            };
 
         let blend_mode = match alpha_mode {
             wgpu::CompositeAlphaMode::PreMultiplied => {
@@ -906,125 +985,35 @@ impl WgpuRendererCore {
             write_mask: wgpu::ColorWrites::ALL,
         };
 
-        let create_pipeline = |name: &str,
-                               vs_entry: &str,
-                               fs_entry: &str,
-                               globals_layout: &wgpu::BindGroupLayout,
-                               data_layout: &wgpu::BindGroupLayout,
-                               texture_layout: Option<&wgpu::BindGroupLayout>,
-                               topology: wgpu::PrimitiveTopology,
-                               color_targets: &[Option<wgpu::ColorTargetState>],
-                               sample_count: u32,
-                               module: &wgpu::ShaderModule| {
-            let mut bind_group_layouts = vec![Some(globals_layout), Some(data_layout)];
-            bind_group_layouts.extend(texture_layout.map(Some));
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(&format!("{name}_layout")),
-                bind_group_layouts: &bind_group_layouts,
-                immediate_size: 0,
-            });
-
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(name),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(vs_entry),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(fs_entry),
-                    targets: color_targets,
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    unclipped_depth: false,
-                    conservative: false,
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState {
-                    count: sample_count,
-                    mask: !0,
-                    alpha_to_coverage_enabled: false,
-                },
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-
-        let quads = create_pipeline(
-            "quads",
-            "vs_quad",
-            "fs_quad",
-            &layouts.globals,
+        let primitive =
+            |name| pipeline(name, name, &layouts.instances, false, color_target.clone());
+        let quads = primitive("quad");
+        let shadows = primitive("shadow");
+        let path_tiles = primitive("path_tile");
+        let underlines = primitive("underline");
+        let mono_sprites = pipeline(
+            "monochrome_sprite",
+            "mono_sprite",
             &layouts.instances,
-            None,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            &[Some(color_target.clone())],
-            1,
-            &shader_module,
+            true,
+            color_target.clone(),
+        );
+        let poly_sprites = pipeline(
+            "polychrome_sprite",
+            "poly_sprite",
+            &layouts.instances,
+            true,
+            color_target.clone(),
+        );
+        let surfaces = pipeline(
+            "surface",
+            "surface",
+            &layouts.surfaces,
+            false,
+            color_target.clone(),
         );
 
-        let shadows = create_pipeline(
-            "shadows",
-            "vs_shadow",
-            "fs_shadow",
-            &layouts.globals,
-            &layouts.instances,
-            None,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            &[Some(color_target.clone())],
-            1,
-            &shader_module,
-        );
-
-        let path_tiles = create_pipeline(
-            "path_tiles",
-            "vs_path_tile",
-            "fs_path_tile",
-            &layouts.globals,
-            &layouts.instances,
-            None,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            &[Some(color_target.clone())],
-            1,
-            &shader_module,
-        );
-
-        let underlines = create_pipeline(
-            "underlines",
-            "vs_underline",
-            "fs_underline",
-            &layouts.globals,
-            &layouts.instances,
-            None,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            &[Some(color_target.clone())],
-            1,
-            &shader_module,
-        );
-
-        let mono_sprites = create_pipeline(
-            "mono_sprites",
-            "vs_mono_sprite",
-            "fs_mono_sprite",
-            &layouts.globals,
-            &layouts.instances,
-            Some(&layouts.texture),
-            wgpu::PrimitiveTopology::TriangleStrip,
-            &[Some(color_target.clone())],
-            1,
-            &shader_module,
-        );
-
-        let subpixel_sprites = if let Some(subpixel_module) = &subpixel_shader_module {
+        let subpixel_sprites = dual_source_blending.then(|| {
             let subpixel_blend = wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::Src1,
@@ -1038,51 +1027,17 @@ impl WgpuRendererCore {
                 },
             };
 
-            Some(create_pipeline(
-                "subpixel_sprites",
-                "vs_subpixel_sprite",
-                "fs_subpixel_sprite",
-                &layouts.globals,
+            pipeline(
+                "subpixel_sprite",
+                "subpixel_sprite",
                 &layouts.instances,
-                Some(&layouts.texture),
-                wgpu::PrimitiveTopology::TriangleStrip,
-                &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
+                true,
+                wgpu::ColorTargetState {
                     blend: Some(subpixel_blend),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                1,
-                subpixel_module,
-            ))
-        } else {
-            None
-        };
-
-        let poly_sprites = create_pipeline(
-            "poly_sprites",
-            "vs_poly_sprite",
-            "fs_poly_sprite",
-            &layouts.globals,
-            &layouts.instances,
-            Some(&layouts.texture),
-            wgpu::PrimitiveTopology::TriangleStrip,
-            &[Some(color_target.clone())],
-            1,
-            &shader_module,
-        );
-
-        let surfaces = create_pipeline(
-            "surfaces",
-            "vs_surface",
-            "fs_surface",
-            &layouts.globals,
-            &layouts.surfaces,
-            None,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            &[Some(color_target)],
-            1,
-            &shader_module,
-        );
+                    ..color_target
+                },
+            )
+        });
 
         WgpuPipelines {
             quads,
@@ -1311,16 +1266,18 @@ impl WgpuRendererCore {
         atlas: Arc<WgpuAtlas>,
         target_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
+        uses_texture_instance_data: bool,
     ) -> Self {
         let device = Arc::clone(&context.device);
         let queue = Arc::clone(&context.queue);
         let rendering_params = RenderingParameters::new();
-        let uses_texture_instance_data = context.uses_texture_instance_data();
         let dual_source_blending = context.supports_dual_source_blending();
         let bind_group_layouts =
             Self::create_bind_group_layouts(&device, uses_texture_instance_data);
+        let shaders = gpui::RenderShaders::current();
         let pipelines = Self::create_pipelines(
             &device,
+            &shaders,
             &bind_group_layouts,
             target_format,
             alpha_mode,
@@ -1407,6 +1364,8 @@ impl WgpuRendererCore {
         let max_texture_size = device.limits().max_texture_dimension_2d;
 
         let mut core = Self {
+            shaders,
+            alpha_mode,
             resources: WgpuResources {
                 device,
                 queue,
@@ -1453,8 +1412,10 @@ impl WgpuRendererCore {
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) {
+        self.alpha_mode = alpha_mode;
         self.resources.pipelines = Self::create_pipelines(
             &self.resources.device,
+            &self.shaders,
             &self.resources.bind_group_layouts,
             surface_format,
             alpha_mode,
@@ -1484,6 +1445,10 @@ impl WgpuRendererCore {
             self.max_texture_size
         );
 
+        if self.shaders.changed() {
+            self.shaders = gpui::RenderShaders::current();
+            self.rebuild_pipelines(self.target_format, self.alpha_mode);
+        }
         self.atlas.before_frame();
 
         let gamma_params = GammaParams {
@@ -2493,6 +2458,7 @@ impl WgpuHeadlessRenderer {
             atlas,
             target_format,
             wgpu::CompositeAlphaMode::Opaque,
+            context.uses_texture_instance_data(),
         );
 
         Ok(Self {
@@ -3067,10 +3033,13 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    #[ignore = "GPU timestamp benchmark"]
-    fn css_gpu_frame_cost() -> anyhow::Result<()> {
+    #[cfg(not(target_family = "wasm"))]
+    fn frame_times(
+        r: &mut WgpuHeadlessRenderer,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+        frames: usize,
+    ) -> anyhow::Result<Vec<f64>> {
         struct Timer(wgpu::QuerySet);
         impl FrameQueries for Timer {
             fn timestamp_writes(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
@@ -3083,8 +3052,6 @@ mod tests {
             fn pass_began(&mut self, _: &mut wgpu::RenderPass<'_>) {}
             fn pass_ending(&mut self, _: &mut wgpu::RenderPass<'_>) {}
         }
-        let mut r = WgpuHeadlessRenderer::new()?;
-        let size = device_size(1280, 720);
         r.ensure_render_target(size)?;
         let d = r.core.resources.device.clone();
         let q = r.core.resources.queue.clone();
@@ -3108,6 +3075,158 @@ mod tests {
         let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
         let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
         let target = r.render_target.as_ref().unwrap();
+        let mut samples = Vec::new();
+        for frame in 0..frames + 10 {
+            r.core.render_frame(
+                scene,
+                &target.texture,
+                &target.view,
+                size,
+                false,
+                r.clear_color,
+                Some(&mut timer),
+            )?;
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.resolve_query_set(&timer.0, 0..2, &resolve, 0);
+            enc.copy_buffer_to_buffer(&resolve, 0, &read, 0, 16);
+            let submission = q.submit([enc.finish()]).unwrap();
+            read.slice(..)
+                .map_async(wgpu::MapMode::Read, |status| status.unwrap());
+            d.poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })?;
+            let buf = read.slice(..).get_mapped_range()?;
+            let ts: &[u64] = bytemuck::cast_slice(&buf);
+            if frame >= 10 {
+                samples.push((ts[1] - ts[0]) as f64 * q.get_timestamp_period() as f64 * 1e-6);
+            }
+            drop(buf);
+            read.unmap();
+        }
+        Ok(samples)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    #[ignore = "requires a wgpu adapter and the renderer shader artifacts"]
+    fn wgpu_slang_quads() -> anyhow::Result<()> {
+        use gpui::PlatformHeadlessRenderer;
+        use gpui::shader_fixture::{cases, compare, frame, report, shader_set};
+        let shaders = shader_set("wgpu")?;
+        let size = frame();
+        let mut r = WgpuHeadlessRenderer::new()?;
+        eprintln!("wgpu: {:?}", r.core.adapter_info);
+        let scenes = cases(r.core.atlas.as_ref())?;
+        for (texture, variant, source) in [
+            (false, "storage", STORAGE_BUFFER_SHADERS),
+            (true, "texture", WEBGL_SHADERS),
+        ] {
+            if !texture && r.context.uses_texture_instance_data() {
+                continue;
+            }
+            if r.core.uses_texture_instance_data != texture {
+                r.core = WgpuRendererCore::new(
+                    &r.context,
+                    r.core.atlas.clone(),
+                    r.core.target_format,
+                    wgpu::CompositeAlphaMode::Opaque,
+                    texture,
+                );
+            }
+            for (primitive, label, scene) in &scenes {
+                let textured = *primitive == "monochrome_sprite";
+                let legacy = if textured { "mono_sprite" } else { *primitive };
+                let vertex = format!("{primitive}_vertex");
+                let fragment = format!("{primitive}_fragment");
+                let candidate = shaders
+                    .wgsl(texture, &vertex)
+                    .with_context(|| format!("missing {variant} WGSL for {vertex}"))?;
+                let mut reference: Option<Vec<u8>> = None;
+                for (name, code, vertex, fragment) in [
+                    (
+                        "reference",
+                        source,
+                        format!("vs_{legacy}"),
+                        format!("fs_{legacy}"),
+                    ),
+                    ("Slang", candidate, vertex, fragment),
+                ] {
+                    let resources = &mut r.core.resources;
+                    let layouts = &resources.bind_group_layouts;
+                    let device = &resources.device;
+                    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some(variant),
+                        source: wgpu::ShaderSource::Wgsl(code.into()),
+                    });
+                    let timed = !matches!(*label, "solid" | "corners");
+                    let mut times = Vec::new();
+                    for i in 0..if timed { 21 } else { 1 } {
+                        let start = std::time::Instant::now();
+                        let pipeline = WgpuRendererCore::create_pipeline(
+                            device,
+                            label,
+                            &vertex,
+                            &fragment,
+                            &layouts.globals,
+                            &layouts.instances,
+                            textured.then_some(&layouts.texture),
+                            &[Some(wgpu::ColorTargetState {
+                                format: r.core.target_format,
+                                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                            &module,
+                        );
+                        if i > 0 {
+                            times.push(start.elapsed().as_secs_f64() * 1e3);
+                        }
+                        let pipelines = &mut resources.pipelines;
+                        *match *primitive {
+                            "quad" => &mut pipelines.quads,
+                            "shadow" => &mut pipelines.shadows,
+                            "monochrome_sprite" => &mut pipelines.mono_sprites,
+                            _ => unreachable!(),
+                        } = pipeline;
+                    }
+                    let image = r.render_scene_to_image(scene, size)?;
+                    let key = format!("wgpu {variant} {label} {name}");
+                    if timed {
+                        report(&format!("{key} pipeline"), times);
+                        if r.core
+                            .resources
+                            .device
+                            .features()
+                            .contains(wgpu::Features::TIMESTAMP_QUERY)
+                        {
+                            report(
+                                &format!("{key} GPU"),
+                                frame_times(&mut r, scene, size, 100)?,
+                            );
+                        } else {
+                            eprintln!("wgpu: timestamps unavailable");
+                        }
+                    }
+                    if let Some(expected) = &reference {
+                        compare(&key, expected, image.as_raw(), size.width.0 as u32);
+                        if *label == "solid" {
+                            assert!(expected == image.as_raw(), "{key}: solid fills differ");
+                        }
+                    } else {
+                        reference = Some(image.into_raw());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "GPU timestamp benchmark"]
+    fn css_gpu_frame_cost() -> anyhow::Result<()> {
+        let mut r = WgpuHeadlessRenderer::new()?;
+        let size = device_size(1280, 720);
         for (name, style) in [
             ("solid", BorderStyle::Solid),
             ("dotted", BorderStyle::Dotted),
@@ -3147,35 +3266,7 @@ mod tests {
                 }
             }
             scene.finish();
-            let mut samples = Vec::new();
-            for frame in 0..35 {
-                r.core.render_frame(
-                    &scene,
-                    &target.texture,
-                    &target.view,
-                    size,
-                    false,
-                    r.clear_color,
-                    Some(&mut timer),
-                )?;
-                let mut enc = d.create_command_encoder(&Default::default());
-                enc.resolve_query_set(&timer.0, 0..2, &resolve, 0);
-                enc.copy_buffer_to_buffer(&resolve, 0, &read, 0, 16);
-                let submission = q.submit([enc.finish()]).unwrap();
-                read.slice(..)
-                    .map_async(wgpu::MapMode::Read, |status| status.unwrap());
-                d.poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission),
-                    timeout: Some(std::time::Duration::from_secs(30)),
-                })?;
-                let buf = read.slice(..).get_mapped_range()?;
-                let ts: &[u64] = bytemuck::cast_slice(&buf);
-                if frame >= 5 {
-                    samples.push((ts[1] - ts[0]) as f64 * q.get_timestamp_period() as f64 * 1e-6);
-                }
-                drop(buf);
-                read.unmap();
-            }
+            let mut samples = frame_times(&mut r, &scene, size, 30)?;
             samples.sort_by(f64::total_cmp);
             eprintln!(
                 "{name} median {:.3} ms, p10 {:.3} ms, p90 {:.3} ms",

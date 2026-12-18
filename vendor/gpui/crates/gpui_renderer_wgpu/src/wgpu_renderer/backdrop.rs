@@ -47,6 +47,8 @@ struct EffectGlobals {
     pad: [u32; 2],
 }
 
+gpui::assert_renderer_globals_layout!(FrameGlobals, EffectGlobals, pad);
+
 #[derive(Default)]
 pub(super) enum BackdropState {
     /// Built on the first frame that paints a backdrop primitive.

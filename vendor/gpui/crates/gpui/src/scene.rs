@@ -1,6 +1,9 @@
 // todo("windows"): remove
 #![cfg_attr(windows, allow(dead_code))]
 
+mod shader_layout;
+pub use shader_layout::RENDER_SHADER_LAYOUT_HASH;
+
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -3679,33 +3682,6 @@ impl From<EffectQuad> for Primitive {
     }
 }
 
-const _: () = assert!(std::mem::size_of::<EffectQuad>() == 264);
-const _: () = assert!(EFFECT_PARAM_SLOTS == 32);
-
-// The four primitives that carry a CSS `transform`. Their Rust layout IS the
-// shader layout on every backend — the DirectX renderer uses
-// `size_of::<T>()` as the structured buffer's `StructureByteStride`, and
-// `gpui_renderer_wgpu/src/shaders_webgl.wgsl` hardcodes the same numbers as word
-// strides. A field added without updating the shaders reads the next record's
-// bytes and produces garbage rather than an error, so the sizes are asserted
-// here where a mismatch is a compile failure.
-//
-// Word counts, for the shader side: 97 / 50 / 30 / 46. (vue-native fork: each
-// grew by four, the content mask's corner radii, and four more, its corner shapes;
-// `PolychromeSprite` by four more, its `tint`, `Shadow` by four more, its
-// `element_bounds`, and all but `Underline` by four more, their own corner shapes.)
-//
-// `Quad` carries a `Background`, which is 57 words since it grew from a
-// two-stop linear ramp to an eight-stop linear / radial / conic one with
-// repeat and tiling (`color.rs`). `PathRasterizationVertex` carries one too
-// and is asserted next to the WebGL word strides in `gpui_renderer_wgpu`.
-const _: () = assert!(std::mem::size_of::<Quad>() == 97 * 4);
-const _: () = assert!(std::mem::size_of::<Background>() == 57 * 4);
-const _: () = assert!(std::mem::size_of::<Shadow>() == 50 * 4);
-const _: () = assert!(std::mem::size_of::<Underline>() == 30 * 4);
-const _: () = assert!(std::mem::size_of::<PolychromeSprite>() == 46 * 4);
-const _: () = assert!(std::mem::size_of::<TransformationMatrix>() == 6 * 4);
-
 static EFFECT_CLOCK_ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Seconds since the effect clock's origin — the clock [`EffectQuad::time`]
@@ -4345,6 +4321,16 @@ impl From<PolychromeSprite> for Primitive {
     fn from(sprite: PolychromeSprite) -> Self {
         Primitive::PolychromeSprite(sprite)
     }
+}
+
+/// Instance data for a surface or a native view.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[repr(C)]
+pub struct SurfaceBounds {
+    /// Device-space rectangle occupied by the surface.
+    pub bounds: Bounds<ScaledPixels>,
+    /// Clipping geometry of enclosing elements.
+    pub content_mask: ContentMask<ScaledPixels>,
 }
 
 #[derive(Clone, Debug)]
@@ -5287,19 +5273,6 @@ mod vn_color_group_tests {
         assert_eq!(scene.vn_groups[1].vn_layers.len(), 1);
         assert_eq!(scene.vn_layers[0].pad[0], 1);
         assert_eq!(scene.vn_groups[1].vn_layers[0].pad[2], 2);
-        assert_eq!(
-            std::mem::size_of::<VnLayer>(),
-            240,
-            "keep the HLSL layer ABI"
-        );
-        assert_eq!(
-            std::mem::size_of::<VnTextBackground>(),
-            276,
-            "match the HLSL structured buffer stride"
-        );
-        assert_eq!(std::mem::offset_of!(VnTextBackground, bounds), 228);
-        assert_eq!(std::mem::offset_of!(VnTextBackground, inverse), 244);
-        assert_eq!(std::mem::offset_of!(VnTextBackground, scale_factor), 268);
     }
 
     #[test]

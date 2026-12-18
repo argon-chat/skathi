@@ -61,6 +61,10 @@ jobs:
       # Downloads the pinned redslangc, which the effect tests then use from the cache.
       - name: Generated effect shaders are current
         run: bun run shaders:check
+      - name: Check renderer source digests and WGSL packing
+        run: |
+          bun run renderer-shaders:check --from-generated --target wgpu
+          bun test scripts/renderer-shaders.test.ts
       - name: Precompiled runtime shaders are current
         run: bun run runtime-shaders:check
       - uses: ./.github/actions/css-checker
@@ -174,6 +178,15 @@ jobs:
           for f in crates/sk-effects/generated/*.metal; do
             xcrun -sdk macosx metal -c "$f" -o /dev/null
           done
+          bun run renderer-shaders --from-generated --target macos --out-dir "$RUNNER_TEMP/renderer-sets"
+          bun run renderer-shaders --from-generated --target ios --out-dir "$RUNNER_TEMP/renderer-sets"
+          bun run renderer-shaders --from-generated --target simulator --out-dir "$RUNNER_TEMP/renderer-sets"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os == 'macOS'
+        with:
+          name: renderer-metallibs
+          path: ${{ runner.temp }}/renderer-sets/*.skrs
+          if-no-files-found: error
       - name: Check Web Crypto support table
         run: bun run webcrypto:check
       - name: Check out Web Crypto platform tests
@@ -258,17 +271,19 @@ jobs:
         working-directory: vendor/gpui
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        # Two tests create HWNDs and one measures GPU time on hardware.
+        # Two tests create HWNDs and two measure GPU time on hardware.
         run: >-
           cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
           directx12:: -- --include-ignored --test-threads=1 --nocapture
-          --skip native_live_resize --skip popup_renderers_share_pipelines --skip native_faded_cards_frame_cost
+          --skip native_live_resize --skip popup_renderers_share_pipelines --skip native_faded_cards_frame_cost --skip native_slang_quads
       - if: runner.os == 'macOS'
         name: macOS platform regressions
         working-directory: vendor/gpui
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
+          SK_RENDER_FIXTURE_DIR="$RUNNER_TEMP/renderer-sets" cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
+            metal_renderer::tests::metal_slang_quads -- --exact --ignored --nocapture
           cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
             metal_renderer::tests::hdr_output_preserves_signed_surfaces -- --exact --nocapture
           cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \

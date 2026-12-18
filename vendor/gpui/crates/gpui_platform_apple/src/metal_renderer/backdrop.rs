@@ -66,7 +66,7 @@ struct EffectGlobals {
     pad: [u32; 2],
 }
 
-const _: () = assert!(mem::size_of::<EffectGlobals>() == 48);
+gpui::assert_renderer_globals_layout!(FrameGlobals, EffectGlobals, pad);
 
 pub(super) type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 pub(super) type Pipeline = Retained<ProtocolObject<dyn MTLRenderPipelineState>>;

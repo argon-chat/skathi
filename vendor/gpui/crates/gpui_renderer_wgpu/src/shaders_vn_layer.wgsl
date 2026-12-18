@@ -12,93 +12,6 @@
 
 @group(3) @binding(0) var t_vn_mask: texture_2d<f32>;
 
-struct VnLayer {
-    segment_start: u32,
-    segment_count: u32,
-    fill_rule: u32,
-    matrix_mode: u32,
-    text_start: u32,
-    text_count: u32,
-    color_rows: mat4x4<f32>,
-    color_bias: vec4<f32>,
-    bounds: Bounds,
-    content_mask: Bounds,
-    content_mask_radii: Corners,
-    content_mask_shapes: CornerShapes,
-    flags: u32,
-    opacity: f32,
-    source_rect: vec4<f32>,
-    source_row0: vec4<f32>,
-    source_row1: vec4<f32>,
-}
-
-fn read_vec4_f32(cursor: ptr<function, InstanceCursor>) -> vec4<f32> {
-    return vec4<f32>(read_f32(cursor), read_f32(cursor), read_f32(cursor), read_f32(cursor));
-}
-
-fn load_vn_layer(layer_id: u32) -> VnLayer {
-    // `order` and `group` are the scene's, not the shader's.
-    var cursor = instance_cursor(layer_id * 60u + 2u);
-    let segment_start = read_word(&cursor);
-    let segment_count = read_word(&cursor);
-    let fill_rule = read_word(&cursor);
-    let matrix_mode = read_word(&cursor);
-    let text_start = read_word(&cursor);
-    let text_count = read_word(&cursor);
-    let row0 = read_vec4_f32(&cursor);
-    let row1 = read_vec4_f32(&cursor);
-    let row2 = read_vec4_f32(&cursor);
-    let row3 = read_vec4_f32(&cursor);
-    let bias = read_vec4_f32(&cursor);
-    let bounds = read_bounds(&cursor);
-    let content_mask = read_bounds(&cursor);
-    let content_mask_radii = read_corners(&cursor);
-    let content_mask_shapes = read_corner_shapes(&cursor);
-    // The snapshot id is the renderer's.
-    _ = read_word(&cursor);
-    _ = read_word(&cursor);
-    let flags = read_word(&cursor);
-    let opacity = read_f32(&cursor);
-    let source_rect = read_vec4_f32(&cursor);
-    let source_row0 = read_vec4_f32(&cursor);
-    let source_row1 = read_vec4_f32(&cursor);
-    return VnLayer(
-        segment_start,
-        segment_count,
-        fill_rule,
-        matrix_mode,
-        text_start,
-        text_count,
-        mat4x4<f32>(row0, row1, row2, row3),
-        bias,
-        bounds,
-        content_mask,
-        content_mask_radii,
-        content_mask_shapes,
-        flags,
-        opacity,
-        source_rect,
-        source_row0,
-        source_row1,
-    );
-}
-
-struct VnTextBackground {
-    background: Background,
-    bounds: Bounds,
-    inverse: TransformationMatrix,
-    scale_factor: f32,
-}
-
-fn load_vn_text_background(word: u32) -> VnTextBackground {
-    var cursor = instance_cursor(word);
-    let background = read_background(&cursor);
-    let bounds = read_bounds(&cursor);
-    let inverse = read_transformation(&cursor);
-    let scale_factor = read_f32(&cursor);
-    return VnTextBackground(background, bounds, inverse, scale_factor);
-}
-
 struct VnLayerVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) layer_id: u32,
@@ -216,7 +129,7 @@ fn fs_vn_layer(input: VnLayerVarying) -> @location(0) vec4<f32> {
         var band: f32 = 0.0;
         var fill = vec4<f32>(0.0);
         for (var i = 0u; i < layer.text_count; i = i + 1u) {
-            let text = load_vn_text_background(layer.text_start + i * 69u);
+            let text = load_vn_text_background(layer.text_start, i);
             var local = transpose(text.inverse.rotation_scale) * position + text.inverse.translation;
             local /= text.scale_factor;
             let prepared = prepare_gradient_color(text.background);

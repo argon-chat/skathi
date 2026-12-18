@@ -150,6 +150,7 @@ windows-capture = { version = ">=1.3.6, <1.5", optional = true }
 which = { workspace = true }
 
 [dev-dependencies]
+sk-render-shaders = { path = "../../../../crates/sk-render-shaders" }
 lyon_extra = "1.1.0"
 backtrace = { workspace = true }
 env_logger = { workspace = true }

@@ -1,0 +1,12 @@
+[package]
+name = "sk-render-shaders"
+description = "Skathi renderer shader sources and precompiled shader sets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+include = ["build.rs", "src/**/*", "shaders/**/*", "schema/**/*", "sets/*.skrs"]
+
+[lints.rust]
+unsafe_code = "forbid"

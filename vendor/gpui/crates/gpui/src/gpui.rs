@@ -60,7 +60,11 @@ mod path_winding;
 mod platform;
 mod platform_drag;
 mod platform_scheduler;
+mod render_shaders;
 mod scene;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod shader_fixture;
 mod shared_uri;
 mod spring;
 mod style;
@@ -155,6 +159,7 @@ pub(crate) use path_winding::*;
 pub use platform::*;
 pub use platform_drag::*;
 pub use profiler::*;
+pub use render_shaders::*;
 pub use scene::*;
 pub use shared_uri::*;
 pub use spring::*;

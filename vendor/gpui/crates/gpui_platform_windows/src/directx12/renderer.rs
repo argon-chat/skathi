@@ -349,6 +349,8 @@ struct GlobalParams {
     padding: [u32; 2],
 }
 
+gpui::assert_renderer_globals_layout!(FrameGlobals, GlobalParams, padding);
+
 struct Target {
     resource: ID3D12Resource,
     rtv_heap: ID3D12DescriptorHeap,
@@ -1186,6 +1188,7 @@ impl Renderer {
     ) -> Result<u64> {
         let shared = self.pipelines.clone();
         let mut pipelines = shared.lock();
+        pipelines.refresh_shaders();
         pipelines.warm_app_effects();
         let profile_target = self.hwnd.0 as usize;
         let prepare_profile =
@@ -4802,6 +4805,188 @@ mod tests {
         Ok(())
     }
 
+    fn measure_frame(
+        renderer: &mut Renderer,
+        scene: &Scene,
+        frames: usize,
+    ) -> Result<(Vec<f64>, f64)> {
+        let (width, height) = (renderer.width, renderer.height);
+        let gpu = renderer.gpu.clone();
+        let target = Target::new_in(&gpu, FORMAT, width, height, 1)?;
+        let mut queries = None;
+        unsafe {
+            gpu.device.CreateQueryHeap(
+                &D3D12_QUERY_HEAP_DESC {
+                    Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                    Count: 2,
+                    NodeMask: 0,
+                },
+                &mut queries,
+            )?;
+        }
+        let queries: ID3D12QueryHeap = queries.context("timestamp query heap")?;
+        let readback =
+            gpu.create_buffer(16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
+        let frequency = unsafe { gpu.queue.GetTimestampFrequency()? } as f64;
+        // The queue waits on this gate until the frame's three command lists
+        // are all submitted, so the GPU never idles between the timestamps.
+        let gate: ID3D12Fence = unsafe { gpu.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+        // An error between a frame's lists must not leave the queue waiting.
+        struct ReleaseGate(ID3D12Fence);
+        impl Drop for ReleaseGate {
+            fn drop(&mut self) {
+                if let Err(error) = unsafe { self.0.Signal(u64::MAX) } {
+                    log::error!("Releasing benchmark gate: {error}");
+                }
+            }
+        }
+        let _release_gate = ReleaseGate(gate.clone());
+        let mut gate_value = 0u64;
+        let mut uploads = UploadPool::default();
+        let mut previous = 0;
+        let mut cpu_seconds = 0.;
+        let mut gpu_ms = Vec::new();
+        for frame_index in 0..frames + 20 {
+            gate_value += 1;
+            gpu.submit_after(
+                vec![Arc::new(queries.clone()) as KeepAlive],
+                Some((&gate, gate_value)),
+                |list| {
+                    unsafe { list.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 0) };
+                    Ok(())
+                },
+            )?;
+            uploads.begin(gpu.completed_value(), previous)?;
+            let start = Instant::now();
+            renderer.render(
+                scene,
+                WindowBackgroundAppearance::Transparent,
+                target.clone(),
+                false,
+                &mut uploads,
+            )?;
+            let encoded = start.elapsed().as_secs_f64();
+            uploads.finish();
+            previous = gpu.submit(
+                vec![
+                    Arc::new(queries.clone()) as KeepAlive,
+                    Arc::new(readback.clone()) as KeepAlive,
+                ],
+                |list| {
+                    unsafe {
+                        list.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                        list.ResolveQueryData(
+                            &queries,
+                            D3D12_QUERY_TYPE_TIMESTAMP,
+                            0,
+                            2,
+                            &readback,
+                            0,
+                        );
+                    }
+                    Ok(())
+                },
+            )?;
+            unsafe { gate.Signal(gate_value)? };
+            gpu.wait_for(previous)?;
+            let mut mapped = ptr::null_mut();
+            let mut stamps = [0u64; 2];
+            unsafe {
+                readback.Map(
+                    0,
+                    Some(&D3D12_RANGE { Begin: 0, End: 16 }),
+                    Some(&mut mapped),
+                )?;
+                ptr::copy_nonoverlapping(mapped as *const u64, stamps.as_mut_ptr(), 2);
+                readback.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
+            }
+            if frame_index >= 20 {
+                cpu_seconds += encoded;
+                gpu_ms.push(stamps[1].saturating_sub(stamps[0]) as f64 * 1e3 / frequency);
+            }
+        }
+        Ok((gpu_ms, cpu_seconds * 1e3 / frames as f64))
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a D3D12 adapter and the renderer shader artifacts"]
+    fn native_slang_quads() -> Result<()> {
+        use gpui::RenderShaderVariant::{Dxbc, Dxil};
+        use gpui::shader_fixture::{
+            compare, frame, quads, report,
+            scene::{monochrome_sprites, shadows, solid_quads},
+            shader_set,
+        };
+        let shaders = shader_set("d3d12")?;
+        let size = frame();
+        let width = size.width.0 as u32;
+        let mut renderer = offscreen(width, size.height.0 as u32)?;
+        let gpu = renderer.gpu_specs()?;
+        eprintln!("D3D12: {} ({})", gpu.device_name, gpu.driver_info);
+        let dxil = renderer.pipelines.lock().variant() == Dxil;
+        if !dxil {
+            eprintln!("D3D12: shader model 6.0 unavailable");
+        }
+        let fixtures = [
+            (
+                ShaderModule::Quad,
+                vec![
+                    ("quads", quads(), false),
+                    ("corners", gpui::corner_shape_fixture::scene(), false),
+                    ("solid", solid_quads(), true),
+                ],
+            ),
+            (ShaderModule::Shadow, vec![("shadows", shadows(), false)]),
+            (
+                ShaderModule::MonochromeSprite,
+                vec![(
+                    "monochrome",
+                    monochrome_sprites(renderer.atlas.as_ref())?,
+                    false,
+                )],
+            ),
+        ];
+        for (module, scenes) in fixtures {
+            let mut reference: Vec<Vec<u8>> = Vec::new();
+            for (label, variant) in [
+                ("reference", None),
+                ("dxbc", Some(Dxbc)),
+                ("dxil", Some(Dxil)),
+            ] {
+                if variant == Some(Dxil) && !dxil {
+                    continue;
+                }
+                let timings = renderer
+                    .pipelines
+                    .lock()
+                    .measure_primitive(module, FORMAT, &shaders, variant)?;
+                let (name, benchmark, _) = &scenes[0];
+                report(&format!("D3D12 {label} {name} pipeline"), timings);
+                for (i, (name, scene, exact)) in scenes.iter().enumerate() {
+                    let image =
+                        renderer.render_to_image(scene, WindowBackgroundAppearance::Opaque)?;
+                    if variant.is_none() {
+                        reference.push(image.into_raw());
+                    } else {
+                        let label = format!("D3D12 {label} {name}");
+                        compare(&label, &reference[i], image.as_raw(), width);
+                        if *exact {
+                            assert!(
+                                reference[i] == *image.as_raw(),
+                                "{label} must match exactly"
+                            );
+                        }
+                    }
+                }
+                if !gpu.is_software_emulated {
+                    let (times, _) = measure_frame(&mut renderer, benchmark, 100)?;
+                    report(&format!("D3D12 {label} {name} GPU"), times);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// 48 faded cards, as gpui_apple's `faded_cards_frame_cost`: the GPU time
     /// per frame (timestamp queries around the frame's command list) grouped
     /// and with the opacity in each primitive, and the CPU time recording it.
@@ -4863,39 +5048,6 @@ mod tests {
             scene
         };
         let mut renderer = offscreen(width, height)?;
-        let gpu = renderer.gpu.clone();
-        let target = Target::new_in(&gpu, FORMAT, width, height, 1)?;
-        let mut queries = None;
-        unsafe {
-            gpu.device.CreateQueryHeap(
-                &D3D12_QUERY_HEAP_DESC {
-                    Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
-                    Count: 2,
-                    NodeMask: 0,
-                },
-                &mut queries,
-            )?;
-        }
-        let queries: ID3D12QueryHeap = queries.context("timestamp query heap")?;
-        let readback =
-            gpu.create_buffer(16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
-        let frequency = unsafe { gpu.queue.GetTimestampFrequency()? } as f64;
-        // The queue waits on this gate until the frame's three command lists
-        // are all submitted, so the GPU never idles between the timestamps.
-        let gate: ID3D12Fence = unsafe { gpu.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
-        // An error between a frame's lists must not leave the queue waiting.
-        struct ReleaseGate(ID3D12Fence);
-        impl Drop for ReleaseGate {
-            fn drop(&mut self) {
-                if let Err(error) = unsafe { self.0.Signal(u64::MAX) } {
-                    log::error!("Releasing benchmark gate: {error}");
-                }
-            }
-        }
-        let _release_gate = ReleaseGate(gate.clone());
-        let mut gate_value = 0u64;
-        let mut uploads = UploadPool::default();
-        let mut previous = 0;
         for (grouped, shadowed) in [
             (false, false),
             (true, false),
@@ -4907,67 +5059,7 @@ mod tests {
             (true, true),
         ] {
             let scene = scene(grouped, shadowed);
-            let (mut gpu_seconds, mut cpu_seconds) = (0., 0.);
-            let frames = 300;
-            for frame_index in 0..frames + 20 {
-                gate_value += 1;
-                gpu.submit_after(
-                    vec![Arc::new(queries.clone()) as KeepAlive],
-                    Some((&gate, gate_value)),
-                    |list| {
-                        unsafe { list.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 0) };
-                        Ok(())
-                    },
-                )?;
-                uploads.begin(gpu.completed_value(), previous)?;
-                let start = Instant::now();
-                renderer.render(
-                    &scene,
-                    WindowBackgroundAppearance::Transparent,
-                    target.clone(),
-                    false,
-                    &mut uploads,
-                )?;
-                let encoded = start.elapsed().as_secs_f64();
-                uploads.finish();
-                previous = gpu.submit(
-                    vec![
-                        Arc::new(queries.clone()) as KeepAlive,
-                        Arc::new(readback.clone()) as KeepAlive,
-                    ],
-                    |list| {
-                        unsafe {
-                            list.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-                            list.ResolveQueryData(
-                                &queries,
-                                D3D12_QUERY_TYPE_TIMESTAMP,
-                                0,
-                                2,
-                                &readback,
-                                0,
-                            );
-                        }
-                        Ok(())
-                    },
-                )?;
-                unsafe { gate.Signal(gate_value)? };
-                gpu.wait_for(previous)?;
-                let mut mapped = ptr::null_mut();
-                let mut stamps = [0u64; 2];
-                unsafe {
-                    readback.Map(
-                        0,
-                        Some(&D3D12_RANGE { Begin: 0, End: 16 }),
-                        Some(&mut mapped),
-                    )?;
-                    ptr::copy_nonoverlapping(mapped as *const u64, stamps.as_mut_ptr(), 2);
-                    readback.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
-                }
-                if frame_index >= 20 {
-                    cpu_seconds += encoded;
-                    gpu_seconds += stamps[1].saturating_sub(stamps[0]) as f64 / frequency;
-                }
-            }
+            let (gpu_ms, cpu_ms) = measure_frame(&mut renderer, &scene, 300)?;
             let mut sets = [0usize; VN_PRERENDER_SETS];
             for index in 0..scene.vn_layers.len() {
                 if let Some(set) = scene.vn_layer_prerendered(index) {
@@ -4979,8 +5071,8 @@ mod tests {
                  {sets:?}), GPU {:.3} ms, CPU record {:.3} ms per frame",
                 scene.vn_layers.len(),
                 sets.iter().sum::<usize>(),
-                gpu_seconds * 1000. / frames as f64,
-                cpu_seconds * 1000. / frames as f64
+                gpu_ms.iter().sum::<f64>() / gpu_ms.len() as f64,
+                cpu_ms
             );
         }
         Ok(())
