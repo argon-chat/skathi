@@ -1,5 +1,32 @@
 // --- subpixel sprites --- //
 
+struct SubpixelSprite {
+    order: u32,
+    pad: u32,
+    tile: AtlasTile,
+    bounds: Bounds,
+    content_mask: Bounds,
+    // vue-native fork: the content mask's rounded corners; see `content_mask_coverage`.
+    content_mask_radii: Corners,
+    content_mask_shapes: CornerShapes,
+    color: Hsla,
+    transformation: TransformationMatrix,
+}
+// SubpixelSprite has no animation or contrast tail after its transformation.
+fn load_subpixel_sprite(instance_id: u32) -> SubpixelSprite {
+    var cursor = instance_cursor(instance_id * 36u);
+    let order = read_word(&cursor);
+    let contrast = read_word(&cursor);
+    let tile = read_atlas_tile(&cursor);
+    let bounds = read_bounds(&cursor);
+    let mask = read_bounds(&cursor);
+    let radii = read_corners(&cursor);
+    let shapes = read_corner_shapes(&cursor);
+    let color = read_hsla(&cursor);
+    let transform = read_transformation(&cursor);
+    return SubpixelSprite(order, contrast, tile, bounds, mask, radii, shapes, color, transform);
+}
+
 struct SubpixelSpriteOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) tile_position: vec2<f32>,

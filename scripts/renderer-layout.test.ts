@@ -10,7 +10,7 @@ import { rendererShaderRequest } from "./renderer-sources";
 const { path } = await resolveCompiler();
 const crates = join(import.meta.dir, "../vendor/gpui/crates");
 
-test("the checked-in Rust layouts, binding slots and word decoders match HLSL and Metal reflection", async () => {
+test("the checked-in Rust layouts and binding slots match HLSL and Metal reflection", async () => {
   const hash = await generateRendererLayout(true, path);
   const rust = readFileSync(join(crates, "gpui/src/scene/shader_layout.rs"), "utf8");
   expect(rust).toContain(`"${hash}"`);

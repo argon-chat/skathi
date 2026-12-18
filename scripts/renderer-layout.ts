@@ -4,7 +4,6 @@ import { dirname, join, relative } from "node:path";
 import { slotProbe, type Slots, verifyBindings } from "../crates/sk-render-shaders/schema/bindings";
 import {
   compareRecord,
-  type Field,
   parameters,
   recordLayout,
   type RecordLayout,
@@ -25,181 +24,8 @@ function record(records: Records, name: string): RecordLayout {
   return found;
 }
 
-function shaderFields(records: Records, layout: RecordLayout): Field[] {
-  return layout.fields.flatMap((field) => {
-    if (field.type !== "ContentMask") return [field];
-    return record(records, field.type).fields.map((part) => ({
-      ...part,
-      name: part.name === "bounds" ? field.name : `${field.name}_${part.name.slice("corner_".length)}`,
-      offset: part.offset + field.offset,
-    }));
-  });
-}
-
 function snake(name: string): string {
   return name.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
-}
-
-interface Component {
-  name: string;
-  type: string;
-}
-
-// Only fields read by the shader need to be materialized. Keep Rust offsets even for split fields.
-function view(name: string, field: Field): Component[] {
-  const member = (name: string, type: string) => ({ name, type });
-  switch (`${name}.${field.name}`) {
-    case "Quad.content_mask_shapes":
-    case "Quad.corner_shapes":
-    case "MonochromeSprite.animation":
-    case "VnLayer.order":
-    case "VnLayer.group":
-    case "VnLayer.snapshot":
-    case "VnTextBackground.pad":
-    case "VnUnderlay.flags":
-    case "VnUnderlay.key":
-    case "VnUnderlay.pad":
-      return [];
-    case "MonochromeSprite.pad":
-      return [member("contrast", "u32")];
-    case "TransformationMatrix.rotation_scale":
-      return [member("rotation_scale", "mat2x2f")];
-    case "VnLayer.pad":
-      return ["matrix_mode", "text_start", "text_count"].map((n) => member(n, "u32"));
-    case "VnLayer.color_matrix":
-      return [member("color_rows", "mat4x4f"), member("color_bias", "vec4f")];
-    case "VnLayer.source_rect":
-      return [member("source_rect", "vec4f")];
-    case "VnLayer.source_transform":
-      return [member("source_row0", "vec4f"), member("source_row1", "vec4f")];
-    default:
-      return [member(field.name, field.count === 1 ? field.type : `array<${field.type}, ${field.count}>`)];
-  }
-}
-
-function wgslRead(records: Records, type: string): { words: number; code: string } {
-  const scalar = (kind: string) => (kind === "u32" ? "read_word(cursor)" : `read_${snake(kind)}(cursor)`);
-  const array = /^array<(\w+), (\d+)>$/.exec(type);
-  if (array) {
-    const element = wgslRead(records, array[1]!);
-    const count = Number(array[2]);
-    return { words: count * element.words, code: `${type}(${Array(count).fill(element.code).join(", ")})` };
-  }
-  switch (type) {
-    case "i32":
-    case "u32":
-    case "f32":
-      return { words: 1, code: scalar(type) };
-    case "vec2i":
-      return { words: 2, code: "read_vec2_i32(cursor)" };
-    case "vec2f":
-      return { words: 2, code: "read_vec2_f32(cursor)" };
-    case "vec4f":
-      return { words: 4, code: "read_vec4_f32(cursor)" };
-    case "mat2x2f":
-      return { words: 4, code: "mat2x2f(read_vec2_f32(cursor), read_vec2_f32(cursor))" };
-    case "mat4x4f":
-      return { words: 16, code: `mat4x4f(${Array(4).fill("read_vec4_f32(cursor)").join(", ")})` };
-    default:
-      return { words: record(records, type).stride / 4, code: scalar(type) };
-  }
-}
-
-const loaders: Record<string, string> = {
-  Quad: "quad",
-  Shadow: "shadow",
-  Underline: "underline",
-  MonochromeSprite: "mono_sprite",
-  SubpixelSprite: "subpixel_sprite",
-  PolychromeSprite: "poly_sprite",
-  PathTile: "path_tile",
-  PathCurve: "path_curve",
-  PathPaint: "path_paint",
-  VnLayer: "vn_layer",
-  VnTextBackground: "vn_text_background",
-  VnUnderlay: "vn_underlay",
-  BackdropBlurRect: "blur_rect",
-};
-
-function wgsl(records: Records): string {
-  const cursor = "ptr<function, InstanceCursor>";
-  const lines = [generated];
-  for (const scalar of ["f32", "i32"]) {
-    lines.push(
-      `fn read_${scalar}(cursor: ${cursor}) -> ${scalar} {`,
-      `    return bitcast<${scalar}>(read_word(cursor));`,
-      "}",
-      "",
-    );
-    for (const count of scalar === "f32" ? [2, 4] : [2]) {
-      const type = `vec${count}<${scalar}>`;
-      const values = Array(count).fill(`read_${scalar}(cursor)`).join(", ");
-      lines.push(
-        `fn read_vec${count}_${scalar}(cursor: ${cursor}) -> ${type} {`,
-        `    return ${type}(${values});`,
-        "}",
-        "",
-      );
-    }
-  }
-  for (const layout of records) {
-    const { name, stride } = layout;
-    if (name === "ContentMask" || name === "EffectQuad") continue;
-    const shaderName = name === "BackdropBlurRect" ? "BlurRect" : name;
-    const body: string[] = [];
-    const args: string[] = [];
-    let word = 0;
-    lines.push(`struct ${shaderName} {`);
-    for (const field of shaderFields(records, layout)) {
-      const parts = view(name, field);
-      if (!parts.length) continue;
-      const start = field.offset / 4;
-      if (start > word) body.push(`    (*cursor).word_index += ${start - word}u;`);
-      word = start;
-      for (const part of parts) {
-        const { words, code } = wgslRead(records, part.type);
-        lines.push(`    ${part.name}: ${part.type},`);
-        body.push(`    let ${part.name} = ${code};`);
-        args.push(part.name);
-        word += words;
-      }
-      if (word !== start + field.size / 4) throw new Error(`Invalid WGSL view of ${name}.${field.name}`);
-    }
-    lines.push("}", "");
-    if (name === "SurfaceBounds") continue;
-    const reader = `read_${snake(name)}`;
-    lines.push(
-      `fn ${reader}(cursor: ${cursor}) -> ${shaderName} {`,
-      ...body,
-      `    return ${shaderName}(${args.join(", ")});`,
-      "}",
-      "",
-    );
-    const loader = loaders[name];
-    if (!loader) continue;
-    const text = name === "VnTextBackground";
-    const base = text ? "start + " : name.startsWith("Path") ? `globals.${loader}_base + ` : "";
-    const offset = `${base}index * ${stride / 4}u`;
-    lines.push(
-      `fn load_${loader}(${text ? "start: u32, " : ""}index: u32) -> ${shaderName} {`,
-      `    var cursor = instance_cursor(${offset});`,
-      `    return ${reader}(&cursor);`,
-      "}",
-      "",
-    );
-    if (name === "Quad") {
-      for (const field of shaderFields(records, layout).filter((f) => f.type === "CornerShapes")) {
-        lines.push(
-          `fn load_quad_${field.name.replace("content_", "")}(index: u32) -> CornerShapes {`,
-          `    var cursor = instance_cursor(${offset} + ${field.offset / 4}u);`,
-          "    return read_corner_shapes(&cursor);",
-          "}",
-          "",
-        );
-      }
-    }
-  }
-  return lines.join("\n");
 }
 
 function slangFields(
@@ -512,7 +338,6 @@ export async function generateRendererLayout(check: boolean, compiler: string): 
   const { records, slots } = await reflectRendererLayout(compiler);
   const layoutHash = createHash("sha256").update(JSON.stringify({ records, slots })).digest("hex");
   const gpui = join(root, "vendor/gpui/crates");
-  const instances = records.filter((r) => !uniforms.includes(r.name));
   const outputs = [
     { path: join(gpui, "gpui/src/scene/shader_layout.rs"), content: rust(records, layoutHash) },
     { path: join(gpui, "gpui_platform_apple/src/metal_renderer/shader_bindings.rs"), content: metalBindings(slots) },
@@ -530,7 +355,6 @@ export async function generateRendererLayout(check: boolean, compiler: string): 
         WgpuOutput: "OUTPUT",
       }),
     },
-    { path: join(gpui, "gpui_renderer_wgpu/src/shaders_decode.wgsl"), content: wgsl(instances) },
   ];
   for (const { path, content } of outputs) {
     const current = readFileSyncIfPresent(path);

@@ -118,6 +118,49 @@ struct GammaParams {
 const M_PI_F: f32 = 3.1415926;
 const GRAYSCALE_FACTORS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 
+struct Bounds {
+    origin: vec2<f32>,
+    size: vec2<f32>,
+}
+
+struct Corners {
+    top_left: f32,
+    top_right: f32,
+    bottom_right: f32,
+    bottom_left: f32,
+}
+
+// vue-native fork: `gpui::CornerShapes`, CSS `corner-shape`; see `shaped_corner_piece`.
+struct CornerShapes {
+    top_left: u32,
+    top_right: u32,
+    bottom_right: u32,
+    bottom_left: u32,
+}
+
+struct Edges {
+    top: f32,
+    right: f32,
+    bottom: f32,
+    left: f32,
+}
+
+struct Hsla {
+    h: f32,
+    s: f32,
+    l: f32,
+    a: f32,
+}
+
+struct LinearColorStop {
+    color: Hsla,
+    percentage: f32,
+}
+
+// Mirrors `Background` in `gpui/src/color.rs` — 57 words. `params` and `tile`
+// are `array<f32, 4>` rather than `vec4<f32>` on purpose: a vec4 would be
+// 16-byte aligned and the struct would gain padding the Rust `#[repr(C)]`
+// layout does not have.
 const GRADIENT_STOPS: u32 = 8u;
 const BG_REPEATING: u32 = 1u;
 const BG_TILED: u32 = 2u;
@@ -136,6 +179,48 @@ const BG_HUE_SHIFT: u32 = 12u;
 const BG_HINTS: u32 = 16384u;
 const BG_STOP_PX_SHIFT: u32 = 16u;
 const BG_STOP_CALC_SHIFT: u32 = 24u;
+
+struct Background {
+    // 0u is Solid
+    // 1u is LinearGradient
+    // 2u is PatternSlash
+    // 3u is Checkerboard
+    // 4u is RadialGradient
+    // 5u is ConicGradient
+    tag: u32,
+    // 0u is sRGB linear color
+    // 1u is Oklab color
+    color_space: u32,
+    solid: Hsla,
+    gradient_angle_or_pattern_height: f32,
+    colors: array<LinearColorStop, 8>,
+    stop_count: u32,
+    flags: u32,
+    params: array<f32, 4>,
+    tile: array<f32, 4>,
+}
+
+struct AtlasTextureId {
+    index: u32,
+    kind: u32,
+}
+
+struct AtlasBounds {
+    origin: vec2<i32>,
+    size: vec2<i32>,
+}
+
+struct AtlasTile {
+    texture_id: AtlasTextureId,
+    tile_id: u32,
+    padding: u32,
+    bounds: AtlasBounds,
+}
+
+struct TransformationMatrix {
+    rotation_scale: mat2x2<f32>,
+    translation: vec2<f32>,
+}
 
 fn to_device_position_impl(position: vec2<f32>) -> vec4<f32> {
     let device_position = position / globals.viewport_size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
@@ -948,6 +1033,24 @@ fn gradient_color(background: Background, position_in: vec2<f32>, bounds_in: Bou
 
 // --- quads --- //
 
+struct Quad {
+    order: u32,
+    border_style: u32,
+    bounds: Bounds,
+    content_mask: Bounds,
+    // vue-native fork: the content mask's rounded corners; see `content_mask_coverage`.
+    content_mask_radii: Corners,
+    background: Background,
+    border_color: Hsla,
+    corner_radii: Corners,
+    border_widths: Edges,
+    // vue-native fork: CSS `transform`. The Rust `#[repr(C)]` layout in
+    // gpui/src/scene.rs IS this layout, so the field must stay last and in
+    // sync. The vertex stage applies it and the fragment stage works in the
+    // untransformed frame, as gpui_windows' shaders.hlsl does.
+    transformation: TransformationMatrix,
+}
+
 struct QuadVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) border_color: vec4<f32>,
@@ -1538,6 +1641,36 @@ fn fmod(a: f32, b: f32) -> f32 {
 
 // --- shadows --- //
 
+struct Shadow {
+    order: u32,
+    blur_radius: f32,
+    // The area the shadow paints: the blurred extent of a drop shadow, or the element
+    // that an inset shadow is clipped to.
+    bounds: Bounds,
+    corner_radii: Corners,
+    content_mask: Bounds,
+    // vue-native fork: the content mask's rounded corners; see `content_mask_coverage`.
+    content_mask_radii: Corners,
+    content_mask_shapes: CornerShapes,
+    color: Hsla,
+    // The shape that is blurred: the silhouette of a drop shadow, or the hole of an
+    // inset shadow.
+    shape_bounds: Bounds,
+    shape_corner_radii: Corners,
+    // vue-native fork: 0 = drop shadow outside the border box, 1 = inset shadow,
+    // 2 = drop shadow under the box too.
+    inset: u32,
+    pad: u32, // align to 8 bytes
+    // vue-native fork: CSS `transform`. The vertex stage applies it and the
+    // fragment stage works in the untransformed frame, as gpui_windows'
+    // shaders.hlsl does.
+    transformation: TransformationMatrix,
+    // vue-native fork: the element's border box, rounded by `corner_radii`.
+    element_bounds: Bounds,
+    // The element's and the shape's; the insets are the shape's alone.
+    corner_shapes: CornerShapes,
+}
+
 struct ShadowVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) color: vec4<f32>,
@@ -1692,6 +1825,38 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
 
 // --- path tiles --- //
 
+struct PathTile {
+    paint: u32,
+    curve_start: u32,
+    curve_count: u32,
+    backdrop: i32,
+    top_left: vec2<f32>,
+    bottom_right: vec2<f32>,
+    reference: vec2<f32>,
+    curves_top_left: vec2<f32>,
+    curves_bottom_right: vec2<f32>,
+}
+
+struct PathCurve {
+    p0: vec2<f32>,
+    p1: vec2<f32>,
+    a: vec2<f32>,
+    b: vec2<f32>,
+    sign: f32,
+    pad: u32,
+}
+
+struct PathPaint {
+    bounds: Bounds,
+    content_mask: Bounds,
+    // vue-native fork: the content mask's rounded corners; see `content_mask_coverage`.
+    content_mask_radii: Corners,
+    content_mask_shapes: CornerShapes,
+    color: Background,
+    even_odd: u32,
+    pad: u32,
+}
+
 struct PathTileVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) tile_id: u32,
@@ -1837,6 +2002,25 @@ fn fs_path_tile(input: PathTileVarying) -> @location(0) vec4<f32> {
 
 // --- underlines --- //
 
+struct Underline {
+    order: u32,
+    pad: u32,
+    bounds: Bounds,
+    content_mask: Bounds,
+    // vue-native fork: the content mask's rounded corners; see `content_mask_coverage`.
+    content_mask_radii: Corners,
+    content_mask_shapes: CornerShapes,
+    color: Hsla,
+    thickness: f32,
+    style: u32,
+    // vue-native fork: CSS `transform`. The Rust `#[repr(C)]` layout in
+    // gpui/src/scene.rs IS this layout, so the field must stay last and in
+    // sync. The vertex stage applies it and the fragment stage works in the
+    // untransformed frame, as gpui_windows' shaders.hlsl does.
+    transformation: TransformationMatrix,
+}
+
+
 struct UnderlineVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) color: vec4<f32>,
@@ -1916,6 +2100,22 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
 
 // --- monochrome sprites --- //
 
+struct MonochromeSprite {
+    order: u32,
+    raw_coverage: u32,
+    tile: AtlasTile,
+    bounds: Bounds,
+    content_mask: Bounds,
+    // vue-native fork: the content mask's rounded corners; see `content_mask_coverage`.
+    content_mask_radii: Corners,
+    content_mask_shapes: CornerShapes,
+    color: Hsla,
+    transformation: TransformationMatrix,
+    // vue-native fork: 1 under `font-dilation: luminance`.
+    contrast: u32,
+}
+
+
 // vue-native fork: the glyph pipeline carries no sprite id to the fragment
 // shader, so the content mask's rect and radii ride along as flat varyings.
 struct MonoSpriteVarying {
@@ -1983,6 +2183,30 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
 }
 
 // --- polychrome sprites --- //
+
+struct PolychromeSprite {
+    order: u32,
+    pad: u32,
+    tile: AtlasTile,
+    grayscale: u32,
+    opacity: f32,
+    bounds: Bounds,
+    content_mask: Bounds,
+    // vue-native fork: the content mask's rounded corners; see `content_mask_coverage`.
+    content_mask_radii: Corners,
+    content_mask_shapes: CornerShapes,
+    corner_radii: Corners,
+    // vue-native fork: CSS `transform`. The Rust `#[repr(C)]` layout in
+    // gpui/src/scene.rs IS this layout, so the field must stay last and in
+    // sync (zed#65814 moved `tile` up beside `order`). The vertex stage
+    // applies it, as gpui_windows' shaders.hlsl does.
+    transformation: TransformationMatrix,
+    // vue-native fork: `Window::with_image_tint`, after the transformation.
+    // Transparent leaves the sprite as it is.
+    tint: Hsla,
+    corner_shapes: CornerShapes,
+}
+
 
 struct PolySpriteVarying {
     @builtin(position) position: vec4<f32>,
@@ -2108,7 +2332,12 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
 
 // --- surfaces --- //
 
-@group(1) @binding(0) var<uniform> surface_locals: SurfaceBounds;
+struct SurfaceParams {
+    bounds: Bounds,
+    content_mask: Bounds,
+}
+
+@group(1) @binding(0) var<uniform> surface_locals: SurfaceParams;
 @group(1) @binding(1) var t_y: texture_2d<f32>;
 @group(1) @binding(2) var t_cb_cr: texture_2d<f32>;
 @group(1) @binding(3) var s_surface: sampler;

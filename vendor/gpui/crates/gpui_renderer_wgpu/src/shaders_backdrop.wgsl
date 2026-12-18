@@ -8,6 +8,38 @@
 
 @group(2) @binding(10) var t_backdrop_page: texture_2d<f32>;
 
+struct BlurRect {
+    order: u32,
+    saturation: f32,
+    bounds: Bounds,
+    content_mask: Bounds,
+    content_mask_radii: Corners,
+    content_mask_shapes: CornerShapes,
+    corner_radii: Corners,
+    blur_radius: f32,
+    opacity: f32,
+    tint: Hsla,
+    corner_shapes: CornerShapes,
+}
+
+// 32 words, in `gpui::BackdropBlurRect` order.
+fn load_blur_rect(instance_id: u32) -> BlurRect {
+    var cursor = instance_cursor(instance_id * 32u);
+    return BlurRect(
+        read_word(&cursor),
+        read_f32(&cursor),
+        read_bounds(&cursor),
+        read_bounds(&cursor),
+        read_corners(&cursor),
+        read_corner_shapes(&cursor),
+        read_corners(&cursor),
+        read_f32(&cursor),
+        read_f32(&cursor),
+        read_hsla(&cursor),
+        read_corner_shapes(&cursor),
+    );
+}
+
 // Keeps rgb <= a, so a premultiplied target never holds an out-of-gamut pixel;
 // a half-float (HDR) target holds light above SDR white there, so `extended`
 // keeps it only finite and non-negative.
@@ -84,6 +116,32 @@ fn fs_blur_rect_extended(input: BlurRectVarying) -> @location(0) vec4<f32> {
 
 // vue-native fork: an `<sk-layer>` picture (`gpui::VnUnderlay`), drawn
 // destination-over into a snapshot copy; the atlas texture is `t_sprite`.
+struct VnUnderlay {
+    order: u32,
+    sampling: u32,
+    tile: AtlasTile,
+    bounds: Bounds,
+    clip: Bounds,
+    corner_radii: Corners,
+    content: Bounds,
+    opacity: f32,
+}
+
+// 32 words, in `gpui::VnUnderlay` order; the flags and key are not read.
+fn load_vn_underlay(instance_id: u32) -> VnUnderlay {
+    var cursor = instance_cursor(instance_id * 32u);
+    return VnUnderlay(
+        read_word(&cursor),
+        read_word(&cursor),
+        read_atlas_tile(&cursor),
+        read_bounds(&cursor),
+        read_bounds(&cursor),
+        read_corners(&cursor),
+        read_bounds(&cursor),
+        read_f32(&cursor),
+    );
+}
+
 struct VnUnderlayVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) underlay_id: u32,
