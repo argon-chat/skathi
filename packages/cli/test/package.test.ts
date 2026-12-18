@@ -382,6 +382,9 @@ describe("sk package --from", () => {
         out,
         ...(mode === "from" ? { from: build } : { build: false }),
       };
+      await expect(packageApp({ ...options, prebuiltEffects: build })).rejects.toThrow(
+        /--prebuilt-effects requires a build/,
+      );
       const result = await packageApp({
         ...options,
         windowsSign: async (file) => {

@@ -51,6 +51,7 @@ name = "gpui"
 path = "src/gpui.rs"
 
 [dependencies]
+sha2 = "0.10"
 sk-render-shaders = { workspace = true }
 num_cpus = "1.13"
 parking = "2.0.0"

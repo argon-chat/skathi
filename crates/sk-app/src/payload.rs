@@ -561,22 +561,9 @@ fn bundle_payload_path(exe: &std::path::Path) -> Option<std::path::PathBuf> {
 /// window. `SK_EFFECTS_DIR` wins over the payload.
 pub fn install_effects() {
     let Some(loaded) = get() else { return };
-    let mut manifest = None;
-    let mut files = Vec::new();
-    for (name, data) in loaded.payload.effects() {
-        let Ok(text) = std::str::from_utf8(data) else {
-            eprintln!("[prod] the app's effect file {name} is not UTF-8; it is skipped");
-            continue;
-        };
-        if name == "effects.json" {
-            manifest = Some(text.to_string());
-        } else {
-            files.push((name.to_string(), text.to_string()));
-        }
-    }
-    let Some(manifest) = manifest else { return };
-    let effects = match gpui::AppEffects::new("the app's payload", manifest, files) {
-        Ok(effects) => effects,
+    let effects = match gpui::AppEffects::from_payload(&loaded.payload.effects()) {
+        Ok(Some(effects)) => effects,
+        Ok(None) => return,
         Err(error) => {
             eprintln!("[prod] {error} — the app's own `--shading` effects are unavailable");
             return;

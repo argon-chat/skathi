@@ -14,7 +14,7 @@ test("dumping standalone or app shaders preserves unrelated files in --out", () 
   const extensions = ["hlsl", "wgsl", "metal", "dxbc", "dxil", "metallib"];
   try {
     for (const ext of extensions) writeFileSync(join(dir, "custom." + ext), ext);
-    for (const args of [[], ["--app", "crates/sk-effects/renderer-tests"]]) {
+    for (const args of [[], ["--app", "crates/sk-effects/renderer-tests"], ["--app-blobs"]]) {
       const result = Bun.spawnSync([process.execPath, "scripts/shaders.ts", ...args, "--out", dir], {
         cwd: join(import.meta.dir, ".."),
       });

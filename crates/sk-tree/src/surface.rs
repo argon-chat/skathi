@@ -22,6 +22,10 @@ pub(crate) mod feedback;
 #[cfg(target_os = "macos")]
 mod metal;
 pub(crate) mod node;
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(windows, path = "surface/shaders/windows.rs")]
+#[cfg_attr(target_os = "macos", path = "surface/shaders/macos.rs")]
+mod shaders;
 #[cfg(windows)]
 mod shared;
 

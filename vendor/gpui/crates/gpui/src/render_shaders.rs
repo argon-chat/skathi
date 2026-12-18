@@ -303,7 +303,7 @@ impl RenderShaderSet {
     }
 }
 
-fn check_d3d(code: &[u8], variant: RenderShaderVariant, entry: &str) -> Result<()> {
+pub(super) fn check_d3d(code: &[u8], variant: RenderShaderVariant, entry: &str) -> Result<()> {
     let word = |at: usize| -> Result<u32> {
         let bytes = code
             .get(at..)

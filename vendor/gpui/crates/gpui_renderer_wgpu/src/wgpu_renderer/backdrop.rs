@@ -3027,13 +3027,13 @@ pub(super) mod tests {
             gpui::reload_app_effects(
                 gpui::AppEffects::new(
                     "test",
-                    r#"{"schema": 17, "effects": [
+                    r#"{"schema": 18, "effects": [
                         {"name": "stops", "backdrop": false, "params": [{"kind": "colors"}],
                          "wgsl": "stops.wgsl"}
                     ]}"#,
                     [(
                         "stops.wgsl".to_string(),
-                        include_str!("../../effects/test/stops.wgsl").to_string(),
+                        include_bytes!("../../effects/test/stops.wgsl").to_vec(),
                     )],
                 )
                 .map_err(anyhow::Error::msg)?,
@@ -3076,10 +3076,10 @@ pub(super) mod tests {
             gpui::reload_app_effects(
                 gpui::AppEffects::new(
                     "test",
-                    r#"{"schema": 14, "effects": [
+                    r#"{"schema": 18, "effects": [
                         {"name": "tint", "backdrop": false, "wgsl": "tint.wgsl"}
                     ]}"#,
-                    [("tint.wgsl".to_string(), wgsl.to_string())],
+                    [("tint.wgsl".to_string(), wgsl.as_bytes().to_vec())],
                 )
                 .map_err(anyhow::Error::msg)?,
             );
@@ -3361,12 +3361,12 @@ pub(super) mod tests {
             gpui::reload_app_effects(
                 gpui::AppEffects::new(
                     "test",
-                    r#"{"schema": 14, "effects": [
+                    r#"{"schema": 18, "effects": [
                         {"name": "pass-linear", "backdrop": true, "wgsl": "pass_linear.wgsl"}
                     ]}"#,
                     [(
                         "pass_linear.wgsl".to_string(),
-                        include_str!("../../effects/test/pass_linear.wgsl").to_string(),
+                        include_bytes!("../../effects/test/pass_linear.wgsl").to_vec(),
                     )],
                 )
                 .map_err(anyhow::Error::msg)?,

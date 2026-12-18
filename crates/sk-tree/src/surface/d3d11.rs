@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::IDXGIKeyedMutex;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-use super::color::{self, Shader};
+use super::shaders;
 use super::{
     check_format, check_size, lock, Frame, State, SurfaceError, SurfaceFormat, REMOVED_DEVICE,
 };
@@ -50,8 +50,8 @@ impl Gpu {
     fn shaders(&self) -> Result<&Shaders, SurfaceError> {
         self.shaders
             .get_or_init(|| {
-                let vs = color::bytecode(Shader::Vertex4)?;
-                let ps = color::bytecode(Shader::Pixel4)?;
+                let vs = shaders::VS_4_0;
+                let ps = shaders::PS_4_0;
                 let (mut vertex, mut pixel) = (None, None);
                 unsafe {
                     self.device

@@ -15,8 +15,8 @@ use objc2::{Message, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder,
-    MTLCompileOptions, MTLDevice, MTLFunction, MTLGPUFamily, MTLLibrary, MTLLoadAction, MTLOrigin,
-    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLDevice, MTLFunction, MTLGPUFamily, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
+    MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResource, MTLSamplerAddressMode,
     MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerState, MTLScissorRect, MTLSize,
     MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
@@ -1474,14 +1474,16 @@ fn build_builtin_effect_pipelines(
 
 fn effect_library(
     device: &ProtocolObject<dyn MTLDevice>,
-    msl: &str,
-) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>> {
+    file: &str,
+    bytes: &[u8],
+) -> Result<Library> {
+    anyhow::ensure!(
+        bytes.starts_with(b"MTLB"),
+        "{file} is not a Metal library, rebuild the app for this Apple target"
+    );
     device
-        .newLibraryWithSource_options_error(
-            &NSString::from_str(msl),
-            Some(&MTLCompileOptions::new()),
-        )
-        .context("its Metal source does not compile")
+        .newLibraryWithData_error(&dispatch2::DispatchData::from_bytes(bytes))
+        .with_context(|| format!("could not load {file}, rebuild the app for this Apple target"))
 }
 
 fn app_effect_pipeline(
@@ -1490,8 +1492,8 @@ fn app_effect_pipeline(
     format: MTLPixelFormat,
     effect: &gpui::AppEffect,
 ) -> Result<AppEffectPipeline> {
-    let (_, msl) = effect.metal.get("Metal shader")?;
-    let library = effect_library(device, msl)?;
+    let (file, bytes) = effect.metallib.get("metallib")?;
+    let library = effect_library(device, file, bytes)?;
     let fragment = effect_fragment(&library, "effect_fragment")?;
     let shade = effect_pipeline(
         device,
@@ -2522,33 +2524,68 @@ pub(super) mod tests {
         Ok(())
     }
 
+    pub(in crate::metal_renderer) fn test_metallib(source: &str) -> Result<Vec<u8>> {
+        use std::{collections::BTreeMap, fs, process::Command};
+
+        static LIBRARIES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+        let mut libraries = LIBRARIES.lock();
+        if let Some(bytes) = libraries.get(source) {
+            return Ok(bytes.clone());
+        }
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("test.metal"), source)?;
+        for args in [
+            &["metal", "-c", "test.metal", "-o", "test.air"][..],
+            &["metallib", "test.air", "-o", "test.metallib"],
+        ] {
+            let output = Command::new("xcrun")
+                .args(["-sdk", "macosx"])
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .context("building a test library with the Xcode Metal toolchain")?;
+            anyhow::ensure!(
+                output.status.success(),
+                "xcrun {} failed running the Metal test fixture: {}",
+                args[0],
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let bytes = fs::read(dir.path().join("test.metallib"))?;
+        libraries.insert(source.to_owned(), bytes.clone());
+        Ok(bytes)
+    }
+
     #[test]
+    #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn a_broken_effect_shader_is_an_error_and_its_quads_a_hole() -> Result<()> {
         let mut renderer = renderer()?;
-        let vertex = renderer
+        let vertices = renderer
             .shaders
-            .library(&renderer.device, "effect_vertex")?
+            .library(&renderer.device, "effect_vertex")?;
+        let vertex = vertices
             .newFunctionWithName(&NSString::from_str("effect_vertex"))
             .context("effect_vertex")?;
         let broken = effect_library(
             &renderer.device,
-            "fragment float4 effect_fragment() { return oops; }",
+            "broken.metallib",
+            b"fragment float4 effect_fragment() { return 0; }",
         );
-        assert!(
-            broken.is_err(),
-            "a shader that does not compile must be refused"
-        );
-        let kernel = effect_library(&renderer.device, "kernel void effect_fragment() {}")?;
-        let wrong_stage = effect_fragment(&kernel, "effect_fragment")
-            .expect_err("a compute kernel cannot be used as a fragment function");
+        assert!(broken.is_err(), "Metal source must be refused");
+        assert!(effect_fragment(&vertices, "effect_fragment").is_err());
+        let wrong_stage = effect_fragment(&vertices, "effect_vertex")
+            .expect_err("a vertex cannot be used as a fragment function");
         assert!(wrong_stage.to_string().contains("fragment function"));
 
         // Virtual Metal devices can link incompatible varyings. Check the driver's result directly.
         let library = effect_library(
             &renderer.device,
-            "#include <metal_stdlib>\nusing namespace metal;\n\
+            "mismatched.metallib",
+            &test_metallib(
+                "#include <metal_stdlib>\nusing namespace metal;\n\
              struct In { float4 tint [[user(TEXCOORD), flat]]; };\n\
              fragment float4 effect_fragment(In input [[stage_in]]) { return input.tint; }",
+            )?,
         )?;
         let fragment = effect_fragment(&library, "effect_fragment")?;
         let descriptor = MTLRenderPipelineDescriptor::new();
@@ -2600,37 +2637,38 @@ pub(super) mod tests {
     /// The app's effects are process-wide; tests that install them take turns.
     pub(in crate::metal_renderer) static APP_EFFECTS: Mutex<()> = Mutex::new(());
 
-    fn install_app_effect(msl: &str) -> Result<()> {
+    fn install_app_effect(bytes: Vec<u8>) -> Result<()> {
         gpui::reload_app_effects(
             gpui::AppEffects::new(
                 "test",
-                r#"{"schema": 14, "effects": [
-                    {"name": "tint", "backdrop": false, "metal": "tint.metal"}
+                r#"{"schema": 18, "effects": [
+                    {"name": "tint", "backdrop": false, "metallib": "tint.metallib"}
                 ]}"#,
-                [("tint.metal".to_string(), msl.to_string())],
+                [("tint.metallib".to_string(), bytes)],
             )
             .map_err(anyhow::Error::msg)?,
         );
         Ok(())
     }
 
-    fn solid(rgb: &str) -> String {
-        format!(
+    fn solid(rgb: &str) -> Result<Vec<u8>> {
+        test_metallib(&format!(
             "#include <metal_stdlib>\nusing namespace metal;\n\
              fragment float4 effect_fragment() {{ return float4({rgb}, 1.0); }}"
-        )
+        ))
     }
 
     #[test]
+    #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn effect_fragments_receive_the_quad_index() -> Result<()> {
         let _app_effects = APP_EFFECTS.lock();
-        install_app_effect(
+        install_app_effect(test_metallib(
             "#include <metal_stdlib>\nusing namespace metal;\n\
              struct In { uint id [[user(TEXCOORD), flat]]; };\n\
              fragment float4 effect_fragment(In input [[stage_in]]) {\n\
                return float4(input.id == 0u, input.id == 1u, 0, 1);\n\
              }",
-        )?;
+        )?)?;
         let mut scene = Scene::default();
         for x in [0., SIDE / 2.] {
             scene.insert_primitive(EffectQuad {
@@ -2649,6 +2687,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn a_reloaded_app_effect_draws_on_the_next_frame_and_a_broken_one_keeps_the_last() -> Result<()>
     {
         let _app_effects = APP_EFFECTS.lock();
@@ -2666,27 +2705,28 @@ pub(super) mod tests {
             scene
         };
         let mut renderer = renderer()?;
-        install_app_effect(&solid("1.0, 0.0, 0.0"))?;
+        install_app_effect(solid("1.0, 0.0, 0.0")?)?;
         assert_eq!(
             pixel(&render(&mut renderer, scene())?, 32, 32),
             [255, 0, 0, 255]
         );
 
-        install_app_effect(&solid("0.0, 1.0, 0.0"))?;
+        install_app_effect(solid("0.0, 1.0, 0.0")?)?;
         let image = render(&mut renderer, scene())?;
         assert_eq!(pixel(&image, 32, 32), [0, 255, 0, 255]);
         assert_eq!(pixel(&image, 2, 2), [0, 0, 0, 255]);
 
-        install_app_effect("fragment float4 effect_fragment() { return oops; }")?;
+        install_app_effect(b"not a metallib".to_vec())?;
         assert_eq!(
             pixel(&render(&mut renderer, scene())?, 32, 32),
             [0, 255, 0, 255],
-            "a replacement that does not compile keeps the last good pipeline"
+            "an invalid library keeps the last good pipeline"
         );
         Ok(())
     }
 
     #[test]
+    #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn app_effects_are_built_ahead_as_the_prewarm_setting_says() -> Result<()> {
         let _app_effects = APP_EFFECTS.lock();
         let scene = || {
@@ -2730,7 +2770,7 @@ pub(super) mod tests {
         ] {
             let off = prewarm == AppEffectsPrewarm::Off;
             let _prewarm = Prewarm::set(prewarm);
-            install_app_effect(&solid("1.0, 0.0, 0.0"))?;
+            install_app_effect(solid("1.0, 0.0, 0.0")?)?;
             let mut renderer = renderer()?;
             assert_eq!(
                 matches!(renderer.backdrop, BackdropState::Building(_)),
@@ -2749,7 +2789,7 @@ pub(super) mod tests {
                 usize::from(!ahead)
             );
             if ahead {
-                install_app_effect(&solid("0.0, 1.0, 0.0"))?;
+                install_app_effect(solid("0.0, 1.0, 0.0")?)?;
                 warmed(&mut renderer)?;
                 assert_eq!(
                     pixel(&render(&mut renderer, scene())?, 32, 32),
@@ -2782,11 +2822,12 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn effect_images_bind_per_quad_premultiplied_unless_linear() -> Result<()> {
         use gpui::{EffectTexture, Primitive, RenderImage};
 
         let _app_effects = APP_EFFECTS.lock();
-        install_app_effect(
+        install_app_effect(test_metallib(
             "#include <metal_stdlib>\nusing namespace metal;\n\
              fragment float4 effect_fragment(float4 p [[position]],\n\
                  texture2d<float> t0 [[texture(3)]], texture2d<float> t1 [[texture(4)]],\n\
@@ -2794,7 +2835,7 @@ pub(super) mod tests {
                if (p.y < 32.0) return float4(t0.sample(wrap, float2(0.25, 0.5), level(0.0)).rgb, 1.0);\n\
                return float4(t1.sample(wrap, float2(1.25, 0.5), level(0.0)).rgb, 1.0);\n\
              }",
-        )?;
+        )?)?;
         let image = |bgra: &[[u8; 4]]| {
             let buffer = image::RgbaImage::from_raw(bgra.len() as u32, 1, bgra.concat()).unwrap();
             Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
@@ -2840,7 +2881,10 @@ pub(super) mod tests {
     #[test]
     #[ignore = "needs SK_EFFECTS_DIR pointing at an app's compiled effects"]
     fn app_effects_from_the_effects_dir_compile_and_draw() -> Result<()> {
+        use std::time::Instant;
+
         let _app_effects = APP_EFFECTS.lock();
+        let _prewarm = Prewarm::set(gpui::AppEffectsPrewarm::Off);
         let dir =
             std::env::var_os(gpui::APP_EFFECTS_DIR_ENV).context("SK_EFFECTS_DIR is not set")?;
         let app =
@@ -2851,7 +2895,10 @@ pub(super) mod tests {
         anyhow::ensure!(!effects.is_empty(), "the manifest lists no effects");
 
         let mut renderer = renderer()?;
+        // Exclude the shared backdrop pipelines from the first-use measurement.
+        renderer.render_scene_to_image(&blur_and_frost_scene(), frame_size())?;
         for (index, effect) in effects.iter().enumerate() {
+            let (file, bytes) = effect.metallib.get("metallib")?;
             let mut scene = Scene::default();
             scene.insert_primitive(quad(bounds(0., 0., SIDE, SIDE), rgb(0x000000)));
             let mut quad = EffectQuad {
@@ -2871,7 +2918,18 @@ pub(super) mod tests {
             };
             app.set_default_colors(index, &mut scene, &mut quad)?;
             scene.insert_primitive(quad);
-            let image = render(&mut renderer, scene)?;
+            scene.finish();
+            let start = Instant::now();
+            let image = renderer.render_scene_to_image(&scene, frame_size())?;
+            let first = start.elapsed();
+            let start = Instant::now();
+            renderer.render_scene_to_image(&scene, frame_size())?;
+            let cached = start.elapsed();
+            eprintln!(
+                "{file} ({} bytes), Metal frame with readback, first {first:?}, cached {cached:?}",
+                bytes.len()
+            );
+            assert_eq!(backdrop(&renderer)?.app_effects_built_in_sync, index + 1);
             assert!(
                 backdrop(&renderer)?.app_effects.get(index).is_some(),
                 "{} must build",
@@ -2905,12 +2963,12 @@ pub(super) mod tests {
         gpui::reload_app_effects(
             gpui::AppEffects::new(
                 "test",
-                r#"{"schema": 14, "effects": [
-                    {"name": "pass-linear", "backdrop": true, "metal": "pass_linear.metal"}
+                r#"{"schema": 18, "effects": [
+                    {"name": "pass-linear", "backdrop": true, "metallib": "pass_linear.metallib"}
                 ]}"#,
                 [(
-                    "pass_linear.metal".to_string(),
-                    include_str!("../../effects/test/pass_linear.metal").to_string(),
+                    "pass_linear.metallib".to_string(),
+                    test_metallib(include_str!("../../effects/test/pass_linear.metal"))?,
                 )],
             )
             .map_err(anyhow::Error::msg)?,
@@ -2947,6 +3005,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn a_linear_backdrop_blurs_light_and_an_sdr_pass_through_is_exact() -> Result<()> {
         let _app_effects = APP_EFFECTS.lock();
         install_pass_linear()?;
@@ -2982,6 +3041,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "ios", ignore = "uses the macOS Metal toolchain")]
     fn pass_throughs_keep_hdr_light_in_an_edr_frame() -> Result<()> {
         use crate::metal_renderer::read_texture_halves;
         use gpui::PlatformAtlas as _;

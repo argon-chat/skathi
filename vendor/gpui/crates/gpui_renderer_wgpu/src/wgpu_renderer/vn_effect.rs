@@ -321,11 +321,11 @@ mod tests {
         gpui::reload_app_effects(
             gpui::AppEffects::new(
                 "test",
-                r#"{"schema": 14, "effects": [
+                r#"{"schema": 18, "effects": [
                     {"name": "swap", "backdrop": false, "wgsl": "fx.wgsl"},
                     {"name": "count", "backdrop": false, "history": true, "wgsl": "fx.wgsl"}
                 ]}"#,
-                [("fx.wgsl".to_string(), EFFECTS_WGSL.to_string())],
+                [("fx.wgsl".to_string(), EFFECTS_WGSL.as_bytes().to_vec())],
             )
             .map_err(anyhow::Error::msg)?,
         );

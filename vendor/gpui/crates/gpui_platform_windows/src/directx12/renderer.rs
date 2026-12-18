@@ -1230,7 +1230,7 @@ impl Renderer {
         self.vn_age_snapshots(scene);
         let needs_backdrop = Self::prepare_pipelines(scene, self.format, &mut pipelines)?;
         // An HDR window draws its scene into a half-float target of its own and
-        // linearises that into the swap chain (`HDR_OUTPUT_HLSL`).
+        // linearises that into the swap chain.
         let output = match self.hdr {
             Some(hdr) if present && target.format == HDR_FORMAT => {
                 let pipeline = pipelines.hdr_output(HDR_FORMAT)?;
@@ -3646,6 +3646,8 @@ impl DirectXRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::directx12::pipelines::compile_test_fragment;
+    use crate::effect_layer_tests::{LAYER_EFFECTS_HLSL, layer_effect, stamped_element};
 
     #[::core::prelude::v1::test]
     #[ignore = "requires a Windows compositor and D3D12; run explicitly"]
@@ -3957,6 +3959,12 @@ mod tests {
 
     fn offscreen(width: u32, height: u32) -> Result<Renderer> {
         offscreen_with_device(Device::new()?, width, height)
+    }
+
+    fn offscreen_dxbc(width: u32, height: u32) -> Result<Renderer> {
+        let renderer = offscreen(width, height)?;
+        renderer.pipelines.lock().select_test_dxbc();
+        Ok(renderer)
     }
 
     fn offscreen_with_device(gpu: Arc<Device>, width: u32, height: u32) -> Result<Renderer> {
@@ -5594,21 +5602,23 @@ mod tests {
     #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
     fn native_reloaded_app_effect_draws_on_the_next_frame_and_a_broken_one_keeps_the_last()
     -> Result<()> {
-        let install = |hlsl: &str| -> Result<()> {
+        let install = |bytecode: Option<Vec<u8>>| -> Result<()> {
             reload_app_effects(
                 AppEffects::new(
                     "test",
-                    r#"{"schema": 14, "effects": [
-                        {"name": "tint", "backdrop": false, "hlsl": "tint.hlsl"}
+                    r#"{"schema": 18, "effects": [
+                        {"name": "tint", "backdrop": false, "dxbc": "tint.dxbc"}
                     ]}"#,
-                    [("tint.hlsl".to_string(), hlsl.to_string())],
+                    bytecode.map(|code| ("tint.dxbc".to_string(), code)),
                 )
                 .map_err(anyhow::Error::msg)?,
             );
             Ok(())
         };
         let solid = |rgb: &str| {
-            format!("float4 effect_fragment() : SV_Target {{ return float4({rgb}, 1.0); }}")
+            compile_test_fragment(&format!(
+                "float4 effect_fragment() : SV_Target {{ return float4({rgb}, 1.0); }}"
+            ))
         };
         let content_mask = mask(64., 64.);
         let scene = || {
@@ -5625,32 +5635,47 @@ mod tests {
             scene.finish();
             scene
         };
-        let mut renderer = offscreen(64, 64)?;
+        let mut renderer = offscreen_dxbc(64, 64)?;
         let center = |renderer: &mut Renderer| -> Result<[u8; 4]> {
             let image = renderer.render_to_image(&scene(), WindowBackgroundAppearance::Opaque)?;
             assert_eq!(image.get_pixel(2, 2).0, [0, 0, 0, 255]);
             Ok(image.get_pixel(32, 32).0)
         };
-        install(&solid("1.0, 0.0, 0.0"))?;
+        install(Some(solid("1.0, 0.0, 0.0")?))?;
         assert_eq!(center(&mut renderer)?, [255, 0, 0, 255]);
-        install(&solid("0.0, 1.0, 0.0"))?;
+        install(Some(solid("0.0, 1.0, 0.0")?))?;
         assert_eq!(center(&mut renderer)?, [0, 255, 0, 255]);
-        install("float4 effect_fragment() : SV_Target { return oops; }")?;
+        install(None)?;
         assert_eq!(
             center(&mut renderer)?,
             [0, 255, 0, 255],
-            "a replacement that does not compile keeps the last good pipeline"
+            "a missing replacement keeps the last good pipeline"
         );
         Ok(())
     }
 
-    use crate::effect_layer_tests::{install_layer_effects, layer_effect, stamped_element};
+    fn layer_renderer() -> Result<Renderer> {
+        reload_app_effects(
+            AppEffects::new(
+                "test",
+                r#"{"schema": 18, "effects": [
+                    {"name": "swap", "backdrop": false, "dxbc": "fx.dxbc"},
+                    {"name": "count", "backdrop": false, "history": true, "dxbc": "fx.dxbc"}
+                ]}"#,
+                [(
+                    "fx.dxbc".to_string(),
+                    compile_test_fragment(LAYER_EFFECTS_HLSL)?,
+                )],
+            )
+            .map_err(anyhow::Error::msg)?,
+        );
+        offscreen_dxbc(64, 64)
+    }
 
     #[::core::prelude::v1::test]
     #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
     fn native_content_effect_draws_its_element_in_its_place_and_cross_fades_with_it() -> Result<()>
     {
-        install_layer_effects()?;
         let content_mask = mask(64., 64.);
         let scene = |draws: Vec<VnEffectDraw>| {
             let mut scene = Scene::default();
@@ -5680,7 +5705,7 @@ mod tests {
             history: 0,
             textures: None,
         };
-        let mut renderer = offscreen(64, 64)?;
+        let mut renderer = layer_renderer()?;
         let image = renderer.render_to_image(
             &scene(vec![swap(1.)]),
             WindowBackgroundAppearance::Transparent,
@@ -5722,7 +5747,6 @@ mod tests {
     #[::core::prelude::v1::test]
     #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
     fn native_history_steps_at_most_at_the_step_rate_and_starts_over() -> Result<()> {
-        install_layer_effects()?;
         let content_mask = mask(64., 64.);
         let scene = |rect: Bounds<ScaledPixels>, time: f32| {
             let mut scene = Scene::default();
@@ -5743,7 +5767,7 @@ mod tests {
             scene.finish();
             scene
         };
-        let mut renderer = offscreen(64, 64)?;
+        let mut renderer = layer_renderer()?;
         let mut shows = |scene: Scene, red: u8| -> Result<()> {
             let image =
                 renderer.render_to_image(&scene, WindowBackgroundAppearance::Transparent)?;
@@ -5767,8 +5791,7 @@ mod tests {
     #[::core::prelude::v1::test]
     #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
     fn native_content_effect_samples_its_own_images() -> Result<()> {
-        install_layer_effects()?;
-        let mut renderer = offscreen(64, 64)?;
+        let mut renderer = layer_renderer()?;
         let transparent = WindowBackgroundAppearance::Transparent;
         let image = renderer.render_to_image(&stamped_element(true), transparent)?;
         assert_eq!(
@@ -5974,21 +5997,33 @@ mod tests {
         Ok(())
     }
 
-    #[::core::prelude::v1::test]
-    #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
-    fn native_palette_quads_share_a_batch_and_sample_their_own_stops() -> Result<()> {
-        let mut renderer = offscreen(64, 64)?;
+    fn renderer_with_test_effects(side: u32) -> Result<Renderer> {
+        if let Some(dir) = std::env::var_os("SK_D3D12_TEST_EFFECTS_DIR") {
+            let effects =
+                AppEffects::from_dir(std::path::Path::new(&dir)).map_err(anyhow::Error::msg)?;
+            reload_app_effects(effects);
+            return offscreen(side, side);
+        }
+        let pass = compile_test_fragment(include_str!("../../effects/test/pass_linear.hlsl"))?;
+        let stops = compile_test_fragment(include_str!("../../effects/test/stops.hlsl"))?;
         reload_app_effects(
             AppEffects::new(
                 "test",
-                include_str!("../../effects/test/effects.json"),
-                [(
-                    "stops.hlsl".to_string(),
-                    include_str!("../../effects/test/stops.hlsl").to_string(),
-                )],
+                r#"{"schema": 18, "effects": [
+                    {"name": "pass-linear", "backdrop": true, "dxbc": "pass_linear.dxbc"},
+                    {"name": "stops", "backdrop": false, "dxbc": "stops.dxbc", "params": [{"kind": "colors"}]}
+                ]}"#,
+                [("pass_linear.dxbc".to_string(), pass), ("stops.dxbc".to_string(), stops)],
             )
             .map_err(anyhow::Error::msg)?,
         );
+        offscreen_dxbc(side, side)
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
+    fn native_palette_quads_share_a_batch_and_sample_their_own_stops() -> Result<()> {
+        let mut renderer = renderer_with_test_effects(64)?;
         let mut scene = Scene::default();
         for index in 0..2 {
             let mut quad = EffectQuad {
@@ -6020,23 +6055,6 @@ mod tests {
             assert_eq!(image.get_pixel(x, 32).0, [255, 0, blue, 255]);
             assert_eq!(image.get_pixel(x + 32, 32).0, [0, 255, blue, 255]);
         }
-        Ok(())
-    }
-
-    /// `[SkBackdropLinear]` passing its backdrop through, from
-    /// `effects/test/pass_linear.hlsl` (`bun run shaders`).
-    fn install_pass_linear() -> Result<()> {
-        reload_app_effects(
-            AppEffects::new(
-                "test",
-                include_str!("../../effects/test/effects.json"),
-                [(
-                    "pass_linear.hlsl".to_string(),
-                    include_str!("../../effects/test/pass_linear.hlsl").to_string(),
-                )],
-            )
-            .map_err(anyhow::Error::msg)?,
-        );
         Ok(())
     }
 
@@ -6161,8 +6179,7 @@ mod tests {
     #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
     fn native_backdrop_pass_through_keeps_hdr_values_in_linear_light_and_in_the_frame() -> Result<()>
     {
-        install_pass_linear()?;
-        let mut renderer = offscreen(PASS_SIDE, PASS_SIDE)?;
+        let mut renderer = renderer_with_test_effects(PASS_SIDE)?;
         let page = hdr_page(&renderer, 0, hdr_ramp, None)?;
         let expected = render_hdr_scene(&mut renderer, &page)?;
         assert!(
@@ -6208,7 +6225,6 @@ mod tests {
     #[::core::prelude::v1::test]
     #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
     fn native_linear_backdrop_blurs_light_and_passes_sdr_through_unchanged() -> Result<()> {
-        install_pass_linear()?;
         let side = PASS_SIDE as f32;
         let content_mask = mask(side, side);
         let scene = |effect: Option<EffectQuad>| {
@@ -6231,7 +6247,7 @@ mod tests {
             scene
         };
         let transparent = WindowBackgroundAppearance::Transparent;
-        let mut renderer = offscreen(PASS_SIDE, PASS_SIDE)?;
+        let mut renderer = renderer_with_test_effects(PASS_SIDE)?;
         let page = renderer.render_to_image(&scene(None), transparent)?;
         for linear in [true, false] {
             let image =
@@ -6244,7 +6260,7 @@ mod tests {
         // Across the edge between black and white, light averages to half of
         // white, sRGB code 188; the codes themselves average to 128.
         let edge = |linear| -> Result<u32> {
-            let mut renderer = offscreen(PASS_SIDE, PASS_SIDE)?;
+            let mut renderer = renderer_with_test_effects(PASS_SIDE)?;
             let image =
                 renderer.render_to_image(&scene(Some(pass_through(linear, 12.))), transparent)?;
             let y = PASS_SIDE / 2 + 8;

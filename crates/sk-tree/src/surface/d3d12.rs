@@ -42,8 +42,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-use super::color::{self, Shader};
 use super::d3d11::{dxgi_format, surface_format};
+use super::shaders;
 use super::{
     check_format, check_size, lock, Frame, State, SurfaceError, SurfaceFormat, REMOVED_DEVICE,
 };
@@ -134,8 +134,8 @@ fn bytes(blob: &windows::Win32::Graphics::Direct3D::ID3DBlob) -> &[u8] {
 }
 
 fn build_pipeline(device: &ID3D12Device) -> Result<Pipeline, String> {
-    let vs = color::bytecode(Shader::Vertex5)?;
-    let ps = color::bytecode(Shader::Pixel5)?;
+    let vs = shaders::VS_5_0;
+    let ps = shaders::PS_5_0;
     let range = D3D12_DESCRIPTOR_RANGE {
         RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
         NumDescriptors: 1,

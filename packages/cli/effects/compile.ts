@@ -1,16 +1,18 @@
-// Effect shader compiler: `.slang` -> one fragment stage per renderer target (`TARGETS`: HLSL for
-// DirectX, WGSL for gpui_renderer_wgpu, MSL for Metal) + a reflected schema (`effects.json`), through redslangc.
+// Effect shader compiler: `.slang` -> a fragment stage per renderer and a reflected schema. Apps ship WGSL
+// and the target's native binaries. The built-in reference shaders keep the intermediate text.
 // `sk build`, `sk dev` and `sk check` run it over an app's shaders/*.slang; scripts/shaders.ts over the
 // built-ins.
 //
 // An effect author writes one struct (`[SkEffect("ripple")] struct Ripple : IEffect { ... }`); see css/schema.ts.
 // The renderer supplies the shared vertex stage for all effects.
 
-import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { basename, join, relative } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { currentPlatform, type Platform } from "../cli/platform";
 import { EffectsError, type Problem } from "./common/problem";
-import { codeOf, readText, sha256 } from "./common/text";
+import { byText, codeOf, posix, readText, sha256 } from "./common/text";
 import { reflectEnums } from "./css/enums";
 import {
   buildSchema,
@@ -25,7 +27,15 @@ import {
 import { TARGETS, type Target, type TargetName } from "./css/targets";
 import { ENTRY, PROBE_ENTRY, probeWrapper, realWrapper } from "./css/wrapper";
 import type { DeclaredModule } from "./gpu/reflection";
-import { type CompilerMessage, PIN, runCompiler, ShaderCompilerError } from "./redslangc";
+import { type Apple, metallib } from "./metallib";
+import {
+  cachedCompiler,
+  type CompilerMessage,
+  compilerVersion,
+  PIN,
+  runCompiler,
+  ShaderCompilerError,
+} from "./redslangc";
 
 export { EffectsError, formatProblems, type Problem } from "./common/problem";
 export { codeOf } from "./common/text";
@@ -59,10 +69,23 @@ export interface EffectSource {
 }
 
 export type D3DFormat = "dxil" | "dxbc";
+export type EffectTarget = "windows" | Apple | "wgpu";
+export const APP_EFFECT_SCHEMA = 18;
+type EffectFormat = D3DFormat | "metallib" | "wgsl";
+const D3D_FORMATS = ["dxil", "dxbc"] as const;
+
+export const effectTarget = (platform: Platform = currentPlatform()): EffectTarget =>
+  platform === "linux" ? "wgpu" : platform;
+
+export function effectFormats(target: EffectTarget): readonly EffectFormat[] {
+  if (target === "windows") return [...D3D_FORMATS, "wgsl"];
+  return target === "wgpu" ? ["wgsl"] : ["metallib", "wgsl"];
+}
 
 interface EffectOptions {
   formats?: readonly D3DFormat[];
   renderer?: boolean;
+  app?: boolean;
 }
 
 export type Compiled = {
@@ -154,8 +177,8 @@ export const declaresEffect = (source: string): boolean => DECLARES_EFFECT.test(
 function slangFiles(dir: string): string[] {
   return (readdirSync(dir, { recursive: true }) as string[])
     .filter((f) => f.endsWith(".slang"))
-    .map((f) => join(dir, f))
-    .sort();
+    .sort((a, b) => byText(posix(a), posix(b)))
+    .map((f) => join(dir, f));
 }
 
 /** The effects under `dir`: every `.slang` that declares an `[SkEffect]`; the rest are modules they import. */
@@ -269,14 +292,14 @@ async function compile(
     options.formats,
   );
   if (!real.ok) throw failure(real, s, userLines);
-  const top = header(effect, s);
+  const top = options.renderer || options.app ? "" : header(effect, s);
   const outputs = TARGETS.map((target) => {
     const body = real.code[target.name];
     if (body === undefined) throw new ShaderCompilerError(`redslangc returned no ${target.name} for ${s.file}`);
     target.check(body, s.file, entry);
     return {
       target: target.name,
-      code: options.renderer ? body.replaceAll("\r\n", "\n") : `${top}${target.note}\n${body}`,
+      code: top ? `${top}${target.note}\n${body}` : body.replaceAll("\r\n", "\n"),
     };
   });
 
@@ -324,22 +347,34 @@ export interface EffectFile {
   text: string;
 }
 
-const outputName = (c: Compiled, target: TargetName) => `${stemOf(c.file)}.${target}`;
+const outputName = (c: Compiled, target: string) => `${stemOf(c.file)}.${target}`;
+const codeFor = (c: Compiled, language: TargetName) => c.outputs.find((o) => o.target === language)!.code;
 
-/** The generated sources and, last, the effects.json that lists them. */
-export function effectFiles(
+function nativeSourceHash(c: Compiled, target: EffectTarget): string {
+  const code = codeFor(c, target === "windows" ? "hlsl" : "metal");
+  // Slang puts the build machine's absolute paths to imported modules in #line directives.
+  return sha256(code.replace(/^#line (\d+) ".*"$/gm, "#line $1"));
+}
+
+function generatedFiles<T extends string | Buffer>(
   kind: "builtin" | "user",
   compiled: Compiled[],
   sourceOf: (file: string) => string,
-): EffectFile[] {
+  outputsOf: (c: Compiled) => { target: string; code: T }[],
+  app?: { target: EffectTarget; version: string; slang: string },
+) {
+  const files: { name: string; data: T }[] = [];
   const manifest = {
-    schema: SCHEMA,
-    slang: PIN.slang,
-    compiler: `redslangc ${PIN.version}`,
+    schema: app ? APP_EFFECT_SCHEMA : SCHEMA,
+    slang: app?.slang ?? PIN.slang,
+    compiler: `redslangc ${app?.version ?? PIN.version}`,
     kind,
+    ...(app && { target: app.target }),
     preludeSha256: sha256([PRELUDE, ...STD_MODULES.map(([, file]) => file)].map(readText).join("\0")),
     effects: compiled.map((c, id) => {
       const e = c.effect;
+      const outputs = outputsOf(c);
+      for (const o of outputs) files.push({ name: outputName(c, o.target), data: o.code });
       return {
         id,
         name: e.name,
@@ -349,10 +384,14 @@ export function effectFiles(
         content: e.content,
         history: e.history,
         backdropLinear: e.backdropLinear,
-        ...Object.fromEntries(c.outputs.map((o) => [o.target, outputName(c, o.target)])),
+        ...Object.fromEntries(outputs.map((o) => [o.target, outputName(c, o.target)])),
         source: sourceOf(c.file),
         sourceSha256: c.sourceSha256,
-        generatedSha256: Object.fromEntries(c.outputs.map((o) => [o.target, sha256(o.code)])),
+        ...(app &&
+          app.target !== "wgpu" && {
+            nativeSourceSha256: nativeSourceHash(c, app.target),
+          }),
+        generatedSha256: Object.fromEntries(outputs.map((o) => [o.target, sha256(o.code)])),
         signature: e.signature,
         backdropRadiusParam: e.backdropRadiusParam,
         backdropReachParam: e.backdropReachParam,
@@ -370,10 +409,17 @@ export function effectFiles(
       };
     }),
   };
-  return [
-    ...compiled.flatMap((c) => c.outputs.map((o) => ({ name: outputName(c, o.target), text: o.code }))),
-    { name: "effects.json", text: `${JSON.stringify(manifest, null, 2)}\n` },
-  ];
+  return { files, manifest: `${JSON.stringify(manifest, null, 2)}\n` };
+}
+
+/** Source references for the built-ins and renderer tests. */
+export function effectFiles(
+  kind: "builtin" | "user",
+  compiled: Compiled[],
+  sourceOf: (file: string) => string,
+): EffectFile[] {
+  const { files, manifest } = generatedFiles(kind, compiled, sourceOf, (c) => c.outputs);
+  return [...files.map(({ name, data }) => ({ name, text: data })), { name: "effects.json", text: manifest }];
 }
 
 export const appShadersDir = (appRoot: string) => join(appRoot, "shaders");
@@ -390,8 +436,91 @@ export function hasAppEffects(appRoot: string): boolean {
 
 export interface AppEffects {
   compiled: Compiled[];
-  files: EffectFile[];
+  files: { name: string; data: Buffer }[];
   warnings: Problem[];
+}
+
+function readPrebuilt(dir: string, name: string): Buffer {
+  try {
+    return readFileSync(join(dir, name));
+  } catch (e) {
+    throw new ShaderCompilerError(`--prebuilt-effects cannot read ${name}. Copy the complete effects directory. ${e}`);
+  }
+}
+
+/** Compile native app fragments or verify a matching set built on the target OS. */
+export async function compileEffectBlobs(
+  compiler: string,
+  sources: EffectSource[],
+  includes: string[],
+  sourceOf: (file: string) => string,
+  target: EffectTarget = effectTarget(),
+  prebuilt?: string,
+): Promise<AppEffects> {
+  const host =
+    target === "wgpu"
+      ? "any supported OS"
+      : target === "windows"
+        ? "Windows"
+        : "a Mac with Xcode and its Metal Toolchain";
+  if (!prebuilt && target !== "wgpu" && process.platform !== (target === "windows" ? "win32" : "darwin")) {
+    throw new ShaderCompilerError(
+      `Building ${target} app effects requires ${host}. Run sk build --payload-only there, then pass ` +
+        "the resulting dist/debug/.sk/effects directory to this build with --prebuilt-effects <dir>.",
+    );
+  }
+  const version = compiler === cachedCompiler() ? PIN : compilerVersion(compiler);
+  if (prebuilt && (version.version !== PIN.version || version.slang !== PIN.slang)) {
+    throw new ShaderCompilerError(`--prebuilt-effects requires redslangc ${PIN.version} (Slang ${PIN.slang}).`);
+  }
+  const compiled = await compileEffects(compiler, sources, includes, {
+    app: true,
+    formats: target === "windows" && !prebuilt ? D3D_FORMATS : [],
+  });
+  const blob = (c: Compiled, format: EffectFormat): Buffer => {
+    const name = outputName(c, format);
+    if (format === "wgsl") {
+      const code = Buffer.from(codeFor(c, "wgsl"));
+      if (prebuilt && !readPrebuilt(prebuilt, name).equals(code)) {
+        throw new ShaderCompilerError(`--prebuilt-effects has a stale ${name}. Rebuild the app effects on ${host}.`);
+      }
+      return code;
+    }
+    let data: Buffer | undefined;
+    if (prebuilt) data = readPrebuilt(prebuilt, name);
+    else if (format !== "metallib") data = c.bytecode?.[format];
+    else if (target !== "windows" && target !== "wgpu") data = metallib(target, codeFor(c, "metal"));
+    const magic = format === "metallib" ? "MTLB" : "DXBC";
+    if (!data || data.toString("utf8", 0, 4) !== magic) {
+      throw new ShaderCompilerError(`Invalid or missing ${name}. Rebuild the app effects on ${host}.`);
+    }
+    return data;
+  };
+  const { files, manifest } = generatedFiles(
+    "user",
+    compiled,
+    sourceOf,
+    (c) => effectFormats(target).map((format) => ({ target: format, code: blob(c, format) })),
+    { target, ...version },
+  );
+  if (prebuilt) {
+    const text = readPrebuilt(prebuilt, "effects.json").toString("utf8");
+    let expected: unknown;
+    try {
+      expected = JSON.parse(text);
+    } catch {
+      throw new ShaderCompilerError("--prebuilt-effects needs a directory with a valid effects.json.");
+    }
+    // Both the native input (including imports) and the portable WGSL come from this build.
+    if (!isDeepStrictEqual(expected, JSON.parse(manifest))) {
+      throw new ShaderCompilerError(
+        `--prebuilt-effects does not match the ${target} target, compiler, sources or binary hashes. ` +
+          `Rebuild the effects on ${host} with this CLI and copy the complete effects directory.`,
+      );
+    }
+  }
+  files.push({ name: "effects.json", data: Buffer.from(manifest) });
+  return { compiled, files, warnings: compiled.flatMap((c) => c.warnings) };
 }
 
 /** An error at the file's `[SkEffect]`. */
@@ -408,14 +537,19 @@ function effectProblem(c: Compiled, message: string): Problem {
 }
 
 /** Compiles `<appRoot>/shaders/*.slang`; the app's shaders directory is an include path too, for shared helpers. */
-export async function compileAppEffects(appRoot: string, compiler: string): Promise<AppEffects> {
+export async function compileAppEffects(
+  appRoot: string,
+  compiler: string,
+  target?: EffectTarget,
+  prebuilt?: string,
+): Promise<AppEffects> {
   const dir = appShadersDir(appRoot);
-  const posix = (file: string) => relative(appRoot, file).split(/[\\/]/).join("/");
-  const { sources, problems } = discover(dir, (file) => `${posix(file)}+wrapper`);
+  const sourceOf = (file: string) => posix(relative(appRoot, file));
+  const { sources, problems } = discover(dir, (file) => `${sourceOf(file)}+wrapper`);
   if (problems.length) throw new EffectsError(problems);
-  const compiled = await compileEffects(compiler, sources, [dir]);
+  const result = await compileEffectBlobs(compiler, sources, [dir], sourceOf, target, prebuilt);
   const seen = new Map<string, string>();
-  for (const c of compiled) {
+  for (const c of result.compiled) {
     const name = c.effect.name;
     if (BUILTIN_EFFECTS.includes(name)) {
       problems.push(effectProblem(c, `[SkEffect("${name}")] shadows a built-in effect; pick another name`));
@@ -429,19 +563,22 @@ export async function compileAppEffects(appRoot: string, compiler: string): Prom
     seen.set(name, c.file);
   }
   if (problems.length) throw new EffectsError(problems);
-  return { compiled, files: effectFiles("user", compiled, posix), warnings: compiled.flatMap((c) => c.warnings) };
+  return result;
 }
 
 /** Write effects.json last. Only prune stale shaders in directories owned by the build. */
-export function writeEffectFiles(dir: string, files: EffectFile[], { prune = true } = {}): void {
+export function writeEffectFiles(dir: string, files: EffectFile[] | AppEffects["files"], { prune = true } = {}): void {
   mkdirSync(dir, { recursive: true });
   if (prune) {
     const keep = new Set(files.map((f) => f.name));
     for (const name of readdirSync(dir)) {
-      if (!keep.has(name) && /\.(hlsl|wgsl|metal)$/.test(name)) rmSync(join(dir, name), { force: true });
+      if (!keep.has(name) && /\.(hlsl|wgsl|metal|dxil|dxbc|metallib)$/.test(name))
+        rmSync(join(dir, name), { force: true });
     }
   }
-  for (const f of files) if (f.name !== "effects.json") writeFileSync(join(dir, f.name), f.text);
+  const write = (f: EffectFile | AppEffects["files"][number]) =>
+    writeFileSync(join(dir, f.name), "text" in f ? f.text : f.data);
+  for (const f of files) if (f.name !== "effects.json") write(f);
   const manifest = files.find((f) => f.name === "effects.json");
-  if (manifest) writeFileSync(join(dir, manifest.name), manifest.text);
+  if (manifest) write(manifest);
 }

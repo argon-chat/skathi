@@ -51,7 +51,6 @@ mod effect_layer_tests;
 mod font_rendering;
 pub mod present_feedback;
 pub mod profiling;
-mod shader_cache;
 mod shader_resources;
 pub(crate) use directx12::{DirectXDevices, DirectXRenderer};
 pub use directx12::{
