@@ -45,6 +45,9 @@ struct ColorVarying {
 #if !defined(SK_METAL)
     nointerpolation float4 tile_clamp : TEXCOORD3;
 #endif
+#if defined(SK_D3D12)
+    nointerpolation uint texel_aligned : TEXCOORD4;
+#endif
 #if defined(SK_SOFT_CLIP)
     float4 clip_distance : TEXCOORD4;
 #endif
@@ -67,6 +70,14 @@ ColorVarying polychrome_sprite_vertex(VertexIndices indices
     output.tile_position = (float2(sprite.tile.bounds.origin) + unit * float2(sprite.tile.bounds.size)) / size;
 #if !defined(SK_METAL)
     output.tile_clamp = tile_clamp(sprite.tile, size);
+#endif
+#if defined(SK_D3D12)
+    TransformationMatrix transform = sprite.transformation;
+    output.texel_aligned = all(sprite.bounds.size == float2(sprite.tile.bounds.size))
+        & all(sprite.bounds.origin == round(sprite.bounds.origin))
+        & all(transform.rotation_scale[0] == float2(1.0, 0.0))
+        & all(transform.rotation_scale[1] == float2(0.0, 1.0))
+        & all(transform.translation == 0.0) ? 1u : 0u;
 #endif
 #if defined(SK_SOFT_CLIP)
     output.clip_distance = clip_distances(position, sprite.content_mask.bounds);
@@ -140,6 +151,12 @@ float4 polychrome_sprite_fragment(ColorVarying input) : SV_Target {
     float4 color;
     if (mode != 0u) {
         color = sample_surface(input.tile_position, sprite.tile, mode);
+#if defined(SK_D3D12)
+    } else if (input.texel_aligned != 0u) {
+        // WARP can round interpolated UVs a filter step away from a texel centre.
+        int2 texel = sprite.tile.bounds.origin + int2(input.position.xy - sprite.bounds.origin);
+        color = atlas_texture.Load(int3(texel, 0));
+#endif
     } else {
 #if defined(SK_METAL)
         float4 limits = tile_clamp(sprite.tile, texture_size());

@@ -4470,6 +4470,68 @@ mod tests {
         Ok(())
     }
 
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a D3D12 adapter"]
+    fn native_aligned_images_preserve_texels_at_different_atlas_offsets() -> Result<()> {
+        let mut renderer = offscreen_dxbc(580, 130)?;
+        let whole = mask(580., 130.);
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(whole.bounds, rgb(0x111111), whole));
+        let tile_size = size(DevicePixels(120), DevicePixels(44));
+        let bytes: Vec<u8> = (0..120 * 44)
+            .flat_map(|i| {
+                let on = i % 120 == 0 || i % 120 == 119 || i < 120 || i >= 43 * 120;
+                if on {
+                    [248, 140, 129, 255]
+                } else {
+                    [0, 0, 0, 0]
+                }
+            })
+            .collect();
+        for index in 0..2 {
+            let key = AtlasKey::Image(RenderImageParams {
+                image_id: ImageId(0x4d52_0220 + index),
+                frame_index: 0,
+            });
+            let tile = renderer
+                .atlas
+                .write_bytes(&key, tile_size, &bytes)?
+                .context("tile was not allocated")?;
+            scene.insert_primitive(PolychromeSprite {
+                order: 0,
+                pad: 0,
+                tile,
+                grayscale: false.into(),
+                opacity: 1.,
+                bounds: bounds(8. + 128. * index as f32, 40., 120., 44.),
+                content_mask: whole,
+                corner_radii: Corners::default(),
+                transformation: TransformationMatrix::unit(),
+                tint: Hsla::transparent_black(),
+                corner_shapes: CornerShapes::default(),
+            });
+        }
+        scene.finish();
+        let image = renderer.render_to_image(&scene, WindowBackgroundAppearance::Opaque)?;
+        for x in 0..120 {
+            for y in 0..44 {
+                let expected = if x == 0 || x == 119 || y == 0 || y == 43 {
+                    [129, 140, 248, 255]
+                } else {
+                    [17, 17, 17, 255]
+                };
+                for left in [8, 136] {
+                    assert_eq!(
+                        image.get_pixel(left + x, 40 + y).0,
+                        expected,
+                        "sprite at {left}, texel ({x}, {y})"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// gpui_wgpu's `a_translated_sprite_draws_its_edges_as_bilinear_over_a_transparent_gutter`.
     #[::core::prelude::v1::test]
     #[ignore = "requires a native D3D12 hardware adapter; run explicitly for renderer qualification"]
