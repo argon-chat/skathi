@@ -73,6 +73,27 @@ On macOS, if a shader hangs, Skathi checks whether Metal can draw again without 
 
 The shader compiler, `redslangc` 0.6.0, now ships with its own DirectX Shader Compiler (DXC). The macOS build is for Apple silicon only.
 
+## A warmer window
+
+Want a night light? Write a [`finalColor`](/guides/final-color/) function in `shaders/render.slang` and it runs on every pixel of the finished window: page, text, images and effects together.
+
+```slang
+float4 finalColor(float4 color, RenderContext ctx)
+{
+    float warmth = saturate(ctx.params[0].x);
+    float3 gain = lerp(float3(1.0), float3(1.0, 0.85, 0.6), warmth);
+    return float4(color.rgb * gain, color.a);
+}
+```
+
+Turn it up from your app with `appWindow.setFinalColorParams()`. Each window keeps its own settings, and `sk dev` swaps the shader while the app is open.
+
+## Shaders arrive ready
+
+`sk build` now compiles your app’s effects ahead of time and packs them with the app, so nothing compiles when the app starts. On macOS, the first frame with effects shows up about a fifth sooner.
+
+The renderer’s own shader is written once in Slang and ships precompiled for every backend. If you embed Skathi, you can [replace it with a set of your own](/embedding/first-embedder/#custom-renderer-shaders).
+
 ## A PIN and a signature
 
 [`crypto.subtle`](/web-platform/subtle-crypto/) can now turn a PIN into an HMAC key and sign a message. The key can stay put, even if a worker does the signing.
