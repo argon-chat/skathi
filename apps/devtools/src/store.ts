@@ -1,4 +1,4 @@
-import { markRaw, reactive } from "vue";
+import { markRaw, nextTick, reactive } from "vue";
 import { Push, devtoolsArgs, listTargets, message, send } from "./wire";
 import { nodeLabel, rowVisible } from "./dump";
 import { searchHit } from "./search";
@@ -296,6 +296,7 @@ export function bestTarget(found?: TargetList | null): Target | null {
 }
 
 let channel: Push | null = null;
+const mark = (globalThis as { __sk_devtools_mark?: (name: string) => void }).__sk_devtools_mark;
 
 export async function attach(target: Target | null): Promise<void> {
   stopCapture();
@@ -310,6 +311,7 @@ export async function attach(target: Target | null): Promise<void> {
   try {
     const pong = await send<PingReply>(target, "ping");
     if (session !== state.session) return;
+    mark?.("connected");
     state.status = "attached";
     state.logCursor = 0;
     note({ kind: "dev", text: `attached to ${target.slot} · pid ${pong.pid} · port ${target.port}` });
@@ -528,11 +530,14 @@ export async function refreshTree(): Promise<void> {
   try {
     const tree = await cmd<TreeNode>("tree", { depth: 14 });
     if (epoch !== inspectionEpoch || target !== state.target || window !== state.window) return;
+    const first = !state.tree;
+    if (first) mark?.("treeReceived");
     state.tree = markRaw(tree);
     state.treeError = "";
     state.seenRev = revision;
     if (!Object.keys(state.expanded).length) expandInitial(tree, 0);
     reindex();
+    if (first && mark) void nextTick(() => mark("treePaint"));
     if (state.elementSearch.trim()) void matchSelector();
   } catch (e) {
     if (epoch === inspectionEpoch && target === state.target) state.treeError = fail(e);

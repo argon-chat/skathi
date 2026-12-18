@@ -23,6 +23,7 @@ const SERIAL = new Set([
   // Feature builds temporarily replace the dev host. Only layer-picture builds the surface example in parallel.
   "aot",
   "devtools-optout",
+  "devtools-startup",
   "embed",
   "gpu-shader",
   "indexeddb-disk",

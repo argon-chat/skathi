@@ -729,6 +729,10 @@ impl Render for Shell {
         let _allocation_scope = crate::heapcount::recording::scope("render", "frame/build");
         perf::render_begin();
         let el = self.render_body(window, cx);
+        #[cfg(sk_devtools)]
+        if inspector::take_tree_paint() {
+            window.defer(cx, |_, _| inspector::mark("treePaint"));
+        }
         window.defer(cx, |window, _| power::note_primary(window));
         #[cfg(target_os = "macos")]
         popout::attach_pending(cx);
@@ -1058,11 +1062,17 @@ pub fn run_standalone_exe() {
 }
 
 fn run_host(standalone: bool) {
+    #[cfg(sk_devtools)]
+    let process_ns = sk_tree::surface::monotonic_ns();
     isolator::run_helper_if_requested();
     #[cfg(sk_aot_kernels)]
     native_aot::kernels::answer_query();
     // The one parse of the command line; consumers never read `std::env::args()`.
     let args = sk_desktop::args::process();
+    #[cfg(sk_devtools)]
+    if args.host.devtools {
+        inspector::start_timing(process_ns, args.host.devtools_open_ns);
+    }
     // `sk build`'s host check: a bare host prints one JSON line and exits. A packaged exe's argv belongs to its app.
     if args.host.host_info && !payload::embedded_present() {
         println!("{}", payload::host_info_json());
@@ -1527,6 +1537,10 @@ fn run_app() {
                 ..Default::default()
             },
             move |window, cx| {
+                #[cfg(sk_devtools)]
+                if devtools_mode {
+                    inspector::mark("windowCreated");
+                }
                 if std::env::var_os("SK_RETAINED_LAYOUT").as_deref() != Some(std::ffi::OsStr::new("0")) {
                     window.vn_enable_retained_layout();
                 }
@@ -1679,10 +1693,11 @@ fn run_app() {
                         }
                         #[cfg(sk_devtools)]
                         if devtools_mode {
-                            if let Err(error) = inspector::boot(rt) {
+                            if let Err(error) = perf::boot_eval("inspector (+mount)", || inspector::boot(rt)) {
                                 startup_error = Some(error);
                                 return;
                             }
+                            inspector::mark("codeReady");
                         } else {
                             boot_mode::boot(rt);
                         }

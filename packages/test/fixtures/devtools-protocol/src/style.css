@@ -1,0 +1,23 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  gap: 8px;
+}
+.tile {
+  width: 140px;
+  height: 48px;
+  background: #3a6df0;
+  --shading: frost(0.5, 10px);
+}
+input {
+  width: 200px;
+  height: 36px;
+}
+.scroll {
+  height: 80px;
+  overflow: auto;
+}
+.content {
+  height: 240px;
+}

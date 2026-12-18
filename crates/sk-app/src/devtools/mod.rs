@@ -393,6 +393,7 @@ impl sk_runtime::app_devtools::DevtoolsHost for AppDevtools {
 
     // Same entry point as the key (debounce, raise-existing), so a menu item and F12 agree.
     fn open(&self) -> Result<bool, String> {
+        let open_ns = sk_tree::surface::monotonic_ns();
         if !enabled() {
             return Err(
                 "the devtools are disabled in this process — call appDevtools.enable() first"
@@ -400,7 +401,7 @@ impl sk_runtime::app_devtools::DevtoolsHost for AppDevtools {
             );
         }
         let window = crate::main_window_id();
-        sk_runtime::with_app(|cx| crate::inspector::open_for_window(window, cx))
+        sk_runtime::with_app(|cx| crate::inspector::open_for_window(window, open_ns, cx))
             .map(|()| true)
             .ok_or_else(|| "appDevtools.open(): called outside a published phase".into())
     }
@@ -3173,7 +3174,7 @@ fn perf_data() -> Json {
         .map(|f| Json::n(f64::from(*f)))
         .collect();
     let share = |flag: u8| Json::n(f64::from((snap.share(flag) * 1000.0).round() / 1000.0));
-    Json::obj(vec![
+    let mut fields = vec![
         ("frames", Json::n(snap.frames as f64)),
         ("processReplies", Json::n(snap.process.count as f64)),
         ("processReplyFrames", Json::n(snap.process.frames as f64)),
@@ -3251,7 +3252,11 @@ fn perf_data() -> Json {
         ),
         ("windows", Json::n(window_ids().len() as f64)),
         ("phases", Json::Bool(sk_tree::perf::env_enabled())),
-    ])
+    ];
+    if let Some(timing) = crate::inspector::timing() {
+        fields.push(("inspectorMs", timing));
+    }
+    Json::obj(fields)
 }
 
 pub(crate) fn perf_json() -> String {

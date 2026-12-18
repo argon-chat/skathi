@@ -28,6 +28,7 @@ pub struct HostFlags {
     pub target: Option<String>,
     pub window: Option<String>,
     pub parent: Option<String>,
+    pub devtools_open_ns: Option<u64>,
     /// `--sk-dist <slot>`: the dev dist slot; a browser-started process has no `SK_DIST`.
     pub sk_dist: Option<String>,
     /// `--sk-unregister-protocols`: remove this app's protocol keys and exit.
@@ -47,7 +48,13 @@ pub struct Args {
     pub ignored: Vec<String>,
 }
 
-const VALUE_FLAGS: &[&str] = &["--target", "--window", "--parent", "--sk-dist"];
+const VALUE_FLAGS: &[&str] = &[
+    "--target",
+    "--window",
+    "--parent",
+    "--devtools-open-ns",
+    "--sk-dist",
+];
 const BARE_FLAGS: &[&str] = &["--devtools", "--sk-unregister-protocols", "--sk-host-info"];
 
 fn is_host_flag(a: &str) -> bool {
@@ -113,6 +120,7 @@ pub fn parse(argv: &[String], raw: Option<&str>) -> Args {
             "--target" => out.host.target = value,
             "--window" => out.host.window = value,
             "--parent" => out.host.parent = value,
+            "--devtools-open-ns" => out.host.devtools_open_ns = value.and_then(|v| v.parse().ok()),
             "--sk-dist" => out.host.sk_dist = value,
             "--sk-unregister-protocols" => out.host.unregister_protocols = true,
             "--sk-host-info" => out.host.host_info = true,
@@ -429,6 +437,8 @@ mod tests {
                 "C:\\slot",
                 "--parent",
                 "42",
+                "--devtools-open-ns",
+                "12345678901234567",
                 "--window",
                 "7",
             ]),
@@ -437,6 +447,7 @@ mod tests {
         assert!(a.host.devtools);
         assert_eq!(a.host.target.as_deref(), Some("C:\\slot"));
         assert_eq!(a.host.parent.as_deref(), Some("42"));
+        assert_eq!(a.host.devtools_open_ns, Some(12345678901234567));
         assert_eq!(a.host.window.as_deref(), Some("7"));
         assert!(a.app_args.is_empty());
     }

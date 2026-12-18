@@ -11,6 +11,83 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::App;
 use sk_runtime::JsRuntime;
+use sk_tree::surface::monotonic_ns;
+
+use crate::json::Json;
+
+struct Timing {
+    origin_ns: u64,
+    marks: Vec<(&'static str, f64)>,
+}
+
+thread_local! {
+    static TIMING: std::cell::RefCell<Option<Timing>> = const { std::cell::RefCell::new(None) };
+    static TREE_PAINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn print_timing() -> bool {
+    std::env::var_os("SK_DEVTOOLS_TIMING").as_deref() == Some(OsStr::new("1"))
+}
+
+pub fn start_timing(process_ns: u64, open_ns: Option<u64>) {
+    let origin_ns = open_ns.filter(|&t| t <= process_ns).unwrap_or(process_ns);
+    TIMING.with(|t| {
+        *t.borrow_mut() = Some(Timing {
+            origin_ns,
+            marks: Vec::new(),
+        });
+    });
+    mark_at("processStart", process_ns);
+}
+
+fn mark_at(name: &'static str, ns: u64) {
+    TIMING.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(t) = t.as_mut() else { return };
+        if t.marks.iter().any(|&(key, _)| key == name) {
+            return;
+        }
+        let ms = ns.saturating_sub(t.origin_ns) as f64 / 1_000_000.0;
+        t.marks.push((name, ms));
+        if print_timing() {
+            eprintln!("[devtools] {name} {ms:.3} ms");
+        }
+    });
+}
+
+pub fn mark(name: &'static str) {
+    mark_at(name, monotonic_ns());
+}
+
+pub fn timing() -> Option<Json> {
+    TIMING.with(|t| {
+        let t = t.borrow();
+        Some(Json::obj(
+            t.as_ref()?
+                .marks
+                .iter()
+                .map(|&(k, ms)| (k, Json::n(ms)))
+                .collect(),
+        ))
+    })
+}
+
+pub fn take_tree_paint() -> bool {
+    TREE_PAINT.replace(false)
+}
+
+sk_runtime::host_fn!(fn sk_devtools_mark(g, args) {
+    // SAFETY: the argument belongs to this callback's live JS global.
+    let name = unsafe { sk_runtime::redjs::webapi::util::read_string(g, args.arg(0).0) };
+    match name.as_deref() {
+        Some("connected") => mark("connected"),
+        Some("treeReceived") => mark("treeReceived"),
+        // Vue has patched the rows. The shell timestamps the end of the ensuing draw.
+        Some("treePaint") => TREE_PAINT.set(true),
+        _ => {}
+    }
+    sk_runtime::redjs::api::Value::undefined().0
+});
 
 const INSPECTOR_JS_DEFLATE: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/devtools/app.prod.js.deflate"));
@@ -82,6 +159,7 @@ pub(crate) fn engine_without_native(
 }
 
 pub fn boot(rt: &JsRuntime) -> Result<(), String> {
+    rt.register("__sk_devtools_mark", 1, sk_devtools_mark as *const _);
     let mode = mode();
     let args = crate::json::Json::obj(vec![
         (
@@ -187,8 +265,9 @@ pub fn install_hotkey(cx: &mut App) {
         if !is_f12(&event.keystroke) {
             return;
         }
+        let open_ns = monotonic_ns();
         let id = window.window_handle().window_id().as_u64();
-        open_for_window(Some(id), cx);
+        open_for_window(Some(id), open_ns, cx);
     });
     std::mem::forget(sub);
 }
@@ -201,7 +280,7 @@ fn is_f12(k: &gpui::Keystroke) -> bool {
         && !k.modifiers.shift
 }
 
-pub fn open_for_window(window: Option<u64>, cx: &mut App) {
+pub fn open_for_window(window: Option<u64>, open_ns: u64, cx: &mut App) {
     let now = std::time::Instant::now();
     let repeat = LAST_F12.with(|c| match c.get() {
         Some((w, at)) if w == window && now.duration_since(at) < F12_DEBOUNCE => true,
@@ -244,7 +323,7 @@ pub fn open_for_window(window: Option<u64>, cx: &mut App) {
         sk_tree::log::record("dev", format!("[devtools] {msg}"));
         return;
     }
-    match spawn(window) {
+    match spawn(window, open_ns) {
         Ok(pid) => {
             let msg = format!(
                 "F12: opened the inspector (pid {pid}) on window {} — it did not take focus",
@@ -344,7 +423,7 @@ fn allow_foreground(pid: u32) {
     let _ = pid;
 }
 
-fn spawn(window: Option<u64>) -> Result<u32, String> {
+fn spawn(window: Option<u64>, open_ns: u64) -> Result<u32, String> {
     // The inspector is this host exe started again in `--devtools` mode; an embedded Skathi uses
     // the sk-app.exe the embedder named.
     let exe = if crate::embed::active() {
@@ -362,6 +441,8 @@ fn spawn(window: Option<u64>) -> Result<u32, String> {
 
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("--devtools")
+        .arg("--devtools-open-ns")
+        .arg(open_ns.to_string())
         .arg("--target")
         .arg(&target)
         .arg("--parent")
@@ -381,7 +462,9 @@ fn spawn(window: Option<u64>) -> Result<u32, String> {
     }
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
-    cmd.stderr(std::process::Stdio::null());
+    if !print_timing() {
+        cmd.stderr(std::process::Stdio::null());
+    }
 
     let proc = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
     let pid = proc.id();
@@ -477,5 +560,25 @@ fn parent_alive(slot: &Path, expect_pid: Option<u32>) -> bool {
 pub fn poll_frame(cx: &mut App) {
     if PARENT_GONE.load(Ordering::Relaxed) {
         cx.quit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspector_marks_use_the_first_sample_and_a_shared_origin() {
+        assert!(timing().is_none());
+        start_timing(11_500_000, Some(10_000_000));
+        mark_at("connected", 14_000_000);
+        mark_at("connected", 18_000_000);
+        let marks = timing().unwrap();
+        assert_eq!(marks.get("processStart"), Some(&Json::n(1.5)));
+        assert_eq!(marks.get("connected"), Some(&Json::n(4.0)));
+        assert_eq!(marks.get("treePaint"), None);
+
+        start_timing(11_500_000, None);
+        assert_eq!(timing().unwrap().get("processStart"), Some(&Json::n(0.0)));
     }
 }

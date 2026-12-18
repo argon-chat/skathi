@@ -10,6 +10,7 @@ scripts/aot/toolchain.lock.json
 crates/sk-app/src/prelude.js
 crates/sk-app/src/window.prelude.js
 crates/sk-app/src/isolate.prelude.js
+packages/test/golden/devtools/
 crates/sk-effects/generated/
 crates/sk-render-shaders/generated/
 apps/shadcn/tailwind.config.ts

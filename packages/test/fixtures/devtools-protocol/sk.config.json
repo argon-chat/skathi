@@ -1,0 +1,10 @@
+{
+  "name": "sk-test-devtools-protocol",
+  "window": {
+    "title": "DevTools protocol",
+    "width": 480,
+    "height": 360,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

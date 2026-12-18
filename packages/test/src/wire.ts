@@ -114,6 +114,12 @@ export class Wire {
 
   /** One command, one reply. */
   async send(cmd: string, args: Record<string, unknown> = {}, timeoutMs?: number): Promise<any> {
+    const reply = await this.request(cmd, args, timeoutMs);
+    if (!reply.ok) throw new SkCommandError(cmd, reply.error ?? "unknown error");
+    return reply.data;
+  }
+
+  async request(cmd: string, args: Record<string, unknown> = {}, timeoutMs?: number): Promise<Reply> {
     if (this.#closed) throw new Error(`sk ${cmd}: the app has been closed`);
     const ms = timeoutMs ?? this.defaultTimeoutMs;
     const socket = await this.#connect();
@@ -133,14 +139,11 @@ export class Wire {
       socket.write(JSON.stringify({ token: this.handshake.token, cmd, ...args }) + "\n");
     });
 
-    let reply: Reply;
     try {
-      reply = JSON.parse(line);
+      return JSON.parse(line) as Reply;
     } catch {
       throw new Error(`${label}: the host sent something that is not JSON: ${line.slice(0, 400)}`);
     }
-    if (!reply.ok) throw new SkCommandError(cmd, reply.error ?? "unknown error");
-    return reply.data;
   }
 }
 

@@ -170,6 +170,14 @@ export interface PerfReply {
   uptimeMs: number;
   /** `null` before the first frame happened. */
   bootMs: number | null;
+  inspectorMs?: {
+    processStart: number;
+    windowCreated: number;
+    codeReady: number;
+    connected?: number;
+    treeReceived?: number;
+    treePaint?: number;
+  };
   avgMs: number;
   p50Ms: number;
   p95Ms: number;
