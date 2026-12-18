@@ -85,9 +85,10 @@ struct AppWarm {
     fragments: Vec<Weak<AppFragment>>,
 }
 
-fn module_name(module: ShaderModule) -> &'static str {
-    match module {
+fn module_stages(module: ShaderModule) -> (&'static str, &'static str) {
+    let name = match module {
         ShaderModule::Quad => "quad",
+        ShaderModule::SolidQuad => return ("quad", "solid_quad"),
         ShaderModule::Shadow => "shadow",
         ShaderModule::BlurDownsample => "blur_downsample",
         ShaderModule::BlurUpsample => "blur_upsample",
@@ -98,10 +99,12 @@ fn module_name(module: ShaderModule) -> &'static str {
         ShaderModule::SubpixelSprite => "subpixel_sprite",
         ShaderModule::PolychromeSprite => "polychrome_sprite",
         ShaderModule::VnLayer => "vn_layer",
+        ShaderModule::ClipLayer => return ("vn_layer", "clip_layer"),
         ShaderModule::VnUnderlay => "vn_underlay",
         ShaderModule::BackdropLinear => "backdrop_linear",
-        ShaderModule::Effect(effect) => gpui::effect_id::NAMES[effect as usize],
-    }
+        ShaderModule::Effect(effect) => return ("effect", gpui::effect_id::NAMES[effect as usize]),
+    };
+    (name, name)
 }
 
 #[derive(Clone)]
@@ -174,18 +177,16 @@ impl Programs {
     }
 
     fn module(&self, module: ShaderModule) -> Result<(&[u8], &[u8])> {
-        if let ShaderModule::Effect(effect) = module {
-            Ok((
-                self.stage("effect_vertex")?,
-                self.stage(gpui::effect_id::FRAGMENTS[effect as usize])?,
-            ))
-        } else {
-            self.program(module_name(module))
-        }
+        let (vertex, fragment) = module_stages(module);
+        Ok((
+            self.stage(&format!("{vertex}_vertex"))?,
+            self.stage(&format!("{fragment}_fragment"))?,
+        ))
     }
 }
 
 pub(super) struct Pipelines {
+    pub(super) specialize: bool,
     programs: Programs,
     pub root_signature: ID3D12RootSignature,
     device: ID3D12Device,
@@ -233,10 +234,15 @@ impl Pipelines {
         shaders: &gpui::RenderShaderSet,
         variant: gpui::RenderShaderVariant,
     ) -> Result<Vec<f64>> {
-        let name = module_name(module);
-        let (vertex, fragment) = shaders
-            .stages(variant, name)
-            .with_context(|| format!("missing {variant:?} {name} shaders"))?;
+        // The fixture must draw with the exact pipeline being measured.
+        self.specialize = false;
+        let (vs, ps) = module_stages(module);
+        let vertex = shaders
+            .module(variant, &format!("{vs}_vertex"))
+            .context("missing vertex shader")?;
+        let fragment = shaders
+            .module(variant, &format!("{ps}_fragment"))
+            .context("missing fragment shader")?;
         let key = PipelineKey {
             kind: PipelineKind::Primitive(module),
             format,
@@ -327,6 +333,8 @@ impl Pipelines {
             check(PipelineKind::Primitive(module), sdr)?;
         }
         check(PipelineKind::Primitive(ShaderModule::VnUnderlay), sdr)?;
+        check(PipelineKind::Primitive(ShaderModule::SolidQuad), sdr)?;
+        check(PipelineKind::Primitive(ShaderModule::ClipLayer), sdr)?;
         check(PipelineKind::Primitive(ShaderModule::BackdropLinear), hdr)?;
         check(PipelineKind::Punch, sdr)?;
         check(PipelineKind::Content, sdr)?;
@@ -344,6 +352,7 @@ impl Pipelines {
     pub fn new(gpu: &super::device::Device) -> Result<Self> {
         let device = &gpu.device;
         Ok(Self {
+            specialize: gpu.software,
             programs: Programs::new(gpu),
             root_signature: create_root_signature(device)?,
             device: device.clone(),
@@ -933,7 +942,7 @@ fn module_blend(module: ShaderModule) -> Blend {
         | ShaderModule::BlurUpsample
         | ShaderModule::BlurRect
         | ShaderModule::BackdropLinear => Blend::Replace,
-        ShaderModule::VnLayer => Blend::Premultiplied,
+        ShaderModule::VnLayer | ShaderModule::ClipLayer => Blend::Premultiplied,
         ShaderModule::VnUnderlay => Blend::DestinationOver,
         ShaderModule::SubpixelSprite => Blend::Subpixel,
         ShaderModule::Effect(effect) if effect.needs_backdrop() => Blend::Replace,

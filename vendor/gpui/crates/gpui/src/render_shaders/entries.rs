@@ -8,6 +8,7 @@ pub const FRAGMENTS: [&str; 3] = ["frost_fragment", "noise_fragment", "glow_frag
 pub(super) const HLSL: &[&str] = &[
     "quad_vertex",
     "quad_fragment",
+    "solid_quad_fragment",
     "shadow_vertex",
     "shadow_fragment",
     "underline_vertex",
@@ -35,6 +36,7 @@ pub(super) const HLSL: &[&str] = &[
     "blur_rect_fragment",
     "vn_layer_vertex",
     "vn_layer_fragment",
+    "clip_layer_fragment",
     "vn_underlay_vertex",
     "vn_underlay_fragment",
     "frost_fragment",
