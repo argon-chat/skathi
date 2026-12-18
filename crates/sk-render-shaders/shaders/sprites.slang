@@ -29,6 +29,9 @@ float2 vertex_atlas_size() {
 #if defined(SK_STRUCTURED_INSTANCES)
 [[vk::binding(1, 0)]] StructuredBuffer<PolychromeSprite> sprites : register(t1);
 
+#if defined(SK_METAL)
+[ForceInline]
+#endif
 PolychromeSprite load_polychrome_sprite(uint index) {
     return sprites[index];
 }
@@ -39,7 +42,9 @@ struct ColorVarying {
     nointerpolation uint sprite_id : TEXCOORD0;
     float2 tile_position : TEXCOORD1;
     float2 local_position : TEXCOORD2;
+#if !defined(SK_METAL)
     nointerpolation float4 tile_clamp : TEXCOORD3;
+#endif
 #if defined(SK_SOFT_CLIP)
     float4 clip_distance : TEXCOORD4;
 #endif
@@ -60,7 +65,9 @@ ColorVarying polychrome_sprite_vertex(VertexIndices indices
     float2 position = transform_position(output.local_position, sprite.transformation);
     output.position = device_position(position);
     output.tile_position = (float2(sprite.tile.bounds.origin) + unit * float2(sprite.tile.bounds.size)) / size;
+#if !defined(SK_METAL)
     output.tile_clamp = tile_clamp(sprite.tile, size);
+#endif
 #if defined(SK_SOFT_CLIP)
     output.clip_distance = clip_distances(position, sprite.content_mask.bounds);
 #else
@@ -134,7 +141,12 @@ float4 polychrome_sprite_fragment(ColorVarying input) : SV_Target {
     if (mode != 0u) {
         color = sample_surface(input.tile_position, sprite.tile, mode);
     } else {
-        color = sample_atlas(atlas_texture, clamp(input.tile_position, input.tile_clamp.xy, input.tile_clamp.zw));
+#if defined(SK_METAL)
+        float4 limits = tile_clamp(sprite.tile, texture_size());
+#else
+        float4 limits = input.tile_clamp;
+#endif
+        color = sample_atlas(atlas_texture, clamp(input.tile_position, limits.xy, limits.zw));
     }
     color = encode_sampled_texel(color, sprite.pad);
     if (sprite.tint.a > 0.0) {
@@ -164,6 +176,9 @@ typedef MonochromeSprite Glyph;
 #if defined(SK_STRUCTURED_INSTANCES)
 [[vk::binding(1, 0)]] StructuredBuffer<Glyph> sprites : register(t1);
 
+#if defined(SK_METAL)
+[ForceInline]
+#endif
 Glyph LOAD_GLYPH(uint index) {
     return sprites[index];
 }
@@ -173,6 +188,11 @@ struct GlyphVarying {
     float4 position : SV_Position;
     float2 tile_position : TEXCOORD0;
     nointerpolation float4 color : TEXCOORD1;
+#if defined(SK_METAL)
+    // Metal already binds sprites in the fragment stage, so the mask and tile need no varyings.
+    float4 clip_distance : TEXCOORD2;
+    nointerpolation uint sprite_id : TEXCOORD3;
+#else
     nointerpolation float4 tile_clamp : TEXCOORD2;
 #if defined(SK_SOFT_CLIP)
     float4 clip_distance : TEXCOORD3;
@@ -181,6 +201,7 @@ struct GlyphVarying {
     nointerpolation float4 mask_radii : TEXCOORD5;
     nointerpolation uint4 mask_shapes : TEXCOORD6;
     nointerpolation uint coverage_mode : TEXCOORD7;
+#endif
 };
 
 [shader("vertex")]
@@ -189,7 +210,8 @@ GlyphVarying GLYPH_VERTEX(VertexIndices indices
     , out float4 clip_distance : SV_ClipDistance
 #endif
 ) {
-    Glyph sprite = LOAD_GLYPH(instance_index(indices));
+    uint sprite_id = instance_index(indices);
+    Glyph sprite = LOAD_GLYPH(sprite_id);
     TransformationMatrix transform = sprite.transformation;
     bool untransformed = all(transform.rotation_scale[0] == float2(1.0, 0.0))
         & all(transform.rotation_scale[1] == float2(0.0, 1.0))
@@ -209,12 +231,18 @@ GlyphVarying GLYPH_VERTEX(VertexIndices indices
     GlyphVarying output;
     output.position = device_position(position);
     output.tile_position = (float2(sprite.tile.bounds.origin) - gutter + unit * (tile_size + 2.0 * gutter)) / size;
+#if !defined(SK_METAL)
     output.tile_clamp = tile_clamp(sprite.tile, size);
+#endif
     output.color = hsla_to_rgba(sprite.color);
+#if defined(SK_METAL)
+    output.sprite_id = sprite_id;
+#else
     pack_mask(sprite.content_mask, output.mask_bounds, output.mask_radii, output.mask_shapes);
     output.coverage_mode = sprite.pad == 1u ? 2u : 0u;
 #if defined(SK_MONOCHROME_SPRITE)
     if (sprite.raw_coverage != 0u) output.coverage_mode = 1u;
+#endif
 #endif
 #if defined(SK_SOFT_CLIP)
     output.clip_distance = clip_distances(position, sprite.content_mask.bounds);
@@ -224,6 +252,7 @@ GlyphVarying GLYPH_VERTEX(VertexIndices indices
     return output;
 }
 
+#if !defined(SK_METAL)
 float glyph_mask(GlyphVarying input) {
     return flat_mask_coverage(input.position.xy, input.mask_bounds, input.mask_radii, input.mask_shapes);
 }
@@ -239,7 +268,6 @@ float4 glyph_sample(GlyphVarying input) {
     return sample_atlas(atlas_texture, uv) * (fade.x * fade.y);
 }
 
-#if !defined(SK_METAL)
 // Adapted from Microsoft Terminal's dwrite.hlsl, copyright Microsoft Corporation, MIT.
 float3 correct_glyph(float3 coverage, float3 color, uint mode) {
     color = saturate(color);
@@ -295,14 +323,20 @@ float4 monochrome_sprite_fragment(GlyphVarying input) : SV_Target {
 #endif
 #if defined(SK_METAL)
     // CoreGraphics already dilates the glyph when rasterizing into the alpha atlas.
-    float coverage = glyph_sample(input).a;
+    Glyph sprite = LOAD_GLYPH(input.sprite_id);
+    float2 size = texture_size();
+    float4 limits = tile_clamp(sprite.tile, size);
+    float2 uv = clamp(input.tile_position, limits.xy, limits.zw);
+    float2 fade = saturate(1.0 - abs(input.tile_position - uv) * size);
+    float coverage = sample_atlas(atlas_texture, uv).a * (fade.x * fade.y);
+    return blend_color(input.color, coverage * content_mask_coverage(input.position.xy, sprite.content_mask));
 #else
     float coverage = glyph_sample(input).r;
     if (input.coverage_mode != 1u) {
         coverage = correct_glyph(float3(coverage), input.color.rgb, input.coverage_mode).r;
     }
-#endif
     return blend_color(input.color, coverage * glyph_mask(input));
+#endif
 }
 #endif
 #endif
