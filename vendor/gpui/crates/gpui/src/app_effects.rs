@@ -3,86 +3,87 @@
 //! effects the same way: `effect_id::COUNT + index`, in manifest order.
 
 use std::{
-    path::PathBuf,
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-use anyhow::bail;
+use anyhow::{Context as _, bail};
 use parking_lot::{Condvar, Mutex};
 
 /// Names a directory of compiled app effects (`effects.json` and the shaders beside it).
 /// A developer override: it wins over what the host installs with [`set_app_effects`].
 pub const APP_EFFECTS_DIR_ENV: &str = "SK_EFFECTS_DIR";
 
-/// The `effects.json` layout this build understands.
-pub const APP_EFFECTS_SCHEMA: u32 = 17;
+/// App effect bundles contain portable WGSL and native fragment libraries for their target.
+pub const APP_EFFECTS_SCHEMA: u32 = 18;
 
-/// Older schemas share the same instance layout.
+/// Older parameter schemas remain readable by the CSS registry.
 pub fn supports_effects_schema(schema: u32) -> bool {
     matches!(schema, 14..=APP_EFFECTS_SCHEMA)
 }
 
-/// One generated shader of an [`AppEffect`].
+/// One file named by an app effect manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AppEffectSource {
-    /// `effects.json` names no file for this target.
+pub enum AppEffectSource<T = String> {
+    /// No file for this backend.
     Unlisted,
-    /// `effects.json` names a file the app's effects do not carry.
+    /// The manifest refers to an absent file.
     Missing(String),
-    /// The file and its text.
+    /// A resolved shader.
     Present {
-        /// As `effects.json` names it.
+        /// The name in the manifest.
         file: String,
-        /// The generated source.
-        text: String,
+        /// WGSL text or native bytecode.
+        data: T,
     },
 }
 
-impl AppEffectSource {
-    /// The file name and its text; `language` names the target in the error.
-    pub fn get(&self, language: &str) -> anyhow::Result<(&str, &str)> {
+/// A native fragment shader shared by the window and its pipeline workers.
+pub type AppEffectBlob = AppEffectSource<Arc<[u8]>>;
+
+impl<T> AppEffectSource<T> {
+    /// The file name and its contents.
+    pub fn get(&self, format: &str) -> anyhow::Result<(&str, &T)> {
         match self {
-            AppEffectSource::Unlisted => {
-                bail!("effects.json lists no {language} for it; rebuild the app with sk build")
-            }
-            AppEffectSource::Missing(file) => bail!("the app's effects have no {file}"),
-            AppEffectSource::Present { file, text } => Ok((file, text)),
+            Self::Unlisted => bail!("effects.json lists no {format} shader"),
+            Self::Missing(file) => bail!("missing {format} shader {file}"),
+            Self::Present { file, data } => Ok((file, data)),
         }
     }
 }
 
-/// One app effect as far as a renderer is concerned; parameter names, defaults and ranges belong
-/// to the CSS layer.
+/// One app effect as far as a renderer is concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppEffect {
     /// The CSS function name.
     pub name: String,
-    /// Decides the blend state and whether the renderer breaks the pass for a snapshot.
+    /// Decides the blend state and whether to break the pass for a snapshot.
     pub needs_backdrop: bool,
     /// The fragment stage binds a separate SkColors buffer.
     pub colors: bool,
-    /// Whether it draws its element's painting (`[SkContent]`), and nothing without it.
+    /// Whether it draws its element's painting.
     pub content: bool,
-    /// Whether it keeps a history (`[SkHistory]`), which a second pipeline
-    /// steps: blending off, a 16-bit float target.
+    /// Whether a second pipeline steps its history.
     pub history: bool,
-    /// For DirectX.
-    pub hlsl: AppEffectSource,
-    /// For wgpu.
+    /// Direct3D shader model 6.0.
+    pub dxil: AppEffectBlob,
+    /// Direct3D shader model 5.1.
+    pub dxbc: AppEffectBlob,
+    /// The wgpu fragment module.
     pub wgsl: AppEffectSource,
-    /// For Metal.
-    pub metal: AppEffectSource,
+    /// The Metal library for this platform.
+    pub metallib: AppEffectBlob,
 }
 
-/// An app's effects: its `effects.json` and the generated shaders it names.
+/// An app's effects and the parameter schemas used by the CSS registry.
 #[derive(Debug)]
 pub struct AppEffects {
     /// Where they came from, for messages.
     pub origin: String,
-    /// The `effects.json` text.
+    /// The effects.json text.
     pub manifest: String,
     effects: Vec<AppEffect>,
 }
@@ -90,6 +91,7 @@ pub struct AppEffects {
 #[derive(serde::Deserialize)]
 struct RawManifest {
     schema: u32,
+    target: Option<String>,
     effects: Vec<RawEffect>,
 }
 
@@ -109,54 +111,142 @@ struct RawEffect {
     content: bool,
     #[serde(default)]
     history: bool,
-    #[serde(default)]
-    hlsl: Option<String>,
-    #[serde(default)]
+    dxil: Option<String>,
+    dxbc: Option<String>,
     wgsl: Option<String>,
-    #[serde(default)]
-    metal: Option<String>,
+    metallib: Option<String>,
+    #[serde(default, rename = "generatedSha256")]
+    hashes: HashMap<String, String>,
+}
+
+impl AppEffect {
+    fn validate(&self, variant: crate::RenderShaderVariant) -> anyhow::Result<()> {
+        use crate::RenderShaderVariant::*;
+        let (file, text) = self.wgsl.get("WGSL")?;
+        anyhow::ensure!(!text.trim().is_empty(), "empty WGSL module {file}");
+        match variant {
+            Dxil | Dxbc => {
+                for (variant, (file, bytes)) in [
+                    (Dxil, self.dxil.get("DXIL")?),
+                    (Dxbc, self.dxbc.get("DXBC")?),
+                ] {
+                    crate::render_shaders::check_d3d(bytes, variant, "effect_fragment")
+                        .with_context(|| format!("invalid fragment shader {file}"))?;
+                }
+            }
+            Macos | Ios | Simulator => {
+                let (file, bytes) = self.metallib.get("metallib")?;
+                anyhow::ensure!(bytes.starts_with(b"MTLB"), "invalid Metal library {file}");
+            }
+            Storage | Webgl => {}
+        }
+        Ok(())
+    }
 }
 
 impl AppEffects {
-    /// `files` maps the names `manifest` gives the generated shaders to their source.
+    /// Resolves an in-memory manifest. A renderer may supply just the formats it uses.
     pub fn new(
         origin: impl Into<String>,
         manifest: impl Into<String>,
-        files: impl IntoIterator<Item = (String, String)>,
+        files: impl IntoIterator<Item = (String, Vec<u8>)>,
     ) -> Result<Self, String> {
-        let origin = origin.into();
-        let manifest = manifest.into();
+        let files: HashMap<_, _> = files.into_iter().collect();
+        Self::load(origin.into(), manifest.into(), None, |name| {
+            Ok(files.get(name).map(|data| Arc::from(data.as_slice())))
+        })
+    }
+
+    fn load(
+        origin: String,
+        manifest: String,
+        host: Option<crate::RenderShaderVariant>,
+        mut read: impl FnMut(&str) -> Result<Option<Arc<[u8]>>, String>,
+    ) -> Result<Self, String> {
+        use sha2::{Digest, Sha256};
         let raw: RawManifest = serde_json::from_str(&manifest)
             .map_err(|e| format!("{origin}: effects.json is not readable ({e})"))?;
-        if !supports_effects_schema(raw.schema) {
+        if raw.schema != APP_EFFECTS_SCHEMA {
             return Err(format!(
-                "{origin}: effects.json is schema {} but this build understands \
-                 {APP_EFFECTS_SCHEMA} — rebuild the app with the sk that matches this host",
+                "{origin}: effects.json uses schema {}. This host needs precompiled effects \
+                 (schema {APP_EFFECTS_SCHEMA}). Rebuild the app with the matching version of `sk build`.",
                 raw.schema
             ));
         }
-        let files: std::collections::HashMap<String, String> = files.into_iter().collect();
-        let source = |file: Option<String>| match file {
-            None => AppEffectSource::Unlisted,
-            Some(file) => match files.get(&file).cloned() {
-                Some(text) => AppEffectSource::Present { file, text },
-                None => AppEffectSource::Missing(file),
-            },
-        };
-        let effects = raw
-            .effects
-            .into_iter()
-            .map(|effect| AppEffect {
-                hlsl: source(effect.hlsl),
-                wgsl: source(effect.wgsl),
-                metal: source(effect.metal),
-                needs_backdrop: effect.backdrop,
-                colors: effect.params.iter().any(|p| p.kind == "colors"),
-                content: effect.content,
-                history: effect.history,
-                name: effect.name,
-            })
-            .collect();
+        if let Some(variant) = host
+            && !raw.effects.is_empty()
+        {
+            use crate::RenderShaderVariant::*;
+            let target = raw.target.as_deref().ok_or_else(|| {
+                format!("{origin}: effects.json has no target. Rebuild the app with `sk build`.")
+            })?;
+            let compatible = match variant {
+                Dxil | Dxbc => target == "windows",
+                Macos => target == "macos",
+                Ios => target == "ios",
+                Simulator => target == "simulator",
+                Storage | Webgl => {
+                    matches!(target, "wgpu" | "windows" | "macos" | "ios" | "simulator")
+                }
+            };
+            if !compatible {
+                return Err(format!(
+                    "{origin}: effects are for {target}. Rebuild the app for this platform with `sk build`."
+                ));
+            }
+        }
+        let mut effects = Vec::with_capacity(raw.effects.len());
+        for raw in raw.effects {
+            let mut file = |name: Option<String>, format: &str| -> Result<AppEffectBlob, String> {
+                let Some(file) = name else {
+                    return Ok(AppEffectSource::Unlisted);
+                };
+                let Some(data) = read(&file)? else {
+                    return Ok(AppEffectSource::Missing(file));
+                };
+                if host.is_some() || raw.hashes.contains_key(format) {
+                    let actual = format!("{:x}", Sha256::digest(&data));
+                    if raw.hashes.get(format) != Some(&actual) {
+                        return Err(format!(
+                            "{origin}: {file} does not match effects.json. Rebuild the app with `sk build`."
+                        ));
+                    }
+                }
+                Ok(AppEffectSource::Present { file, data })
+            };
+            let wgsl = match file(raw.wgsl, "wgsl")? {
+                AppEffectSource::Present { file, data } => {
+                    let text = std::str::from_utf8(&data)
+                        .map_err(|_|format!("{origin}: {file} is not valid WGSL text. Rebuild the app with `sk build`."))?;
+                    AppEffectSource::Present {
+                        file,
+                        data: text.to_owned(),
+                    }
+                }
+                AppEffectSource::Unlisted => AppEffectSource::Unlisted,
+                AppEffectSource::Missing(name) => AppEffectSource::Missing(name),
+            };
+            let effect = AppEffect {
+                dxil: file(raw.dxil, "dxil")?,
+                dxbc: file(raw.dxbc, "dxbc")?,
+                metallib: file(raw.metallib, "metallib")?,
+                wgsl,
+                needs_backdrop: raw.backdrop,
+                colors: raw.params.iter().any(|p| p.kind == "colors"),
+                content: raw.content,
+                history: raw.history,
+                name: raw.name,
+            };
+            if let Some(variant) = host {
+                effect.validate(variant).map_err(|error| {
+                    format!(
+                        "{origin}: effect {}: {error:#}. Rebuild the app with `sk build`.",
+                        effect.name
+                    )
+                })?;
+            }
+            effects.push(effect);
+        }
         Ok(Self {
             origin,
             manifest,
@@ -164,29 +254,53 @@ impl AppEffects {
         })
     }
 
-    /// `<dir>/effects.json` and the `.hlsl`, `.wgsl` and `.metal` files beside it.
+    /// Reads the effect entries in an app payload before the first window opens.
+    pub fn from_payload(files: &[(&str, &[u8])]) -> Result<Option<Self>, String> {
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let files: HashMap<_, _> = files.iter().copied().collect();
+        let data = files.get("effects.json").ok_or(
+            "The app has effect shaders without effects.json. Rebuild it with `sk build`.",
+        )?;
+        let manifest = std::str::from_utf8(data)
+            .map_err(|_| "The app's effects.json is not UTF-8. Rebuild it with `sk build`.")?;
+        Self::load(
+            "the app's payload".into(),
+            manifest.into(),
+            Some(crate::RenderShaderVariant::native()),
+            |name| Ok(files.get(name).copied().map(Arc::from)),
+        )
+        .map(Some)
+    }
+
+    /// Reads the manifest and its shader files from a development build.
     pub fn from_dir(dir: &std::path::Path) -> Result<Self, String> {
         let manifest_path = dir.join("effects.json");
         let manifest = std::fs::read_to_string(&manifest_path)
             .map_err(|e| format!("{} could not be read ({e})", manifest_path.display()))?;
-        let mut files = Vec::new();
-        let entries = std::fs::read_dir(dir)
-            .map_err(|e| format!("{} could not be listed ({e})", dir.display()))?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let shader = path
-                .extension()
-                .is_some_and(|ext| ext == "hlsl" || ext == "wgsl" || ext == "metal");
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if shader {
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("{} could not be read ({e})", path.display()))?;
-                files.push((name.to_string(), text));
-            }
-        }
-        Self::new(dir.display().to_string(), manifest, files)
+        Self::load(
+            dir.display().to_string(),
+            manifest,
+            Some(crate::RenderShaderVariant::native()),
+            |name| {
+                if std::path::Path::new(name)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    != Some(name)
+                {
+                    return Err(format!(
+                        "Invalid shader file name {name:?}. Rebuild the app with `sk build`."
+                    ));
+                }
+                let path = dir.join(name);
+                match std::fs::read(&path) {
+                    Ok(bytes) => Ok(Some(bytes.into())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(format!("{} could not be read ({e})", path.display())),
+                }
+            },
+        )
     }
 
     /// In manifest order: effect id `effect_id::COUNT + index`.
@@ -305,6 +419,7 @@ pub enum AppEffectsPrewarm {
     /// Each is built in the first frame that draws it.
     #[default]
     Off,
+    /// Build every app effect pipeline in advance.
     All,
     /// These, by name; the rest as with [`Self::Off`].
     Only(Vec<String>),
@@ -339,20 +454,6 @@ pub fn app_effects_prewarm_enabled() -> bool {
 /// Whether app effect `name` is built off the frame path.
 pub fn app_effect_prewarmed(name: &str) -> bool {
     PREWARM.lock().includes(name)
-}
-
-static SHADER_CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-/// Sets the folder where a renderer keeps app effects in compiled form between launches, so an
-/// unchanged effect is not compiled again; call it before the first window. `None`, the default,
-/// keeps nothing. A renderer writes only its own files there and bounds their total size.
-pub fn set_shader_cache_dir(dir: Option<PathBuf>) {
-    *SHADER_CACHE_DIR.lock() = dir;
-}
-
-/// The folder [`set_shader_cache_dir`] set, if any.
-pub fn shader_cache_dir() -> Option<PathBuf> {
-    SHADER_CACHE_DIR.lock().clone()
 }
 
 /// [`app_effects`], without settling them before the host had its chance to [`set_app_effects`].
@@ -720,10 +821,105 @@ mod tests {
     static RELOAD: Mutex<()> = Mutex::new(());
 
     #[test]
+    fn old_source_bundles_explain_how_to_rebuild() {
+        assert!(AppEffects::from_payload(&[]).unwrap().is_none());
+        for schema in 14..APP_EFFECTS_SCHEMA {
+            let manifest = serde_json::json!({"schema": schema, "effects": [
+                {"name":"fog", "backdrop":true, "hlsl":"fog.hlsl", "metal":"fog.metal", "wgsl":"fog.wgsl"}
+            ]}).to_string();
+            let error =
+                AppEffects::from_payload(&[("effects.json", manifest.as_bytes())]).unwrap_err();
+            assert!(
+                error.contains("sk build") && error.contains("precompiled"),
+                "{error}"
+            );
+        }
+        let error = AppEffects::from_payload(&[("effects.json", &[0xff])]).unwrap_err();
+        assert!(error.contains("UTF-8") && error.contains("sk build"));
+    }
+
+    #[test]
+    fn development_and_payload_load_the_same_fragment_bytes_and_reject_stale_files() {
+        use crate::{RenderShaderSet, RenderShaderVariant::*};
+        use sha2::{Digest, Sha256};
+        let set = RenderShaderSet::parse(sk_render_shaders::D3D12).unwrap();
+        let metal = RenderShaderSet::parse(sk_render_shaders::MACOS).unwrap();
+        let target = match crate::RenderShaderVariant::native() {
+            Dxil | Dxbc => "windows",
+            Macos => "macos",
+            Ios => "ios",
+            Simulator => "simulator",
+            Storage | Webgl => "wgpu",
+        };
+        let files = [
+            (
+                "dxil",
+                "fog.dxil",
+                set.module(Dxil, "noise_fragment").unwrap(),
+            ),
+            (
+                "dxbc",
+                "fog.dxbc",
+                set.module(Dxbc, "noise_fragment").unwrap(),
+            ),
+            (
+                "metallib",
+                "fog.metallib",
+                metal.module(Macos, "noise_fragment").unwrap(),
+            ),
+            (
+                "wgsl",
+                "fog.wgsl",
+                b"@fragment fn effect_fragment() {}".as_slice(),
+            ),
+        ];
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let mut effect = serde_json::json!({"name":"fog","backdrop":true,"generatedSha256":{}});
+        let mut payload = vec![];
+        for (format, file, bytes) in files {
+            effect[format] = file.into();
+            effect["generatedSha256"][format] = format!("{:x}", Sha256::digest(bytes)).into();
+            payload.push((file, bytes));
+            std::fs::write(dir.join(file), bytes).unwrap();
+        }
+        let manifest =
+            serde_json::json!({"schema":APP_EFFECTS_SCHEMA,"target":target,"effects":[effect]})
+                .to_string();
+        payload.push(("effects.json", manifest.as_bytes()));
+        std::fs::write(dir.join("effects.json"), &manifest).unwrap();
+        let app = AppEffects::from_payload(&payload).unwrap().unwrap();
+        let dev = AppEffects::from_dir(&dir).unwrap();
+        assert_eq!(dev.effects(), app.effects());
+        let fog = &app.effects()[0];
+        assert_eq!(fog.dxil.get("DXIL").unwrap().1.as_ref(), files[0].2);
+        assert_eq!(fog.dxbc.get("DXBC").unwrap().1.as_ref(), files[1].2);
+        assert_eq!(fog.metallib.get("metallib").unwrap().1.as_ref(), files[2].2);
+        assert!(fog.validate(Dxil).is_ok() && fog.validate(Macos).is_ok());
+        let mut swapped = fog.clone();
+        std::mem::swap(&mut swapped.dxil, &mut swapped.dxbc);
+        assert!(swapped.validate(Dxil).is_err());
+        std::fs::write(dir.join("fog.wgsl"), b"stale").unwrap();
+        assert!(AppEffects::from_dir(&dir).unwrap_err().contains("fog.wgsl"));
+        std::fs::remove_dir_all(dir).unwrap();
+        payload[0].1 = b"stale";
+        assert!(
+            AppEffects::from_payload(&payload)
+                .unwrap_err()
+                .contains("fog.dxil")
+        );
+        assert!(
+            AppEffects::from_payload(&payload[4..])
+                .unwrap_err()
+                .contains("WGSL")
+        );
+    }
+
+    #[test]
     fn default_color_lists_set_counts_and_reserve_each_capacity() {
         let app = AppEffects::new(
             "test",
-            r#"{"schema":17,"effects":[{"name":"gradient","backdrop":false,"params":[
+            r#"{"schema":18,"effects":[{"name":"gradient","backdrop":false,"params":[
                 {"kind":"colors","slot":2,"capacity":3,"stops":[[1,0,0,1]]},
                 {"kind":"colors","slot":5,"capacity":2,"stops":[[0,1,0,1],[0,0,1,1]]}
             ]}]}"#,
@@ -759,7 +955,7 @@ mod tests {
             }
             let app = AppEffects::new(
                 "test",
-                serde_json::json!({"schema": 17, "effects": [effect]}).to_string(),
+                serde_json::json!({"schema": 18, "effects": [effect]}).to_string(),
                 [("gradient.wgsl".into(), source.into())],
             )
             .unwrap();
@@ -782,11 +978,11 @@ mod tests {
     fn the_manifest_resolves_each_effect_to_its_shader_per_target() -> Result<(), String> {
         let app = AppEffects::new(
             "test",
-            r#"{"schema": 14, "kind": "user", "effects": [
-                {"name": "ripple", "backdrop": true, "hlsl": "ripple.hlsl", "wgsl": "ripple.wgsl"},
-                {"name": "plain", "backdrop": false, "hlsl": "plain.hlsl"}
+            r#"{"schema": 18, "kind": "user", "effects": [
+                {"name": "ripple", "backdrop": true, "dxil": "ripple.dxil", "wgsl": "ripple.wgsl"},
+                {"name": "plain", "backdrop": false, "dxbc": "plain.dxbc"}
             ]}"#,
-            [("ripple.wgsl".to_string(), "// ripple".to_string())],
+            [("ripple.wgsl".to_string(), b"// ripple".to_vec())],
         )?;
         let [ripple, plain] = app.effects() else {
             return Err(format!("{:?}", app.effects()));
@@ -796,10 +992,10 @@ mod tests {
             ripple.wgsl,
             AppEffectSource::Present {
                 file: "ripple.wgsl".into(),
-                text: "// ripple".into()
+                data: "// ripple".into()
             }
         );
-        assert_eq!(ripple.hlsl, AppEffectSource::Missing("ripple.hlsl".into()));
+        assert_eq!(ripple.dxil, AppEffectBlob::Missing("ripple.dxil".into()));
         assert_eq!(plain.wgsl, AppEffectSource::Unlisted);
         Ok(())
     }
@@ -811,13 +1007,13 @@ mod tests {
         let install = |ripple: &str, plain: &str| -> Result<(), String> {
             reload_app_effects(AppEffects::new(
                 "test",
-                r#"{"schema": 14, "effects": [
+                r#"{"schema": 18, "effects": [
                     {"name": "ripple", "backdrop": true, "wgsl": "ripple.wgsl"},
                     {"name": "plain", "backdrop": false, "wgsl": "plain.wgsl"}
                 ]}"#,
                 [
-                    ("ripple.wgsl".to_string(), ripple.to_string()),
-                    ("plain.wgsl".to_string(), plain.to_string()),
+                    ("ripple.wgsl".to_string(), ripple.as_bytes().to_vec()),
+                    ("plain.wgsl".to_string(), plain.as_bytes().to_vec()),
                 ],
             )?);
             Ok(())

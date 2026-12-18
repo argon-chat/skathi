@@ -44,6 +44,11 @@ impl Pipelines {
         self.programs.shaders.clone()
     }
 
+    pub(in crate::directx12) fn select_test_dxbc(&mut self) {
+        assert!(self.cache.is_empty());
+        self.programs.variant = gpui::RenderShaderVariant::Dxbc;
+    }
+
     pub(in crate::directx12) fn select_test_effect(
         &mut self,
         effect: EffectShader,
@@ -80,7 +85,7 @@ impl Pipelines {
     }
 }
 
-fn compile(source: &str, entry: &str, vertex: bool) -> Result<Vec<u8>> {
+pub(super) fn compile(source: &str, entry: &str, vertex: bool) -> Result<Vec<u8>> {
     let source = source.replace("#include \"alpha_correction.hlsl\"", ALPHA_CORRECTION);
     let entry = CString::new(entry).context("Shader entry contains a NUL byte")?;
     let mut bytecode = None;
@@ -423,6 +428,16 @@ fn native_all_packed_programs_link_on_supported_shader_models() -> Result<()> {
         }
         pipelines.vn_plus_lighter(format)?;
         pipelines.hdr_output(HISTORY_FORMAT)?;
+        gpui::reload_app_effects(history_fixture("noise_fragment")?);
+        pipelines
+            .effect(gpui::effect_id::COUNT, format, 1)?
+            .context("missing app effect")?;
+        pipelines
+            .history(gpui::effect_id::COUNT)?
+            .context("missing app history")?;
+        pipelines
+            .effect(gpui::effect_id::COUNT, HISTORY_FORMAT, 1)?
+            .context("missing app effect in the second format")?;
     }
     Ok(())
 }
@@ -494,27 +509,55 @@ fn native_prewarmed_pipelines_serve_their_first_use() -> Result<()> {
     Ok(())
 }
 
+fn effect_files(name: &str, entry: &str) -> Result<[(String, Vec<u8>); 2]> {
+    use gpui::RenderShaderVariant::{Dxbc, Dxil};
+    let shaders = gpui::RenderShaders::for_d3d12();
+    let set = shaders.set().context("missing D3D12 set")?;
+    let file = |variant, extension| -> Result<_> {
+        let code = set.module(variant, entry).context("missing fragment")?;
+        Ok((format!("{name}.{extension}"), code.to_vec()))
+    };
+    Ok([file(Dxbc, "dxbc")?, file(Dxil, "dxil")?])
+}
+
+fn history_fixture(entry: &str) -> Result<gpui::AppEffects> {
+    gpui::AppEffects::new(
+        "test",
+        r#"{"schema": 18, "effects": [
+            {"name": "tint", "backdrop": false, "history": true, "dxbc": "tint.dxbc", "dxil": "tint.dxil"}
+        ]}"#,
+        effect_files("tint", entry)?,
+    )
+    .map_err(anyhow::Error::msg)
+}
+
+#[test]
+fn app_fragments_share_only_the_device_shader_model() -> Result<()> {
+    use gpui::RenderShaderVariant::{Dxbc, Dxil};
+    let fixture = history_fixture("noise_fragment")?;
+    for variant in [Dxbc, Dxil] {
+        let mut effect = fixture.effects()[0].clone();
+        let programs = Programs {
+            shaders: gpui::RenderShaders::for_d3d12(),
+            variant,
+        };
+        let made = AtomicU64::default();
+        let fragment = programs.app_fragment(&effect, &made)?;
+        let blob = if variant == Dxbc {
+            &mut effect.dxbc
+        } else {
+            &mut effect.dxil
+        };
+        assert!(Arc::ptr_eq(&fragment.bytecode, blob.get("fixture")?.1));
+        *blob = gpui::AppEffectSource::Unlisted;
+        assert!(programs.app_fragment(&effect, &made).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
 fn native_app_effects_are_warmed_before_their_first_frame_and_after_a_reload() -> Result<()> {
-    let install = |rgb: &str| -> Result<()> {
-        gpui::reload_app_effects(
-            gpui::AppEffects::new(
-                "test",
-                r#"{"schema": 14, "effects": [
-                    {"name": "tint", "backdrop": false, "history": true, "hlsl": "tint.hlsl"}
-                ]}"#,
-                [(
-                    "tint.hlsl".to_string(),
-                    format!(
-                        "float4 effect_fragment() : SV_Target {{ return float4({rgb}, 1.0); }}"
-                    ),
-                )],
-            )
-            .map_err(anyhow::Error::msg)?,
-        );
-        Ok(())
-    };
     let warmed = |pipelines: &Pipelines, kind: fn(u64) -> PipelineKind, format| {
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
         loop {
@@ -554,7 +597,7 @@ fn native_app_effects_are_warmed_before_their_first_frame_and_after_a_reload() -
     let mut pipelines = Pipelines::new(&device)?;
     let format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     let index = EffectShader::ALL.len() as u32;
-    install("1.0, 0.0, 0.0")?;
+    gpui::reload_app_effects(history_fixture("noise_fragment")?);
     pipelines.prewarm(format);
     let first = warmed(&pipelines, PipelineKind::AppEffect, format)?;
     let history = warmed(&pipelines, PipelineKind::AppHistory, HISTORY_FORMAT)?;
@@ -569,7 +612,7 @@ fn native_app_effects_are_warmed_before_their_first_frame_and_after_a_reload() -
     let served = pipelines.history(index)?.context("history missing")?;
     assert_eq!(served.as_raw(), history);
 
-    install("0.0, 1.0, 0.0")?;
+    gpui::reload_app_effects(history_fixture("glow_fragment")?);
     pipelines.warm_app_effects();
     let reloaded = warmed(&pipelines, PipelineKind::AppEffect, format)?;
     assert_ne!(reloaded, first);
@@ -589,7 +632,7 @@ fn native_app_effects_are_warmed_before_their_first_frame_and_after_a_reload() -
         hdr_warmed,
         "a new format warms the synced effects"
     );
-    assert_eq!(pipelines.app_fragments_compiled_on_frame, 0);
+    assert_eq!(pipelines.app_fragments_loaded_on_frame, 0);
     Ok(())
 }
 
@@ -612,9 +655,6 @@ impl Drop for Prewarm {
 #[test]
 #[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
 fn native_app_effects_are_warmed_only_as_the_prewarm_setting_says() -> Result<()> {
-    let solid = |rgb: &str| {
-        format!("float4 effect_fragment() : SV_Target {{ return float4({rgb}, 1.0); }}")
-    };
     let format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     let index = EffectShader::ALL.len() as u32;
     for (prewarm, warmed, first_draw, both_drawn) in [
@@ -631,14 +671,13 @@ fn native_app_effects_are_warmed_only_as_the_prewarm_setting_says() -> Result<()
         gpui::reload_app_effects(
             gpui::AppEffects::new(
                 "test",
-                r#"{"schema": 14, "effects": [
-                    {"name": "tint", "backdrop": false, "hlsl": "tint.hlsl"},
-                    {"name": "other", "backdrop": false, "hlsl": "other.hlsl"}
+                r#"{"schema": 18, "effects": [
+                    {"name": "tint", "backdrop": false, "dxbc": "tint.dxbc", "dxil": "tint.dxil"},
+                    {"name": "other", "backdrop": false, "dxbc": "other.dxbc", "dxil": "other.dxil"}
                 ]}"#,
-                [
-                    ("tint.hlsl".to_string(), solid("1.0, 0.0, 0.0")),
-                    ("other.hlsl".to_string(), solid("0.0, 1.0, 0.0")),
-                ],
+                effect_files("tint", "noise_fragment")?
+                    .into_iter()
+                    .chain(effect_files("other", "glow_fragment")?),
             )
             .map_err(anyhow::Error::msg)?,
         );
@@ -657,16 +696,16 @@ fn native_app_effects_are_warmed_only_as_the_prewarm_setting_says() -> Result<()
         let (first, _) = pipelines
             .effect(index + 1, format, 1)?
             .context("other missing")?;
-        assert_eq!(pipelines.app_fragments_compiled_on_frame, first_draw);
+        assert_eq!(pipelines.app_fragments_loaded_on_frame, first_draw);
         let (again, _) = pipelines
             .effect(index + 1, format, 1)?
             .context("other missing on its second draw")?;
         assert_eq!(first.as_raw(), again.as_raw());
-        assert_eq!(pipelines.app_fragments_compiled_on_frame, first_draw);
+        assert_eq!(pipelines.app_fragments_loaded_on_frame, first_draw);
         pipelines
             .effect(index, format, 1)?
             .context("app effect missing")?;
-        assert_eq!(pipelines.app_fragments_compiled_on_frame, both_drawn);
+        assert_eq!(pipelines.app_fragments_loaded_on_frame, both_drawn);
         pipelines.prewarm(DXGI_FORMAT_R16G16B16A16_FLOAT);
         assert_eq!(
             pipelines.app_warm.lock().fragments.len(),

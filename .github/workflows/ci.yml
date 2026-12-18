@@ -64,6 +64,7 @@ jobs:
       - name: Check renderer layouts, entry points and WGSL
         run: |
           bun run renderer-shaders:check --dump-sources
+          bun run surface-shaders:check --dump-sources
           bun test --timeout 30000 scripts/renderer-layout.test.ts scripts/renderer-shaders.test.ts scripts/renderer-final-color.test.ts
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
@@ -182,9 +183,13 @@ jobs:
         run: |
           xcrun -sdk macosx metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
           bun run shaders --out "$RUNNER_TEMP/standalone-effects"
+          bun run shaders --app-blobs --out "$RUNNER_TEMP/app-effects"
           for f in "$RUNNER_TEMP"/standalone-effects/*.metal; do
             xcrun -sdk macosx metal -c "$f" -o /dev/null
           done
+      - if: runner.os == 'Windows' || runner.os == 'macOS'
+        name: Check precompiled surface shaders
+        run: bun run surface-shaders:check
       - if: runner.os == 'Windows' || runner.os == 'macOS'
         name: Build native renderer sets from Slang
         shell: bash
@@ -221,8 +226,8 @@ jobs:
           "${tests[@]}" metal_renderer:: -- --test-threads=1
           "${tests[@]}" metal_renderer::vn_layer::tests::reloading_shaders_invalidates_compositing_pipelines_on_the_next_frame \
             -- --exact --ignored
-          SK_EFFECTS_DIR="$RUNNER_TEMP/standalone-effects" "${tests[@]}" \
-            metal_renderer::backdrop::tests::app_effects_from_the_effects_dir_compile_and_draw -- --exact --ignored
+          SK_EFFECTS_DIR="$RUNNER_TEMP/app-effects" "${tests[@]}" \
+            metal_renderer::backdrop::tests::app_effects_from_the_effects_dir_compile_and_draw -- --exact --ignored --nocapture
       - if: runner.os == 'Windows' || runner.os == 'macOS'
         name: Check precompiled renderer sets
         shell: bash
@@ -313,9 +318,14 @@ jobs:
             exit 1
           fi
       - if: runner.os == 'Windows'
+        name: Compile app effect fixtures
+        shell: bash
+        run: bun run shaders --app crates/sk-effects/renderer-tests --out "$RUNNER_TEMP/renderer-test-effects"
+      - if: runner.os == 'Windows'
         name: Offscreen D3D12 renderer tests
         working-directory: vendor/gpui
         env:
+          SK_D3D12_TEST_EFFECTS_DIR: ${{ runner.temp }}/renderer-test-effects
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         # Two tests create HWNDs and one requires GPU timestamps on hardware.
         run: >-
@@ -446,6 +456,14 @@ jobs:
           -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
           wgpu_renderer::backdrop::tests::gpu::installed_backdrop_shaders_survive_prewarm_and_reload
           -- --exact --ignored --nocapture
+      - if: matrix.target == 'x86_64-unknown-linux-gnu'
+        name: Draw app effects on lavapipe
+        run: |
+          bun run shaders --app-blobs --out "$RUNNER_TEMP/app-effects"
+          SK_EFFECTS_DIR="$RUNNER_TEMP/app-effects" cargo test --locked --manifest-path vendor/gpui/Cargo.toml \
+            --target-dir target -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
+            wgpu_renderer::backdrop::tests::gpu::app_effects_from_the_effects_dir_validate_and_draw \
+            -- --exact --ignored --nocapture
       - if: runner.os == 'Linux'
         name: Isolate helper startup and host exit
         run: dbus-run-session -- cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.target }}

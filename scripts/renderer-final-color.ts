@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCompiler } from "../packages/cli/effects/redslangc";
-import { metallib, type Module } from "./renderer-shaders";
+import { metallib } from "../packages/cli/effects/metallib";
+import type { Module } from "./renderer-shaders";
 
 const vertex = "final_color_vertex";
 const fragment = "final_color_fragment";

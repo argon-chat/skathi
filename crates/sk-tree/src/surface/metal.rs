@@ -566,24 +566,13 @@ fn describe(
     Ok((texture, size, surface_format))
 }
 
-const RGBA16F_KERNEL: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
-kernel void rgba16f_to_bgra(texture2d<float, access::read> frame [[texture(0)]],
-                            texture2d<float, access::write> out [[texture(1)]],
-                            uint2 at [[thread_position_in_grid]]) {
-    if (at.x >= out.get_width() || at.y >= out.get_height()) return;
-    float4 texel = frame.read(at);
-    float3 c = saturate(texel.rgb);
-    float3 srgb = select(1.055 * precise::pow(c, float3(1.0 / 2.4)) - 0.055, c * 12.92,
-                         c < 0.0031308);
-    out.write(float4(srgb, saturate(texel.a)), at);
-}
-"#;
-
 fn rgba16f_pipeline(gpu: &Gpu) -> Result<Pipeline, SurfaceError> {
-    kernel(&gpu.rgba16f, &gpu.device, RGBA16F_KERNEL, "rgba16f_to_bgra")
+    kernel(
+        &gpu.rgba16f,
+        &gpu.device,
+        super::shaders::RGBA16F_TO_BGRA,
+        "rgba16f_to_bgra",
+    )
 }
 
 /// Maps a half-float slot into its 8-bit texture on the surface's queue, after the copy into it.
@@ -774,38 +763,19 @@ fn copy_in(
     Ok((frame, value))
 }
 
-const NV12_KERNEL: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
-kernel void nv12_to_bgra(texture2d<float, access::read> luma [[texture(0)]],
-                         texture2d<float, access::sample> chroma [[texture(1)]],
-                         texture2d<float, access::write> out [[texture(2)]],
-                         constant float4 *k [[buffer(0)]],
-                         uint2 at [[thread_position_in_grid]]) {
-    if (at.x >= out.get_width() || at.y >= out.get_height()) return;
-    constexpr sampler linear(filter::linear, address::clamp_to_edge, coord::normalized);
-    float2 uv = (float2(at) + 0.5) / float2(out.get_width(), out.get_height());
-    float y = (luma.read(at).r - k[0].x) * k[0].y;
-    float2 c = (chroma.sample(linear, uv).rg - k[0].z) * k[0].w;
-    float3 rgb = float3(y + k[1].x * c.y, y - k[1].y * c.x - k[1].z * c.y, y + k[1].w * c.x);
-    out.write(float4(saturate(rgb), 1.0), at);
-}
-"#;
-
 type Pipeline = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
 
-/// Compiles a kernel on first use; a failure is kept and returned each time.
+/// Creates a compute pipeline once, caching any error.
 fn kernel(
     cell: &OnceLock<Result<Pipeline, String>>,
     device: &ProtocolObject<dyn MTLDevice>,
-    source: &str,
+    bytes: &[u8],
     entry: &str,
 ) -> Result<Pipeline, SurfaceError> {
     cell.get_or_init(|| {
         let library = device
-            .newLibraryWithSource_options_error(&NSString::from_str(source), None)
-            .map_err(|e| format!("compiling the {entry} kernel: {e}"))?;
+            .newLibraryWithData_error(&dispatch2::DispatchData::from_bytes(bytes))
+            .map_err(|e| format!("loading the {entry} library: {e}"))?;
         let function = library
             .newFunctionWithName(&NSString::from_str(entry))
             .ok_or_else(|| format!("the {entry} kernel has no entry point"))?;
@@ -818,7 +788,12 @@ fn kernel(
 }
 
 fn nv12_pipeline(gpu: &Gpu) -> Result<Pipeline, SurfaceError> {
-    kernel(&gpu.nv12, &gpu.device, NV12_KERNEL, "nv12_to_bgra")
+    kernel(
+        &gpu.nv12,
+        &gpu.device,
+        super::shaders::NV12_TO_BGRA,
+        "nv12_to_bgra",
+    )
 }
 
 /// The device a texture was made on is the renderer's, or the producer has a stale one.

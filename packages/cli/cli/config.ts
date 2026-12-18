@@ -5,9 +5,8 @@
 //   "httpCache": { "maxMB": 256 }  disk HTTP cache cap; 0 or false = none
 //   "colorPicker": "system"      <input type=color> opens the OS dialog instead of the in-window picker
 //   "input": { "wheelScrollScale": 2 }  a wheel notch scrolls the app twice as far (WheelEvent unchanged)
-//   "effects": { "prewarm": true }  the app's --shading effects are built before the frame that first draws them
+//   "effects": { "prewarm": true }  the app's --shading pipelines are built before the frame that first draws them
 //                                (a list of names builds only those; default false: built in that frame)
-//   "effects": { "cache": false }   their compiled form is not kept between launches (default: kept)
 //   "id", "singleInstance", "raiseOnSecondInstance", "protocols"  launch identity and URL schemes
 //   "assets", "publicDir"        what is packaged (relative to the app root); Vite's public/, keyed relative to it
 //   "packs": [{ "name": "fonts", "match": ["**/*.woff2"] }, { "name": "assets" }]
@@ -1400,18 +1399,18 @@ export function loadAppConfig(
   if (raw.effects !== undefined) {
     const effects = raw.effects as Record<string, unknown> | null;
     if (!effects || typeof effects !== "object" || Array.isArray(effects)) {
-      throw new ConfigError(
-        'sk.config.json "effects" must be an object: { "prewarm": true | false | ["name", …], "cache": true | false }',
-      );
+      throw new ConfigError('sk.config.json "effects" must be an object: { "prewarm": true | false | ["name", …] }');
     }
     const extra = Object.keys(effects).filter((k) => k !== "prewarm" && k !== "cache");
     if (extra.length) {
       throw new ConfigError(
-        `sk.config.json "effects" has unknown key(s) ${extra.map((k) => JSON.stringify(k)).join(", ")}; the known keys are prewarm and cache`,
+        `sk.config.json "effects" has unknown key(s) ${extra.map((k) => JSON.stringify(k)).join(", ")}; the supported key is prewarm`,
       );
     }
-    if (effects.cache !== undefined && typeof effects.cache !== "boolean") {
-      throw new ConfigError('sk.config.json "effects.cache" must be true or false');
+    if (effects.cache !== undefined) {
+      if (typeof effects.cache !== "boolean")
+        throw new ConfigError('Remove the obsolete "effects.cache" setting from sk.config.json');
+      delete effects.cache;
     }
     const prewarm = effects.prewarm;
     const names = Array.isArray(prewarm) && prewarm.every((n) => typeof n === "string" && n !== "");

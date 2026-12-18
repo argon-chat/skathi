@@ -92,6 +92,9 @@ fn effects_are_their_own_kind_and_not_assets() {
     let blob = write_unaligned(&[
         (kind::SCRIPT, name::SCRIPT, b"app()"),
         (kind::EFFECT, "sk/effects/effects.json", b"{}"),
+        (kind::EFFECT, "sk/effects/ripple.dxbc", b"DXBC\0\xff"),
+        (kind::EFFECT, "sk/effects/ripple.dxil", b"DXBC\xff\0"),
+        (kind::EFFECT, "sk/effects/ripple.metallib", b"MTLB\xff"),
         (kind::EFFECT, "sk/effects/ripple.wgsl", b"fn"),
         (kind::ASSET, "assets/a.txt", b"a"),
     ]);
@@ -99,7 +102,13 @@ fn effects_are_their_own_kind_and_not_assets() {
     let effects: Vec<_> = p.effects().collect();
     assert_eq!(
         effects,
-        [("effects.json", &b"{}"[..]), ("ripple.wgsl", &b"fn"[..])]
+        [
+            ("effects.json", &b"{}"[..]),
+            ("ripple.dxbc", &b"DXBC\0\xff"[..]),
+            ("ripple.dxil", &b"DXBC\xff\0"[..]),
+            ("ripple.metallib", &b"MTLB\xff"[..]),
+            ("ripple.wgsl", &b"fn"[..])
+        ]
     );
     assert_eq!(p.asset("sk/effects/ripple.wgsl"), None);
     assert_eq!(p.asset_count(), 1);

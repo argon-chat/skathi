@@ -51,7 +51,6 @@ windows = { version = "0.62.2", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
-    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_DirectWrite",
@@ -70,6 +69,7 @@ windows = { version = "0.62.2", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 # `<sk-surface>` copies Metal textures, IOSurfaces and CVPixelBuffers. The versions gpui uses.
 block2 = "0.6"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "block2"] }
 objc2 = "0.6"
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "objc2", "CFCGTypes", "CFString"] }
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVReturn", "objc2-io-surface"] }
@@ -78,6 +78,7 @@ objc2-io-surface = { version = "0.3.2", default-features = false, features = ["s
 objc2-metal = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
+    "dispatch2",
     "objc2-io-surface",
     "MTLAllocation",
     "MTLBlitCommandEncoder",

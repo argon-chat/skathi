@@ -2,7 +2,7 @@
 // changes): an element whose CSS named an effect that did not exist yet picks it up.
 
 import { afterAll, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Bounds, launch, type SkApp, readPng, SCREENSHOTS } from "../src/index";
@@ -69,7 +69,22 @@ test.skipIf(!SCREENSHOTS)(
     await sleep(200);
     expect(await effectOf("#appear")).toBe(null);
 
-    writeFileSync(join(app.slotDir, "effects-changed.json"), JSON.stringify({ dir: join(work, "second") }));
+    const changed = join(app.slotDir, "effects-changed.json");
+    const dir = join(work, "second");
+    const format = process.platform === "win32" ? "dxil" : process.platform === "darwin" ? "metallib" : "wgsl";
+    const file = join(dir, `swap.${format}`);
+    const bytes = readFileSync(file);
+    writeFileSync(file, bytes.subarray(0, 4));
+    writeFileSync(changed, JSON.stringify({ dir }));
+    const rejected = () => readFileSync(app.hostLog, "utf8").includes(`swap.${format} does not match effects.json`);
+    const timeout = Date.now() + 5_000;
+    while (!rejected() && Date.now() < timeout) await sleep(100);
+    expect(rejected()).toBe(true);
+    expect(await effectOf("#counter")).toBe("count");
+    expect(await effectOf("#swapped")).toBe(null);
+
+    writeFileSync(file, bytes);
+    writeFileSync(changed, JSON.stringify({ dir }));
     const deadline = Date.now() + 10_000;
     let effect = await effectOf("#swapped");
     while (effect !== "swap" && Date.now() < deadline) {

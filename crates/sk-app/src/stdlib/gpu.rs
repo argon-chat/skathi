@@ -623,16 +623,29 @@ fn passthrough_enabled() -> bool {
     std::env::var("SK_GPU_PASSTHROUGH").ok().as_deref() != Some("0")
 }
 
-/// At start, before any WebGPU device: a Vulkan device keeps its pipeline cache between launches in
-/// `pipelines` beside the compiled effects. `SK_GPU_PIPELINE_CACHE=0` keeps none.
+#[cfg(all(feature = "webgpu", feature = "storages"))]
+fn pipeline_cache_dir(
+    data_root: Option<&std::path::Path>,
+    app_name: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let root = match data_root {
+        Some(root) => root.to_path_buf(),
+        None => {
+            sk_storage::folders::user_folder("LOCALAPPDATA", &sk_storage::app_folder_name(app_name))
+                .ok()?
+        }
+    };
+    Some(root.join("cache").join("shaders").join("pipelines"))
+}
+
+/// Sets the per-app Vulkan pipeline cache before creating any WebGPU device.
 #[cfg(all(feature = "webgpu", feature = "storages"))]
 pub(crate) fn apply_pipeline_cache(data_root: Option<&std::path::Path>, app_name: Option<&str>) {
     use sk_runtime::redjs_webgpu::{pipeline_cache, shader_set};
 
     shader_set::set_log(log_blobs);
     let off = std::env::var("SK_GPU_PIPELINE_CACHE").ok().as_deref() == Some("0");
-    let dir = crate::effects_prewarm::shader_cache_root(data_root, app_name)
-        .map(|root| root.join("pipelines"));
+    let dir = pipeline_cache_dir(data_root, app_name);
     pipeline_cache::set_dir(dir.filter(|_| !off));
 }
 

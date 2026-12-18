@@ -52,6 +52,7 @@ windows = { version = "0.62.2", features = [
     "UI_ViewManagement",
     "Win32_Foundation",
     "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_Direct3D11on12",
     "Win32_Graphics_DirectManipulation",
@@ -86,10 +87,8 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Direct3D11",
-    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi_Common",
-    "Win32_Graphics_Hlsl",
 ] }
 windows-sys = { version = "0.61.2", features = [
     "Wdk_System_SystemServices",
@@ -100,11 +99,11 @@ windows-sys = { version = "0.61.2", features = [
 windows-core = { workspace = true }
 windows-registry = { workspace = true }
 scap = { workspace = true, optional = true }
-sha2 = "0.10"
 etagere = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 gpui_renderer_wgpu = { workspace = true, features = ["test-support"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_Direct3D_Fxc"] }
 
 [dependencies]
 dunce = { workspace = true }

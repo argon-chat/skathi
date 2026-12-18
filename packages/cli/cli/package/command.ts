@@ -31,6 +31,7 @@ export interface PackageOptions {
   out?: string | undefined;
   /** False: package what the last `sk publish` wrote. */
   build?: boolean;
+  prebuiltEffects?: string | undefined;
   /** Package this folder instead of building: an embedder's output. */
   from?: string | undefined;
   /** The program inside `from`, relative to it. */
@@ -129,6 +130,8 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
     windowsSigningHook(platform, app.windows.sign, signingOptions);
   const prebuilt = options.from !== undefined || options.build === false;
   if (prebuilt) {
+    if (options.prebuiltEffects !== undefined)
+      throw new ConfigError("--prebuilt-effects requires a build. Remove --no-build or --from.");
     ({ buildDir, exe } = locate(app, platform, options));
     if (platform === "macos") {
       appBundle = exe;
@@ -140,6 +143,7 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
       configPath: options.configPath,
       platform,
       mode: "release",
+      prebuiltEffects: options.prebuiltEffects,
       aot: options.aot,
       windowsSign,
       windowsSigning: signingOptions,

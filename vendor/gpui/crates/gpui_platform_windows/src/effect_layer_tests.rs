@@ -1,10 +1,9 @@
-use anyhow::Result;
 use gpui::*;
 
 /// `swap` shows its content with the channels rotated (green turns blue),
 /// or with its first parameter set, its first image where the content is;
 /// `count` shows the red of its history, and each step adds 0.25 to it.
-const LAYER_EFFECTS_HLSL: &str = r#"
+pub const LAYER_EFFECTS_HLSL: &str = r#"
         cbuffer GlobalParams: register(b0) {
             float4 gamma_ratios;
             float2 viewport_size;
@@ -58,22 +57,6 @@ const LAYER_EFFECTS_HLSL: &str = r#"
             return float4(shown.b, shown.r, shown.g, shown.a) * quad.opacity;
         }
     "#;
-
-/// Installs `swap` as app effect 0 and `count` as app effect 1.
-pub fn install_layer_effects() -> Result<()> {
-    reload_app_effects(
-        AppEffects::new(
-            "test",
-            r#"{"schema": 14, "effects": [
-                    {"name": "swap", "backdrop": false, "hlsl": "fx.hlsl"},
-                    {"name": "count", "backdrop": false, "history": true, "hlsl": "fx.hlsl"}
-                ]}"#,
-            [("fx.hlsl".to_string(), LAYER_EFFECTS_HLSL.to_string())],
-        )
-        .map_err(anyhow::Error::msg)?,
-    );
-    Ok(())
-}
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
     Bounds::new(

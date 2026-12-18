@@ -296,7 +296,12 @@ export const cost = (c: Case) =>
 export const DECLARATIONS = `
 struct SkProc : ISampler
 {
-    float m(float2 k, float p, float q, float n) { return frac((p * k.x + q * k.y) / n); }
+    float m(float2 k, float p, float q, float n)
+    {
+        // DXC can fold frac(x) as frac(abs(x)) after inlining a negative constant.
+        float x = (p * k.x + q * k.y) / n;
+        return x - floor(x);
+    }
     float4 texel(float2 k)
     {
         float a = 0.35 + 0.6 * m(k, 7.0, 13.0, 16.0);
