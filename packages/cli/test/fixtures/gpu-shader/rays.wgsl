@@ -17,17 +17,17 @@ struct RayDesc_0
 fn trace(@builtin(global_invocation_id) id_0 : vec3<u32>)
 {
     var ray_0 : RayDesc_0;
-    var _S1 : u32 = id_0.x;
+    let _S1 : u32 = id_0.x;
     ray_0.Origin_0 = vec3<f32>(0.25f + 10.0f * f32(_S1), 0.25f, -1.0f);
     ray_0.Direction_0 = vec3<f32>(0.0f, 0.0f, 1.0f);
     ray_0.TMin_0 = 0.0f;
     ray_0.TMax_0 = 100.0f;
     var query_0 : ray_query;
     rayQueryInitialize(&(query_0), (scene_world_0), RayDesc((u32(0)), (u32(255)), (ray_0.TMin_0), (ray_0.TMax_0), (ray_0.Origin_0), (ray_0.Direction_0)));
-    var _S2 : bool = (rayQueryProceed(&(query_0)));
-    var _S3 : u32 = (rayQueryGetCommittedIntersection(&(query_0)).kind);
-    var hit_0 : bool = _S3 == u32(1);
-    var _S4 : u32 = _S1 * u32(2);
+    let _S2 : bool = (rayQueryProceed(&(query_0)));
+    let _S3 : u32 = (rayQueryGetCommittedIntersection(&(query_0)).kind);
+    let hit_0 : bool = _S3 == u32(1);
+    let _S4 : u32 = _S1 * u32(2);
     var _S5 : i32;
     if(hit_0)
     {
@@ -38,11 +38,11 @@ fn trace(@builtin(global_invocation_id) id_0 : vec3<u32>)
         _S5 = i32(0);
     }
     scene_hits_0[_S4] = u32(_S5);
-    var _S6 : u32 = _S4 + u32(1);
+    let _S6 : u32 = _S4 + u32(1);
     var _S7 : u32;
     if(hit_0)
     {
-        var _S8 : u32 = (rayQueryGetCommittedIntersection(&(query_0)).instance_custom_data);
+        let _S8 : u32 = (rayQueryGetCommittedIntersection(&(query_0)).instance_custom_data);
         _S7 = _S8;
     }
     else

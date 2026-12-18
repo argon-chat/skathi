@@ -23,9 +23,9 @@ fn inGrid_0( cell_0 : vec2<u32>,  size_1 : vec2<u32>) -> bool
 
 fn wrapCell_0( cell_1 : vec2<i32>,  size_2 : vec2<u32>) -> vec2<u32>
 {
-    var _S1 : vec2<i32> = vec2<i32>(size_2);
-    var _S2 : vec2<i32> = cell_1 % _S1;
-    var _S3 : vec2<i32> = (_S2 + _S1) % _S1;
+    let _S1 : vec2<i32> = vec2<i32>(size_2);
+    let _S2 : vec2<i32> = cell_1 % _S1;
+    let _S3 : vec2<i32> = (_S2 + _S1) % _S1;
     return vec2<u32>(_S3);
 }
 
@@ -83,8 +83,8 @@ fn Life_run_0( _S4 : ptr<function, Life_std140_0>,  _S5 : vec3<u32>)
         y_0 = y_0 + i32(1);
         alive_0 = alive_1;
     }
-    var _S10 : u32 = gridIndex_0(_S7, _S8);
-    var self_0 : u32 = sk_pass_from_0[_S10];
+    let _S10 : u32 = gridIndex_0(_S7, _S8);
+    let self_0 : u32 = sk_pass_from_0[_S10];
     if(alive_0 == (sk_pass_rule_0.born_0))
     {
         _S6 = true;

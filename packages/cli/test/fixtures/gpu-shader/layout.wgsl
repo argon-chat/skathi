@@ -92,7 +92,7 @@ fn simulate(@builtin(global_invocation_id) id_0 : vec3<u32>, @builtin(local_invo
 {
     tile_0[index_0] = frame_0.weights_0.data_4[index_0 % u32(4)].x + sim_weights_0[i32(1)];
     workgroupBarrier();
-    var _S1 : u32 = id_0.x;
+    let _S1 : u32 = id_0.x;
     var _S2 : mat3x3<f32> = mat3x3<f32>(sim_particles_0[_S1].m33_1.data_6[i32(0)][i32(0)], sim_particles_0[_S1].m33_1.data_6[i32(1)][i32(0)], sim_particles_0[_S1].m33_1.data_6[i32(2)][i32(0)], sim_particles_0[_S1].m33_1.data_6[i32(0)][i32(1)], sim_particles_0[_S1].m33_1.data_6[i32(1)][i32(1)], sim_particles_0[_S1].m33_1.data_6[i32(2)][i32(1)], sim_particles_0[_S1].m33_1.data_6[i32(0)][i32(2)], sim_particles_0[_S1].m33_1.data_6[i32(1)][i32(2)], sim_particles_0[_S1].m33_1.data_6[i32(2)][i32(2)]);
     var _S3 : mat4x3<f32> = mat4x3<f32>(sim_particles_0[_S1].m43_1.data_7[i32(0)][i32(0)], sim_particles_0[_S1].m43_1.data_7[i32(1)][i32(0)], sim_particles_0[_S1].m43_1.data_7[i32(2)][i32(0)], sim_particles_0[_S1].m43_1.data_7[i32(0)][i32(1)], sim_particles_0[_S1].m43_1.data_7[i32(1)][i32(1)], sim_particles_0[_S1].m43_1.data_7[i32(2)][i32(1)], sim_particles_0[_S1].m43_1.data_7[i32(0)][i32(2)], sim_particles_0[_S1].m43_1.data_7[i32(1)][i32(2)], sim_particles_0[_S1].m43_1.data_7[i32(2)][i32(2)], sim_particles_0[_S1].m43_1.data_7[i32(0)][i32(3)], sim_particles_0[_S1].m43_1.data_7[i32(1)][i32(3)], sim_particles_0[_S1].m43_1.data_7[i32(2)][i32(3)]);
     var p_0 : Particle_0;
@@ -115,7 +115,7 @@ fn simulate(@builtin(global_invocation_id) id_0 : vec3<u32>, @builtin(local_invo
     sim_particles_0[_S1].mass_0 = p_0.mass_0;
     var _S7 : vec2<u32> = id_0.xy;
     textureStore((sim_image_0), (_S7), (vec4<f32>(p_0.mass_0, 0.0f, 0.0f, 1.0f)));
-    var _S8 : f32 = (textureLoad((sim_heights_0), (vec2<i32>(_S7))).x);
+    let _S8 : f32 = (textureLoad((sim_heights_0), (vec2<i32>(_S7))).x);
     textureStore((sim_heights_0), (_S7), vec4<f32>((_S8 + p_0.mass_0), 0, 0, 1));
     return;
 }

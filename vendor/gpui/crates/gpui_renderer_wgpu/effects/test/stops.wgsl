@@ -4,7 +4,7 @@
 //   struct:     Stops
 //   source:     shaders/stops.slang+wrapper
 //   signature:  stops(<colors:palette>)
-//   slang:      2026.23.1+redslang.5e247803
+//   slang:      2026.23.1+redslang.f80d4448
 //   schema:     17
 //   src-sha256: 2e8a3870d3930188d2cac63ee46c760ed1644c7d3db5f4c2e272fdc7e3a2ea17
 //   output:     premultiplied RGBA, blended One, OneMinusSrcAlpha
@@ -123,7 +123,7 @@ struct EffectInput_0
 
 fn sk_premultiply_0( color_0 : vec4<f32>) -> vec4<f32>
 {
-    var _S1 : f32 = color_0.w;
+    let _S1 : f32 = color_0.w;
     return vec4<f32>(color_0.xyz * vec3<f32>(_S1), _S1);
 }
 
@@ -144,9 +144,9 @@ fn IEffect_straightAlphax24defaultImpl_0() -> bool
 
 fn sk_straight_peak_0( color_1 : vec4<f32>) -> f32
 {
-    var _S2 : f32 = max(max(color_1.x, color_1.y), color_1.z);
-    var _S3 : f32 = color_1.w;
-    var _S4 : bool = (_S3 > 0.0f);
+    let _S2 : f32 = max(max(color_1.x, color_1.y), color_1.z);
+    let _S3 : f32 = color_1.w;
+    let _S4 : bool = (_S3 > 0.0f);
     var _S5 : f32;
     if(_S4)
     {
@@ -201,28 +201,28 @@ fn sk_frame_headroom_0( i_0 : EffectInput_0) -> f32
 
 fn sk_clamp_extended_0( color_2 : vec4<f32>,  headroom_0 : f32) -> vec4<f32>
 {
-    var a_0 : f32 = saturate(color_2.w);
-    var _S6 : f32 = min(a_0 * max(headroom_0, 1.0f), 65504.0f);
+    let a_0 : f32 = saturate(color_2.w);
+    let _S6 : f32 = min(a_0 * max(headroom_0, 1.0f), 65504.0f);
     return vec4<f32>(clamp(color_2.xyz, vec3<f32>(0.0f, 0.0f, 0.0f), vec3<f32>(_S6, _S6, _S6)), a_0);
 }
 
 fn sk_clamp_premultiplied_0( color_3 : vec4<f32>) -> vec4<f32>
 {
-    var a_1 : f32 = saturate(color_3.w);
+    let a_1 : f32 = saturate(color_3.w);
     return vec4<f32>(clamp(color_3.xyz, vec3<f32>(0.0f), vec3<f32>(a_1, a_1, a_1)), a_1);
 }
 
 fn sk_srgb_decode_signed_0( encoded_0 : vec3<f32>) -> vec3<f32>
 {
-    var m_0 : vec3<f32> = abs(encoded_0);
+    let m_0 : vec3<f32> = abs(encoded_0);
     return vec3<f32>((vec3<i32>(sign((encoded_0))))) * select(m_0 / vec3<f32>(12.920000076293945f), exp2(vec3<f32>(2.4000000953674316f) * log2(max((m_0 + vec3<f32>(0.054999999701976776f)) / vec3<f32>(1.0549999475479126f), vec3<f32>(1.00000000317107685e-30f, 1.00000000317107685e-30f, 1.00000000317107685e-30f)))), (m_0 > vec3<f32>(0.040449999272823334f)));
 }
 
 fn sk_frame_to_linear_0( frame_0 : vec4<f32>) -> vec4<f32>
 {
     var _S7 : f32 = frame_0.w;
-    var a_2 : f32 = saturate(_S7);
-    var _S8 : bool = (a_2 > 0.0f);
+    let a_2 : f32 = saturate(_S7);
+    let _S8 : bool = (a_2 > 0.0f);
     var safe_0 : f32;
     if(_S8)
     {
@@ -233,9 +233,9 @@ fn sk_frame_to_linear_0( frame_0 : vec4<f32>) -> vec4<f32>
         safe_0 = 1.0f;
     }
     var _S9 : vec3<f32> = frame_0.xyz;
-    var low_0 : vec3<f32> = sk_srgb_decode_signed_0(_S9);
-    var _S10 : vec3<f32> = vec3<f32>(a_2);
-    var high_0 : vec3<f32> = vec3<f32>(sk_srgb_decode_signed_0(vec3<f32>(a_2, a_2, a_2)).x) + (sk_srgb_decode_signed_0(_S9 / vec3<f32>(safe_0)) - vec3<f32>(1.0f)) * _S10;
+    let low_0 : vec3<f32> = sk_srgb_decode_signed_0(_S9);
+    let _S10 : vec3<f32> = vec3<f32>(a_2);
+    let high_0 : vec3<f32> = vec3<f32>(sk_srgb_decode_signed_0(vec3<f32>(a_2, a_2, a_2)).x) + (sk_srgb_decode_signed_0(_S9 / vec3<f32>(safe_0)) - vec3<f32>(1.0f)) * _S10;
     var light_0 : vec3<f32>;
     if(_S8)
     {
@@ -257,8 +257,8 @@ fn sk_srgb_encode_signed_0( light_1 : vec3<f32>) -> vec3<f32>
 fn sk_linear_to_frame_0( light_2 : vec4<f32>) -> vec4<f32>
 {
     var _S11 : f32 = light_2.w;
-    var a_3 : f32 = saturate(_S11);
-    var _S12 : bool = (a_3 > 0.0f);
+    let a_3 : f32 = saturate(_S11);
+    let _S12 : bool = (a_3 > 0.0f);
     var safe_1 : f32;
     if(_S12)
     {
@@ -269,9 +269,9 @@ fn sk_linear_to_frame_0( light_2 : vec4<f32>) -> vec4<f32>
         safe_1 = 1.0f;
     }
     var _S13 : vec3<f32> = light_2.xyz;
-    var low_1 : vec3<f32> = sk_srgb_encode_signed_0(_S13);
-    var _S14 : vec3<f32> = vec3<f32>(sk_srgb_decode_signed_0(vec3<f32>(a_3, a_3, a_3)).x);
-    var high_1 : vec3<f32> = vec3<f32>(a_3) * sk_srgb_encode_signed_0((_S13 - _S14) / vec3<f32>(safe_1) + vec3<f32>(1.0f));
+    let low_1 : vec3<f32> = sk_srgb_encode_signed_0(_S13);
+    let _S14 : vec3<f32> = vec3<f32>(sk_srgb_decode_signed_0(vec3<f32>(a_3, a_3, a_3)).x);
+    let high_1 : vec3<f32> = vec3<f32>(a_3) * sk_srgb_encode_signed_0((_S13 - _S14) / vec3<f32>(safe_1) + vec3<f32>(1.0f));
     var frame_1 : vec3<f32>;
     if(_S12)
     {
@@ -290,11 +290,11 @@ fn sk_finish_0( material_0 : Stops_0,  i_1 : EffectInput_0) -> vec4<f32>
     {
         return IEffect_updatex24defaultImpl_0(material_0, i_1);
     }
-    var shaded_0 : vec4<f32> = Stops_shade_0(material_0, i_1);
+    let shaded_0 : vec4<f32> = Stops_shade_0(material_0, i_1);
     var shaded_1 : vec4<f32>;
     if(IEffect_straightAlphax24defaultImpl_0())
     {
-        var _S15 : f32 = shaded_0.w;
+        let _S15 : f32 = shaded_0.w;
         shaded_1 = vec4<f32>(shaded_0.xyz * vec3<f32>(_S15), _S15);
     }
     else
@@ -350,7 +350,7 @@ fn sk_finish_0( material_0 : Stops_0,  i_1 : EffectInput_0) -> vec4<f32>
     {
         shaded_1 = sk_clamp_premultiplied_0(shaded_1);
     }
-    var coverage_1 : f32 = saturate(0.5f - (i_1.sd_0 - i_1.bleed_1)) * saturate(i_1.opacity_1) * i_1.clip_0;
+    let coverage_1 : f32 = saturate(0.5f - (i_1.sd_0 - i_1.bleed_1)) * saturate(i_1.opacity_1) * i_1.clip_0;
     var result_0 : vec4<f32>;
     if(i_1.hasBackdrop_0)
     {
@@ -382,7 +382,7 @@ fn sk_finish_0( material_0 : Stops_0,  i_1 : EffectInput_0) -> vec4<f32>
 
 fn sk_pick_corner_radius_0( center_to_point_0 : vec2<f32>,  radii_0 : ptr<function, SkCorners_std430_0>) -> f32
 {
-    var _S17 : bool = ((center_to_point_0.x) < 0.0f);
+    let _S17 : bool = ((center_to_point_0.x) < 0.0f);
     var top_0 : f32;
     if(_S17)
     {
@@ -421,7 +421,7 @@ struct SkCorners_0
 
 fn sk_pick_corner_radius_1( center_to_point_1 : vec2<f32>,  radii_1 : SkCorners_0) -> f32
 {
-    var _S18 : bool = ((center_to_point_1.x) < 0.0f);
+    let _S18 : bool = ((center_to_point_1.x) < 0.0f);
     var top_1 : f32;
     if(_S18)
     {
@@ -452,9 +452,9 @@ fn sk_pick_corner_radius_1( center_to_point_1 : vec2<f32>,  radii_1 : SkCorners_
 
 fn sk_quad_sdf_0( point_0 : vec2<f32>,  bounds_1 : ptr<function, SkBounds_std430_0>,  radii_2 : ptr<function, SkCorners_std430_0>) -> f32
 {
-    var half_size_0 : vec2<f32> = (*bounds_1).size_0 / vec2<f32>(2.0f);
+    let half_size_0 : vec2<f32> = (*bounds_1).size_0 / vec2<f32>(2.0f);
     var center_to_point_2 : vec2<f32> = point_0 - ((*bounds_1).origin_0 + half_size_0);
-    var _S19 : f32 = sk_pick_corner_radius_0(center_to_point_2, &((*radii_2)));
+    let _S19 : f32 = sk_pick_corner_radius_0(center_to_point_2, &((*radii_2)));
     var corner_center_to_point_0 : vec2<f32> = abs(center_to_point_2) - half_size_0 + vec2<f32>(_S19);
     if(_S19 == 0.0f)
     {
@@ -471,9 +471,9 @@ struct SkBounds_0
 
 fn sk_quad_sdf_1( point_1 : vec2<f32>,  bounds_2 : SkBounds_0,  radii_3 : SkCorners_0) -> f32
 {
-    var half_size_1 : vec2<f32> = bounds_2.size_0 / vec2<f32>(2.0f);
+    let half_size_1 : vec2<f32> = bounds_2.size_0 / vec2<f32>(2.0f);
     var center_to_point_3 : vec2<f32> = point_1 - (bounds_2.origin_0 + half_size_1);
-    var radius_0 : f32 = sk_pick_corner_radius_1(center_to_point_3, radii_3);
+    let radius_0 : f32 = sk_pick_corner_radius_1(center_to_point_3, radii_3);
     var corner_center_to_point_1 : vec2<f32> = abs(center_to_point_3) - half_size_1 + vec2<f32>(radius_0);
     if(radius_0 == 0.0f)
     {
@@ -484,7 +484,7 @@ fn sk_quad_sdf_1( point_1 : vec2<f32>,  bounds_2 : SkBounds_0,  radii_3 : SkCorn
 
 fn sk_pick_corner_shape_0( center_to_point_4 : vec2<f32>,  shapes_0 : ptr<function, SkCornerShapes_std430_0>) -> u32
 {
-    var _S20 : bool = ((center_to_point_4.x) < 0.0f);
+    let _S20 : bool = ((center_to_point_4.x) < 0.0f);
     var top_2 : u32;
     if(_S20)
     {
@@ -529,7 +529,7 @@ fn sk_shape_pow_0( x_0 : f32,  e_0 : f32) -> f32
 
 fn sk_shaped_corner_piece_0( q_0 : vec2<f32>,  r_0 : f32,  word_0 : u32,  inset_0 : vec2<f32>) -> f32
 {
-    var code_0 : u32 = (word_0 & (u32(4095)));
+    let code_0 : u32 = (word_0 & (u32(4095)));
     var _S22 : bool;
     if(code_0 == u32(0))
     {
@@ -551,11 +551,11 @@ fn sk_shaped_corner_piece_0( q_0 : vec2<f32>,  r_0 : f32,  word_0 : u32,  inset_
     {
         return -3.00000000549775576e+38f;
     }
-    var h_0 : f32 = f32(code_0 - u32(1)) / 4094.0f;
-    var convex_0 : bool = (h_0 >= 0.5f);
-    var a_4 : vec2<f32> = vec2<f32>(r_0, 0.0f);
-    var b_0 : vec2<f32> = vec2<f32>(0.0f, r_0);
-    var _S23 : f32 = inset_0.x;
+    let h_0 : f32 = f32(code_0 - u32(1)) / 4094.0f;
+    let convex_0 : bool = (h_0 >= 0.5f);
+    let a_4 : vec2<f32> = vec2<f32>(r_0, 0.0f);
+    let b_0 : vec2<f32> = vec2<f32>(0.0f, r_0);
+    let _S23 : f32 = inset_0.x;
     if((_S23 > 0.0f))
     {
         _S22 = true;
@@ -569,8 +569,8 @@ fn sk_shaped_corner_piece_0( q_0 : vec2<f32>,  r_0 : f32,  word_0 : u32,  inset_
     var b_1 : vec2<f32>;
     if(_S22)
     {
-        var cp_0 : f32 = saturate(2.4142136573791504f * h_0 - 0.70710676908493042f);
-        var _S24 : f32 = inset_0.y;
+        let cp_0 : f32 = saturate(2.4142136573791504f * h_0 - 0.70710676908493042f);
+        let _S24 : f32 = inset_0.y;
         var d_0 : f32 = clamp(_S23 - _S24, - r_0, r_0);
         if((h_0 <= 0.5f))
         {
@@ -586,8 +586,8 @@ fn sk_shaped_corner_piece_0( q_0 : vec2<f32>,  r_0 : f32,  word_0 : u32,  inset_
         }
         if(d_0 != 0.0f)
         {
-            var s_0 : f32 = sqrt(2.0f * r_0 * r_0 - d_0 * d_0);
-            var bevel_0 : f32 = (s_0 - d_0) / (2.0f * s_0);
+            let s_0 : f32 = sqrt(2.0f * r_0 * r_0 - d_0 * d_0);
+            let bevel_0 : f32 = (s_0 - d_0) / (2.0f * s_0);
             if(convex_0)
             {
                 start_0 = 1.0f - (1.0f - bevel_0) * 2.0f * (1.0f - cp_0);
@@ -601,8 +601,8 @@ fn sk_shaped_corner_piece_0( q_0 : vec2<f32>,  r_0 : f32,  word_0 : u32,  inset_
         {
             start_0 = cp_0;
         }
-        var end_0 : f32 = 2.0f * cp_0 - start_0;
-        var _S25 : vec2<f32> = b_0 + normalize(vec2<f32>(end_0, 1.0f - end_0)) * vec2<f32>(_S23);
+        let end_0 : f32 = 2.0f * cp_0 - start_0;
+        let _S25 : vec2<f32> = b_0 + normalize(vec2<f32>(end_0, 1.0f - end_0)) * vec2<f32>(_S23);
         a_5 = a_4 + normalize(vec2<f32>(1.0f - start_0, start_0)) * vec2<f32>(_S24);
         b_1 = _S25;
     }
@@ -611,13 +611,13 @@ fn sk_shaped_corner_piece_0( q_0 : vec2<f32>,  r_0 : f32,  word_0 : u32,  inset_
         a_5 = a_4;
         b_1 = b_0;
     }
-    var _S26 : f32 = a_5.x;
-    var _S27 : f32 = b_1.x;
+    let _S26 : f32 = a_5.x;
+    let _S27 : f32 = b_1.x;
     var _S28 : f32 = _S26 - _S27;
-    var _S29 : f32 = b_1.y;
-    var _S30 : f32 = a_5.y;
+    let _S29 : f32 = b_1.y;
+    let _S30 : f32 = a_5.y;
     var _S31 : f32 = _S29 - _S30;
-    var axes_0 : vec2<f32> = vec2<f32>(_S28, _S31);
+    let axes_0 : vec2<f32> = vec2<f32>(_S28, _S31);
     if((_S28 <= 0.0f))
     {
         _S22 = true;
@@ -647,13 +647,13 @@ fn sk_shaped_corner_piece_0( q_0 : vec2<f32>,  r_0 : f32,  word_0 : u32,  inset_
     {
         a_5 = (q_0 - vec2<f32>(_S27, _S30)) / axes_0;
     }
-    var _S32 : vec2<f32> = max(a_5, vec2<f32>(0.0f, 0.0f));
+    let _S32 : vec2<f32> = max(a_5, vec2<f32>(0.0f, 0.0f));
     var _S33 : f32 = _S32.x;
     var _S34 : f32 = _S32.y;
-    var _S35 : f32 = max(_S33, _S34);
+    let _S35 : f32 = max(_S33, _S34);
     if((_S35 <= 0.0f))
     {
-        var _S36 : f32 = min(_S28, _S31);
+        let _S36 : f32 = min(_S28, _S31);
         if(convex_0)
         {
             start_0 = - _S36;
@@ -664,7 +664,7 @@ fn sk_shaped_corner_piece_0( q_0 : vec2<f32>,  r_0 : f32,  word_0 : u32,  inset_
         }
         return start_0;
     }
-    var l_0 : f32 = _S35 * sk_shape_pow_0(sk_shape_pow_0(_S33 / _S35, n_0) + sk_shape_pow_0(_S34 / _S35, n_0), 1.0f / n_0);
+    let l_0 : f32 = _S35 * sk_shape_pow_0(sk_shape_pow_0(_S33 / _S35, n_0) + sk_shape_pow_0(_S34 / _S35, n_0), 1.0f / n_0);
     var slope_0 : vec2<f32>;
     if((n_0 > 1.0001000165939331f))
     {
@@ -675,7 +675,7 @@ fn sk_shaped_corner_piece_0( q_0 : vec2<f32>,  r_0 : f32,  word_0 : u32,  inset_
     {
         slope_0 = vec2<f32>(1.0f, 1.0f);
     }
-    var distance_0 : f32 = (l_0 - 1.0f) / max(length(slope_0 / axes_0), 9.99999997475242708e-07f);
+    let distance_0 : f32 = (l_0 - 1.0f) / max(length(slope_0 / axes_0), 9.99999997475242708e-07f);
     if(convex_0)
     {
         start_0 = distance_0;
@@ -689,30 +689,30 @@ fn sk_shaped_corner_piece_0( q_0 : vec2<f32>,  r_0 : f32,  word_0 : u32,  inset_
 
 fn sk_shaped_quad_sdf_0( point_2 : vec2<f32>,  bounds_3 : SkBounds_0,  radii_4 : SkCorners_0,  shapes_1 : ptr<function, SkCornerShapes_std430_0>) -> f32
 {
-    var half_size_2 : vec2<f32> = bounds_3.size_0 / vec2<f32>(2.0f);
+    let half_size_2 : vec2<f32> = bounds_3.size_0 / vec2<f32>(2.0f);
     var center_to_point_5 : vec2<f32> = point_2 - (bounds_3.origin_0 + half_size_2);
     var _S38 : u32 = sk_pick_corner_shape_0(center_to_point_5, &((*shapes_1)));
     if(((_S38 & (u32(4095)))) == u32(0))
     {
         return sk_quad_sdf_1(point_2, bounds_3, radii_4);
     }
-    var corner_to_point_0 : vec2<f32> = abs(center_to_point_5) - half_size_2;
+    let corner_to_point_0 : vec2<f32> = abs(center_to_point_5) - half_size_2;
     var inset_1 : vec2<f32> = vec2<f32>(f32((((_S38 >> (u32(12)))) & (u32(1023)))), f32((_S38 >> (u32(22))))) * vec2<f32>(0.25f);
     return max(max(corner_to_point_0.x, corner_to_point_0.y), sk_shaped_corner_piece_0(inset_1 - corner_to_point_0, sk_pick_corner_radius_1(center_to_point_5, radii_4), _S38, inset_1));
 }
 
 fn sk_shaped_quad_sdf_1( point_3 : vec2<f32>,  bounds_4 : ptr<function, SkBounds_std430_0>,  radii_5 : ptr<function, SkCorners_std430_0>,  shapes_2 : ptr<function, SkCornerShapes_std430_0>) -> f32
 {
-    var half_size_3 : vec2<f32> = (*bounds_4).size_0 / vec2<f32>(2.0f);
+    let half_size_3 : vec2<f32> = (*bounds_4).size_0 / vec2<f32>(2.0f);
     var center_to_point_6 : vec2<f32> = point_3 - ((*bounds_4).origin_0 + half_size_3);
     var _S39 : u32 = sk_pick_corner_shape_0(center_to_point_6, &((*shapes_2)));
     if(((_S39 & (u32(4095)))) == u32(0))
     {
-        var _S40 : f32 = sk_quad_sdf_0(point_3, &((*bounds_4)), &((*radii_5)));
+        let _S40 : f32 = sk_quad_sdf_0(point_3, &((*bounds_4)), &((*radii_5)));
         return _S40;
     }
     var _S41 : f32 = sk_pick_corner_radius_0(center_to_point_6, &((*radii_5)));
-    var corner_to_point_1 : vec2<f32> = abs(center_to_point_6) - half_size_3;
+    let corner_to_point_1 : vec2<f32> = abs(center_to_point_6) - half_size_3;
     var inset_2 : vec2<f32> = vec2<f32>(f32((((_S39 >> (u32(12)))) & (u32(1023)))), f32((_S39 >> (u32(22))))) * vec2<f32>(0.25f);
     return max(max(corner_to_point_1.x, corner_to_point_1.y), sk_shaped_corner_piece_0(inset_2 - corner_to_point_1, _S41, _S39, inset_2));
 }
@@ -722,7 +722,7 @@ fn EffectInput_backdropUv_0( this_2 : EffectInput_0,  uv_1 : vec2<f32>) -> vec2<
     var at_0 : vec2<f32>;
     if(this_2.backdropBounded_0)
     {
-        var _S42 : vec2<f32> = vec2<f32>(sk_effect_quads_0[this_2.quad_0].backdrop_reach_0);
+        let _S42 : vec2<f32> = vec2<f32>(sk_effect_quads_0[this_2.quad_0].backdrop_reach_0);
         at_0 = clamp(uv_1, (sk_effect_quads_0[this_2.quad_0].bounds_0.origin_0 - _S42) / GlobalParams_0.sk_viewport_size_0, (sk_effect_quads_0[this_2.quad_0].bounds_0.origin_0 + sk_effect_quads_0[this_2.quad_0].bounds_0.size_0 + _S42) / GlobalParams_0.sk_viewport_size_0);
     }
     else
@@ -780,7 +780,7 @@ fn EffectInput_historySize_0( this_5 : EffectInput_0) -> vec2<f32>
 
 fn EffectInput_historyAtPx_0( this_6 : EffectInput_0,  px_1 : vec2<f32>) -> vec4<f32>
 {
-    var size_2 : vec2<f32> = EffectInput_historySize_0(this_6);
+    let size_2 : vec2<f32> = EffectInput_historySize_0(this_6);
     var _S45 : vec4<f32>;
     if(this_6.hasHistory_0)
     {
@@ -824,14 +824,14 @@ fn sk_content_mask_coverage_0( position_0 : vec2<f32>,  mask_0 : ptr<function, S
     {
         return 1.0f;
     }
-    var _S47 : f32 = sk_shaped_quad_sdf_1(position_0, &((*mask_0)), &((*radii_6)), &((*shapes_3)));
+    let _S47 : f32 = sk_shaped_quad_sdf_1(position_0, &((*mask_0)), &((*radii_6)), &((*shapes_3)));
     return saturate(0.5f - _S47);
 }
 
 fn sk_begin_0( id_0 : u32,  frag_position_0 : vec4<f32>,  linear_0 : bool) -> EffectInput_0
 {
-    var _S48 : u32 = sk_effect_quads_0[id_0].flags_0;
-    var history_pass_0 : bool = (((sk_effect_quads_0[id_0].flags_0) & (u32(8)))) != u32(0);
+    let _S48 : u32 = sk_effect_quads_0[id_0].flags_0;
+    let history_pass_0 : bool = (((sk_effect_quads_0[id_0].flags_0) & (u32(8)))) != u32(0);
     var position_1 : vec2<f32>;
     if(history_pass_0)
     {
@@ -844,11 +844,11 @@ fn sk_begin_0( id_0 : u32,  frag_position_0 : vec4<f32>,  linear_0 : bool) -> Ef
     var uv_4 : vec2<f32> = position_1 / GlobalParams_0.sk_viewport_size_0;
     var _S49 : SkBounds_std430_0 = sk_effect_quads_0[id_0].bounds_0;
     var _S50 : SkCorners_std430_0 = sk_effect_quads_0[id_0].corner_radii_0;
-    var _S51 : f32 = sk_quad_sdf_0(position_1, &(_S49), &(_S50));
-    var _S52 : f32 = sk_effect_quads_0[id_0].bleed_0;
-    var _S53 : f32 = _S51 + sk_effect_quads_0[id_0].bleed_0;
-    var element_origin_0 : vec2<f32> = _S49.origin_0 + vec2<f32>(sk_effect_quads_0[id_0].bleed_0);
-    var _S54 : vec2<f32> = max(_S49.size_0 - vec2<f32>((2.0f * sk_effect_quads_0[id_0].bleed_0)), vec2<f32>(1.0f, 1.0f));
+    let _S51 : f32 = sk_quad_sdf_0(position_1, &(_S49), &(_S50));
+    let _S52 : f32 = sk_effect_quads_0[id_0].bleed_0;
+    let _S53 : f32 = _S51 + sk_effect_quads_0[id_0].bleed_0;
+    let element_origin_0 : vec2<f32> = _S49.origin_0 + vec2<f32>(sk_effect_quads_0[id_0].bleed_0);
+    let _S54 : vec2<f32> = max(_S49.size_0 - vec2<f32>((2.0f * sk_effect_quads_0[id_0].bleed_0)), vec2<f32>(1.0f, 1.0f));
     var _S55 : SkCornerShapes_std430_0 = sk_effect_quads_0[id_0].corner_shapes_0;
     var sd_element_0 : f32;
     if((((((((((_S55.top_left_1) | ((_S55.top_right_1)))) | ((_S55.bottom_right_1)))) | ((_S55.bottom_left_1)))) & (u32(4095)))) != u32(0))
@@ -861,17 +861,17 @@ fn sk_begin_0( id_0 : u32,  frag_position_0 : vec4<f32>,  linear_0 : bool) -> Ef
         radii_7.top_right_0 = max(_S50.top_right_0 - _S52, 0.0f);
         radii_7.bottom_right_0 = max(_S50.bottom_right_0 - _S52, 0.0f);
         radii_7.bottom_left_0 = max(_S50.bottom_left_0 - _S52, 0.0f);
-        var _S56 : f32 = sk_shaped_quad_sdf_0(position_1, element_0, radii_7, &(_S55));
+        let _S56 : f32 = sk_shaped_quad_sdf_0(position_1, element_0, radii_7, &(_S55));
         sd_element_0 = _S56;
     }
     else
     {
         sd_element_0 = _S53;
     }
-    var has_backdrop_0 : bool = ((_S48 & (u32(1)))) != u32(0);
+    let has_backdrop_0 : bool = ((_S48 & (u32(1)))) != u32(0);
     var i_2 : EffectInput_0;
     i_2.uv_0 = uv_4;
-    var _S57 : vec2<f32> = position_1 - element_origin_0;
+    let _S57 : vec2<f32> = position_1 - element_origin_0;
     i_2.px_0 = _S57;
     i_2.size_1 = _S54;
     i_2.local_0 = _S57 / _S54;
@@ -920,7 +920,7 @@ fn sk_begin_0( id_0 : u32,  frag_position_0 : vec4<f32>,  linear_0 : bool) -> Ef
     var _S59 : SkBounds_std430_0 = sk_effect_quads_0[id_0].content_mask_0;
     var _S60 : SkCorners_std430_0 = sk_effect_quads_0[id_0].content_mask_radii_0;
     var _S61 : SkCornerShapes_std430_0 = sk_effect_quads_0[id_0].content_mask_shapes_0;
-    var _S62 : f32 = sk_content_mask_coverage_0(position_1, &(_S59), &(_S60), &(_S61));
+    let _S62 : f32 = sk_content_mask_coverage_0(position_1, &(_S59), &(_S60), &(_S61));
     i_2.clip_0 = _S62;
     return i_2;
 }

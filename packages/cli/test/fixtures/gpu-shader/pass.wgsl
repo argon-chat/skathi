@@ -41,17 +41,17 @@ fn Gaussian9_weight_0( i_1 : i32) -> f32
 
 fn gaussian_0( src_0 : TextureSource_0,  src_texture_0 : texture_2d<f32>,  src_sampler_0 : sampler,  px_1 : vec2<f32>,  scale_0 : f32) -> vec4<f32>
 {
-    var _S1 : f32 = Gaussian9_offset_0(i32(0));
-    var _S2 : vec2<f32> = vec2<f32>(scale_0);
-    var _S3 : f32 = Gaussian9_weight_0(i32(0));
-    var _S4 : f32 = Gaussian9_offset_0(i32(1));
-    var _S5 : f32 = Gaussian9_weight_0(i32(1));
-    var _S6 : f32 = Gaussian9_offset_0(i32(2));
-    var _S7 : f32 = Gaussian9_weight_0(i32(2));
-    var _S8 : f32 = Gaussian9_offset_0(i32(3));
-    var _S9 : f32 = Gaussian9_weight_0(i32(3));
-    var _S10 : f32 = Gaussian9_offset_0(i32(4));
-    var _S11 : f32 = Gaussian9_weight_0(i32(4));
+    let _S1 : f32 = Gaussian9_offset_0(i32(0));
+    let _S2 : vec2<f32> = vec2<f32>(scale_0);
+    let _S3 : f32 = Gaussian9_weight_0(i32(0));
+    let _S4 : f32 = Gaussian9_offset_0(i32(1));
+    let _S5 : f32 = Gaussian9_weight_0(i32(1));
+    let _S6 : f32 = Gaussian9_offset_0(i32(2));
+    let _S7 : f32 = Gaussian9_weight_0(i32(2));
+    let _S8 : f32 = Gaussian9_offset_0(i32(3));
+    let _S9 : f32 = Gaussian9_weight_0(i32(3));
+    let _S10 : f32 = Gaussian9_offset_0(i32(4));
+    let _S11 : f32 = Gaussian9_weight_0(i32(4));
     return TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S1, _S1) * _S2) * vec4<f32>((_S3 * _S3)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S4, _S1) * _S2) * vec4<f32>((_S5 * _S3)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S6, _S1) * _S2) * vec4<f32>((_S7 * _S3)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S8, _S1) * _S2) * vec4<f32>((_S9 * _S3)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S10, _S1) * _S2) * vec4<f32>((_S11 * _S3)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S1, _S4) * _S2) * vec4<f32>((_S3 * _S5)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S4, _S4) * _S2) * vec4<f32>((_S5 * _S5)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S6, _S4) * _S2) * vec4<f32>((_S7 * _S5)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S8, _S4) * _S2) * vec4<f32>((_S9 * _S5)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S10, _S4) * _S2) * vec4<f32>((_S11 * _S5)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S1, _S6) * _S2) * vec4<f32>((_S3 * _S7)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S4, _S6) * _S2) * vec4<f32>((_S5 * _S7)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S6, _S6) * _S2) * vec4<f32>((_S7 * _S7)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S8, _S6) * _S2) * vec4<f32>((_S9 * _S7)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S10, _S6) * _S2) * vec4<f32>((_S11 * _S7)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S1, _S8) * _S2) * vec4<f32>((_S3 * _S9)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S4, _S8) * _S2) * vec4<f32>((_S5 * _S9)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S6, _S8) * _S2) * vec4<f32>((_S7 * _S9)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S8, _S8) * _S2) * vec4<f32>((_S9 * _S9)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S10, _S8) * _S2) * vec4<f32>((_S11 * _S9)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S1, _S10) * _S2) * vec4<f32>((_S3 * _S11)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S4, _S10) * _S2) * vec4<f32>((_S5 * _S11)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S6, _S10) * _S2) * vec4<f32>((_S7 * _S11)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S8, _S10) * _S2) * vec4<f32>((_S9 * _S11)) + TextureSource_at_0(src_0, src_texture_0, src_sampler_0, px_1 + vec2<f32>(_S10, _S10) * _S2) * vec4<f32>((_S11 * _S11));
 }
 
@@ -64,7 +64,7 @@ struct FullscreenVarying_0
 fn fullscreenVertex_0( vertexIndex_0 : u32) -> FullscreenVarying_0
 {
     var o_0 : FullscreenVarying_0;
-    var _S12 : vec2<f32> = vec2<f32>(f32((vertexIndex_0 & (u32(2)))), f32((((vertexIndex_0 << (u32(1)))) & (u32(2)))));
+    let _S12 : vec2<f32> = vec2<f32>(f32((vertexIndex_0 & (u32(2)))), f32((((vertexIndex_0 << (u32(1)))) & (u32(2)))));
     o_0.uv_0 = _S12;
     o_0.position_0 = vec4<f32>(_S12 * vec2<f32>(2.0f, -2.0f) + vec2<f32>(-1.0f, 1.0f), 0.0f, 1.0f);
     return o_0;
@@ -109,7 +109,7 @@ fn bloomFragment( _S14 : pixelInput_0, @builtin(position) position_1 : vec4<f32>
     sk_in_0.uv_1 = _S14.uv_2;
     sk_in_0.px_2 = position_1.xy;
     var _S15 : Bloom_std140_0 = sk_pass_0;
-    var _S16 : vec4<f32> = Bloom_shade_0(&(_S15), sk_pass_source_0, sk_pass_linear_0, sk_in_0);
+    let _S16 : vec4<f32> = Bloom_shade_0(&(_S15), sk_pass_source_0, sk_pass_linear_0, sk_in_0);
     var _S17 : pixelOutput_0 = pixelOutput_0( _S16 );
     return _S17;
 }

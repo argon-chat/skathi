@@ -10,7 +10,7 @@ enable wgpu_binding_array;
 @workgroup_size(3, 1, 1)
 fn gather(@builtin(global_invocation_id) id_0 : vec3<u32>)
 {
-    var _S1 : u32 = id_0.x;
+    let _S1 : u32 = id_0.x;
     atlas_red_0[_S1] = (textureSampleLevel((atlas_pages_0[u32(2) - _S1]), (atlas_samplers_0[_S1 % u32(2)]), (vec2<f32>(0.5f, 0.5f)), (0.0f))).x;
     return;
 }

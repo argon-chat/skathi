@@ -4,7 +4,7 @@
 //   struct:     Frost
 //   source:     crates/sk-effects/shaders/frost.slang+wrapper
 //   signature:  frost(<number:strength>, <length:radius>?, <color:tint>?)
-//   slang:      2026.23.1+redslang.5e247803
+//   slang:      2026.23.1+redslang.f80d4448
 //   schema:     17
 //   src-sha256: 9024d32ca088179a5696533d2e2277f02d429ad8a9b78b9e09f279a3ab5615da
 //   output:     premultiplied RGBA, written with blending disabled (it owns its quad)

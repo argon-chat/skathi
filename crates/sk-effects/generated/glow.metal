@@ -4,7 +4,7 @@
 //   struct:     Glow
 //   source:     crates/sk-effects/shaders/glow.slang+wrapper
 //   signature:  glow(<color>?, <length:radius>, <number:strength>)
-//   slang:      2026.23.1+redslang.5e247803
+//   slang:      2026.23.1+redslang.f80d4448
 //   schema:     17
 //   src-sha256: de1d06dddb28503e5a23a3494d73227436591594943428bd0ecec042d3926caa
 //   output:     premultiplied RGBA, blended One, OneMinusSrcAlpha
