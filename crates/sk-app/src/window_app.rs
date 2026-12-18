@@ -326,6 +326,7 @@ unsafe fn title_bar_overlay(g: *mut c_void, o: u64) {
             set_overlay(
                 None,
                 OverlayMode::On {
+                    reset: true,
                     color: String::new(),
                     symbol_color: String::new(),
                 },
@@ -343,6 +344,7 @@ unsafe fn title_bar_overlay(g: *mut c_void, o: u64) {
             set_overlay(
                 finite(g, o, "height"),
                 OverlayMode::On {
+                    reset: false,
                     color,
                     symbol_color,
                 },

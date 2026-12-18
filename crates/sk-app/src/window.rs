@@ -2718,6 +2718,7 @@ enum OverlayMode {
     Off,
     /// Colours are empty when not given.
     On {
+        reset: bool,
         color: String,
         symbol_color: String,
     },
@@ -2735,6 +2736,7 @@ fn set_overlay(height: Option<f32>, mode: OverlayMode) {
         OverlayMode::Keep => {}
         OverlayMode::Off => LIVE.with(|l| l.borrow_mut().overlay = None),
         OverlayMode::On {
+            reset,
             color,
             symbol_color,
         } => {
@@ -2763,11 +2765,14 @@ fn set_overlay(height: Option<f32>, mode: OverlayMode) {
             };
             let color = parse(&color, "color");
             let symbol_color = parse(&symbol_color, "symbolColor");
-            LIVE.with(|l| {
-                l.borrow_mut().overlay = Some(Overlay {
-                    color,
-                    symbol_color,
-                })
+            LIVE.with_borrow_mut(|live| {
+                let overlay = live.overlay.get_or_insert_default();
+                if reset || color.is_some() {
+                    overlay.color = color;
+                }
+                if reset || symbol_color.is_some() {
+                    overlay.symbol_color = symbol_color;
+                }
             });
         }
     }
@@ -3177,6 +3182,27 @@ mod tests {
         };
         assert_eq!(titlebar_area(&first_frame), (false, (0.0, 0.0, 0.0, 0.0)));
         assert_eq!(css_env(&first_frame, false, false).titlebar_area, None);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn title_bar_overlay_updates_keep_omitted_colours_until_reset() {
+        let update = |reset, color: &str, symbol: &str| {
+            set_overlay(
+                None,
+                OverlayMode::On {
+                    reset,
+                    color: color.into(),
+                    symbol_color: symbol.into(),
+                },
+            );
+            LIVE.with_borrow(|live| live.overlay.unwrap())
+        };
+        let initial = update(false, "#202020", "#fff");
+        assert_eq!(update(false, "", ""), initial);
+        assert_eq!(update(false, "#000", "").symbol_color, Some(0xffff_ffff));
+        assert_eq!(update(true, "", ""), Overlay::default());
+        set_overlay(None, OverlayMode::Off);
     }
 
     #[test]
