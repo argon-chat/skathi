@@ -2931,6 +2931,7 @@ mod tests {
             Err(error) => return Err(error),
         };
         let mut renderer = MetalRenderer::new_internal(device, None, true, Default::default())?;
+        let mut mismatches = Vec::new();
         for (case, scene) in cases(renderer.sprite_atlas.as_ref())? {
             let primitive = case.primitive();
             let label = case.label();
@@ -2990,12 +2991,16 @@ mod tests {
                     report(&format!("{key} GPU"), times);
                 }
                 if let Some(expected) = &reference {
-                    case.compare(&key, expected, image.as_raw(), image.width());
+                    if let Err(error) = case.compare(&key, expected, image.as_raw(), image.width())
+                    {
+                        mismatches.push(error.to_string());
+                    }
                 } else {
                     reference = Some(image.into_raw());
                 }
             }
         }
+        anyhow::ensure!(mismatches.is_empty(), "{}", mismatches.join("\n"));
         Ok(())
     }
 

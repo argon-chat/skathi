@@ -101,7 +101,15 @@ float2 unit_vertex(uint vertex_id) {
 }
 
 float2 transform_position(float2 local, TransformationMatrix transform) {
+#if defined(SK_METAL)
+    // On Metal, dot can round a rotated edge across a pixel's sample point.
+    return float2(
+        local.x * transform.rotation_scale[0].x + local.y * transform.rotation_scale[0].y,
+        local.x * transform.rotation_scale[1].x + local.y * transform.rotation_scale[1].y
+    ) + transform.translation;
+#else
     return float2(dot(local, transform.rotation_scale[0]), dot(local, transform.rotation_scale[1])) + transform.translation;
+#endif
 }
 
 float4 device_position(float2 position) {

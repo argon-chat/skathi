@@ -4955,7 +4955,7 @@ mod tests {
                         reference.push(image.into_raw());
                     } else {
                         let label = format!("D3D12 {label} {}", case.label());
-                        case.compare(&label, &reference[i], image.as_raw(), width);
+                        case.compare(&label, &reference[i], image.as_raw(), width)?;
                     }
                 }
                 if !gpu.is_software_emulated {

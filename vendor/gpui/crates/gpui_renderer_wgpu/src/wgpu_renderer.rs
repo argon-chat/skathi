@@ -3236,7 +3236,7 @@ mod tests {
                         }
                     }
                     if let Some(expected) = &reference {
-                        case.compare(&key, expected, image.as_raw(), size.width.0 as u32);
+                        case.compare(&key, expected, image.as_raw(), size.width.0 as u32)?;
                     } else {
                         reference = Some(image.into_raw());
                     }

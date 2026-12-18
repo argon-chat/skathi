@@ -133,7 +133,13 @@ impl Case {
         }
     }
 
-    pub fn compare(self, label: &str, reference: &[u8], candidate: &[u8], width: u32) {
+    pub fn compare(
+        self,
+        label: &str,
+        reference: &[u8],
+        candidate: &[u8],
+        width: u32,
+    ) -> anyhow::Result<()> {
         assert_eq!(reference.len(), candidate.len());
         assert_eq!(reference.len() % 4, 0);
         assert!(reference.iter().any(|&v| v != 0 && v != 255));
@@ -156,19 +162,21 @@ impl Case {
         let (delta, i) = worst;
         let (x, y) = (i as u32 % width, i as u32 / width);
         let passes = self.within_tolerance(delta, over_one, pixels);
-        if !passes && std::env::var_os("SK_RENDER_FIXTURE_DIR").is_some() {
-            std::fs::write(generated("reference.rgba"), reference).unwrap();
-            std::fs::write(generated("candidate.rgba"), candidate).unwrap();
-        }
         eprintln!(
             "{label}: {changed}/{pixels} pixels differ, {over_one} above 1/255, max channel delta {delta}/255"
         );
-        assert!(
+        if !passes && std::env::var_os("SK_RENDER_FIXTURE_DIR").is_some() {
+            let name = self.label();
+            std::fs::write(generated(&format!("{name}.reference.rgba")), reference)?;
+            std::fs::write(generated(&format!("{name}.candidate.rgba")), candidate)?;
+        }
+        anyhow::ensure!(
             passes,
             "{label}: ({x}, {y}) {:?} vs {:?}",
             &reference[i * 4..][..4],
             &candidate[i * 4..][..4]
         );
+        Ok(())
     }
 }
 
