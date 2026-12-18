@@ -376,7 +376,7 @@ mod tests {
     use super::*;
     use RenderShaderVariant::*;
     use serde_json::{Value, json};
-    use sk_render_shaders::{D3D12, WGPU};
+    use sk_render_shaders::{D3D12, IOS, IOS_SIMULATOR, MACOS, WGPU};
 
     fn fixture(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
         let mut header = json!({
@@ -430,6 +430,21 @@ mod tests {
         ] {
             let reason = RenderShaderSet::parse(bad).unwrap_err().to_string();
             assert!(reason.contains(expected), "{reason}");
+        }
+    }
+
+    #[test]
+    fn apple_libraries_cover_the_metal_stages_on_each_platform() {
+        for (variant, bytes) in [(Macos, MACOS), (Ios, IOS), (Simulator, IOS_SIMULATOR)] {
+            let set = RenderShaderSet::parse(bytes).unwrap();
+            for entry in entries::METAL {
+                let library = set.module(variant, entry).unwrap();
+                let name = format!("{entry}\0");
+                assert!(
+                    library.windows(name.len()).any(|s| s == name.as_bytes()),
+                    "{variant:?} library does not export {entry}"
+                );
+            }
         }
     }
 

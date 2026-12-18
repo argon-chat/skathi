@@ -187,6 +187,12 @@ jobs:
           name: renderer-metallibs
           path: ${{ runner.temp }}/renderer-sets/*.skrs
           if-no-files-found: error
+      - if: runner.os == 'macOS'
+        name: Check precompiled Metal renderer libraries
+        run: |
+          for target in macos ios simulator; do
+            cmp "crates/sk-render-shaders/sets/$target.skrs" "$RUNNER_TEMP/renderer-sets/$target.skrs"
+          done
       - name: Check Web Crypto support table
         run: bun run webcrypto:check
       - name: Check out Web Crypto platform tests
