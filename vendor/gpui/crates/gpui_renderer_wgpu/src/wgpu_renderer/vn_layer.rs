@@ -4,8 +4,8 @@
 //! color matrix and text background stack.
 
 use super::backdrop::{
-    FrameTarget, TargetTexture, capture_validation, create_target_texture, effects_advisory,
-    pipeline_layout, render_pipeline, shader_module,
+    FrameTarget, ShaderModules, TargetTexture, capture_validation, create_target_texture,
+    effects_advisory, pipeline_layout, render_pipeline,
 };
 use super::shader_bindings as slot;
 use super::{GroupDraw, InstanceBinding, VN_LAYER_SHADERS, WgpuRendererCore, continue_pass};
@@ -66,6 +66,11 @@ enum PipelineState {
 }
 
 impl VnLayerState {
+    pub(super) fn invalidate_pipelines(&mut self) {
+        self.pipeline = PipelineState::Unbuilt;
+        self.plus_lighter_pipeline = PipelineState::Unbuilt;
+    }
+
     pub(super) fn invalidate_targets(&mut self) {
         self.targets.clear();
         self.shared_targets.clear();
@@ -396,13 +401,13 @@ impl WgpuRendererCore {
                 wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
             };
             *slot = match capture_validation(&device, || {
-                let module = shader_module(&device, "vn_layer_shaders", VN_LAYER_SHADERS);
+                let mut modules = ShaderModules::new(&device, &self.shaders, false);
                 render_pipeline(
                     &device,
                     "vn_layer",
                     &layout,
-                    (&module, "vs_vn_layer"),
-                    (&module, "fs_vn_layer"),
+                    &modules.stage("vn_layer_vertex", "vs_vn_layer", VN_LAYER_SHADERS),
+                    &modules.stage("vn_layer_fragment", "fs_vn_layer", VN_LAYER_SHADERS),
                     format,
                     Some(blend),
                 )

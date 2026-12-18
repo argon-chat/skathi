@@ -1522,8 +1522,13 @@ impl WgpuRendererCore {
         );
 
         if self.shaders.changed() {
-            self.shaders = gpui::RenderShaders::current();
+            let shaders = gpui::RenderShaders::current();
+            self.reload_hdr_pipeline(&shaders)?;
+            self.shaders = shaders;
             self.rebuild_pipelines(self.target_format, self.alpha_mode);
+            self.resources.backdrop = Default::default();
+            self.resources.vn_layers.invalidate_pipelines();
+            self.warm_backdrop();
         }
         self.atlas.before_frame();
 
