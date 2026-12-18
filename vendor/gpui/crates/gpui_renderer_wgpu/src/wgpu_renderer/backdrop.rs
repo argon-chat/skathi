@@ -56,6 +56,7 @@ pub(super) enum BackdropState {
     #[default]
     Unbuilt,
     /// Being built off the frame path; that first frame waits for it.
+    #[cfg(not(target_family = "wasm"))]
     Building(std::thread::JoinHandle<Result<WgpuBackdrop>>),
     Ready(Box<WgpuBackdrop>),
     Unavailable,
@@ -71,13 +72,14 @@ impl BackdropState {
     pub(super) fn ready(&self) -> Option<&WgpuBackdrop> {
         match self {
             BackdropState::Ready(backdrop) => Some(backdrop),
-            BackdropState::Unbuilt | BackdropState::Building(_) | BackdropState::Unavailable => {
-                None
-            }
+            BackdropState::Unbuilt | BackdropState::Unavailable => None,
+            #[cfg(not(target_family = "wasm"))]
+            BackdropState::Building(_) => None,
         }
     }
 
     /// Takes a finished build in; waits for it when `wait`.
+    #[cfg(not(target_family = "wasm"))]
     fn settle(&mut self, wait: bool) {
         let BackdropState::Building(build) = self else {
             return;
@@ -374,16 +376,19 @@ impl WgpuRendererCore {
         pass.draw(0..4, 0..1);
     }
 
+    #[cfg(target_family = "wasm")]
+    pub(super) fn warm_backdrop(&mut self) {}
+
     /// With `gpui::app_effects_prewarm_enabled`, builds the backdrop and
     /// built-in effect pipelines, and the app's effects it selects (again after
     /// a reload), on background threads ahead of the frame that first draws
     /// them. Cheap to call every frame.
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn warm_backdrop(&mut self) {
         // GL serialises every call on its one context, and WebGL2 draws no effects.
         if !gpui::app_effects_prewarm_enabled()
             || self.uses_texture_instance_data
             || self.adapter_info.backend == wgpu::Backend::Gl
-            || cfg!(target_family = "wasm")
         {
             return;
         }
@@ -420,6 +425,7 @@ impl WgpuRendererCore {
             return false;
         }
         let resources = &mut self.resources;
+        #[cfg(not(target_family = "wasm"))]
         resources.backdrop.settle(true);
         if matches!(resources.backdrop, BackdropState::Unbuilt) {
             resources.backdrop = match WgpuBackdrop::new(
@@ -1267,6 +1273,7 @@ impl WgpuBackdrop {
     }
 
     /// Builds the app's effects changed by a reload on a background thread.
+    #[cfg(not(target_family = "wasm"))]
     fn warm_app_effects(&mut self, device: &std::sync::Arc<wgpu::Device>) {
         let device = device.clone();
         let (layout, palette, vertex, format) = (
