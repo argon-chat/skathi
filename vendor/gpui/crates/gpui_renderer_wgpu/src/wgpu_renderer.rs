@@ -2,6 +2,7 @@ mod backdrop;
 mod hdr;
 #[cfg(test)]
 mod reference;
+mod reload;
 mod shader_bindings;
 mod vn_effect;
 mod vn_layer;
@@ -278,6 +279,8 @@ impl WgpuResources {
 
 struct WgpuRendererCore {
     shaders: gpui::RenderShaders,
+    #[cfg(target_family = "wasm")]
+    pending_reload: Option<reload::Pending>,
     alpha_mode: wgpu::CompositeAlphaMode,
     resources: WgpuResources,
     atlas: Arc<WgpuAtlas>,
@@ -1256,6 +1259,10 @@ impl WgpuRenderer {
         }
 
         core.resources.queue.present(frame);
+        #[cfg(target_family = "wasm")]
+        if core.pending_reload.is_some() {
+            self.needs_redraw = true;
+        }
         scene.vn_submit_underlays();
         #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
@@ -1370,6 +1377,8 @@ impl WgpuRendererCore {
 
         let mut core = Self {
             shaders,
+            #[cfg(target_family = "wasm")]
+            pending_reload: None,
             alpha_mode,
             resources: WgpuResources {
                 device,
@@ -1417,6 +1426,10 @@ impl WgpuRendererCore {
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.pending_reload = None;
+        }
         self.alpha_mode = alpha_mode;
         self.resources.pipelines = Self::create_pipelines(
             &self.resources.device,
@@ -1451,13 +1464,7 @@ impl WgpuRendererCore {
         );
 
         if self.shaders.changed() {
-            let shaders = gpui::RenderShaders::for_wgpu();
-            self.reload_hdr_pipeline(&shaders)?;
-            self.shaders = shaders;
-            self.rebuild_pipelines(self.target_format, self.alpha_mode);
-            self.resources.backdrop = Default::default();
-            self.resources.vn_layers.invalidate_pipelines();
-            self.warm_backdrop();
+            self.reload_shaders();
         }
         self.atlas.before_frame();
 
@@ -3380,6 +3387,97 @@ mod tests {
         sample(57, 5, [64, 0, 191, 255]);
         sample(50, 15, [0, 255, 0, 255]);
         sample(50, 25, image.get_pixel(0, 25).0);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "installs a process-wide shader set; run this test in isolation"]
+    fn rejected_shader_reload_keeps_drawing_until_a_valid_replacement() -> Result<()> {
+        use gpui::{RenderShaderSet, reload_render_shaders};
+
+        fn incompatible(bytes: &[u8], texture: bool, entry: &str) -> Result<RenderShaderSet> {
+            let set = RenderShaderSet::parse(bytes.to_vec())?;
+            let source = set.wgsl(texture, entry).context("missing test shader")?;
+            let start = bytes
+                .windows(source.len())
+                .position(|w| w == source.as_bytes())
+                .unwrap();
+            let mut bytes = bytes.to_vec();
+            // Valid WGSL, but the renderer layout does not supply this binding.
+            bytes[start + source.find("@binding(").unwrap() + "@binding(".len()] = b'6';
+            let set = RenderShaderSet::parse(bytes)?;
+            validate_wgsl(
+                set.wgsl(texture, entry).unwrap(),
+                naga::valid::Capabilities::empty(),
+            );
+            Ok(set)
+        }
+
+        let original = std::fs::read(gpui::shader_fixture::generated("wgpu.skrs"))?;
+        let mut muted = original.clone();
+        let entry = b"fn hdr_output_fragment(";
+        let start = muted.windows(entry.len()).position(|w| w == entry).unwrap();
+        let source = std::str::from_utf8(&muted[start..])?;
+        let body = start + source.find('{').unwrap() + 1;
+        let end = start + source.find("\n}").unwrap();
+        muted[body..end].fill(b' ');
+        muted[body..body + 8].copy_from_slice(b"discard;");
+        gpui::set_render_shaders(RenderShaderSet::parse(original.clone())?)?;
+        let draw = |renderer: &mut WgpuHeadlessRenderer| -> Result<[f32; 4]> {
+            let (_, pixels) = renderer.render_hdr(
+                &Scene::default(),
+                gpui::size(DevicePixels(4), DevicePixels(4)),
+                HdrOutput {
+                    sdr_white: 1.0,
+                    content_headroom: 2.0,
+                },
+            )?;
+            renderer.check_gpu_errors()?;
+            Ok(pixels[0])
+        };
+        for texture in [false, true] {
+            let mut renderer = WgpuHeadlessRenderer::new()?;
+            if !texture && renderer.context.uses_texture_instance_data() {
+                continue;
+            }
+            if renderer.core.uses_texture_instance_data != texture {
+                renderer.core = WgpuRendererCore::new(
+                    &renderer.context,
+                    renderer.core.atlas.clone(),
+                    renderer.core.target_format,
+                    wgpu::CompositeAlphaMode::Opaque,
+                    texture,
+                );
+            }
+            let working = renderer.core.shaders.clone();
+            let black = [0.0, 0.0, 0.0, 1.0];
+            assert_eq!(draw(&mut renderer)?, black);
+            let mut bad = vec![
+                incompatible(&original, false, "hdr_output_fragment")?,
+                incompatible(&muted, texture, "quad_vertex")?,
+            ];
+            if !texture {
+                for entry in ["blur_rect_vertex", "noise_fragment", "vn_layer_vertex"] {
+                    bad.push(incompatible(&muted, false, entry)?);
+                }
+            }
+            for candidate in bad {
+                reload_render_shaders(candidate)?;
+                for _ in 0..2 {
+                    assert_eq!(draw(&mut renderer)?, black);
+                    assert!(!renderer.core.shaders.changed());
+                    assert!(std::ptr::eq(
+                        renderer.core.shaders.set().unwrap(),
+                        working.set().unwrap()
+                    ));
+                }
+            }
+            reload_render_shaders(RenderShaderSet::parse(muted.clone())?)?;
+            assert_eq!(draw(&mut renderer)?, [0.0; 4]);
+            assert!(!renderer.core.shaders.changed());
+            reload_render_shaders(RenderShaderSet::parse(original.clone())?)?;
+            assert_eq!(draw(&mut renderer)?, black);
+        }
         Ok(())
     }
 

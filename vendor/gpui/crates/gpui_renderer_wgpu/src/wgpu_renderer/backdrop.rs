@@ -52,6 +52,18 @@ pub(super) enum BackdropState {
 }
 
 impl BackdropState {
+    pub(super) fn replacement(
+        device: &wgpu::Device,
+        layouts: &WgpuBindGroupLayouts,
+        shaders: &gpui::RenderShaders,
+        format: wgpu::TextureFormat,
+        sdr_format: wgpu::TextureFormat,
+    ) -> Result<Self> {
+        let state =
+            WgpuBackdrop::build(device, layouts, shaders, format, Build::Reload(sdr_format))?;
+        Ok(Self::Ready(Box::new(state)))
+    }
+
     pub(super) fn invalidate_targets(&mut self) {
         if let BackdropState::Ready(backdrop) = self {
             backdrop.targets = None;
@@ -961,12 +973,38 @@ fn backdrop_groups<T>(
     groups
 }
 
+#[derive(Clone, Copy)]
+enum Build {
+    Initial,
+    Reload(wgpu::TextureFormat),
+}
+
+impl Build {
+    fn optional_pipeline<T>(self, device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T> {
+        match self {
+            Self::Initial => capture_validation(device, build),
+            // The outer reload scope rejects the whole candidate. No live effect became unavailable.
+            Self::Reload(_) => Ok(build()),
+        }
+    }
+}
+
 impl WgpuBackdrop {
     fn new(
         device: &wgpu::Device,
         layouts: &WgpuBindGroupLayouts,
         shaders: &gpui::RenderShaders,
         format: wgpu::TextureFormat,
+    ) -> Result<Self> {
+        Self::build(device, layouts, shaders, format, Build::Initial)
+    }
+
+    fn build(
+        device: &wgpu::Device,
+        layouts: &WgpuBindGroupLayouts,
+        shaders: &gpui::RenderShaders,
+        format: wgpu::TextureFormat,
+        build: Build,
     ) -> Result<Self> {
         let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -1118,12 +1156,24 @@ impl WgpuBackdrop {
             } else {
                 &modules.stage("blur_upsample_fragment")
             };
-            let rect = modules.stage(if extended {
-                "blur_rect_extended_fragment"
-            } else {
-                "blur_rect_fragment"
-            });
-            let pass = |label, fragment, format| {
+            let rect_vertex = modules.stage("blur_rect_vertex");
+            let rect = |modules: &mut ShaderModules<'_>, format| {
+                let entry = if format == LINEAR_FORMAT {
+                    "blur_rect_extended_fragment"
+                } else {
+                    "blur_rect_fragment"
+                };
+                render_pipeline(
+                    device,
+                    "backdrop_blur_rect",
+                    &blur_rect_layout,
+                    &rect_vertex,
+                    &modules.stage(entry),
+                    format,
+                    None,
+                )
+            };
+            let pass = |label, fragment: &ShaderStage, format| {
                 render_pipeline(
                     device,
                     label,
@@ -1134,18 +1184,28 @@ impl WgpuBackdrop {
                     None,
                 )
             };
+            if let Build::Reload(sdr) = build {
+                // Linear backdrops already build both extended blur passes in SDR.
+                if extended {
+                    pass(
+                        "backdrop_blur_downsample",
+                        &modules.stage("blur_downsample_fragment"),
+                        sdr,
+                    );
+                    pass(
+                        "backdrop_blur_upsample",
+                        &modules.stage("blur_upsample_fragment"),
+                        sdr,
+                    );
+                    rect(&mut modules, sdr);
+                } else {
+                    rect(&mut modules, LINEAR_FORMAT);
+                }
+            }
             (
                 pass("backdrop_blur_downsample", down, format),
                 pass("backdrop_blur_upsample", up, format),
-                render_pipeline(
-                    device,
-                    "backdrop_blur_rect",
-                    &blur_rect_layout,
-                    &modules.stage("blur_rect_vertex"),
-                    &rect,
-                    format,
-                    None,
-                ),
+                rect(&mut modules, format),
                 pass(
                     "backdrop_frame_copy",
                     &modules.stage("frame_copy_fragment"),
@@ -1174,9 +1234,14 @@ impl WgpuBackdrop {
         })?;
         let [backdrop_linear, linear_downsample, linear_upsample] = linear_pipelines;
 
-        let effects =
-            build_builtin_effect_pipelines(&mut modules, &effect_layout, &effect_vertex, format);
-        let punch = capture_validation(device, || {
+        let effects = build_builtin_effect_pipelines(
+            &mut modules,
+            &effect_layout,
+            &effect_vertex,
+            format,
+            build,
+        );
+        let punch = build.optional_pipeline(device, || {
             render_pipeline(
                 device,
                 "effect_punch",
@@ -1194,24 +1259,25 @@ impl WgpuBackdrop {
             ));
         })
         .ok();
-        let content = capture_validation(device, || {
-            render_pipeline(
-                device,
-                "effect_content",
-                &effect_layout,
-                &effect_vertex,
-                &modules.stage("content_fragment"),
-                format,
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            )
-        })
-        .inspect_err(|error| {
-            effects_advisory(&format!(
-                "elements with an `[SkContent]` effect cannot cross-fade it — the content \
+        let content = build
+            .optional_pipeline(device, || {
+                render_pipeline(
+                    device,
+                    "effect_content",
+                    &effect_layout,
+                    &effect_vertex,
+                    &modules.stage("content_fragment"),
+                    format,
+                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                )
+            })
+            .inspect_err(|error| {
+                effects_advisory(&format!(
+                    "elements with an `[SkContent]` effect cannot cross-fade it — the content \
                  pipeline failed to build: {error:#}"
-            ));
-        })
-        .ok();
+                ));
+            })
+            .ok();
 
         let backdrop = Self {
             blur_downsample,
@@ -1457,11 +1523,12 @@ fn build_builtin_effect_pipelines(
     layout: &wgpu::PipelineLayout,
     vertex: &ShaderStage,
     format: wgpu::TextureFormat,
+    build: Build,
 ) -> Vec<Option<wgpu::RenderPipeline>> {
     let device = modules.device;
     let mut pipelines = Vec::with_capacity(effect_id::FRAGMENTS.len());
     for (index, entry) in effect_id::FRAGMENTS.into_iter().enumerate() {
-        let pipeline = capture_validation(device, || {
+        let pipeline = build.optional_pipeline(device, || {
             render_pipeline(
                 device,
                 entry,

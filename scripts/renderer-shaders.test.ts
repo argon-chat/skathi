@@ -1,10 +1,32 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { checkForeignSet, pack, type Module } from "./renderer-shaders";
 
 const layout = "a".repeat(64);
 const source = "@vertex fn f() -> @builtin(position) vec4f { return vec4f(); }";
 const module: Module = { variant: "storage", entries: ["f"], code: Buffer.from(source) };
+
+test("dumping standalone or app shaders preserves unrelated files in --out", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sk-effects-out-"));
+  const extensions = ["hlsl", "wgsl", "metal", "dxbc", "dxil", "metallib"];
+  try {
+    for (const ext of extensions) writeFileSync(join(dir, "custom." + ext), ext);
+    for (const args of [[], ["--app", "crates/sk-effects/renderer-tests"]]) {
+      const result = Bun.spawnSync([process.execPath, "scripts/shaders.ts", ...args, "--out", dir], {
+        cwd: join(import.meta.dir, ".."),
+      });
+      if (!result.success) throw new Error(result.stderr.toString());
+      const manifest = JSON.parse(readFileSync(join(dir, "effects.json"), "utf8"));
+      expect(manifest.kind).toBe(args.length ? "user" : "builtin");
+      for (const ext of extensions) expect(readFileSync(join(dir, "custom." + ext), "utf8")).toBe(ext);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("identical shader modules share one blob and keep distinct lookup keys", () => {
   const packed = pack([module, { ...module, variant: "webgl" }], "1.0", layout);

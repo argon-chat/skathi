@@ -61,16 +61,16 @@ pub use sk_runtime::redjs::webapi::http::tls::{
 };
 pub use sk_runtime::runtime::set_crypto_registry;
 
-/// Installs a complete `.skrs` for this platform before the first window opens.
-/// A static slice, such as `include_bytes!(...).as_slice()`, is used in place.
+/// Install a complete platform `.skrs` before calling `spawn`, `spawn_in_process` or `run_on_main_thread`.
+/// The host selects shaders at startup. A static slice such as `include_bytes!(...).as_slice()` is used in place.
 pub fn set_render_shaders(bytes: impl Into<Cow<'static, [u8]>>) -> Result<(), String> {
     gpui::RenderShaderSet::for_host(bytes)
         .and_then(gpui::set_render_shaders)
         .map_err(|error| format!("{error:#}"))
 }
 
-/// Replaces the process's renderer set on the next frame of each window.
-/// A rejected set leaves the current shaders in use.
+/// Publishes a validated set for each window to try on its next frame.
+/// A window keeps drawing with its current shaders if the device rejects the replacement.
 pub fn reload_render_shaders(bytes: impl Into<Cow<'static, [u8]>>) -> Result<(), String> {
     gpui::RenderShaderSet::for_host(bytes)
         .and_then(gpui::reload_render_shaders)

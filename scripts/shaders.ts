@@ -97,7 +97,7 @@ async function builtins(compiler: string, check: boolean) {
   const out = flag("out");
   if (out) {
     if (check) throw new Error("Use --out to dump built-ins or --check to verify the checked-in manifest.");
-    writeEffectFiles(resolve(out), files);
+    writeEffectFiles(resolve(out), files, { prune: false });
     return;
   }
   if (!existsSync(GPUI_CRATES)) throw new Error("GPUI sources are missing; restore the Skathi source checkout");
@@ -150,7 +150,7 @@ async function main() {
     if (!out) throw new Error("--app needs --out <dir>: where the compiled effects go (SK_EFFECTS_DIR=<dir>)");
     const app = await compileAppEffects(resolve(appDir), compiler);
     if (app.warnings.length) console.warn(formatProblems(app.warnings));
-    writeEffectFiles(resolve(out), app.files);
+    writeEffectFiles(resolve(out), app.files, { prune: false });
     console.log(
       `shaders: wrote ${app.compiled.length} app effect(s) -> ${resolve(out)}\n  ` +
         app.compiled.map((c) => c.effect.signature).join("\n  "),

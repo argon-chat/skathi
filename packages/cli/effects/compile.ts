@@ -432,12 +432,14 @@ export async function compileAppEffects(appRoot: string, compiler: string): Prom
   return { compiled, files: effectFiles("user", compiled, posix), warnings: compiled.flatMap((c) => c.warnings) };
 }
 
-/** Replaces `dir`'s generated files with `files`, effects.json last: a host reads it to decide what to load. */
-export function writeEffectFiles(dir: string, files: EffectFile[]): void {
+/** Write effects.json last. Only prune stale shaders in directories owned by the build. */
+export function writeEffectFiles(dir: string, files: EffectFile[], { prune = true } = {}): void {
   mkdirSync(dir, { recursive: true });
-  const keep = new Set(files.map((f) => f.name));
-  for (const name of readdirSync(dir)) {
-    if (!keep.has(name) && /\.(hlsl|wgsl|metal)$/.test(name)) rmSync(join(dir, name), { force: true });
+  if (prune) {
+    const keep = new Set(files.map((f) => f.name));
+    for (const name of readdirSync(dir)) {
+      if (!keep.has(name) && /\.(hlsl|wgsl|metal)$/.test(name)) rmSync(join(dir, name), { force: true });
+    }
   }
   for (const f of files) if (f.name !== "effects.json") writeFileSync(join(dir, f.name), f.text);
   const manifest = files.find((f) => f.name === "effects.json");

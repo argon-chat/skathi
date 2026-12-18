@@ -350,7 +350,7 @@ fn check_d3d(code: &[u8], variant: RenderShaderVariant, entry: &str) -> Result<(
 static SHADERS: OnceLock<RwLock<Arc<RenderShaderSet>>> = OnceLock::new();
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Installs a shader set before the first renderer is created.
+/// Installs a shader set before host startup selects the default renderer.
 pub fn set_render_shaders(set: RenderShaderSet) -> Result<()> {
     SHADERS.set(RwLock::new(Arc::new(set))).map_err(|_| {
         anyhow::anyhow!("a renderer or shader set is already active, use reload_render_shaders")
@@ -374,10 +374,10 @@ pub fn reload_render_shaders(set: RenderShaderSet) -> Result<()> {
     Ok(())
 }
 
-/// The set a renderer retains for one generation of its pipeline cache.
+/// The shader set in use and the most recent replacement this renderer tried.
 #[derive(Clone)]
 pub struct RenderShaders {
-    generation: u64,
+    seen_generation: u64,
     set: Option<Arc<RenderShaderSet>>,
 }
 
@@ -386,7 +386,7 @@ impl RenderShaders {
     pub fn current() -> Self {
         let current = SHADERS.get().map(RwLock::read);
         Self {
-            generation: GENERATION.load(Ordering::Acquire),
+            seen_generation: GENERATION.load(Ordering::Acquire),
             set: current.as_deref().cloned(),
         }
     }
@@ -477,10 +477,15 @@ impl RenderShaders {
 
     /// Checks for a replacement without locking on unchanged frames.
     pub fn changed(&self) -> bool {
-        self.generation != GENERATION.load(Ordering::Acquire)
+        self.seen_generation != GENERATION.load(Ordering::Acquire)
     }
 
-    /// The modules for this generation.
+    /// Keep the working modules and skip this candidate until a newer set arrives.
+    pub fn skip_rejected(&mut self, candidate: &Self) {
+        self.seen_generation = candidate.seen_generation;
+    }
+
+    /// The modules retained by this renderer.
     pub fn set(&self) -> Option<&RenderShaderSet> {
         self.set.as_deref()
     }
@@ -626,7 +631,7 @@ mod tests {
             assert!(RenderShaders::current().set().is_none());
         }
         set_render_shaders(RenderShaderSet::parse(D3D12).unwrap()).unwrap();
-        let old = RenderShaders::current();
+        let mut old = RenderShaders::current();
         assert!(
             RenderShaders::for_d3d12()
                 .set()
@@ -648,6 +653,15 @@ mod tests {
         reload_render_shaders(RenderShaderSet::parse(D3D12).unwrap()).unwrap();
         assert!(old.changed());
         assert!(old.set().unwrap().stages(Dxbc, "quad").is_some());
-        assert!(!RenderShaders::current().changed());
+        let rejected = RenderShaders::current();
+        assert!(!rejected.changed());
+        let active = old.clone();
+        old.skip_rejected(&rejected);
+        assert!(!old.changed());
+        assert!(std::ptr::eq(old.set().unwrap(), active.set().unwrap()));
+        assert!(!std::ptr::eq(old.set().unwrap(), rejected.set().unwrap()));
+        reload_render_shaders(RenderShaderSet::parse(D3D12).unwrap()).unwrap();
+        old.skip_rejected(&rejected);
+        assert!(old.changed());
     }
 }

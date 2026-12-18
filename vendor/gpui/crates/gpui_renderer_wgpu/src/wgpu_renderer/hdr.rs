@@ -39,7 +39,7 @@ fn light_limit(live_headroom: Option<f32>, asked: f32) -> f32 {
 pub(super) struct HdrState {
     output: HdrOutput,
     layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
+    pub(super) pipeline: wgpu::RenderPipeline,
     params: wgpu::Buffer,
     scene: Option<TargetTexture>,
 }
@@ -65,13 +65,9 @@ impl HdrState {
         })
     }
 
-    fn new(
-        device: &wgpu::Device,
-        output: HdrOutput,
-        shaders: &gpui::RenderShaders,
-    ) -> Result<Self> {
+    fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         let fragment = wgpu::ShaderStages::FRAGMENT;
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hdr_output_layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -95,7 +91,15 @@ impl HdrState {
                     count: None,
                 },
             ],
-        });
+        })
+    }
+
+    fn new(
+        device: &wgpu::Device,
+        output: HdrOutput,
+        shaders: &gpui::RenderShaders,
+    ) -> Result<Self> {
+        let layout = Self::layout(device);
         let pipeline = Self::pipeline(device, &layout, shaders)?;
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hdr_output_params"),
@@ -114,11 +118,20 @@ impl HdrState {
 }
 
 impl WgpuRendererCore {
-    pub(super) fn reload_hdr_pipeline(&mut self, shaders: &gpui::RenderShaders) -> Result<()> {
-        if let Some(state) = self.hdr.as_mut() {
-            state.pipeline = HdrState::pipeline(&self.resources.device, &state.layout, shaders)?;
+    pub(super) fn replacement_hdr_pipeline(
+        &self,
+        shaders: &gpui::RenderShaders,
+    ) -> Result<Option<wgpu::RenderPipeline>> {
+        let device = &self.resources.device;
+        if let Some(state) = &self.hdr {
+            return HdrState::pipeline(device, &state.layout, shaders).map(Some);
         }
-        Ok(())
+        // A later SDR -> HDR switch must not discover a broken stage. WebGL2
+        // need not support a half-float render target.
+        if !self.uses_texture_instance_data {
+            HdrState::pipeline(device, &HdrState::layout(device), shaders)?;
+        }
+        Ok(None)
     }
 
     /// Switches the frame between the surface's own format and half float;

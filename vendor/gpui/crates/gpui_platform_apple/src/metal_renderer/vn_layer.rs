@@ -764,6 +764,26 @@ mod tests {
     fn reloading_shaders_invalidates_compositing_pipelines_on_the_next_frame() -> Result<()> {
         use gpui::{effect_id, shader_fixture::shader_set};
 
+        // Corrupt the exported name inside the metallib, leaving the SKRS header intact.
+        let broken = |entry: &str| -> Result<gpui::RenderShaderSet> {
+            let mut bytes = std::fs::read(gpui::shader_fixture::generated("macos.skrs"))?;
+            let len = u32::from_le_bytes(bytes[8..12].try_into()?) as usize;
+            let blobs = &mut bytes[12 + len..];
+            let at = blobs
+                .windows(entry.len())
+                .position(|bytes| bytes == entry.as_bytes())
+                .with_context(|| format!("no metallib exports {entry}"))?;
+            blobs[at] = b'_';
+            gpui::RenderShaderSet::parse(bytes)
+        };
+        let draw = |renderer: &mut MetalRenderer| -> Result<()> {
+            let mut scene = Scene::default();
+            scene.insert_primitive(quad(bounds(0., 0., SIDE, SIDE), rgb(0xff0000)));
+            let image = render(renderer, scene)?;
+            assert_eq!(pixel(&image, 32, 32), [255, 0, 0, 255]);
+            Ok(())
+        };
+
         let check_effects = |renderer: &mut MetalRenderer| {
             assert!(renderer.ensure_backdrop());
             let backdrop = renderer.backdrop.ready().unwrap();
@@ -795,10 +815,34 @@ mod tests {
                 .is_some()
         );
 
+        let original = renderer.shaders.clone();
+        let retained = |renderer: &MetalRenderer| {
+            std::ptr::eq(renderer.shaders.0.set().unwrap(), original.0.set().unwrap())
+        };
+        for entry in [
+            "quad_vertex",
+            "vn_light_limit_fragment",
+            "blur_rect_extended_fragment",
+            "frost_fragment",
+            "vn_layer_vertex",
+        ] {
+            gpui::reload_render_shaders(broken(entry)?)?;
+            assert!(renderer.shaders.changed());
+            draw(&mut renderer)?;
+            assert!(!renderer.shaders.changed(), "must not retry a rejected set");
+            assert!(retained(&renderer), "accepted the broken {entry} library");
+            assert!(renderer.spare_pipelines.is_some());
+            assert!(renderer.light_limit_pipeline.is_some());
+            assert!(renderer.backdrop.ready().is_some());
+            assert!(renderer.vn_layers.library.is_some());
+            draw(&mut renderer)?;
+        }
+
         gpui::reload_render_shaders(shader_set("macos")?)?;
         assert!(renderer.shaders.changed());
-        render(&mut renderer, Scene::default())?;
+        draw(&mut renderer)?;
         assert!(!renderer.shaders.changed());
+        assert!(!retained(&renderer));
         assert!(renderer.spare_pipelines.is_none());
         assert!(renderer.light_limit_pipeline.is_none());
         assert!(renderer.backdrop.ready().is_none());

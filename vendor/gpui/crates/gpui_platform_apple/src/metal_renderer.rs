@@ -36,10 +36,10 @@ use objc2_metal::MTLCopyAllDevices;
 use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLColorWriteMask,
     MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice,
-    MTLDrawable, MTLGPUFamily, MTLLibrary, MTLLoadAction, MTLPixelFormat, MTLPrimitiveType,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
+    MTLDrawable, MTLFunction, MTLFunctionType, MTLGPUFamily, MTLLibrary, MTLLoadAction,
+    MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLStorageMode,
+    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
 };
 // vue-native: ungated, `render_to_image` reads back offscreen.
 use objc2_metal::{MTLBlitCommandEncoder, MTLOrigin, MTLRegion, MTLSize};
@@ -1214,13 +1214,20 @@ impl MetalRenderer {
         }
         if self.shaders.changed() {
             let shaders = MetalShaders::current();
-            let pipelines = FramePipelines::new(&self.device, &shaders, self.target_format)?;
-            self.swap_pipelines(pipelines);
-            self.spare_pipelines = None;
-            self.light_limit_pipeline = None;
-            self.backdrop = backdrop::BackdropState::default();
-            self.vn_layers.reset_pipelines();
-            self.shaders = shaders;
+            match shaders.prepare_reload(&self.device, self.target_format) {
+                Ok(pipelines) => {
+                    self.swap_pipelines(pipelines);
+                    self.spare_pipelines = None;
+                    self.light_limit_pipeline = None;
+                    self.backdrop = backdrop::BackdropState::default();
+                    self.vn_layers.reset_pipelines();
+                    self.shaders = shaders;
+                }
+                Err(error) => {
+                    self.shaders.0.skip_rejected(&shaders.0);
+                    log::error!("Metal shader reload failed, keeping the previous set: {error:#}");
+                }
+            }
         }
         self.frame_effects.clear();
         let mut writer = InstanceBufferWriter::new(
@@ -2371,6 +2378,41 @@ impl MetalShaders {
 
     fn changed(&self) -> bool {
         self.0.changed()
+    }
+
+    fn prepare_reload(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        format: MTLPixelFormat,
+    ) -> Result<FramePipelines> {
+        use std::collections::{HashMap, hash_map::Entry};
+
+        // The frame pipelines alone never open the lazy HDR, backdrop and layer libraries.
+        let variant = gpui::RenderShaderVariant::native();
+        let set = self.0.set().context("missing Metal renderer shader set")?;
+        let mut libraries = HashMap::new();
+        for &entry in variant.required() {
+            let bytes = set
+                .module(variant, entry)
+                .with_context(|| format!("missing Metal entry {entry}"))?;
+            let library = match libraries.entry(bytes.as_ptr()) {
+                Entry::Occupied(slot) => slot.into_mut(),
+                Entry::Vacant(slot) => slot.insert(Self::installed_library(device, set, entry)?),
+            };
+            let function = library
+                .newFunctionWithName(&NSString::from_str(entry))
+                .with_context(|| format!("missing Metal function {entry}"))?;
+            let stage = if entry.ends_with("_vertex") {
+                MTLFunctionType::Vertex
+            } else {
+                MTLFunctionType::Fragment
+            };
+            anyhow::ensure!(
+                function.functionType() == stage,
+                "wrong Metal stage for {entry}"
+            );
+        }
+        FramePipelines::new(device, self, format)
     }
 
     fn library(&self, device: &ProtocolObject<dyn MTLDevice>, entry: &str) -> Result<Library> {

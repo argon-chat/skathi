@@ -18,7 +18,8 @@ use windows::Win32::Graphics::{
     Direct3D::ID3DBlob,
     Direct3D12::*,
     Dxgi::Common::{
-        DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+        DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
     },
 };
 
@@ -267,16 +268,95 @@ impl Pipelines {
     }
 
     pub(super) fn refresh_shaders(&mut self) {
-        if self.programs.shaders.changed() {
-            self.programs.shaders = gpui::RenderShaders::for_d3d12();
-            self.cache.clear();
-            // The previous warmup may still publish into its own queue.
-            self.warmed = Arc::default();
-            let formats = std::mem::take(&mut self.app_warm.lock().formats);
-            for format in formats {
-                self.prewarm(format);
+        if !self.programs.shaders.changed() {
+            return;
+        }
+        let candidate = Programs {
+            shaders: gpui::RenderShaders::for_d3d12(),
+            variant: self.programs.variant,
+        };
+        let prepared = match self.prepare_reload(&candidate) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.programs.shaders.skip_rejected(&candidate.shaders);
+                log::warn!("Keeping the previous D3D12 renderer shaders: {error:#}");
+                return;
+            }
+        };
+        self.programs = candidate;
+        self.cache.clear();
+        // The previous warmup may still publish into its own queue.
+        self.warmed = Arc::new(Mutex::new(prepared));
+        let formats = std::mem::take(&mut self.app_warm.lock().formats);
+        for format in formats {
+            self.prewarm(format);
+        }
+    }
+
+    // Container validation cannot check the stage linkage or the device's root signature.
+    fn prepare_reload(&self, candidate: &Programs) -> Result<Vec<CachedPipeline>> {
+        let mut prepared = Vec::new();
+        let mut check = |kind, format| -> Result<()> {
+            let (vertex, fragment, blend) = self.stages(candidate, kind)?;
+            let (old_vertex, old_fragment, _) = self.stages(&self.programs, kind)?;
+            if vertex == old_vertex && fragment == old_fragment {
+                return Ok(());
+            }
+            let key = PipelineKey {
+                kind,
+                format,
+                samples: 1,
+            };
+            let state = create_pipeline(
+                &self.device,
+                &self.root_signature,
+                vertex,
+                fragment,
+                format,
+                1,
+                blend,
+            )
+            .with_context(|| format!("linking {kind:?}"))?;
+            prepared.push(CachedPipeline { key, state });
+            Ok(())
+        };
+        let sdr = DXGI_FORMAT_B8G8R8A8_UNORM;
+        let hdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        for (module, _) in WARM_MODULES {
+            check(PipelineKind::Primitive(module), sdr)?;
+        }
+        check(PipelineKind::Primitive(ShaderModule::VnUnderlay), sdr)?;
+        check(PipelineKind::Primitive(ShaderModule::BackdropLinear), hdr)?;
+        check(PipelineKind::Punch, sdr)?;
+        check(PipelineKind::Content, sdr)?;
+        check(PipelineKind::VnPlusLighter, sdr)?;
+        check(PipelineKind::HdrOutput, hdr)?;
+        for effect in self.app_effects.pipelines() {
+            check(PipelineKind::AppEffect(effect.id), sdr)?;
+            if effect.history {
+                check(PipelineKind::AppHistory(effect.id), HISTORY_FORMAT)?;
             }
         }
+        // App effects use the DXBC vertex even on DXIL devices, including before their first draw.
+        if candidate.variant == gpui::RenderShaderVariant::Dxil
+            && let Ok(vertex) = candidate.app_vertex()
+            && Some(vertex) != self.programs.app_vertex().ok()
+        {
+            let dxbc = Programs {
+                shaders: candidate.shaders.clone(),
+                variant: gpui::RenderShaderVariant::Dxbc,
+            };
+            create_primitive(
+                &self.device,
+                &self.root_signature,
+                &dxbc,
+                ShaderModule::Effect(EffectShader::Frost),
+                sdr,
+                1,
+            )
+            .context("linking the DXBC effect vertex")?;
+        }
+        Ok(prepared)
     }
 
     pub fn new(gpu: &super::device::Device) -> Result<Self> {
@@ -329,6 +409,9 @@ impl Pipelines {
                         format,
                         samples,
                     };
+                    if warmed.lock().iter().any(|pipeline| pipeline.key == key) {
+                        continue;
+                    }
                     match create_primitive(&device, &root, &programs, module, format, samples) {
                         Ok(state) => warmed.lock().push(CachedPipeline { key, state }),
                         Err(error) => {
@@ -570,42 +653,7 @@ impl Pipelines {
             "D3D12 pipeline sample count must be positive"
         );
         let bytecode_started = self.timings.then(Instant::now);
-        let (vertex, fragment, blend) = match key.kind {
-            PipelineKind::Primitive(module) => {
-                let (vertex, fragment) = self.programs.module(module)?;
-                (vertex, fragment, module_blend(module))
-            }
-            PipelineKind::Punch => (
-                self.programs.stage("effect_vertex")?,
-                self.programs.stage("punch_fragment")?,
-                Blend::DestinationOut,
-            ),
-            PipelineKind::Content => (
-                self.programs.stage("effect_vertex")?,
-                self.programs.stage("content_fragment")?,
-                Blend::Premultiplied,
-            ),
-            PipelineKind::VnPlusLighter => {
-                let (vertex, fragment) = self.programs.module(ShaderModule::VnLayer)?;
-                (vertex, fragment, Blend::PlusLighter)
-            }
-            PipelineKind::HdrOutput => {
-                let (vertex, fragment) = self.programs.program("hdr_output")?;
-                (vertex, fragment, Blend::Replace)
-            }
-            PipelineKind::AppEffect(id) | PipelineKind::AppHistory(id) => {
-                let fragment = self
-                    .app_effects
-                    .pipelines()
-                    .find(|fragment| fragment.id == id)
-                    .context("D3D12 app effect was replaced")?;
-                let blend = match key.kind {
-                    PipelineKind::AppHistory(_) => Blend::Replace,
-                    _ => app_effect_blend(fragment.needs_backdrop),
-                };
-                (self.programs.app_vertex()?, &fragment.bytecode[..], blend)
-            }
-        };
+        let (vertex, fragment, blend) = self.stages(&self.programs, key.kind)?;
         let bytecode_time = bytecode_started.map(|started| started.elapsed());
         let pipeline_started = self.timings.then(Instant::now);
         let state = create_pipeline(
@@ -631,6 +679,49 @@ impl Pipelines {
             state: state.clone(),
         });
         Ok(state)
+    }
+
+    fn stages<'a>(
+        &'a self,
+        programs: &'a Programs,
+        kind: PipelineKind,
+    ) -> Result<(&'a [u8], &'a [u8], Blend)> {
+        Ok(match kind {
+            PipelineKind::Primitive(module) => {
+                let (vertex, fragment) = programs.module(module)?;
+                (vertex, fragment, module_blend(module))
+            }
+            PipelineKind::Punch => (
+                programs.stage("effect_vertex")?,
+                programs.stage("punch_fragment")?,
+                Blend::DestinationOut,
+            ),
+            PipelineKind::Content => (
+                programs.stage("effect_vertex")?,
+                programs.stage("content_fragment")?,
+                Blend::Premultiplied,
+            ),
+            PipelineKind::VnPlusLighter => {
+                let (vertex, fragment) = programs.module(ShaderModule::VnLayer)?;
+                (vertex, fragment, Blend::PlusLighter)
+            }
+            PipelineKind::HdrOutput => {
+                let (vertex, fragment) = programs.program("hdr_output")?;
+                (vertex, fragment, Blend::Replace)
+            }
+            PipelineKind::AppEffect(id) | PipelineKind::AppHistory(id) => {
+                let fragment = self
+                    .app_effects
+                    .pipelines()
+                    .find(|fragment| fragment.id == id)
+                    .context("D3D12 app effect was replaced")?;
+                let blend = match kind {
+                    PipelineKind::AppHistory(_) => Blend::Replace,
+                    _ => app_effect_blend(fragment.needs_backdrop),
+                };
+                (programs.app_vertex()?, &fragment.bytecode[..], blend)
+            }
+        })
     }
 }
 

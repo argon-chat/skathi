@@ -40,6 +40,10 @@ pub(super) fn compile_module(module: ShaderModule) -> Result<(Vec<u8>, Vec<u8>)>
 }
 
 impl Pipelines {
+    pub(in crate::directx12) fn shader_snapshot(&self) -> gpui::RenderShaders {
+        self.programs.shaders.clone()
+    }
+
     pub(in crate::directx12) fn select_test_effect(
         &mut self,
         effect: EffectShader,
