@@ -184,8 +184,9 @@ describe("the panels", () => {
     "a text change made by a click reaches the tree without a refresh",
     async () => {
       await target.eval(
-        `(() => { const b = document.createElement("div"); b.className = "dt-counter"; b.style.cssText = "position: fixed; left: 300px; top: 300px; width: 160px; height: 40px; z-index: 9999; background-color: white;"; let n = 0; b.textContent = "clicks 0"; b.addEventListener("click", () => { b.textContent = "clicks " + ++n; }); setTimeout(() => document.body.appendChild(b), 0); return 0; })()`,
+        `(() => { const b = document.createElement("div"); b.className = "dt-counter"; b.style.cssText = "position: fixed; left: 300px; top: 300px; width: 160px; height: 40px; z-index: 9999; background-color: white;"; let n = 0; b.textContent = "clicks 0"; b.addEventListener("click", () => { b.textContent = "clicks " + ++n; }); setTimeout(() => document.body.insertBefore(b, document.body.firstChild), 0); return 0; })()`,
       );
+      await inspector.press("Home");
       await expect(inspector.locator(".list").first()).toContainText("clicks 0");
       await target.send("mouse", { selector: ".dt-counter", kind: "click" });
       await expect(inspector.locator(".list").first()).toContainText("clicks 1", { timeout: 2500 });
