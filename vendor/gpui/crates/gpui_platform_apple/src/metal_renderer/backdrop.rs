@@ -2558,15 +2558,20 @@ pub(super) mod tests {
             broken.is_err(),
             "a shader that does not compile must be refused"
         );
-        let mismatched = frame_effect_pipeline(
+        // Some Metal drivers accept an unmatched varying. Both vertex shaders write a uint here.
+        let library = effect_library(
+            &renderer.device,
+            "#include <metal_stdlib>\nusing namespace metal;\n\
+             struct In { float4 tint [[user(TEXCOORD), flat]]; };\n\
+             fragment float4 effect_fragment(In input [[stage_in]]) { return input.tint; }",
+        )?;
+        let mismatched = effect_pipeline(
             &renderer.device,
             &vertex,
+            &library,
             "mismatched",
-            "#include <metal_stdlib>\nusing namespace metal;\n\
-             struct In { float4 tint [[user(SOMETHING_ELSE)]]; };\n\
-             fragment float4 effect_fragment(In input [[stage_in]]) { return input.tint; }",
-            false,
             MTLPixelFormat::BGRA8Unorm,
+            false,
         );
         assert!(
             mismatched.is_err(),
