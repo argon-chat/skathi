@@ -9,7 +9,7 @@ import { devEffectsWatch, EFFECTS_CHANGED, watchAppEffects } from "../cli/effect
 import { readPayload } from "../cli/payload";
 import { KIND, NAMES } from "../cli/skpk";
 import { sha256 } from "../effects/common/text";
-import { compileAppEffects, EffectsError, writeEffectFiles } from "../effects/compile";
+import { compileAppEffects, EffectsError, hasAppEffects, writeEffectFiles } from "../effects/compile";
 import { fetchCompiler, resolveCompiler, ShaderCompilerError, unpack } from "../effects/redslangc";
 import { FIXTURES } from "./check-fixtures";
 import { type Case, tableEffect } from "./shader-table";
@@ -456,6 +456,88 @@ struct Grade : IEffect
     for (const file of built.files) expect(file.data).toEqual(readFileSync(join(out, file.name)));
     for (const suffix of stale) expect(() => readFileSync(join(out, `gone.${suffix}`))).toThrow();
   });
+
+  test("sk build packages a finalColor-only app with two stages and no CSS effect IDs", async () => {
+    const source = "float4 finalColor(float4 c, RenderContext ctx) { return c * ctx.params[3].w; }";
+    const root = app({ "render.slang": source });
+    expect(hasAppEffects(root)).toBeTrue();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/main.ts"), "console.log('hello');\n");
+    writeFileSync(join(root, "sk.config.json"), JSON.stringify({ name: "output", version: "1.0.0" }));
+    const result = await buildApp({ target: root, payloadOnly: true, log: () => {} });
+    const payload = readPayload(readFileSync(result.skpk));
+    const entries = payload.entries.filter((e) => e.kind === KIND.EFFECT);
+    const files = new Map(entries.map((e) => [e.name.slice(NAMES.EFFECTS_DIR.length), Buffer.from(payload.bytes(e))]));
+    const manifest = JSON.parse(files.get("effects.json")!.toString());
+    expect(manifest).toMatchObject({ effects: [], finalColor: { sourceSha256: sha256(source) } });
+    expect(summary(result)).toContain("finalColor");
+    const expected = ["render.wgsl"];
+    if (target === "windows") {
+      for (const format of ["dxil", "dxbc"]) {
+        for (const stage of ["vertex", "fragment"]) {
+          const file = `render.${stage}.${format}`;
+          const blob = files.get(file)!;
+          expect(blob.toString("ascii", 0, 4)).toBe("DXBC");
+          expect(blob.includes(format === "dxil" ? "DXIL" : "SHEX")).toBeTrue();
+          expected.push(file);
+        }
+      }
+    } else if (target === "macos") {
+      expected.push("render.metallib");
+      expect(files.get("render.metallib")!.toString("ascii", 0, 4)).toBe("MTLB");
+    }
+    expect(Array.from(files.keys()).sort()).toEqual([...expected, "effects.json"].sort());
+    expect(manifest.finalColor.generatedSha256).toEqual(
+      Object.fromEntries(expected.map((name) => [name, sha256(files.get(name)!)])),
+    );
+    const reuse = () => compileAppEffects(root, compiler!, target, result.effects!.dir);
+    expect((await reuse()).names).toEqual(["finalColor"]);
+    writeFileSync(join(root, "shaders/render.slang"), source.replace("3", "1"));
+    await expect(reuse()).rejects.toThrow("--prebuilt-effects");
+    writeFileSync(join(root, "shaders/render.slang"), source);
+    const last = expected.at(-1)!;
+    writeFileSync(join(result.effects!.dir, last), Buffer.concat([files.get(last)!, Buffer.of(1)]));
+    await expect(reuse()).rejects.toThrow("--prebuilt-effects");
+  }, 60_000);
+
+  test("sk check locates bad finalColor signatures, invalid expressions and extra shader bindings", async () => {
+    expect(
+      hasAppEffects(app({ "render.slang": '[shader("compute")] [numthreads(1,1,1)] void main() {}' })),
+    ).toBeFalse();
+    expect(
+      hasAppEffects(
+        app({ "render.slang": "// finalColor()\npublic float helper() { float finalColor = 1; return finalColor; }" }),
+      ),
+    ).toBeFalse();
+    for (const bad of [
+      "float4 finalColor(float4 c, RenderContext ctx);",
+      "float3 finalColor(float4 c, RenderContext ctx) { return c.rgb; }",
+      "float4 finalColor(float4 c) { return c; }",
+      "float4 finalColor(float4 c, RenderContext ctx) { return missing; }",
+      "float4 finalColor(float4 c, RenderContext ctx) { return c; }\nTexture2D<float4> extra;",
+    ]) {
+      const root = app({ "render.slang": "// finalColor\n\n" + bad });
+      const findings = await effectFindings(root, undefined, compiler!);
+      expect(findings[0]).toMatchObject({
+        code: "SK0005",
+        file: join(root, "shaders/render.slang"),
+        range: { start: { line: 2 } },
+      });
+    }
+  }, 30_000);
+
+  test("finalColor keeps CSS numbering and leaves no files on removal", async () => {
+    const root = app({ "ripple.slang": RIPPLE });
+    const plain = await compileAppEffects(root, compiler!, "wgpu");
+    const hook = join(root, "shaders/render.slang");
+    writeFileSync(hook, "float4 finalColor(float4 c, RenderContext ctx) { return c; }");
+    const together = await compileAppEffects(root, compiler!, "wgpu");
+    expect(together.names).toEqual(["ripple", "finalColor"]);
+    const effects = (build: typeof plain) => JSON.parse(build.files.at(-1)!.data.toString()).effects;
+    expect(effects(together)).toEqual(effects(plain));
+    rmSync(hook);
+    expect((await compileAppEffects(root, compiler!, "wgpu")).files).toEqual(plain.files);
+  }, 30_000);
 
   test("sk build ships the effect files byte for byte and targets the requested OS", async () => {
     const root = app({ "ripple.slang": RIPPLE });

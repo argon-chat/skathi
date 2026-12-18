@@ -394,7 +394,7 @@ fn poll_effects() {
         });
     let Some(dir) = dir else {
         eprintln!(
-            "[dev] {} names no effects directory; the app keeps its `--shading` effects",
+            "[dev] {} names no effects directory. Keeping the current CSS effects and finalColor.",
             path.display()
         );
         return;
@@ -405,7 +405,7 @@ fn poll_effects() {
             sk_tree::effects_changed();
         }
         Err(error) => {
-            eprintln!("[dev] {error} — the app keeps its previous `--shading` effects")
+            eprintln!("[dev] {error} — keeping the current CSS effects and finalColor")
         }
     }
 }

@@ -19,6 +19,9 @@ import sk.color; // Color and colour-space conversions
 
 The [shader library guide](/guides/shader-library/) walks through writing an effect with them.
 
+To adjust a whole window after Skathi has drawn it, define [`finalColor`](/guides/final-color/)
+in `shaders/render.slang`. The app can [set four vectors per window](/window-api/set-final-color-params/).
+
 Shaders for `window.gpu` that an app imports from `.slang` files use the same modules apart from
 `sk` and `sk.sample`, which read the inputs of a CSS effect: they import `sk.gpu` in place of `sk`,
 and `sk.gpu.sample` for the kernels over a texture. A pass or compute kernel can be a single struct

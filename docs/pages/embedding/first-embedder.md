@@ -161,15 +161,18 @@ The window that opens belongs to your process. Close it and `wait` returns; your
 
 The host includes the precompiled renderer for its platform. An embedder can replace the whole set before starting Skathi. The choice applies to every window in the process.
 
+If the app only needs to grade or dither the finished frame, it can supply [`finalColor`](/guides/final-color/) with its payload. Only the host can replace the renderer's whole shader set.
+
 Build a set from the Skathi source revision used by your host. Edit the Slang modules under `crates/sk-render-shaders/shaders/` and run `bun run renderer-shaders --out-dir dist/renderer` in the repository root. Build `d3d12.skrs` on Windows and `macos.skrs` on a Mac with the Metal toolchain. Any of the three desktop platforms can build `wgpu.skrs` for Linux.
 
-Copy the file for your platform into your Rust project. For example, on Windows call this before `Builder::spawn` or `Builder::run_host_exe`.
+Copy the file for your platform into your Rust project. Install it before calling `Builder::spawn`, `Builder::spawn_in_process`, `Builder::run_on_main_thread` or `Builder::run_host_exe`. On Windows, for example, put this before the call that starts the host.
 
 ```rust
-skathi::set_render_shaders(include_bytes!("../d3d12.skrs").as_slice())?;
+skathi::set_render_shaders(include_bytes!("../d3d12.skrs").as_slice())
+    .expect("install renderer shaders");
 ```
 
-While the host is running, pass a new file to `skathi::reload_render_shaders(std::fs::read(path)?)`. Each window picks it up on its next frame. The loader rejects an incompatible format, platform, record layout or missing stage before replacing the active set. Windows sets must include both shader models 5.1 and 6.0.
+While the host is running, pass a new file to `skathi::reload_render_shaders(std::fs::read(path)?)`. The loader rejects an incompatible format, platform, record layout or missing stage before replacing the active set. Windows sets must include both shader models 5.1 and 6.0. Each window tries the new set on its next frame. If its device rejects the replacement, the window keeps drawing with its previous set.
 
 ## Features
 

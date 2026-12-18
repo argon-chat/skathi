@@ -1,4 +1,4 @@
-//! vue-native: an app's own `--shading` effects, as every renderer reads them. The CSS registry
+//! An app's CSS effects and optional finalColor pass. The CSS registry
 //! (`sk-effects`) reads the parameter schemas from the same [`AppEffects::manifest`] and numbers the
 //! effects the same way: `effect_id::COUNT + index`, in manifest order.
 
@@ -85,7 +85,78 @@ pub struct AppEffects {
     pub origin: String,
     /// The effects.json text.
     pub manifest: String,
+    /// Optional output pass, independent of CSS effect IDs.
+    pub final_color: Option<Arc<FinalColorShaders>>,
     effects: Vec<AppEffect>,
+}
+
+/// An app may supply only the two fixed output stages.
+#[derive(Debug)]
+pub struct FinalColorShaders {
+    /// The portable module, also used without storage buffers.
+    pub wgsl: Arc<str>,
+    /// Vertex and fragment shaders for shader model 6.0.
+    pub dxil: Option<[Arc<[u8]>; 2]>,
+    /// Vertex and fragment shaders for shader model 5.1.
+    pub dxbc: Option<[Arc<[u8]>; 2]>,
+    /// Both stages for the target Apple platform.
+    pub metallib: Option<Arc<[u8]>>,
+}
+
+/// A window's output pass for one frame.
+#[derive(Clone, Debug)]
+pub struct FinalColor {
+    /// Shared across windows until the app reloads its shaders.
+    pub shaders: Arc<FinalColorShaders>,
+    /// Four app-defined float4 vectors.
+    pub params: [f32; 16],
+    /// Device pixels per logical pixel.
+    pub scale_factor: f32,
+    /// Seconds on the app's animation clock.
+    pub time: f32,
+}
+
+impl FinalColor {
+    /// The 96-byte OutputParams block shared by all three backends.
+    pub fn uniforms(&self, width: u32, height: u32, hdr: bool) -> [f32; 24] {
+        let mut block = [0.; 24];
+        block[..5].copy_from_slice(&[
+            width as f32,
+            height as f32,
+            self.scale_factor,
+            f32::from_bits(u32::from(hdr)),
+            self.time,
+        ]);
+        block[8..].copy_from_slice(&self.params);
+        block
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WindowFinalColor {
+    generation: Option<u64>,
+    shaders: Option<Arc<FinalColorShaders>>,
+    pub(crate) params: [f32; 16],
+}
+
+impl WindowFinalColor {
+    pub(crate) fn frame(
+        &mut self,
+        scale_factor: f32,
+        time: impl FnOnce() -> f32,
+    ) -> Option<FinalColor> {
+        let generation = app_effects_generation();
+        if self.generation != Some(generation) {
+            self.generation = Some(generation);
+            self.shaders = app_effects().and_then(|app| app.final_color.clone());
+        }
+        Some(FinalColor {
+            shaders: self.shaders.clone()?,
+            params: self.params,
+            scale_factor,
+            time: time(),
+        })
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -93,6 +164,70 @@ struct RawManifest {
     schema: u32,
     target: Option<String>,
     effects: Vec<RawEffect>,
+    #[serde(rename = "finalColor")]
+    final_color: Option<RawFinalColor>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawFinalColor {
+    #[serde(rename = "generatedSha256")]
+    hashes: HashMap<String, String>,
+}
+
+impl RawFinalColor {
+    fn load(
+        mut self,
+        target: &str,
+        mut read: impl FnMut(&str) -> Result<Option<Arc<[u8]>>, String>,
+    ) -> anyhow::Result<FinalColorShaders> {
+        use crate::RenderShaderVariant::{Dxbc, Dxil};
+        use sha2::{Digest, Sha256};
+        let mut file = |name: &str| -> anyhow::Result<Arc<[u8]>> {
+            let data = read(name)
+                .map_err(anyhow::Error::msg)?
+                .with_context(|| format!("missing {name}"))?;
+            anyhow::ensure!(
+                self.hashes.remove(name) == Some(format!("{:x}", Sha256::digest(&data))),
+                "{name} does not match effects.json"
+            );
+            Ok(data)
+        };
+        let wgsl = file("render.wgsl")?;
+        let text = std::str::from_utf8(&wgsl)?;
+        anyhow::ensure!(
+            text.contains("fn final_color_vertex(") && text.contains("fn final_color_fragment("),
+            "render.wgsl needs both finalColor stages"
+        );
+        let mut shaders = FinalColorShaders {
+            wgsl: Arc::from(text),
+            dxil: None,
+            dxbc: None,
+            metallib: None,
+        };
+        match target {
+            "windows" => {
+                for (variant, ext, pair) in [
+                    (Dxil, "dxil", &mut shaders.dxil),
+                    (Dxbc, "dxbc", &mut shaders.dxbc),
+                ] {
+                    let vertex = file(&format!("render.vertex.{ext}"))?;
+                    let fragment = file(&format!("render.fragment.{ext}"))?;
+                    crate::render_shaders::check_d3d(&vertex, variant, "final_color_vertex")?;
+                    crate::render_shaders::check_d3d(&fragment, variant, "final_color_fragment")?;
+                    *pair = Some([vertex, fragment]);
+                }
+            }
+            "macos" | "ios" | "simulator" => {
+                let data = file("render.metallib")?;
+                anyhow::ensure!(data.starts_with(b"MTLB"), "invalid render.metallib");
+                shaders.metallib = Some(data);
+            }
+            "wgpu" => {}
+            _ => bail!("unknown finalColor target {target}"),
+        }
+        anyhow::ensure!(self.hashes.is_empty(), "unexpected finalColor stages");
+        Ok(shaders)
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -174,7 +309,7 @@ impl AppEffects {
             ));
         }
         if let Some(variant) = host
-            && !raw.effects.is_empty()
+            && (!raw.effects.is_empty() || raw.final_color.is_some())
         {
             use crate::RenderShaderVariant::*;
             let target = raw.target.as_deref().ok_or_else(|| {
@@ -195,6 +330,16 @@ impl AppEffects {
                 ));
             }
         }
+        let final_color = raw
+            .final_color
+            .map(|hook| {
+                hook.load(raw.target.as_deref().unwrap_or_default(), &mut read)
+                    .map(Arc::new)
+                    .map_err(|error| {
+                        format!("{origin}: finalColor: {error:#}. Rebuild the app with `sk build`.")
+                    })
+            })
+            .transpose()?;
         let mut effects = Vec::with_capacity(raw.effects.len());
         for raw in raw.effects {
             let mut file = |name: Option<String>, format: &str| -> Result<AppEffectBlob, String> {
@@ -251,6 +396,7 @@ impl AppEffects {
             origin,
             manifest,
             effects,
+            final_color,
         })
     }
 
@@ -399,8 +545,7 @@ pub fn app_effects() -> Option<Arc<AppEffects>> {
             AppEffects::from_dir(&dir)
                 .map_err(|error| {
                     let message = format!(
-                        "{APP_EFFECTS_DIR_ENV} is set to `{}` but {error} — the app's own \
-                         `--shading` effects are unavailable",
+                        "{APP_EFFECTS_DIR_ENV} is set to `{}` but {error} — the app's CSS effects and finalColor are unavailable",
                         dir.display()
                     );
                     log::warn!("{message}");
@@ -819,6 +964,65 @@ mod tests {
     use super::*;
 
     static RELOAD: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn final_color_uniforms_match_the_reflected_shader_layout() {
+        let hook = FinalColor {
+            shaders: Arc::new(FinalColorShaders {
+                wgsl: "".into(),
+                dxil: None,
+                dxbc: None,
+                metallib: None,
+            }),
+            scale_factor: 1.5,
+            time: 12.25,
+            params: std::array::from_fn(|i| i as f32 + 0.5),
+        };
+        let block = hook.uniforms(640, 480, true);
+        assert_eq!(std::mem::size_of_val(&block), 96);
+        assert_eq!(&block[..3], &[640., 480., 1.5]);
+        assert_eq!(block[3].to_bits(), 1);
+        assert_eq!(hook.uniforms(0, 0, false)[3].to_bits(), 0);
+        assert_eq!(&block[4..8], &[12.25, 0., 0., 0.]);
+        assert_eq!(block[8..], hook.params);
+    }
+
+    #[test]
+    fn final_color_validates_the_target_stages_and_hashes_without_css_effects() {
+        use crate::RenderShaderVariant::{Dxil, Storage};
+        use sha2::{Digest, Sha256};
+        let wgsl = b"@vertex fn final_color_vertex() {} @fragment fn final_color_fragment() {}";
+        let load = |variant, text: &[u8], bytes: &[u8], extra: bool| {
+            let mut hashes =
+                serde_json::json!({"render.wgsl":format!("{:x}", Sha256::digest(text))});
+            if extra {
+                hashes["quad_fragment"] = "unused".into();
+            }
+            let manifest = serde_json::json!({
+                "schema": APP_EFFECTS_SCHEMA, "effects": [], "target": "wgpu",
+                "finalColor":{"generatedSha256":hashes}
+            });
+            AppEffects::load(
+                "fixture".into(),
+                manifest.to_string(),
+                Some(variant),
+                |name| {
+                    assert_eq!(name, "render.wgsl");
+                    Ok(Some(Arc::from(bytes)))
+                },
+            )
+        };
+        let app = load(Storage, wgsl, wgsl, false).unwrap();
+        assert_eq!(app.final_color.unwrap().wgsl.as_bytes(), wgsl);
+        for error in [
+            load(Dxil, wgsl, wgsl, false),
+            load(Storage, wgsl, b"stale", false),
+            load(Storage, b"no stages", b"no stages", false),
+            load(Storage, wgsl, wgsl, true),
+        ] {
+            assert!(error.unwrap_err().contains("sk build"));
+        }
+    }
 
     #[test]
     fn old_source_bundles_explain_how_to_rebuild() {

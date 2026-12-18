@@ -1742,6 +1742,21 @@ pub(super) struct ShaderStage {
     entry: &'static str,
 }
 
+impl ShaderStage {
+    pub(super) fn pair(
+        device: &wgpu::Device,
+        label: &str,
+        source: &str,
+        entries: [&'static str; 2],
+    ) -> [Self; 2] {
+        let module = shader_module(device, label, source);
+        entries.map(|entry| Self {
+            module: module.clone(),
+            entry,
+        })
+    }
+}
+
 /// One pipeline build can share a module across several entries in the same shader set.
 pub(super) struct ShaderModules<'a> {
     device: &'a wgpu::Device,

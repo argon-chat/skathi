@@ -163,10 +163,8 @@ async function main() {
     const app = await compileAppEffects(resolve(appDir), compiler);
     if (app.warnings.length) console.warn(formatProblems(app.warnings));
     writeEffectFiles(resolve(out), app.files, { prune: false });
-    console.log(
-      `shaders: wrote ${app.compiled.length} app effect(s) -> ${resolve(out)}\n  ` +
-        app.compiled.map((c) => c.effect.signature).join("\n  "),
-    );
+    const signatures = app.names.map((name, i) => app.compiled[i]?.effect.signature ?? name);
+    console.log(`shaders: wrote ${signatures.length} app shader(s) -> ${resolve(out)}\n  ` + signatures.join("\n  "));
     return;
   }
   await builtins(compiler, process.argv.includes("--check"));

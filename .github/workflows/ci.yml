@@ -188,6 +188,10 @@ jobs:
             xcrun -sdk macosx metal -c "$f" -o /dev/null
           done
       - if: runner.os == 'Windows' || runner.os == 'macOS'
+        name: Compile the app output hook
+        shell: bash
+        run: bun run shaders --app packages/test/fixtures/final-color --out "$RUNNER_TEMP/final-color"
+      - if: runner.os == 'Windows' || runner.os == 'macOS'
         name: Check precompiled surface shaders
         run: bun run surface-shaders:check
       - if: runner.os == 'Windows' || runner.os == 'macOS'
@@ -228,6 +232,8 @@ jobs:
             -- --exact --ignored
           SK_EFFECTS_DIR="$RUNNER_TEMP/app-effects" "${tests[@]}" \
             metal_renderer::backdrop::tests::app_effects_from_the_effects_dir_compile_and_draw -- --exact --ignored --nocapture
+          SK_FINAL_COLOR_TEST_DIR="$RUNNER_TEMP/final-color" "${tests[@]}" \
+            metal_renderer::final_color::final_color_draws_the_finished_frame_and_survives_reload -- --exact --ignored --nocapture
       - if: runner.os == 'Windows' || runner.os == 'macOS'
         name: Check precompiled renderer sets
         shell: bash
@@ -322,10 +328,17 @@ jobs:
         shell: bash
         run: bun run shaders --app crates/sk-effects/renderer-tests --out "$RUNNER_TEMP/renderer-test-effects"
       - if: runner.os == 'Windows'
+        name: Validate app shader payloads and finalColor uniforms
+        run: >-
+          cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+          -p skathi-gpui --lib --target ${{ matrix.target }}
+          app_effects::tests -- --test-threads=1
+      - if: runner.os == 'Windows'
         name: Offscreen D3D12 renderer tests
         working-directory: vendor/gpui
         env:
           SK_D3D12_TEST_EFFECTS_DIR: ${{ runner.temp }}/renderer-test-effects
+          SK_FINAL_COLOR_TEST_DIR: ${{ runner.temp }}/final-color
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         # Two tests create HWNDs and one requires GPU timestamps on hardware.
         run: >-
@@ -464,6 +477,10 @@ jobs:
             --target-dir target -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
             wgpu_renderer::backdrop::tests::gpu::app_effects_from_the_effects_dir_validate_and_draw \
             -- --exact --ignored --nocapture
+          bun run shaders --app packages/test/fixtures/final-color --out "$RUNNER_TEMP/final-color"
+          SK_FINAL_COLOR_TEST_DIR="$RUNNER_TEMP/final-color" cargo test --locked --manifest-path vendor/gpui/Cargo.toml \
+            --target-dir target -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
+            wgpu_renderer::final_color::tests -- --include-ignored --nocapture
       - if: runner.os == 'Linux'
         name: Isolate helper startup and host exit
         run: dbus-run-session -- cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.target }}

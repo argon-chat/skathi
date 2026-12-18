@@ -1,9 +1,8 @@
 use super::WgpuRendererCore;
 use super::backdrop::{
-    ShaderModules, TargetTexture, capture_validation, create_target_texture, pipeline_layout,
-    render_pipeline,
+    ShaderModules, TargetTexture, capture_validation, pipeline_layout, render_pipeline,
 };
-use super::shader_bindings as slot;
+use super::output::Output;
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use gpui::HdrOutput;
@@ -38,10 +37,8 @@ fn light_limit(live_headroom: Option<f32>, asked: f32) -> f32 {
 /// 8-bit surface, and one pass linearises it into the surface.
 pub(super) struct HdrState {
     output: HdrOutput,
-    layout: wgpu::BindGroupLayout,
+    pass: Output<HdrParams>,
     pub(super) pipeline: wgpu::RenderPipeline,
-    params: wgpu::Buffer,
-    scene: Option<TargetTexture>,
 }
 
 impl HdrState {
@@ -65,54 +62,17 @@ impl HdrState {
         })
     }
 
-    fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-        let fragment = wgpu::ShaderStages::FRAGMENT;
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("hdr_output_layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: slot::OUTPUT_PARAMS,
-                    visibility: fragment,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: slot::OUTPUT_SCENE,
-                    visibility: fragment,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        })
-    }
-
     fn new(
         device: &wgpu::Device,
         output: HdrOutput,
         shaders: &gpui::RenderShaders,
     ) -> Result<Self> {
-        let layout = Self::layout(device);
-        let pipeline = Self::pipeline(device, &layout, shaders)?;
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("hdr_output_params"),
-            size: size_of::<HdrParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let pass = Output::new(device, "hdr_output");
+        let pipeline = Self::pipeline(device, &pass.layout, shaders)?;
         Ok(Self {
             output,
-            layout,
+            pass,
             pipeline,
-            params,
-            scene: None,
         })
     }
 }
@@ -124,12 +84,16 @@ impl WgpuRendererCore {
     ) -> Result<Option<wgpu::RenderPipeline>> {
         let device = &self.resources.device;
         if let Some(state) = &self.hdr {
-            return HdrState::pipeline(device, &state.layout, shaders).map(Some);
+            return HdrState::pipeline(device, &state.pass.layout, shaders).map(Some);
         }
         // A later SDR -> HDR switch must not discover a broken stage. WebGL2
         // need not support a half-float render target.
         if !self.uses_texture_instance_data {
-            HdrState::pipeline(device, &HdrState::layout(device), shaders)?;
+            HdrState::pipeline(
+                device,
+                &Output::<HdrParams>::layout(device, "hdr_output"),
+                shaders,
+            )?;
         }
         Ok(None)
     }
@@ -174,76 +138,33 @@ impl WgpuRendererCore {
     /// The target an HDR frame draws its scene into, sized like the output.
     pub(super) fn hdr_scene(&mut self, width: u32, height: u32) -> Option<TargetTexture> {
         let state = self.hdr.as_mut()?;
-        if state
-            .scene
-            .as_ref()
-            .is_none_or(|scene| scene.texture.width() != width || scene.texture.height() != height)
-        {
-            state.scene = Some(create_target_texture(
-                &self.resources.device,
-                "hdr_scene",
-                HDR_FORMAT,
-                width,
-                height,
-                wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-            ));
-        }
-        state.scene.clone()
+        Some(
+            state
+                .pass
+                .scene(&self.resources.device, HDR_FORMAT, width, height),
+        )
     }
 
     pub(super) fn draw_hdr_output(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        scene: &wgpu::TextureView,
         output: &wgpu::TextureView,
         premultiplied: bool,
     ) {
         let Some(state) = &self.hdr else {
             return;
         };
-        let device = &self.resources.device;
-        self.resources.queue.write_buffer(
-            &state.params,
-            0,
-            bytemuck::bytes_of(&HdrParams {
+        state.pass.draw(
+            &self.resources.queue,
+            encoder,
+            &state.pipeline,
+            output,
+            &HdrParams {
                 sdr_white: state.output.sdr_white,
                 premultiplied: premultiplied as u32,
                 light_limit: light_limit(self.live_headroom, state.output.content_headroom),
                 pad: 0,
-            }),
+            },
         );
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("hdr_output"),
-            layout: &state.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: slot::OUTPUT_PARAMS,
-                    resource: state.params.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: slot::OUTPUT_SCENE,
-                    resource: wgpu::BindingResource::TextureView(scene),
-                },
-            ],
-        });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("hdr_output"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            ..Default::default()
-        });
-        pass.set_pipeline(&state.pipeline);
-        pass.set_bind_group(slot::GROUP_GLOBALS, &bind_group, &[]);
-        pass.draw(0..3, 0..1);
     }
 }

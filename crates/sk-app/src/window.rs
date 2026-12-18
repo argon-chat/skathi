@@ -2211,6 +2211,7 @@ enum Op {
     Center,
     AlwaysOnTop(bool),
     HdrOutput(bool),
+    FinalColorParams(Option<u64>, [f32; 16]),
     SetBackdrop(Backdrop),
     SetTheme(Theme),
     StartDragging,
@@ -2411,6 +2412,10 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
             LIVE.with(|l| l.borrow_mut().always_on_top = on);
         }
         Op::HdrOutput(on) => sk_tree::surface::request_hdr_output(None, on),
+        Op::FinalColorParams(None, params) => window.set_final_color_params(params),
+        Op::FinalColorParams(Some(id), params) => {
+            crate::popout::with_window(id, cx, |popout, _| popout.set_final_color_params(params));
+        }
         // Kept while fullscreen suspends it: leaving draws the last backdrop asked for.
         Op::SetBackdrop(b) => {
             LIVE.with(|l| l.borrow_mut().backdrop = b);

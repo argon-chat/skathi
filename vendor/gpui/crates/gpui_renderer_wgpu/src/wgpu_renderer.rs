@@ -1,5 +1,7 @@
 mod backdrop;
+mod final_color;
 mod hdr;
+mod output;
 #[cfg(test)]
 mod reference;
 mod reload;
@@ -296,6 +298,7 @@ struct WgpuRendererCore {
     target_format: wgpu::TextureFormat,
     sdr_format: wgpu::TextureFormat,
     hdr: Option<Box<hdr::HdrState>>,
+    final_color: Option<Box<final_color::State>>,
     /// vue-native fork: [`WgpuRenderer::vn_set_live_headroom`].
     live_headroom: Option<f32>,
     max_texture_size: u32,
@@ -1260,7 +1263,7 @@ impl WgpuRenderer {
 
         core.resources.queue.present(frame);
         #[cfg(target_family = "wasm")]
-        if core.pending_reload.is_some() {
+        if core.pending_reload.is_some() || core.final_color.as_ref().is_some_and(|s| s.pending()) {
             self.needs_redraw = true;
         }
         scene.vn_submit_underlays();
@@ -1406,6 +1409,7 @@ impl WgpuRendererCore {
             target_format,
             sdr_format: target_format,
             hdr: None,
+            final_color: None,
             live_headroom: None,
             max_texture_size,
         };
@@ -1556,7 +1560,10 @@ impl WgpuRendererCore {
         );
         let layers = self.write_vn_layers(scene, &mut instance_offset)?;
         self.prepare_texture_bind_groups(scene);
-        let frame = self.prepare_frame_target(scene, target, target_view);
+        let frame = match self.final_color_scene(scene.final_color.as_ref(), target) {
+            Some(input) => self.prepare_frame_target(scene, &input.texture, &input.view),
+            None => self.prepare_frame_target(scene, target, target_view),
+        };
 
         let mut encoder =
             self.resources()
@@ -1585,8 +1592,17 @@ impl WgpuRendererCore {
         self.finish_vn_layers();
         self.finish_vn_effects();
         self.finish_frame_target(&mut encoder, &frame);
+        if let (Some(state), Some(hook)) = (&self.final_color, &scene.final_color) {
+            state.draw(
+                &self.resources.queue,
+                &mut encoder,
+                hook,
+                target_view,
+                self.hdr.is_some(),
+            );
+        }
         if let Some((output, premultiplied)) = hdr_output {
-            self.draw_hdr_output(&mut encoder, target_view, output, premultiplied);
+            self.draw_hdr_output(&mut encoder, output, premultiplied);
         }
 
         let submission = self

@@ -26,8 +26,9 @@ The modules come with the CLI: `sk build`, `sk dev` and `sk check` hand them to 
 same way on every machine. A dotted name is a module of the library, so `sk.color` is the colour
 module and does not clash with a `color.slang` of your own.
 
-Your own helpers work the same way. A `.slang` file in `shaders/` without an `[SkEffect]` struct is a
-module, not an effect: `shaders/waves.slang` is `import waves;` from any effect beside it.
+Your own helpers work the same way. Put a module in `shaders/waves.slang` and use `import waves;`
+from any effect beside it. Reserve `shaders/render.slang` for [`finalColor`](/guides/final-color/),
+which runs over the finished window.
 
 Only what an effect calls reaches its compiled shader. Importing `sk.color` and calling `mix` adds
 the OKLab conversion and nothing else; the rest of the module costs a few tens of milliseconds of

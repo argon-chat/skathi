@@ -6,13 +6,13 @@
 // An effect author writes one struct (`[SkEffect("ripple")] struct Ripple : IEffect { ... }`); see css/schema.ts.
 // The renderer supplies the shared vertex stage for all effects.
 
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { basename, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { currentPlatform, type Platform } from "../cli/platform";
 import { EffectsError, type Problem } from "./common/problem";
-import { byText, codeOf, posix, readText, sha256 } from "./common/text";
+import { byText, codeOf, posix, readText, sha256, withoutStrings } from "./common/text";
 import { reflectEnums } from "./css/enums";
 import {
   buildSchema,
@@ -26,6 +26,7 @@ import {
 } from "./css/schema";
 import { TARGETS, type Target, type TargetName } from "./css/targets";
 import { ENTRY, PROBE_ENTRY, probeWrapper, realWrapper } from "./css/wrapper";
+import { finalColorBlobs } from "./final-color";
 import type { DeclaredModule } from "./gpu/reflection";
 import { type Apple, metallib } from "./metallib";
 import {
@@ -361,7 +362,12 @@ function generatedFiles<T extends string | Buffer>(
   compiled: Compiled[],
   sourceOf: (file: string) => string,
   outputsOf: (c: Compiled) => { target: string; code: T }[],
-  app?: { target: EffectTarget; version: string; slang: string },
+  app?: {
+    target: EffectTarget;
+    version: string;
+    slang: string;
+    finalColor?: Awaited<ReturnType<typeof finalColorBlobs>>["manifest"];
+  },
 ) {
   const files: { name: string; data: T }[] = [];
   const manifest = {
@@ -370,6 +376,7 @@ function generatedFiles<T extends string | Buffer>(
     compiler: `redslangc ${app?.version ?? PIN.version}`,
     kind,
     ...(app && { target: app.target }),
+    ...(app?.finalColor && { finalColor: app.finalColor }),
     preludeSha256: sha256([PRELUDE, ...STD_MODULES.map(([, file]) => file)].map(readText).join("\0")),
     effects: compiled.map((c, id) => {
       const e = c.effect;
@@ -424,11 +431,18 @@ export function effectFiles(
 
 export const appShadersDir = (appRoot: string) => join(appRoot, "shaders");
 
-/** Whether the app has effects of its own: any `shaders/*.slang`. */
+function outputHook(dir: string) {
+  const file = join(dir, "render.slang");
+  return existsSync(file) && /\bfinalColor\s*\(/.test(withoutStrings(codeOf(readText(file)))) ? file : undefined;
+}
+
+/** Whether the app declares a CSS effect or a window output hook. */
 export function hasAppEffects(appRoot: string): boolean {
   const dir = appShadersDir(appRoot);
   try {
-    return statSync(dir).isDirectory() && slangFiles(dir).some((f) => declaresEffect(readText(f)));
+    return (
+      statSync(dir).isDirectory() && (!!outputHook(dir) || slangFiles(dir).some((f) => declaresEffect(readText(f))))
+    );
   } catch {
     return false;
   }
@@ -436,6 +450,7 @@ export function hasAppEffects(appRoot: string): boolean {
 
 export interface AppEffects {
   compiled: Compiled[];
+  names: string[];
   files: { name: string; data: Buffer }[];
   warnings: Problem[];
 }
@@ -456,6 +471,7 @@ export async function compileEffectBlobs(
   sourceOf: (file: string) => string,
   target: EffectTarget = effectTarget(),
   prebuilt?: string,
+  hook?: string,
 ): Promise<AppEffects> {
   const host =
     target === "wgpu"
@@ -496,13 +512,28 @@ export async function compileEffectBlobs(
     }
     return data;
   };
+  const output = hook
+    ? await finalColorBlobs(compiler, hook, target, prebuilt ? (name) => readPrebuilt(prebuilt, name) : undefined)
+    : undefined;
   const { files, manifest } = generatedFiles(
     "user",
     compiled,
     sourceOf,
     (c) => effectFormats(target).map((format) => ({ target: format, code: blob(c, format) })),
-    { target, ...version },
+    { target, ...version, ...(output && { finalColor: output.manifest }) },
   );
+  const names = compiled.map((c) => c.effect.name);
+  if (output) {
+    for (const file of output.files) {
+      if (files.some((f) => f.name.toLowerCase() === file.name)) {
+        throw new ShaderCompilerError(
+          `The app's effects and finalColor both produce ${file.name}. Rename the CSS effect file.`,
+        );
+      }
+      files.push(file);
+    }
+    names.push("finalColor");
+  }
   if (prebuilt) {
     const text = readPrebuilt(prebuilt, "effects.json").toString("utf8");
     let expected: unknown;
@@ -520,7 +551,7 @@ export async function compileEffectBlobs(
     }
   }
   files.push({ name: "effects.json", data: Buffer.from(manifest) });
-  return { compiled, files, warnings: compiled.flatMap((c) => c.warnings) };
+  return { compiled, names, files, warnings: compiled.flatMap((c) => c.warnings) };
 }
 
 /** An error at the file's `[SkEffect]`. */
@@ -547,7 +578,7 @@ export async function compileAppEffects(
   const sourceOf = (file: string) => posix(relative(appRoot, file));
   const { sources, problems } = discover(dir, (file) => `${sourceOf(file)}+wrapper`);
   if (problems.length) throw new EffectsError(problems);
-  const result = await compileEffectBlobs(compiler, sources, [dir], sourceOf, target, prebuilt);
+  const result = await compileEffectBlobs(compiler, sources, [dir], sourceOf, target, prebuilt, outputHook(dir));
   const seen = new Map<string, string>();
   for (const c of result.compiled) {
     const name = c.effect.name;

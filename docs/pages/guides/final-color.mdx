@@ -1,0 +1,87 @@
+---
+title: Tinting a window with finalColor
+label: Window colour
+description: Apply a Slang function to every pixel of a finished window and adjust its colour from the app.
+section: Guides
+group: Rendering and effects
+order: 17.7
+---
+
+`finalColor` runs once per pixel after Skathi has drawn the window. It sees the page, text, images
+and [CSS effects](/guides/shader-library/) together. Use it for a night light, colour grading or
+dithering. Each window runs the same function with its own parameters.
+
+## A night light
+
+Create `shaders/render.slang` in your app, with the `shaders` folder next to `sk.config.json`.
+The CLI supplies `RenderContext` and calls this function for you.
+
+```slang
+float4 finalColor(float4 color, RenderContext ctx)
+{
+    float warmth = saturate(ctx.params[0].x);
+    float3 gain = lerp(float3(1.0), float3(1.0, 0.85, 0.6), warmth);
+    return float4(color.rgb * gain, color.a);
+}
+```
+
+The first parameter controls the strength. At zero the window looks unchanged. At one the
+shader keeps red, reduces green by 15% and blue by 40%, and leaves alpha alone. Multiplying
+the premultiplied channels directly also works on the edges of translucent text.
+
+Call [`appWindow.setFinalColorParams()`](/window-api/set-final-color-params/) from your app's main thread.
+
+```ts
+import { appWindow } from "skathi:app";
+
+const params = new Float32Array(16);
+
+function setWarmth(strength: number, windowId?: number) {
+  params[0] = strength;
+  appWindow.setFinalColorParams(params, windowId);
+}
+
+setWarmth(0.75);
+```
+
+Run `sk check` to check the signature and the shader body. A compiler error points to the line
+in `shaders/render.slang`. Run `sk dev` and change the gain while the app is open. If an edit
+fails to compile, the window keeps the last working shader.
+
+Call `setWarmth(0)` to return the main window to its original colours. For a pop-out, call
+`setWarmth(0.5, id)` with the id from [`<SkWindow>`'s open event](/window-api/sk-window-event-open/).
+The host copies all 16 floats at each call, so the two windows can share the same scratch array.
+
+## What the shader receives
+
+`color` is premultiplied RGBA in the window's working colour space. Return a premultiplied
+colour in that same space. In an [HDR window](/guides/windows/#hdr-output) highlights can
+exceed 1. Clamping the result to 1 would lose those highlights before the renderer maps them
+to the display.
+
+| Field             | Slang type  | Value                                                                 |
+| ----------------- | ----------- | --------------------------------------------------------------------- |
+| `ctx.position`    | `float2`    | Pixel centre in device pixels. The top left pixel is at `(0.5, 0.5)`. |
+| `ctx.windowSize`  | `float2`    | Width and height of this frame in device pixels.                      |
+| `ctx.scaleFactor` | `float`     | Device pixels per CSS pixel.                                          |
+| `ctx.hdr`         | `bool`      | Whether the window is drawing HDR on this frame.                      |
+| `ctx.time`        | `float`     | Seconds on the app's animation clock.                                 |
+| `ctx.params`      | `float4[4]` | The window's 64-byte parameter block. All four vectors start at zero. |
+
+Reading `ctx.time` does not schedule another frame. For animation, use `requestAnimationFrame`
+to update the parameters while the animation is active.
+
+## What ships
+
+`sk build` packages the shader with the app. It includes WGSL for wgpu, DXIL and DXBC on Windows,
+and a Metal library on macOS. To build for Windows on another OS, run `sk build --payload-only`
+on Windows and copy its `dist/debug/.sk/effects` directory to the build machine. There, run
+`sk build --platform windows --prebuilt-effects <dir>` with the path to the copy. Keep the
+sources and CLI version the same on both machines.
+
+A window with the hook draws one extra full-screen pass, even when the function returns
+`color` unchanged. Remove `shaders/render.slang` and rebuild to omit the pass.
+
+The hook takes only the colour and context above. To bind your own textures or buffers, use
+[GPU shaders](/guides/gpu-shaders/). An embedder shipping a Rust host can also
+[replace the renderer's entire shader set](/embedding/first-embedder/#custom-renderer-shaders).

@@ -1,5 +1,6 @@
 mod backdrop;
 mod edr;
+mod final_color;
 mod presented;
 #[cfg(all(test, target_os = "macos"))]
 mod reference;
@@ -327,6 +328,7 @@ pub struct MetalRenderer {
     surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     native_views_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     backdrop: backdrop::BackdropState,
+    final_color: Option<Box<final_color::State>>,
     vn_layers: vn_layer::VnLayerState,
     /// Whether this renderer turned the layer's `framebufferOnly` off, so a
     /// backdrop can copy from the drawable; restored with the scratch targets.
@@ -598,6 +600,7 @@ impl MetalRenderer {
             native_views_pipeline_state,
             shaders,
             backdrop: backdrop::BackdropState::default(),
+            final_color: None,
             vn_layers: vn_layer::VnLayerState::default(),
             framebuffer_only_lifted: false,
             unit_vertices,
@@ -1488,7 +1491,9 @@ impl MetalRenderer {
             .commandBuffer()
             .context("creating command buffer")?;
         let alpha = if self.opaque { 1. } else { 0. };
-        let frame = self.prepare_frame_target(scene, texture);
+        let output = self.prepare_final_color(scene, texture);
+        let target = output.as_ref().map_or(texture, |pass| &*pass.input);
+        let frame = self.prepare_frame_target(scene, target);
 
         let layers = self.write_vn_layers(scene, writer)?;
         let draw = GroupDraw {
@@ -1517,6 +1522,9 @@ impl MetalRenderer {
         self.finish_vn_layers(scene);
         self.finish_vn_effects();
         self.finish_frame_target(&command_buffer, &frame)?;
+        if let Some(output) = output {
+            output.draw(&command_buffer, texture)?;
+        }
         self.bound_edr_light(&command_buffer, texture)?;
 
         Ok(command_buffer)

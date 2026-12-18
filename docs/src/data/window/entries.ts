@@ -16,7 +16,7 @@ export type Category = (typeof categories)[number];
 
 export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Main window":
-    "`appWindow` and the window globals (`innerWidth`, `screen`, `document.title`, the Fullscreen API) always address the primary window, also when the code runs from a pop-out's event handler. Every number is in CSS px. Verbs return at once: inside an input handler they apply in the same frame, otherwise at the top of the next one. On Linux under Wayland, the compositor does not let an app place, hide or pin its window; each entry lists what it does there instead. See [Windows](/guides/windows/).",
+    "`appWindow` and the window globals (`innerWidth`, `screen`, `document.title`, the Fullscreen API) address the primary window even in a pop-out's event handler, unless a method takes an explicit window id. Window dimensions are in CSS px. Verbs return at once. Inside an input handler they apply in the same frame, otherwise at the top of the next one. On Linux under Wayland, the compositor does not let an app place, hide or pin its window. Each entry lists what it does there instead. See [Windows](/guides/windows/).",
   "Window events":
     "Most host events are plain `Event`s. The transition events `fullscreenwillchange` and `fullscreencancel` include the destination in `detail.fullscreen`. For the other events, read the new state from `appWindow` in the handler, where the getters are already current. In one frame they fire in a fixed order: `movestart` or `resizestart`, `resize`, `visibilitychange`, then `maximize` or `unmaximize`, `minimize` or `restore`, `fullscreenchange`, `backdropchange`, `focus` or `blur`, `move`, `geometrychange`, `moveend` or `resizeend`, and last the media query `change` events. Verbs called inside a handler apply on the next frame. See [Closing and running in the background](/guides/closing-and-background/).",
   "Startup configuration":
@@ -239,7 +239,7 @@ addEventListener("gesturestart", event => {
       "It is imported from `skathi:app`. Importing it from `@skathi-native/runtime` still works but is deprecated.",
       "Its getters and its `is*()` and `get*()` methods are reactive: read inside a template, `computed` or `watch`, they update when the window changes. In Svelte, they are reactive in markup, `$derived` and `$effect`.",
       "Every verb is synchronous and returns `undefined`. Inside an input handler it applies in the same frame; elsewhere, at the top of the next frame.",
-      "It always addresses the main window, also when the code runs from a pop-out's handler. Use the pop-out's component ref for `focus()` and `getBounds()`.",
+      "It addresses the main window even in a pop-out's handler. Use the pop-out's component ref for `focus()` and `getBounds()`. To change a pop-out's shader parameters, pass its id to [`setFinalColorParams()`](/window-api/set-final-color-params/).",
       "It is an `EventTarget` for the host events: `close-requested`, `resize`, `focus`, `blur`, `maximize`, `unmaximize`, `minimize`, `restore`, `move`, `movestart`, `moveend`, `resizestart`, `resizeend`, `fullscreenchange` and `backdropchange`. `resize`, `focus` and `blur` also fire on the global `window`.",
       "Like Tauri's `getCurrentWindow()` or Electron's `BrowserWindow`, with the verbs named the same way.",
     ],
@@ -1152,8 +1152,59 @@ function onVideoChange(video: { hdr: boolean } | null): void {
       },
     ],
     limitations: ["On Linux the window stays 8-bit."],
-    related: ["config-window-hdr-output"],
+    related: ["config-window-hdr-output", "set-final-color-params"],
     aliases: ["HDR", "EDR", "half float", "wide dynamic range"],
+  },
+  {
+    slug: "set-final-color-params",
+    name: "appWindow.setFinalColorParams()",
+    kind: "method",
+    summary: "Copies 64 bytes into the parameter block that a window's finalColor shader reads.",
+    since: "Unreleased",
+    platforms: all(OK),
+    syntax: "appWindow.setFinalColorParams(values: Float32Array, windowId?: number): void",
+    params: [
+      {
+        name: "values",
+        type: "Float32Array",
+        description:
+          "Exactly 16 floats in a view over a fixed, non-shared ArrayBuffer. The call copies the entire view.",
+      },
+      {
+        name: "windowId",
+        type: "number",
+        optional: true,
+        description: "The id of an open pop-out from SkWindow. Omit it to update the main window.",
+      },
+    ],
+    notes: [
+      "Call this on the main thread. Each window starts with 16 zeros. A call replaces all 16 values for that window and requests a frame. Later writes to the array take effect only when you call the method again.",
+      "The Slang function reads four `float4` vectors in `ctx.params`. Array elements 0–3 fill `ctx.params[0].xyzw`, 4–7 fill `ctx.params[1]`, 8–11 fill `ctx.params[2]` and 12–15 fill `ctx.params[3]`. Your shader decides what each component means.",
+      "Define `float4 finalColor(float4 color, RenderContext ctx)` in `shaders/render.slang`. See [Tinting a window](/guides/final-color/) for the shader, the fields of `RenderContext` and the HDR behaviour.",
+    ],
+    edgeCases: [
+      "A detached, resizable, shared or incorrectly sized view throws a `TypeError`, as does a value of another type.",
+      "Pass a positive safe integer for `windowId`. The id is 0 before the pop-out opens and after it closes. Passing 0 throws a `TypeError`. An id that no longer names an open pop-out has no effect.",
+    ],
+    examples: [
+      {
+        title: "Set the night light's strength, then clear it for a pop-out",
+        lang: "ts",
+        code: `${IMPORT}
+
+const params = new Float32Array(16);
+params[0] = 0.75;
+appWindow.setFinalColorParams(params);
+
+function onInspectorOpen(id: number) {
+  params[0] = 0;
+  appWindow.setFinalColorParams(params, id);
+}`,
+        note: "The night light in the guide reads `ctx.params[0].x`. The main window keeps its tint when the inspector opens.",
+      },
+    ],
+    related: ["hdr-output", "sk-window-window-id", "sk-window-event-open"],
+    aliases: ["finalColor", "RenderContext", "shaders/render.slang", "colour grading"],
   },
   {
     slug: "scale-factor",

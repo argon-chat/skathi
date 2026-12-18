@@ -29,6 +29,7 @@ pub(super) enum Scratch {
     Blur(usize),
     Linear(usize),
     Hdr,
+    FinalColor,
 }
 
 #[derive(Default)]

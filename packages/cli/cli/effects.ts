@@ -1,4 +1,4 @@
-// An app's own `--shading` effects in the sk commands: WGSL and any native shaders for the target.
+// The app's CSS effects and finalColor hook ship as WGSL and any native shaders for the target.
 // `sk build` puts them into the payload as `sk/effects/*`. `sk dev` points the host at dist/.sk-dev/effects.
 
 import { existsSync, watch, writeFileSync, type FSWatcher } from "node:fs";
@@ -71,7 +71,7 @@ export async function buildAppEffects(options: {
   }
   for (const line of formatProblems(effects.warnings).split("\n").filter(Boolean)) progress.warn(line);
   writeEffectFiles(out, effects.files);
-  progress.detail(`${effects.compiled.map((c) => c.effect.name).join(", ")} · ${effectFormats(target).join(", ")}`);
+  progress.detail(`${effects.names.join(", ")} · ${effectFormats(target).join(", ")}`);
   return { effects, compiler, inputs: effectInputs(effects) };
 }
 
@@ -193,7 +193,7 @@ export function devEffectsWatch(options: {
     compiler: options.compiler,
     ...(options.debounceMs === undefined ? {} : { debounceMs: options.debounceMs }),
     onBuilt: (effects) => {
-      const names = effects.compiled.map((e) => e.effect.name).join(", ");
+      const names = effects.names.join(", ");
       if (options.inPlace) {
         writeFileSync(join(options.dist, EFFECTS_CHANGED), `${JSON.stringify({ dir: options.out })}\n`);
         options.log(`effects rebuilt (${names}) — reloaded in the running app`);

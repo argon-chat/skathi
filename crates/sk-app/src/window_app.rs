@@ -410,6 +410,38 @@ host_fn!(fn hdr_output_set(g, args) {
     UNDEF
 });
 
+host_fn!(fn set_final_color_params(g, args) {
+    let id = args.arg(1).0;
+    let window = if id == UNDEF {
+        None
+    } else {
+        let Some(id) = dec_f64(id).filter(|n| n.fract() == 0. && (1.0..=9_007_199_254_740_991.0).contains(n)) else {
+            return unsafe { host::throw(g, "TypeError", "Pass a SkWindow windowId or omit it for the main window.") };
+        };
+        Some(id as u64)
+    };
+    let view = args.arg(0).0;
+    let mut info = glue::RjsTaInfo::default();
+    let mut meta = glue::RjsBrandInfo::default();
+    // SAFETY: the argument is rooted. Check its full view length, then copy before re-entering JS.
+    let params = unsafe {
+        if is_cell(view) {
+            glue::rjs_brand(g, view, &mut meta);
+        }
+        const FLOAT32: u32 = 8;
+        if meta.length != 16 || meta.flags & glue::brand::F_RESIZABLE != 0
+            || glue::rjs_typedarray_info(g, view, &mut info) != glue::OK
+            || info.kind != FLOAT32 || info.shared != 0 || info.detached != 0
+            || info.byte_length != 64 || info.data.is_null()
+        {
+            return host::throw(g, "TypeError", "setFinalColorParams needs a fixed, non-shared Float32Array of 16 values.");
+        }
+        info.data.cast::<[f32; 16]>().read_unaligned()
+    };
+    submit(Op::FinalColorParams(window, params));
+    UNDEF
+});
+
 host_fn!(fn scale_factor(_g, _args) { enc_f64(f64::from(read(|s| s.scale))) });
 
 host_fn!(fn chrome(g, _args) {
@@ -605,6 +637,7 @@ pub(super) fn install(rt: &JsRuntime) {
         ("setContentBounds", 1, set_content_bounds),
         ("setTitleBarOverlay", 1, set_title_bar_overlay),
         ("setProgressBar", 1, set_progress_bar),
+        ("setFinalColorParams", 1, set_final_color_params),
     ]
     .into_iter()
     .chain(controls::METHODS)
@@ -691,6 +724,53 @@ mod tests {
             let v = rt.ctx().eval(js).unwrap_or_else(|_| panic!("{js} threw"));
             rt.ctx().to_rust_string(v).unwrap_or_default()
         })
+    }
+
+    #[test]
+    fn final_color_copies_the_typed_array_view_for_the_requested_window() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                web::install(rt);
+                install(rt);
+            });
+            let set = "__SK_WINDOW__.appWindow.setFinalColorParams";
+            let start = super::super::PENDING.with(|p| p.borrow().len());
+            for bad in [
+                "",
+                "null",
+                "new Array(16)",
+                "new Uint32Array(16)",
+                "new Float32Array(15)",
+                "new Float32Array(17)",
+                "new Float32Array(16), 1.5",
+                "new Float32Array(16), -1",
+            ] {
+                let threw = eval(&format!(
+                    "(() => {{ try {{ {set}({bad}); return false; }} catch (e) {{ return e instanceof TypeError; }} }})()"
+                ));
+                assert_eq!(threw, "true", "{bad}");
+            }
+            eval(&format!(
+                "(() => {{
+                let a = new Float32Array(20);
+                a[2] = 0.125;
+                a[17] = -3;
+                {set}(a.subarray(2, 18));
+                a.fill(2);
+                {set}(a.subarray(1, 17), 42);
+            }})()"
+            ));
+            let mut pending = super::super::PENDING.with(|p| p.borrow_mut().split_off(start));
+            let Some(Op::FinalColorParams(None, values)) = pending.pop_front() else {
+                panic!("expected main window parameters")
+            };
+            assert_eq!((values[0], values[15]), (0.125, -3.));
+            let Some(Op::FinalColorParams(Some(42), values)) = pending.pop_front() else {
+                panic!("expected pop-out parameters")
+            };
+            assert_eq!(values, [2.; 16]);
+            assert!(pending.is_empty());
+        });
     }
 
     #[test]

@@ -212,8 +212,9 @@ export async function dev(
 
   const effectsDir = join(dist, "effects");
   const overridden = !!process.env.SK_EFFECTS_DIR;
+  let useEffects = !overridden && hasAppEffects(config.appRoot);
   let compiler: string | null = null;
-  if (hasAppEffects(config.appRoot) && !overridden) {
+  if (useEffects) {
     progress.step("effects");
     try {
       compiler = (
@@ -225,7 +226,7 @@ export async function dev(
       ).path;
       const effects = await compileAppEffects(config.appRoot, compiler);
       writeEffectFiles(effectsDir, effects.files);
-      progress.detail(effects.compiled.map((e) => e.effect.name).join(", "));
+      progress.detail(effects.names.join(", "));
     } catch (e) {
       progress.fail();
       const text = e instanceof EffectsError ? formatProblems(e.problems) : e instanceof Error ? e.message : String(e);
@@ -306,7 +307,7 @@ export async function dev(
         SK_APP_ROOT: config.appRoot,
         SK_OWNER_PID: String(process.pid),
         ...(dxcompiler ? { SK_DXCOMPILER: dxcompiler } : {}),
-        ...(!overridden && existsSync(join(effectsDir, "effects.json")) ? { SK_EFFECTS_DIR: effectsDir } : {}),
+        ...(useEffects && existsSync(join(effectsDir, "effects.json")) ? { SK_EFFECTS_DIR: effectsDir } : {}),
       },
     });
   };
@@ -331,6 +332,7 @@ export async function dev(
         return inPlace && !dxcArrived;
       },
       restart: () => {
+        useEffects = true;
         restarting = true;
         host.kill();
       },

@@ -627,6 +627,7 @@ struct Renderer {
     live_headroom: Option<f32>,
     /// vue-native: an HDR window's scene, before it is linearised into the swap chain.
     hdr_scene: Option<Arc<Target>>,
+    final_color_scene: Option<Arc<Target>>,
     vn_commit: VnCommit,
 }
 
@@ -784,6 +785,7 @@ impl Renderer {
             hdr_wanted: None,
             live_headroom: None,
             hdr_scene: None,
+            final_color_scene: None,
             vn_commit: VnCommit::default(),
         })
     }
@@ -866,14 +868,8 @@ impl Renderer {
         self.format = format;
         self.hdr = output;
         // Every scratch target and snapshot had the old format.
-        self.layers.clear();
-        self.shared_layers.clear();
-        self.snapshot = None;
-        self.underlaid = None;
-        self.blur.clear();
-        self.linear.clear();
+        self.clear_scratch();
         self.vn_snapshots.clear();
-        self.hdr_scene = None;
         if output.is_some() {
             self.pipelines.lock().prewarm(HDR_FORMAT);
         }
@@ -1024,6 +1020,7 @@ impl Renderer {
         self.blur.clear();
         self.linear.clear();
         self.hdr_scene = None;
+        self.final_color_scene = None;
     }
     pub fn draw(&mut self, scene: &Scene, appearance: WindowBackgroundAppearance) -> Result<bool> {
         if self.skip_draws || self.uploads_failed {
@@ -1229,26 +1226,27 @@ impl Renderer {
         );
         self.vn_age_snapshots(scene);
         let needs_backdrop = Self::prepare_pipelines(scene, self.format, &mut pipelines)?;
+        let mut intermediate = |slot, cached: &mut Option<Arc<Target>>| -> Result<Arc<Target>> {
+            if let Some(texture) = cached {
+                return Ok(texture.clone());
+            }
+            let texture = ResizeHeaps::target(
+                self.resize_heaps.as_mut(),
+                slot,
+                &self.gpu,
+                self.format,
+                self.width,
+                self.height,
+            )?;
+            *cached = Some(texture.clone());
+            Ok(texture)
+        };
         // An HDR window draws its scene into a half-float target of its own and
         // linearises that into the swap chain.
         let output = match self.hdr {
             Some(hdr) if present && target.format == HDR_FORMAT => {
                 let pipeline = pipelines.hdr_output(HDR_FORMAT)?;
-                let fits = self
-                    .hdr_scene
-                    .as_ref()
-                    .is_some_and(|scene| scene.width == self.width && scene.height == self.height);
-                if !fits {
-                    self.hdr_scene = Some(ResizeHeaps::target(
-                        self.resize_heaps.as_mut(),
-                        Scratch::Hdr,
-                        &self.gpu,
-                        HDR_FORMAT,
-                        self.width,
-                        self.height,
-                    )?);
-                }
-                let scene_target = self.hdr_scene.clone().context("HDR scene target missing")?;
+                let scene_target = intermediate(Scratch::Hdr, &mut self.hdr_scene)?;
                 let light_limit = hdr_light_limit(self.live_headroom, hdr.content_headroom);
                 Some((
                     target.clone(),
@@ -1264,6 +1262,18 @@ impl Renderer {
             Some((_, scene_target, ..)) => scene_target.clone(),
             None => target,
         };
+        let hook = scene.final_color.as_ref();
+        let final_color = pipelines.final_color(hook, self.format).zip(hook);
+        let input = if final_color.is_some() {
+            Some(intermediate(
+                Scratch::FinalColor,
+                &mut self.final_color_scene,
+            )?)
+        } else {
+            self.final_color_scene = None;
+            None
+        };
+        let root = input.as_ref().unwrap_or(&target);
         let backdrop_levels = if needs_backdrop {
             scene
                 .backdrop_blur_rects
@@ -1436,8 +1446,8 @@ impl Renderer {
                 descriptors,
                 work: &mut work,
                 uploads,
-                target: target.clone(),
-                root: target.clone(),
+                target: root.clone(),
+                root: root.clone(),
                 format: self.format,
                 width: self.width,
                 height: self.height,
@@ -1455,7 +1465,7 @@ impl Renderer {
                 vn_snapshots: &mut self.vn_snapshots,
             };
             encoding.captures()?;
-            encoding.bind_target(&target)?;
+            encoding.bind_target(root)?;
             let clear = if appearance == WindowBackgroundAppearance::Opaque {
                 [1.0; 4]
             } else {
@@ -1463,10 +1473,13 @@ impl Renderer {
             };
             unsafe {
                 let viewport = [full_rect(self.width, self.height)];
-                let padded = (target.width, target.height) != (self.width, self.height);
-                list.ClearRenderTargetView(target.rtv(), &clear, padded.then_some(&viewport));
+                let padded = (root.width, root.height) != (self.width, self.height);
+                list.ClearRenderTargetView(root.rtv(), &clear, padded.then_some(&viewport));
             }
             encoding.group(0, 0)?;
+            if let Some((pipeline, hook)) = &final_color {
+                encoding.final_color(&target, pipeline, hook)?;
+            }
             let target = match &output {
                 Some((output, scene_target, pipeline, sdr_white, light_limit)) => {
                     encoding.hdr_output(
@@ -2276,6 +2289,40 @@ struct Encoding<'a> {
     format: DXGI_FORMAT,
 }
 impl Encoding<'_> {
+    fn final_color(
+        &mut self,
+        output: &Arc<Target>,
+        pipeline: &ID3D12PipelineState,
+        hook: &FinalColor,
+    ) -> Result<()> {
+        let params = hook.uniforms(self.width, self.height, self.format == HDR_FORMAT);
+        let address = upload(self.gpu, &self.retained, self.uploads, &params)?;
+        self.root.to(self.list, SHADER_READ, self.changes);
+        self.clip = full_rect(self.width, self.height);
+        self.bind_target(output)?;
+        self.bind_root();
+        // SAFETY: both b0 addresses are 256-byte-aligned uploads retained until the frame fence.
+        unsafe {
+            self.list
+                .SetGraphicsRootConstantBufferView(ROOT_GLOBALS, address)
+        };
+        self.draw_pipeline(
+            pipeline,
+            self.data.dummy,
+            0,
+            1,
+            3,
+            Some(&self.root.sampled()),
+            None,
+        )?;
+        // Restore the scene globals for HDR.
+        unsafe {
+            self.list
+                .SetGraphicsRootConstantBufferView(ROOT_GLOBALS, self.globals)
+        };
+        Ok(())
+    }
+
     /// vue-native: linearises an HDR window's `scene` into `output`, its swap
     /// chain's buffer; `sdr_white` and `light_limit` reach the shader as the
     /// batch constants.
@@ -4004,8 +4051,112 @@ mod tests {
             hdr_wanted: None,
             live_headroom: None,
             hdr_scene: None,
+            final_color_scene: None,
             vn_commit: VnCommit::default(),
         })
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires D3D12 and a compiled app output hook"]
+    fn native_final_color_applies_once_before_hdr_and_survives_reload() -> Result<()> {
+        let Some(dir) = std::env::var_os("SK_FINAL_COLOR_TEST_DIR") else {
+            eprintln!(
+                "skipping finalColor: set SK_FINAL_COLOR_TEST_DIR to the compiled hook fixture"
+            );
+            return Ok(());
+        };
+        let load = || {
+            AppEffects::from_dir(std::path::Path::new(&dir))
+                .map_err(anyhow::Error::msg)?
+                .final_color
+                .context("missing finalColor fixture")
+        };
+        let mut renderer = offscreen(PASS_SIDE, PASS_SIDE)?;
+        eprintln!("D3D12 finalColor on {}", renderer.gpu_specs()?.device_name);
+        let mut scene = Scene::default();
+        let content_mask = mask(PASS_SIDE as f32, PASS_SIDE as f32);
+        scene.insert_primitive(quad(
+            bounds(1., 3., 20., 25.),
+            rgba(0xfa253180),
+            content_mask,
+        ));
+        scene.insert_primitive(quad(
+            bounds(4., 7., 27., 12.),
+            rgba(0x2191d4c0),
+            content_mask,
+        ));
+        scene.finish();
+        let transparent = WindowBackgroundAppearance::Transparent;
+        let original = renderer.render_to_image(&scene, transparent)?;
+        assert!(renderer.final_color_scene.is_none());
+
+        let mut hook = FinalColor {
+            shaders: load()?,
+            params: [0.; 16],
+            scale_factor: 1.,
+            time: 0.,
+        };
+        hook.params[..3].fill(1.);
+        scene.final_color = Some(hook.clone());
+        let swapped = renderer.render_to_image(&scene, transparent)?;
+        assert_ne!(swapped, original);
+        for (src, dst) in original.pixels().zip(swapped.pixels()) {
+            assert_eq!(dst.0, [src[2], src[1], src[0], src[3]]);
+        }
+        let input = renderer
+            .final_color_scene
+            .clone()
+            .context("missing hook input")?;
+        let mut tinted = hook.clone();
+        tinted.params.fill(0.);
+        tinted.params[15] = 0.5;
+        scene.final_color = Some(tinted);
+        let gray = renderer.render_to_image(&scene, transparent)?;
+        for (src, dst) in original.pixels().zip(gray.pixels()) {
+            assert_eq!(dst[3], src[3]);
+            assert!(dst.0[..3].iter().all(|c| c.abs_diff(src[3] / 2) <= 1));
+        }
+        assert!(Arc::ptr_eq(
+            &input,
+            renderer.final_color_scene.as_ref().unwrap()
+        ));
+
+        let mut broken = hook.clone();
+        broken.shaders = load()?;
+        let stages = Arc::get_mut(&mut broken.shaders).unwrap();
+        stages.dxil.as_mut().unwrap().swap(0, 1);
+        stages.dxbc.as_mut().unwrap().swap(0, 1);
+        scene.final_color = Some(broken.clone());
+        assert_eq!(renderer.render_to_image(&scene, transparent)?, swapped);
+
+        let mut page = hdr_page(&renderer, 400, hdr_ramp, None)?;
+        page.final_color = Some(broken.clone());
+        let after = render_hdr_scene(&mut renderer, &page)?;
+        page.final_color = Some(hook.clone());
+        assert_eq!(render_hdr_scene(&mut renderer, &page)?, after);
+        page.final_color = None;
+        let before = render_hdr_scene(&mut renderer, &page)?;
+        assert!(renderer.final_color_scene.is_none());
+        assert!(before.iter().any(|&v| v > 1.));
+        for (src, dst) in before.chunks_exact(4).zip(after.chunks_exact(4)) {
+            assert_eq!(dst, [src[2], src[1], src[0], src[3]]);
+        }
+        page.final_color = Some(broken);
+        assert_eq!(render_hdr_scene(&mut renderer, &page)?, before);
+
+        renderer.set_hdr_output(None);
+        renderer.apply_hdr_output()?;
+        attach_composition_chain(&mut renderer)?;
+        scene.final_color = Some(hook);
+        assert!(renderer.draw(&scene, transparent)?);
+        renderer.resize(size(DevicePixels(23), DevicePixels(19)))?;
+        assert!(renderer.draw(&scene, transparent)?);
+        let resized = renderer.render_to_image(&scene, transparent)?;
+        assert_eq!(resized.dimensions(), (23, 19));
+        for (x, y, pixel) in resized.enumerate_pixels() {
+            assert_eq!(pixel, swapped.get_pixel(x, y));
+        }
+        Ok(())
     }
 
     #[::core::prelude::v1::test]
@@ -4616,17 +4767,12 @@ mod tests {
         scene
     }
 
-    #[::core::prelude::v1::test]
-    fn native_eighth_clip_is_applied_and_ninth_paints_inline() -> Result<()> {
-        let Ok(gpu) = Device::new() else {
-            eprintln!("Skipping isolated layer test because D3D12 is unavailable");
-            return Ok(());
-        };
-        let mut renderer = offscreen_with_device(gpu, 16, 16)?;
+    fn attach_composition_chain(renderer: &mut Renderer) -> Result<()> {
         let descriptor = DXGI_SWAP_CHAIN_DESC1 {
-            Width: 16,
-            Height: 16,
-            Format: FORMAT,
+            Width: renderer.width,
+            Height: renderer.height,
+            Format: renderer.format,
+            Flags: SWAP_CHAIN_FLAGS.0 as u32,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -4645,8 +4791,25 @@ mod tests {
                 .CreateSwapChainForComposition(&renderer.gpu.queue, &descriptor, None)?
                 .cast()?
         };
-        renderer.back_buffers = Renderer::buffers(&renderer.gpu, &chain, 16, 16, FORMAT)?;
+        renderer.back_buffers = Renderer::buffers(
+            &renderer.gpu,
+            &chain,
+            renderer.width,
+            renderer.height,
+            renderer.format,
+        )?;
         renderer.swap_chain = Some(chain);
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    fn native_eighth_clip_is_applied_and_ninth_paints_inline() -> Result<()> {
+        let Ok(gpu) = Device::new() else {
+            eprintln!("Skipping isolated layer test because D3D12 is unavailable");
+            return Ok(());
+        };
+        let mut renderer = offscreen_with_device(gpu, 16, 16)?;
+        attach_composition_chain(&mut renderer)?;
         let transparent = WindowBackgroundAppearance::Transparent;
         for depth in [9, 128, 8, 9] {
             let scene = nested_clips(depth);

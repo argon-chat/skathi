@@ -36,6 +36,6 @@ float4 final_color_fragment(float4 position : SV_Position) : SV_Target {
     ctx.hdr = hdr != 0u;
     ctx.time = time;
     ctx.params = params;
-    // The completed frame is premultiplied and already in the output colour space.
+    // The frame is premultiplied and still in the window's working colour space.
     return finalColor(window_image.Load(int3(int2(position.xy), 0)), ctx);
 }

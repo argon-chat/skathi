@@ -1131,7 +1131,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     aotInputs: options.aotInputs ? join(work, "aot-inputs", "manifest.json") : null,
     symbols,
     effects: effects && {
-      names: effects.effects.compiled.map((c) => c.effect.name),
+      names: effects.effects.names,
       dir: join(work, "effects"),
       compiler: effects.compiler.path,
     },

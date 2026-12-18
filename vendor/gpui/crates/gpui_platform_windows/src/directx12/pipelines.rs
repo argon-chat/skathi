@@ -190,6 +190,8 @@ pub(super) struct Pipelines {
     pub root_signature: ID3D12RootSignature,
     device: ID3D12Device,
     cache: Vec<CachedPipeline>,
+    final_color_seen: Weak<gpui::FinalColorShaders>,
+    final_color: Option<[ID3D12PipelineState; 2]>,
     /// Pipelines a background thread created ahead of their first use.
     warmed: Arc<Mutex<Vec<CachedPipeline>>>,
     /// Synced at the first frame that draws an app effect, from the warmup.
@@ -352,6 +354,8 @@ impl Pipelines {
             root_signature: create_root_signature(device)?,
             device: device.clone(),
             cache: Vec::new(),
+            final_color_seen: Weak::new(),
+            final_color: None,
             warmed: Arc::default(),
             app_effects: Default::default(),
             app_warmup: Default::default(),
@@ -485,6 +489,60 @@ impl Pipelines {
             format,
             samples: 1,
         })
+    }
+
+    pub fn final_color(
+        &mut self,
+        hook: Option<&gpui::FinalColor>,
+        format: DXGI_FORMAT,
+    ) -> Option<ID3D12PipelineState> {
+        let Some(hook) = hook else {
+            if self.final_color.take().is_some() {
+                self.final_color_seen = Weak::new();
+            }
+            return None;
+        };
+        let shaders = &hook.shaders;
+        if self.final_color_seen.as_ptr() != Arc::as_ptr(shaders) {
+            self.final_color_seen = Arc::downgrade(shaders);
+            match self.link_final_color(shaders) {
+                Ok(states) => self.final_color = Some(states),
+                Err(error) => log::warn!("Rejected D3D12 finalColor shader: {error:#}"),
+            }
+        }
+        let states = self.final_color.as_ref()?;
+        Some(states[usize::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT)].clone())
+    }
+
+    // Publish both formats together so switching HDR cannot activate a rejected reload.
+    fn link_final_color(
+        &self,
+        shaders: &gpui::FinalColorShaders,
+    ) -> Result<[ID3D12PipelineState; 2]> {
+        let [vertex, fragment] = match self.programs.variant {
+            gpui::RenderShaderVariant::Dxil => {
+                shaders.dxil.as_ref().context("missing DXIL stages")?
+            }
+            gpui::RenderShaderVariant::Dxbc => {
+                shaders.dxbc.as_ref().context("missing DXBC stages")?
+            }
+            other => bail!("unsupported D3D12 shader variant {other:?}"),
+        };
+        let link = |format| {
+            create_pipeline(
+                &self.device,
+                &self.root_signature,
+                vertex,
+                fragment,
+                format,
+                1,
+                Blend::Replace,
+            )
+        };
+        Ok([
+            link(DXGI_FORMAT_B8G8R8A8_UNORM)?,
+            link(DXGI_FORMAT_R16G16B16A16_FLOAT)?,
+        ])
     }
 
     /// The pipeline for `EffectQuad::effect_id` `index` and whether it reads the

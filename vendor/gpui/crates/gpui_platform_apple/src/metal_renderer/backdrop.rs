@@ -1472,7 +1472,7 @@ fn build_builtin_effect_pipelines(
     })
 }
 
-fn effect_library(
+pub(super) fn effect_library(
     device: &ProtocolObject<dyn MTLDevice>,
     file: &str,
     bytes: &[u8],

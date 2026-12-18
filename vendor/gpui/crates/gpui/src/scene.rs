@@ -75,6 +75,7 @@ impl Layer {
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
+    pub final_color: Option<crate::FinalColor>,
     pub(crate) paint_operations: Vec<PaintOperation>,
     primitive_bounds: BoundsTree,
     layer_stack: Vec<usize>,
@@ -770,6 +771,7 @@ struct VnOpenGroup {
 #[expect(missing_docs)]
 impl Scene {
     pub fn clear(&mut self) {
+        self.final_color = None;
         self.paint_operations.clear();
         self.primitive_bounds.clear();
         self.layer_stack.clear();

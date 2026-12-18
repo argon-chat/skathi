@@ -557,21 +557,20 @@ fn bundle_payload_path(exe: &std::path::Path) -> Option<std::path::PathBuf> {
         .then(|| contents.join("Resources").join("app.skpk"))
 }
 
-/// Hands the payload's `--shading` effects to the renderers and the CSS registry, before the first
-/// window. `SK_EFFECTS_DIR` wins over the payload.
+/// Installs the app's CSS effects and output hook before opening any windows.
 pub fn install_effects() {
     let Some(loaded) = get() else { return };
     let effects = match gpui::AppEffects::from_payload(&loaded.payload.effects()) {
         Ok(Some(effects)) => effects,
         Ok(None) => return,
         Err(error) => {
-            eprintln!("[prod] {error} — the app's own `--shading` effects are unavailable");
+            eprintln!("[prod] {error} — the app's CSS effects and finalColor are unavailable");
             return;
         }
     };
     if !gpui::set_app_effects(effects) && std::env::var_os(gpui::APP_EFFECTS_DIR_ENV).is_some() {
         eprintln!(
-            "[prod] {} is set, so the app's own `--shading` effects come from it, not from the payload",
+            "[prod] {} overrides the app's packaged CSS effects and finalColor",
             gpui::APP_EFFECTS_DIR_ENV
         );
     }
