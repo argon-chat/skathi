@@ -1,5 +1,5 @@
 // The built-in effect manifest records the schemas and the hashes of all three target sources.
-// The renderer ships the modules in .skrs. The legacy gpui shaders are independent test references.
+// The renderer ships the modules in .skrs.
 //
 //   bun scripts/shaders.ts                  regenerate the manifest and app-effect test fixtures
 //   bun scripts/shaders.ts --out <dir>      dump standalone built-in effects for inspection or tests

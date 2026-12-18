@@ -83,24 +83,17 @@ export const programs: readonly Program[] = [
 export interface WgpuVariant {
   name: string;
   modules: readonly string[];
-  /** Paths relative to gpui_renderer_wgpu/src. */
-  files: readonly string[];
-  preamble: string;
 }
 
 function transport(name: "storage" | "webgl", extra?: "subpixel" | "backdrop" | "layer"): WgpuVariant {
-  const files = ["shaders.wgsl", `shaders_${name}.wgsl`, "shaders_decode.wgsl"];
-  if (extra) files.push(extra === "layer" ? "shaders_vn_layer.wgsl" : `shaders_${extra}.wgsl`);
   return {
     name: extra ? `${name}_${extra}` : name,
     modules: extra ? ["main", extra] : ["main"],
-    files: files.map((file) => `wgpu_renderer/reference/${file}`),
-    preamble: extra === "subpixel" ? "enable dual_source_blending;\n" : "",
   };
 }
 
-function standalone(name: string, file: string): WgpuVariant {
-  return { name, modules: [name], files: [file], preamble: "" };
+function standalone(name: string): WgpuVariant {
+  return { name, modules: [name] };
 }
 
 export const wgpuVariants: readonly WgpuVariant[] = [
@@ -110,8 +103,8 @@ export const wgpuVariants: readonly WgpuVariant[] = [
   transport("webgl", "subpixel"),
   transport("storage", "backdrop"),
   transport("storage", "layer"),
-  standalone("blur", "wgpu_renderer/reference/shaders_blur.wgsl"),
-  standalone("effects", "wgpu_renderer/reference/shaders_effects.wgsl"),
-  standalone("hdr", "wgpu_renderer/reference/hdr_output.wgsl"),
-  ...BUILTIN_EFFECTS.map((name) => standalone(name, `../effects/${name}.wgsl`)),
+  standalone("blur"),
+  standalone("effects"),
+  standalone("hdr"),
+  ...BUILTIN_EFFECTS.map(standalone),
 ];

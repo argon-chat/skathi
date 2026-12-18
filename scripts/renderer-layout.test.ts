@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { programs, wgpuVariants } from "../crates/sk-render-shaders/schema/entries";
-import { BUILTIN_EFFECTS } from "../packages/cli/effects/compile";
 import { resolveCompiler, runCompiler } from "../packages/cli/effects/redslangc";
 import { generateRendererLayout, reflectRendererLayout, verifyRendererReflection } from "./renderer-layout";
 import { rendererShaderRequest } from "./renderer-sources";
@@ -70,58 +68,6 @@ test("texture decoders use the reflected word for every field without reading pa
     "Underline",
   ]);
 });
-
-for (const platform of ["d3d12", "metal"] as const) {
-  test(`the ${platform} registry covers the native shader entry points`, () => {
-    const metal = platform === "metal";
-    const root = join(crates, metal ? "gpui_platform_apple" : "gpui_platform_windows");
-    const files = metal ? ["shaders.metal"] : ["shaders.hlsl", "hdr_output.hlsl", "effects.hlsl"];
-    const reference = join(root, "src", metal ? "metal_renderer" : "directx12", "reference");
-    const source = files.map((name) => readFileSync(join(reference, name), "utf8")).join("\n");
-    const actual = metal
-      ? Array.from(
-          source.matchAll(
-            /^(?:(?:vertex|fragment)\s+\w+\s+|(?:BACKDROP_PASS|BLUR_RECT_FRAGMENT)\()(\w+_(?:vertex|fragment))[(,]/gm,
-          ),
-          (m) => m[1],
-        )
-      : [...source.matchAll(/^\w+ (\w+_(?:vertex|fragment))\([^)]*\)[^{]*\{/gm)]
-          .filter(([declaration]) => declaration.includes("SV_") || /^\w+FragmentOutput /.test(declaration))
-          .map((m) => m[1]);
-    const expected = new Set<string>();
-    for (const program of programs) {
-      const stages = program[platform];
-      if (!stages) continue;
-      expected.add(stages.vertex);
-      if (BUILTIN_EFFECTS.includes(stages.module)) {
-        const path = join(root, "effects", `${stages.module}.${metal ? "metal" : "hlsl"}`);
-        expect(readFileSync(path, "utf8")).toContain(`${stages.fragment}(`);
-      } else {
-        expected.add(stages.fragment);
-      }
-    }
-    expect(actual.sort()).toEqual([...expected].sort());
-  });
-}
-
-for (const variant of wgpuVariants) {
-  test(`WGSL ${variant.name} declares the registered stages`, () => {
-    const source =
-      variant.preamble +
-      variant.files.map((file) => readFileSync(join(crates, "gpui_renderer_wgpu/src", file), "utf8")).join("\n");
-    const actual = Array.from(
-      source.matchAll(/@(vertex|fragment)\s+fn\s+(\w+)/g),
-      (match) => `${match[1]} ${match[2]}`,
-    );
-    const expected = new Set<string>();
-    for (const { wgpu } of programs) {
-      if (!wgpu || !variant.modules.includes(wgpu.module)) continue;
-      if (!BUILTIN_EFFECTS.includes(wgpu.module)) expected.add(`vertex ${wgpu.vertex}`);
-      expected.add(`fragment ${wgpu.fragment}`);
-    }
-    expect(actual.sort()).toEqual([...expected].sort());
-  });
-}
 
 async function compile(request: Awaited<ReturnType<typeof rendererShaderRequest>>) {
   const { ok, json, diagnostics } = await runCompiler(
