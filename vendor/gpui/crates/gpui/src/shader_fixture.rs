@@ -176,6 +176,9 @@ impl Case {
             &reference[i * 4..][..4],
             &candidate[i * 4..][..4]
         );
+        if matches!(self, Self::Corners) {
+            scene::check_corner_gradients(label, width, reference, candidate)?;
+        }
         Ok(())
     }
 }
@@ -207,7 +210,7 @@ pub mod scene;
 pub fn cases(atlas: &dyn crate::PlatformAtlas) -> anyhow::Result<[(Case, Scene); 7]> {
     Ok([
         (Case::Quads, quads()),
-        (Case::Corners, crate::corner_shape_fixture::scene()),
+        (Case::Corners, scene::corners()),
         (Case::Solid, scene::solid_quads()),
         (Case::Shadows, scene::shadows()),
         (Case::Underlines, scene::underlines()),

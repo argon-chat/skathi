@@ -2130,10 +2130,9 @@ float4 gradient_dither(float4 color, float2 position) {
   return color;
 }
 
-// CSS aims a `to <corner>` gradient's line at the actual corner, so its angle
-// depends on the box's aspect ratio.
+// In CSS, both corners adjacent to the named corner lie on the 50% line.
 float gradient_corner_angle(uint corner, float2 size) {
-  float a = (atan2(size.x, size.y)) * (180.0 / M_PI_F);
+  float a = atan2(size.y, size.x) * (180.0 / M_PI_F);
   if (corner == 0u) return a;
   if (corner == 1u) return 180.0 - a;
   if (corner == 2u) return 180.0 + a;

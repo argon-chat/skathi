@@ -907,10 +907,8 @@ pub(crate) const BG_REPEATING: u32 = 1 << 0;
 /// `Background::flags` — `tile` holds a `background-size` / `background-position`
 /// pair, and the gradient is evaluated in TILE space rather than box space.
 pub(crate) const BG_TILED: u32 = 1 << 1;
-/// `Background::flags` — `gradient_angle_or_pattern_height` holds a CORNER index
-/// (0 = to top right, 1 = to bottom right, 2 = to bottom left, 3 = to top left)
-/// rather than an angle. CSS aims a corner gradient's line at the actual corner,
-/// so the angle depends on the box's aspect ratio, which only the shader knows.
+/// `gradient_angle_or_pattern_height` holds a [`Background::to_corner`] index.
+/// The shader resolves the angle from the box or tile aspect ratio.
 pub(crate) const BG_CORNER: u32 = 1 << 2;
 /// `Background::flags` — with [`BG_TILED`], the tile does NOT repeat along x
 /// (`background-repeat: no-repeat` / `repeat-y`): everything outside the one
@@ -1419,10 +1417,8 @@ impl Background {
         self.flags & BG_TILED != 0
     }
 
-    /// Aims a linear gradient's line at one of the box's corners the way CSS
-    /// does — `0` top right, `1` bottom right, `2` bottom left, `3` top left.
-    /// The angle then depends on the box's aspect ratio, so it is resolved in
-    /// the shader rather than here.
+    /// Sets the CSS gradient corner (`0` top right, `1` bottom right, `2` bottom left, `3` top left).
+    /// Both adjacent corners lie on the gradient's 50% line.
     pub fn to_corner(mut self, corner: u8) -> Self {
         set_flag(&mut self.flags, BG_CORNER, true);
         self.gradient_angle_or_pattern_height = corner as f32;

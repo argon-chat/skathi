@@ -353,8 +353,9 @@ float4 gradient_dither(float4 color, float2 position) {
     return color;
 }
 
+// In CSS, both corners adjacent to the named corner lie on the 50% line.
 float gradient_corner_angle(uint corner, float2 size) {
-    float a = degrees(atan2(size.x, size.y));
+    float a = degrees(atan2(size.y, size.x));
     if (corner == 0u) return a;
     if (corner == 1u) return 180.0 - a;
     if (corner == 2u) return 180.0 + a;

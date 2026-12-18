@@ -2,7 +2,8 @@ use crate::{
     AtlasKey, Bounds, ContentMask, CornerShape, CornerShapes, Corners, DecorationStyle,
     DevicePixels, Hsla, ImageId, MonochromeSprite, PlatformAtlas, PolychromeSprite, Quad,
     RenderImageParams, RenderSvgParams, ScaledPixels, Scene, Shadow, SpriteAnimationId,
-    TransformationMatrix, Underline, point, radians, rgb, rgba, size,
+    TransformationMatrix, Underline, linear_color_stop, linear_gradient, point, radians, rgb, rgba,
+    size,
     window::{SHADOW_INSET, SHADOW_OUTSIDE_BOX, SHADOW_UNDER_BOX},
 };
 use anyhow::{Context as _, Result};
@@ -21,6 +22,66 @@ fn rotated(x: f32, y: f32) -> TransformationMatrix {
         .translate(center)
         .rotate(radians(0.13))
         .translate(point(-center.x, -center.y))
+}
+
+fn corner_gradients() -> impl Iterator<Item = (u8, u32, u32, u32, u32)> {
+    (0..4).flat_map(|corner| {
+        let x = crate::corner_shape_fixture::SIZE.0 + 8 + u32::from(corner) * 72;
+        [(corner, x, 8, 64, 32), (corner, x, 48, 32, 64)]
+    })
+}
+
+pub(super) fn corners() -> Scene {
+    let shapes = crate::corner_shape_fixture::scene();
+    let mut scene = Scene::default();
+    scene.replay(0..shapes.paint_operations.len(), &shapes);
+    let ramp = linear_gradient(
+        0.,
+        linear_color_stop(rgb(0x000000), 0.),
+        linear_color_stop(rgb(0xffffff), 1.),
+    );
+    for (corner, x, y, w, h) in corner_gradients() {
+        // Align the quarter points with pixel centres in both aspect ratios.
+        let bounds = rect(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32);
+        scene.insert_primitive(Quad {
+            bounds,
+            content_mask: ContentMask {
+                bounds,
+                ..Default::default()
+            },
+            background: ramp.to_corner(corner),
+            ..Default::default()
+        });
+    }
+    scene.finish();
+    scene
+}
+
+pub(super) fn check_corner_gradients(
+    label: &str,
+    width: u32,
+    reference: &[u8],
+    candidate: &[u8],
+) -> Result<()> {
+    // Clockwise from top right. CSS puts the two corners beside the target on the 50% line.
+    let probes = [(3, 1), (3, 3), (1, 3), (1, 1)];
+    for (corner, x, y, w, h) in corner_gradients() {
+        for (i, (dx, dy)) in probes.into_iter().enumerate() {
+            let expected = [191, 128, 64, 128][(i + 4 - usize::from(corner)) % 4];
+            let (x, y) = (x + dx * w / 4, y + dy * h / 4);
+            let offset = ((y * width + x) * 4) as usize;
+            for (name, image) in [("reference", reference), ("candidate", candidate)] {
+                let pixel = &image[offset..offset + 4];
+                // Dithering shifts RGB by up to 2/255 and alpha by 3/255 before blending.
+                anyhow::ensure!(
+                    pixel[..3].iter().all(|v| v.abs_diff(expected) <= 5) && pixel[3] >= 252,
+                    "{label} {name}: {w}x{h} gradient to corner {corner} at ({x}, {y}) \
+                     expected grey {expected}, got {pixel:?}"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn solid_quads() -> Scene {

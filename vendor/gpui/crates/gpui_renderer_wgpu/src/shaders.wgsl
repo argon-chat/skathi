@@ -849,11 +849,9 @@ fn gradient_ramp(background: Background, t_in: f32, line_length: f32) -> vec4<f3
     return color;
 }
 
-// CSS aims a `to <corner>` gradient's line at the actual corner, so its angle
-// depends on the box's aspect ratio. 0 top right, 1 bottom right, 2 bottom
-// left, 3 top left.
+// In CSS, both corners adjacent to the named corner lie on the 50% line.
 fn gradient_corner_angle(corner: u32, size: vec2<f32>) -> f32 {
-    let a = degrees(atan2(size.x, size.y));
+    let a = degrees(atan2(size.y, size.x));
     if (corner == 0u) { return a; }
     if (corner == 1u) { return 180.0 - a; }
     if (corner == 2u) { return 180.0 + a; }
