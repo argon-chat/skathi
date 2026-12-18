@@ -5,6 +5,7 @@ import { shaderTable } from "./_shader-table";
 await shaderTable({
   label: "shader-sample-2",
   imports: IMPORTS,
+  macCasesPerEffect: 3,
   declarations: DECLARATIONS,
   cases: parts(cases(), cost)[1]!,
 });
