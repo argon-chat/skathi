@@ -1017,7 +1017,9 @@ async function measureReplies(slowFrame: boolean) {
         requestAnimationFrame(frame);
       }
       try {
-        await new Promise(r=>requestAnimationFrame(r));requestAnimationFrame(frame);
+        requestAnimationFrame(frame);
+        // Let the first opacity change reach the renderer before measuring steady-state cadence.
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
         for(const hidden of [false,true]){
           if(hidden){active=false;__SK_WINDOW__.appWindow.hide();await new Promise(r=>setTimeout(r,400))}
           for(let index=0;index<live.length;index++){
@@ -1074,9 +1076,11 @@ async function measureReplies(slowFrame: boolean) {
 
 test("isolate replies run between frames and in a hidden window", async () => {
   // The quiet sample opens underneath the fixture. The second sample spends a refresh in each rAF.
-  const samples = [await measureReplies(false)];
+  const samples = [];
   if (MACOS) {
     try {
+      await app.eval("__SK_WINDOW__.appWindow.alwaysOnTop = true");
+      samples.push(await measureReplies(false));
       await app.eval("__SK_WINDOW__.appWindow.hide(), true");
       const deadline = Date.now() + 5000;
       while (await app.eval("__SK_WINDOW__.appWindow.isVisible()")) {
@@ -1084,10 +1088,11 @@ test("isolate replies run between frames and in a hidden window", async () => {
       }
       samples.push(await measureReplies(true));
     } finally {
-      await app.eval("__SK_WINDOW__.appWindow.show(), true");
+      await app.eval("__SK_WINDOW__.appWindow.alwaysOnTop = false; __SK_WINDOW__.appWindow.show(), true");
     }
-  } else if (WAYLAND || WINDOWS) {
-    samples.push(await measureReplies(true));
+  } else {
+    samples.push(await measureReplies(false));
+    if (WAYLAND || WINDOWS) samples.push(await measureReplies(true));
   }
   for (const sample of samples) {
     const detail = JSON.stringify(sample);
