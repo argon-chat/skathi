@@ -9,6 +9,7 @@ import { type Backend, primitives, rendererShaderRequest, rendererSources, rende
 
 const root = resolve(import.meta.dir, "..");
 const crate = join(root, "crates/sk-render-shaders");
+const hooksVersion = 1;
 const apple = {
   macos: ["macosx", "-mmacosx-version-min=12.0"],
   ios: ["iphoneos", "-mios-version-min=15.0"],
@@ -20,31 +21,33 @@ export type Module = { entries: string[]; code: Buffer } & (
   { variant: "storage" | "webgl"; source?: never } | { variant: Exclude<Variant, "storage" | "webgl">; source: string }
 );
 
+function sourceHash(sources: string[]): string {
+  const hash = createHash("sha256");
+  for (const text of new Set(sources)) hash.update(text);
+  return hash.digest("hex");
+}
+
 export function pack(modules: Module[], compiler: string, layout: string): Buffer {
   if (!modules.length) throw new Error("No renderer shaders were compiled");
   const keys = new Set<string>();
   const blobs: Buffer[] = [];
-  const sources = new Set<string>();
-  const table = modules.map(({ variant, entries, code, source }) => {
+  const table = modules.map(({ variant, entries, code }) => {
     if (!entries.length || !code.length) throw new Error(`Empty ${variant} shader module`);
     for (const entry of entries) {
       const key = `${variant}/${entry}`;
       if (keys.has(key)) throw new Error(`Duplicate shader entry ${key}`);
       keys.add(key);
     }
-    sources.add(source ?? code.toString("utf8"));
     let blob = blobs.findIndex((other) => other.equals(code));
     if (blob < 0) blob = blobs.push(code) - 1;
     return { variant, entries, blob };
   });
-  const hash = createHash("sha256");
-  for (const text of sources) hash.update(text);
   const header = Buffer.from(
     JSON.stringify({
       layout,
-      hooks: 1,
+      hooks: hooksVersion,
       compiler,
-      source: hash.digest("hex"),
+      source: sourceHash(modules.map(({ source, code }) => source ?? code.toString("utf8"))),
       blobs: blobs.map((blob) => blob.length),
       modules: table,
     }),
@@ -54,6 +57,55 @@ export function pack(modules: Module[], compiler: string, layout: string): Buffe
   prefix.writeUInt32LE(1, 4);
   prefix.writeUInt32LE(header.length, 8);
   return Buffer.concat([prefix, header, ...blobs]);
+}
+
+function readHeader(bytes: Buffer, target: string) {
+  if (bytes.length < 12 || bytes.toString("utf8", 0, 4) !== "SKRS" || bytes.readUInt32LE(4) !== 1) return;
+  const end = 12 + bytes.readUInt32LE(8);
+  if (end >= bytes.length) return;
+  try {
+    const header: unknown = JSON.parse(bytes.toString("utf8", 12, end));
+    if (
+      !header ||
+      typeof header !== "object" ||
+      !("layout" in header && "compiler" in header && "source" in header) ||
+      !("hooks" in header && header.hooks === hooksVersion) ||
+      !("modules" in header && Array.isArray(header.modules))
+    )
+      return;
+    const variants = new Set(target === "d3d12" ? ["dxil", "dxbc"] : [target]);
+    const found = new Set<string>();
+    for (const entry of header.modules as unknown[]) {
+      if (!entry || typeof entry !== "object" || !("variant" in entry) || typeof entry.variant !== "string") return;
+      if (!variants.has(entry.variant)) return;
+      found.add(entry.variant);
+    }
+    if (found.size !== variants.size) return;
+    return header;
+  } catch {
+    return;
+  }
+}
+
+export function checkForeignSet(
+  target: string,
+  bytes: Buffer | undefined,
+  compiler: string,
+  layout: string,
+  sources: readonly { backend: Backend; code: string }[],
+): void {
+  const host = target === "d3d12" ? "Windows" : "a Mac with Xcode";
+  const rebuild = (reason: string): never => {
+    throw new Error(`${target}.skrs ${reason}. Run bun run renderer-shaders on ${host}.`);
+  };
+  if (!bytes) return rebuild("is missing");
+  const header = readHeader(bytes, target);
+  if (!header) return rebuild("has an invalid header");
+  if (header.compiler !== compiler) rebuild("was built with a different compiler version");
+  if (header.layout !== layout) rebuild("has a stale layout hash");
+  const backend = target === "d3d12" ? "hlsl" : "metal";
+  const expected = sourceHash(sources.filter((s) => s.backend === backend).map((s) => s.code));
+  if (header.source !== expected) rebuild(`has a stale ${backend === "metal" ? "Metal" : "HLSL"} source hash`);
 }
 
 function writeOutput(file: string, bytes: Buffer, check: boolean): void {
@@ -206,6 +258,13 @@ if (import.meta.main) {
       throw new Error("Use --out-dir for a DXIL-only set. Building the default DXBC fallback requires Windows.");
     }
     const { path, version, layout, sources } = await inputs(check, out);
+    if (check && !target && !out) {
+      for (const name of ["d3d12", ...Object.keys(apple)]) {
+        if (native.includes(name)) continue;
+        const file = join(crate, "sets", `${name}.skrs`);
+        checkForeignSet(name, existsSync(file) ? readFileSync(file) : undefined, version, layout, sources);
+      }
+    }
     for (const name of target ? [target] : ["wgpu", ...native]) {
       const modules = await compile(path, name, sources);
       const bytes = pack(modules, version, layout);

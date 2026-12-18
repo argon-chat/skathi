@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { pack, type Module } from "./renderer-shaders";
+import { checkForeignSet, pack, type Module } from "./renderer-shaders";
 
 const layout = "a".repeat(64);
 const source = "@vertex fn f() -> @builtin(position) vec4f { return vec4f(); }";
@@ -30,4 +30,47 @@ test("a shader cannot replace another stage in the same variant", () => {
   expect(() => pack([{ ...module, entries: [] }], "1.0", layout)).toThrow("Empty");
   expect(() => pack([{ ...module, code: Buffer.alloc(0) }], "1.0", layout)).toThrow("Empty");
   expect(() => pack([], "1.0", layout)).toThrow("No renderer shaders");
+});
+
+test("foreign Apple sets track the generated Metal text, compiler and layout", () => {
+  const sources = [
+    { backend: "metal", code: "msl" },
+    { backend: "hlsl", code: "hlsl" },
+  ] as const;
+  for (const target of ["macos", "ios", "simulator"] as const) {
+    const packed = pack([{ variant: target, entries: ["f"], code: Buffer.from("MTLB"), source: "msl" }], "1.0", layout);
+    checkForeignSet(target, packed, "1.0", layout, sources);
+    const wrongTarget = target === "macos" ? "ios" : "macos";
+    expect(() => checkForeignSet(wrongTarget, packed, "1.0", layout, sources)).toThrow("invalid header");
+    const changed = [{ backend: "metal", code: "updated msl" }] as const;
+    expect(() => checkForeignSet(target, packed, "1.0", layout, changed)).toThrow(
+      /stale Metal source hash.*Mac with Xcode/,
+    );
+    expect(() => checkForeignSet(target, packed, "2.0", layout, sources)).toThrow(`${target}.skrs`);
+    expect(() => checkForeignSet(target, packed, "1.0", "b".repeat(64), sources)).toThrow(`${target}.skrs`);
+  }
+});
+
+test("foreign D3D sets hash each HLSL module once in emission order", () => {
+  const shader: Module = { variant: "dxil", entries: ["f"], code: Buffer.from("DXIL"), source: "first" };
+  const packed = pack(
+    [
+      shader,
+      { ...shader, variant: "dxbc", code: Buffer.from("DXBC") },
+      { ...shader, entries: ["g"], source: "second" },
+    ],
+    "1.0",
+    layout,
+  );
+  const sources = [
+    { backend: "hlsl", code: "first" },
+    { backend: "hlsl", code: "second" },
+  ] as const;
+  checkForeignSet("d3d12", packed, "1.0", layout, sources);
+  const dxilOnly = pack([shader], "1.0", layout);
+  expect(() => checkForeignSet("d3d12", dxilOnly, "1.0", layout, sources)).toThrow("invalid header");
+  expect(() => checkForeignSet("d3d12", packed, "1.0", layout, [...sources].reverse())).toThrow("Windows");
+  for (const invalid of [undefined, packed.subarray(0, 9), packed.subarray(0, 15)]) {
+    expect(() => checkForeignSet("d3d12", invalid, "1.0", layout, sources)).toThrow("Windows");
+  }
 });
