@@ -1,21 +1,82 @@
 ---
 title: Skathi 0.14
 metaTitle: "Skathi 0.14"
-description: Tailwind CSS 4, form validation, wake locks, Web Crypto and windows that keep responding through slow frames.
+description: Tailwind CSS 4, forms that check themselves, wake locks, Web Crypto, a finalColor hook for the whole window, shaders compiled before launch, and windows that stay responsive through slow frames.
 date: 2026-12-15
 draft: true
-tags: [release]
+tags: [release, css, tailwind, forms, power, crypto, shaders, rendering]
+release:
+  version: "0.14.0"
+  platforms: Windows, macOS and Linux
+  install:
+    - label: New app
+      command: bun create skathi my-app
+    - label: Existing app
+      command: bun add @skathi-native/runtime@^0.14.0 && bun add -d @skathi-native/cli@^0.14.0
+    - label: Rust program
+      command: cargo add skathi@0.14.0
+    - label: .NET program
+      command: dotnet add package Skathi.Hosting --version 0.14.0
 ---
 
-[`power.keepAwake()`](/std/power/) lets a page or worker prevent idle sleep during a download, export or call, even with the window hidden.
+import Aside from "../src/components/blog/Aside.astro";
+import Feature from "../src/components/blog/Feature.astro";
+import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
+import Point from "../src/components/blog/Point.astro";
+import Points from "../src/components/blog/Points.astro";
 
-Giving a presentation on Linux? [`navigator.wakeLock`](/web-platform/navigator-wake-lock/) can now keep the screen on until you hide the window.
+0.14 is the release where your Tailwind classes just work. Version 4, from `@theme` to `group-hover`, with no config file to keep alive.
 
-[Isolates](/guides/isolates/) can keep the machine awake too, with the app’s permission. When an isolate clocks out, so do its holds.
+Around it: forms that check their own fields, a way to keep the machine awake, real Web Crypto, and a hook that lets you tint the whole window. Under the hood, every shader now arrives compiled.
+
+<FeatureGrid label="What is new in 0.14">
+  <Feature icon="wand" title="Tailwind CSS 4" href="#tailwind-4-as-it-is" tone="pink">
+    Layers, nesting, media queries, group and peer states, and the v4 utilities.
+  </Feature>
+  <Feature icon="check-circle" title="Forms that check" href="#a-red-border-when-it-helps" tone="blue">
+    Constraint validation on submit, and `:user-invalid` for errors at the right moment.
+  </Feature>
+  <Feature icon="sun" title="Stay awake" href="#stay-awake" tone="yellow">
+    `power.keepAwake()` for long tasks and `navigator.wakeLock` for the screen.
+  </Feature>
+  <Feature icon="braces" title="Web Crypto" href="#a-pin-and-a-signature" tone="lilac">
+    Keys, HMAC, PBKDF2, HKDF and AES in `crypto.subtle`.
+  </Feature>
+  <Feature icon="sparkle" title="finalColor" href="#a-warmer-window" tone="pink">
+    One Slang function over every pixel of the finished window.
+  </Feature>
+  <Feature icon="gauge" title="Ready on launch" href="#shaders-arrive-ready" tone="blue">
+    Effects compile at build time, and slow frames no longer hold up replies.
+  </Feature>
+</FeatureGrid>
+
+## Tailwind 4, as it is
+
+[Install Tailwind](/quick-start/), add `@import "tailwindcss";` to your stylesheet, and write the classes you already know. That's it.
+
+```html
+<article class="group rounded-2xl p-4 sm:p-6 hover:scale-105 dark:bg-slate-900">
+  <h2 class="text-balance group-hover:text-sky-400">Night train to Tromsø</h2>
+  <p class="line-clamp-3 sm:line-clamp-none">…</p>
+</article>
+```
+
+Stretch the window past 640 pixels and the card gets more room. Hover it and the title lights up. Switch the system to dark and the background follows.
+
+A few things that came along for the ride:
+
+- **`peer-checked`, `not-focus` and friends** style one element from the state of another.
+- **Nesting and `@property`.** Nest rules inside `@media` or `@container`, and transition a registered custom property to animate everything that reads it.
+- **Masks and rings.** `mask-x-from-75%` fades an edge, and `ring-2` follows the text colour.
+- **Borders and lines.** `border-dotted`, `overline decoration-double`, `text-justify`, and `h-lh` for a skeleton exactly one line tall.
+- **Better gradients.** A translucent stop fades out without the grey band in the middle.
+- **`display: grid-lanes`**, still experimental, [stacks a gallery](/guides/best-practices/#pack-a-gallery-into-columns) of different heights into the shortest column.
+
+Edit your `@theme` with `sk dev` running and the window keeps up. Apps on Tailwind 3 can keep their config. Layout now runs on Taffy 0.17.
 
 ## A red border when it helps
 
-An empty email field can be invalid the moment it appears. Give someone a chance to type before you turn it red.
+An empty email field is invalid the moment it appears. Shouting at someone before they type is rude.
 
 ```html
 <form>
@@ -25,78 +86,21 @@ An empty email field can be invalid the moment it appears. Give someone a chance
 </form>
 ```
 
-Try typing just your name and tabbing out. Tailwind’s `user-invalid:` uses `:user-invalid`, which kicks in when you leave an edited field or try to submit the form. Finish the address and the field matches `:user-valid`. For feedback as you type, use `:valid` and `:invalid`.
+`user-invalid:` waits until the field was edited and left, or the form was submitted. Then the border turns red.
 
-[Forms](/elements/form-controls/#constraint-validation) now check constraints on submission. If a field fails, Skathi stops the submission, focuses the first invalid field and shows a message beside it. Add a rule of your own with `field.setCustomValidity("Use your work email")` and clear it with `field.setCustomValidity("")`.
+[Forms](/elements/form-controls/#constraint-validation) now check their fields on submit. If one fails, the submit stops, focus jumps to it and a message appears beside it. Need your own rule? `field.setCustomValidity("Use your work email")`, and an empty string clears it.
 
-## A little more room
+## Stay awake
 
-Tailwind CSS 4 works in Vue and Svelte. Give a card `p-4 sm:p-6` and stretch the window. At 640 pixels the card gets a little more elbow room.
+Exporting a long video? [`power.keepAwake()`](/std/power/) keeps the machine from sleeping until the work is done, even with the window hidden.
 
-Hover a card and light up its title with `group-hover`. A checkbox can fade its label with `peer-checked`, and `not-focus` styles a field until it gets focus.
+Giving a presentation? [`navigator.wakeLock`](/web-platform/navigator-wake-lock/) keeps the screen on.
 
-With the experimental [`display: grid-lanes`](/guides/best-practices/#pack-a-gallery-into-columns), photos of different heights stack in the shortest available column as they load.
-
-Try `border-dotted` on a card or `overline decoration-double` on a heading. With `text-justify`, the last line keeps its natural spacing.
-
-Give a button a little lift with `scale-105`, round it into a pill with `rounded-full` and even out the lines of a heading with `text-balance`.
-
-Give a button a `ring-2` that follows its text color. Fade a gradient at the edges with `mask-x-from-75%` or combine masks with `mask-intersect`.
-
-Gradients now interpolate translucent stops with premultiplied alpha, so `linear-gradient(red, transparent)` fades without darkening in the middle.
-
-Nest a rule inside `@media` or `@container` and use `&` to refer to its parent. Register a length with `@property` and transition it to animate every place that reads it with `var()`.
-
-Give a wrapping highlight its own rounded ends on each line with `box-decoration-clone`. Use `scrollbar-gutter-stable` to reserve room before the first scroll.
-
-Make a skeleton exactly one line tall with `h-lh`. Clamp a preview with `line-clamp-3` and let it run free on a wide window with `sm:line-clamp-none`.
-
-Set your colors in `@theme`, try `dark:bg-slate-900` and keep editing with `sk dev` running. Tailwind 3 apps can keep their config.
-
-Skathi now uses Taffy 0.17 for layout, including flexbox and grid.
-
-## One slow frame
-
-An isolate finishes a calculation while your window is busy drawing. On Windows, macOS and Wayland, ready replies from isolates, workers and the network now get a turn between slow frames.
-
-A runaway expression in a [Lottie animation](/elements/lottie/) could freeze the app or bring it down. The animation’s expressions now share 8 ms of CPU time when the file loads and a fresh 8 ms for each frame. Waiting for a turn on the CPU doesn’t eat into those 8 ms.
-
-If the expressions run over budget during loading, the file fails to load. During playback, the animation stops and any frame already on screen stays there. Either way, the element fires `error` and your other animations keep playing.
-
-## What stays on screen
-
-Set `opacity` on the container of a stack of overlapping photos and they fade together. You no longer see the photo underneath through the one on top.
-
-On Windows, nesting clips, masks, group opacity and effects more than eight layers deep could make the whole frame disappear. A mask counts twice. D3D12 now draws the content past that limit without the extra effects and warns you to nest fewer layers.
-
-On macOS, if a shader hangs, Skathi checks whether Metal can draw again without blocking the window. Once it can, Skathi redraws the whole scene. If the device is lost or the shader keeps hanging, embedders can use `HostContext::on_device_lost` to recreate the window or quit.
-
-The shader compiler, `redslangc` 0.8.0, now ships with its own DirectX Shader Compiler (DXC) and signed Windows binaries. It can also emit GLSL for WebGL 2 and desktop OpenGL. The macOS build is for Apple silicon only.
-
-## A warmer window
-
-Want a night light? Write a [`finalColor`](/guides/final-color/) function in `shaders/render.slang` and it runs on every pixel of the finished window: page, text, images and effects together.
-
-```slang
-float4 finalColor(float4 color, RenderContext ctx)
-{
-    float warmth = saturate(ctx.params[0].x);
-    float3 gain = lerp(float3(1.0), float3(1.0, 0.85, 0.6), warmth);
-    return float4(color.rgb * gain, color.a);
-}
-```
-
-Turn it up from your app with `appWindow.setFinalColorParams()`. Each window keeps its own settings, and `sk dev` swaps the shader while the app is open.
-
-## Shaders arrive ready
-
-`sk build` now compiles your app’s effects ahead of time and packs them with the app, so nothing compiles when the app starts. On macOS, the first frame with effects shows up about a fifth sooner.
-
-The renderer’s own shader is written once in Slang and ships precompiled for every backend. If you embed Skathi, you can [replace it with a set of your own](/embedding/first-embedder/#custom-renderer-shaders).
+[Isolates](/guides/isolates/) can ask too, if the app allows it. When an isolate ends, its holds go with it. Wondering who is keeping the laptop up? `sk ctl power` lists every hold and its owner.
 
 ## A PIN and a signature
 
-[`crypto.subtle`](/web-platform/subtle-crypto/) can now turn a PIN into an HMAC key and sign a message. The key can stay put, even if a worker does the signing.
+[`crypto.subtle`](/web-platform/subtle-crypto/) can turn a PIN into an HMAC key and sign a note with it.
 
 ```ts
 async function signNote(pin: string, salt: Uint8Array<ArrayBuffer>, note: string) {
@@ -114,4 +118,93 @@ async function signNote(pin: string, salt: Uint8Array<ArrayBuffer>, note: string
 }
 ```
 
-Generate a random salt once with `crypto.getRandomValues(new Uint8Array(16))` and keep it for verification. A short PIN is still easy to guess offline.
+Make the salt once with `crypto.getRandomValues(new Uint8Array(16))` and keep it. And remember, a four-digit PIN is still four digits.
+
+HKDF and AES (GCM, CBC, CTR and key wrapping) are there too. Hand the signing to a worker and the key can still stay put.
+
+## A warmer window
+
+Late night? Write a [`finalColor`](/guides/final-color/) function in `shaders/render.slang`. It runs on every pixel of the finished window: page, text, images and effects together.
+
+```slang
+float4 finalColor(float4 color, RenderContext ctx)
+{
+    float warmth = saturate(ctx.params[0].x);
+    float3 gain = lerp(float3(1.0), float3(1.0, 0.85, 0.6), warmth);
+    return float4(color.rgb * gain, color.a);
+}
+```
+
+Turn the warmth up from your app with `appWindow.setFinalColorParams()`. Every window keeps its own setting, and `sk dev` swaps the shader while the app runs.
+
+## Shaders arrive ready
+
+`sk build` now compiles your effects ahead of time and packs them with the app. Nothing compiles when the app starts. On macOS the first frame with effects shows up about a fifth sooner.
+
+The renderer's own shader is written once, in Slang, and ships compiled for Direct3D 12, Metal and Vulkan.
+
+## One slow frame
+
+Your window is busy drawing a heavy frame just as an isolate finishes its sum. On Windows, macOS and Wayland, replies from isolates, workers and the network now get their turn between slow frames instead of waiting them out.
+
+Lottie got a seatbelt too. An expression stuck in a loop could freeze the app. Now a [Lottie animation's](/elements/lottie/) expressions share 8 ms of CPU time when the file loads, and a fresh 8 ms each frame. Run over, and that one animation stops with an `error` event. Everything else keeps playing.
+
+## What stays on screen
+
+- **Faded stacks fade together.** `opacity` on the container of overlapping photos no longer lets you see one through the other.
+- **Deep nesting on Windows.** More than eight nested clips, masks, faded groups and effects could blank the whole frame. Now the deepest content draws without the extra effects, and you get a warning.
+- **A hung shader on macOS** no longer freezes the window. Skathi waits until Metal can draw again and redraws.
+
+## Small things that add up
+
+- **Grid placement from `calc()`.** Computed grid lines, `order` and `z-index` apply.
+- **Text decoration colours** set with the `-webkit-` prefix apply.
+- **Stored text survives a restart.** A string with an unpaired UTF-16 surrogate comes back exactly as written.
+- **Screenshots of a busy GPU on macOS** wait while the GPU is still making progress, instead of giving up.
+- **`redslangc` 0.8.0** ships its own DirectX Shader Compiler, signed Windows binaries, and GLSL for WebGL 2 and desktop OpenGL.
+
+## For embedders
+
+<Points label="Changes for embedders">
+<Point icon="shapes" title="Your own renderer shader" tag="Rust" tone="pink">
+
+`skathi::set_render_shaders()` replaces the whole [renderer shader set](/embedding/first-embedder/#custom-renderer-shaders), and `reload_render_shaders()` swaps it while the host runs. A set the device rejects leaves the previous one drawing.
+
+</Point>
+<Point icon="monitor" title="A lost GPU" tag="Window" tone="blue">
+
+`HostContext::on_device_lost` tells you when Metal gives up on the device for good, so you can recreate the window or quit.
+
+</Point>
+<Point icon="package" title="Leaner gpui" tag="gpui" tone="yellow">
+
+The wgpu renderer is Vulkan only on Linux. The browser backend and the `webgl`, `webgpu` and `gles` features are gone, and `runtime-shaders` stays only as a no-op for compatibility.
+
+</Point>
+</Points>
+
+<Aside kind="warning" title="What 0.14 does not do yet">
+
+- **Some Tailwind utilities draw nothing.** Filters other than blur and drop shadow, `float`, `rtl:`, columns, tables, `resize`, 3D transforms and blend modes. `sk check` points at each one.
+- **Subgrid.** `grid-cols-subgrid` and `grid-rows-subgrid` are [still open](https://github.com/argon-chat/skathi/issues/577).
+
+</Aside>
+
+## Upgrading
+
+Run the commands at the top of this post, then `bunx sk check`. The prebuilt hosts and the full changelog are in the [GitHub release](https://github.com/argon-chat/skathi/releases/tag/v0.14.0).
+
+Most apps build as they are. A few things can change what you see:
+
+- **Rebuild your payload.** App effects now ship compiled. A 0.13 payload runs on a 0.14 host without its own effects and the host tells you to run `sk build` again.
+- **Linux needs Vulkan.** Without a Vulkan driver the app does not start. Mesa's lavapipe works for software rendering.
+- **Invalid forms no longer submit.** A form with a `required` field left empty, or a value that breaks its constraints, stops at the first bad field. Add `novalidate` to the form to keep the old behaviour.
+- **`@layer` counts now.** Rules in cascade layers are ordered the way browsers order them. A rule that used to win by coming last can lose to an unlayered one.
+- **Lottie expressions have a budget per frame.** A heavy animation that played on 0.13 can stop with `error`. Simplify the expressions or bake them into keyframes.
+- **gpui directly.** Remove the `webgl`, `webgpu` and `gles` features from your manifest. They no longer exist.
+
+## Thank you
+
+That's 0.14. Much of it came from people building real apps with Tailwind and telling us exactly which class did nothing. Keep them coming.
+
+If something looks off, [open an issue](https://github.com/argon-chat/skathi/issues). Happy building!
