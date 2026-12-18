@@ -554,6 +554,8 @@ jobs:
         working-directory: packages/test
         env:
           RUST_BACKTRACE: "1"
+          SK_DX12_TIMINGS: "1"
+          SK_LOG: gpui_platform_windows::directx12::renderer=info
           SK_TEST_WER_DIR: ${{ runner.environment == 'github-hosted' && format('{0}\packages\test\.sk-test\crashdumps', github.workspace) || '' }}
         run: bun ci.ts --skip-once
       - if: failure()
