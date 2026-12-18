@@ -162,7 +162,6 @@ fn shader_binding_slots_match_serialized_root_signature() -> Result<()> {
 fn modules() -> impl Iterator<Item = ShaderModule> {
     [
         ShaderModule::Quad,
-        ShaderModule::SolidQuad,
         ShaderModule::Shadow,
         ShaderModule::BlurDownsample,
         ShaderModule::BlurUpsample,
@@ -173,7 +172,6 @@ fn modules() -> impl Iterator<Item = ShaderModule> {
         ShaderModule::SubpixelSprite,
         ShaderModule::PolychromeSprite,
         ShaderModule::VnLayer,
-        ShaderModule::ClipLayer,
         ShaderModule::VnUnderlay,
         ShaderModule::BackdropLinear,
     ]
@@ -317,7 +315,7 @@ fn packed_sm51_stages_match_the_renderer_interface() -> Result<()> {
     let atlas = [source, Sampler(slot::SAMPLER_ATLAS)];
     for module in modules() {
         let (stride, extra): (_, &[Binding]) = match module {
-            Quad | SolidQuad => (Some(size_of::<gpui::Quad>()), &[]),
+            Quad => (Some(size_of::<gpui::Quad>()), &[]),
             Shadow => (Some(size_of::<gpui::Shadow>()), &[]),
             Underline => (Some(size_of::<gpui::Underline>()), &[]),
             MonochromeSprite => (Some(size_of::<gpui::MonochromeSprite>()), &atlas),
@@ -334,13 +332,6 @@ fn packed_sm51_stages_match_the_renderer_interface() -> Result<()> {
                 &[
                     Structured(slot::SRV_PATH_CURVES, size_of::<gpui::PathCurve>()),
                     Structured(slot::SRV_PATH_PAINTS, size_of::<gpui::PathPaint>()),
-                ],
-            ),
-            ClipLayer => (
-                Some(size_of::<gpui::VnLayer>()),
-                &[
-                    source,
-                    Structured(slot::SRV_SEGMENTS, size_of::<[f32; 4]>()),
                 ],
             ),
             VnLayer => (

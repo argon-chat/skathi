@@ -1,7 +1,6 @@
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum ShaderModule {
     Quad,
-    SolidQuad,
     Shadow,
     BlurDownsample,
     BlurUpsample,
@@ -13,7 +12,6 @@ pub(crate) enum ShaderModule {
     PolychromeSprite,
     /// An isolated layer's composite through its clip shape.
     VnLayer,
-    ClipLayer,
     /// vue-native fork: an underlay source drawn under a backdrop snapshot
     /// (`vn_underlay_*`); the D3D12 renderer's only, D3D11 composites none.
     VnUnderlay,

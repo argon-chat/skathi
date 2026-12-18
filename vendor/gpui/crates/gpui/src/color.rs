@@ -1266,11 +1266,6 @@ impl Background {
         }
     }
 
-    /// A solid fill with no tiling or ring mask.
-    pub fn is_plain_fill(&self) -> bool {
-        self.tag == BackgroundTag::Solid && !self.is_tiled() && !self.is_ring()
-    }
-
     /// vue-native fork: this background, painted only in the border area of
     /// the quad it fills ([`BG_RING`]).
     pub(crate) fn ring(mut self) -> Self {

@@ -47,7 +47,6 @@ function effect(name: string): Program {
 
 export const programs: readonly Program[] = [
   primitive("quad"),
-  { name: "solid_quad", d3d12: native("solid_quad", "quad", "quad") },
   primitive("shadow"),
   primitive("underline"),
   primitive("path_tile"),
@@ -61,7 +60,6 @@ export const programs: readonly Program[] = [
   { name: "surface", metal: native("surface"), wgpu: wgsl("surface") },
   { name: "native_view", metal: native("native_view") },
   primitive("vn_layer", "vn_layer", "layer"),
-  { name: "clip_layer", d3d12: native("clip_layer", "vn_layer", "vn_layer") },
   primitive("vn_underlay", "vn_underlay", "backdrop"),
   primitive("blur_rect", "blur_rect", "backdrop"),
   ...["blur_downsample", "blur_upsample", "backdrop_linear"].map((name) => ({

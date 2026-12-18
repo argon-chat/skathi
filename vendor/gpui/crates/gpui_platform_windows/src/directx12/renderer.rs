@@ -1534,11 +1534,6 @@ impl Renderer {
         for (needed, module, samples) in [
             (!scene.shadows.is_empty(), ShaderModule::Shadow, 1),
             (!scene.quads.is_empty(), ShaderModule::Quad, 1),
-            (
-                pipelines.specialize && scene.quads.iter().any(plain_fill),
-                ShaderModule::SolidQuad,
-                1,
-            ),
             (!scene.underlines.is_empty(), ShaderModule::Underline, 1),
             (
                 !scene.monochrome_sprites.is_empty(),
@@ -1557,11 +1552,6 @@ impl Renderer {
             ),
             (!scene.paths.is_empty(), ShaderModule::PathTile, 1),
             (!scene.vn_layers.is_empty(), ShaderModule::VnLayer, 1),
-            (
-                pipelines.specialize && scene.vn_layers.iter().any(clip_only),
-                ShaderModule::ClipLayer,
-                1,
-            ),
             (!scene.vn_underlays.is_empty(), ShaderModule::VnUnderlay, 1),
             (
                 !scene.backdrop_blur_rects.is_empty(),
@@ -1923,22 +1913,6 @@ fn rect_of(bounds: Bounds<DevicePixels>) -> RECT {
         right: bounds.origin.x.0.saturating_add(bounds.size.width.0),
         bottom: bounds.origin.y.0.saturating_add(bounds.size.height.0),
     }
-}
-
-fn plain_fill(quad: &Quad) -> bool {
-    quad.background.is_plain_fill()
-        && quad.border_widths == Edges::default()
-        && quad.corner_radii == Corners::default()
-        && !quad.content_mask.is_rounded()
-        && quad.transformation == TransformationMatrix::unit()
-}
-
-fn clip_only(layer: &VnLayer) -> bool {
-    layer.flags == 0
-        && layer.fill_rule >> 1 == 0
-        && layer.pad[0] == 0
-        && layer.pad[2] == 0
-        && !layer.content_mask.is_rounded()
 }
 
 fn draw_inline(layer: &VnLayer, depth: usize) -> bool {
@@ -2777,9 +2751,6 @@ impl Encoding<'_> {
     ) -> Result<()> {
         let pipeline = if flags & vn_layer_flags::PLUS_LIGHTER != 0 {
             self.pipelines.vn_plus_lighter(self.format)?
-        } else if self.pipelines.specialize && clip_only(&self.scene.vn_layers[index]) {
-            self.pipelines
-                .pipeline(ShaderModule::ClipLayer, self.format, 1)?
         } else {
             self.pipelines
                 .pipeline(ShaderModule::VnLayer, self.format, 1)?
@@ -2996,22 +2967,6 @@ impl Encoding<'_> {
         match batch {
             PrimitiveBatch::Quads(range) => {
                 let buffer = self.data.quads;
-                if self.pipelines.specialize {
-                    // A single border in the batch must not put a full-window fill through the general shader.
-                    let mut start = range.start as u32;
-                    for run in
-                        self.scene.quads[range].chunk_by(|a, b| plain_fill(a) == plain_fill(b))
-                    {
-                        let module = if plain_fill(&run[0]) {
-                            ShaderModule::SolidQuad
-                        } else {
-                            ShaderModule::Quad
-                        };
-                        self.draw(module, buffer, start, run.len() as u32, 4, None, None, 1)?;
-                        start += run.len() as u32;
-                    }
-                    return Ok(());
-                }
                 self.draw(
                     ShaderModule::Quad,
                     buffer,
@@ -5194,26 +5149,34 @@ mod tests {
     fn native_warp_shaders_match_full_pipelines_in_mixed_batches() -> Result<()> {
         let mut renderer = offscreen_dxbc(64, 48)?;
         let whole = mask(64., 48.);
-        let mut scene = Scene::default();
-        let fill = quad(whole.bounds, rgb(0x48576a), whole);
-        assert!(plain_fill(&fill));
-        scene.insert_primitive(fill);
         let mut rounded = quad(bounds(3., 4., 50., 40.), rgb(0xf08030), whole);
         rounded.corner_radii.top_left = ScaledPixels(12.);
-        assert!(!plain_fill(&rounded));
-        scene.insert_primitive(rounded);
-        scene.insert_primitive(quad(
-            bounds(26., 12., 20., 32.),
-            rgb(0x354570),
-            mask(36., 36.),
-        ));
-        scene.vn_push_isolation(fade(8.25, 10.5, 36., 24., 0.6));
-        scene.insert_primitive(quad(whole.bounds, rgb(0x12aa88), whole));
-        scene.vn_pop_isolation();
-        scene.finish();
-        assert!(clip_only(&scene.vn_layers[0]));
-        let mut render = |specialize| {
-            renderer.pipelines.lock().specialize = specialize;
+        let mut render = |split| {
+            let mut scene = Scene::default();
+            for fill in [
+                quad(whole.bounds, rgb(0x48576a), whole),
+                rounded,
+                quad(bounds(26., 12., 20., 32.), rgb(0x354570), mask(36., 36.)),
+            ] {
+                scene.insert_primitive(fill);
+                if split {
+                    // A transparent underline forces the next overlapping quad into a new draw.
+                    scene.insert_primitive(Underline {
+                        order: 0,
+                        pad: 0,
+                        bounds: whole.bounds,
+                        content_mask: whole,
+                        color: Hsla::transparent_black(),
+                        thickness: ScaledPixels(1.),
+                        style: DecorationStyle::Solid,
+                        transformation: TransformationMatrix::unit(),
+                    });
+                }
+            }
+            scene.vn_push_isolation(fade(8.25, 10.5, 36., 24., 0.6));
+            scene.insert_primitive(quad(whole.bounds, rgb(0x12aa88), whole));
+            scene.vn_pop_isolation();
+            scene.finish();
             renderer.render_to_image(&scene, WindowBackgroundAppearance::Transparent)
         };
         assert_eq!(render(true)?, render(false)?);

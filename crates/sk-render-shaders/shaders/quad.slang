@@ -391,10 +391,3 @@ float4 quad_fragment(QuadVarying input) : SV_Target {
     float mask = content_mask_coverage(input.position.xy, quad.content_mask);
     return blend_color(color, mask);
 }
-
-#if defined(SK_D3D12)
-[shader("fragment")]
-float4 solid_quad_fragment(QuadVarying input) : SV_Target {
-    return input.background_solid;
-}
-#endif

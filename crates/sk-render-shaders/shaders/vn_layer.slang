@@ -218,13 +218,3 @@ float4 vn_layer_fragment(LayerVarying input) : SV_Target {
     }
     return color * (coverage * layer.opacity);
 }
-
-#if defined(SK_D3D12)
-[shader("fragment")]
-float4 clip_layer_fragment(LayerVarying input) : SV_Target {
-    VnLayer layer = load_vn_layer(input.layer_id);
-    float2 position = input.position.xy;
-    float coverage = clip_coverage(position, layer.segment_start, layer.segment_count, layer.fill_rule & 1u);
-    return layer_source.Load(int3(int2(position), 0)) * (coverage * layer.opacity);
-}
-#endif
