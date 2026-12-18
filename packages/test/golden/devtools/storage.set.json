@@ -1,0 +1,8 @@
+{
+  "data": {
+    "area": "string",
+    "key": "string",
+    "value": "string"
+  },
+  "ok": "boolean"
+}

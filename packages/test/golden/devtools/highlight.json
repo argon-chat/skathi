@@ -1,0 +1,13 @@
+{
+  "data": {
+    "bounds": {
+      "h": "number",
+      "w": "number",
+      "x": "number",
+      "y": "number"
+    },
+    "id": "number",
+    "painted": "boolean"
+  },
+  "ok": "boolean"
+}

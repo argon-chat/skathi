@@ -1,0 +1,346 @@
+{
+  "data": {
+    "addressSpace": {
+      "imageCommittedMB": "number",
+      "imageModules": [
+        {
+          "committedMB": "number",
+          "module": "string"
+        }
+      ],
+      "mappedCommittedMB": "number",
+      "modules": "number",
+      "privateByOwnerMB": {
+        "heap": "number",
+        "jit": "number",
+        "mimalloc": "number",
+        "stacks": "number",
+        "unattributed": "number"
+      },
+      "privateCommittedMB": "number",
+      "privateExecutableMB": "number",
+      "regions": "number",
+      "reservedMB": "number",
+      "stacks": [
+        {
+          "committedBytes": "number",
+          "count": "number",
+          "reservedBytes": "number",
+          "threads": "string"
+        }
+      ],
+      "threads": "number"
+    },
+    "breakdown": {
+      "basis": "string",
+      "categories": [
+        {
+          "bytes": "number",
+          "items": [
+            {
+              "bytes": "number",
+              "info": "boolean",
+              "label": "string"
+            },
+            {
+              "bytes": "number",
+              "label": "string"
+            }
+          ],
+          "key": "string",
+          "label": "string",
+          "note": "string"
+        },
+        {
+          "bytes": "number",
+          "items": [
+            {
+              "bytes": "number",
+              "label": "string"
+            }
+          ],
+          "key": "string",
+          "label": "string",
+          "note": "string"
+        }
+      ],
+      "gpu": {
+        "dedicatedBytes": "number",
+        "items": [
+          {
+            "bytes": "number",
+            "label": "string"
+          }
+        ],
+        "sharedBytes": "number"
+      },
+      "privateBytes": "number",
+      "privateWorkingSetBytes": "number",
+      "rustCounting": "boolean",
+      "totalBytes": "number",
+      "workingSetBytes": "number"
+    },
+    "collectMs": "number",
+    "explained": {
+      "gpuProcessMB": "number",
+      "jitExecutableMB": "number",
+      "mimallocMB": "number",
+      "privateBytesMB": "number",
+      "processHeapMB": "number",
+      "sumMB": "number",
+      "unexplainedMB": "number"
+    },
+    "gpu": [
+      {
+        "adapter": "string",
+        "dedicatedBudgetMB": "number",
+        "dedicatedMB": "number",
+        "luid": "string",
+        "sharedMB": "number"
+      }
+    ],
+    "heaps": {
+      "otherHeaps": "number",
+      "otherHeapsAllocatedMB": "number",
+      "otherHeapsCommittedMB": "number",
+      "processHeap": {
+        "allocatedMB": "number",
+        "committedMB": "number",
+        "reservedMB": "number"
+      }
+    },
+    "httpCache": {
+      "MB": "number",
+      "bypassed": "number",
+      "dir": "string",
+      "entries": "number",
+      "errors": "number",
+      "evicted": "number",
+      "hits": "number",
+      "maxMB": "number",
+      "misses": "number",
+      "revalidated": "number",
+      "sealed": "boolean",
+      "stored": "number",
+      "writable": "boolean"
+    },
+    "images": {
+      "gpuiAssetCache": {
+        "decoded": "number",
+        "decodedMB": "number",
+        "entries": "number",
+        "imageEntries": "number"
+      },
+      "painted": {
+        "fullSizeInAtlas": "number",
+        "fullSizeInAtlasMB": "number",
+        "gone": "number",
+        "largest": [],
+        "live": "number",
+        "liveAtDrawnSizeMB": "number",
+        "liveMB": "number",
+        "oversized4x": "number",
+        "oversized4xMB": "number"
+      },
+      "resampleCopies": {
+        "MB": "number",
+        "copies": "number",
+        "inFlight": "number"
+      },
+      "residency": {
+        "evicted": "number",
+        "evictedFreedMB": "number",
+        "keptFull": {
+          "canvasRead": "number",
+          "drawnLarge": "number",
+          "fullResWindow": "number",
+          "noCopy": "number",
+          "notStill": "number",
+          "smallSaving": "number",
+          "undrawn": "number",
+          "young": "number"
+        },
+        "known": "number",
+        "reduced": "number",
+        "reducedFreedMB": "number",
+        "restored": "number"
+      }
+    },
+    "jsc": {
+      "extraMemoryMB": "number",
+      "globals": "number",
+      "heapCapacityMB": "number",
+      "heapSizeMB": "number",
+      "idleWork": {
+        "runLoopMaxMs": "number",
+        "runLoopMs": "number",
+        "sweepMaxMs": "number",
+        "sweepMs": "number",
+        "sweeps": "number"
+      },
+      "objects": "number",
+      "protected": "number"
+    },
+    "mimalloc": {
+      "committedMB": "number",
+      "mallocHugeMB": "number",
+      "mallocNormalMB": "number",
+      "pages": "number",
+      "reservedMB": "number",
+      "threads": "number"
+    },
+    "process": {
+      "pageFaults": "number",
+      "peakPrivateBytesMB": "number",
+      "peakWorkingSetMB": "number",
+      "privateBytesMB": "number",
+      "privateWorkingSetMB": "number",
+      "sharedWorkingSetMB": "number",
+      "workingSetMB": "number"
+    },
+    "renderer": {
+      "atlas": {
+        "imageTiles": "number",
+        "imageTilesMB": "number",
+        "keys": "number",
+        "monochrome": {
+          "MB": "number",
+          "pages": "number",
+          "tiles": "number",
+          "usedMB": "number"
+        },
+        "polychrome": {
+          "MB": "number",
+          "pages": "number",
+          "tiles": "number",
+          "usedMB": "number"
+        },
+        "polychromeHdr": {
+          "MB": "number",
+          "pages": "number",
+          "tiles": "number",
+          "usedMB": "number"
+        },
+        "subpixel": {
+          "MB": "number",
+          "pages": "number",
+          "tiles": "number",
+          "usedMB": "number"
+        },
+        "totalMB": "number"
+      },
+      "devicePixels": [
+        "number"
+      ],
+      "renderTargetsMB": "number"
+    },
+    "rustHeap": {
+      "allocations": "number",
+      "blocks": "number",
+      "liveMB": "number",
+      "peakMB": "number",
+      "sizeClasses": [
+        {
+          "blocks": "number",
+          "bytes": "number",
+          "upTo": "number"
+        }
+      ]
+    },
+    "side": {
+      "boundsEntries": "number",
+      "cacheBoundaries": "number",
+      "cacheBoundaryEntities": "number",
+      "cacheBoundaryNodeIds": "number",
+      "canvasHostCopyBytes": "number",
+      "canvases": "number",
+      "cssBackgroundLayers": "number",
+      "focusHandles": "number",
+      "fontFacesDeclared": "number",
+      "fontFacesLoadedNotRegistered": "number",
+      "fontFacesLoadedNotRegisteredBytes": "number",
+      "fontFacesRegistered": "number",
+      "fontFacesRegisteredBytes": "number",
+      "imgEncodedInMemory": "number",
+      "imgEncodedInMemoryBytes": "number",
+      "imgMemos": "number",
+      "imgSrcBytes": "number",
+      "inputStates": "number",
+      "logRingBytes": "number",
+      "logRingEntries": "number",
+      "lotties": "number",
+      "netBodiesEvicted": "number",
+      "netBodyBytes": "number",
+      "netMetaBytes": "number",
+      "netRecords": "number",
+      "netRowBytes": "number",
+      "netRows": "number",
+      "scrollHandles": "number",
+      "stickerTileBytes": "number",
+      "stickerTiles": "number",
+      "stickers": "number",
+      "svgColourRasterBytes": "number",
+      "svgColourRasters": "number",
+      "svgDocs": "number",
+      "videos": "number",
+      "videosAudible": "number"
+    },
+    "stickers": "null",
+    "stylesheetCompiles": {
+      "compiles": "number",
+      "ms": "number",
+      "netGrowthBytes": "number",
+      "sourceBytes": "number"
+    },
+    "tree": {
+      "anchors": "number",
+      "bytesPerNode": "number",
+      "computed": "number",
+      "elements": "number",
+      "estimateMB": "number",
+      "nodes": "number",
+      "parts": {
+        "computedStructsMB": "number",
+        "inlineMB": "number",
+        "inlineStyles": "number",
+        "names": "number",
+        "ownedMB": "number",
+        "refinements": "number",
+        "refinementsMB": "number",
+        "slabMB": "number",
+        "varEntries": "number",
+        "varsMB": "number",
+        "varsMaps": "number"
+      },
+      "slots": "number",
+      "texts": "number"
+    },
+    "webgpuNative": {
+      "liveContexts": "number",
+      "liveConverters": "number",
+      "liveFrames": "number",
+      "rendererGeneration": "number",
+      "videoBridgeActive": "boolean"
+    },
+    "webgpuPipelineCache": {
+      "devices": "number",
+      "loadedBytes": "number",
+      "rejected": "number",
+      "savedBytes": "number",
+      "supported": "number"
+    },
+    "webgpuPresentation": {
+      "atlasCpuFallbacks": "number",
+      "atlasGpuCopies": "number",
+      "explicitSnapshots": "number",
+      "nativeDisplayFrames": "number",
+      "readbackDisplayFrames": "number"
+    },
+    "webgpuShaderSets": {
+      "blobPipelines": "number",
+      "fallbacks": "number",
+      "wgslPipelines": "number"
+    }
+  },
+  "ok": "boolean"
+}

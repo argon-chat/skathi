@@ -1,0 +1,14 @@
+{
+  "data": {
+    "active": "boolean",
+    "cancelled": "boolean",
+    "generation": "number",
+    "insideWindow": "boolean",
+    "node": "null",
+    "path": [],
+    "selected": "boolean",
+    "x": "number",
+    "y": "number"
+  },
+  "ok": "boolean"
+}

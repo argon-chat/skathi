@@ -1,0 +1,9 @@
+{
+  "data": {
+    "count": "number",
+    "ids": [
+      "number"
+    ]
+  },
+  "ok": "boolean"
+}

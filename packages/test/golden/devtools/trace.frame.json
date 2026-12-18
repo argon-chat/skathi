@@ -1,0 +1,47 @@
+{
+  "data": {
+    "frame": {
+      "categories": [
+        {
+          "category": "string",
+          "count": "number",
+          "selfMs": "number",
+          "totalMs": "number"
+        }
+      ],
+      "cpuMs": "number",
+      "droppedSpans": "number",
+      "durationMs": "number",
+      "hints": [],
+      "id": "number",
+      "spanCount": "number",
+      "startMs": "number"
+    },
+    "nextOffset": "number",
+    "offset": "number",
+    "sessionId": "number",
+    "spans": [
+      {
+        "callsite": {
+          "column": "number",
+          "function": "string",
+          "kind": "string",
+          "line": "number",
+          "url": "string"
+        },
+        "category": "string",
+        "count": "number",
+        "depth": "number",
+        "durationMs": "number",
+        "id": "number",
+        "name": "string",
+        "parentId": "null",
+        "selfMs": "number",
+        "startMs": "number"
+      }
+    ],
+    "total": "number",
+    "truncated": "boolean"
+  },
+  "ok": "boolean"
+}

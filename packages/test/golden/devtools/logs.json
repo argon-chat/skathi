@@ -1,0 +1,28 @@
+{
+  "data": {
+    "entries": [
+      {
+        "at": "number",
+        "kind": "string",
+        "seq": "number",
+        "styles": "null",
+        "text": "string"
+      },
+      {
+        "at": "number",
+        "kind": "string",
+        "seq": "number",
+        "styles": [
+          {
+            "at": "number",
+            "css": "string"
+          }
+        ],
+        "text": "string"
+      }
+    ],
+    "next": "number",
+    "status": "null"
+  },
+  "ok": "boolean"
+}

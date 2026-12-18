@@ -233,7 +233,10 @@ test.skipIf(!WINDOWS)(
       compare(replies, failures);
     } finally {
       await app?.close();
-      rmSync(dir, { recursive: true, force: true, maxRetries: 30 });
+      // The closed host can hold its data dir briefly on Windows; a leftover temp dir must not hide the comparison.
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 30 });
+      } catch {}
     }
   },
   120_000,

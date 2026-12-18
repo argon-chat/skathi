@@ -1,0 +1,23 @@
+{
+  "data": {
+    "count": "number",
+    "nodes": [
+      {
+        "bounds": {
+          "h": "number",
+          "w": "number",
+          "x": "number",
+          "y": "number"
+        },
+        "classes": [
+          "string"
+        ],
+        "id": "number",
+        "scopes": [],
+        "tag": "string",
+        "text": "string"
+      }
+    ]
+  },
+  "ok": "boolean"
+}

@@ -1,0 +1,11 @@
+{
+  "data": {
+    "at": {
+      "x": "number",
+      "y": "number"
+    },
+    "defaultPrevented": "boolean",
+    "id": "number"
+  },
+  "ok": "boolean"
+}

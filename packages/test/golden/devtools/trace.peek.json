@@ -1,0 +1,124 @@
+{
+  "data": {
+    "dropped": "number",
+    "elapsedMs": "number",
+    "framesIdle": "number",
+    "framesStored": "number",
+    "framesTotal": "number",
+    "startEpochMs": "number",
+    "summary": {
+      "build": {
+        "elements": "number",
+        "ms": "number",
+        "n": "number"
+      },
+      "domOps": {
+        "class": "number",
+        "create": "number",
+        "insert": "number",
+        "other": "number",
+        "prop": "number",
+        "remove": "number",
+        "style": "number",
+        "text": "number"
+      },
+      "draw": {
+        "layoutReq": "number",
+        "n": "number",
+        "paint": "number",
+        "prepaint": "number",
+        "taffy": "number"
+      },
+      "fontsRegistered": "number",
+      "frames": "number",
+      "imgSrcs": "number",
+      "inputJsMs": "number",
+      "jsMs": "number",
+      "layoutReads": "number",
+      "longest": [
+        {
+          "buildMs": "number",
+          "dom": "number",
+          "draws": "number",
+          "dur": "number",
+          "inputJs": "number",
+          "js": "number",
+          "marks": [
+            "string"
+          ],
+          "paint": "number",
+          "prepaint": "number",
+          "pump": "number",
+          "recompileMs": "number",
+          "restyleFull": "number",
+          "restyleMs": "number",
+          "shapeMs": "number",
+          "sync": "number",
+          "syncMs": "number",
+          "t": "number",
+          "taffy": "number"
+        }
+      ],
+      "observers": {
+        "loopErrors": "number",
+        "ms": "number",
+        "n": "number",
+        "relayoutMs": "number",
+        "relayouts": "number",
+        "rounds": "number"
+      },
+      "over100ms": "number",
+      "over16ms": "number",
+      "over33ms": "number",
+      "pumpMs": "number",
+      "queries": "number",
+      "renderMs": "number",
+      "resample": {
+        "async": "number",
+        "sync": "number",
+        "syncMs": "number"
+      },
+      "restyle": {
+        "changed": "number",
+        "full": "number",
+        "matchMs": "number",
+        "ms": "number",
+        "n": "number",
+        "nodes": "number",
+        "recompileMs": "number",
+        "recompiles": "number",
+        "why": {
+          "env": "number",
+          "fonts": "number",
+          "rem-basis": "number",
+          "style-element": "number",
+          "stylesheet": "number",
+          "viewport-basis": "number"
+        }
+      },
+      "styleFlushes": "number",
+      "styleReads": "number",
+      "sumDurMs": "number",
+      "sync": {
+        "by": {
+          "bounds": "number",
+          "focus": "number",
+          "scroll": "number"
+        },
+        "maxMs": "number",
+        "maxPerFrame": "number",
+        "ms": "number",
+        "n": "number",
+        "refused": "number",
+        "tail": "number",
+        "tailFree": "number"
+      },
+      "text": {
+        "lookups": "number",
+        "shapeMs": "number",
+        "shapes": "number"
+      }
+    }
+  },
+  "ok": "boolean"
+}

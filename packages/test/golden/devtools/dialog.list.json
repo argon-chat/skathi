@@ -1,0 +1,19 @@
+{
+  "data": [
+    {
+      "allowAll": "boolean",
+      "clientGuid": "string",
+      "defaultExtension": "null",
+      "filters": [],
+      "id": "number",
+      "kind": "string",
+      "multiple": "boolean",
+      "startIn": "null",
+      "suggestedName": "null",
+      "title": "null",
+      "what": "string",
+      "window": "number"
+    }
+  ],
+  "ok": "boolean"
+}

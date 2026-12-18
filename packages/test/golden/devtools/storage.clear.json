@@ -1,0 +1,8 @@
+{
+  "data": {
+    "area": "string",
+    "cleared": "boolean",
+    "length": "number"
+  },
+  "ok": "boolean"
+}

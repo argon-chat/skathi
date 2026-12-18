@@ -1,0 +1,8 @@
+{
+  "data": {
+    "entryError": "null",
+    "pid": "number",
+    "root": "number"
+  },
+  "ok": "boolean"
+}

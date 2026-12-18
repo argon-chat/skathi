@@ -1,0 +1,7 @@
+{
+  "data": {
+    "startEpochMs": "number",
+    "started": "boolean"
+  },
+  "ok": "boolean"
+}

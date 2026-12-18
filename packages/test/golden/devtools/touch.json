@@ -1,0 +1,9 @@
+{
+  "data": {
+    "id": "number",
+    "kind": "string",
+    "x": "number",
+    "y": "number"
+  },
+  "ok": "boolean"
+}

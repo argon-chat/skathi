@@ -1,0 +1,31 @@
+{
+  "data": {
+    "dropped": "number",
+    "entries": [
+      {
+        "at": "number",
+        "conn": "number",
+        "kind": "string",
+        "method": "string",
+        "ms": "number",
+        "ok": "boolean",
+        "proto": "string",
+        "reused": "boolean",
+        "rid": "number",
+        "seq": "number",
+        "status": "number",
+        "type": "string",
+        "url": "string"
+      }
+    ],
+    "next": "number",
+    "pool": {
+      "h1": "number",
+      "h2": "number",
+      "requests": "number",
+      "retries": "number",
+      "reused": "number"
+    }
+  },
+  "ok": "boolean"
+}

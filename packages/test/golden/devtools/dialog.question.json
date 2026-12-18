@@ -1,0 +1,18 @@
+{
+  "data": [
+    {
+      "buttons": [
+        "string"
+      ],
+      "content": "string",
+      "default": "string",
+      "id": "number",
+      "instruction": "string",
+      "kind": "string",
+      "title": "string",
+      "what": "string",
+      "window": "number"
+    }
+  ],
+  "ok": "boolean"
+}

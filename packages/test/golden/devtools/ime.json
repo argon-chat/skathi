@@ -1,0 +1,7 @@
+{
+  "data": {
+    "node": "number",
+    "value": "string"
+  },
+  "ok": "boolean"
+}

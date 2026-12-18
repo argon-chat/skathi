@@ -1,0 +1,241 @@
+{
+  "data": {
+    "loaded": [
+      {
+        "builtin": "boolean",
+        "id": "number",
+        "name": "string"
+      }
+    ],
+    "manifests": [
+      {
+        "builtin": "boolean",
+        "manifest": {
+          "compiler": "string",
+          "effects": [
+            {
+              "animatedParam": "null",
+              "backdrop": "boolean",
+              "backdropLinear": "boolean",
+              "backdropRadiusParam": "null",
+              "backdropReachParam": "null",
+              "bindings": [
+                {
+                  "index": "number",
+                  "kind": "string",
+                  "name": "string"
+                }
+              ],
+              "bleedParam": "number",
+              "clockSlots": [],
+              "clockWindow": "null",
+              "content": "boolean",
+              "doc": "string",
+              "generatedSha256": {
+                "hlsl": "string",
+                "metal": "string",
+                "wgsl": "string"
+              },
+              "history": "boolean",
+              "hlsl": "string",
+              "id": "number",
+              "metal": "string",
+              "name": "string",
+              "params": [
+                {
+                  "default": [
+                    "number"
+                  ],
+                  "kind": "string",
+                  "name": "string",
+                  "range": "null",
+                  "required": "boolean",
+                  "slot": "number"
+                },
+                {
+                  "default": [
+                    "number"
+                  ],
+                  "kind": "string",
+                  "name": "string",
+                  "range": [
+                    "number"
+                  ],
+                  "required": "boolean",
+                  "slot": "number"
+                }
+              ],
+              "pointerParam": "null",
+              "pointerTimesParam": "null",
+              "pressParam": "null",
+              "qualityParam": "null",
+              "releaseParam": "null",
+              "signature": "string",
+              "source": "string",
+              "sourceSha256": "string",
+              "struct": "string",
+              "wgsl": "string"
+            },
+            {
+              "animatedParam": "null",
+              "backdrop": "boolean",
+              "backdropLinear": "boolean",
+              "backdropRadiusParam": "number",
+              "backdropReachParam": "null",
+              "bindings": [
+                {
+                  "index": "number",
+                  "kind": "string",
+                  "name": "string"
+                }
+              ],
+              "bleedParam": "null",
+              "clockSlots": [],
+              "clockWindow": "null",
+              "content": "boolean",
+              "doc": "string",
+              "generatedSha256": {
+                "hlsl": "string",
+                "metal": "string",
+                "wgsl": "string"
+              },
+              "history": "boolean",
+              "hlsl": "string",
+              "id": "number",
+              "metal": "string",
+              "name": "string",
+              "params": [
+                {
+                  "default": [
+                    "number"
+                  ],
+                  "kind": "string",
+                  "name": "string",
+                  "range": "null",
+                  "required": "boolean",
+                  "slot": "number"
+                },
+                {
+                  "default": [
+                    "number"
+                  ],
+                  "kind": "string",
+                  "name": "string",
+                  "range": [
+                    "number"
+                  ],
+                  "required": "boolean",
+                  "slot": "number"
+                }
+              ],
+              "pointerParam": "null",
+              "pointerTimesParam": "null",
+              "pressParam": "null",
+              "qualityParam": "number",
+              "releaseParam": "null",
+              "signature": "string",
+              "source": "string",
+              "sourceSha256": "string",
+              "struct": "string",
+              "wgsl": "string"
+            },
+            {
+              "animatedParam": "number",
+              "backdrop": "boolean",
+              "backdropLinear": "boolean",
+              "backdropRadiusParam": "null",
+              "backdropReachParam": "null",
+              "bindings": [
+                {
+                  "index": "number",
+                  "kind": "string",
+                  "name": "string"
+                }
+              ],
+              "bleedParam": "null",
+              "clockSlots": [],
+              "clockWindow": "null",
+              "content": "boolean",
+              "doc": "string",
+              "generatedSha256": {
+                "hlsl": "string",
+                "metal": "string",
+                "wgsl": "string"
+              },
+              "history": "boolean",
+              "hlsl": "string",
+              "id": "number",
+              "metal": "string",
+              "name": "string",
+              "params": [
+                {
+                  "default": [
+                    "number"
+                  ],
+                  "kind": "string",
+                  "name": "string",
+                  "range": [
+                    "number"
+                  ],
+                  "required": "boolean",
+                  "slot": "number"
+                }
+              ],
+              "pointerParam": "null",
+              "pointerTimesParam": "null",
+              "pressParam": "null",
+              "qualityParam": "number",
+              "releaseParam": "null",
+              "signature": "string",
+              "source": "string",
+              "sourceSha256": "string",
+              "struct": "string",
+              "wgsl": "string"
+            }
+          ],
+          "kind": "string",
+          "preludeSha256": "string",
+          "schema": "number",
+          "slang": "string"
+        },
+        "origin": "string"
+      }
+    ],
+    "nodes": [
+      {
+        "animated": "boolean",
+        "authored": "string",
+        "authoredSource": "string",
+        "bounds": {
+          "h": "number",
+          "w": "number",
+          "x": "number",
+          "y": "number"
+        },
+        "classes": [
+          "string"
+        ],
+        "declarations": [
+          {
+            "selector": "string",
+            "state": "string",
+            "value": "string"
+          }
+        ],
+        "effect": "string",
+        "id": "number",
+        "inline": "null",
+        "overridden": "boolean",
+        "palettes": "null",
+        "params": [
+          "number"
+        ],
+        "source": "string",
+        "states": [],
+        "tag": "string",
+        "value": "string"
+      }
+    ]
+  },
+  "ok": "boolean"
+}

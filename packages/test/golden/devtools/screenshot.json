@@ -1,0 +1,15 @@
+{
+  "data": {
+    "backend": "string",
+    "clientX": "number",
+    "clientY": "number",
+    "hasAlpha": "boolean",
+    "height": "number",
+    "hwnd": "string",
+    "note": "string",
+    "path": "string",
+    "scale": "number",
+    "width": "number"
+  },
+  "ok": "boolean"
+}

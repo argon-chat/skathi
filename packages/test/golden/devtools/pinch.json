@@ -1,0 +1,8 @@
+{
+  "data": {
+    "defaultPrevented": "boolean",
+    "x": "number",
+    "y": "number"
+  },
+  "ok": "boolean"
+}

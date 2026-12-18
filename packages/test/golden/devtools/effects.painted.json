@@ -1,0 +1,10 @@
+{
+  "data": [
+    {
+      "effect": "string",
+      "quality": "number",
+      "time": "number"
+    }
+  ],
+  "ok": "boolean"
+}

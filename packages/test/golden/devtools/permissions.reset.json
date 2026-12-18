@@ -1,0 +1,20 @@
+{
+  "data": {
+    "now": {
+      "decisions": [],
+      "file": "string",
+      "package": "null",
+      "states": [
+        {
+          "name": "string",
+          "prompts": "boolean",
+          "state": "string"
+        }
+      ]
+    },
+    "reset": [
+      "string"
+    ]
+  },
+  "ok": "boolean"
+}

@@ -1,0 +1,11 @@
+{
+  "data": {
+    "holds": [],
+    "onBattery": "boolean",
+    "pressure": "string",
+    "pressureOverride": "string",
+    "scheme": "string",
+    "schemeOverride": "string"
+  },
+  "ok": "boolean"
+}

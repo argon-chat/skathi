@@ -1,0 +1,21 @@
+{
+  "data": {
+    "count": "number",
+    "id": "number",
+    "rules": [
+      {
+        "declarations": [
+          {
+            "property": "string",
+            "value": "string"
+          }
+        ],
+        "order": "number",
+        "selector": "string",
+        "specificity": "number",
+        "state": "string"
+      }
+    ]
+  },
+  "ok": "boolean"
+}

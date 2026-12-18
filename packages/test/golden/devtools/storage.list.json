@@ -1,0 +1,13 @@
+{
+  "data": {
+    "area": "string",
+    "entries": [
+      {
+        "key": "string",
+        "value": "string"
+      }
+    ],
+    "length": "number"
+  },
+  "ok": "boolean"
+}

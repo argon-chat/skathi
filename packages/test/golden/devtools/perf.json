@@ -1,0 +1,64 @@
+{
+  "data": {
+    "avgMs": "number",
+    "bootJs": [
+      {
+        "label": "string",
+        "ms": "number",
+        "scripts": "number"
+      }
+    ],
+    "bootMs": "number",
+    "budgetMs": "number",
+    "builds": "number",
+    "containerRelayouts": "number",
+    "containersMoved": "number",
+    "drewShare": "number",
+    "flags": [
+      "number"
+    ],
+    "fps": "number",
+    "frames": "number",
+    "idle": {
+      "animating": "boolean",
+      "enabled": "boolean",
+      "focused": "boolean",
+      "moved": "boolean",
+      "onDemand": "boolean",
+      "streak": "number",
+      "waitMs": "null",
+      "wave": {
+        "audio": "boolean",
+        "jsMs": "number",
+        "nextWorkMs": "number",
+        "quiet": "boolean",
+        "rafFired": "number",
+        "rafPending": "number"
+      }
+    },
+    "maxMs": "number",
+    "maxProcessReplyFrames": "number",
+    "nodes": "number",
+    "p50Ms": "number",
+    "p95Ms": "number",
+    "pacedShare": "number",
+    "phases": "boolean",
+    "presents": "number",
+    "processReplies": "number",
+    "processReplyFrames": "number",
+    "samples": [
+      "number"
+    ],
+    "scrollChain": "number",
+    "throttledShare": "number",
+    "uptimeMs": "number",
+    "windows": "number",
+    "work": [
+      "number"
+    ],
+    "workMaxMs": "number",
+    "workP50Ms": "number",
+    "workP95Ms": "number"
+  },
+  "ok": "boolean"
+}

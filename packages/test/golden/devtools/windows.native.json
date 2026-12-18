@@ -1,0 +1,29 @@
+{
+  "data": {
+    "inspectors": [],
+    "pid": "number",
+    "windows": [
+      {
+        "focused": "boolean",
+        "hovered": "boolean",
+        "id": "number",
+        "kind": "string",
+        "native": "null",
+        "root": "number",
+        "scale": "number",
+        "screen": {
+          "h": "number",
+          "w": "number",
+          "x": "number",
+          "y": "number"
+        },
+        "title": "string",
+        "viewport": {
+          "h": "number",
+          "w": "number"
+        }
+      }
+    ]
+  },
+  "ok": "boolean"
+}

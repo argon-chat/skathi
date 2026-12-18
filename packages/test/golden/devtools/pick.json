@@ -1,0 +1,30 @@
+{
+  "data": {
+    "insideWindow": "boolean",
+    "node": {
+      "bounds": {
+        "h": "number",
+        "w": "number",
+        "x": "number",
+        "y": "number"
+      },
+      "classes": [
+        "string"
+      ],
+      "id": "number",
+      "scopes": [],
+      "tag": "string"
+    },
+    "path": [
+      "number"
+    ],
+    "viewport": {
+      "h": "number",
+      "w": "number"
+    },
+    "window": "number",
+    "x": "number",
+    "y": "number"
+  },
+  "ok": "boolean"
+}

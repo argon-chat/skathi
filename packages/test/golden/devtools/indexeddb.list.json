@@ -1,0 +1,14 @@
+{
+  "data": {
+    "available": "boolean",
+    "backend": "string",
+    "databases": [
+      {
+        "name": "string",
+        "version": "number"
+      }
+    ],
+    "truncated": "boolean"
+  },
+  "ok": "boolean"
+}

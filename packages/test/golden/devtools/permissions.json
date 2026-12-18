@@ -1,0 +1,16 @@
+{
+  "data": {
+    "decisions": [],
+    "file": "string",
+    "isolates": [],
+    "package": "null",
+    "states": [
+      {
+        "name": "string",
+        "prompts": "boolean",
+        "state": "string"
+      }
+    ]
+  },
+  "ok": "boolean"
+}

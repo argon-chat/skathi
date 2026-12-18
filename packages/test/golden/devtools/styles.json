@@ -1,0 +1,19 @@
+{
+  "data": {
+    "computed": {
+      "base": [
+        "string"
+      ],
+      "extras": [
+        "string"
+      ],
+      "live": [
+        "string"
+      ]
+    },
+    "hovered": "boolean",
+    "id": "number",
+    "paintedTextLines": []
+  },
+  "ok": "boolean"
+}
