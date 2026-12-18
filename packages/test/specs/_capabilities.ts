@@ -134,14 +134,14 @@ export function printWindow(): Promise<Reason> {
   }));
 }
 
-export function audioEndpoints(): Reason {
+export function audioEndpoints(input = true): Reason {
   if (!WINDOWS) return null;
   const winmm = dlopen("winmm.dll", {
     waveInGetNumDevs: { args: [], returns: FFIType.u32 },
     waveOutGetNumDevs: { args: [], returns: FFIType.u32 },
   });
   try {
-    if (!winmm.symbols.waveInGetNumDevs()) return "no active audio input endpoint";
+    if (input && !winmm.symbols.waveInGetNumDevs()) return "no active audio input endpoint";
     if (!winmm.symbols.waveOutGetNumDevs()) return "no active audio output endpoint";
     return null;
   } finally {

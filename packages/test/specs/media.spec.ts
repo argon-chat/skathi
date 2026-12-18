@@ -1,9 +1,10 @@
 import { afterAll, expect, test } from "bun:test";
 import { launch } from "../src/index";
 import { collectGarbage } from "./_gc";
-import { requires, videoBridge } from "./_capabilities";
+import { audioEndpoints, requires, videoBridge } from "./_capabilities";
 
 const missingVideo = await videoBridge();
+const missingAudio = audioEndpoints(false);
 
 const app = await launch({
   app: "packages/test/fixtures/events/src/main.ts",
@@ -31,7 +32,7 @@ async function inPage(body: string): Promise<unknown> {
 }
 
 for (const tag of ["audio", "video"]) {
-  requires(tag === "video" ? missingVideo : null)(
+  requires(missingAudio ?? (tag === "video" ? missingVideo : null))(
     "The " + tag + " element feeds its Web Audio analyser across source changes",
     async () => {
       const wav = Bun.file(new URL("../../../apps/hello/assets/chirp-mono-22k.wav", import.meta.url));
