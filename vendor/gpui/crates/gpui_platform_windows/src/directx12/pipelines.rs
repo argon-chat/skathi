@@ -112,7 +112,7 @@ struct Programs {
 }
 
 impl Programs {
-    fn new(device: &ID3D12Device) -> Self {
+    fn supports_dxil(device: &ID3D12Device) -> bool {
         let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
             HighestShaderModel: D3D_SHADER_MODEL_6_0,
         };
@@ -124,7 +124,12 @@ impl Programs {
                 std::mem::size_of_val(&model) as u32,
             )
         };
-        let variant = if queried.is_ok() && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_0.0 {
+        queried.is_ok() && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_0.0
+    }
+
+    fn new(gpu: &super::device::Device) -> Self {
+        // WARP rounds the DXIL dot product in the grain hash differently enough to flip pixels.
+        let variant = if !gpu.software && Self::supports_dxil(&gpu.device) {
             gpui::RenderShaderVariant::Dxil
         } else {
             gpui::RenderShaderVariant::Dxbc
@@ -257,8 +262,8 @@ impl Pipelines {
     }
 
     #[cfg(test)]
-    pub(super) fn variant(&self) -> gpui::RenderShaderVariant {
-        self.programs.variant
+    pub(super) fn supports_dxil(&self) -> bool {
+        Programs::supports_dxil(&self.device)
     }
 
     pub(super) fn refresh_shaders(&mut self) {
@@ -274,9 +279,10 @@ impl Pipelines {
         }
     }
 
-    pub fn new(device: &ID3D12Device) -> Result<Self> {
+    pub fn new(gpu: &super::device::Device) -> Result<Self> {
+        let device = &gpu.device;
         Ok(Self {
-            programs: Programs::new(device),
+            programs: Programs::new(gpu),
             root_signature: create_root_signature(device)?,
             device: device.clone(),
             cache: Vec::new(),

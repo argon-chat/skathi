@@ -1094,7 +1094,7 @@ public float sk_hash12(float2 p)
 {
     float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
     p3 += dot(p3, float3(p3.y + 33.33, p3.z + 33.33, p3.x + 33.33));
-    return frac((p3.x + p3.y) * p3.z);
+    return frac(dot(p3.xy, float2(1.0, 1.0)) * p3.z); // Keep DXC from regrouping the sum across a grain boundary.
 }
 
 /// Deterministic hash of a 2D point -> two independent 0..1 values.

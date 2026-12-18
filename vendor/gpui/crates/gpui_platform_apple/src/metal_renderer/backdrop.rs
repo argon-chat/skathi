@@ -2836,7 +2836,7 @@ pub(super) mod tests {
     }
 
     /// The app-effect path end to end: point `SK_EFFECTS_DIR` at an app's
-    /// compiled effects (`crates/sk-effects/generated` serves).
+    /// compiled effects from `bun run shaders --out <dir>`.
     #[test]
     #[ignore = "needs SK_EFFECTS_DIR pointing at an app's compiled effects"]
     fn app_effects_from_the_effects_dir_compile_and_draw() -> Result<()> {

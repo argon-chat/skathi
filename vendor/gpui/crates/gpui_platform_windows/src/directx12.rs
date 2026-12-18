@@ -76,9 +76,7 @@ pub struct DirectXDevices {
 impl DirectXDevices {
     pub fn new() -> Result<Self> {
         let gpu = device::Device::new()?;
-        let pipelines = Arc::new(parking_lot::Mutex::new(pipelines::Pipelines::new(
-            &gpu.device,
-        )?));
+        let pipelines = Arc::new(parking_lot::Mutex::new(pipelines::Pipelines::new(&gpu)?));
         let mut current = CURRENT.lock().unwrap_or_else(|error| error.into_inner());
         current.generation += 1;
         current.device = Arc::downgrade(&gpu);

@@ -181,7 +181,8 @@ jobs:
         name: Generated MSL compiles
         run: |
           xcrun -sdk macosx metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
-          for f in crates/sk-effects/generated/*.metal; do
+          bun run shaders --out "$RUNNER_TEMP/standalone-effects"
+          for f in "$RUNNER_TEMP"/standalone-effects/*.metal; do
             xcrun -sdk macosx metal -c "$f" -o /dev/null
           done
       - if: runner.os == 'Windows' || runner.os == 'macOS'
@@ -220,7 +221,7 @@ jobs:
           "${tests[@]}" metal_renderer:: -- --test-threads=1
           "${tests[@]}" metal_renderer::vn_layer::tests::reloading_shaders_invalidates_compositing_pipelines_on_the_next_frame \
             -- --exact --ignored
-          SK_EFFECTS_DIR="$PWD/crates/sk-effects/generated" "${tests[@]}" \
+          SK_EFFECTS_DIR="$RUNNER_TEMP/standalone-effects" "${tests[@]}" \
             metal_renderer::backdrop::tests::app_effects_from_the_effects_dir_compile_and_draw -- --exact --ignored
       - if: runner.os == 'Windows' || runner.os == 'macOS'
         name: Check precompiled renderer sets

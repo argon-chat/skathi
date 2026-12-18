@@ -3,7 +3,7 @@
   "slang": "2026.23.1+redslang.f80d4448",
   "compiler": "redslangc 0.7.1",
   "kind": "builtin",
-  "preludeSha256": "4019dedf1765f45a7e367853cab2131f8b5da0f764ba4111378c4c290a7f660b",
+  "preludeSha256": "94fe06340342e4e4c68fc33722f2940af2c2656b291becbc160f6420d7b43f0b",
   "effects": [
     {
       "id": 0,
@@ -20,9 +20,9 @@
       "source": "crates/sk-effects/shaders/frost.slang",
       "sourceSha256": "9024d32ca088179a5696533d2e2277f02d429ad8a9b78b9e09f279a3ab5615da",
       "generatedSha256": {
-        "hlsl": "8a18a013ca536c08be4135ba2a176a110c38be40eb94ef13631347a8bab542b6",
-        "wgsl": "f4de7d649cffc34f7d78a313f792f2892c1327e8d0bc65dc1ec86dbba484e003",
-        "metal": "9afb3173afa8b92aa79187adeb127a599f5e8f6179e19cf0ba1a57ccf18cac50"
+        "hlsl": "0c4302addcdb6dc85945c57f78a7540e135770c8b8066c118447bb80ee86bd6e",
+        "wgsl": "918bba96ddf8f175dcacd6c2ffced6574790e6ca2c4fdcb4e84b5e2fcecd4e73",
+        "metal": "fad7a4fb94824a120fba2f5bea9dbd8a364266024a1db8bc978c09680c81fef6"
       },
       "signature": "frost(<number:strength>, <length:radius>?, <color:tint>?)",
       "backdropRadiusParam": 1,
@@ -166,9 +166,9 @@
       "source": "crates/sk-effects/shaders/noise.slang",
       "sourceSha256": "4dca94745eb5795fef3b21c9d73c37a1c39707bf030e58a748f0ba393529ca9f",
       "generatedSha256": {
-        "hlsl": "ac1b0f48bd4af761c2f9df7d5565ce0a07ed53a1a607624433ff9751dc491c04",
-        "wgsl": "fc37c7b28422cae690ba56af9d764d092cc2759d816e6a130bc0870eea7b13fc",
-        "metal": "cc7d3e86cd0ae69798f4581ac9b3a40da266fe52dc26c34fdbf33d22c99d24c6"
+        "hlsl": "500c669d5ca28ac15af9cd59517c07e1cf4717cf061799ecb522e99113a76708",
+        "wgsl": "6ebabc8dc746f05ec70afbd90662565240483b368cfe7a7b76e9dabdd71a3703",
+        "metal": "7e167dc097a1cc62139cba4fca108f20eda78526b7b081f4ed583a348316baa4"
       },
       "signature": "noise(<number:amount>, <length:scale>?, <number:speed>?)",
       "backdropRadiusParam": null,

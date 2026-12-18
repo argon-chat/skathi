@@ -3963,7 +3963,7 @@ mod tests {
         Ok(Renderer {
             hwnd: HWND(ptr::null_mut()),
             atlas: Arc::new(Atlas::new(gpu.clone())),
-            pipelines: Arc::new(parking_lot::Mutex::new(Pipelines::new(&gpu.device)?)),
+            pipelines: Arc::new(parking_lot::Mutex::new(Pipelines::new(&gpu)?)),
             gpu,
             swap_chain: None,
             latency: None,
@@ -4919,7 +4919,7 @@ mod tests {
         let mut renderer = offscreen(width, size.height.0 as u32)?;
         let gpu = renderer.gpu_specs()?;
         eprintln!("D3D12: {} ({})", gpu.device_name, gpu.driver_info);
-        let dxil = renderer.pipelines.lock().variant() == Dxil;
+        let dxil = renderer.pipelines.lock().supports_dxil();
         if !dxil {
             eprintln!("D3D12: shader model 6.0 unavailable");
         }
@@ -4963,6 +4963,52 @@ mod tests {
                     report(&format!("D3D12 {label} {name} GPU"), times);
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a D3D12 adapter"]
+    fn native_slang_noise_matches_reference() -> Result<()> {
+        use crate::shader_resources::EffectShader;
+        use gpui::RenderShaderVariant::{Dxbc, Dxil};
+
+        let mut renderer = offscreen(80, 60)?;
+        let dxil = renderer.pipelines.lock().supports_dxil();
+        let content_mask = mask(80., 60.);
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(content_mask.bounds, rgb(0x3a6df0), content_mask));
+        scene.insert_primitive(EffectQuad {
+            effect_id: effect_id::NOISE,
+            bounds: content_mask.bounds,
+            content_mask,
+            params: EffectQuad::params_from(&[0.3, 1.5, 0., 0.]),
+            opacity: 1.,
+            scale: 1.,
+            ..Default::default()
+        });
+        scene.finish();
+
+        let mut render = |variant| {
+            renderer
+                .pipelines
+                .lock()
+                .select_test_effect(EffectShader::Noise, FORMAT, variant)?;
+            renderer.render_to_image(&scene, WindowBackgroundAppearance::Opaque)
+        };
+        let reference = render(None)?;
+        assert!(reference.pixels().any(|p| p != reference.get_pixel(0, 0)));
+        for variant in [Dxbc, Dxil] {
+            if variant == Dxil && !dxil {
+                continue;
+            }
+            let image = render(Some(variant))?;
+            gpui::shader_fixture::Case::Quads.compare(
+                &format!("D3D12 {variant:?} noise"),
+                reference.as_raw(),
+                image.as_raw(),
+                image.width(),
+            )?;
         }
         Ok(())
     }

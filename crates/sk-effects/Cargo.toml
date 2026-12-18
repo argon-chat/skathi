@@ -1,17 +1,14 @@
 [package]
 name = "sk-effects"
-description = "Skathi's `--shading` effect registry: names, arguments, defaults and compiled shaders"
+description = "Skathi's `--shading` effect registry, parameter schemas and Slang sources"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-include = ["src/**/*", "generated/**/*", "shaders/**/*"]
+include = ["src/**/*", "generated/effects.json", "shaders/**/*"]
 
-# The `--shading` effect registry: names, arguments and defaults. DATA plus the `.slang` sources and
-# their checked-in compiler output (`shaders/`, `generated/`); no rendering code (gpui owns the
-# primitive, the renderers the pipelines, sk-css the grammar). The schemas are Slang's reflection,
-# emitted as `effects.json` by `bun run shaders`; `cargo build` never compiles a shader.
+# `bun run shaders` reflects the Slang parameter schemas into effects.json.
 
 [dependencies]
 gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", version = "0.13.0", default-features = false }

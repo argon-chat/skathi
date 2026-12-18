@@ -39,6 +39,43 @@ pub(super) fn compile_module(module: ShaderModule) -> Result<(Vec<u8>, Vec<u8>)>
     ))
 }
 
+impl Pipelines {
+    pub(in crate::directx12) fn select_test_effect(
+        &mut self,
+        effect: EffectShader,
+        format: DXGI_FORMAT,
+        variant: Option<gpui::RenderShaderVariant>,
+    ) -> Result<()> {
+        let module = ShaderModule::Effect(effect);
+        let key = PipelineKey {
+            kind: PipelineKind::Primitive(module),
+            format,
+            samples: 1,
+        };
+        let mut packed = self.programs.clone();
+        let reference;
+        let (vs, ps) = if let Some(variant) = variant {
+            packed.variant = variant;
+            packed.module(module)?
+        } else {
+            reference = compile_module(module)?;
+            (reference.0.as_slice(), reference.1.as_slice())
+        };
+        let state = create_pipeline(
+            &self.device,
+            &self.root_signature,
+            vs,
+            ps,
+            format,
+            key.samples,
+            module_blend(module),
+        )?;
+        self.cache.retain(|p| p.key != key);
+        self.cache.push(CachedPipeline { key, state });
+        Ok(())
+    }
+}
+
 fn compile(source: &str, entry: &str, vertex: bool) -> Result<Vec<u8>> {
     let source = source.replace("#include \"alpha_correction.hlsl\"", ALPHA_CORRECTION);
     let entry = CString::new(entry).context("Shader entry contains a NUL byte")?;
@@ -304,7 +341,7 @@ fn native_renderer_startup_cost() -> Result<()> {
     }
     let device = super::super::device::Device::new()?;
     let root = create_root_signature(&device.device)?;
-    let mut programs = Programs::new(&device.device);
+    let mut programs = Programs::new(&device);
     let reference = WARM_MODULES
         .iter()
         .map(|&(module, _)| compile_module(module))
@@ -314,7 +351,11 @@ fn native_renderer_startup_cost() -> Result<()> {
         ("dxbc", Some(Dxbc)),
         ("dxil", Some(Dxil)),
     ];
-    let count = if programs.variant == Dxil { 3 } else { 2 };
+    let count = if Programs::supports_dxil(&device.device) {
+        3
+    } else {
+        2
+    };
     let mut samples: [Vec<f64>; 3] = Default::default();
     // Prime the driver cache, then rotate the first format across rounds.
     for round in 0..=30 {
@@ -363,8 +404,8 @@ fn native_all_packed_programs_link_on_supported_shader_models() -> Result<()> {
     let device = super::super::device::Device::new()?;
     let format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     for variant in [Dxbc, Dxil] {
-        let mut pipelines = Pipelines::new(&device.device)?;
-        if variant == Dxil && pipelines.variant() != Dxil {
+        let mut pipelines = Pipelines::new(&device)?;
+        if variant == Dxil && !pipelines.supports_dxil() {
             continue;
         }
         pipelines.programs.variant = variant;
@@ -387,14 +428,14 @@ fn native_all_packed_programs_link_on_supported_shader_models() -> Result<()> {
 fn native_renderer_reload_replaces_cached_and_pending_pipelines() -> Result<()> {
     let device = super::super::device::Device::new()?;
     let format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-    let mut cached = Pipelines::new(&device.device)?;
+    let mut cached = Pipelines::new(&device)?;
     cached.pipeline(ShaderModule::Quad, format, 1)?;
-    let mut pending = Pipelines::new(&device.device)?;
+    let mut pending = Pipelines::new(&device)?;
     pending.prewarm(format);
     // Reload identical bytes from a distinct allocation so concurrent test images stay valid.
     let replacement = gpui::shader_fixture::shader_set("d3d12")?;
     let vertex = replacement
-        .module(cached.variant(), "effect_vertex")
+        .module(cached.programs.variant, "effect_vertex")
         .context("missing effect_vertex")?
         .as_ptr();
     assert_ne!(cached.programs.stage("effect_vertex")?.as_ptr(), vertex);
@@ -414,7 +455,7 @@ fn native_renderer_reload_replaces_cached_and_pending_pipelines() -> Result<()> 
 #[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
 fn native_prewarmed_pipelines_serve_their_first_use() -> Result<()> {
     let device = super::super::device::Device::new()?;
-    let mut pipelines = Pipelines::new(&device.device)?;
+    let mut pipelines = Pipelines::new(&device)?;
     let format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     pipelines.prewarm(format);
     let deadline = Instant::now() + std::time::Duration::from_secs(60);
@@ -506,7 +547,7 @@ fn native_app_effects_are_warmed_before_their_first_frame_and_after_a_reload() -
     };
     let _prewarm = Prewarm::set(gpui::AppEffectsPrewarm::All);
     let device = super::super::device::Device::new()?;
-    let mut pipelines = Pipelines::new(&device.device)?;
+    let mut pipelines = Pipelines::new(&device)?;
     let format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     let index = EffectShader::ALL.len() as u32;
     install("1.0, 0.0, 0.0")?;
@@ -598,7 +639,7 @@ fn native_app_effects_are_warmed_only_as_the_prewarm_setting_says() -> Result<()
             .map_err(anyhow::Error::msg)?,
         );
         let device = super::super::device::Device::new()?;
-        let mut pipelines = Pipelines::new(&device.device)?;
+        let mut pipelines = Pipelines::new(&device)?;
         pipelines.prewarm(format);
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
         while !pipelines.app_warmup.is_idle() {

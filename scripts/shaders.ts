@@ -1,10 +1,8 @@
-// The built-in effects: crates/sk-effects/shaders/*.slang -> crates/sk-effects/generated/ (checked in, so
-// `cargo build` needs no shader compiler and a Slang upgrade that changes codegen shows up as a diff), plus
-// the copies each gpui renderer crate embeds from its own effects/, so it builds from its crates.io package.
-// The compiler itself is packages/cli/effects/compile.ts, which `sk build` and `sk dev` run over an
-// app's own shaders/.
+// The built-in effect manifest records the schemas and the hashes of all three target sources.
+// The renderer ships the modules in .skrs. The legacy gpui shaders are independent test references.
 //
-//   bun scripts/shaders.ts                  regenerate the built-ins
+//   bun scripts/shaders.ts                  regenerate the manifest and app-effect test fixtures
+//   bun scripts/shaders.ts --out <dir>      dump standalone built-in effects for inspection or tests
 //   bun scripts/shaders.ts --check          fail if the checked-in files differ from a fresh compile
 //   bun scripts/shaders.ts --app <dir> --out <dir>
 //                                           compile an app's shaders/ into <dir>, for SK_EFFECTS_DIR=<dir>
@@ -35,7 +33,7 @@ const GENERATED = join(REPO, "crates/sk-effects/generated");
 const GPUI_CRATES = join(REPO, "vendor/gpui/crates");
 // App effects (its shaders/) the D3D12 renderer tests install, compiled with the real prelude.
 const TEST_SHADERS = join(REPO, "crates/sk-effects/renderer-tests");
-const RENDERER_COPIES: { crate: string; wants: (name: string) => boolean }[] = [
+const TEST_COPIES: { crate: string; wants: (name: string) => boolean }[] = [
   { crate: "gpui_platform_windows", wants: (name) => name.endsWith(".hlsl") || name === "effects.json" },
   { crate: "gpui_renderer_wgpu", wants: (name) => name.endsWith(".wgsl") },
   { crate: "gpui_platform_apple", wants: (name) => name.endsWith(".metal") },
@@ -78,7 +76,7 @@ async function builtins(compiler: string, check: boolean) {
         (extra.length
           ? `  extra:    ${extra.join(", ")}\n` +
             "  (adding a built-in means editing BUILTIN_EFFECTS in packages/cli/effects/compile.ts, gpui::effect_id,\n" +
-            "   EffectShader::ALL in gpui_platform_windows and BUILTIN_EFFECTS in gpui_renderer_wgpu — an APP effect needs none of that)\n"
+            "   EffectShader::ALL in gpui_platform_windows and regenerating the renderer sets)\n"
           : ""),
     );
   }
@@ -96,15 +94,17 @@ async function builtins(compiler: string, check: boolean) {
     if (c.warnings.length) console.warn(formatProblems(c.warnings));
   }
   const files = effectFiles("builtin", compiled, (f) => `crates/sk-effects/shaders/${basename(f)}`);
+  const out = flag("out");
+  if (out) {
+    if (check) throw new Error("Use --out to dump built-ins or --check to verify the checked-in manifest.");
+    writeEffectFiles(resolve(out), files);
+    return;
+  }
   if (!existsSync(GPUI_CRATES)) throw new Error("GPUI sources are missing; restore the Skathi source checkout");
   const tests = await compileAppEffects(TEST_SHADERS, compiler);
   const outputs = [
-    { dir: GENERATED, files },
-    ...RENDERER_COPIES.map((copy) => ({
-      dir: join(GPUI_CRATES, copy.crate, "effects"),
-      files: files.filter((f) => copy.wants(f.name)),
-    })),
-    ...RENDERER_COPIES.map((copy) => ({
+    { dir: GENERATED, files: files.filter((f) => f.name === "effects.json") },
+    ...TEST_COPIES.map((copy) => ({
       dir: join(GPUI_CRATES, copy.crate, "effects/test"),
       files: tests.files.filter((f) => copy.wants(f.name)),
     })),
