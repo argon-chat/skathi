@@ -2246,6 +2246,7 @@ pub(super) mod tests {
                 assert_eq!(pixel(&render(&mut renderer, scene())?, 33, 32), untouched);
                 backdrop(&renderer)?;
             }
+            gpui::reload_render_shaders(gpui::RenderShaderSet::parse(original)?)?;
             Ok(())
         }
 
