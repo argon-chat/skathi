@@ -1,6 +1,115 @@
 use super::*;
 use windows::{Win32::Graphics::Direct3D::Fxc::D3DReflect, core::Interface};
 
+#[test]
+fn shader_binding_slots_match_serialized_root_signature() -> Result<()> {
+    let signature = serialize_root_signature()?;
+    let data = bytes(&signature);
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: The blob outlives the deserializer, which owns the description and
+    // its slices. Each union access below follows a check of ParameterType.
+    unsafe {
+        D3D12CreateRootSignatureDeserializer(
+            data.as_ptr().cast(),
+            data.len(),
+            &ID3D12RootSignatureDeserializer::IID,
+            &mut raw,
+        )?;
+        let decoder = ID3D12RootSignatureDeserializer::from_raw(raw);
+        let desc = decoder
+            .GetRootSignatureDesc()
+            .as_ref()
+            .context("missing root signature description")?;
+        assert_eq!(desc.NumParameters, ROOT_EFFECT_COLORS + 1);
+        assert_eq!(desc.NumStaticSamplers, 3);
+        let params = std::slice::from_raw_parts(desc.pParameters, desc.NumParameters as usize);
+        for (root, register) in [
+            (ROOT_GLOBALS, slot::CONSTANT_GLOBALS),
+            (ROOT_INSTANCES, slot::SRV_INSTANCES),
+            (ROOT_CLIP_SEGMENTS, slot::SRV_SEGMENTS),
+            (ROOT_TEXT_BACKGROUNDS, slot::SRV_TEXT_BACKGROUNDS),
+            (ROOT_PATH_CURVES, slot::SRV_PATH_CURVES),
+            (ROOT_PATH_PAINTS, slot::SRV_PATH_PAINTS),
+            (ROOT_EFFECT_COLORS, slot::SRV_COLORS),
+        ] {
+            let param = &params[root as usize];
+            let kind = if root == ROOT_GLOBALS {
+                D3D12_ROOT_PARAMETER_TYPE_CBV
+            } else {
+                D3D12_ROOT_PARAMETER_TYPE_SRV
+            };
+            assert_eq!(param.ParameterType, kind);
+            assert_eq!(param.Anonymous.Descriptor.RegisterSpace, 0);
+            assert_eq!(param.Anonymous.Descriptor.ShaderRegister, register);
+        }
+        let batch = &params[ROOT_BATCH as usize];
+        assert_eq!(
+            batch.ParameterType,
+            D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS
+        );
+        assert_eq!(batch.Anonymous.Constants.RegisterSpace, 0);
+        assert_eq!(
+            batch.Anonymous.Constants.ShaderRegister,
+            slot::CONSTANT_BATCH
+        );
+
+        let textures: [u32; TABLE_TEXTURES] = [
+            slot::SRV_TEXTURE,
+            slot::SRV_MASK,
+            slot::SRV_CONTENT,
+            slot::SRV_HISTORY,
+            slot::SRV_PAGE,
+        ];
+        let effects: [u32; gpui::EFFECT_TEXTURE_SLOTS] =
+            std::array::from_fn(|i| slot::SRV_EFFECT_TEXTURES + i as u32);
+        for (root, expected) in [
+            (ROOT_TEXTURES, &textures[..]),
+            (ROOT_EFFECT_TEXTURES, &effects[..]),
+        ] {
+            let param = &params[root as usize];
+            assert_eq!(
+                param.ParameterType,
+                D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE
+            );
+            let table = param.Anonymous.DescriptorTable;
+            assert_ne!(table.NumDescriptorRanges, 0);
+            let ranges = std::slice::from_raw_parts(
+                table.pDescriptorRanges,
+                table.NumDescriptorRanges as usize,
+            );
+            let mut actual = Vec::new();
+            for range in ranges {
+                assert_eq!(range.RangeType, D3D12_DESCRIPTOR_RANGE_TYPE_SRV);
+                assert_eq!(range.RegisterSpace, 0);
+                assert_eq!(
+                    range.OffsetInDescriptorsFromTableStart as usize,
+                    actual.len()
+                );
+                actual.extend((0..range.NumDescriptors).map(|i| range.BaseShaderRegister + i));
+            }
+            assert_eq!(actual, expected);
+        }
+        let samplers =
+            std::slice::from_raw_parts(desc.pStaticSamplers, desc.NumStaticSamplers as usize);
+        for (register, address) in [
+            (slot::SAMPLER_ATLAS, D3D12_TEXTURE_ADDRESS_MODE_WRAP),
+            (slot::SAMPLER_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP),
+            (slot::SAMPLER_REPEAT, D3D12_TEXTURE_ADDRESS_MODE_WRAP),
+        ] {
+            let sampler = samplers
+                .iter()
+                .find(|s| s.ShaderRegister == register)
+                .context("missing static sampler")?;
+            assert_eq!(sampler.RegisterSpace, 0);
+            assert_eq!(
+                (sampler.AddressU, sampler.AddressV, sampler.AddressW),
+                (address, address, address)
+            );
+        }
+    }
+    Ok(())
+}
+
 fn modules() -> impl Iterator<Item = ShaderModule> {
     [
         ShaderModule::Quad,

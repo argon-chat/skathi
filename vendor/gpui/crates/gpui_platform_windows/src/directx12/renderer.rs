@@ -4912,11 +4912,7 @@ mod tests {
     #[ignore = "requires a D3D12 adapter and the renderer shader artifacts"]
     fn native_slang_quads() -> Result<()> {
         use gpui::RenderShaderVariant::{Dxbc, Dxil};
-        use gpui::shader_fixture::{
-            compare, frame, quads, report,
-            scene::{monochrome_sprites, shadows, solid_quads},
-            shader_set,
-        };
+        use gpui::shader_fixture::{Case, cases, frame, report, shader_set};
         let shaders = shader_set("d3d12")?;
         let size = frame();
         let width = size.width.0 as u32;
@@ -4927,26 +4923,17 @@ mod tests {
         if !dxil {
             eprintln!("D3D12: shader model 6.0 unavailable");
         }
-        let fixtures = [
-            (
-                ShaderModule::Quad,
-                vec![
-                    ("quads", quads(), false),
-                    ("corners", gpui::corner_shape_fixture::scene(), false),
-                    ("solid", solid_quads(), true),
-                ],
-            ),
-            (ShaderModule::Shadow, vec![("shadows", shadows(), false)]),
-            (
-                ShaderModule::MonochromeSprite,
-                vec![(
-                    "monochrome",
-                    monochrome_sprites(renderer.atlas.as_ref())?,
-                    false,
-                )],
-            ),
-        ];
-        for (module, scenes) in fixtures {
+        let fixtures = cases(renderer.atlas.as_ref())?;
+        for scenes in fixtures.chunk_by(|a, b| a.0.primitive() == b.0.primitive()) {
+            let (case, benchmark) = &scenes[0];
+            let name = case.label();
+            let module = match case {
+                Case::Quads | Case::Solid | Case::Corners => ShaderModule::Quad,
+                Case::Shadows => ShaderModule::Shadow,
+                Case::Underlines => ShaderModule::Underline,
+                Case::Monochrome => ShaderModule::MonochromeSprite,
+                Case::Polychrome => ShaderModule::PolychromeSprite,
+            };
             let mut reference: Vec<Vec<u8>> = Vec::new();
             for (label, variant) in [
                 ("reference", None),
@@ -4960,22 +4947,15 @@ mod tests {
                     .pipelines
                     .lock()
                     .measure_primitive(module, FORMAT, &shaders, variant)?;
-                let (name, benchmark, _) = &scenes[0];
                 report(&format!("D3D12 {label} {name} pipeline"), timings);
-                for (i, (name, scene, exact)) in scenes.iter().enumerate() {
+                for (i, (case, scene)) in scenes.iter().enumerate() {
                     let image =
                         renderer.render_to_image(scene, WindowBackgroundAppearance::Opaque)?;
                     if variant.is_none() {
                         reference.push(image.into_raw());
                     } else {
-                        let label = format!("D3D12 {label} {name}");
-                        compare(&label, &reference[i], image.as_raw(), width);
-                        if *exact {
-                            assert!(
-                                reference[i] == *image.as_raw(),
-                                "{label} must match exactly"
-                            );
-                        }
+                        let label = format!("D3D12 {label} {}", case.label());
+                        case.compare(&label, &reference[i], image.as_raw(), width);
                     }
                 }
                 if !gpu.is_software_emulated {

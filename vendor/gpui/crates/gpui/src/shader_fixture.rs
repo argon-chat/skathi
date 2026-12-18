@@ -88,42 +88,98 @@ pub fn quads() -> Scene {
     scene
 }
 
-pub fn compare(label: &str, reference: &[u8], candidate: &[u8], width: u32) {
-    assert_eq!(reference.len(), candidate.len());
-    assert_eq!(reference.len() % 4, 0);
-    assert!(reference.iter().any(|&v| v != 0 && v != 255));
-    let pixels = reference.len() / 4;
-    let mut changed = 0;
-    let mut over_one = 0;
-    let mut worst = (0, 0);
-    for (i, (a, b)) in reference
-        .chunks_exact(4)
-        .zip(candidate.chunks_exact(4))
-        .enumerate()
-    {
-        let delta = a.iter().zip(b).map(|(&a, &b)| a.abs_diff(b)).max().unwrap();
-        changed += usize::from(delta > 0);
-        over_one += usize::from(delta > 1);
-        if delta > worst.0 {
-            worst = (delta, i);
+#[derive(Clone, Copy)]
+pub enum Case {
+    Quads,
+    Corners,
+    Solid,
+    Shadows,
+    Underlines,
+    Monochrome,
+    Polychrome,
+}
+
+impl Case {
+    pub fn primitive(self) -> &'static str {
+        match self {
+            Self::Quads | Self::Corners | Self::Solid => "quad",
+            Self::Shadows => "shadow",
+            Self::Underlines => "underline",
+            Self::Monochrome => "monochrome_sprite",
+            Self::Polychrome => "polychrome_sprite",
         }
     }
-    let (delta, i) = worst;
-    let (x, y) = (i as u32 % width, i as u32 / width);
-    let passes = delta <= 2 && over_one <= pixels / 1000;
-    if !passes && std::env::var_os("SK_RENDER_FIXTURE_DIR").is_some() {
-        std::fs::write(generated("reference.rgba"), reference).unwrap();
-        std::fs::write(generated("candidate.rgba"), candidate).unwrap();
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Quads => "quads",
+            Self::Corners => "corners",
+            Self::Solid => "solid",
+            Self::Shadows => "shadows",
+            Self::Underlines => "underlines",
+            Self::Monochrome => "monochrome",
+            Self::Polychrome => "polychrome",
+        }
     }
-    eprintln!(
-        "{label}: {changed}/{pixels} pixels differ, {over_one} above 1/255, max channel delta {delta}/255"
-    );
-    assert!(
-        passes,
-        "{label}: ({x}, {y}) {:?} vs {:?}",
-        &reference[i * 4..][..4],
-        &candidate[i * 4..][..4]
-    );
+
+    pub fn timed(self) -> bool {
+        !matches!(self, Self::Solid | Self::Corners)
+    }
+
+    fn within_tolerance(self, max_delta: u8, over_one: usize, pixels: usize) -> bool {
+        match self {
+            Self::Solid => max_delta == 0,
+            _ => max_delta <= 2 && over_one <= pixels / 1000,
+        }
+    }
+
+    pub fn compare(self, label: &str, reference: &[u8], candidate: &[u8], width: u32) {
+        assert_eq!(reference.len(), candidate.len());
+        assert_eq!(reference.len() % 4, 0);
+        assert!(reference.iter().any(|&v| v != 0 && v != 255));
+        let pixels = reference.len() / 4;
+        let mut changed = 0;
+        let mut over_one = 0;
+        let mut worst = (0, 0);
+        for (i, (a, b)) in reference
+            .chunks_exact(4)
+            .zip(candidate.chunks_exact(4))
+            .enumerate()
+        {
+            let delta = a.iter().zip(b).map(|(&a, &b)| a.abs_diff(b)).max().unwrap();
+            changed += usize::from(delta > 0);
+            over_one += usize::from(delta > 1);
+            if delta > worst.0 {
+                worst = (delta, i);
+            }
+        }
+        let (delta, i) = worst;
+        let (x, y) = (i as u32 % width, i as u32 / width);
+        let passes = self.within_tolerance(delta, over_one, pixels);
+        if !passes && std::env::var_os("SK_RENDER_FIXTURE_DIR").is_some() {
+            std::fs::write(generated("reference.rgba"), reference).unwrap();
+            std::fs::write(generated("candidate.rgba"), candidate).unwrap();
+        }
+        eprintln!(
+            "{label}: {changed}/{pixels} pixels differ, {over_one} above 1/255, max channel delta {delta}/255"
+        );
+        assert!(
+            passes,
+            "{label}: ({x}, {y}) {:?} vs {:?}",
+            &reference[i * 4..][..4],
+            &candidate[i * 4..][..4]
+        );
+    }
+}
+
+#[test]
+fn solid_requires_exact_channels() {
+    assert!(Case::Solid.within_tolerance(0, 0, 1_000));
+    assert!(!Case::Solid.within_tolerance(1, 0, 1_000));
+    assert!(Case::Quads.within_tolerance(1, 0, 1_000));
+    assert!(Case::Quads.within_tolerance(2, 1, 1_000));
+    assert!(!Case::Quads.within_tolerance(2, 2, 1_000));
+    assert!(!Case::Quads.within_tolerance(3, 1, 1_000));
 }
 
 pub fn report(label: &str, mut ms: Vec<f64>) {
@@ -140,18 +196,14 @@ pub fn report(label: &str, mut ms: Vec<f64>) {
 
 pub mod scene;
 
-pub fn cases(
-    atlas: &dyn crate::PlatformAtlas,
-) -> anyhow::Result<[(&'static str, &'static str, Scene); 5]> {
+pub fn cases(atlas: &dyn crate::PlatformAtlas) -> anyhow::Result<[(Case, Scene); 7]> {
     Ok([
-        ("quad", "quads", quads()),
-        ("quad", "corners", crate::corner_shape_fixture::scene()),
-        ("quad", "solid", scene::solid_quads()),
-        ("shadow", "shadows", scene::shadows()),
-        (
-            "monochrome_sprite",
-            "monochrome",
-            scene::monochrome_sprites(atlas)?,
-        ),
+        (Case::Quads, quads()),
+        (Case::Corners, crate::corner_shape_fixture::scene()),
+        (Case::Solid, scene::solid_quads()),
+        (Case::Shadows, scene::shadows()),
+        (Case::Underlines, scene::underlines()),
+        (Case::Monochrome, scene::monochrome_sprites(atlas)?),
+        (Case::Polychrome, scene::polychrome_sprites(atlas)?),
     ])
 }

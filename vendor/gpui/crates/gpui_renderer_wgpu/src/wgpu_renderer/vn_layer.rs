@@ -7,6 +7,7 @@ use super::backdrop::{
     FrameTarget, TargetTexture, capture_validation, create_target_texture, effects_advisory,
     pipeline_layout, render_pipeline, shader_module,
 };
+use super::shader_bindings as slot;
 use super::{GroupDraw, InstanceBinding, VN_LAYER_SHADERS, WgpuRendererCore, continue_pass};
 use anyhow::Result;
 use gpui::{Scene, VN_PRERENDER_SETS, VnLayer, VnTextBackground, vn_layer_flags};
@@ -242,10 +243,10 @@ impl WgpuRendererCore {
         };
         let mut pass = continue_pass(encoder, &frame.view, "vn_layer_composite");
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.resources.globals_bind_group, &[]);
-        pass.set_bind_group(1, layers, &[]);
-        pass.set_bind_group(2, &texture, &[]);
-        pass.set_bind_group(3, &mask, &[]);
+        pass.set_bind_group(slot::GROUP_GLOBALS, &self.resources.globals_bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_INSTANCES, layers, &[]);
+        pass.set_bind_group(slot::GROUP_TEXTURES, &texture, &[]);
+        pass.set_bind_group(slot::GROUP_MASK, &mask, &[]);
         pass.draw(0..4, index as u32..index as u32 + 1);
     }
 
@@ -579,10 +580,10 @@ impl WgpuRendererCore {
             return;
         };
         pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &self.resources.globals_bind_group, &[]);
-        pass.set_bind_group(1, &layers.bind_group, &[]);
-        pass.set_bind_group(2, source, &[]);
-        pass.set_bind_group(3, source, &[]);
+        pass.set_bind_group(slot::GROUP_GLOBALS, &self.resources.globals_bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_INSTANCES, &layers.bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_TEXTURES, source, &[]);
+        pass.set_bind_group(slot::GROUP_MASK, source, &[]);
         pass.draw(0..4, index as u32..index as u32 + 1);
     }
 }

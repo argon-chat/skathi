@@ -10,7 +10,7 @@ import { rendererShaderRequest } from "./renderer-sources";
 const { path } = await resolveCompiler();
 const crates = join(import.meta.dir, "../vendor/gpui/crates");
 
-test("the checked-in Rust layout and both word decoders match HLSL and Metal reflection", async () => {
+test("the checked-in Rust layouts, binding slots and word decoders match HLSL and Metal reflection", async () => {
   const hash = await generateRendererLayout(true, path);
   const rust = readFileSync(join(crates, "gpui/src/scene/shader_layout.rs"), "utf8");
   expect(rust).toContain(`"${hash}"`);
@@ -97,6 +97,18 @@ test("a shader cannot silently bind a structured buffer to another D3D register"
   request.source = request.source.replace("register(t1)", "register(t9)");
   const json = await compile(request);
   await expect(verifyRendererReflection(path, "hlsl", json, "quad")).rejects.toThrow("D3dResource.Instances");
+});
+
+test("a WGSL instance buffer cannot move to another bind group", async () => {
+  const request = rendererShaderRequest("quad", "wgsl");
+  request.file["common.slang"] = request.file["common.slang"]!.replace(
+    "binding(0, 1)]] StructuredBuffer<uint> words",
+    "binding(0, 2)]] StructuredBuffer<uint> words",
+  );
+  const json = await compile(request);
+  await expect(verifyRendererReflection(path, "wgsl", json, "quad")).rejects.toThrow(
+    "WgpuGroup.Instances/WgpuInstance.Data",
+  );
 });
 
 test("Naga catches implicit std140 tail padding on the 24-byte frame uniform", async () => {

@@ -277,11 +277,11 @@ jobs:
         working-directory: vendor/gpui
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        # Two tests create HWNDs and two measure GPU time on hardware.
+        # Two tests create HWNDs and one requires GPU timestamps on hardware.
         run: >-
           cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
           directx12:: -- --include-ignored --test-threads=1 --nocapture
-          --skip native_live_resize --skip popup_renderers_share_pipelines --skip native_faded_cards_frame_cost --skip native_slang_quads
+          --skip native_live_resize --skip popup_renderers_share_pipelines --skip native_faded_cards_frame_cost
       - if: runner.os == 'macOS'
         name: macOS platform regressions
         working-directory: vendor/gpui
@@ -381,6 +381,12 @@ jobs:
           echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
           echo "SWAYSOCK=$(find "$XDG_RUNTIME_DIR" -type s -name 'sway-ipc.*.sock' -print -quit)" >> "$GITHUB_ENV"
           echo "SK_TEST_SWAY=1" >> "$GITHUB_ENV"
+      - if: matrix.target == 'x86_64-unknown-linux-gnu'
+        name: Compare renderer shaders on lavapipe
+        run: >-
+          cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+          -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
+          wgpu_renderer::tests::wgpu_slang_quads -- --exact --ignored --nocapture
       - if: runner.os == 'Linux'
         name: Isolate helper startup and host exit
         run: dbus-run-session -- cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.target }}
@@ -560,6 +566,11 @@ jobs:
           [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
+      - name: Compare renderer shaders on Vulkan 1.1
+        run: >-
+          cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+          -p skathi-gpui-wgpu --lib --target aarch64-unknown-linux-gnu
+          wgpu_renderer::tests::wgpu_slang_quads -- --exact --ignored --nocapture
       - name: Specs on the iot host
         id: iot_specs
         working-directory: packages/test

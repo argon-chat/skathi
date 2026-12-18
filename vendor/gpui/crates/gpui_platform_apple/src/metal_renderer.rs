@@ -2920,7 +2920,7 @@ mod tests {
     #[test]
     #[ignore = "requires a Metal adapter and the renderer shader artifacts"]
     fn metal_slang_quads() -> Result<()> {
-        use gpui::shader_fixture::{cases, compare, frame, report, shader_set};
+        use gpui::shader_fixture::{Case, cases, frame, report, shader_set};
         let shaders = shader_set("macos")?;
         let device = match MetalRenderer::create_device() {
             Ok(device) => device,
@@ -2931,7 +2931,9 @@ mod tests {
             Err(error) => return Err(error),
         };
         let mut renderer = MetalRenderer::new_internal(device, None, true, Default::default())?;
-        for (primitive, label, scene) in cases(renderer.sprite_atlas.as_ref())? {
+        for (case, scene) in cases(renderer.sprite_atlas.as_ref())? {
+            let primitive = case.primitive();
+            let label = case.label();
             let vertex = format!("{primitive}_vertex");
             let fragment = format!("{primitive}_fragment");
             let data = shaders
@@ -2941,7 +2943,7 @@ mod tests {
                 .device
                 .newLibraryWithData_error(&dispatch2::DispatchData::from_bytes(data))
                 .with_context(|| format!("loading the Slang {primitive} metallib"))?;
-            let timed = !matches!(label, "solid" | "corners");
+            let timed = case.timed();
             let mut reference: Option<Vec<u8>> = None;
             for (name, library) in [
                 ("reference", renderer.library.clone()),
@@ -2962,11 +2964,14 @@ mod tests {
                     if i > 0 {
                         times.push(start.elapsed().as_secs_f64() * 1e3);
                     }
-                    *match primitive {
-                        "quad" => &mut renderer.quads_pipeline_state,
-                        "shadow" => &mut renderer.shadows_pipeline_state,
-                        "monochrome_sprite" => &mut renderer.monochrome_sprites_pipeline_state,
-                        _ => unreachable!(),
+                    *match case {
+                        Case::Quads | Case::Solid | Case::Corners => {
+                            &mut renderer.quads_pipeline_state
+                        }
+                        Case::Shadows => &mut renderer.shadows_pipeline_state,
+                        Case::Underlines => &mut renderer.underlines_pipeline_state,
+                        Case::Monochrome => &mut renderer.monochrome_sprites_pipeline_state,
+                        Case::Polychrome => &mut renderer.polychrome_sprites_pipeline_state,
                     } = state;
                 }
                 let key = format!("Metal {label} {name}");
@@ -2985,10 +2990,7 @@ mod tests {
                     report(&format!("{key} GPU"), times);
                 }
                 if let Some(expected) = &reference {
-                    compare(&key, expected, image.as_raw(), image.width());
-                    if label == "solid" {
-                        assert!(expected == image.as_raw(), "{key}: solid fills differ");
-                    }
+                    case.compare(&key, expected, image.as_raw(), image.width());
                 } else {
                     reference = Some(image.into_raw());
                 }

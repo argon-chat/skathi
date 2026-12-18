@@ -428,6 +428,20 @@ function metalBindings(slots: Slots): string {
   return lines.join("\n");
 }
 
+function rustBindings(slots: Slots, groups: Record<string, string>): string {
+  const lines = [generated];
+  for (const [group, prefix] of Object.entries(groups)) {
+    const fields = Object.entries(slots).filter(([name]) => name.startsWith(group + "."));
+    if (!fields.length) throw new Error(`Missing binding group ${group} in layout.slang`);
+    for (const [name, index] of fields) {
+      const field = name.slice(group.length + 1).replace(/([A-Z])([A-Z][a-z])/g, "$1_$2");
+      lines.push(`pub(super) const ${prefix}_${snake(field).toUpperCase()}: u32 = ${index};`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
 export async function generateRendererLayout(check: boolean, compiler: string): Promise<string> {
   const { records, slots } = await reflectRendererLayout(compiler);
   const layoutHash = createHash("sha256").update(JSON.stringify({ records, slots })).digest("hex");
@@ -437,6 +451,20 @@ export async function generateRendererLayout(check: boolean, compiler: string): 
     { path: join(shaderDir, "records.slang"), content: slang(instances) },
     { path: join(gpui, "gpui/src/scene/shader_layout.rs"), content: rust(records, layoutHash) },
     { path: join(gpui, "gpui_platform_apple/src/metal_renderer/shader_bindings.rs"), content: metalBindings(slots) },
+    {
+      path: join(gpui, "gpui_platform_windows/src/directx12/pipelines/shader_bindings.rs"),
+      content: rustBindings(slots, { D3dConstant: "CONSTANT", D3dResource: "SRV", NativeSampler: "SAMPLER" }),
+    },
+    {
+      path: join(gpui, "gpui_renderer_wgpu/src/wgpu_renderer/shader_bindings.rs"),
+      content: rustBindings(slots, {
+        WgpuGroup: "GROUP",
+        WgpuFrame: "FRAME",
+        WgpuInstance: "INSTANCE",
+        WgpuTexture: "TEXTURE",
+        WgpuOutput: "OUTPUT",
+      }),
+    },
     { path: join(gpui, "gpui_renderer_wgpu/src/shaders_decode.wgsl"), content: wgsl(instances) },
   ];
   for (const { path, content } of outputs) {

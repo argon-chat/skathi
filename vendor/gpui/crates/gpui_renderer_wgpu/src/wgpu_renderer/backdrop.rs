@@ -2,6 +2,7 @@
 //! DirectX renderer: the same Dual-Kawase pyramid, the same grouping, the same
 //! effect pipeline table.
 
+use super::shader_bindings as slot;
 use super::{
     BACKDROP_SHADERS, BLUR_SHADERS, EFFECT_VERTEX_SHADER, GroupDraw, InstanceBinding,
     WgpuBindGroupLayouts, WgpuRendererCore,
@@ -369,7 +370,7 @@ impl WgpuRendererCore {
             ..Default::default()
         });
         pass.set_pipeline(&state.frame_copy);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_GLOBALS, &bind_group, &[]);
         pass.draw(0..4, 0..1);
     }
 
@@ -473,9 +474,9 @@ impl WgpuRendererCore {
                 .context("backdrop pipelines missing")?;
             let mut pass = super::continue_pass(encoder, &frame.view, "backdrop_blur_composite");
             pass.set_pipeline(&state.blur_rect);
-            pass.set_bind_group(0, &self.resources.globals_bind_group, &[]);
-            pass.set_bind_group(1, &instances.bind_group, &[]);
-            pass.set_bind_group(2, &textures, &[]);
+            pass.set_bind_group(slot::GROUP_GLOBALS, &self.resources.globals_bind_group, &[]);
+            pass.set_bind_group(slot::GROUP_INSTANCES, &instances.bind_group, &[]);
+            pass.set_bind_group(slot::GROUP_TEXTURES, &textures, &[]);
             pass.draw(0..4, instance_range(instances, start, group));
         }
         Ok(())
@@ -524,8 +525,8 @@ impl WgpuRendererCore {
             return;
         };
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &state.effect_globals_bind_group, &[]);
-        pass.set_bind_group(1, &instances.bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_GLOBALS, &state.effect_globals_bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_INSTANCES, &instances.bind_group, &[]);
         if let Some(colors) = colors {
             pass.set_bind_group(3, &colors.bind_group, &[]);
         }
@@ -533,9 +534,9 @@ impl WgpuRendererCore {
             Some(_) => {
                 let textures =
                     state.effect_textures(&self.resources.device, [None; 3], [None, None], images);
-                pass.set_bind_group(2, &textures, &[]);
+                pass.set_bind_group(slot::GROUP_TEXTURES, &textures, &[]);
             }
-            None => pass.set_bind_group(2, &state.placeholder_textures, &[]),
+            None => pass.set_bind_group(slot::GROUP_TEXTURES, &state.placeholder_textures, &[]),
         }
         pass.draw(
             0..4,
@@ -571,9 +572,9 @@ impl WgpuRendererCore {
             let pipeline = state.effect(effect_id).context("effect pipeline missing")?;
             let mut pass = super::continue_pass(encoder, &frame.view, "backdrop_effect_composite");
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &state.effect_globals_bind_group, &[]);
-            pass.set_bind_group(1, &instances.bind_group, &[]);
-            pass.set_bind_group(2, &textures, &[]);
+            pass.set_bind_group(slot::GROUP_GLOBALS, &state.effect_globals_bind_group, &[]);
+            pass.set_bind_group(slot::GROUP_INSTANCES, &instances.bind_group, &[]);
+            pass.set_bind_group(slot::GROUP_TEXTURES, &textures, &[]);
             if let Some(colors) = draw
                 .instances
                 .effect_colors
@@ -702,8 +703,8 @@ impl WgpuRendererCore {
                     (region.bottom - region.top) as u32,
                 );
                 pass.set_pipeline(&state.vn_underlay);
-                pass.set_bind_group(0, &resources.globals_bind_group, &[]);
-                pass.set_bind_group(1, &instances.bind_group, &[]);
+                pass.set_bind_group(slot::GROUP_GLOBALS, &resources.globals_bind_group, &[]);
+                pass.set_bind_group(slot::GROUP_INSTANCES, &instances.bind_group, &[]);
                 for picture in &pictures {
                     let Some(atlas) = resources
                         .atlas_texture_bind_groups
@@ -711,7 +712,7 @@ impl WgpuRendererCore {
                     else {
                         continue;
                     };
-                    pass.set_bind_group(2, &atlas.bind_group, &[]);
+                    pass.set_bind_group(slot::GROUP_TEXTURES, &atlas.bind_group, &[]);
                     let instance = instances.first_instance + picture.order;
                     pass.draw(0..4, instance..instance + 1);
                     draw.scene.vn_drew_underlay(picture);
@@ -760,7 +761,7 @@ impl WgpuRendererCore {
                 (rect.bottom - rect.top) as u32,
             );
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_bind_group(slot::GROUP_GLOBALS, &bind_group, &[]);
             pass.draw(0..4, 0..1);
         };
 
@@ -852,11 +853,11 @@ fn source_bind_group(
         layout,
         entries: &[
             wgpu::BindGroupEntry {
-                binding: 0,
+                binding: slot::TEXTURE_SOURCE,
                 resource: wgpu::BindingResource::TextureView(source),
             },
             wgpu::BindGroupEntry {
-                binding: 1,
+                binding: slot::TEXTURE_SAMPLER,
                 resource: wgpu::BindingResource::Sampler(&state.clamp_sampler),
             },
         ],
@@ -982,9 +983,9 @@ impl WgpuBackdrop {
         let textures_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("backdrop_textures_layout"),
             entries: &[
-                texture_entry(0),
+                texture_entry(slot::TEXTURE_SOURCE),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 1,
+                    binding: slot::TEXTURE_SAMPLER,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
@@ -994,9 +995,9 @@ impl WgpuBackdrop {
                 texture_entry(4),
                 texture_entry(5),
                 texture_entry(6),
-                texture_entry(7),
+                texture_entry(slot::TEXTURE_CONTENT),
                 texture_entry(8),
-                texture_entry(10),
+                texture_entry(slot::TEXTURE_PAGE),
                 wgpu::BindGroupLayoutEntry {
                     binding: 9,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1010,7 +1011,7 @@ impl WgpuBackdrop {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("effect_globals_layout"),
                 entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
+                    binding: slot::FRAME_GLOBALS,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
@@ -1030,7 +1031,7 @@ impl WgpuBackdrop {
             label: Some("effect_globals"),
             layout: &effect_globals_layout,
             entries: &[wgpu::BindGroupEntry {
-                binding: 0,
+                binding: slot::FRAME_GLOBALS,
                 resource: effect_globals_buffer.as_entire_binding(),
             }],
         });
@@ -1492,17 +1493,17 @@ fn textures_bind_group(
         label: Some("effect_textures"),
         layout,
         entries: &[
-            texture(0, blurred),
-            sampler(1, clamp),
+            texture(slot::TEXTURE_SOURCE, blurred),
+            sampler(slot::TEXTURE_SAMPLER, clamp),
             texture(2, snapshot),
             texture(3, image0),
             texture(4, image1),
             texture(5, image2),
             texture(6, image3),
-            texture(7, content),
+            texture(slot::TEXTURE_CONTENT, content),
             texture(8, history),
             sampler(9, repeat),
-            texture(10, page),
+            texture(slot::TEXTURE_PAGE, page),
         ],
     })
 }

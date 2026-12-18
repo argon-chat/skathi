@@ -5,6 +5,7 @@
 use super::backdrop::{
     BackdropState, FrameTarget, HISTORY_FORMAT, create_target_texture, effects_advisory,
 };
+use super::shader_bindings as slot;
 use super::vn_layer::MAX_DEPTH;
 use super::{GroupDraw, WgpuRendererCore, continue_pass};
 use anyhow::{Context as _, Result};
@@ -196,9 +197,9 @@ impl WgpuRendererCore {
                     ..Default::default()
                 });
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &state.effect_globals_bind_group, &[]);
-                pass.set_bind_group(1, &instances.bind_group, &[]);
-                pass.set_bind_group(2, &textures, &[]);
+                pass.set_bind_group(slot::GROUP_GLOBALS, &state.effect_globals_bind_group, &[]);
+                pass.set_bind_group(slot::GROUP_INSTANCES, &instances.bind_group, &[]);
+                pass.set_bind_group(slot::GROUP_TEXTURES, &textures, &[]);
                 if let Some(colors) = colors {
                     pass.set_bind_group(3, &colors.bind_group, &[]);
                 }
@@ -231,9 +232,9 @@ impl WgpuRendererCore {
                 let pipeline = state.effect(effect_id).context("effect pipeline missing")?;
                 let mut pass = continue_pass(encoder, &frame.view, "vn_effect_backdrop");
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &state.effect_globals_bind_group, &[]);
-                pass.set_bind_group(1, &instances.bind_group, &[]);
-                pass.set_bind_group(2, &textures, &[]);
+                pass.set_bind_group(slot::GROUP_GLOBALS, &state.effect_globals_bind_group, &[]);
+                pass.set_bind_group(slot::GROUP_INSTANCES, &instances.bind_group, &[]);
+                pass.set_bind_group(slot::GROUP_TEXTURES, &textures, &[]);
                 if let Some(colors) = colors {
                     pass.set_bind_group(3, &colors.bind_group, &[]);
                 }
@@ -246,9 +247,9 @@ impl WgpuRendererCore {
                     state.effect_textures(&self.resources.device, [None; 3], layer, images);
                 let mut pass = continue_pass(encoder, &frame.view, "vn_effect_composite");
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &state.effect_globals_bind_group, &[]);
-                pass.set_bind_group(1, &instances.bind_group, &[]);
-                pass.set_bind_group(2, &textures, &[]);
+                pass.set_bind_group(slot::GROUP_GLOBALS, &state.effect_globals_bind_group, &[]);
+                pass.set_bind_group(slot::GROUP_INSTANCES, &instances.bind_group, &[]);
+                pass.set_bind_group(slot::GROUP_TEXTURES, &textures, &[]);
                 if let Some(colors) = colors {
                     pass.set_bind_group(3, &colors.bind_group, &[]);
                 }

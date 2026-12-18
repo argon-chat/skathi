@@ -3,6 +3,7 @@ use super::backdrop::{
     TargetTexture, capture_validation, create_target_texture, pipeline_layout, render_pipeline,
     shader_module,
 };
+use super::shader_bindings as slot;
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use gpui::HdrOutput;
@@ -52,7 +53,7 @@ impl HdrState {
             label: Some("hdr_output_layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
-                    binding: 0,
+                    binding: slot::OUTPUT_PARAMS,
                     visibility: fragment,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
@@ -62,7 +63,7 @@ impl HdrState {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 1,
+                    binding: slot::OUTPUT_SCENE,
                     visibility: fragment,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
@@ -187,11 +188,11 @@ impl WgpuRendererCore {
             layout: &state.layout,
             entries: &[
                 wgpu::BindGroupEntry {
-                    binding: 0,
+                    binding: slot::OUTPUT_PARAMS,
                     resource: state.params.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 1,
+                    binding: slot::OUTPUT_SCENE,
                     resource: wgpu::BindingResource::TextureView(scene),
                 },
             ],
@@ -211,7 +212,7 @@ impl WgpuRendererCore {
             ..Default::default()
         });
         pass.set_pipeline(&state.pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_GLOBALS, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
 }

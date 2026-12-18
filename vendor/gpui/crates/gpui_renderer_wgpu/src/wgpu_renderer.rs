@@ -1,8 +1,10 @@
 mod backdrop;
 mod hdr;
+mod shader_bindings;
 mod vn_effect;
 mod vn_layer;
 
+use self::shader_bindings as slot;
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -239,6 +241,14 @@ struct WgpuBindGroupLayouts {
     texture: wgpu::BindGroupLayout,
     surfaces: wgpu::BindGroupLayout,
 }
+
+// Pipeline layout slices use the group number as the array index.
+const _: () = {
+    assert!(slot::GROUP_GLOBALS == 0);
+    assert!(slot::GROUP_INSTANCES == slot::GROUP_GLOBALS + 1);
+    assert!(slot::GROUP_TEXTURES == slot::GROUP_INSTANCES + 1);
+    assert!(slot::GROUP_MASK == slot::GROUP_TEXTURES + 1);
+};
 
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
 pub type GpuContext = Rc<RefCell<Option<WgpuContext>>>;
@@ -671,7 +681,7 @@ impl WgpuRendererCore {
                 label: Some("globals_layout"),
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
-                        binding: 0,
+                        binding: slot::FRAME_GLOBALS,
                         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
@@ -683,7 +693,7 @@ impl WgpuRendererCore {
                         count: None,
                     },
                     wgpu::BindGroupLayoutEntry {
-                        binding: 1,
+                        binding: slot::FRAME_GAMMA,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
@@ -698,7 +708,7 @@ impl WgpuRendererCore {
             });
 
         let instance_data_entry = wgpu::BindGroupLayoutEntry {
-            binding: 0,
+            binding: slot::INSTANCE_DATA,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: if uses_texture_instance_data {
                 wgpu::BindingType::Texture {
@@ -725,7 +735,7 @@ impl WgpuRendererCore {
             label: Some("texture_layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
-                    binding: 0,
+                    binding: slot::TEXTURE_SOURCE,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -735,7 +745,7 @@ impl WgpuRendererCore {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 1,
+                    binding: slot::TEXTURE_SAMPLER,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
@@ -747,7 +757,7 @@ impl WgpuRendererCore {
             label: Some("surfaces_layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
-                    binding: 0,
+                    binding: slot::INSTANCE_DATA,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
@@ -759,7 +769,7 @@ impl WgpuRendererCore {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 1,
+                    binding: slot::INSTANCE_Y_TEXTURE,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -769,7 +779,7 @@ impl WgpuRendererCore {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 2,
+                    binding: slot::INSTANCE_CB_CR_TEXTURE,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -779,7 +789,7 @@ impl WgpuRendererCore {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 3,
+                    binding: slot::INSTANCE_SAMPLER,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
@@ -1344,7 +1354,7 @@ impl WgpuRendererCore {
             layout: &bind_group_layouts.globals,
             entries: &[
                 wgpu::BindGroupEntry {
-                    binding: 0,
+                    binding: slot::FRAME_GLOBALS,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: &globals_buffer,
                         offset: 0,
@@ -1352,7 +1362,7 @@ impl WgpuRendererCore {
                     }),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 1,
+                    binding: slot::FRAME_GAMMA,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: &globals_buffer,
                         offset: gamma_offset,
@@ -1729,8 +1739,12 @@ impl WgpuRendererCore {
                 if !tiles.is_empty() {
                     let resources = self.resources();
                     pass.set_pipeline(&resources.pipelines.path_tiles);
-                    pass.set_bind_group(0, &resources.globals_bind_group, &[]);
-                    pass.set_bind_group(1, &instance_bindings.path_tiles.bind_group, &[]);
+                    pass.set_bind_group(slot::GROUP_GLOBALS, &resources.globals_bind_group, &[]);
+                    pass.set_bind_group(
+                        slot::GROUP_INSTANCES,
+                        &instance_bindings.path_tiles.bind_group,
+                        &[],
+                    );
                     pass.draw(0..4, tiles);
                 }
             }
@@ -1859,11 +1873,11 @@ impl WgpuRendererCore {
                 layout: &resources.bind_group_layouts.texture,
                 entries: &[
                     wgpu::BindGroupEntry {
-                        binding: 0,
+                        binding: slot::TEXTURE_SOURCE,
                         resource: wgpu::BindingResource::TextureView(texture_view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 1,
+                        binding: slot::TEXTURE_SAMPLER,
                         resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
                     },
                 ],
@@ -1932,8 +1946,12 @@ impl WgpuRendererCore {
             return;
         }
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
-        pass.set_bind_group(1, &instances.bind_group, &[]);
+        pass.set_bind_group(
+            slot::GROUP_GLOBALS,
+            &self.resources().globals_bind_group,
+            &[],
+        );
+        pass.set_bind_group(slot::GROUP_INSTANCES, &instances.bind_group, &[]);
         pass.draw(
             0..4,
             instances.first_instance + range.start..instances.first_instance + range.end,
@@ -1958,9 +1976,9 @@ impl WgpuRendererCore {
             return Ok(());
         };
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &resources.globals_bind_group, &[]);
-        pass.set_bind_group(1, &sprite_instances.bind_group, &[]);
-        pass.set_bind_group(2, &texture.bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_GLOBALS, &resources.globals_bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_INSTANCES, &sprite_instances.bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_TEXTURES, &texture.bind_group, &[]);
         pass.draw(
             0..4,
             sprite_instances.first_instance + range.start
@@ -2072,7 +2090,7 @@ impl WgpuRendererCore {
                 label: Some(label),
                 layout: &resources.bind_group_layouts.instances,
                 entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
+                    binding: slot::INSTANCE_DATA,
                     resource: match &resources.instance_data {
                         InstanceData::Storage(buffer) => {
                             wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -3112,11 +3130,15 @@ mod tests {
     #[ignore = "requires a wgpu adapter and the renderer shader artifacts"]
     fn wgpu_slang_quads() -> anyhow::Result<()> {
         use gpui::PlatformHeadlessRenderer;
-        use gpui::shader_fixture::{cases, compare, frame, report, shader_set};
+        use gpui::shader_fixture::{Case, cases, frame, report, shader_set};
         let shaders = shader_set("wgpu")?;
         let size = frame();
         let mut r = WgpuHeadlessRenderer::new()?;
         eprintln!("wgpu: {:?}", r.core.adapter_info);
+        if cfg!(target_os = "linux") && std::env::var_os("CI").is_some() {
+            assert_eq!(r.core.adapter_info.backend, wgpu::Backend::Vulkan);
+        }
+        let hardware = r.core.adapter_info.device_type != wgpu::DeviceType::Cpu;
         let scenes = cases(r.core.atlas.as_ref())?;
         for (texture, variant, source) in [
             (false, "storage", STORAGE_BUFFER_SHADERS),
@@ -3134,9 +3156,14 @@ mod tests {
                     texture,
                 );
             }
-            for (primitive, label, scene) in &scenes {
-                let textured = *primitive == "monochrome_sprite";
-                let legacy = if textured { "mono_sprite" } else { *primitive };
+            for (case, scene) in &scenes {
+                let primitive = case.primitive();
+                let label = case.label();
+                let (legacy, textured) = match case {
+                    Case::Monochrome => ("mono_sprite", true),
+                    Case::Polychrome => ("poly_sprite", true),
+                    _ => (primitive, false),
+                };
                 let vertex = format!("{primitive}_vertex");
                 let fragment = format!("{primitive}_fragment");
                 let candidate = shaders
@@ -3159,7 +3186,7 @@ mod tests {
                         label: Some(variant),
                         source: wgpu::ShaderSource::Wgsl(code.into()),
                     });
-                    let timed = !matches!(*label, "solid" | "corners");
+                    let timed = hardware && case.timed();
                     let mut times = Vec::new();
                     for i in 0..if timed { 21 } else { 1 } {
                         let start = std::time::Instant::now();
@@ -3182,11 +3209,12 @@ mod tests {
                             times.push(start.elapsed().as_secs_f64() * 1e3);
                         }
                         let pipelines = &mut resources.pipelines;
-                        *match *primitive {
-                            "quad" => &mut pipelines.quads,
-                            "shadow" => &mut pipelines.shadows,
-                            "monochrome_sprite" => &mut pipelines.mono_sprites,
-                            _ => unreachable!(),
+                        *match case {
+                            Case::Quads | Case::Solid | Case::Corners => &mut pipelines.quads,
+                            Case::Shadows => &mut pipelines.shadows,
+                            Case::Underlines => &mut pipelines.underlines,
+                            Case::Monochrome => &mut pipelines.mono_sprites,
+                            Case::Polychrome => &mut pipelines.poly_sprites,
                         } = pipeline;
                     }
                     let image = r.render_scene_to_image(scene, size)?;
@@ -3208,10 +3236,7 @@ mod tests {
                         }
                     }
                     if let Some(expected) = &reference {
-                        compare(&key, expected, image.as_raw(), size.width.0 as u32);
-                        if *label == "solid" {
-                            assert!(expected == image.as_raw(), "{key}: solid fills differ");
-                        }
+                        case.compare(&key, expected, image.as_raw(), size.width.0 as u32);
                     } else {
                         reference = Some(image.into_raw());
                     }
@@ -3474,6 +3499,57 @@ mod tests {
             include_str!("hdr_output.wgsl"),
             naga::valid::Capabilities::empty(),
         );
+    }
+
+    #[test]
+    fn shader_binding_slots_match_wgsl() {
+        use slot::*;
+        use std::collections::BTreeSet;
+
+        let expected = [
+            ("globals", GROUP_GLOBALS, FRAME_GLOBALS),
+            ("effect_globals", GROUP_GLOBALS, FRAME_GLOBALS),
+            ("gamma_params", GROUP_GLOBALS, FRAME_GAMMA),
+            ("b_instances", GROUP_INSTANCES, INSTANCE_DATA),
+            ("t_instances", GROUP_INSTANCES, INSTANCE_DATA),
+            ("effect_quads", GROUP_INSTANCES, INSTANCE_DATA),
+            ("surface_locals", GROUP_INSTANCES, INSTANCE_DATA),
+            ("t_y", GROUP_INSTANCES, INSTANCE_Y_TEXTURE),
+            ("t_cb_cr", GROUP_INSTANCES, INSTANCE_CB_CR_TEXTURE),
+            ("s_surface", GROUP_INSTANCES, INSTANCE_SAMPLER),
+            ("t_sprite", GROUP_TEXTURES, TEXTURE_SOURCE),
+            ("s_sprite", GROUP_TEXTURES, TEXTURE_SAMPLER),
+            ("t_backdrop_page", GROUP_TEXTURES, TEXTURE_PAGE),
+            ("effect_sampler", GROUP_TEXTURES, TEXTURE_SAMPLER),
+            ("effect_content", GROUP_TEXTURES, TEXTURE_CONTENT),
+            ("t_vn_mask", GROUP_MASK, TEXTURE_SOURCE),
+            ("t_source", GROUP_GLOBALS, TEXTURE_SOURCE),
+            ("s_clamp", GROUP_GLOBALS, TEXTURE_SAMPLER),
+            ("params", GROUP_GLOBALS, OUTPUT_PARAMS),
+            ("hdr_scene", GROUP_GLOBALS, OUTPUT_SCENE),
+        ]
+        .map(|(name, group, binding)| (name.to_owned(), group, binding));
+        let mut actual = BTreeSet::new();
+        for source in [
+            STORAGE_BUFFER_SHADERS,
+            WEBGL_SHADERS,
+            SUBPIXEL_STORAGE_BUFFER_SHADERS,
+            SUBPIXEL_WEBGL_SHADERS,
+            BACKDROP_SHADERS,
+            VN_LAYER_SHADERS,
+            BLUR_SHADERS,
+            EFFECT_VERTEX_SHADER,
+            include_str!("hdr_output.wgsl"),
+        ] {
+            let module = naga::front::wgsl::parse_str(source).expect("shader should parse");
+            for (_, variable) in module.global_variables.iter() {
+                if let Some(binding) = variable.binding {
+                    let name = variable.name.clone().expect("named shader resource");
+                    actual.insert((name, binding.group, binding.binding));
+                }
+            }
+        }
+        assert_eq!(actual, BTreeSet::from(expected));
     }
 
     fn validate_wgsl(source: &str, capabilities: naga::valid::Capabilities) {
