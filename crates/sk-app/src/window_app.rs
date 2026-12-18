@@ -735,6 +735,15 @@ mod tests {
             });
             let set = "__SK_WINDOW__.appWindow.setFinalColorParams";
             let start = super::super::PENDING.with(|p| p.borrow().len());
+            let assert_rejected = |bad: &str| {
+                let threw = eval(&format!(
+                    "(() => {{
+                        const args = [{bad}];
+                        try {{ {set}(...args); return false; }} catch (e) {{ return e instanceof TypeError; }}
+                    }})()"
+                ));
+                assert_eq!(threw, "true", "{bad}");
+            };
             for bad in [
                 "",
                 "null",
@@ -742,13 +751,23 @@ mod tests {
                 "new Uint32Array(16)",
                 "new Float32Array(15)",
                 "new Float32Array(17)",
+                "new Float32Array(new ArrayBuffer(64, { maxByteLength: 128 }), 0, 16)",
+                "(() => { const a = new Float32Array(16); a.buffer.transfer(); return a; })()",
                 "new Float32Array(16), 1.5",
                 "new Float32Array(16), -1",
+                "new Float32Array(16), 0",
+                "new Float32Array(16), NaN",
+                "new Float32Array(16), 2 ** 53",
             ] {
-                let threw = eval(&format!(
-                    "(() => {{ try {{ {set}({bad}); return false; }} catch (e) {{ return e instanceof TypeError; }} }})()"
-                ));
-                assert_eq!(threw, "true", "{bad}");
+                assert_rejected(bad);
+            }
+            if eval("typeof SharedArrayBuffer") == "function" {
+                assert_rejected("new Float32Array(new SharedArrayBuffer(64))");
+            } else if eval("typeof WebAssembly") == "object" {
+                // JavaScriptCore can expose shared Wasm memory without the global constructor.
+                assert_rejected(
+                    "new Float32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer, 0, 16)",
+                );
             }
             eval(&format!(
                 "(() => {{

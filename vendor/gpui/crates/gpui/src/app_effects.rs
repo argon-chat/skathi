@@ -965,15 +965,52 @@ mod tests {
 
     static RELOAD: Mutex<()> = Mutex::new(());
 
+    fn test_final_color_shaders() -> Arc<FinalColorShaders> {
+        Arc::new(FinalColorShaders {
+            wgsl: "".into(),
+            dxil: None,
+            dxbc: None,
+            metallib: None,
+        })
+    }
+
+    #[gpui::test]
+    fn final_color_includes_focus_listener_updates_in_the_same_frame(
+        cx: &mut crate::TestAppContext,
+    ) {
+        let _reload = RELOAD.lock();
+        let previous = app_effects();
+        reload_app_effects(AppEffects {
+            origin: "test".into(),
+            manifest: String::new(),
+            effects: Vec::new(),
+            final_color: Some(test_final_color_shaders()),
+        });
+        let params = cx.add_empty_window().update(|window, cx| {
+            let (_subscription, activate) = window.new_focus_listener(Box::new(|_, window, _| {
+                window.set_final_color_params([0.75; 16]);
+                true
+            }));
+            activate();
+            window.set_assume_active(true);
+            window.draw(cx).clear(cx);
+            window
+                .rendered_frame
+                .scene
+                .final_color
+                .as_ref()
+                .unwrap()
+                .params
+        });
+        INSTALLED.lock().effects = previous;
+        GENERATION.fetch_add(1, Ordering::Release);
+        assert_eq!(params, [0.75; 16]);
+    }
+
     #[test]
     fn final_color_uniforms_match_the_reflected_shader_layout() {
         let hook = FinalColor {
-            shaders: Arc::new(FinalColorShaders {
-                wgsl: "".into(),
-                dxil: None,
-                dxbc: None,
-                metallib: None,
-            }),
+            shaders: test_final_color_shaders(),
             scale_factor: 1.5,
             time: 12.25,
             params: std::array::from_fn(|i| i as f32 + 0.5),

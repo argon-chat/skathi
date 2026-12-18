@@ -292,6 +292,10 @@ impl WindowInvalidator {
         self.inner.borrow().draw_phase == DrawPhase::None
     }
 
+    fn dispatching_focus(&self) -> bool {
+        self.inner.borrow().draw_phase == DrawPhase::Focus
+    }
+
     /// vue-native fork: whether the window is in its paint phase.
     pub fn is_painting(&self) -> bool {
         self.inner.borrow().draw_phase == DrawPhase::Paint
@@ -5312,7 +5316,14 @@ impl Window {
     /// Copies the four float4 parameters for this window's finalColor pass and requests a frame.
     pub fn set_final_color_params(&mut self, params: [f32; 16]) {
         self.final_color.params = params;
-        self.refresh();
+        // Focus listeners run after the scene swap, while refresh is suppressed and before present.
+        if self.invalidator.dispatching_focus()
+            && let Some(hook) = &mut self.rendered_frame.scene.final_color
+        {
+            hook.params = params;
+        } else {
+            self.refresh();
+        }
     }
 
     /// vue-native fork: while the window draws HDR, the display's current headroom in units of SDR
