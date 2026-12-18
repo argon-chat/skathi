@@ -77,6 +77,13 @@ float4 surface_weights(float t, bool cubic) {
                         t + 4.0*t2 - 3.0*t3, -t2 + t3);
 }
 
+#if defined(SK_WGPU)
+// WGSL drops the unroll hint. Constant sample indices remove branches in the 4x4 filter.
+#define SK_SURFACE_UNROLL [ForceUnroll]
+#else
+#define SK_SURFACE_UNROLL [unroll]
+#endif
+
 // Filter associated colours, limiting overshoot to the four enclosing texels.
 float4 sample_surface(float2 uv, AtlasTile tile, uint mode) {
     int2 lo = tile.bounds.origin;
@@ -93,8 +100,8 @@ float4 sample_surface(float2 uv, AtlasTile tile, uint mode) {
     float4 sum = 0.0;
     float4 bilinear = 0.0;
     float4 low = 65504.0, high = -65504.0;
-    [unroll] for (int y = 0; y < 4; ++y) {
-        [unroll] for (int x = 0; x < 4; ++x) {
+    SK_SURFACE_UNROLL for (int y = 0; y < 4; ++y) {
+        SK_SURFACE_UNROLL for (int x = 0; x < 4; ++x) {
             int2 coord = clamp(base + int2(x - 1, y - 1), lo, hi);
             float4 c = atlas_texture.Load(int3(coord, 0));
             float4 associated = float4(c.rgb * c.a, c.a);

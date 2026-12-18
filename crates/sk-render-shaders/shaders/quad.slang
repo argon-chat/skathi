@@ -57,7 +57,13 @@ QuadVarying quad_vertex(VertexIndices indices
     QuadVarying output;
     output.quad_id = quad_id;
     output.local_position = unit * bounds.size + bounds.origin;
+#if defined(SK_WGPU)
+    // Separate dot products change rasterization at rotated edges on OpenGL.
+    float2x2 rotation = float2x2(quad.transformation.rotation_scale[0], quad.transformation.rotation_scale[1]);
+    float2 position = mul(output.local_position, transpose(rotation)) + quad.transformation.translation;
+#else
     float2 position = transform_position(output.local_position, quad.transformation);
+#endif
     output.position = device_position(position);
     output.border_color = hsla_to_rgba(quad.border_color);
     output.background_solid = hsla_to_rgba(quad.background.solid);

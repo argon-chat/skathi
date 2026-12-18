@@ -112,9 +112,10 @@ export async function compile(
     if (target === "d3d12") {
       if (backend !== "hlsl") continue;
       const formats = process.platform === "win32" ? (["dxbc", "dxil"] as const) : (["dxil"] as const);
+      const request = await rendererShaderRequest(compiler, primitive, "hlsl");
       for (const entry of names) {
-        const request = { ...rendererShaderRequest(primitive, "hlsl"), target: formats, entry: [entry] };
-        const { ok, json, diagnostics } = await runCompiler(compiler, ["--request", "-"], JSON.stringify(request));
+        const stage = { ...request, target: formats, entry: [entry] };
+        const { ok, json, diagnostics } = await runCompiler(compiler, ["--request", "-"], JSON.stringify(stage));
         for (const variant of formats) {
           const encoded = json[variant];
           if (!ok || typeof encoded !== "string") {
@@ -186,7 +187,7 @@ async function inputs(check: boolean, out: string | undefined) {
   if (!out) requiredEntries(check);
   const dumpDir = process.argv.includes("--dump-sources") ? join(out ?? crate, "generated") : undefined;
   const sources = await rendererSources(path, dumpDir);
-  if (dumpDir) console.log(`Wrote ${sources.length} shader sources to ${dumpDir}`);
+  if (dumpDir) console.log(`Wrote ${sources.length} shader sources and records.slang to ${dumpDir}`);
   return { path, version, layout, sources };
 }
 

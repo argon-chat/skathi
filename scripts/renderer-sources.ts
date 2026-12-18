@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { programs, wgpuVariants } from "../crates/sk-render-shaders/schema/entries";
 import { runCompiler } from "../packages/cli/effects/redslangc";
-import { verifyRendererReflection } from "./renderer-layout";
+import { reflectRendererLayout, verifyRendererReflection } from "./renderer-layout";
 
 const ROOT = resolve(import.meta.dir, "../crates/sk-render-shaders");
 const variants = {
@@ -52,25 +52,19 @@ function source(name: string): string {
   return readFileSync(join(ROOT, "shaders", name), "utf8").replaceAll("\r\n", "\n");
 }
 
-export function rendererShaderRequest(primitive: Primitive, backend: Backend) {
+export async function rendererShaderRequest(compiler: string, primitive: Primitive, backend: Backend) {
   const { target, define } = variants[backend];
   const name = primitive.endsWith("_sprite") ? "sprites.slang" : `${primitive}.slang`;
   // Metal's monochrome glyph pipeline clips the interpolated distance in the fragment stage.
   const softClip = target === "wgsl" || (target === "metal" && primitive === "monochrome_sprite");
-  const includes = [
-    "common.slang",
-    "layout.slang",
-    "records.slang",
-    "paint.slang",
-    "corners.slang",
-    "atlas.slang",
-    "backdrop.slang",
-  ];
+  const includes = ["common.slang", "layout.slang", "paint.slang", "corners.slang", "atlas.slang", "backdrop.slang"];
   if (primitive === "blur" && backend === "metal") includes.push("hdr_output.slang");
+  const file = Object.fromEntries(includes.map((name) => [name, source(name)]));
+  file["records.slang"] = (await reflectRendererLayout(compiler)).decoders;
   return {
     source: source(name),
     "source-name": name,
-    file: Object.fromEntries(includes.map((file) => [file, source(file)])),
+    file,
     target: [target],
     define: [...define, `SK_${primitive.toUpperCase()}`, ...(softClip ? ["SK_SOFT_CLIP"] : [])],
     "no-line-directives": true,
@@ -126,7 +120,7 @@ export async function compileRendererSource(compiler: string, primitive: Primiti
   if (!stages.length) throw new Error(`No renderer entry points for ${file}`);
   const key = backend === "webgl" ? "wgsl" : backend;
   const request = {
-    ...rendererShaderRequest(primitive, backend),
+    ...(await rendererShaderRequest(compiler, primitive, backend)),
     "wgsl-reflection": target === "wgsl",
     codegen: target === "wgsl" ? validateWgsl(primitive, backend === "webgl") : undefined,
   };
@@ -159,7 +153,10 @@ export async function compileRendererSource(compiler: string, primitive: Primiti
 
 export async function rendererSources(compiler: string, dumpDir?: string) {
   const sources: Awaited<ReturnType<typeof compileRendererSource>>[] = [];
-  if (dumpDir) mkdirSync(dumpDir, { recursive: true });
+  if (dumpDir) {
+    mkdirSync(dumpDir, { recursive: true });
+    writeFileSync(join(dumpDir, "records.slang"), (await reflectRendererLayout(compiler)).decoders);
+  }
   for (const primitive of primitives) {
     const backends = (Object.keys(variants) as Backend[]).filter(
       (backend) => rendererStages(primitive, backend).length,

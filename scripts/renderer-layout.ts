@@ -202,51 +202,115 @@ function wgsl(records: Records): string {
   return lines.join("\n");
 }
 
+function slangFields(
+  lines: string[],
+  records: Records,
+  layout: RecordLayout,
+  blocks?: Set<number>,
+  prefix = "value",
+  start = 0,
+) {
+  function get(index: number) {
+    if (!blocks) return `read_word(base + ${index}u)`;
+    blocks.add(index >> 2);
+    return `block${index >> 2}.${"xyzw"[index & 3]}`;
+  }
+  for (const field of layout.fields) {
+    const { name, type, count, offset, size } = field;
+    // Avoid copying all eight stops per pixel when indexing WGSL's function-local arrays.
+    const lazyStops = layout.name === "Background" && name === "colors";
+    if (lazyStops) {
+      const stopBase = `    ${prefix}.stop_base = base + ${start + offset / 4}u;`;
+      if (blocks) {
+        lines.push(stopBase);
+        continue;
+      }
+      lines.push("#if defined(SK_WGPU)", stopBase, "#else");
+    }
+    for (let i = 0; i < count; ++i) {
+      const index = start + (offset + i * (size / count)) / 4;
+      const word = get(index);
+      const path = `${prefix}.${name}${count > 1 ? `[${i}]` : ""}`;
+      let expr: string;
+      switch (type) {
+        case "f32":
+          expr = `asfloat(${word})`;
+          break;
+        case "u32":
+          expr = word;
+          break;
+        case "i32":
+          expr = `asint(${word})`;
+          break;
+        case "vec2i":
+        case "vec2f":
+          expr = `${type === "vec2i" ? "asint" : "asfloat"}(uint2(${word}, ${get(index + 1)}))`;
+          break;
+        default:
+          if (blocks) {
+            slangFields(lines, records, record(records, type), blocks, path, index);
+            continue;
+          }
+          expr = `read_${snake(type)}(base + ${index}u)`;
+      }
+      lines.push(`    ${path} = ${expr};`);
+    }
+    if (lazyStops) {
+      lines.push("#endif");
+    }
+  }
+}
+
+// A stride of 4n, 4n+1 or 4n+2 words always spans ceil(stride / 4) texels.
+// Load each touched texel once, then align its four lanes to the record's start.
+function packedLoader(lines: string[], records: Records, layout: RecordLayout) {
+  const words = layout.stride / 4;
+  const tail = words % 4;
+  const last = Math.ceil(words / 4) - 1;
+  const blocks = new Set<number>();
+  const fields: string[] = [];
+  slangFields(fields, records, layout, blocks);
+  lines.push(
+    "#if defined(SK_WEBGL)",
+    `    uint base = index * ${words}u;`,
+    "    uint width, height;",
+    "    texels.GetDimensions(width, height);",
+    "    uint address = base >> 2u;",
+  );
+  if (tail === 2) lines.push("    bool shifted = (base & 2u) != 0u;");
+  for (let i = 0; i <= last; ++i) {
+    if (!blocks.has(i) && (tail === 0 || !blocks.has(i - 1))) continue;
+    const name = tail ? `t${i}` : `block${i}`;
+    lines.push(`    uint4 ${name} = read_texel(address + ${i}u, width);`);
+  }
+  for (const i of blocks) {
+    if (tail === 1) {
+      const value = i === last ? `uint4(t${i}[base & 3u])` : `texel_window(t${i}, t${i + 1}, base)`;
+      lines.push(`    uint4 block${i} = ${value};`);
+    } else if (tail === 2) {
+      if (i === last) lines.push(`    uint2 block${i} = shifted ? t${i}.zw : t${i}.xy;`);
+      else lines.push(`    uint4 block${i} = shifted ? uint4(t${i}.zw, t${i + 1}.xy) : t${i};`);
+    }
+  }
+  lines.push(`    ${layout.name} value;`, ...fields, "    return value;", "#else");
+}
+
 function slang(records: Records): string {
   const decoders: string[] = [];
   for (const layout of records) {
     const reader = `read_${snake(layout.name)}`;
     decoders.push(`${layout.name} ${reader}(uint base) {`, `    ${layout.name} value;`);
-    for (const field of layout.fields) {
-      const { name, type, count, offset, size } = field;
-      // Avoid copying all eight stops per pixel when indexing WGSL's function-local arrays.
-      const lazyStops = layout.name === "Background" && name === "colors";
-      if (lazyStops) {
-        decoders.push("#if defined(SK_WGPU)", `    value.stop_base = base + ${offset / 4}u;`, "#else");
-      }
-      for (let i = 0; i < count; ++i) {
-        const index = (offset + i * (size / count)) / 4;
-        const word = `read_word(base + ${index}u)`;
-        let expr: string;
-        switch (type) {
-          case "f32":
-            expr = `asfloat(${word})`;
-            break;
-          case "u32":
-            expr = word;
-            break;
-          case "i32":
-            expr = `asint(${word})`;
-            break;
-          case "vec2i":
-          case "vec2f":
-            expr = `${type === "vec2i" ? "asint" : "asfloat"}(uint2(${word}, read_word(base + ${index + 1}u)))`;
-            break;
-          default:
-            expr = `read_${snake(type)}(base + ${index}u)`;
-        }
-        decoders.push(`    value.${name}${count > 1 ? `[${i}]` : ""} = ${expr};`);
-      }
-      if (lazyStops) {
-        decoders.push("#endif");
-      }
-    }
+    slangFields(decoders, records, layout);
     decoders.push("    return value;", "}", "");
     const loader = snake(layout.name);
     const text = layout.name === "VnTextBackground";
     decoders.push(`${layout.name} load_${loader}(${text ? "uint start, " : ""}uint index) {`);
     const offset = `index * ${layout.stride / 4}u`;
-    if (layout.name.startsWith("Path")) {
+    const packed =
+      (layout.stride / 4) % 4 !== 3 &&
+      ["Quad", "Shadow", "Underline", "MonochromeSprite", "PolychromeSprite", "SubpixelSprite"].includes(layout.name);
+    if (packed) packedLoader(decoders, records, layout);
+    else if (layout.name.startsWith("Path")) {
       decoders.push(
         "#if defined(SK_WGPU) && defined(SK_PATH_TILE)",
         `    return ${reader}(globals.${loader}_base + ${offset});`,
@@ -254,7 +318,7 @@ function slang(records: Records): string {
       );
     }
     decoders.push(`    return ${reader}(${text ? "start + " : ""}${offset});`);
-    if (layout.name.startsWith("Path")) decoders.push("#endif");
+    if (packed || layout.name.startsWith("Path")) decoders.push("#endif");
     decoders.push("}", "");
   }
   return [
@@ -347,6 +411,7 @@ const shaderDir = join(root, "crates/sk-render-shaders/shaders");
 interface RendererLayout {
   records: Records;
   slots: Slots;
+  decoders: string;
 }
 
 async function probe(compiler: string, layout: string): Promise<RendererLayout> {
@@ -375,7 +440,8 @@ async function probe(compiler: string, layout: string): Promise<RendererLayout> 
     compareRecord(expected, record(metal, name), "metal");
     return expected;
   });
-  return { records, slots: bindings.reflect(json) };
+  const decoders = slang(records.filter((r) => !uniforms.includes(r.name)));
+  return { records, slots: bindings.reflect(json), decoders };
 }
 
 let cached: { compiler: string; source: string; layout: Promise<RendererLayout> } | undefined;
@@ -448,7 +514,6 @@ export async function generateRendererLayout(check: boolean, compiler: string): 
   const gpui = join(root, "vendor/gpui/crates");
   const instances = records.filter((r) => !uniforms.includes(r.name));
   const outputs = [
-    { path: join(shaderDir, "records.slang"), content: slang(instances) },
     { path: join(gpui, "gpui/src/scene/shader_layout.rs"), content: rust(records, layoutHash) },
     { path: join(gpui, "gpui_platform_apple/src/metal_renderer/shader_bindings.rs"), content: metalBindings(slots) },
     {
