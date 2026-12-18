@@ -181,7 +181,11 @@ jobs:
       - if: runner.os == 'macOS'
         name: Generated MSL compiles
         run: |
+          # The renderer sets are compared byte for byte, including the Metal compiler version.
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcrun -sdk macosx metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx metal --version
           bun run shaders --out "$RUNNER_TEMP/standalone-effects"
           bun run shaders --app-blobs --out "$RUNNER_TEMP/app-effects"
           for f in "$RUNNER_TEMP"/standalone-effects/*.metal; do
