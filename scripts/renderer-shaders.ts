@@ -18,9 +18,9 @@ import { type Backend, primitives, rendererShaderRequest, rendererSources, rende
 const root = resolve(import.meta.dir, "..");
 const crate = join(root, "crates/sk-render-shaders");
 const hooksVersion = 1;
-type Variant = "dxil" | "dxbc" | "storage" | "webgl" | Apple;
+type Variant = "dxil" | "dxbc" | "storage" | Apple;
 export type Module = { entries: string[]; code: Buffer } & (
-  { variant: "storage" | "webgl"; source?: never } | { variant: Exclude<Variant, "storage" | "webgl">; source: string }
+  { variant: "storage"; source?: never } | { variant: Exclude<Variant, "storage">; source: string }
 );
 
 function sourceHash(sources: string[]): string {
@@ -127,9 +127,8 @@ function requiredEntries(check: boolean): void {
     `pub const FRAGMENTS: [&str; ${fragments.length}] = [${fragments.map((n) => JSON.stringify(n)).join(", ")}];`,
     "",
   );
-  for (const backend of ["hlsl", "metal", "wgsl", "webgl"] as const) {
-    const names = new Set(primitives.flatMap((p) => entries(p, backend)));
-    if (backend !== "webgl") for (const name of fragments) names.add(name);
+  for (const backend of ["hlsl", "metal", "wgsl"] as const) {
+    const names = new Set([...primitives.flatMap((p) => entries(p, backend)), ...fragments]);
     lines.push(`pub(super) const ${backend.toUpperCase()}: &[&str] = &[`);
     for (const name of names) lines.push(`    "${name}",`);
     lines.push("];", "");
@@ -210,8 +209,8 @@ export async function compile(
         }
       }
     } else if (target === "wgpu") {
-      if (backend !== "wgsl" && backend !== "webgl") continue;
-      modules.push({ variant: backend === "wgsl" ? "storage" : "webgl", entries: names, code: Buffer.from(source) });
+      if (backend !== "wgsl") continue;
+      modules.push({ variant: "storage", entries: names, code: Buffer.from(source) });
     } else if (target === "macos" || target === "ios" || target === "simulator") {
       if (backend !== "metal") continue;
       modules.push({ variant: target, entries: names, code: metallib(target, source), source });

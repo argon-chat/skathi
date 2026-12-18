@@ -45,7 +45,6 @@ pub(super) enum BackdropState {
     #[default]
     Unbuilt,
     /// Being built off the frame path; that first frame waits for it.
-    #[cfg(not(target_family = "wasm"))]
     Building(std::thread::JoinHandle<Result<WgpuBackdrop>>),
     Ready(Box<WgpuBackdrop>),
     Unavailable,
@@ -74,13 +73,11 @@ impl BackdropState {
         match self {
             BackdropState::Ready(backdrop) => Some(backdrop),
             BackdropState::Unbuilt | BackdropState::Unavailable => None,
-            #[cfg(not(target_family = "wasm"))]
             BackdropState::Building(_) => None,
         }
     }
 
     /// Takes a finished build in; waits for it when `wait`.
-    #[cfg(not(target_family = "wasm"))]
     fn settle(&mut self, wait: bool) {
         let BackdropState::Building(build) = self else {
             return;
@@ -377,20 +374,12 @@ impl WgpuRendererCore {
         pass.draw(0..4, 0..1);
     }
 
-    #[cfg(target_family = "wasm")]
-    pub(super) fn warm_backdrop(&mut self) {}
-
     /// With `gpui::app_effects_prewarm_enabled`, builds the backdrop and
     /// built-in effect pipelines, and the app's effects it selects (again after
     /// a reload), on background threads ahead of the frame that first draws
     /// them. Cheap to call every frame.
-    #[cfg(not(target_family = "wasm"))]
     pub(super) fn warm_backdrop(&mut self) {
-        // GL serialises every call on its one context, and WebGL2 draws no effects.
-        if !gpui::app_effects_prewarm_enabled()
-            || self.uses_texture_instance_data
-            || self.adapter_info.backend == wgpu::Backend::Gl
-        {
+        if !gpui::app_effects_prewarm_enabled() {
             return;
         }
         let resources = &mut self.resources;
@@ -419,15 +408,7 @@ impl WgpuRendererCore {
     }
 
     pub(super) fn ensure_backdrop(&mut self) -> bool {
-        if self.uses_texture_instance_data {
-            effects_advisory(
-                "`backdrop-filter` and `--shading` need storage buffers, which WebGL2 lacks; \
-                 they are not drawn and every other style renders normally",
-            );
-            return false;
-        }
         let resources = &mut self.resources;
-        #[cfg(not(target_family = "wasm"))]
         resources.backdrop.settle(true);
         if matches!(resources.backdrop, BackdropState::Unbuilt) {
             resources.backdrop = match WgpuBackdrop::new(
@@ -486,7 +467,7 @@ impl WgpuRendererCore {
             pass.set_bind_group(slot::GROUP_GLOBALS, &self.resources.globals_bind_group, &[]);
             pass.set_bind_group(slot::GROUP_INSTANCES, &instances.bind_group, &[]);
             pass.set_bind_group(slot::GROUP_TEXTURES, &textures, &[]);
-            pass.draw(0..4, instance_range(instances, start, group));
+            pass.draw(0..4, instance_range(start, group));
         }
         Ok(())
     }
@@ -547,10 +528,7 @@ impl WgpuRendererCore {
             }
             None => pass.set_bind_group(slot::GROUP_TEXTURES, &state.placeholder_textures, &[]),
         }
-        pass.draw(
-            0..4,
-            instances.first_instance + range.start..instances.first_instance + range.end,
-        );
+        pass.draw(0..4, range);
     }
 
     /// An effect that reads the backdrop takes the backdrop blur's path:
@@ -592,7 +570,7 @@ impl WgpuRendererCore {
             {
                 pass.set_bind_group(3, &colors.bind_group, &[]);
             }
-            pass.draw(0..4, instance_range(instances, start, group));
+            pass.draw(0..4, instance_range(start, group));
         }
         Ok(())
     }
@@ -722,7 +700,7 @@ impl WgpuRendererCore {
                         continue;
                     };
                     pass.set_bind_group(slot::GROUP_TEXTURES, &atlas.bind_group, &[]);
-                    let instance = instances.first_instance + picture.order;
+                    let instance = picture.order;
                     pass.draw(0..4, instance..instance + 1);
                     draw.scene.vn_drew_underlay(picture);
                 }
@@ -873,9 +851,8 @@ fn source_bind_group(
     })
 }
 
-fn instance_range(instances: &InstanceBinding, start: usize, group: Range<usize>) -> Range<u32> {
-    let first = instances.first_instance + start as u32;
-    first + group.start as u32..first + group.end as u32
+fn instance_range(start: usize, group: Range<usize>) -> Range<u32> {
+    (start + group.start) as u32..(start + group.end) as u32
 }
 
 /// Whole device pixels, edges exclusive on the right and bottom; D3D12's
@@ -1344,7 +1321,6 @@ impl WgpuBackdrop {
     }
 
     /// Builds the app's effects changed by a reload on a background thread.
-    #[cfg(not(target_family = "wasm"))]
     fn warm_app_effects(&mut self, device: &std::sync::Arc<wgpu::Device>) {
         let device = device.clone();
         let (layout, palette, vertex, format) = (
@@ -1774,7 +1750,7 @@ impl<'a> ShaderModules<'a> {
     }
 
     pub(super) fn stage(&mut self, entry: &'static str) -> ShaderStage {
-        let source = self.set.wgsl(false, entry).expect("validated WGSL stage");
+        let source = self.set.wgsl(entry).expect("validated WGSL stage");
         let module = self
             .modules
             .entry(source)
@@ -1874,7 +1850,6 @@ pub(super) fn create_target_texture(
 
 /// Runs `build` inside a validation error scope, so a shader that does not
 /// compile becomes an error here instead of a failed frame.
-#[cfg(not(target_family = "wasm"))]
 pub(super) fn capture_validation<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let value = build();
@@ -1882,16 +1857,6 @@ pub(super) fn capture_validation<T>(device: &wgpu::Device, build: impl FnOnce() 
         Some(error) => Err(anyhow::anyhow!("{error}")),
         None => Ok(value),
     }
-}
-
-/// A browser resolves error scopes asynchronously; its errors reach the
-/// device's uncaptured-error handler instead.
-#[cfg(target_family = "wasm")]
-pub(super) fn capture_validation<T>(
-    _device: &wgpu::Device,
-    build: impl FnOnce() -> T,
-) -> Result<T> {
-    Ok(build())
 }
 
 /// Degraded behaviour is announced, never silent, and each distinct message
@@ -2029,7 +1994,7 @@ pub(super) mod tests {
     #[test]
     fn packed_effect_vertex_reads_the_renderer_globals() {
         let shaders = gpui::RenderShaders::for_wgpu();
-        let vertex = module(shaders.set().unwrap().wgsl(false, "effect_vertex").unwrap());
+        let vertex = module(shaders.set().unwrap().wgsl("effect_vertex").unwrap());
         assert_eq!(
             struct_layout(&vertex, "FrameGlobals_std140_0"),
             (
@@ -2046,9 +2011,7 @@ pub(super) mod tests {
         let shaders = gpui::RenderShaders::for_wgpu();
         let set = shaders.set().unwrap();
         for (name, stage) in effect_id::NAMES.into_iter().zip(effect_id::FRAGMENTS) {
-            let wgsl = set
-                .wgsl(false, stage)
-                .unwrap_or_else(|| panic!("missing {stage}"));
+            let wgsl = set.wgsl(stage).unwrap_or_else(|| panic!("missing {stage}"));
             let fragment = module(wgsl);
             assert_eq!(
                 struct_layout(&fragment, "SkEffectQuad_std430_0"),
@@ -2219,8 +2182,7 @@ pub(super) mod tests {
             for mode in [gpui::AppEffectsPrewarm::Off, gpui::AppEffectsPrewarm::All] {
                 let _setting = Prewarm::set(mode);
                 let mut renderer = WgpuHeadlessRenderer::new()?;
-                let warm = gpui::app_effects_prewarm_enabled()
-                    && renderer.core.adapter_info.backend != wgpu::Backend::Gl;
+                let warm = gpui::app_effects_prewarm_enabled();
                 assert_eq!(
                     matches!(renderer.core.resources.backdrop, BackdropState::Building(_)),
                     warm
@@ -3180,9 +3142,6 @@ pub(super) mod tests {
                 let _prewarm = Prewarm::set(prewarm);
                 install_app_effect(&solid("1.0, 0.0, 0.0"))?;
                 let mut renderer = WgpuHeadlessRenderer::new()?;
-                if renderer.core.adapter_info.backend == wgpu::Backend::Gl {
-                    return Ok(());
-                }
                 assert_eq!(
                     matches!(renderer.core.resources.backdrop, BackdropState::Building(_)),
                     !off,

@@ -92,8 +92,7 @@ impl VnLayerState {
 
 impl WgpuRendererCore {
     /// The frame's layers, then their clip segments and text backgrounds, as
-    /// the layer shader reads them. `None` when the frame has no layer
-    /// or the transport cannot carry them; every group then draws inline.
+    /// the layer shader reads them. `None` when the frame has no layer.
     pub(super) fn write_vn_layers(
         &mut self,
         scene: &Scene,
@@ -102,13 +101,6 @@ impl WgpuRendererCore {
         self.resources.vn_layers.depth_used = 0;
         self.resources.vn_layers.shared_depth_used = 0;
         if scene.vn_layers.is_empty() {
-            return Ok(None);
-        }
-        if self.uses_texture_instance_data {
-            effects_advisory(
-                "`clip-path` shapes, `filter` color matrices and `background-clip: text` need \
-                 storage buffers, which WebGL2 lacks; their content paints unclipped and unfiltered",
-            );
             return Ok(None);
         }
         let segments_word = scene.vn_layers.len() * LAYER_WORDS;
@@ -266,9 +258,6 @@ impl WgpuRendererCore {
         frame: &FrameTarget,
         instance_offset: &mut u64,
     ) -> Result<()> {
-        if self.uses_texture_instance_data {
-            return Ok(());
-        }
         let (width, height) = (frame.texture.width(), frame.texture.height());
         for capture in &draw.scene.vn_captures {
             let id = capture.info.id;

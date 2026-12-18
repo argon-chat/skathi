@@ -273,7 +273,7 @@ impl AppEffect {
                 let (file, bytes) = self.metallib.get("metallib")?;
                 anyhow::ensure!(bytes.starts_with(b"MTLB"), "invalid Metal library {file}");
             }
-            Storage | Webgl => {}
+            Storage => {}
         }
         Ok(())
     }
@@ -320,7 +320,7 @@ impl AppEffects {
                 Macos => target == "macos",
                 Ios => target == "ios",
                 Simulator => target == "simulator",
-                Storage | Webgl => {
+                Storage => {
                     matches!(target, "wgpu" | "windows" | "macos" | "ios" | "simulator")
                 }
             };
@@ -1090,7 +1090,7 @@ mod tests {
             Macos => "macos",
             Ios => "ios",
             Simulator => "simulator",
-            Storage | Webgl => "wgpu",
+            Storage => "wgpu",
         };
         let files = [
             (

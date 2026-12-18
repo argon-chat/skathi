@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 struct Pipelines {
     sdr: wgpu::RenderPipeline,
-    hdr: Option<wgpu::RenderPipeline>,
+    hdr: wgpu::RenderPipeline,
 }
 
 impl Pipelines {
@@ -16,7 +16,6 @@ impl Pipelines {
         bindings: &wgpu::BindGroupLayout,
         wgsl: &str,
         sdr_format: wgpu::TextureFormat,
-        check_hdr: bool,
     ) -> Self {
         let layout = pipeline_layout(device, "final_color", &[bindings]);
         let [vertex, fragment] = ShaderStage::pair(
@@ -38,23 +37,15 @@ impl Pipelines {
         };
         Self {
             sdr: build(sdr_format),
-            hdr: check_hdr.then(|| build(HDR_FORMAT)),
+            hdr: build(HDR_FORMAT),
         }
     }
 }
 
-#[cfg(target_family = "wasm")]
-struct Pending {
-    candidate: Pipelines,
-    validation: std::pin::Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>,
-}
-
 pub(super) struct State {
     pass: Output<[f32; 24]>,
-    requested: Option<(Arc<FinalColorShaders>, bool)>,
+    requested: Option<Arc<FinalColorShaders>>,
     active: Option<Pipelines>,
-    #[cfg(target_family = "wasm")]
-    pending: Option<Pending>,
 }
 
 impl State {
@@ -63,8 +54,6 @@ impl State {
             pass: Output::new(device, "final_color"),
             requested: None,
             active: None,
-            #[cfg(target_family = "wasm")]
-            pending: None,
         }
     }
 
@@ -73,49 +62,25 @@ impl State {
         device: &wgpu::Device,
         shaders: &Arc<FinalColorShaders>,
         sdr_format: wgpu::TextureFormat,
-        check_hdr: bool,
     ) {
-        if self.requested.as_ref().is_none_or(|(seen, checked_hdr)| {
-            !Arc::ptr_eq(seen, shaders) || (check_hdr && !checked_hdr)
-        }) {
-            self.requested = Some((shaders.clone(), check_hdr));
-            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-            let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-            let candidate = Pipelines::new(
-                device,
-                &self.pass.layout,
-                &shaders.wgsl,
-                sdr_format,
-                check_hdr,
-            );
-            let memory = memory.pop();
-            let internal = internal.pop();
-            let validation = validation.pop();
-            let validation = async move { validation.await.or(internal.await).or(memory.await) };
-            #[cfg(not(target_family = "wasm"))]
-            self.install(candidate, gpui::block_on(validation));
-            #[cfg(target_family = "wasm")]
-            {
-                self.pending = Some(Pending {
-                    candidate,
-                    validation: Box::pin(validation),
-                });
-            }
+        if self
+            .requested
+            .as_ref()
+            .is_some_and(|seen| Arc::ptr_eq(seen, shaders))
+        {
+            return;
         }
-        #[cfg(target_family = "wasm")]
-        if let Some(mut pending) = self.pending.take() {
-            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            match pending.validation.as_mut().poll(&mut cx) {
-                std::task::Poll::Ready(error) => self.install(pending.candidate, error),
-                std::task::Poll::Pending => self.pending = Some(pending),
-            }
-        }
-    }
-
-    #[cfg(target_family = "wasm")]
-    pub(super) fn pending(&self) -> bool {
-        self.pending.is_some()
+        self.requested = Some(shaders.clone());
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let candidate = Pipelines::new(device, &self.pass.layout, &shaders.wgsl, sdr_format);
+        let memory = memory.pop();
+        let internal = internal.pop();
+        let validation = validation.pop();
+        let error =
+            gpui::block_on(async move { validation.await.or(internal.await).or(memory.await) });
+        self.install(candidate, error);
     }
 
     fn install(&mut self, candidate: Pipelines, error: Option<wgpu::Error>) {
@@ -128,11 +93,7 @@ impl State {
 
     fn pipeline(&self, hdr: bool) -> Option<&wgpu::RenderPipeline> {
         let active = self.active.as_ref()?;
-        if hdr {
-            active.hdr.as_ref()
-        } else {
-            Some(&active.sdr)
-        }
+        Some(if hdr { &active.hdr } else { &active.sdr })
     }
 
     pub(super) fn draw(
@@ -171,13 +132,7 @@ impl WgpuRendererCore {
             .final_color
             .get_or_insert_with(|| Box::new(State::new(device)));
         let hdr = self.hdr.is_some();
-        // Validate both outputs before swapping, except on WebGL2 where half float is optional.
-        state.update(
-            device,
-            &hook.shaders,
-            self.sdr_format,
-            hdr || !self.uses_texture_instance_data,
-        );
+        state.update(device, &hook.shaders, self.sdr_format);
         state.pipeline(hdr)?;
         Some(
             state
@@ -187,7 +142,7 @@ impl WgpuRendererCore {
     }
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::wgpu_renderer::WgpuHeadlessRenderer;
@@ -244,95 +199,81 @@ mod tests {
             .map_err(anyhow::Error::msg)?
             .final_color
             .context("missing finalColor")?;
-        for texture in [false, true] {
-            let mut renderer = WgpuHeadlessRenderer::new()?;
-            if !texture && renderer.context.uses_texture_instance_data() {
-                continue;
-            }
-            if renderer.core.uses_texture_instance_data != texture {
-                renderer.core = WgpuRendererCore::new(
-                    &renderer.context,
-                    renderer.core.atlas.clone(),
-                    renderer.core.target_format,
-                    wgpu::CompositeAlphaMode::Opaque,
-                    texture,
-                );
-            }
-            renderer.clear_color = wgpu::Color::TRANSPARENT;
-            let mut scene = Scene::default();
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(7.), px(3.))).scale(1.);
-            scene.insert_primitive(Quad {
-                bounds,
-                content_mask: ContentMask::rect(bounds),
-                background: gpui::rgba(0xff000080).into(),
-                ..Default::default()
-            });
-            scene.finish();
-            let small = size(DevicePixels(9), DevicePixels(5));
-            let before = renderer.render_scene_to_image(&scene, small)?;
-            assert!(renderer.core.final_color.is_none());
-            assert!(before.get_pixel(1, 1).0[0] > 100);
-            assert!((126..=130).contains(&before.get_pixel(1, 1).0[3]));
-            let mut hook = FinalColor {
-                shaders: shaders.clone(),
-                params: [0.; 16],
-                scale_factor: 1.,
-                time: 0.,
-            };
-            hook.params[..3].fill(1.);
-            scene.final_color = Some(hook.clone());
-            let swapped = renderer.render_scene_to_image(&scene, small)?;
-            let pipeline = sdr_pipeline(&renderer).clone();
-            for (original, filtered) in before.pixels().zip(swapped.pixels()) {
-                let [r, g, b, a] = original.0;
-                assert_eq!(filtered.0, [b, g, r, a]);
-            }
-
-            let large = size(DevicePixels(19), DevicePixels(11));
-            hook.params = [0.; 16];
-            hook.params[15] = 0.5;
-            scene.final_color = Some(hook.clone());
-            let tinted = renderer.render_scene_to_image(&scene, large)?;
-            assert_eq!(sdr_pipeline(&renderer), &pipeline);
-            assert!(
-                tinted
-                    .get_pixel(1, 1)
-                    .0
-                    .into_iter()
-                    .zip([64, 64, 64, 128])
-                    .all(|(value, expected)| value.abs_diff(expected) <= 1)
-            );
-            assert_eq!(tinted.get_pixel(18, 10).0, [0; 4]);
-
-            hook.params[15] = gpui::vn_srgb_encode(3.);
-            scene.final_color = Some(hook.clone());
-            let hdr = HdrOutput {
-                sdr_white: 1.,
-                content_headroom: 4.,
-            };
-            let (_, pixels) = renderer.render_hdr(&scene, large, hdr)?;
-            for &channel in &pixels.last().unwrap()[..3] {
-                assert!((channel - 3.).abs() < 0.02, "HDR output: {channel}");
-            }
-            let working = sdr_pipeline(&renderer).clone();
-            hook.shaders = module(shaders.wgsl.replace("@binding(1)", "@binding(7)"));
-            scene.final_color = Some(hook.clone());
-            let (_, after_reload) = renderer.render_hdr(&scene, large, hdr)?;
-            assert_eq!(after_reload, pixels);
-            hook.params[15] = 0.5;
-            scene.final_color = Some(hook.clone());
-            assert_eq!(renderer.render_scene_to_image(&scene, large)?, tinted);
-            assert_eq!(sdr_pipeline(&renderer), &working);
-
-            hook.shaders = shaders.clone();
-            scene.final_color = Some(hook);
-            assert_eq!(renderer.render_scene_to_image(&scene, large)?, tinted);
-            assert_ne!(sdr_pipeline(&renderer), &working);
-
-            scene.final_color = None;
-            assert_eq!(renderer.render_scene_to_image(&scene, small)?, before);
-            assert!(renderer.core.final_color.is_none());
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        renderer.clear_color = wgpu::Color::TRANSPARENT;
+        let mut scene = Scene::default();
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(7.), px(3.))).scale(1.);
+        scene.insert_primitive(Quad {
+            bounds,
+            content_mask: ContentMask::rect(bounds),
+            background: gpui::rgba(0xff000080).into(),
+            ..Default::default()
+        });
+        scene.finish();
+        let small = size(DevicePixels(9), DevicePixels(5));
+        let before = renderer.render_scene_to_image(&scene, small)?;
+        assert!(renderer.core.final_color.is_none());
+        assert!(before.get_pixel(1, 1).0[0] > 100);
+        assert!((126..=130).contains(&before.get_pixel(1, 1).0[3]));
+        let mut hook = FinalColor {
+            shaders: shaders.clone(),
+            params: [0.; 16],
+            scale_factor: 1.,
+            time: 0.,
+        };
+        hook.params[..3].fill(1.);
+        scene.final_color = Some(hook.clone());
+        let swapped = renderer.render_scene_to_image(&scene, small)?;
+        let pipeline = sdr_pipeline(&renderer).clone();
+        for (original, filtered) in before.pixels().zip(swapped.pixels()) {
+            let [r, g, b, a] = original.0;
+            assert_eq!(filtered.0, [b, g, r, a]);
         }
+
+        let large = size(DevicePixels(19), DevicePixels(11));
+        hook.params = [0.; 16];
+        hook.params[15] = 0.5;
+        scene.final_color = Some(hook.clone());
+        let tinted = renderer.render_scene_to_image(&scene, large)?;
+        assert_eq!(sdr_pipeline(&renderer), &pipeline);
+        assert!(
+            tinted
+                .get_pixel(1, 1)
+                .0
+                .into_iter()
+                .zip([64, 64, 64, 128])
+                .all(|(value, expected)| value.abs_diff(expected) <= 1)
+        );
+        assert_eq!(tinted.get_pixel(18, 10).0, [0; 4]);
+
+        hook.params[15] = gpui::vn_srgb_encode(3.);
+        scene.final_color = Some(hook.clone());
+        let hdr = HdrOutput {
+            sdr_white: 1.,
+            content_headroom: 4.,
+        };
+        let (_, pixels) = renderer.render_hdr(&scene, large, hdr)?;
+        for &channel in &pixels.last().unwrap()[..3] {
+            assert!((channel - 3.).abs() < 0.02, "HDR output: {channel}");
+        }
+        let working = sdr_pipeline(&renderer).clone();
+        hook.shaders = module(shaders.wgsl.replace("@binding(1)", "@binding(7)"));
+        scene.final_color = Some(hook.clone());
+        let (_, after_reload) = renderer.render_hdr(&scene, large, hdr)?;
+        assert_eq!(after_reload, pixels);
+        hook.params[15] = 0.5;
+        scene.final_color = Some(hook.clone());
+        assert_eq!(renderer.render_scene_to_image(&scene, large)?, tinted);
+        assert_eq!(sdr_pipeline(&renderer), &working);
+
+        hook.shaders = shaders.clone();
+        scene.final_color = Some(hook);
+        assert_eq!(renderer.render_scene_to_image(&scene, large)?, tinted);
+        assert_ne!(sdr_pipeline(&renderer), &working);
+
+        scene.final_color = None;
+        assert_eq!(renderer.render_scene_to_image(&scene, small)?, before);
+        assert!(renderer.core.final_color.is_none());
         Ok(())
     }
 }

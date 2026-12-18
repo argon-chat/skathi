@@ -29,7 +29,7 @@ test("dumping standalone or app shaders preserves unrelated files in --out", () 
 }, 30_000);
 
 test("identical shader modules share one blob and keep distinct lookup keys", () => {
-  const packed = pack([module, { ...module, variant: "webgl" }], "1.0", layout);
+  const packed = pack([module, { ...module, entries: ["g"] }], "1.0", layout);
   expect(packed.toString("ascii", 0, 4)).toBe("SKRS");
   expect(packed.readUInt32LE(4)).toBe(1);
   const start = 12 + packed.readUInt32LE(8);
@@ -41,7 +41,7 @@ test("identical shader modules share one blob and keep distinct lookup keys", ()
     blobs: [module.code.length],
     modules: [
       { variant: "storage", entries: ["f"], blob: 0 },
-      { variant: "webgl", entries: ["f"], blob: 0 },
+      { variant: "storage", entries: ["g"], blob: 0 },
     ],
   });
   expect(packed.subarray(start)).toEqual(module.code);

@@ -79,32 +79,3 @@ export const programs: readonly Program[] = [
   { name: "hdr_output", d3d12: native("hdr_output", "hdr"), wgpu: wgsl("hdr_output", "hdr") },
   ...["punch", "content", ...BUILTIN_EFFECTS].map(effect),
 ];
-
-export interface WgpuVariant {
-  name: string;
-  modules: readonly string[];
-}
-
-function transport(name: "storage" | "webgl", extra?: "subpixel" | "backdrop" | "layer"): WgpuVariant {
-  return {
-    name: extra ? `${name}_${extra}` : name,
-    modules: extra ? ["main", extra] : ["main"],
-  };
-}
-
-function standalone(name: string): WgpuVariant {
-  return { name, modules: [name] };
-}
-
-export const wgpuVariants: readonly WgpuVariant[] = [
-  transport("storage"),
-  transport("webgl"),
-  transport("storage", "subpixel"),
-  transport("webgl", "subpixel"),
-  transport("storage", "backdrop"),
-  transport("storage", "layer"),
-  standalone("blur"),
-  standalone("effects"),
-  standalone("hdr"),
-  ...BUILTIN_EFFECTS.map(standalone),
-];

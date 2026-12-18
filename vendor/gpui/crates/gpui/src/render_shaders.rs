@@ -22,7 +22,6 @@ pub enum RenderShaderVariant {
     Dxbc,
     Dxil,
     Storage,
-    Webgl,
     Macos,
     Ios,
     Simulator,
@@ -70,7 +69,6 @@ impl RenderShaderVariant {
             Dxbc | Dxil => entries::HLSL,
             Macos | Ios | Simulator => entries::METAL,
             Storage => entries::WGSL,
-            Webgl => entries::WEBGL,
         }
     }
 }
@@ -182,7 +180,7 @@ impl RenderShaderSet {
                     );
                     check_d3d(code, module.variant, &module.entries[0])?;
                 }
-                Storage | Webgl => {
+                Storage => {
                     let source = std::str::from_utf8(code).context("renderer WGSL is not UTF-8")?;
                     for entry in &module.entries {
                         ensure!(
@@ -223,17 +221,10 @@ impl RenderShaderSet {
                     "DXBC and DXIL entry points differ, rebuild the renderer shader set"
                 );
             }
-        } else if entries.contains_key(&Storage) || entries.contains_key(&Webgl) {
-            ensure!(
-                entries.contains_key(&Storage)
-                    && entries.contains_key(&Webgl)
-                    && entries.len() == 2,
-                "expected both wgpu transports, rebuild the renderer shader set"
-            );
         } else {
             ensure!(
                 entries.len() == 1 && !entries.contains_key(&Dxbc),
-                "expected a Metal library or DXIL programs, rebuild the renderer shader set"
+                "expected WGSL, a Metal library or DXIL programs, rebuild the renderer shader set"
             );
         }
         for (&variant, modules) in &entries {
@@ -283,14 +274,9 @@ impl RenderShaderSet {
             .map(|range| &self.bytes[range.clone()])
     }
 
-    /// WGSL for this transport, including the entry point's companion stages.
-    pub fn wgsl(&self, texture: bool, entry: &str) -> Option<&str> {
-        let variant = if texture {
-            RenderShaderVariant::Webgl
-        } else {
-            RenderShaderVariant::Storage
-        };
-        self.module(variant, entry)
+    /// WGSL for wgpu, including the entry point's companion stages.
+    pub fn wgsl(&self, entry: &str) -> Option<&str> {
+        self.module(RenderShaderVariant::Storage, entry)
             .map(|bytes| std::str::from_utf8(bytes).expect("validated WGSL"))
     }
 
@@ -431,7 +417,7 @@ impl RenderShaders {
         snapshot
     }
 
-    /// The installed set or the default for wgpu's two transports.
+    /// The installed set or the default wgpu set.
     pub fn for_wgpu() -> Self {
         static DEFAULT: OnceLock<Arc<RenderShaderSet>> = OnceLock::new();
         Self::for_backend(
@@ -597,11 +583,9 @@ mod tests {
             assert!(vs.starts_with(b"DXBC") && ps.starts_with(b"DXBC"));
             assert_ne!(vs, ps);
         }
-        for variant in [Storage, Webgl] {
-            let code = web.module(variant, "quad_vertex").unwrap();
-            assert_eq!(code, web.module(variant, "quad_fragment").unwrap());
-            assert!(std::str::from_utf8(code).unwrap().contains("@fragment"));
-        }
+        let code = web.module(Storage, "quad_vertex").unwrap();
+        assert_eq!(code, web.module(Storage, "quad_fragment").unwrap());
+        assert!(std::str::from_utf8(code).unwrap().contains("@fragment"));
     }
 
     #[test]
@@ -625,7 +609,7 @@ mod tests {
                 RenderShaders::for_wgpu()
                     .set()
                     .unwrap()
-                    .wgsl(true, "quad_fragment")
+                    .wgsl("quad_fragment")
                     .is_some()
             );
             assert!(RenderShaders::current().set().is_none());
@@ -643,7 +627,7 @@ mod tests {
             RenderShaders::for_wgpu()
                 .set()
                 .unwrap()
-                .wgsl(false, "quad_vertex")
+                .wgsl("quad_vertex")
                 .is_some()
         );
         assert!(!old.changed());

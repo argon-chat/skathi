@@ -42,20 +42,10 @@ swash = { workspace = true }
 unicode-bidi = { workspace = true }
 unicode-segmentation = { workspace = true }
 font-kit = { workspace = true, optional = true }
-
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-wgpu = { workspace = true, features = ["naga-ir"] }
-
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-wgpu = { workspace = true, features = ["std", "metal", "gles", "vulkan", "wgsl", "webgpu"] }
+wgpu = { workspace = true, features = ["std", "vulkan", "wgsl", "naga-ir"] }
 
 [target.'cfg(not(any(target_os = "linux", target_os = "freebsd")))'.dependencies]
-wgpu = { workspace = true, default-features = true }
-
-[target.'cfg(target_family = "wasm")'.dependencies]
-js-sys = { workspace = true }
-web-sys = { workspace = true, features = ["HtmlCanvasElement"] }
-wgpu = { workspace = true, features = ["webgl"] }
+wgpu = { workspace = true, features = ["dx12", "metal"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

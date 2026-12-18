@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { programs, wgpuVariants } from "../crates/sk-render-shaders/schema/entries";
+import { programs } from "../crates/sk-render-shaders/schema/entries";
 import { runCompiler } from "../packages/cli/effects/redslangc";
 import { reflectRendererLayout, verifyRendererReflection } from "./renderer-layout";
 
@@ -9,7 +9,6 @@ const variants = {
   hlsl: { extension: ".hlsl", target: "hlsl:sm_5_1", define: ["SK_D3D12"], platform: "d3d12" },
   metal: { extension: ".metal", target: "metal", define: ["SK_METAL"], platform: "metal" },
   wgsl: { extension: ".wgsl", target: "wgsl", define: ["SK_WGPU"], platform: "wgpu" },
-  webgl: { extension: "-webgl.wgsl", target: "wgsl", define: ["SK_WGPU", "SK_WEBGL"], platform: "wgpu" },
 } as const;
 export type Backend = keyof typeof variants;
 export const primitives = [
@@ -31,13 +30,11 @@ export const primitives = [
 ] as const;
 export type Primitive = (typeof primitives)[number];
 
-const webglModules = new Set(wgpuVariants.filter((v) => v.name.startsWith("webgl")).flatMap((v) => v.modules));
-
 export function rendererStages(primitive: string, backend: Backend): { vertex: string; fragment: string }[] {
   const { platform } = variants[backend];
   return programs.flatMap((program) => {
     const stages = program[platform];
-    if (!stages || (backend === "webgl" && !webglModules.has(stages.module))) return [];
+    if (!stages) return [];
     const shared =
       (primitive === "effects" && stages.module === "effects") ||
       (primitive === "blur" && (program.wgpu?.module === "blur" || program.name === "vn_light_limit")) ||
@@ -72,7 +69,7 @@ export async function rendererShaderRequest(compiler: string, primitive: Primiti
   };
 }
 
-function wgslLayouts(primitive: string, webgl: boolean) {
+function wgslLayouts(primitive: string) {
   const uniform = (binding: number, visibility = 2) => ({ binding, visibility, buffer: { type: "uniform" } });
   const texture = (binding: number, visibility = 2, sampleType = "float") => ({
     binding,
@@ -86,9 +83,7 @@ function wgslLayouts(primitive: string, webgl: boolean) {
   if (primitive === "surface") {
     return [{ entries: globals }, { entries: [uniform(0, 3), texture(1), texture(2), sampler(2, 3)] }];
   }
-  const instances = webgl
-    ? texture(0, 3, "uint")
-    : { binding: 0, visibility: 3, buffer: { type: "read-only-storage" } };
+  const instances = { binding: 0, visibility: 3, buffer: { type: "read-only-storage" } };
   const groups = [{ entries: globals }, { entries: [instances] }];
   if (primitive.endsWith("_sprite")) globals.push(uniform(1));
   if (primitive === "effects") return [...groups, { entries: [texture(7), sampler()] }];
@@ -99,8 +94,8 @@ function wgslLayouts(primitive: string, webgl: boolean) {
   return groups;
 }
 
-function validateWgsl(primitive: string, webgl: boolean) {
-  const stages = rendererStages(primitive, webgl ? "webgl" : "wgsl");
+function validateWgsl(primitive: string) {
+  const stages = rendererStages(primitive, "wgsl");
   const vertex: Record<string, { fragments: string[] }> = {};
   for (const stage of stages) {
     (vertex[stage.vertex] ??= { fragments: [] }).fragments.push(stage.fragment);
@@ -108,7 +103,7 @@ function validateWgsl(primitive: string, webgl: boolean) {
   return {
     backends: ["spirv"],
     capabilities: primitive === "subpixel_sprite" ? ["DUAL_SOURCE_BLENDING"] : [],
-    layout: { bindGroupLayouts: wgslLayouts(primitive, webgl) },
+    layout: { bindGroupLayouts: wgslLayouts(primitive) },
     vertex,
   };
 }
@@ -118,18 +113,17 @@ export async function compileRendererSource(compiler: string, primitive: Primiti
   const file = primitive + extension;
   const stages = rendererStages(primitive, backend);
   if (!stages.length) throw new Error(`No renderer entry points for ${file}`);
-  const key = backend === "webgl" ? "wgsl" : backend;
   const request = {
     ...(await rendererShaderRequest(compiler, primitive, backend)),
     "wgsl-reflection": target === "wgsl",
-    codegen: target === "wgsl" ? validateWgsl(primitive, backend === "webgl") : undefined,
+    codegen: target === "wgsl" ? validateWgsl(primitive) : undefined,
   };
   const { json, ok, diagnostics } = await runCompiler(compiler, ["--request", "-"], JSON.stringify(request));
-  const code = json[key];
+  const code = json[backend];
   if (!ok || typeof code !== "string") {
     throw new Error(`${file} failed to compile\n${diagnostics || json.error || "missing shader code"}`);
   }
-  await verifyRendererReflection(compiler, key, json, primitive);
+  await verifyRendererReflection(compiler, backend, json, primitive);
   for (const { vertex, fragment } of stages) {
     for (const entry of [vertex, fragment]) {
       if (!code.includes(`${entry}(`)) throw new Error(`${file} is missing the ${entry} entry point`);

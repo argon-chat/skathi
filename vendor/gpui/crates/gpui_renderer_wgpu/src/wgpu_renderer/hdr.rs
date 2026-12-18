@@ -48,7 +48,6 @@ impl HdrState {
         shaders: &gpui::RenderShaders,
     ) -> Result<wgpu::RenderPipeline> {
         capture_validation(device, || {
-            // The fullscreen HDR pass uses no instance data on either transport.
             let mut modules = ShaderModules::new(device, shaders);
             render_pipeline(
                 device,
@@ -86,15 +85,12 @@ impl WgpuRendererCore {
         if let Some(state) = &self.hdr {
             return HdrState::pipeline(device, &state.pass.layout, shaders).map(Some);
         }
-        // A later SDR -> HDR switch must not discover a broken stage. WebGL2
-        // need not support a half-float render target.
-        if !self.uses_texture_instance_data {
-            HdrState::pipeline(
-                device,
-                &Output::<HdrParams>::layout(device, "hdr_output"),
-                shaders,
-            )?;
-        }
+        // A later SDR -> HDR switch must not discover a broken stage.
+        HdrState::pipeline(
+            device,
+            &Output::<HdrParams>::layout(device, "hdr_output"),
+            shaders,
+        )?;
         Ok(None)
     }
 

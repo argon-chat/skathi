@@ -26,8 +26,6 @@ cbuffer BatchParams : register(b1) {
 #endif
 #if defined(SK_SURFACE)
 [[vk::binding(0, 1)]] ConstantBuffer<SurfaceBounds> surface_locals;
-#elif defined(SK_WEBGL)
-[[vk::binding(0, 1)]] Texture2D<uint4> texels;
 #else
 [[vk::binding(0, 1)]] StructuredBuffer<uint> words;
 #endif
@@ -35,28 +33,8 @@ cbuffer BatchParams : register(b1) {
 
 #if !defined(SK_SURFACE) && !defined(SK_NATIVE_VIEW)
 #if !defined(SK_STRUCTURED_INSTANCES)
-#if defined(SK_WEBGL)
-// Odd strides can start at any lane. Align a pair of texels with two binary shifts.
-uint4 texel_window(uint4 low, uint4 high, uint base) {
-    bool shifted = (base & 2u) != 0u;
-    uint4 v = shifted ? uint4(low.zw, high.xy) : low;
-    uint extra = shifted ? high.z : high.x;
-    return (base & 1u) == 0u ? v : uint4(v.yzw, extra);
-}
-
-uint4 read_texel(uint address, uint width) {
-    return texels.Load(int3(address % width, address / width, 0));
-}
-#endif
 uint read_word(uint index) {
-#if defined(SK_WEBGL)
-    uint width, height;
-    texels.GetDimensions(width, height);
-    uint address = index >> 2u;
-    return texels.Load(int3(address % width, address / width, 0))[index & 3u];
-#else
     return words[index];
-#endif
 }
 #endif
 

@@ -110,7 +110,7 @@ export function verifyBindings(slots: Slots, json: Record<string, unknown>, targ
       instance("surface_sampler", "WgpuInstance.Sampler");
       return;
     }
-    instance(remaining.has("words") ? "words" : "texels", "WgpuInstance.Data");
+    instance("words", "WgpuInstance.Data");
     if (sprite) global("glyph_gamma", "WgpuFrame.Gamma");
     if (sprite || primitive === "vn_underlay") {
       texture("atlas_texture", "WgpuTexture.Source");

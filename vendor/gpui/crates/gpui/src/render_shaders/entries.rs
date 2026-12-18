@@ -123,25 +123,6 @@ pub(super) const WGSL: &[&str] = &[
     "glow_fragment",
 ];
 
-pub(super) const WEBGL: &[&str] = &[
-    "quad_vertex",
-    "quad_fragment",
-    "shadow_vertex",
-    "shadow_fragment",
-    "underline_vertex",
-    "underline_fragment",
-    "path_tile_vertex",
-    "path_tile_fragment",
-    "monochrome_sprite_vertex",
-    "monochrome_sprite_fragment",
-    "polychrome_sprite_vertex",
-    "polychrome_sprite_fragment",
-    "subpixel_sprite_vertex",
-    "subpixel_sprite_fragment",
-    "surface_vertex",
-    "surface_fragment",
-];
-
 pub(super) const METAL_PAIRS: &[(&str, &str)] = &[
     ("quad_vertex", "quad_fragment"),
     ("shadow_vertex", "shadow_fragment"),

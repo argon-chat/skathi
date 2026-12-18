@@ -453,7 +453,7 @@ jobs:
           -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
           -- --exact --include-ignored --nocapture
           wgpu_renderer::tests::wgsl_preparation_keeps_parse_and_validation_errors_for_wgpu
-          wgpu_renderer::tests::packed_wgsl_has_the_required_stages_on_both_transports
+          wgpu_renderer::tests::packed_wgsl_has_the_required_stages
           wgpu_renderer::tests::wgpu_packed_renderer_scenes
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         name: Keep drawing after a rejected renderer reload on lavapipe
@@ -678,7 +678,7 @@ jobs:
           SK_TEST_GPU_BELOW_CORE: "1"
           SK_TEST_ARTIFACTS_READY: "1"
         run: bun test specs/editions.spec.ts --timeout 30000
-      # A software GL fallback would pass the specs too: every host must have drawn through the Vulkan 1.1 device.
+      # Every host must have drawn through the Vulkan 1.1 device.
       - if: ${{ !cancelled() && steps.iot_specs.outcome != 'skipped' }}
         name: The hosts drew through Vulkan
         working-directory: packages/test/.sk-test/logs

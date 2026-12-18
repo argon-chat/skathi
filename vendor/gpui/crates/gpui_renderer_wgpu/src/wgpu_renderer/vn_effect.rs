@@ -203,11 +203,10 @@ impl WgpuRendererCore {
                 if let Some(colors) = colors {
                     pass.set_bind_group(3, &colors.bind_group, &[]);
                 }
-                let step = instances.first_instance + step;
-                pass.draw(0..4, step..step + 1);
+                pass.draw(0..4, *step..*step + 1);
             }
 
-            let instance = instances.first_instance + (base + index) as u32;
+            let instance = (base + index) as u32;
             // An effect whose pipeline did not build leaves its share to the
             // content as it is.
             let (effect_id, backdrop) = match state.effect(quad.effect_id) {

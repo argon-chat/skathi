@@ -893,9 +893,8 @@ pub(crate) enum BackgroundTag {
 ///
 /// The stops live IN the `Background` rather than behind an index into a side
 /// buffer, because a side buffer would need a second binding on DirectX, a
-/// second storage buffer on wgpu, a second `[[buffer(n)]]` on Metal and — the
-/// expensive one — a second instance TEXTURE on WebGL2, where instance data is
-/// unpacked by hand. Eight is the smallest power of two that covers everything
+/// second storage buffer on wgpu and a second `[[buffer(n)]]` on Metal. Eight
+/// is the smallest power of two that covers everything
 /// real CSS in this tree asks for (the widest is a seven-stop hue wheel), and
 /// a caller with more stops splits the gradient into layered bands instead
 /// (`vn_css`'s `gradient_layers`), which is exact rather than approximate.

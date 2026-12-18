@@ -17,6 +17,10 @@ Apps packaged with the official Linux arm64 host require **ARMv8.0-A with NEON**
 
 Skathi supports processor generations in prebuilt hosts for up to ten years from their introduction. Older processors can continue running releases whose instruction set they support. From 2030 onward, we plan to move Windows and Linux x64 prebuilds to **x86-64-v4**, which adds AVX-512 F, BW, CD, DQ and VL. AMD Zen 4 implements v4. Intel Alder Lake client processors, including the Core i5-12600K, lack official AVX-512 support, so they also fall outside the planned baseline. [x86-64 microarchitecture levels](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex) · [Intel's Alder Lake AVX-512 guidance](https://www.intel.com/content/www/us/en/support/articles/000089918/processors.html)
 
+## GPU requirements
+
+On Linux, apps draw through Vulkan and need a Vulkan driver for the GPU. A machine without one can use Mesa's lavapipe (`mesa-vulkan-drivers`), which renders on the CPU. OpenGL is not supported.
+
 ## The command
 
 ```sh
