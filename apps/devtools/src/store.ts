@@ -258,11 +258,16 @@ export const ui = reactive({
   flashBad: false,
 });
 
-function cmd<T>(name: string, cmdArgs: Record<string, unknown> = {}, timeoutMs?: number): Promise<T> {
+function cmd<T>(
+  name: string,
+  cmdArgs: Record<string, unknown> = {},
+  timeoutMs?: number,
+  isCurrent?: () => boolean,
+): Promise<T> {
   const target = state.target,
     session = state.session;
   const scoped = state.window === null ? cmdArgs : { window: state.window, ...cmdArgs };
-  const current = () => state.session === session;
+  const current = () => state.session === session && (isCurrent?.() ?? true);
   return send<T>(target, name, scoped, timeoutMs, { isCurrent: current }).then((reply) => {
     if (!current()) throw new Error("attachment changed");
     return reply;
@@ -665,7 +670,9 @@ async function matchSelector(): Promise<void> {
   let hits: Set<NodeId> | null = null;
   if (query && state.target) {
     try {
-      hits = new Set((await cmd<QueryIdsReply>("query", { selector: query, quiet: true, ids: true })).ids);
+      const args = { selector: query, quiet: true, ids: true };
+      const reply = await cmd<QueryIdsReply>("query", args, undefined, () => seq === selectorSeq);
+      hits = new Set(reply.ids);
     } catch {
       hits = null;
     }

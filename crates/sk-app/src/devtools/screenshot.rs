@@ -320,6 +320,10 @@ fn capture_print_window(path: &Path) -> Result<Shot, String> {
         }
     };
 
+    // PrintWindow can otherwise capture an older queued present than the layout we just queried.
+    if !iconic {
+        let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
+    }
     let ok = unsafe { PrintWindow(hwnd.0, gdi.mem.0, PW_RENDERFULLCONTENT) } != 0;
     if !ok {
         return Err(
