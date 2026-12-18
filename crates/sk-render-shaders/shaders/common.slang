@@ -101,8 +101,18 @@ float2 unit_vertex(uint vertex_id) {
 }
 
 float2 transform_position(float2 local, TransformationMatrix transform) {
-#if defined(SK_METAL)
-    // On Metal, dot can round a rotated edge across a pixel's sample point.
+#if defined(SK_METAL) && defined(SK_QUAD)
+    // The Metal pipelines round different products first at rotated edges.
+    return float2(
+        fma(local.y, transform.rotation_scale[0].y, fma(local.x, transform.rotation_scale[0].x, transform.translation.x)),
+        fma(local.y, transform.rotation_scale[1].y, fma(local.x, transform.rotation_scale[1].x, transform.translation.y))
+    );
+#elif defined(SK_METAL) && defined(SK_UNDERLINE)
+    return float2(
+        fma(local.x, transform.rotation_scale[0].x, fma(local.y, transform.rotation_scale[0].y, transform.translation.x)),
+        fma(local.x, transform.rotation_scale[1].x, fma(local.y, transform.rotation_scale[1].y, transform.translation.y))
+    );
+#elif defined(SK_METAL)
     return float2(
         local.x * transform.rotation_scale[0].x + local.y * transform.rotation_scale[0].y,
         local.x * transform.rotation_scale[1].x + local.y * transform.rotation_scale[1].y
