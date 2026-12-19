@@ -26,7 +26,7 @@ use super::mem_common::{
     rust_items, rust_json, side, side_json, stickers, stylesheet_compiles, tree,
 };
 use super::mem_fold::{self, classify, stack_slice, tag, thread_group, Backing, Cat, Fold, Region};
-use crate::json::Json;
+use sk_devtools_proto::memory as wire;
 
 // mach2 declares it `#[repr(C, packed(4))]` like the header; the size is
 // pinned so a crate update that drifts from the SDK fails the build instead
@@ -60,7 +60,7 @@ struct Vm {
     page: u64,
     /// GPU memory charged to the task; 0 from a kernel older than rev 3.
     graphics: f64,
-    json: Json,
+    json: Option<wire::MacProcess>,
 }
 
 fn vm_info() -> Vm {
@@ -72,7 +72,7 @@ fn vm_info() -> Vm {
             internal: 0.0,
             page,
             graphics: 0.0,
-            json: Json::Null,
+            json: None,
         };
     };
     // A field past what the kernel filled (`count`) is not there.
@@ -92,9 +92,9 @@ fn vm_info() -> Vm {
         internal + compressed
     };
     let footprint_peak = if has(offset_of!(task_vm_info, ledger_phys_footprint_peak)) {
-        Json::n((info.ledger_phys_footprint_peak as f64 / 1048576.0 * 10.0).round() / 10.0)
+        Some((info.ledger_phys_footprint_peak as f64 / 1048576.0 * 10.0).round() / 10.0)
     } else {
-        Json::Null
+        None
     };
     let (graphics, graphics_nofootprint) = if has(offset_of!(
         task_vm_info,
@@ -119,21 +119,21 @@ fn vm_info() -> Vm {
             page
         },
         graphics,
-        json: Json::obj(vec![
-            ("footprintMB", mb(footprint as f64)),
-            ("footprintPeakMB", footprint_peak),
-            ("residentMB", mb(resident as f64)),
-            ("residentPeakMB", mb(resident_peak as f64)),
-            ("virtualMB", mb(virtual_size as f64)),
-            ("internalMB", mb(internal as f64)),
-            ("externalMB", mb(external as f64)),
-            ("compressedMB", mb(compressed as f64)),
-            ("reusableMB", mb(reusable as f64)),
-            ("purgeableVolatileMB", mb(purgeable as f64)),
-            ("graphicsFootprintMB", mb(graphics)),
-            ("graphicsNoFootprintMB", mb(graphics_nofootprint)),
-            ("pageSize", Json::n(page_size as f64)),
-        ]),
+        json: Some(wire::MacProcess {
+            footprint_mb: mb(footprint as f64),
+            footprint_peak_mb: footprint_peak,
+            resident_mb: mb(resident as f64),
+            resident_peak_mb: mb(resident_peak as f64),
+            virtual_mb: mb(virtual_size as f64),
+            internal_mb: mb(internal as f64),
+            external_mb: mb(external as f64),
+            compressed_mb: mb(compressed as f64),
+            reusable_mb: mb(reusable as f64),
+            purgeable_volatile_mb: mb(purgeable as f64),
+            graphics_footprint_mb: mb(graphics),
+            graphics_no_footprint_mb: mb(graphics_nofootprint),
+            page_size: page_size as f64,
+        }),
     }
 }
 
@@ -305,7 +305,7 @@ fn regions() -> Vec<Region> {
 
 struct Zones {
     in_use: f64,
-    json: Json,
+    json: wire::MacHeaps,
 }
 
 /// All malloc zones summed. mimalloc is not a zone (no override), so JSC's
@@ -320,15 +320,14 @@ fn zones() -> Zones {
     unsafe { libc::malloc_zone_statistics(std::ptr::null_mut(), &mut s) };
     Zones {
         in_use: s.size_in_use as f64,
-        json: Json::obj(vec![(
-            "mallocZones",
-            Json::obj(vec![
-                ("inUseMB", mb(s.size_in_use as f64)),
-                ("allocatedMB", mb(s.size_allocated as f64)),
-                ("maxInUseMB", mb(s.max_size_in_use as f64)),
-                ("blocks", Json::n(f64::from(s.blocks_in_use))),
-            ]),
-        )]),
+        json: wire::MacHeaps {
+            malloc_zones: wire::Zones {
+                in_use_mb: mb(s.size_in_use as f64),
+                allocated_mb: mb(s.size_allocated as f64),
+                max_in_use_mb: mb(s.max_size_in_use as f64),
+                blocks: f64::from(s.blocks_in_use),
+            },
+        },
     }
 }
 
@@ -339,7 +338,7 @@ fn address_json(
     threads: usize,
     stack_rows: &[(String, f64, f64)],
     regions: bool,
-) -> Json {
+) -> wire::MacAddress {
     let page = page as f64;
     let virtual_size: u64 = walk.iter().map(|r| r.size).sum();
     let resident: u64 = walk.iter().map(|r| r.resident).sum();
@@ -357,89 +356,72 @@ fn address_json(
     }
     let mut tags: Vec<(u32, [f64; 3])> = by_tag.into_iter().collect();
     tags.sort_by(|a, b| b.1[0].total_cmp(&a.1[0]));
-    let modules: Vec<Json> = fold
+    let modules: Vec<wire::MacModule> = fold
         .slices_of(Cat::Images)
         .into_iter()
         .take(8)
-        .map(|(name, b)| Json::obj(vec![("module", Json::s(name)), ("footprintMB", mb(b))]))
+        .map(|(name, b)| wire::MacModule {
+            module: name,
+            footprint_mb: mb(b),
+        })
         .collect();
     let cat = |c: Cat| mb(fold.of(c));
-    let mut o = vec![
-        ("virtualMB", mb(virtual_size as f64)),
-        ("residentMB", mb(resident as f64 * page)),
-        ("regions", Json::n(walk.len() as f64)),
-        ("modules", Json::n(images.len() as f64)),
-        ("threads", Json::n(threads as f64)),
-        ("imageModules", Json::arr(modules)),
-        (
-            "stacks",
-            Json::arr(
-                stack_rows
-                    .iter()
-                    .map(|(group, footprint, virtual_size)| {
-                        Json::obj(vec![
-                            ("threads", Json::s(group.clone())),
-                            ("committedBytes", bytes(*footprint)),
-                            ("reservedBytes", bytes(*virtual_size)),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-        (
-            "footprintByCategoryMB",
-            Json::obj(vec![
-                ("images", cat(Cat::Images)),
-                ("mapped", cat(Cat::Mapped)),
-                ("jsc", cat(Cat::Jsc)),
-                ("rust", cat(Cat::Rust)),
-                ("graphics", cat(Cat::Graphics)),
-                ("other", cat(Cat::Other)),
-            ]),
-        ),
-        (
-            "byTag",
-            Json::arr(
-                tags.iter()
-                    .take(16)
-                    .map(|(t, [footprint, resident, virtual_size])| {
-                        Json::obj(vec![
-                            ("tag", Json::n(f64::from(*t))),
-                            ("name", Json::s(mem_fold::tag_name(*t))),
-                            ("footprintMB", mb(*footprint)),
-                            ("residentMB", mb(*resident)),
-                            ("virtualMB", mb(*virtual_size)),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-    ];
+    let mut o = wire::MacAddress {
+        virtual_mb: mb(virtual_size as f64),
+        resident_mb: mb(resident as f64 * page),
+        regions: walk.len() as f64,
+        modules: images.len() as f64,
+        threads: threads as f64,
+        image_modules: modules,
+        stacks: stack_rows
+            .iter()
+            .map(|(group, footprint, virtual_size)| wire::MacStack {
+                threads: group.clone(),
+                committed_bytes: bytes(*footprint),
+                reserved_bytes: bytes(*virtual_size),
+            })
+            .collect(),
+        footprint_by_category_mb: wire::Footprint {
+            images: cat(Cat::Images),
+            mapped: cat(Cat::Mapped),
+            jsc: cat(Cat::Jsc),
+            rust: cat(Cat::Rust),
+            graphics: cat(Cat::Graphics),
+            other: cat(Cat::Other),
+        },
+        by_tag: tags
+            .iter()
+            .take(16)
+            .map(|(t, [footprint, resident, virtual_size])| wire::Tag {
+                tag: f64::from(*t),
+                name: mem_fold::tag_name(*t),
+                footprint_mb: mb(*footprint),
+                resident_mb: mb(*resident),
+                virtual_mb: mb(*virtual_size),
+            })
+            .collect(),
+        largest_unattributed: None,
+    };
     if regions {
         let mut untagged: Vec<&Region> = walk
             .iter()
             .filter(|r| r.backing == Backing::Anonymous && r.tag == 0 && r.charged_pages() > 0)
             .collect();
         untagged.sort_by_key(|r| std::cmp::Reverse(r.charged_pages()));
-        o.push((
-            "largestUnattributed",
-            Json::arr(
-                untagged
-                    .iter()
-                    .take(16)
-                    .map(|r| {
-                        Json::obj(vec![
-                            ("base", Json::s(format!("{:#x}", r.start))),
-                            ("committedBytes", bytes(r.charged_pages() as f64 * page)),
-                            ("reservedBytes", bytes(r.size as f64)),
-                            ("executable", Json::Bool(r.exec)),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ));
+        o.largest_unattributed = Some(
+            untagged
+                .iter()
+                .take(16)
+                .map(|r| wire::Region {
+                    base: format!("{:#x}", r.start),
+                    committed_bytes: bytes(r.charged_pages() as f64 * page),
+                    reserved_bytes: bytes(r.size as f64),
+                    executable: r.exec,
+                })
+                .collect(),
+        );
     }
-    Json::obj(o)
+    o
 }
 
 pub(crate) fn report(
@@ -448,7 +430,7 @@ pub(crate) fn report(
     regions: bool,
     window: &mut Window,
     cx: &mut App,
-) -> Json {
+) -> wire::MacReport {
     let gc = gc || code;
     let before = if gc {
         Some((vm_info(), jsc_stats()))
@@ -507,66 +489,50 @@ pub(crate) fn report(
         with_resident: regions,
     });
     let explained = fold.of(Cat::Rust) + fold.of(Cat::Jsc) + fold.of(Cat::Graphics);
-    let mut o = vec![
-        ("breakdown", breakdown),
-        ("process", vm.json),
-        (
-            "addressSpace",
-            address_json(&walk, &fold, vm.page, threads.count, &stack_rows, regions),
-        ),
-        ("heaps", zones.json),
-        ("rustHeap", rust_json(rust)),
-        ("mimalloc", mi.json),
-        ("jsc", jsc.json),
-        (
-            // Unified memory: no VRAM to report, only what is charged to this task.
-            "gpu",
-            Json::arr(vec![Json::obj(vec![
-                ("adapter", Json::s("unified memory")),
-                ("graphicsFootprintMB", mb(vm.graphics)),
-                ("mappedMB", mb(fold.of(Cat::Graphics))),
-                ("mimallocTag", Json::n(f64::from(mi_tag))),
-            ])]),
-        ),
-        ("renderer", renderer.json),
-        ("images", images.json),
-        ("tree", tree_json),
-        ("side", side_json(&side)),
-        ("stickers", stickers()),
-        ("httpCache", super::net::cache_json()),
-        ("stylesheetCompiles", stylesheet_compiles()),
-        (
-            "explained",
-            Json::obj(vec![
-                ("footprintMB", mb(vm.footprint)),
-                ("mallocZonesMB", mb(fold.of(Cat::Rust))),
-                ("mimallocMB", mb(mi.committed)),
-                ("jscRegionsMB", mb(fold.of(Cat::Jsc))),
-                ("graphicsMB", mb(fold.of(Cat::Graphics))),
-                ("sumMB", mb(explained)),
-                ("unexplainedMB", mb(vm.footprint - explained)),
-                ("gpuProcessMB", mb(vm.graphics)),
-            ]),
-        ),
-        ("collectMs", Json::n(ms(t))),
-    ];
+    let mut o = wire::MacReport {
+        breakdown,
+        process: vm.json,
+        address_space: address_json(&walk, &fold, vm.page, threads.count, &stack_rows, regions),
+        heaps: zones.json,
+        rust_heap: rust_json(rust),
+        mimalloc: mi.json,
+        jsc: jsc.json,
+        gpu: vec![wire::MacGpu {
+            adapter: "unified memory".into(),
+            graphics_footprint_mb: mb(vm.graphics),
+            mapped_mb: mb(fold.of(Cat::Graphics)),
+            mimalloc_tag: f64::from(mi_tag),
+        }],
+        renderer: renderer.json,
+        images: images.json,
+        tree: tree_json,
+        side: side_json(&side),
+        stickers: stickers(),
+        http_cache: super::net::cache_json(),
+        stylesheet_compiles: stylesheet_compiles(),
+        explained: wire::MacExplained {
+            footprint_mb: mb(vm.footprint),
+            malloc_zones_mb: mb(fold.of(Cat::Rust)),
+            mimalloc_mb: mb(mi.committed),
+            jsc_regions_mb: mb(fold.of(Cat::Jsc)),
+            graphics_mb: mb(fold.of(Cat::Graphics)),
+            sum_mb: mb(explained),
+            unexplained_mb: mb(vm.footprint - explained),
+            gpu_process_mb: mb(vm.graphics),
+        },
+        collect_ms: ms(t),
+        gc: None,
+    };
     if let (Some(took), Some((before_vm, before_jsc))) = (gc_ms, before) {
-        o.push((
-            "gc",
-            Json::obj(vec![
-                ("ms", Json::n(took)),
-                (
-                    "before",
-                    Json::obj(vec![("process", before_vm.json), ("jsc", before_jsc.json)]),
-                ),
-                // Footprint, under the name the inspector reads.
-                (
-                    "freedPrivateBytes",
-                    bytes(before_vm.footprint - vm.footprint),
-                ),
-                ("freedJscHeapBytes", bytes(before_jsc.size - jsc.size)),
-            ]),
-        ));
+        o.gc = Some(wire::MacGc {
+            ms: took,
+            before: wire::MacBefore {
+                process: before_vm.json,
+                jsc: before_jsc.json,
+            },
+            freed_private_bytes: bytes(before_vm.footprint - vm.footprint),
+            freed_jsc_heap_bytes: bytes(before_jsc.size - jsc.size),
+        });
     }
-    Json::obj(o)
+    o
 }

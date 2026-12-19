@@ -554,10 +554,7 @@ mod tests {
                         modules: Vec::new(),
                         resolver: None,
                         #[cfg(sk_devtools)]
-                        description: crate::json::Json::obj(vec![(
-                            "state",
-                            crate::json::Json::s("running"),
-                        )]),
+                        description: Some(binding::description(1, "vm", &Grants::default())),
                     }),
                 );
                 let mut grants = Grants::default();
@@ -649,13 +646,7 @@ mod tests {
                         Some(true)
                     );
                     #[cfg(sk_devtools)]
-                    assert_eq!(
-                        binding::describe()().as_arr().unwrap()[0]
-                            .get("state")
-                            .unwrap()
-                            .as_str(),
-                        Some("lingering")
-                    );
+                    assert_eq!(binding::describe()()[0].state, "lingering");
                     if cfg!(feature = "storages") {
                         assert!(claim().is_err());
                     }

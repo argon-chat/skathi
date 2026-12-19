@@ -16,7 +16,7 @@ use super::mem_common::{
     ms, renderer, rust_items as rust_items_of, rust_json, side, side_json, stickers,
     stylesheet_compiles, tree, with_resident, Images, Jsc, Mimalloc, Renderer,
 };
-use crate::json::Json;
+use sk_devtools_proto::memory as wire;
 
 // kernel32 declared by hand rather than through `windows` features the graph
 // does not otherwise compile.
@@ -141,7 +141,7 @@ struct Counters {
     working_set: f64,
     private_working_set: f64,
     private_bytes: f64,
-    json: Json,
+    json: Option<wire::WindowsProcess>,
 }
 
 fn process() -> Counters {
@@ -150,7 +150,7 @@ fn process() -> Counters {
             working_set: 0.0,
             private_working_set: 0.0,
             private_bytes: 0.0,
-            json: Json::Null,
+            json: None,
         };
     };
     let private = c.private_usage as f64;
@@ -158,19 +158,18 @@ fn process() -> Counters {
         working_set: c.working_set_size as f64,
         private_working_set: c.private_working_set_size as f64,
         private_bytes: private,
-        json: Json::obj(vec![
-            ("workingSetMB", mb(c.working_set_size as f64)),
-            ("privateWorkingSetMB", mb(c.private_working_set_size as f64)),
-            (
-                "sharedWorkingSetMB",
-                mb(c.working_set_size
-                    .saturating_sub(c.private_working_set_size) as f64),
-            ),
-            ("privateBytesMB", mb(private)),
-            ("peakWorkingSetMB", mb(c.peak_working_set_size as f64)),
-            ("peakPrivateBytesMB", mb(c.peak_pagefile_usage as f64)),
-            ("pageFaults", Json::n(f64::from(c.page_fault_count))),
-        ]),
+        json: Some(wire::WindowsProcess {
+            working_set_mb: mb(c.working_set_size as f64),
+            private_working_set_mb: mb(c.private_working_set_size as f64),
+            shared_working_set_mb: mb(c
+                .working_set_size
+                .saturating_sub(c.private_working_set_size)
+                as f64),
+            private_bytes_mb: mb(private),
+            peak_working_set_mb: mb(c.peak_working_set_size as f64),
+            peak_private_bytes_mb: mb(c.peak_pagefile_usage as f64),
+            page_faults: f64::from(c.page_fault_count),
+        }),
     }
 }
 
@@ -581,89 +580,71 @@ fn walk(stacks: &HashMap<usize, String>, threads: usize, heap: Option<&HashSet<u
     }
 }
 
-fn address_json(w: &Walk, heap_walk: Option<(usize, f64)>) -> Json {
-    let top: Vec<Json> = w
+fn address_json(w: &Walk, heap_walk: Option<(usize, f64)>) -> wire::WindowsAddress {
+    let top: Vec<wire::WindowsModule> = w
         .modules
         .iter()
         .take(8)
-        .map(|(name, bytes)| {
-            Json::obj(vec![
-                ("module", Json::s(name.clone())),
-                ("committedMB", mb(*bytes as f64)),
-            ])
+        .map(|(name, bytes)| wire::WindowsModule {
+            module: name.clone(),
+            committed_mb: mb(*bytes as f64),
         })
         .collect();
-    let mut o = vec![
-        ("privateCommittedMB", mb(w.private as f64)),
-        ("privateExecutableMB", mb(w.exec as f64)),
-        ("mappedCommittedMB", mb(w.mapped as f64)),
-        ("imageCommittedMB", mb(w.image as f64)),
-        ("reservedMB", mb(w.reserved as f64)),
-        ("regions", Json::n(w.regions as f64)),
-        ("modules", Json::n(w.modules.len() as f64)),
-        ("threads", Json::n(w.threads as f64)),
-        ("imageModules", Json::arr(top)),
-        (
-            "stacks",
-            Json::arr(
-                w.stack_groups
-                    .iter()
-                    .map(|(name, n, committed, reserved)| {
-                        Json::obj(vec![
-                            ("threads", Json::s(name.clone())),
-                            ("count", Json::n(*n as f64)),
-                            ("committedBytes", bytes(*committed as f64)),
-                            ("reservedBytes", bytes(*reserved as f64)),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-        (
-            // `heap` is 0 unless `regions` walked the heap.
-            "privateByOwnerMB",
-            Json::obj(vec![
-                ("stacks", mb(w.owned(Owner::Stack) as f64)),
-                ("mimalloc", mb(w.owned(Owner::Mimalloc) as f64)),
-                ("heap", mb(w.owned(Owner::Heap) as f64)),
-                ("jit", mb(w.owned(Owner::Jit) as f64)),
-                ("unattributed", mb(w.owned(Owner::Unattributed) as f64)),
-            ]),
-        ),
-    ];
+    let mut o = wire::WindowsAddress {
+        private_committed_mb: mb(w.private as f64),
+        private_executable_mb: mb(w.exec as f64),
+        mapped_committed_mb: mb(w.mapped as f64),
+        image_committed_mb: mb(w.image as f64),
+        reserved_mb: mb(w.reserved as f64),
+        regions: w.regions as f64,
+        modules: w.modules.len() as f64,
+        threads: w.threads as f64,
+        image_modules: top,
+        stacks: w
+            .stack_groups
+            .iter()
+            .map(|(name, n, committed, reserved)| wire::WindowsStack {
+                threads: name.clone(),
+                count: *n as f64,
+                committed_bytes: bytes(*committed as f64),
+                reserved_bytes: bytes(*reserved as f64),
+            })
+            .collect(),
+        private_by_owner_mb: wire::Owner {
+            stacks: mb(w.owned(Owner::Stack) as f64),
+            mimalloc: mb(w.owned(Owner::Mimalloc) as f64),
+            heap: mb(w.owned(Owner::Heap) as f64),
+            jit: mb(w.owned(Owner::Jit) as f64),
+            unattributed: mb(w.owned(Owner::Unattributed) as f64),
+        },
+        heap_walk: None,
+        largest_unattributed: None,
+    };
     if let Some((entries, took)) = heap_walk {
-        o.push((
-            "heapWalk",
-            Json::obj(vec![
-                ("entries", Json::n(entries as f64)),
-                ("ms", Json::n((took * 10.0).round() / 10.0)),
-            ]),
-        ));
-        o.push((
-            "largestUnattributed",
-            Json::arr(
-                w.unattributed
-                    .iter()
-                    .map(|(base, committed, reserved, exec)| {
-                        Json::obj(vec![
-                            ("base", Json::s(format!("{base:#x}"))),
-                            ("committedBytes", bytes(*committed as f64)),
-                            ("reservedBytes", bytes(*reserved as f64)),
-                            ("executable", Json::Bool(*exec)),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ));
+        o.heap_walk = Some(wire::HeapWalk {
+            entries: entries as f64,
+            ms: (took * 10.0).round() / 10.0,
+        });
+        o.largest_unattributed = Some(
+            w.unattributed
+                .iter()
+                .map(|(base, committed, reserved, exec)| wire::Region {
+                    base: format!("{base:#x}"),
+                    committed_bytes: bytes(*committed as f64),
+                    reserved_bytes: bytes(*reserved as f64),
+                    executable: *exec,
+                })
+                .collect(),
+        );
     }
-    Json::obj(o)
+    o
 }
 
 struct Heaps {
     main_allocated: f64,
     main_committed: f64,
     other_committed: f64,
-    json: Json,
+    json: wire::WindowsHeaps,
 }
 
 /// The Rust heap and the static CRT's `malloc` share the process heap.
@@ -672,7 +653,7 @@ fn heaps() -> Heaps {
     let n = unsafe { GetProcessHeaps(handles.len() as u32, handles.as_mut_ptr()) } as usize;
     let main = unsafe { GetProcessHeap() };
     let (mut other_n, mut other_committed, mut other_allocated) = (0usize, 0usize, 0usize);
-    let mut main_json = Json::Null;
+    let mut main_json = None;
     let (mut main_allocated, mut main_committed) = (0.0, 0.0);
     for &h in &handles[..n.min(handles.len())] {
         let mut s = HeapSummaryInfo {
@@ -685,11 +666,11 @@ fn heaps() -> Heaps {
         if h == main {
             main_allocated = s.allocated as f64;
             main_committed = s.committed as f64;
-            main_json = Json::obj(vec![
-                ("allocatedMB", mb(s.allocated as f64)),
-                ("committedMB", mb(s.committed as f64)),
-                ("reservedMB", mb(s.reserved as f64)),
-            ]);
+            main_json = Some(wire::Heap {
+                allocated_mb: mb(s.allocated as f64),
+                committed_mb: mb(s.committed as f64),
+                reserved_mb: mb(s.reserved as f64),
+            });
         } else {
             other_n += 1;
             other_committed += s.committed;
@@ -700,12 +681,12 @@ fn heaps() -> Heaps {
         main_allocated,
         main_committed,
         other_committed: other_committed as f64,
-        json: Json::obj(vec![
-            ("processHeap", main_json),
-            ("otherHeaps", Json::n(other_n as f64)),
-            ("otherHeapsAllocatedMB", mb(other_allocated as f64)),
-            ("otherHeapsCommittedMB", mb(other_committed as f64)),
-        ]),
+        json: wire::WindowsHeaps {
+            process_heap: main_json,
+            other_heaps: other_n as f64,
+            other_heaps_allocated_mb: mb(other_allocated as f64),
+            other_heaps_committed_mb: mb(other_committed as f64),
+        },
     }
 }
 
@@ -764,7 +745,7 @@ fn adapters() -> Vec<Adapter> {
 struct Gpu {
     dedicated: f64,
     shared: f64,
-    json: Json,
+    json: Vec<wire::WindowsGpu>,
 }
 
 /// Per adapter: usage in the local (VRAM) and non-local (shared) segments.
@@ -797,21 +778,18 @@ fn gpu() -> Gpu {
         seen.push(key);
         dedicated += local.CurrentUsage as f64;
         shared_total += shared.CurrentUsage as f64;
-        out.push(Json::obj(vec![
-            ("adapter", Json::s(name)),
-            (
-                "luid",
-                Json::s(format!("{:08x}:{:08x}", luid.1 as u32, luid.0)),
-            ),
-            ("dedicatedMB", mb(local.CurrentUsage as f64)),
-            ("sharedMB", mb(shared.CurrentUsage as f64)),
-            ("dedicatedBudgetMB", mb(local.Budget as f64)),
-        ]));
+        out.push(wire::WindowsGpu {
+            adapter: name,
+            luid: format!("{:08x}:{:08x}", luid.1 as u32, luid.0),
+            dedicated_mb: mb(local.CurrentUsage as f64),
+            shared_mb: mb(shared.CurrentUsage as f64),
+            dedicated_budget_mb: mb(local.Budget as f64),
+        });
     }
     Gpu {
         dedicated,
         shared: shared_total,
-        json: Json::arr(out),
+        json: out,
     }
 }
 
@@ -831,10 +809,10 @@ struct Inputs<'a> {
 }
 
 /// Categories that sum to the committed address space, in bytes.
-fn breakdown(i: &Inputs) -> Json {
+fn breakdown(i: &Inputs) -> wire::Breakdown {
     let w = i.walk;
 
-    let mut image_items: Vec<Json> = w
+    let mut image_items: Vec<wire::Item> = w
         .modules
         .iter()
         .take(10)
@@ -848,7 +826,7 @@ fn breakdown(i: &Inputs) -> Json {
         ));
     }
 
-    let mut mapped_items: Vec<Json> = w
+    let mut mapped_items: Vec<wire::Item> = w
         .mapped_files
         .iter()
         .take(8)
@@ -917,7 +895,7 @@ fn breakdown(i: &Inputs) -> Json {
 
     let other = w.private as f64 - jsc_bytes - heap;
     let stacks = w.owned(Owner::Stack) as f64;
-    let mut other_items: Vec<Json> = w
+    let mut other_items: Vec<wire::Item> = w
         .stack_groups
         .iter()
         .take(6)
@@ -1016,29 +994,20 @@ fn breakdown(i: &Inputs) -> Json {
         "rest (video surfaces, driver, D3D internals)",
         gpu_total - gpu_named,
     ));
-    Json::obj(vec![
-        (
-            "basis",
-            Json::s("committed address space: private + mapped + image"),
-        ),
-        ("totalBytes", bytes(total)),
-        ("privateBytes", bytes(i.counters.private_bytes)),
-        ("workingSetBytes", bytes(i.counters.working_set)),
-        (
-            "privateWorkingSetBytes",
-            bytes(i.counters.private_working_set),
-        ),
-        ("rustCounting", Json::Bool(i.rust_live.is_some())),
-        ("categories", Json::arr(cats)),
-        (
-            "gpu",
-            Json::obj(vec![
-                ("dedicatedBytes", bytes(i.gpu.dedicated)),
-                ("sharedBytes", bytes(i.gpu.shared)),
-                ("items", Json::arr(gpu_rows)),
-            ]),
-        ),
-    ])
+    wire::Breakdown {
+        basis: "committed address space: private + mapped + image".into(),
+        total_bytes: bytes(total),
+        private_bytes: bytes(i.counters.private_bytes),
+        working_set_bytes: bytes(i.counters.working_set),
+        private_working_set_bytes: bytes(i.counters.private_working_set),
+        rust_counting: i.rust_live.is_some(),
+        categories: cats,
+        gpu: wire::GpuBreakdown {
+            dedicated_bytes: bytes(i.gpu.dedicated),
+            shared_bytes: bytes(i.gpu.shared),
+            items: gpu_rows,
+        },
+    }
 }
 
 /// `gc`: `release_memory` first, before/after; `code`: also drop compiled code; `regions`: also
@@ -1049,7 +1018,7 @@ pub(crate) fn report(
     regions: bool,
     window: &mut Window,
     cx: &mut App,
-) -> Json {
+) -> wire::WindowsReport {
     let gc = gc || code;
     let before = if gc {
         Some((process(), jsc_stats()))
@@ -1090,86 +1059,68 @@ pub(crate) fn report(
     let explained = heaps.main_committed + mi.committed + walk.exec as f64;
     let side_json = side_json(&side);
     let sheets_json = stylesheet_compiles();
-    let mut o = vec![
-        ("breakdown", breakdown),
-        ("process", counters.json),
-        (
-            "addressSpace",
-            address_json(&walk, heap_walk.as_ref().map(|(_, n, took)| (*n, *took))),
-        ),
-        ("heaps", heaps.json),
-        ("rustHeap", rust_json(rust)),
-        ("mimalloc", mi.json),
-        ("jsc", jsc.json),
-        ("gpu", gpu.json),
-        ("renderer", renderer.json),
-        ("images", images.json),
-        ("tree", tree_json),
-        ("side", side_json),
-        ("stickers", stickers()),
-        ("httpCache", super::net::cache_json()),
-        ("stylesheetCompiles", sheets_json),
-        (
-            "explained",
-            Json::obj(vec![
-                ("privateBytesMB", mb(counters.private_bytes)),
-                ("processHeapMB", mb(heaps.main_committed)),
-                ("mimallocMB", mb(mi.committed)),
-                ("jitExecutableMB", mb(walk.exec as f64)),
-                ("sumMB", mb(explained)),
-                ("unexplainedMB", mb(counters.private_bytes - explained)),
-                ("gpuProcessMB", mb(gpu.dedicated + gpu.shared)),
-            ]),
-        ),
-        ("collectMs", Json::n(ms(t))),
-    ];
+    let mut o = wire::WindowsReport {
+        breakdown,
+        process: counters.json,
+        address_space: address_json(&walk, heap_walk.as_ref().map(|(_, n, took)| (*n, *took))),
+        heaps: heaps.json,
+        rust_heap: rust_json(rust),
+        mimalloc: mi.json,
+        jsc: jsc.json,
+        gpu: gpu.json,
+        renderer: renderer.json,
+        images: images.json,
+        tree: tree_json,
+        side: side_json,
+        stickers: stickers(),
+        http_cache: super::net::cache_json(),
+        stylesheet_compiles: sheets_json,
+        explained: wire::WindowsExplained {
+            private_bytes_mb: mb(counters.private_bytes),
+            process_heap_mb: mb(heaps.main_committed),
+            mimalloc_mb: mb(mi.committed),
+            jit_executable_mb: mb(walk.exec as f64),
+            sum_mb: mb(explained),
+            unexplained_mb: mb(counters.private_bytes - explained),
+            gpu_process_mb: mb(gpu.dedicated + gpu.shared),
+        },
+        collect_ms: ms(t),
+        gc: None,
+        webgpu_native: None,
+        webgpu_presentation: None,
+    };
     if let (Some(took), Some((before_counters, before_jsc))) = (gc_ms, before) {
-        o.push((
-            "gc",
-            Json::obj(vec![
-                ("ms", Json::n(took)),
-                (
-                    "before",
-                    Json::obj(vec![
-                        ("process", before_counters.json),
-                        ("jsc", before_jsc.json),
-                    ]),
-                ),
-                (
-                    "freedPrivateBytes",
-                    bytes(before_counters.private_bytes - counters.private_bytes),
-                ),
-                ("freedJscHeapBytes", bytes(before_jsc.size - jsc.size)),
-            ]),
-        ));
+        o.gc = Some(wire::WindowsGc {
+            ms: took,
+            before: wire::WindowsBefore {
+                process: before_counters.json,
+                jsc: before_jsc.json,
+            },
+            freed_private_bytes: bytes(before_counters.private_bytes - counters.private_bytes),
+            freed_jsc_heap_bytes: bytes(before_jsc.size - jsc.size),
+        });
     }
     #[cfg(feature = "webgpu")]
     {
         #[cfg(target_os = "windows")]
         if let Some(shared) = crate::shared_gpu::stats() {
-            o.push((
-                "webgpuNative",
-                Json::obj(vec![
-                    ("rendererGeneration", Json::n(shared.generation as f64)),
-                    ("liveContexts", Json::n(shared.contexts as f64)),
-                    ("liveConverters", Json::n(shared.converters as f64)),
-                    ("liveFrames", Json::n(shared.frames as f64)),
-                    ("videoBridgeActive", Json::Bool(shared.video_bridge_active)),
-                ]),
-            ));
+            o.webgpu_native = Some(wire::WebGpuNative {
+                renderer_generation: shared.generation as f64,
+                live_contexts: shared.contexts as f64,
+                live_converters: shared.converters as f64,
+                live_frames: shared.frames as f64,
+                video_bridge_active: shared.video_bridge_active,
+            });
         }
         let (native, readback, snapshots) = sk_runtime::redjs_webgpu::canvas::presentation_stats();
         let (copies, fallbacks) = sk_tree::devtools::gpu_canvas_presentation_stats();
-        o.push((
-            "webgpuPresentation",
-            Json::obj(vec![
-                ("atlasGpuCopies", Json::n(copies as f64)),
-                ("atlasCpuFallbacks", Json::n(fallbacks as f64)),
-                ("nativeDisplayFrames", Json::n(native as f64)),
-                ("readbackDisplayFrames", Json::n(readback as f64)),
-                ("explicitSnapshots", Json::n(snapshots as f64)),
-            ]),
-        ));
+        o.webgpu_presentation = Some(wire::Presentation {
+            atlas_gpu_copies: copies as f64,
+            atlas_cpu_fallbacks: fallbacks as f64,
+            native_display_frames: native as f64,
+            readback_display_frames: readback as f64,
+            explicit_snapshots: snapshots as f64,
+        });
     }
-    Json::obj(o)
+    o
 }

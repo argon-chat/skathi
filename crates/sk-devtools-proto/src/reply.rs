@@ -1,0 +1,664 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ping {
+    pub pid: u32,
+    pub root: u32,
+    pub entry_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bounds {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Viewport {
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Node {
+    pub id: u32,
+    pub tag: String,
+    pub classes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub bounds: Option<Bounds>,
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub group_anchor: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Query {
+    pub count: usize,
+    #[serde(flatten)]
+    pub matches: Matches,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Text {
+    pub id: u32,
+    pub text: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tree {
+    pub id: u32,
+    pub kind: String,
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub props: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listeners: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    pub bounds: Option<Bounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Option<Tree>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Styles {
+    pub id: u32,
+    pub hovered: bool,
+    pub painted_text_lines: Vec<Bounds>,
+    pub computed: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Declaration {
+    pub property: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub important: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    pub selector: String,
+    pub specificity: u32,
+    pub order: u32,
+    pub state: String,
+    pub declarations: Vec<Declaration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ancestor_state: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pseudo: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rules {
+    pub id: u32,
+    pub count: usize,
+    pub rules: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pick {
+    pub x: f32,
+    pub y: f32,
+    pub inside_window: bool,
+    pub window: u64,
+    pub viewport: Viewport,
+    pub path: Vec<u32>,
+    pub node: Option<NodeMatch>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Picker {
+    pub generation: u64,
+    pub active: bool,
+    pub selected: bool,
+    pub cancelled: bool,
+    pub x: f32,
+    pub y: f32,
+    pub inside_window: bool,
+    pub path: Vec<u32>,
+    pub node: Option<NodeMatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Click {
+    pub id: u32,
+    pub at: Point,
+    pub default_prevented: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scroll {
+    pub id: u32,
+    pub scroll_left: f32,
+    pub scroll_top: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Focus {
+    pub id: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ime {
+    pub node: u32,
+    pub value: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Input {
+    pub node: u32,
+    pub delivered: usize,
+    pub value: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pen {
+    pub x: f32,
+    pub y: f32,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Touch {
+    pub x: f32,
+    pub y: f32,
+    pub kind: String,
+    pub id: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mouse {
+    pub x: f32,
+    pub y: f32,
+    pub kind: String,
+    pub focused: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wheel {
+    pub x: f32,
+    pub y: f32,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pinch {
+    pub x: f32,
+    pub y: f32,
+    pub default_prevented: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Heartbeat {
+    pub renewed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogStyle {
+    pub at: usize,
+    pub css: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub seq: u64,
+    pub at: u64,
+    pub kind: String,
+    pub text: String,
+    pub styles: Option<Vec<LogStyle>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Logs {
+    pub entries: Vec<LogEntry>,
+    pub next: u64,
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Inspector {
+    pub window: Option<u64>,
+    pub pid: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Appearance {
+    pub window: Option<String>,
+    pub effective: Option<String>,
+    pub app: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Window {
+    pub id: u64,
+    pub kind: String,
+    pub title: String,
+    pub root: u32,
+    pub viewport: Viewport,
+    pub scale: f32,
+    pub focused: bool,
+    pub hovered: bool,
+    pub screen: Bounds,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Appearance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<f32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Windows {
+    pub windows: Vec<Window>,
+    pub pid: u32,
+    pub inspectors: Vec<Inspector>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Raise {
+    pub raised: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Screenshot {
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub hwnd: String,
+    pub backend: String,
+    pub client_x: i32,
+    pub client_y: i32,
+    pub scale: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_alpha: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub iconic: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageEntry {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerHold {
+    pub reason: String,
+    pub level: String,
+    pub owner: String,
+    pub held_ms: u64,
+    pub backend: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Power {
+    pub scheme: String,
+    pub pressure: String,
+    pub on_battery: bool,
+    pub holds: Vec<PowerHold>,
+    pub scheme_override: Option<String>,
+    pub pressure_override: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootScript {
+    pub label: String,
+    pub scripts: u32,
+    pub ms: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wave {
+    pub quiet: bool,
+    pub raf_fired: u32,
+    pub raf_pending: u32,
+    pub next_work_ms: Option<f64>,
+    pub js_ms: f64,
+    pub audio: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Idle {
+    pub enabled: bool,
+    pub streak: u32,
+    pub wait_ms: Option<f64>,
+    pub on_demand: bool,
+    pub moved: bool,
+    pub animating: bool,
+    pub focused: bool,
+    pub wave: Option<Wave>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Perf {
+    pub frames: u64,
+    pub process_replies: u64,
+    pub process_reply_frames: u64,
+    pub max_process_reply_frames: u64,
+    pub uptime_ms: f32,
+    pub boot_ms: Option<f32>,
+    pub boot_js: Vec<BootScript>,
+    pub avg_ms: f64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub max_ms: f64,
+    pub fps: f32,
+    pub budget_ms: Option<f64>,
+    pub samples: Vec<f64>,
+    pub work: Vec<f64>,
+    pub flags: Vec<u8>,
+    pub work_p50_ms: f64,
+    pub work_p95_ms: f64,
+    pub work_max_ms: f64,
+    pub paced_share: f32,
+    pub drew_share: f32,
+    pub throttled_share: f32,
+    pub idle: Option<Idle>,
+    pub nodes: u32,
+    pub builds: u64,
+    pub presents: u64,
+    pub container_relayouts: u64,
+    pub containers_moved: u64,
+    pub scroll_chain: u32,
+    pub windows: usize,
+    pub phases: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspector_ms: Option<BTreeMap<String, f64>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionState {
+    pub name: String,
+    pub state: String,
+    pub prompts: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Decision {
+    pub name: String,
+    pub decision: String,
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Permissions {
+    pub states: Vec<PermissionState>,
+    pub decisions: Vec<Decision>,
+    pub file: Option<String>,
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolates: Option<Vec<Isolate>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reset {
+    pub reset: Vec<String>,
+    pub now: Permissions,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IsolateLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_time: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IsolateNet {
+    pub fetch: Vec<String>,
+    pub websocket: Vec<String>,
+    pub tcp: Vec<String>,
+    pub cookies: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IsolateFs {
+    pub read: Vec<String>,
+    pub write: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedPool {
+    pub index: usize,
+    pub name: String,
+    pub slots: u32,
+    pub slot_size: u64,
+    pub mapped: u64,
+    pub free: u32,
+    pub app: u32,
+    pub isolate: u32,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Isolate {
+    pub id: u64,
+    pub name: String,
+    pub level: String,
+    pub state: String,
+    pub limits: IsolateLimits,
+    #[serde(flatten)]
+    pub running: Option<Running>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Running {
+    pub wasm: bool,
+    pub modules: Vec<String>,
+    pub expose: Vec<String>,
+    pub net: IsolateNet,
+    pub fs: IsolateFs,
+    pub partition: Option<String>,
+    pub usage: Option<BTreeMap<String, u64>>,
+    pub shared: Vec<SharedPool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogInfo {
+    pub id: u64,
+    pub window: u64,
+    pub what: String,
+    pub kind: String,
+    #[serde(flatten)]
+    pub details: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum NodeMatch {
+    Live(Node),
+    Gone { id: u32, gone: bool },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Matches {
+    Ids { ids: Vec<u32> },
+    Nodes { nodes: Vec<NodeMatch> },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Highlight {
+    Cleared {
+        cleared: bool,
+    },
+    Node {
+        id: u32,
+        bounds: Option<Bounds>,
+        painted: bool,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum PickReply {
+    Poll(Pick),
+    State(Picker),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Key {
+    Input(Input),
+    Delivered { delivered: usize },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Drag {
+    Effect { drop_effect: String },
+    Acknowledged(bool),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Eval {
+    Result { value: Value, r#type: String },
+    Exception { exception: String, stack: String },
+    Raw(String),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Storage {
+    List {
+        area: String,
+        length: usize,
+        entries: Vec<StorageEntry>,
+    },
+    Set {
+        area: String,
+        key: String,
+        value: String,
+    },
+    Removed {
+        area: String,
+        key: String,
+        removed: bool,
+    },
+    Cleared {
+        area: String,
+        cleared: bool,
+        length: usize,
+    },
+    Other(Value),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Dialog {
+    List(Vec<DialogInfo>),
+    Answer { id: u64, answered: usize },
+    Choose { id: u64, chose: String },
+    Color { id: u64, color: String },
+    Cancel { id: u64, cancelled: bool },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum PermissionReply {
+    List(Permissions),
+    Reset(Reset),
+}
+
+pub type MousePressure = bool;
+pub type Media = bool;
+pub type Isolates = Vec<Isolate>;

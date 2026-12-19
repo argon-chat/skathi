@@ -91,21 +91,16 @@ fn fields(usage: PartitionUsage) -> [(&'static str, u64); 4] {
 
 #[cfg(sk_devtools)]
 pub(super) fn describe(
-    out: &mut Vec<(String, crate::json::Json)>,
+    out: &mut sk_devtools_proto::reply::Running,
     part: Option<&IsolatePartition>,
 ) {
-    use crate::json::Json;
-    let id = part.map(|p| Json::s(p.id())).unwrap_or(Json::Null);
-    let usage = part.and_then(|p| p.usage().ok()).map(|usage| {
-        Json::obj(
-            fields(usage)
-                .into_iter()
-                .map(|(k, n)| (k, Json::n(n as f64)))
-                .collect(),
-        )
+    out.partition = part.map(|p| p.id().to_owned());
+    out.usage = part.and_then(|p| p.usage().ok()).map(|usage| {
+        fields(usage)
+            .into_iter()
+            .map(|(k, n)| (k.to_owned(), n))
+            .collect()
     });
-    out.push(("partition".into(), id));
-    out.push(("usage".into(), usage.unwrap_or(Json::Null)));
 }
 
 std_fn!(fn usage(g, args) {

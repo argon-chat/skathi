@@ -32,6 +32,7 @@ members = [
     "crates/sk-hid",        # skathi:hid: USB HID devices without JS: collections, input, output and feature reports
     "crates/sk-usb",        # skathi:usb: USB devices without JS (nusb): descriptors, claims, control, bulk and interrupt transfers
     "crates/sk-net",        # skathi:network sockets without JS: TCP with system DNS, address racing, half-close, on one tokio thread
+    "crates/sk-devtools-proto",
     "crates/sk-app",        # host binary shell
     "crates/sk-isolate",    # process isolates: helper start, pipe frames, the decoder for helper data
     "crates/sk-capi",       # shared engine for C and .NET hosts

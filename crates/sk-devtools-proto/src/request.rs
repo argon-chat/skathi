@@ -1,0 +1,470 @@
+use crate::{allocations, effects, indexeddb, memory, network, reply, trace};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Request {
+    #[serde(
+        default,
+        deserialize_with = "optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub token: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub window: Option<f64>,
+    #[serde(flatten)]
+    pub command: Command,
+}
+
+// Wrong-typed arguments follow the missing-argument path, including its command-specific errors.
+fn optional<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Paths {
+    List(#[serde(deserialize_with = "strings")] Vec<String>),
+    Text(String),
+    Other(Value),
+}
+
+fn strings<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Vec::<Value>::deserialize(d)?
+        .into_iter()
+        .filter_map(|v| match v {
+            Value::String(s) => Some(s),
+            _ => None,
+        })
+        .collect())
+}
+
+pub type DialogPaths = Paths;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Button {
+    Label(String),
+    Index(f64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Schedule {
+    Pump,
+    Listener,
+    IsolatePool,
+}
+
+pub struct Metadata {
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub schedule: Schedule,
+    pub args: &'static [Argument],
+    pub cli: bool,
+}
+
+impl Metadata {
+    pub fn needs_frame(&self) -> bool {
+        self.schedule != Schedule::Listener
+    }
+    pub fn off_pump(&self) -> bool {
+        self.schedule == Schedule::Listener
+    }
+    pub fn isolate_pool(&self) -> bool {
+        self.schedule == Schedule::IsolatePool
+    }
+}
+
+pub struct Argument {
+    pub name: &'static str,
+    pub kind: &'static str,
+    pub description: &'static str,
+    pub required: bool,
+}
+
+macro_rules! kind {
+    (String) => {
+        "string"
+    };
+    (f64) => {
+        "number"
+    };
+    (bool) => {
+        "boolean"
+    };
+    (Paths) => {
+        "array"
+    };
+    (DialogPaths) => {
+        "string"
+    };
+    (Button) => {
+        "string"
+    };
+}
+
+pub trait Call: Into<Command> {
+    type Data: Serialize + serde::de::DeserializeOwned;
+}
+
+macro_rules! commands {
+    (@description) => { "" };
+    (@description $desc:expr) => { $desc };
+    ($($variant:ident($name:literal $(| $alias:literal)*, $schedule:ident, $cli:literal) -> $data:ty {
+        $($field:ident: $ty:ident => $key:literal $(, $desc:expr, $required:literal)?;)*
+    })*) => {
+        $(
+            #[derive(Default, Debug, Serialize, Deserialize)]
+            pub struct $variant {
+                $(
+                    #[serde(rename = $key, default, deserialize_with = "optional", skip_serializing_if = "Option::is_none")]
+                    pub $field: Option<$ty>,
+                )*
+            }
+            impl Call for $variant { type Data = $data; }
+            impl From<$variant> for Command {
+                fn from(args: $variant) -> Self { Self::$variant(args) }
+            }
+        )*
+
+        #[derive(Debug, Serialize, Deserialize)]
+        #[serde(tag = "cmd")]
+        pub enum Command {
+            $(#[serde(rename = $name $(, alias = $alias)*)]
+              $variant($variant),)*
+        }
+
+        impl Command {
+            pub fn metadata(&self) -> &'static Metadata {
+                match self { $(Self::$variant(_) => &COMMANDS[Id::$variant as usize],)* }
+            }
+        }
+
+        enum Id { $($variant,)* }
+        pub static COMMANDS: &[Metadata] = &[
+            $(Metadata {
+                name: $name,
+                aliases: &[$($alias),*],
+                schedule: Schedule::$schedule,
+                cli: $cli,
+                args: &[$(Argument {
+                    name: $key, kind: kind!($ty),
+                    description: commands!(@description $($desc)?),
+                    required: false $(|| $required)?,
+                },)*],
+            },)*
+        ];
+    }
+}
+
+impl Command {
+    pub fn schedule(&self) -> Schedule {
+        match self {
+            Self::Permissions(args) if args.op.as_deref().unwrap_or("list") != "list" => {
+                Schedule::Pump
+            }
+            _ => self.metadata().schedule,
+        }
+    }
+}
+
+const SELECTOR: &str =
+    "a CSS selector, matched by the same sk-css cascade matcher the app styles with";
+const INDEX: &str = "which match to use when the selector matches several (0-based)";
+const NODE: &str = "a node id from sk_tree/sk_query, when you already have one";
+const SINCE: &str = "first sequence number to return (the `next` from the last call)";
+const X: &str = "window x, when no selector is given";
+const Y: &str = "window y, when no selector is given";
+commands! {
+    Ping("ping", Pump, true) -> reply::Ping {
+    }
+    Query("query", Pump, true) -> reply::Query {
+        selector: String => "selector", SELECTOR, true;
+        quiet: bool => "quiet";
+        ids: bool => "ids";
+    }
+    Text("text", Pump, true) -> reply::Text {
+        selector: String => "selector", SELECTOR, true;
+        index: f64 => "index", INDEX, false;
+    }
+    Tree("tree", Pump, true) -> Option<reply::Tree> {
+        selector: String => "selector", "subtree root (default: the mounted root, or what `window` paints)", false;
+        node: f64 => "node", "subtree root as a node id, when you already have one", false;
+        depth: f64 => "depth", "levels to descend (default 6)", false;
+    }
+    Styles("styles", Pump, true) -> reply::Styles {
+        selector: String => "selector", SELECTOR, false;
+        index: f64 => "index", INDEX, false;
+        node: f64 => "node", NODE, false;
+    }
+    Rules("rules", Pump, true) -> reply::Rules {
+        selector: String => "selector", SELECTOR, false;
+        index: f64 => "index", INDEX, false;
+        node: f64 => "node", NODE, false;
+    }
+    Highlight("highlight", Pump, true) -> reply::Highlight {
+        selector: String => "selector", SELECTOR, false;
+        index: f64 => "index", INDEX, false;
+        node: f64 => "node", NODE, false;
+        ttl_ms: f64 => "ttlMs", "expire after this many ms (default: until cleared)", false;
+        label: String => "label", "chip text (default: tag.class · WxH)", false;
+        clear: bool => "clear", "remove the outline", false;
+    }
+    Pick("pick", Pump, true) -> reply::PickReply {
+        op: String => "op", "\"start\", \"status\" or \"stop\"; absent preserves stateless pointer polling", false;
+    }
+    Click("click", Pump, true) -> reply::Click {
+        selector: String => "selector", SELECTOR, true;
+        index: f64 => "index", INDEX, false;
+        button: f64 => "button", "0 left, 1 middle, 2 right", false;
+    }
+    Focus("focus", Pump, true) -> reply::Focus {
+        selector: String => "selector", SELECTOR, true;
+        index: f64 => "index", INDEX, false;
+    }
+    Type("type", Pump, true) -> reply::Input {
+        selector: String => "selector", SELECTOR, true;
+        text: String => "text", "the text to type", true;
+        index: f64 => "index", INDEX, false;
+    }
+    Ime("ime", Pump, true) -> reply::Ime {
+        selector: String => "selector", SELECTOR, true;
+        text: String => "text", "the pre-edit, or the committed text; \"\" cancels the composition", true;
+        commit: bool => "commit", "commit the composition with `text`", false;
+        index: f64 => "index", INDEX, false;
+    }
+    Key("key", Pump, true) -> reply::Key {
+        key: String => "key", "key name, optionally Mod+Key", true;
+        selector: String => "selector", SELECTOR, false;
+        index: f64 => "index", INDEX, false;
+    }
+    DragFiles("drag-files", Pump, true) -> reply::Drag {
+        kind: String => "kind", "enter, over, leave or drop (default)", false;
+        paths: Paths => "paths", "absolute paths to files and directories", false;
+        selector: String => "selector", SELECTOR, false;
+        x: f64 => "x", "client X in pixels", false;
+        y: f64 => "y", "client Y in pixels", false;
+        index: f64 => "index", INDEX, false;
+        text: String => "text", "text/plain item", false;
+        url: String => "url", "text/uri-list item", false;
+        allowed: f64 => "allowed", "source actions bitmask: copy=1, move=2, link=4", false;
+        ctrl: bool => "ctrl", "Control pressed", false;
+        shift: bool => "shift", "Shift pressed", false;
+        alt: bool => "alt", "Alt pressed", false;
+        meta: bool => "meta", "Meta pressed", false;
+    }
+    DragDocument("drag-document", Pump, true) -> reply::Drag {
+        kind: String => "kind", "arm, enter, over, leave, drop or cancel", false;
+        paths: Paths => "paths";
+        selector: String => "selector", SELECTOR, false;
+        x: f64 => "x";
+        y: f64 => "y";
+        index: f64 => "index";
+        text: String => "text";
+        url: String => "url";
+        allowed: f64 => "allowed";
+        ctrl: bool => "ctrl";
+        shift: bool => "shift";
+        alt: bool => "alt";
+        meta: bool => "meta";
+    }
+    Mouse("mouse", Pump, true) -> Option<reply::Mouse> {
+        selector: String => "selector", SELECTOR, false;
+        index: f64 => "index", INDEX, false;
+        x: f64 => "x", X, false;
+        y: f64 => "y", Y, false;
+        kind: String => "kind", "move (default) | down | up | click", false;
+        button: f64 => "button", "0 left, 1 middle, 2 right", false;
+        held: bool => "held", "the move is a drag: the button is down during it (a text selection follows it)", false;
+        clicks: f64 => "clicks", "the press's click count: 2 selects a word, 3 a paragraph", false;
+        shift: bool => "shift", "Shift is held (Shift+click extends a text selection)", false;
+    }
+    Pen("pen", Pump, true) -> reply::Pen {
+        selector: String => "selector", SELECTOR, false;
+        index: f64 => "index", INDEX, false;
+        x: f64 => "x", X, false;
+        y: f64 => "y", Y, false;
+        kind: String => "kind", "hover (default) | down | move | up | leave", false;
+        pressure: f64 => "pressure", "tip pressure 0..1 while touching (default 0.5)", false;
+        tilt_x: f64 => "tiltX", "tilt toward +x, degrees", false;
+        tilt_y: f64 => "tiltY", "tilt toward +y, degrees", false;
+        twist: f64 => "twist", "rotation about the pen's axis, degrees", false;
+        eraser: bool => "eraser", "the eraser end", false;
+        barrel: bool => "barrel", "the barrel button is held", false;
+        from_x: f64 => "fromX", "where the readings of a move start", false;
+        from_y: f64 => "fromY", "where the readings of a move start", false;
+        from_pressure: f64 => "fromPressure", "the pressure the readings ramp from (default: --pressure)", false;
+        steps: f64 => "steps", "how many readings the move carries", false;
+        interval: f64 => "interval", "milliseconds between the readings (default 4)", false;
+    }
+    Touch("touch", Pump, true) -> reply::Touch {
+        selector: String => "selector", SELECTOR, false;
+        index: f64 => "index", INDEX, false;
+        x: f64 => "x", X, false;
+        y: f64 => "y", Y, false;
+        kind: String => "kind", "start | move (default) | end | cancel", false;
+        id: f64 => "id", "which contact (default 1); contacts down at once need different ids", false;
+        pressure: f64 => "pressure", "contact pressure 0..1, as a digitizer that reports it", false;
+        width: f64 => "width", "contact width, CSS px", false;
+        height: f64 => "height", "contact height, CSS px", false;
+        time: f64 => "time", "when the contact moved, in ms on the caller's own clock: fling speed comes from these times instead of when each command arrived (default: on arrival)", false;
+    }
+    Scroll("scroll", Pump, true) -> reply::Scroll {
+        selector: String => "selector", SELECTOR, true;
+        dy: f64 => "dy", "vertical delta, positive = down", false;
+        dx: f64 => "dx", "horizontal delta", false;
+        index: f64 => "index", INDEX, false;
+    }
+    Wheel("wheel", Pump, true) -> reply::Wheel {
+        selector: String => "selector", SELECTOR, false;
+        index: f64 => "index", INDEX, false;
+        x: f64 => "x", X, false;
+        y: f64 => "y", Y, false;
+        dy: f64 => "dy", "vertical delta, DOM signs: positive scrolls DOWN", false;
+        dx: f64 => "dx", "horizontal delta", false;
+        lines: bool => "lines", "the deltas count lines, as a notched mouse wheel reports them; a touchpad reports pixels", false;
+        ctrl: bool => "ctrl", "Ctrl is held (a ctrl+wheel zooms in most apps)", false;
+        shift: bool => "shift", "Shift is held", false;
+        alt: bool => "alt", "Alt is held", false;
+    }
+    Pinch("pinch", Pump, true) -> reply::Pinch {
+        kind: String => "kind", "gesture (default), start, change, end or cancel", false;
+        selector: String => "selector", SELECTOR, false;
+        index: f64 => "index", INDEX, false;
+        x: f64 => "x", "window x", false;
+        y: f64 => "y", "window y", false;
+        scale: f64 => "scale", "scale multiplier for a change, greater than zero", false;
+        ctrl: bool => "ctrl", "physical Control", false;
+        shift: bool => "shift", "physical Shift", false;
+        alt: bool => "alt", "physical Alt/Option", false;
+        meta: bool => "meta", "physical Meta/Command", false;
+    }
+    Eval("eval", Pump, true) -> reply::Eval {
+        js: String => "js", "JavaScript source", true;
+    }
+    Logs("logs", Pump, true) -> reply::Logs {
+        since: f64 => "since", SINCE, false;
+    }
+    Screenshot("screenshot", Pump, true) -> reply::Screenshot {
+        path: String => "path", "output PNG path (default: <dist>/screenshots/<n>.png)", false;
+        backend: String => "backend", "\"auto\" (default), \"render_to_image\" or \"print_window\"", false;
+    }
+    Windows("windows", Pump, true) -> reply::Windows {
+        native: bool => "native", "include native window diagnostics", false;
+    }
+    Perf("perf", Pump, true) -> reply::Perf {
+    }
+    Mem("mem", Pump, true) -> memory::Memory {
+        gc: bool => "gc", "run two full JSC collections first and report before/after (changes state)", false;
+        code: bool => "code", "like gc, after deleting all compiled code that is not running (bytecode, JIT): what is left is data", false;
+        regions: bool => "regions", "also walk the process heap (it is locked meanwhile — tens of ms on a big heap) so the address walk can tell the heap's reservations apart, and list the biggest unattributed ones", false;
+    }
+    Trace("trace", Pump, true) -> trace::Trace {
+        op: String => "op", "recording-start | recording-stop | recording-status | frames | frame; legacy start | stop | peek (default) | mark", false;
+        frame_id: f64 => "frameId", "for op=frame: a captured frame id", false;
+        offset: f64 => "offset", "paged result offset, starting at zero", false;
+        limit: f64 => "limit", "page size: frames <=240, frame spans <=1000", false;
+        frames: bool => "frames", "legacy stop/peek: include every stored aggregate frame", false;
+        label: String => "label", "legacy mark: the label", false;
+        cap: f64 => "cap", "recording-start: 16..10000 frames (default 1200); legacy start default 20000", false;
+        lease_ms: f64 => "leaseMs";
+    }
+    Net("net", Pump, true) -> network::Net {
+        since: f64 => "since", SINCE, false;
+    }
+    NetDetail("net_detail" | "net-detail", Pump, true) -> network::Detail {
+        seq: f64 => "seq", "the row's `seq`, from sk_net", true;
+    }
+    NetCache("net_cache" | "net-cache", Pump, true) -> network::CacheReply {
+        op: String => "op", "\"stats\" (default) or \"clear\"", false;
+    }
+    Storage("storage", Pump, true) -> reply::Storage {
+        area: String => "area", "\"local\" (default) or \"session\"", false;
+        op: String => "op", "\"list\" (default), \"set\", \"remove\" or \"clear\"", false;
+        key: String => "key", "the entry to set or remove, using the spelling from list", false;
+        value: String => "value", "the value, for op=set. Use \\ud800 for a lone surrogate and \\\\ud800 for literal text", false;
+    }
+    IndexedDb("indexeddb", Listener, true) -> indexeddb::Reply {
+        op: String => "op", "\"list\" (default), \"schema\" or \"records\"", false;
+        database: String => "database", "database name", false;
+        store: String => "store", "object store name", false;
+        index: String => "index", "optional index name; absent walks primary keys", false;
+        after: String => "after", "opaque hexadecimal nextCursor from the preceding page", false;
+        limit: f64 => "limit", "records per page, 1..100 (default 50)", false;
+        search: String => "search", "key and bounded preview search, up to 256 characters; excludes Blob bodies", false;
+    }
+    Allocations("allocations", Listener, true) -> allocations::Allocations {
+        op: String => "op", "\"status\" (default), \"start\", \"stop\" or \"snapshot\"", false;
+        sample_every: f64 => "sampleEvery", "pointer-hash sample interval, 1..4096; observed counts are not extrapolated", false;
+        max_events: f64 => "maxEvents", "event buffer capacity, 1024..65536", false;
+        category: String => "category", "category substring filter", false;
+        site: String => "site", "explicit site substring filter", false;
+        min_size: f64 => "minSize", "minimum allocation size in bytes", false;
+        max_size: f64 => "maxSize", "maximum allocation size in bytes", false;
+        limit: f64 => "limit", "maximum grouped rows, 1..2000 (default 300)", false;
+        lease_ms: f64 => "leaseMs";
+    }
+    Dialog("dialog", Pump, true) -> reply::Dialog {
+        op: String => "op", "\"list\" (default), \"answer\", \"choose\" or \"cancel\"", false;
+        id: f64 => "id", "the dialog to answer, choose in or cancel (from `list`)", false;
+        paths: DialogPaths => "paths", "for op=answer: absolute paths, separated by `|` (the wire also takes an array)", false;
+        button: Button => "button", "for op=choose: the button's label (\"Allow\", \"Block\") or its index", false;
+    }
+    Isolates("isolates", IsolatePool, true) -> reply::Isolates {
+    }
+    Permissions("permissions", IsolatePool, true) -> reply::PermissionReply {
+        op: String => "op", "\"list\" (default) or \"reset\"", false;
+        name: String => "name", "for op=reset: the permission, e.g. \"microphone\" (default: every one with a prompt)", false;
+    }
+    Power("power", Pump, true) -> reply::Power {
+        scheme: String => "scheme", "\"balanced\", \"saving\", \"performance\" or \"system\"", false;
+        pressure: String => "pressure", "\"nominal\", \"fair\", \"serious\", \"critical\" or \"system\"", false;
+    }
+    Media("media", Pump, true) -> reply::Media {
+        feature: String => "feature", "Media feature name", false;
+        value: String => "value", "Feature keyword or system", false;
+    }
+    Effects("effects", Pump, true) -> effects::Effects {
+        op: String => "op", "\"list\" (default), \"painted\", \"node\", \"set\" or \"reset\"", false;
+        node: f64 => "node", NODE, false;
+        value: String => "value", "for op=set: the `--shading` value, e.g. frost(0.6, 14px) or none", false;
+    }
+    Raise("raise", Pump, true) -> reply::Raise {
+    }
+    CaptureHeartbeat("capture-heartbeat", Listener, false) -> reply::Heartbeat {
+    }
+    MousePressure("mouse_pressure", Pump, false) -> reply::MousePressure {
+        selector: String => "selector";
+        index: f64 => "index";
+        x: f64 => "x";
+        y: f64 => "y";
+        stage: f64 => "stage";
+        pressure: f64 => "pressure";
+    }
+}
+
+impl From<DragDocument> for DragFiles {
+    fn from(a: DragDocument) -> Self {
+        Self {
+            kind: a.kind,
+            paths: a.paths,
+            selector: a.selector,
+            x: a.x,
+            y: a.y,
+            index: a.index,
+            text: a.text,
+            url: a.url,
+            allowed: a.allowed,
+            ctrl: a.ctrl,
+            shift: a.shift,
+            alt: a.alt,
+            meta: a.meta,
+        }
+    }
+}

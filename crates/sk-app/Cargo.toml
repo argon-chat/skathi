@@ -169,6 +169,7 @@ sk-elements = { path = "../sk-elements", version = "0.13.0" }
 sk-runtime = { path = "../sk-runtime", version = "0.13.0", default-features = false, features = ["net-h2"] }
 # Direct, so build.rs gets the engine pin (DEP_REDJS_WEBKIT_VERSION).
 redjs = { path = "../../vendor/redjs/redjs", version = "0.13.0", default-features = false, features = ["canvas"] }
+sk-devtools-proto = { path = "../sk-devtools-proto", version = "0.13.0" }
 sk-tree = { path = "../sk-tree", version = "0.13.0", default-features = false }
 sk-webview = { path = "../sk-webview", version = "0.13.0", optional = true }
 sk-sticker = { path = "../sk-sticker", version = "0.13.0", default-features = false, optional = true }

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use super::mem_common::{bytes, category, info, item, with_resident};
-use crate::json::Json;
+use sk_devtools_proto::memory as wire;
 
 // `share_mode` (mach/vm_region.h).
 #[cfg(test)]
@@ -325,13 +325,13 @@ impl Fold {
     }
 
     /// The biggest `n` slices as rows, then the rest as one (`what` names them).
-    fn rows(&self, cat: Cat, n: usize, what: &str, skip: &[&str]) -> Vec<Json> {
+    fn rows(&self, cat: Cat, n: usize, what: &str, skip: &[&str]) -> Vec<wire::Item> {
         let all: Vec<(String, f64)> = self
             .slices_of(cat)
             .into_iter()
             .filter(|(s, _)| !skip.contains(&s.as_str()))
             .collect();
-        let mut rows: Vec<Json> = all
+        let mut rows: Vec<wire::Item> = all
             .iter()
             .take(n)
             .map(|(s, b)| item(s.clone(), *b))
@@ -362,15 +362,15 @@ pub(super) struct Inputs<'a> {
     pub jsc: [f64; 3],
     pub rust_live: Option<f64>,
     /// `mem_common::rust_items` when the Rust heap is counted.
-    pub rust_items: Vec<Json>,
-    pub gpu_items: Vec<Json>,
+    pub rust_items: Vec<wire::Item>,
+    pub gpu_items: Vec<wire::Item>,
     pub gpu_named: f64,
     /// Add `residentBytes` per category.
     pub with_resident: bool,
 }
 
 /// Bytes; sums to the physical footprint, or the region estimate where that is larger.
-pub(super) fn breakdown(i: &Inputs) -> Json {
+pub(super) fn breakdown(i: &Inputs) -> wire::MacBreakdown {
     let f = i.fold;
     let residual = i.footprint - f.attributed;
     let unmapped = residual.max(0.0);
@@ -526,30 +526,24 @@ pub(super) fn breakdown(i: &Inputs) -> Json {
         "rest (Metal heaps, IOSurfaces, the driver)",
         graphics - i.gpu_named,
     ));
-    Json::obj(vec![
-        (
-            "basis",
-            Json::s(
-                "physical footprint (Activity Monitor's Memory): each VM region's dirty and compressed pages, by tag; what no region holds is its own row",
-            ),
-        ),
-        ("totalLabel", Json::s("footprint")),
-        ("totalBytes", bytes(total)),
-        ("privateBytes", bytes(i.footprint)),
-        ("workingSetBytes", bytes(i.resident_size)),
-        ("privateWorkingSetBytes", bytes(i.internal)),
-        ("rustCounting", Json::Bool(i.rust_live.is_some())),
-        ("categories", Json::arr(cats)),
-        (
-            "gpu",
-            Json::obj(vec![
-                ("dedicatedBytes", bytes(0.0)),
-                ("sharedBytes", bytes(graphics)),
-                ("inBar", Json::Bool(true)),
-                ("items", Json::arr(gpu_rows)),
-            ]),
-        ),
-    ])
+    wire::MacBreakdown {
+        basis: "physical footprint (Activity Monitor's Memory): each VM region's dirty and \
+                compressed pages, by tag; what no region holds is its own row"
+            .into(),
+        total_label: "footprint".into(),
+        total_bytes: bytes(total),
+        private_bytes: bytes(i.footprint),
+        working_set_bytes: bytes(i.resident_size),
+        private_working_set_bytes: bytes(i.internal),
+        rust_counting: i.rust_live.is_some(),
+        categories: cats,
+        gpu: wire::MacGpuBreakdown {
+            dedicated_bytes: bytes(0.0),
+            shared_bytes: bytes(graphics),
+            in_bar: true,
+            items: gpu_rows,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -679,39 +673,20 @@ mod tests {
         fold
     }
 
-    fn cats(b: &Json) -> Vec<(String, f64)> {
-        b.get("categories")
-            .and_then(Json::as_arr)
-            .unwrap()
+    fn cats(b: &wire::MacBreakdown) -> Vec<(String, f64)> {
+        b.categories
             .iter()
-            .map(|c| {
-                (
-                    c.get("key").and_then(Json::as_str).unwrap().to_string(),
-                    c.get("bytes").and_then(Json::as_f64).unwrap(),
-                )
-            })
+            .map(|c| (c.key.clone(), c.bytes))
             .collect()
     }
-
-    fn slices(b: &Json, key: &str) -> Vec<(String, f64, bool)> {
-        let c = b
-            .get("categories")
-            .and_then(Json::as_arr)
-            .unwrap()
+    fn slices(b: &wire::MacBreakdown, key: &str) -> Vec<(String, f64, bool)> {
+        b.categories
             .iter()
-            .find(|c| c.get("key").and_then(Json::as_str) == Some(key))
-            .unwrap();
-        c.get("items")
-            .and_then(Json::as_arr)
+            .find(|c| c.key == key)
             .unwrap()
+            .items
             .iter()
-            .map(|i| {
-                (
-                    i.get("label").and_then(Json::as_str).unwrap().to_string(),
-                    i.get("bytes").and_then(Json::as_f64).unwrap(),
-                    i.get("info").and_then(Json::as_bool).unwrap_or(false),
-                )
-            })
+            .map(|i| (i.label.clone(), i.bytes, i.info))
             .collect()
     }
 
@@ -728,7 +703,7 @@ mod tests {
             c.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
             ["images", "mapped", "jsc", "rust", "graphics", "other"]
         );
-        let total = b.get("totalBytes").and_then(Json::as_f64).unwrap();
+        let total = b.total_bytes;
         assert_eq!(total, 25.0 * p);
         assert_eq!(c.iter().map(|(_, v)| v).sum::<f64>(), total);
         assert_eq!(
@@ -758,14 +733,9 @@ mod tests {
         assert!(rust
             .iter()
             .any(|s| s.0 == "by region: malloc: small" && s.1 == 3.0 * p && s.2));
-        let gpu = b.get("gpu").unwrap();
-        assert_eq!(gpu.get("sharedBytes").and_then(Json::as_f64), Some(9.0 * p));
-        assert_eq!(gpu.get("inBar").and_then(Json::as_bool), Some(true));
-        let images = b.get("categories").and_then(Json::as_arr).unwrap()[0].clone();
-        assert_eq!(
-            images.get("residentBytes").and_then(Json::as_f64),
-            Some(9.0 * p)
-        );
+        assert_eq!(b.gpu.shared_bytes, 9.0 * p);
+        assert!(b.gpu.in_bar);
+        assert_eq!(b.categories[0].resident_bytes, Some(9.0 * p));
     }
 
     #[test]
@@ -774,11 +744,11 @@ mod tests {
         let p = PAGE as f64;
         let b = breakdown(&inputs(&fold, 15.0 * p, 8.0 * p));
         let c = cats(&b);
-        let total = b.get("totalBytes").and_then(Json::as_f64).unwrap();
+        let total = b.total_bytes;
         assert_eq!(total, 19.0 * p);
         assert_eq!(c.iter().map(|(_, v)| v).sum::<f64>(), total);
         assert_eq!(
-            b.get("privateBytes").and_then(Json::as_f64),
+            Some(b.private_bytes),
             Some(15.0 * p),
             "the kernel's figure is kept"
         );

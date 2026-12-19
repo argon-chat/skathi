@@ -11,7 +11,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use sk_tree::perf::{DomOp, FullReason, Phases, SyncCaller};
 
-use crate::json::Json;
+use sk_devtools_proto::trace as wire;
 
 /// Active frames kept.
 const DEFAULT_CAP: usize = 20_000;
@@ -72,7 +72,7 @@ fn active() -> bool {
     TRACE.with(|t| t.borrow().is_some())
 }
 
-pub(crate) fn start(cap: Option<usize>) -> Result<Json, String> {
+pub(crate) fn start(cap: Option<usize>) -> Result<wire::Trace, String> {
     if sk_tree::perf::env_enabled() {
         return Err(
             "SK_PERF is on and owns the phase counters (it drains them every second); \
@@ -100,10 +100,10 @@ pub(crate) fn start(cap: Option<usize>) -> Result<Json, String> {
             total_frames: 0,
         })
     });
-    Ok(Json::obj(vec![
-        ("started", Json::Bool(true)),
-        ("startEpochMs", Json::n(at)),
-    ]))
+    Ok(wire::Trace::Started(wire::Started {
+        started: true,
+        start_epoch_ms: at,
+    }))
 }
 
 pub(crate) fn mark(label: &str) {
@@ -229,7 +229,7 @@ fn with_cur(f: impl FnOnce(&mut Trace, Instant)) {
     });
 }
 
-pub(crate) fn report(stop: bool, frames: bool) -> Result<Json, String> {
+pub(crate) fn report(stop: bool, frames: bool) -> Result<wire::Trace, String> {
     let taken = TRACE.with(|t| {
         let mut t = t.borrow_mut();
         if stop {
@@ -258,36 +258,24 @@ pub(crate) fn report(stop: bool, frames: bool) -> Result<Json, String> {
     let Some(tr) = taken else {
         return Err("no trace is running — `trace start` first".into());
     };
-    let mut out = vec![
-        ("startEpochMs", Json::n(tr.start_epoch_ms)),
-        (
-            "elapsedMs",
-            Json::n(round1(tr.start.elapsed().as_secs_f64() * 1000.0)),
-        ),
-        ("framesTotal", Json::n(tr.total_frames as f64)),
-        ("framesStored", Json::n(tr.frames.len() as f64)),
-        (
-            "framesIdle",
-            Json::n((tr.total_frames as f64) - tr.frames.len() as f64),
-        ),
-        ("dropped", Json::n(tr.dropped as f64)),
-        ("summary", summary(&tr.frames)),
-    ];
-    if frames {
-        out.push((
-            "frames",
-            Json::arr(tr.frames.iter().map(frame_json).collect()),
-        ));
-    }
-    Ok(Json::obj(out))
+    Ok(wire::Trace::Report(Box::new(wire::Report {
+        start_epoch_ms: tr.start_epoch_ms,
+        elapsed_ms: round1(tr.start.elapsed().as_secs_f64() * 1000.),
+        frames_total: tr.total_frames as f64,
+        frames_stored: tr.frames.len(),
+        frames_idle: tr.total_frames as f64 - tr.frames.len() as f64,
+        dropped: tr.dropped as f64,
+        summary: summary(&tr.frames),
+        frames: frames.then(|| tr.frames.iter().map(frame_json).collect()),
+    })))
 }
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
-fn r2(v: f32) -> Json {
-    Json::n((f64::from(v) * 100.0).round() / 100.0)
+fn r2(v: f32) -> f64 {
+    (f64::from(v) * 100.0).round() / 100.0
 }
 
 fn dom_total(p: &Phases) -> u32 {
@@ -301,181 +289,141 @@ fn dom_span_ms(p: &Phases) -> f32 {
     }
 }
 
-fn frame_json(f: &Frame) -> Json {
+fn frame_json(f: &Frame) -> wire::Frame {
     let p = &f.phases;
-    let mut o: Vec<(&str, Json)> = vec![
-        ("t", Json::n(round1(f.at_ms))),
-        ("dur", r2(f.dur_ms)),
-        ("pump", r2(f.pump_ms)),
-        ("js", r2(f.js_ms)),
-    ];
-    if f.idle_before > 0 {
-        o.push(("idleBefore", Json::n(f64::from(f.idle_before))));
-    }
-    if !f.marks.is_empty() {
-        o.push((
-            "marks",
-            Json::arr(f.marks.iter().map(|m| Json::s(m.clone())).collect()),
-        ));
-    }
+    let mut o = wire::Frame {
+        t: round1(f.at_ms),
+        dur: r2(f.dur_ms),
+        pump: r2(f.pump_ms),
+        js: r2(f.js_ms),
+        idle_before: (f.idle_before > 0).then_some(f.idle_before as f64),
+        marks: f.marks.clone(),
+        ..Default::default()
+    };
     if p.js_passes > 0 {
-        o.push((
-            "inputJs",
-            Json::obj(vec![
-                ("n", Json::n(f64::from(p.js_passes))),
-                ("ms", r2(p.js_ms)),
-            ]),
-        ));
+        o.input_js = Some(wire::InputJs {
+            n: f64::from(p.js_passes),
+            ms: r2(p.js_ms),
+        });
     }
     if dom_total(p) > 0 {
-        let mut d: Vec<(&str, Json)> = DomOp::NAMES
+        let mut d: std::collections::BTreeMap<String, f64> = DomOp::NAMES
             .iter()
             .zip(p.dom_ops.iter())
             .filter(|(_, n)| **n > 0)
-            .map(|(name, n)| (*name, Json::n(f64::from(*n))))
+            .map(|(name, n)| (name.to_string(), f64::from(*n)))
             .collect();
-        d.push(("total", Json::n(f64::from(dom_total(p)))));
-        d.push(("spanMs", r2(dom_span_ms(p))));
-        o.push(("dom", Json::obj(d)));
+        d.insert("total".into(), f64::from(dom_total(p)));
+        d.insert("spanMs".into(), r2(dom_span_ms(p)));
+        o.dom = Some(d);
     }
     if p.layout_reads + p.scroll_reads + p.style_reads + p.queries + p.style_flushes > 0 {
-        o.push((
-            "reads",
-            Json::obj(vec![
-                ("layout", Json::n(f64::from(p.layout_reads))),
-                ("scroll", Json::n(f64::from(p.scroll_reads))),
-                ("style", Json::n(f64::from(p.style_reads))),
-                ("query", Json::n(f64::from(p.queries))),
-                ("styleFlushes", Json::n(f64::from(p.style_flushes))),
-            ]),
-        ));
+        o.reads = Some(wire::Reads {
+            layout: f64::from(p.layout_reads),
+            scroll: f64::from(p.scroll_reads),
+            style: f64::from(p.style_reads),
+            query: f64::from(p.queries),
+            style_flushes: f64::from(p.style_flushes),
+        });
     }
     if p.sync_layouts + p.sync_layout_refused > 0 {
-        let by: Vec<(&str, Json)> = SyncCaller::NAMES
+        let by: std::collections::BTreeMap<String, f64> = SyncCaller::NAMES
             .iter()
             .zip(p.sync_by.iter())
             .filter(|(_, n)| **n > 0)
-            .map(|(name, n)| (*name, Json::n(f64::from(*n))))
+            .map(|(name, n)| (name.to_string(), f64::from(*n)))
             .collect();
-        o.push((
-            "sync",
-            Json::obj(vec![
-                ("n", Json::n(f64::from(p.sync_layouts))),
-                ("ms", r2(p.sync_layout_ms)),
-                ("maxMs", r2(p.sync_layout_max_ms)),
-                ("refused", Json::n(f64::from(p.sync_layout_refused))),
-                // `tail`: waves that ended with changes already drawn by a forced layout; `tailFree`: and nothing else asked for a draw.
-                ("tail", Json::n(f64::from(p.sync_tail))),
-                ("tailFree", Json::n(f64::from(p.sync_tail_free))),
-                ("by", Json::obj(by)),
-            ]),
-        ));
+        o.sync = Some(wire::Sync {
+            n: f64::from(p.sync_layouts),
+            ms: r2(p.sync_layout_ms),
+            max_ms: r2(p.sync_layout_max_ms),
+            refused: f64::from(p.sync_layout_refused),
+            tail: f64::from(p.sync_tail),
+            tail_free: f64::from(p.sync_tail_free),
+            by,
+        });
     }
     if p.observer_steps > 0 {
-        o.push((
-            "observers",
-            observers_json(
-                p.observer_steps,
-                p.observer_rounds,
-                p.observer_relayouts,
-                p.observer_relayout_ms,
-                p.observer_ms,
-                p.observer_loop_errors,
-            ),
+        o.observers = Some(observers_json(
+            p.observer_steps,
+            p.observer_rounds,
+            p.observer_relayouts,
+            p.observer_relayout_ms,
+            p.observer_ms,
+            p.observer_loop_errors,
         ));
     }
     if p.restyle_passes > 0 || p.recompiles > 0 || p.full_reasons.iter().any(|&n| n > 0) {
-        let reasons: Vec<(&str, Json)> = FullReason::NAMES
+        let reasons: std::collections::BTreeMap<String, f64> = FullReason::NAMES
             .iter()
             .zip(p.full_reasons.iter())
             .filter(|(_, n)| **n > 0)
-            .map(|(name, n)| (*name, Json::n(f64::from(*n))))
+            .map(|(name, n)| (name.to_string(), f64::from(*n)))
             .collect();
-        o.push((
-            "restyle",
-            Json::obj(vec![
-                ("n", Json::n(f64::from(p.restyle_passes))),
-                ("full", Json::n(f64::from(p.restyle_full))),
-                ("ms", r2(p.restyle_ms)),
-                ("maxMs", r2(p.restyle_max_ms)),
-                ("nodes", Json::n(p.nodes_cascaded as f64)),
-                ("changed", Json::n(p.nodes_changed as f64)),
-                ("matchMs", r2(p.match_ms)),
-                ("varsMs", r2(p.vars_ms)),
-                ("foldMs", r2(p.fold_ms)),
-                ("inlineMs", r2(p.inline_ms)),
-                ("storeMs", r2(p.store_ms)),
-                ("selectors", Json::n(p.rules_tested as f64)),
-                ("recompiles", Json::n(f64::from(p.recompiles))),
-                ("recompileMs", r2(p.recompile_ms)),
-                ("why", Json::obj(reasons)),
-            ]),
-        ));
+        o.restyle = Some(wire::Restyle {
+            n: f64::from(p.restyle_passes),
+            full: f64::from(p.restyle_full),
+            ms: r2(p.restyle_ms),
+            max_ms: r2(p.restyle_max_ms),
+            nodes: p.nodes_cascaded as f64,
+            changed: p.nodes_changed as f64,
+            match_ms: r2(p.match_ms),
+            vars_ms: r2(p.vars_ms),
+            fold_ms: r2(p.fold_ms),
+            inline_ms: r2(p.inline_ms),
+            store_ms: r2(p.store_ms),
+            selectors: p.rules_tested as f64,
+            recompiles: f64::from(p.recompiles),
+            recompile_ms: r2(p.recompile_ms),
+            why: reasons,
+        });
     }
     if p.build_passes > 0 || f.drew {
-        o.push((
-            "build",
-            Json::obj(vec![
-                ("n", Json::n(f64::from(p.build_passes))),
-                ("ms", r2(p.build_ms)),
-                ("elements", Json::n(p.elements_built as f64)),
-                ("renderMs", r2(f.render_ms)),
-                (
-                    "cache",
-                    Json::arr(vec![
-                        Json::n(f64::from(p.cache_offers.saturating_sub(p.cached_renders))),
-                        Json::n(f64::from(p.cached_renders)),
-                        Json::n(f64::from(p.cache_standdowns)),
-                    ]),
-                ),
-            ]),
-        ));
+        o.build = Some(wire::Build {
+            n: f64::from(p.build_passes),
+            ms: r2(p.build_ms),
+            elements: p.elements_built as f64,
+            render_ms: r2(f.render_ms),
+            cache: vec![
+                f64::from(p.cache_offers.saturating_sub(p.cached_renders)),
+                f64::from(p.cached_renders),
+                f64::from(p.cache_standdowns),
+            ],
+        });
     }
     if p.draw_passes > 0 {
-        o.push((
-            "draw",
-            Json::obj(vec![
-                ("n", Json::n(f64::from(p.draw_passes))),
-                ("layoutReq", r2(p.layout_req_ms)),
-                ("taffy", r2(p.taffy_ms)),
-                ("prepaint", r2(p.prepaint_ms)),
-                ("paint", r2(p.paint_ms)),
-            ]),
-        ));
+        o.draw = Some(wire::Draw {
+            n: f64::from(p.draw_passes),
+            layout_req: r2(p.layout_req_ms),
+            taffy: r2(p.taffy_ms),
+            prepaint: r2(p.prepaint_ms),
+            paint: r2(p.paint_ms),
+        });
     }
     if f.shapes > 0 {
-        o.push((
-            "text",
-            Json::obj(vec![
-                ("lookups", Json::n(f.lookups as f64)),
-                ("shapes", Json::n(f.shapes as f64)),
-                ("shapeMs", r2(f.shape_ms)),
-            ]),
-        ));
+        o.text = Some(wire::Text {
+            lookups: f.lookups as f64,
+            shapes: f.shapes as f64,
+            shape_ms: r2(f.shape_ms),
+        });
     }
     if p.resample_sync + p.resample_async > 0 {
-        o.push((
-            "resample",
-            Json::obj(vec![
-                ("sync", Json::n(f64::from(p.resample_sync))),
-                ("syncMs", r2(p.resample_sync_ms)),
-                ("async", Json::n(f64::from(p.resample_async))),
-            ]),
-        ));
+        o.resample = Some(wire::Resample {
+            sync: f64::from(p.resample_sync),
+            sync_ms: r2(p.resample_sync_ms),
+            r#async: f64::from(p.resample_async),
+        });
     }
     if p.fonts_registered > 0 {
-        o.push((
-            "fonts",
-            Json::obj(vec![
-                ("registered", Json::n(f64::from(p.fonts_registered))),
-                ("bytes", Json::n(p.font_bytes as f64)),
-            ]),
-        ));
+        o.fonts = Some(wire::Fonts {
+            registered: f64::from(p.fonts_registered),
+            bytes: p.font_bytes as f64,
+        });
     }
     if p.img_srcs > 0 {
-        o.push(("imgSrcs", Json::n(f64::from(p.img_srcs))));
+        o.img_srcs = Some(f64::from(p.img_srcs));
     }
-    Json::obj(o)
+    o
 }
 
 fn observers_json(
@@ -485,18 +433,18 @@ fn observers_json(
     relayout_ms: f32,
     ms: f32,
     loop_errors: u32,
-) -> Json {
-    Json::obj(vec![
-        ("n", Json::n(f64::from(steps))),
-        ("rounds", Json::n(f64::from(rounds))),
-        ("relayouts", Json::n(f64::from(relayouts))),
-        ("relayoutMs", r2(relayout_ms)),
-        ("ms", r2(ms)),
-        ("loopErrors", Json::n(f64::from(loop_errors))),
-    ])
+) -> wire::Observers {
+    wire::Observers {
+        n: f64::from(steps),
+        rounds: f64::from(rounds),
+        relayouts: f64::from(relayouts),
+        relayout_ms: r2(relayout_ms),
+        ms: r2(ms),
+        loop_errors: f64::from(loop_errors),
+    }
 }
 
-fn summary(frames: &[Frame]) -> Json {
+fn summary(frames: &[Frame]) -> wire::Summary {
     let mut s = Totals::default();
     for f in frames {
         s.add(f);
@@ -509,145 +457,116 @@ fn summary(frames: &[Frame]) -> Json {
     });
     longest.truncate(10);
     let over = |ms: f32| frames.iter().filter(|f| f.dur_ms > ms).count() as f64;
-    let reasons: Vec<(&str, Json)> = FullReason::NAMES
+    let reasons: std::collections::BTreeMap<String, f64> = FullReason::NAMES
         .iter()
         .zip(s.full_reasons.iter())
-        .map(|(name, n)| (*name, Json::n(f64::from(*n))))
+        .map(|(name, n)| (name.to_string(), f64::from(*n)))
         .collect();
-    let by: Vec<(&str, Json)> = SyncCaller::NAMES
+    let by: std::collections::BTreeMap<String, f64> = SyncCaller::NAMES
         .iter()
         .zip(s.sync_by.iter())
-        .map(|(name, n)| (*name, Json::n(f64::from(*n))))
+        .map(|(name, n)| (name.to_string(), f64::from(*n)))
         .collect();
-    let dom: Vec<(&str, Json)> = DomOp::NAMES
+    let dom: std::collections::BTreeMap<String, f64> = DomOp::NAMES
         .iter()
         .zip(s.dom.iter())
-        .map(|(name, n)| (*name, Json::n(*n as f64)))
+        .map(|(name, n)| (name.to_string(), *n as f64))
         .collect();
-    Json::obj(vec![
-        ("frames", Json::n(frames.len() as f64)),
-        ("over16ms", Json::n(over(16.7))),
-        ("over33ms", Json::n(over(33.4))),
-        ("over100ms", Json::n(over(100.0))),
-        ("sumDurMs", r2(s.dur)),
-        ("pumpMs", r2(s.pump)),
-        ("jsMs", r2(s.js)),
-        ("inputJsMs", r2(s.input_js)),
-        ("renderMs", r2(s.render)),
-        ("domOps", Json::obj(dom)),
-        ("layoutReads", Json::n(s.layout_reads as f64)),
-        ("styleReads", Json::n(s.style_reads as f64)),
-        ("styleFlushes", Json::n(s.style_flushes as f64)),
-        ("queries", Json::n(s.queries as f64)),
-        (
-            "sync",
-            Json::obj(vec![
-                ("n", Json::n(s.sync as f64)),
-                ("ms", r2(s.sync_ms)),
-                ("maxMs", r2(s.sync_max)),
-                ("refused", Json::n(s.sync_refused as f64)),
-                ("tail", Json::n(s.sync_tail as f64)),
-                ("tailFree", Json::n(s.sync_tail_free as f64)),
-                ("maxPerFrame", Json::n(s.sync_per_frame_max as f64)),
-                ("by", Json::obj(by)),
-            ]),
+    wire::Summary {
+        frames: frames.len() as f64,
+        over16ms: over(16.7),
+        over33ms: over(33.4),
+        over100ms: over(100.0),
+        sum_dur_ms: r2(s.dur),
+        pump_ms: r2(s.pump),
+        js_ms: r2(s.js),
+        input_js_ms: r2(s.input_js),
+        render_ms: r2(s.render),
+        dom_ops: dom,
+        layout_reads: s.layout_reads as f64,
+        style_reads: s.style_reads as f64,
+        style_flushes: s.style_flushes as f64,
+        queries: s.queries as f64,
+        sync: wire::SyncTotals {
+            n: s.sync as f64,
+            ms: r2(s.sync_ms),
+            max_ms: r2(s.sync_max),
+            refused: s.sync_refused as f64,
+            tail: s.sync_tail as f64,
+            tail_free: s.sync_tail_free as f64,
+            max_per_frame: s.sync_per_frame_max as f64,
+            by,
+        },
+        observers: observers_json(
+            s.observer_steps,
+            s.observer_rounds,
+            s.observer_relayouts,
+            s.observer_relayout_ms,
+            s.observer_ms,
+            s.observer_loop_errors,
         ),
-        (
-            "observers",
-            observers_json(
-                s.observer_steps,
-                s.observer_rounds,
-                s.observer_relayouts,
-                s.observer_relayout_ms,
-                s.observer_ms,
-                s.observer_loop_errors,
-            ),
-        ),
-        (
-            "restyle",
-            Json::obj(vec![
-                ("n", Json::n(s.restyles as f64)),
-                ("full", Json::n(s.restyle_full as f64)),
-                ("ms", r2(s.restyle_ms)),
-                ("matchMs", r2(s.match_ms)),
-                ("nodes", Json::n(s.nodes as f64)),
-                ("changed", Json::n(s.changed as f64)),
-                ("recompiles", Json::n(s.recompiles as f64)),
-                ("recompileMs", r2(s.recompile_ms)),
-                ("why", Json::obj(reasons)),
-            ]),
-        ),
-        (
-            "build",
-            Json::obj(vec![
-                ("n", Json::n(s.builds as f64)),
-                ("ms", r2(s.build_ms)),
-                ("elements", Json::n(s.elements as f64)),
-            ]),
-        ),
-        (
-            "draw",
-            Json::obj(vec![
-                ("n", Json::n(s.draws as f64)),
-                ("layoutReq", r2(s.layout_req)),
-                ("taffy", r2(s.taffy)),
-                ("prepaint", r2(s.prepaint)),
-                ("paint", r2(s.paint)),
-            ]),
-        ),
-        (
-            "text",
-            Json::obj(vec![
-                ("lookups", Json::n(s.lookups as f64)),
-                ("shapes", Json::n(s.shapes as f64)),
-                ("shapeMs", r2(s.shape_ms)),
-            ]),
-        ),
-        (
-            "resample",
-            Json::obj(vec![
-                ("sync", Json::n(s.resample_sync as f64)),
-                ("syncMs", r2(s.resample_sync_ms)),
-                ("async", Json::n(s.resample_async as f64)),
-            ]),
-        ),
-        ("fontsRegistered", Json::n(s.fonts as f64)),
-        ("imgSrcs", Json::n(s.img_srcs as f64)),
-        (
-            "longest",
-            Json::arr(
-                longest
-                    .iter()
-                    .map(|f| {
-                        let p = &f.phases;
-                        Json::obj(vec![
-                            ("t", Json::n(round1(f.at_ms))),
-                            ("dur", r2(f.dur_ms)),
-                            ("pump", r2(f.pump_ms)),
-                            ("js", r2(f.js_ms)),
-                            ("inputJs", r2(p.js_ms)),
-                            ("sync", Json::n(f64::from(p.sync_layouts))),
-                            ("syncMs", r2(p.sync_layout_ms)),
-                            ("restyleMs", r2(p.restyle_ms)),
-                            ("restyleFull", Json::n(f64::from(p.restyle_full))),
-                            ("recompileMs", r2(p.recompile_ms)),
-                            ("buildMs", r2(p.build_ms)),
-                            ("draws", Json::n(f64::from(p.draw_passes))),
-                            ("taffy", r2(p.taffy_ms)),
-                            ("prepaint", r2(p.prepaint_ms)),
-                            ("paint", r2(p.paint_ms)),
-                            ("shapeMs", r2(f.shape_ms)),
-                            ("dom", Json::n(f64::from(dom_total(p)))),
-                            (
-                                "marks",
-                                Json::arr(f.marks.iter().map(|m| Json::s(m.clone())).collect()),
-                            ),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-    ])
+        restyle: wire::RestyleTotals {
+            n: s.restyles as f64,
+            full: s.restyle_full as f64,
+            ms: r2(s.restyle_ms),
+            match_ms: r2(s.match_ms),
+            nodes: s.nodes as f64,
+            changed: s.changed as f64,
+            recompiles: s.recompiles as f64,
+            recompile_ms: r2(s.recompile_ms),
+            why: reasons,
+        },
+        build: wire::BuildTotals {
+            n: s.builds as f64,
+            ms: r2(s.build_ms),
+            elements: s.elements as f64,
+        },
+        draw: wire::Draw {
+            n: s.draws as f64,
+            layout_req: r2(s.layout_req),
+            taffy: r2(s.taffy),
+            prepaint: r2(s.prepaint),
+            paint: r2(s.paint),
+        },
+        text: wire::Text {
+            lookups: s.lookups as f64,
+            shapes: s.shapes as f64,
+            shape_ms: r2(s.shape_ms),
+        },
+        resample: wire::Resample {
+            sync: s.resample_sync as f64,
+            sync_ms: r2(s.resample_sync_ms),
+            r#async: s.resample_async as f64,
+        },
+        fonts_registered: s.fonts as f64,
+        img_srcs: s.img_srcs as f64,
+        longest: longest
+            .iter()
+            .map(|f| {
+                let p = &f.phases;
+                wire::LongFrame {
+                    t: round1(f.at_ms),
+                    dur: r2(f.dur_ms),
+                    pump: r2(f.pump_ms),
+                    js: r2(f.js_ms),
+                    input_js: r2(p.js_ms),
+                    sync: f64::from(p.sync_layouts),
+                    sync_ms: r2(p.sync_layout_ms),
+                    restyle_ms: r2(p.restyle_ms),
+                    restyle_full: f64::from(p.restyle_full),
+                    recompile_ms: r2(p.recompile_ms),
+                    build_ms: r2(p.build_ms),
+                    draws: f64::from(p.draw_passes),
+                    taffy: r2(p.taffy_ms),
+                    prepaint: r2(p.prepaint_ms),
+                    paint: r2(p.paint_ms),
+                    shape_ms: r2(f.shape_ms),
+                    dom: f64::from(dom_total(p)),
+                    marks: f.marks.clone(),
+                }
+            })
+            .collect(),
+    }
 }
 
 #[derive(Default)]
@@ -764,7 +683,7 @@ impl Totals {
     }
 }
 
-pub(crate) fn recording_start(cap: Option<usize>) -> Result<Json, String> {
+pub(crate) fn recording_start(cap: Option<usize>) -> Result<wire::Trace, String> {
     let limits = sk_runtime::redjs::profiling::Limits {
         frames: cap.unwrap_or(1200),
         ..Default::default()
@@ -779,10 +698,10 @@ pub(crate) fn recording_start(cap: Option<usize>) -> Result<Json, String> {
             end: sk_runtime::redjs::profiling::external_end,
         },
     ));
-    Ok(recording_status_json(&status))
+    Ok(wire::Trace::Status(recording_status_json(&status)))
 }
 
-pub(crate) fn recording_stop() -> Result<Json, String> {
+pub(crate) fn recording_stop() -> Result<wire::Trace, String> {
     #[cfg(target_os = "windows")]
     gpui_platform_windows::set_frame_profiler(None);
     let status = sk_runtime::redjs::profiling::stop()
@@ -790,10 +709,10 @@ pub(crate) fn recording_stop() -> Result<Json, String> {
     if !active() {
         sk_tree::perf::set_tracing(false);
     }
-    Ok(recording_status_json(&status))
+    Ok(wire::Trace::Status(recording_status_json(&status)))
 }
 
-pub(crate) fn recording_status() -> Result<Json, String> {
+pub(crate) fn recording_status() -> Result<wire::Trace, String> {
     let status =
         sk_runtime::redjs::profiling::status().unwrap_or(sk_runtime::redjs::profiling::Status {
             recording: false,
@@ -804,7 +723,7 @@ pub(crate) fn recording_status() -> Result<Json, String> {
             dropped_frames: 0,
             dropped_spans: 0,
         });
-    Ok(recording_status_json(&status))
+    Ok(wire::Trace::Status(recording_status_json(&status)))
 }
 
 pub(crate) fn cancel_recording() {
@@ -818,178 +737,118 @@ pub(crate) fn cancel_recording() {
     sk_tree::perf::set_tracing(false);
 }
 
-pub(crate) fn frame_page(offset: usize, limit: usize) -> Result<Json, String> {
+pub(crate) fn frame_page(offset: usize, limit: usize) -> Result<wire::Trace, String> {
     let page = sk_runtime::redjs::profiling::frames(offset, limit)
         .ok_or_else(|| "no frame recording exists".to_string())?;
-    Ok(Json::obj(vec![
-        ("sessionId", Json::n(page.status.session_id as f64)),
-        ("recording", Json::Bool(page.status.recording)),
-        ("total", Json::n(page.total as f64)),
-        ("offset", Json::n(page.offset as f64)),
-        ("nextOffset", offset_json(page.next_offset)),
-        (
-            "frames",
-            Json::arr(page.frames.iter().map(recording_frame_json).collect()),
-        ),
-    ]))
+    Ok(wire::Trace::Frames(wire::FramePage {
+        session_id: page.status.session_id as f64,
+        recording: page.status.recording,
+        total: page.total as f64,
+        offset: page.offset as f64,
+        next_offset: page.next_offset,
+        frames: page.frames.iter().map(recording_frame_json).collect(),
+    }))
 }
 
-pub(crate) fn frame_detail(frame_id: u64, offset: usize, limit: usize) -> Result<Json, String> {
+pub(crate) fn frame_detail(
+    frame_id: u64,
+    offset: usize,
+    limit: usize,
+) -> Result<wire::Trace, String> {
     let page =
         sk_runtime::redjs::profiling::frame_detail(frame_id, offset, limit).ok_or_else(|| {
             "frame is unavailable (it may have been evicted by the recording limits)".to_string()
         })?;
-    Ok(Json::obj(vec![
-        ("sessionId", Json::n(page.session_id as f64)),
-        ("frame", recording_frame_json(&page.frame)),
-        ("offset", Json::n(page.offset as f64)),
-        ("total", Json::n(page.total as f64)),
-        ("nextOffset", offset_json(page.next_offset)),
-        ("truncated", Json::Bool(page.truncated)),
-        (
-            "spans",
-            Json::arr(page.spans.iter().map(recording_span_json).collect()),
-        ),
-    ]))
+    Ok(wire::Trace::Frame(wire::FrameDetail {
+        session_id: page.session_id as f64,
+        frame: recording_frame_json(&page.frame),
+        offset: page.offset as f64,
+        total: page.total as f64,
+        next_offset: page.next_offset,
+        truncated: page.truncated,
+        spans: page.spans.iter().map(recording_span_json).collect(),
+    }))
 }
 
-fn offset_json(offset: Option<usize>) -> Json {
-    offset.map_or(Json::Null, |offset| Json::n(offset as f64))
+fn milliseconds(value: f64) -> f64 {
+    (value * 1000.).round() / 1000.
 }
-fn milliseconds(value: f64) -> Json {
-    Json::n((value * 1000.).round() / 1000.)
-}
-fn recording_status_json(status: &sk_runtime::redjs::profiling::Status) -> Json {
-    Json::obj(vec![
-        ("recording", Json::Bool(status.recording)),
-        ("sessionId", Json::n(status.session_id as f64)),
-        ("startEpochMs", Json::n(status.start_epoch_ms)),
-        ("frameCount", Json::n(status.frame_count as f64)),
-        ("droppedFrames", Json::n(status.dropped_frames as f64)),
-        ("droppedSpans", Json::n(status.dropped_spans as f64)),
-        (
-            "limits",
-            Json::obj(vec![
-                ("frames", Json::n(status.limits.frames as f64)),
-                (
-                    "spansPerFrame",
-                    Json::n(status.limits.spans_per_frame as f64),
-                ),
-                ("totalSpans", Json::n(status.limits.total_spans as f64)),
-            ]),
-        ),
-        (
-            "timing",
-            Json::s(
-                "instrumented main-thread elapsed time; not GPU timestamps or sampled CPU cycles",
-            ),
-        ),
-        (
-            "coverage",
-            Json::obj(vec![
-                (
-                    "javascript",
-                    Json::s("native-invoked callbacks and their host calls"),
-                ),
-                (
-                    "microtasks",
-                    Json::s("checkpoint batches; individual Promise reactions are not sampled"),
-                ),
-            ]),
-        ),
-    ])
-}
-fn recording_frame_json(frame: &sk_runtime::redjs::profiling::FrameSummary) -> Json {
-    Json::obj(vec![
-        ("id", Json::n(frame.id as f64)),
-        ("startMs", milliseconds(frame.start_ms)),
-        ("durationMs", milliseconds(frame.duration_ms)),
-        ("cpuMs", milliseconds(frame.cpu_ms)),
-        ("spanCount", Json::n(frame.span_count as f64)),
-        ("droppedSpans", Json::n(frame.dropped_spans as f64)),
-        (
-            "categories",
-            Json::arr(
-                frame
-                    .categories
-                    .iter()
-                    .map(|category| {
-                        Json::obj(vec![
-                            ("category", Json::s(category.category)),
-                            ("selfMs", milliseconds(category.self_ms)),
-                            ("totalMs", milliseconds(category.total_ms)),
-                            ("count", Json::n(category.count as f64)),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-        (
-            "hints",
-            Json::arr(
-                frame
-                    .hints
-                    .iter()
-                    .map(|hint| {
-                        let mut values = vec![
-                            ("code", Json::s(hint.code)),
-                            ("severity", Json::s(hint.severity)),
-                            ("message", Json::s(&hint.message)),
-                            ("count", Json::n(hint.count as f64)),
-                        ];
-                        if let Some(id) = hint.span_id {
-                            values.push(("spanId", Json::n(id as f64)));
-                        }
-                        Json::obj(values)
-                    })
-                    .collect(),
-            ),
-        ),
-    ])
-}
-fn recording_span_json(span: &sk_runtime::redjs::profiling::EventSpan) -> Json {
-    let mut values = vec![
-        ("id", Json::n(span.id as f64)),
-        (
-            "parentId",
-            span.parent_id.map_or(Json::Null, |id| Json::n(id as f64)),
-        ),
-        ("category", Json::s(span.category)),
-        ("name", Json::s(&span.name)),
-        ("startMs", milliseconds(span.start_ms)),
-        ("durationMs", milliseconds(span.duration_ms)),
-        ("selfMs", milliseconds(span.self_ms)),
-        ("depth", Json::n(span.depth as f64)),
-        ("count", Json::n(1.)),
-    ];
-    if let Some(site) = &span.callsite {
-        let mut callsite = vec![("kind", Json::s(site.kind))];
-        if !site.function.is_empty() {
-            callsite.push(("function", Json::s(&site.function)));
-        }
-        if !site.url.is_empty() {
-            callsite.push(("url", Json::s(&site.url)));
-        }
-        if site.line > 0 {
-            callsite.push(("line", Json::n(f64::from(site.line))));
-        }
-        if site.column > 0 {
-            callsite.push(("column", Json::n(f64::from(site.column))));
-        }
-        values.push(("callsite", Json::obj(callsite)));
+fn recording_status_json(status: &sk_runtime::redjs::profiling::Status) -> wire::Status {
+    wire::Status {
+        recording: status.recording,
+        session_id: status.session_id as f64,
+        start_epoch_ms: status.start_epoch_ms,
+        frame_count: status.frame_count as f64,
+        dropped_frames: status.dropped_frames as f64,
+        dropped_spans: status.dropped_spans as f64,
+        limits: wire::Limits {
+            frames: status.limits.frames as f64,
+            spans_per_frame: status.limits.spans_per_frame as f64,
+            total_spans: status.limits.total_spans as f64,
+        },
+        timing: ("instrumented main-thread elapsed time; not GPU timestamps or sampled CPU cycles")
+            .into(),
+        coverage: wire::Coverage {
+            javascript: "native-invoked callbacks and their host calls".into(),
+            microtasks: "checkpoint batches; individual Promise reactions are not sampled".into(),
+        },
     }
-    if !span.counters.is_empty() {
-        values.push((
-            "counters",
-            Json::Obj(
-                span.counters
-                    .iter()
-                    .map(|(name, value)| (name.clone(), Json::n(*value as f64)))
-                    .collect(),
-            ),
-        ));
+}
+fn recording_frame_json(frame: &sk_runtime::redjs::profiling::FrameSummary) -> wire::RecordedFrame {
+    wire::RecordedFrame {
+        id: frame.id as f64,
+        start_ms: milliseconds(frame.start_ms),
+        duration_ms: milliseconds(frame.duration_ms),
+        cpu_ms: milliseconds(frame.cpu_ms),
+        span_count: frame.span_count as f64,
+        dropped_spans: frame.dropped_spans as f64,
+        categories: frame
+            .categories
+            .iter()
+            .map(|category| wire::Category {
+                category: category.category.into(),
+                self_ms: milliseconds(category.self_ms),
+                total_ms: milliseconds(category.total_ms),
+                count: category.count as f64,
+            })
+            .collect(),
+        hints: frame
+            .hints
+            .iter()
+            .map(|hint| wire::Hint {
+                code: hint.code.into(),
+                severity: hint.severity.into(),
+                message: hint.message.clone(),
+                count: hint.count as f64,
+                span_id: hint.span_id.map(|n| n as f64),
+            })
+            .collect(),
     }
-    Json::obj(values)
+}
+fn recording_span_json(span: &sk_runtime::redjs::profiling::EventSpan) -> wire::Span {
+    wire::Span {
+        id: span.id as f64,
+        parent_id: span.parent_id.map(|v| v as f64),
+        category: span.category.into(),
+        name: span.name.clone(),
+        start_ms: milliseconds(span.start_ms),
+        duration_ms: milliseconds(span.duration_ms),
+        self_ms: milliseconds(span.self_ms),
+        depth: span.depth as f64,
+        count: 1,
+        callsite: span.callsite.as_ref().map(|s| wire::Callsite {
+            kind: s.kind.into(),
+            function: s.function.clone(),
+            url: s.url.clone(),
+            line: (s.line > 0).then_some(s.line),
+            column: (s.column > 0).then_some(s.column),
+        }),
+        counters: span
+            .counters
+            .iter()
+            .map(|(k, v)| (k.clone(), *v as f64))
+            .collect(),
+    }
 }
 
 pub(crate) fn set_recording_native_window(window: usize) {

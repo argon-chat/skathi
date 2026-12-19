@@ -5,7 +5,7 @@
 
 use gpui::{App, Window};
 
-use crate::json::Json;
+use sk_devtools_proto::memory as wire;
 
 pub(crate) fn report(
     _gc: bool,
@@ -13,12 +13,11 @@ pub(crate) fn report(
     _regions: bool,
     _window: &mut Window,
     _cx: &mut App,
-) -> Json {
-    Json::obj(vec![
-        ("supported", Json::Bool(false)),
-        (
-            "reason",
-            Json::s("the memory breakdown reads Windows process counters; it has no port to this OS yet".to_string()),
-        ),
-    ])
+) -> wire::Unsupported {
+    wire::Unsupported {
+        supported: false,
+        reason:
+            "the memory breakdown reads Windows process counters; it has no port to this OS yet"
+                .into(),
+    }
 }

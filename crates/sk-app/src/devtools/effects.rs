@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::json::{Json, Raw};
+use sk_devtools_proto::effects::{self as wire, Effects};
 
 const SHADING: &str = "--shading";
 
@@ -20,32 +20,29 @@ pub(super) fn command(
     op: Option<&str>,
     node: Option<f64>,
     value: Option<&str>,
-) -> Result<Json, String> {
+) -> Result<Effects, String> {
     match op.unwrap_or("list") {
-        "list" => Ok(list()),
+        "list" => Ok(Effects::List(list())),
         "painted" => super::with_target(|window, _| {
             let schemas = sk_effects::effects();
-            Json::arr(
+            Effects::Painted(
                 window
                     .vn_painted_effects()
                     .filter_map(|quad| {
                         let schema = schemas.iter().find(|s| s.id == quad.effect_id)?;
-                        Some(Json::obj(vec![
-                            ("effect", Json::s(schema.name)),
-                            ("time", Json::n(quad.time)),
-                            (
-                                "quality",
-                                schema.quality_param.map_or(Json::Null, |slot| {
-                                    Json::n(quad.params[usize::from(slot)])
-                                }),
-                            ),
-                        ]))
+                        Some(wire::Painted {
+                            effect: schema.name.into(),
+                            time: quad.time,
+                            quality: schema
+                                .quality_param
+                                .map(|slot| quad.params[usize::from(slot)]),
+                        })
                     })
                     .collect(),
             )
         })
         .ok_or_else(|| "the addressed window is unavailable".into()),
-        "node" => node_arg(node).map(detail),
+        "node" => node_arg(node).map(|id| Effects::Node(Box::new(detail(id)))),
         "set" => {
             let id = node_arg(node)?;
             let value = value.map(str::trim).filter(|v| !v.is_empty()).ok_or(
@@ -68,34 +65,31 @@ fn node_arg(node: Option<f64>) -> Result<u32, String> {
     }
 }
 
-fn list() -> Json {
+fn list() -> wire::List {
     ORIGINALS.with(|o| {
         o.borrow_mut()
             .retain(|id, _| sk_tree::devtools::node_info(*id).is_some())
     });
-    let mut manifests = vec![Json::obj(vec![
-        ("origin", Json::s("builtin")),
-        ("builtin", Json::Bool(true)),
-        (
-            "manifest",
-            Json::from(Raw(sk_effects::builtin_manifest().to_string())),
-        ),
-    ])];
+    let manifest =
+        |s: &str| serde_json::from_str(s).unwrap_or_else(|_| serde_json::Value::String(s.into()));
+    let mut manifests = vec![wire::Manifest {
+        origin: "builtin".into(),
+        builtin: true,
+        manifest: manifest(sk_effects::builtin_manifest()),
+    }];
     if let Some(app) = gpui::app_effects() {
-        manifests.push(Json::obj(vec![
-            ("origin", Json::s(app.origin.clone())),
-            ("builtin", Json::Bool(false)),
-            ("manifest", Json::from(Raw(app.manifest.clone()))),
-        ]));
+        manifests.push(wire::Manifest {
+            origin: app.origin.clone(),
+            builtin: false,
+            manifest: manifest(&app.manifest),
+        });
     }
     let loaded = sk_effects::effects()
         .iter()
-        .map(|e| {
-            Json::obj(vec![
-                ("name", Json::s(e.name)),
-                ("id", Json::n(e.id)),
-                ("builtin", Json::Bool(e.builtin)),
-            ])
+        .map(|e| wire::Loaded {
+            name: e.name.into(),
+            id: e.id.into(),
+            builtin: e.builtin,
         })
         .collect();
     let mut nodes: Vec<u32> = sk_tree::devtools::shading_nodes();
@@ -106,11 +100,11 @@ fn list() -> Json {
             }
         }
     });
-    Json::obj(vec![
-        ("manifests", Json::arr(manifests)),
-        ("loaded", Json::arr(loaded)),
-        ("nodes", Json::arr(nodes.into_iter().map(detail).collect())),
-    ])
+    wire::List {
+        manifests,
+        loaded,
+        nodes: nodes.into_iter().map(detail).collect(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,33 +153,31 @@ fn winner(decls: &[Decl]) -> Option<&Decl> {
     best
 }
 
-fn spec_json(spec: &gpui::EffectSpec) -> (Json, Json, Json) {
+fn spec_data(spec: &gpui::EffectSpec) -> (Option<String>, Vec<f32>, Option<Vec<wire::Palette>>) {
     let name = sk_effects::effects()
         .iter()
         .find(|e| e.id == spec.id)
-        .map_or(Json::Null, |e| Json::s(e.name));
-    let params = Json::arr(spec.params.iter().map(|p| Json::n(*p)).collect());
-    let palettes = spec.palette.as_ref().map_or(Json::Null, |palette| {
-        Json::arr(
-            palette
-                .lists
-                .iter()
-                .map(|(slot, range)| {
-                    let count = spec.params[usize::from(*slot)] as usize;
-                    let stops = palette.stops[range.clone()]
-                        .iter()
-                        .take(count)
-                        .map(|rgba| Json::arr(rgba.iter().map(|c| Json::n(*c)).collect()))
-                        .collect();
-                    Json::obj(vec![("slot", Json::n(*slot)), ("stops", Json::arr(stops))])
-                })
-                .collect(),
-        )
+        .map(|e| e.name.to_owned());
+    let params = spec.params.to_vec();
+    let palettes = spec.palette.as_ref().map(|palette| {
+        palette
+            .lists
+            .iter()
+            .map(|(slot, range)| {
+                let count = spec.params[usize::from(*slot)] as usize;
+                let stops = palette.stops[range.clone()]
+                    .iter()
+                    .take(count)
+                    .copied()
+                    .collect();
+                wire::Palette { slot: *slot, stops }
+            })
+            .collect()
     });
     (name, params, palettes)
 }
 
-fn detail(id: u32) -> Json {
+fn detail(id: u32) -> wire::Node {
     let info = sk_tree::devtools::node_info(id);
     let decls = declarations(id);
     let rule = winner(&decls).cloned();
@@ -214,81 +206,52 @@ fn detail(id: u32) -> Json {
         Some(previous) => pick(previous.as_ref()),
         None => (value.clone(), source),
     };
-    let text = |v: String| if v.is_empty() { Json::Null } else { Json::s(v) };
-    let (effect, params, palettes) = base.map_or((Json::Null, Json::Null, Json::Null), spec_json);
-
-    let mut entries = vec![
-        ("id", Json::n(id)),
-        (
-            "tag",
-            info.as_ref().map_or(Json::Null, |n| Json::s(n.tag.clone())),
-        ),
-        (
-            "classes",
-            Json::arr(
-                info.as_ref()
-                    .map(|n| n.classes.iter().cloned().map(Json::Str).collect())
-                    .unwrap_or_default(),
-            ),
-        ),
-        ("value", text(value)),
-        ("source", Json::s(source)),
-        ("effect", effect),
-        ("params", params),
-        ("palettes", palettes),
-        ("animated", Json::Bool(base.is_some_and(|s| s.animated))),
-        ("overridden", Json::Bool(original.is_some())),
-        ("authored", text(authored)),
-        ("authoredSource", Json::s(authored_source)),
-        ("inline", inline.map_or(Json::Null, |(v, _)| Json::s(v))),
-        (
-            "states",
-            Json::arr(
-                states
-                    .iter()
-                    .filter(|(s, _)| *s != "base")
-                    .map(|(state, spec)| {
-                        let (effect, params, palettes) = spec_json(spec);
-                        Json::obj(vec![
-                            ("state", Json::s(*state)),
-                            ("effect", effect),
-                            ("params", params),
-                            ("palettes", palettes),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-        (
-            "declarations",
-            Json::arr(
-                decls
-                    .iter()
-                    .map(|d| {
-                        let mut e = vec![
-                            ("selector", Json::s(d.selector.clone())),
-                            ("state", Json::s(d.state)),
-                            ("value", Json::s(d.value.clone())),
-                        ];
-                        if d.important {
-                            e.push(("important", Json::Bool(true)));
-                        }
-                        if let Some(m) = &d.media {
-                            e.push(("media", Json::s(m.clone())));
-                        }
-                        Json::obj(e)
-                    })
-                    .collect(),
-            ),
-        ),
-    ];
-    if let Some(bounds) = info.and_then(|n| n.bounds) {
-        entries.push(("bounds", super::bounds_json(Some(bounds))));
+    let (effect, params, palettes) = base
+        .map(spec_data)
+        .map(|(e, p, c)| (e, Some(p), c))
+        .unwrap_or_default();
+    wire::Node {
+        id,
+        tag: info.as_ref().map(|n| n.tag.clone()),
+        classes: info.as_ref().map(|n| n.classes.clone()).unwrap_or_default(),
+        value: (!value.is_empty()).then_some(value),
+        source: source.into(),
+        effect,
+        params,
+        palettes,
+        animated: base.is_some_and(|s| s.animated),
+        overridden: original.is_some(),
+        authored: (!authored.is_empty()).then_some(authored),
+        authored_source: authored_source.into(),
+        inline: inline.map(|(v, _)| v),
+        states: states
+            .iter()
+            .filter(|(s, _)| *s != "base")
+            .map(|(state, spec)| {
+                let (effect, params, palettes) = spec_data(spec);
+                wire::State {
+                    state: (*state).into(),
+                    effect,
+                    params,
+                    palettes,
+                }
+            })
+            .collect(),
+        declarations: decls
+            .into_iter()
+            .map(|d| wire::Declaration {
+                selector: d.selector,
+                state: d.state.into(),
+                value: d.value,
+                important: d.important,
+                media: d.media,
+            })
+            .collect(),
+        bounds: info.and_then(|n| n.bounds).map(super::bounds),
     }
-    Json::obj(entries)
 }
 
-fn set(id: u32, value: &str) -> Json {
+fn set(id: u32, value: &str) -> Effects {
     let mut diagnostics = Vec::new();
     let parsed = sk_css::parse_inline(&format!("{SHADING}: {value}"), &mut diagnostics);
     // An inline normal declaration loses to an `!important` rule; the override must still show.
@@ -300,18 +263,15 @@ fn set(id: u32, value: &str) -> Json {
     });
     sk_tree::devtools::set_inline_style(id, SHADING, Some((value, important)));
     refresh(id);
-    Json::obj(vec![
-        ("id", Json::n(id)),
-        ("value", Json::s(value)),
-        ("applies", Json::Bool(parsed.vn_effect.is_some())),
-        (
-            "diagnostics",
-            Json::arr(diagnostics.into_iter().map(Json::Str).collect()),
-        ),
-    ])
+    Effects::Set {
+        id,
+        value: value.into(),
+        applies: parsed.vn_effect.is_some(),
+        diagnostics,
+    }
 }
 
-fn reset(id: u32) -> Json {
+fn reset(id: u32) -> Effects {
     let original = ORIGINALS.with(|o| o.borrow_mut().remove(&id));
     let restored = match &original {
         None => false,
@@ -325,14 +285,11 @@ fn reset(id: u32) -> Json {
             true
         }
     };
-    Json::obj(vec![
-        ("id", Json::n(id)),
-        ("restored", Json::Bool(restored)),
-        (
-            "inline",
-            original.flatten().map_or(Json::Null, |(v, _)| Json::s(v)),
-        ),
-    ])
+    Effects::Reset {
+        id,
+        restored,
+        inline: original.flatten().map(|(v, _)| v),
+    }
 }
 
 fn refresh(id: u32) {

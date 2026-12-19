@@ -1467,36 +1467,31 @@ pub(super) fn mapped(e: &Endpoint) -> u64 {
 }
 
 #[cfg(sk_devtools)]
-pub(super) fn describe(e: &Endpoint) -> crate::json::Json {
-    use crate::json::Json;
-    Json::arr(
-        e.pools
-            .borrow()
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let c = p.table(|t| t.counts());
-                Json::obj(vec![
-                    ("index", Json::n(i as f64)),
-                    ("name", Json::s(p.name.borrow().as_str())),
-                    ("slots", Json::n(f64::from(p.slots))),
-                    ("slotSize", Json::n(p.slot_size as f64)),
-                    ("mapped", Json::n(p.mapped() as f64)),
-                    ("free", Json::n(f64::from(c.free))),
-                    ("app", Json::n(f64::from(c.app + c.to_app))),
-                    ("isolate", Json::n(f64::from(c.isolate + c.to_isolate))),
-                    (
-                        "state",
-                        Json::s(match p.ending.get() {
-                            Ending::Open => "open",
-                            Ending::Closed => "closed",
-                            Ending::Ended(_) => "ended",
-                        }),
-                    ),
-                ])
-            })
-            .collect(),
-    )
+pub(super) fn describe(e: &Endpoint) -> Vec<sk_devtools_proto::reply::SharedPool> {
+    e.pools
+        .borrow()
+        .iter()
+        .enumerate()
+        .map(|(index, p)| {
+            let c = p.table(|t| t.counts());
+            sk_devtools_proto::reply::SharedPool {
+                index,
+                name: p.name.borrow().to_string(),
+                slots: p.slots,
+                slot_size: p.slot_size,
+                mapped: p.mapped(),
+                free: c.free,
+                app: c.app + c.to_app,
+                isolate: c.isolate + c.to_isolate,
+                state: match p.ending.get() {
+                    Ending::Open => "open",
+                    Ending::Closed => "closed",
+                    Ending::Ended(_) => "ended",
+                }
+                .into(),
+            }
+        })
+        .collect()
 }
 
 /// The `SharedPool` and `Slot` classes of context `g`: the app's pool can close; an isolate's not.
@@ -1773,7 +1768,7 @@ mod tests {
                     modules: Vec::new(),
                     resolver: None,
                     #[cfg(sk_devtools)]
-                    description: crate::json::Json::Null,
+                    description: None,
                 }),
             );
             (e, vm)

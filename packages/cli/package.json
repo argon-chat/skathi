@@ -30,6 +30,7 @@
     "gallery.json",
     "devtools/apps.ts",
     "devtools/commands.ts",
+    "devtools/command-cli.ts",
     "devtools/ctl.ts",
     "dist/vite-plugin.mjs",
     "dist/vue-adapter.mjs",

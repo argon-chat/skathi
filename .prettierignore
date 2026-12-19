@@ -13,6 +13,7 @@ crates/sk-app/src/isolate.prelude.js
 crates/sk-effects/generated/
 crates/sk-render-shaders/generated/
 apps/shadcn/tailwind.config.ts
+packages/cli/devtools/commands.ts
 packages/cli/check/css-catalog.json
 packages/cli/check/webcrypto.json
 *.slang.d.ts

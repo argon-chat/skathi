@@ -142,65 +142,47 @@ std_fn!(fn supports(g, args) {
 });
 
 #[cfg(sk_devtools)]
-fn description(id: u64, level: &str, grants: &Grants) -> crate::json::Json {
-    use crate::json::Json;
-    let strings = |v: &[String]| Json::arr(v.iter().map(Json::s).collect());
-    let mut limits = Vec::new();
-    if let Some(bytes) = grants.memory {
-        limits.push(("memory", Json::n(bytes as f64)));
+pub(super) fn description(
+    id: u64,
+    level: &str,
+    grants: &Grants,
+) -> sk_devtools_proto::reply::Isolate {
+    use sk_devtools_proto::reply::*;
+    Isolate {
+        id,
+        name: grants.name.clone(),
+        level: level.into(),
+        state: "running".into(),
+        limits: IsolateLimits {
+            memory: grants.memory.map(|b| b as u64),
+            task_time: grants.task_time.map(|t| t.as_millis() as u64),
+        },
+        running: Some(Running {
+            wasm: grants.wasm,
+            modules: grants.modules.clone(),
+            expose: grants
+                .functions
+                .keys()
+                .filter_map(|s| s.strip_prefix("host:").map(str::to_owned))
+                .collect(),
+            net: IsolateNet {
+                fetch: grants.net.fetch.clone().unwrap_or_default(),
+                websocket: grants.net.websocket.clone().unwrap_or_default(),
+                tcp: grants.net.tcp.clone(),
+                cookies: if grants.net.cookies { "own" } else { "none" }.into(),
+            },
+            fs: IsolateFs {
+                read: grants.fs.granted_read.clone(),
+                write: grants.fs.granted_write.clone(),
+            },
+            partition: None,
+            usage: None,
+            shared: Vec::new(),
+        }),
     }
-    if let Some(duration) = grants.task_time {
-        limits.push(("taskTime", Json::n(duration.as_millis() as f64)));
-    }
-    Json::obj(vec![
-        ("id", Json::n(id as f64)),
-        ("name", Json::s(&grants.name)),
-        ("level", Json::s(level)),
-        ("state", Json::s("running")),
-        ("wasm", Json::Bool(grants.wasm)),
-        ("modules", strings(&grants.modules)),
-        ("limits", Json::obj(limits)),
-        (
-            "expose",
-            Json::arr(
-                grants
-                    .functions
-                    .keys()
-                    .filter_map(|s| s.strip_prefix("host:"))
-                    .map(Json::s)
-                    .collect(),
-            ),
-        ),
-        (
-            "net",
-            Json::obj(vec![
-                (
-                    "fetch",
-                    strings(grants.net.fetch.as_deref().unwrap_or_default()),
-                ),
-                (
-                    "websocket",
-                    strings(grants.net.websocket.as_deref().unwrap_or_default()),
-                ),
-                ("tcp", strings(&grants.net.tcp)),
-                (
-                    "cookies",
-                    Json::s(if grants.net.cookies { "own" } else { "none" }),
-                ),
-            ]),
-        ),
-        (
-            "fs",
-            Json::obj(vec![
-                ("read", strings(&grants.fs.granted_read)),
-                ("write", strings(&grants.fs.granted_write)),
-            ]),
-        ),
-    ])
 }
-
 #[cfg(sk_devtools)]
-pub(crate) fn describe() -> impl FnOnce() -> crate::json::Json + Send + 'static {
+pub(crate) fn describe() -> impl FnOnce() -> sk_devtools_proto::reply::Isolates + Send + 'static {
     let items = LIVE.with(|live| {
         live.borrow()
             .values()
@@ -210,7 +192,7 @@ pub(crate) fn describe() -> impl FnOnce() -> crate::json::Json + Send + 'static 
                         && (e.backend.exit().is_none() || e.backend.lingering()) =>
                 {
                     Some((
-                        a.description.clone(),
+                        a.description.clone()?,
                         e.backend.lingering(),
                         a.partition.as_ref().map(|p| p.data.clone()),
                         shared::describe(e),
@@ -221,25 +203,19 @@ pub(crate) fn describe() -> impl FnOnce() -> crate::json::Json + Send + 'static 
             .collect::<Vec<_>>()
     });
     move || {
-        crate::json::Json::arr(
-            items
-                .into_iter()
-                .map(|(mut description, lingering, part, pools)| {
-                    if let crate::json::Json::Obj(fields) = &mut description {
-                        if lingering {
-                            fields.retain(|(key, _)| {
-                                matches!(key.as_str(), "id" | "name" | "level" | "limits")
-                            });
-                            fields.push(("state".into(), crate::json::Json::s("lingering")));
-                        } else {
-                            partition::describe(fields, part.as_ref());
-                            fields.push(("shared".into(), pools));
-                        }
-                    }
-                    description
-                })
-                .collect(),
-        )
+        items
+            .into_iter()
+            .map(|(mut description, lingering, part, pools)| {
+                if lingering {
+                    description.state = "lingering".into();
+                    description.running = None;
+                } else if let Some(running) = &mut description.running {
+                    partition::describe(running, part.as_ref());
+                    running.shared = pools;
+                }
+                description
+            })
+            .collect()
     }
 }
 
@@ -328,7 +304,7 @@ std_fn!(fn create(g, args) {
         modules: opts.grants.modules.clone(),
         resolver: opts.resolver,
         #[cfg(sk_devtools)]
-        description: crate::json::Json::Null,
+        description: None,
     });
     let e = Endpoint::new(id, name, backend, budget, local);
     shared::bind(&e, opts.pools, &opts.grants.shared);
@@ -381,7 +357,7 @@ unsafe fn narrowed_fs(
 unsafe fn launch(g: G, e: &Endpoint, level: &str, grants: Grants) {
     #[cfg(sk_devtools)]
     if let Local::App(a) = &mut *e.local.borrow_mut() {
-        a.description = description(e.id, level, &grants);
+        a.description = Some(description(e.id, level, &grants));
     }
     #[cfg(not(sk_devtools))]
     let _ = level;

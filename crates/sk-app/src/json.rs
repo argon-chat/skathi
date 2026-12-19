@@ -1,9 +1,5 @@
 //! A small JSON reader/writer for the dev-loop control files (`dist/manifest.json`,
 //! `dist/changes.json`) and the sk-devtools wire.
-//!
-//! Both file formats are written by our own `packages/cli/build.ts`, so the reader only has to
-//! be correct, not fast or forgiving. The writer exists because `serde` + derives is a lot of build
-//! for one newline-delimited protocol that never leaves localhost.
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
@@ -13,6 +9,26 @@ pub enum Json {
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
+}
+
+#[cfg(sk_devtools)]
+impl From<&Json> for serde_json::Value {
+    fn from(v: &Json) -> Self {
+        match v {
+            Json::Null => Self::Null,
+            Json::Bool(b) => Self::Bool(*b),
+            Json::Num(n) if *n == n.trunc() && n.abs() < 1e15 => Self::from(*n as i64),
+            Json::Num(n) => Self::from(*n),
+            Json::Str(s) => Self::String(s.clone()),
+            Json::Arr(a) => Self::Array(a.iter().map(Self::from).collect()),
+            Json::Obj(o) => Self::Object(
+                o.iter()
+                    .rev()
+                    .map(|(k, v)| (k.clone(), Self::from(v)))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 impl Json {

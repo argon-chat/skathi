@@ -20,7 +20,8 @@ use sk_runtime::redjs::webapi::util::{bufferish, read_string};
 use sk_runtime::redjs::webapi::{cookies, fetch};
 use sk_runtime::{host_fn, JsRuntime};
 
-use crate::json::{self, Json, Raw};
+use crate::json::{self, Json};
+use sk_devtools_proto::network as wire;
 
 const CAPACITY: usize = 300;
 /// One body. Keep in step with `CAP` in `TEE_JS`.
@@ -179,22 +180,24 @@ fn set(obj: &mut Vec<(String, Json)>, key: &str, value: Json) {
     }
 }
 
-fn obj_at<'a>(obj: &'a mut Vec<(String, Json)>, key: &str) -> &'a mut Vec<(String, Json)> {
-    let i = match obj.iter().position(|(k, _)| k == key) {
-        Some(i) => {
-            if !matches!(obj[i].1, Json::Obj(_)) {
-                obj[i].1 = Json::Obj(Vec::new());
-            }
-            i
-        }
-        None => {
-            obj.push((key.to_string(), Json::Obj(Vec::new())));
-            obj.len() - 1
-        }
+pub(super) fn entry(raw: &str) -> wire::Entry {
+    let Some(row) = json::parse(raw) else {
+        return wire::Entry::Other(raw.into());
     };
-    match &mut obj[i].1 {
-        Json::Obj(o) => o,
-        _ => unreachable!("just made it an object"),
+    if matches!(&row, Json::Obj(o) if o.iter().any(|(_, v)| matches!(v, Json::Null))) {
+        return wire::Entry::Other((&row).into());
+    }
+    serde_json::from_value((&row).into()).expect("network row or arbitrary JSON")
+}
+
+fn fields(meta: &[(String, Json)]) -> wire::Fields {
+    meta.iter().map(|(k, v)| (k.clone(), v.into())).collect()
+}
+
+fn take_fields(meta: &mut wire::Fields, key: &str) -> wire::Fields {
+    match meta.remove(key) {
+        Some(serde_json::Value::Object(o)) => o.into_iter().collect(),
+        _ => Default::default(),
     }
 }
 
@@ -428,7 +431,7 @@ impl Ring {
         w.last_at = at;
     }
 
-    fn detail(&self, seq: u64) -> Result<Json, String> {
+    fn detail(&self, seq: u64) -> Result<wire::Detail, String> {
         let Some((_, raw)) = self.entries.iter().find(|(s, _)| *s == seq) else {
             return Err(match (self.entries.front(), self.entries.back()) {
                 (Some(lo), Some(hi)) => format!(
@@ -438,13 +441,13 @@ impl Ring {
                 _ => format!("no network entry {seq} — nothing has been recorded yet"),
             });
         };
-        let entry = Json::from(Raw(raw.clone()));
-        let limits = Json::obj(vec![
-            ("bodyCap", Json::n(BODY_CAP as f64)),
-            ("budget", Json::n(BODY_BUDGET as f64)),
-            ("used", Json::n(self.held as f64)),
-            ("evicted", Json::n(self.evicted as f64)),
-        ]);
+        let entry = entry(raw);
+        let limits = wire::Limits {
+            body_cap: BODY_CAP,
+            budget: BODY_BUDGET,
+            used: self.held,
+            evicted: self.evicted,
+        };
         let Some(r) = self
             .by_seq
             .get(&seq)
@@ -461,94 +464,92 @@ impl Ring {
                 "no details were recorded for this entry: the devtools were off when it \
                  started, or it was recorded by a tee older than net_detail"
             };
-            return Ok(Json::obj(vec![
-                ("entry", entry),
-                ("detail", Json::Null),
-                ("note", Json::s(note)),
-                ("limits", limits),
-            ]));
+            return Ok(wire::Detail::Missing {
+                entry,
+                detail: (),
+                note: note.into(),
+                limits,
+            });
         };
-        let mut out = r.meta.clone();
-        set(&mut out, "entry", entry);
-        set(&mut out, "rid", Json::n(r.rid as f64));
-        set(
-            &mut out,
-            "seqs",
-            Json::arr(r.seqs.iter().map(|s| Json::n(*s as f64)).collect()),
-        );
-        if r.kind() != "ws" {
-            set(
-                obj_at(&mut out, "request"),
-                "body",
-                body_json(r.req.as_ref()),
-            );
-            set(
-                obj_at(&mut out, "response"),
-                "body",
-                body_json(r.res.as_ref()),
-            );
+        let mut meta = fields(&r.meta);
+        for key in ["entry", "rid", "seqs", "limits"] {
+            meta.remove(key);
         }
-        if let Some(c) = &r.conn {
-            // The transport's account replaces the tee's `nextHopProtocol` guess.
-            set(
-                &mut out,
-                "transport",
-                Json::obj(vec![
-                    ("protocol", Json::s(c.protocol)),
-                    ("reused", Json::Bool(c.reused)),
-                    ("connectionId", Json::n(c.id as f64)),
-                    ("remote", c.remote.clone().map_or(Json::Null, Json::s)),
-                    ("cache", Json::s(c.cache)),
-                ]),
-            );
-        }
-        if r.cookies.is_some() || r.wire_cookies.is_some() {
-            let sent = r.cookies.as_ref().and_then(|c| c.sent.clone());
-            let set_lines = r
+        let mut message = |key, body| {
+            let mut meta = take_fields(&mut meta, key);
+            meta.remove("body");
+            wire::Message {
+                body: body_json(body),
+                meta,
+            }
+        };
+        let http = r.kind() != "ws";
+        let request = http.then(|| message("request", r.req.as_ref()));
+        let response = http.then(|| message("response", r.res.as_ref()));
+        let estimate = meta.remove("transport");
+        let transport = match &r.conn {
+            Some(c) => Some(wire::Transport::Connection(wire::TransportInfo {
+                protocol: c.protocol.into(),
+                reused: c.reused,
+                connection_id: c.id,
+                remote: c.remote.clone(),
+                cache: c.cache.into(),
+            })),
+            None => estimate.map(wire::Transport::Estimate),
+        };
+        let cookies = (r.cookies.is_some() || r.wire_cookies.is_some()).then(|| wire::Cookies {
+            sent: r.cookies.as_ref().and_then(|c| c.sent.clone()),
+            set: r
                 .cookies
                 .as_ref()
                 .map(|c| c.set.clone())
-                .unwrap_or_default();
-            let mut cookies = vec![
-                ("sent", sent.map_or(Json::Null, Json::s)),
-                (
-                    "set",
-                    Json::arr(set_lines.into_iter().map(Json::s).collect()),
-                ),
-                ("pending", Json::Bool(r.jar_before.is_some())),
-            ];
-            match &r.wire_cookies {
-                Some(lines) => {
-                    cookies.push((
-                        "wire",
-                        Json::arr(lines.iter().cloned().map(Json::s).collect()),
-                    ));
-                    cookies.push(("note", Json::s(WIRE_NOTE)));
-                }
-                None => cookies.push(("note", Json::s(COOKIE_NOTE))),
+                .unwrap_or_default(),
+            pending: r.jar_before.is_some(),
+            wire: r.wire_cookies.clone(),
+            note: if r.wire_cookies.is_some() {
+                WIRE_NOTE
+            } else {
+                COOKIE_NOTE
             }
-            set(&mut out, "cookies", Json::obj(cookies));
-        }
-        if r.kind() == "ws" {
-            let w = r.ws.as_ref();
-            let ws = obj_at(&mut out, "ws");
-            set(ws, "sent", Json::n(w.map_or(0, |w| w.sent) as f64));
-            set(ws, "received", Json::n(w.map_or(0, |w| w.received) as f64));
-            set(ws, "sentBytes", Json::n(w.map_or(0.0, |w| w.sent_bytes)));
-            set(
-                ws,
-                "receivedBytes",
-                Json::n(w.map_or(0.0, |w| w.received_bytes)),
-            );
-            if let Some(w) = w {
-                set(ws, "lastAt", Json::n(w.last_at));
-            }
+            .into(),
+        });
+        if cookies.is_some() {
+            meta.remove("cookies");
         }
         if r.meta_truncated {
-            set(&mut out, "metaTruncated", Json::Bool(true));
+            meta.remove("metaTruncated");
         }
-        set(&mut out, "limits", limits);
-        Ok(Json::Obj(out))
+        let ws = (!http).then(|| {
+            let w = r.ws.as_ref();
+            let mut meta = take_fields(&mut meta, "ws");
+            for key in ["sent", "received", "sentBytes", "receivedBytes"] {
+                meta.remove(key);
+            }
+            if w.is_some() {
+                meta.remove("lastAt");
+            }
+            wire::Socket {
+                sent: w.map_or(0, |w| w.sent),
+                received: w.map_or(0, |w| w.received),
+                sent_bytes: w.map_or(0., |w| w.sent_bytes),
+                received_bytes: w.map_or(0., |w| w.received_bytes),
+                last_at: w.map(|w| w.last_at),
+                meta,
+            }
+        });
+        Ok(wire::Detail::Exchange(Box::new(wire::Exchange {
+            entry,
+            rid: r.rid,
+            seqs: r.seqs.clone(),
+            request,
+            response,
+            transport,
+            cookies,
+            ws,
+            meta_truncated: r.meta_truncated,
+            limits,
+            meta,
+        })))
     }
 }
 
@@ -662,29 +663,33 @@ fn encode(bytes: &[u8], mime: &str, from_string: bool) -> (&'static str, String)
     }
 }
 
-fn body_json(b: Option<&Body>) -> Json {
-    let Some(b) = b else { return Json::Null };
-    let mut o = b.meta.clone();
-    if b.evicted {
-        set(&mut o, "evicted", Json::Bool(true));
-        set(&mut o, "stored", Json::n(0.0));
+fn body_json(b: Option<&Body>) -> Option<wire::Body> {
+    let b = b?;
+    let mut meta = fields(&b.meta);
+    meta.remove("stored");
+    meta.remove("truncated");
+    let incomplete = meta.get("complete").and_then(serde_json::Value::as_bool) == Some(false);
+    let (encoding, data, stored) = if b.evicted {
+        meta.remove("evicted");
+        (None, None, 0)
     } else {
-        let mime = o
-            .iter()
-            .find(|(k, _)| k == "mime")
-            .and_then(|(_, v)| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let (encoding, data) = encode(&b.bytes, &mime, b.text);
-        set(&mut o, "encoding", Json::s(encoding));
-        set(&mut o, "data", Json::s(data));
-        set(&mut o, "stored", Json::n(b.bytes.len() as f64));
-    }
-    let incomplete = o
-        .iter()
-        .any(|(k, v)| k == "complete" && v.as_bool() == Some(false));
-    set(&mut o, "truncated", Json::Bool(b.cut || incomplete));
-    Json::Obj(o)
+        meta.remove("data");
+        meta.remove("encoding");
+        let mime = meta
+            .get("mime")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let (encoding, data) = encode(&b.bytes, mime, b.text);
+        (Some(encoding.into()), Some(data), b.bytes.len())
+    };
+    Some(wire::Body {
+        evicted: b.evicted,
+        encoding,
+        data,
+        stored,
+        truncated: b.cut || incomplete,
+        meta,
+    })
 }
 
 fn cap_string(mut s: String) -> (Vec<u8>, bool) {
@@ -1015,43 +1020,37 @@ pub fn record_loader(
 }
 
 /// The HTTP cache's counters plus the host's account of the folder; `null` when none is installed.
-pub fn cache_json() -> Json {
+pub fn cache_json() -> Option<wire::Cache> {
     let Some(s) = sk_runtime::redjs::webapi::http::cache::stats() else {
-        return Json::Null;
+        return None;
     };
-    Json::obj(vec![
-        ("dir", Json::s(s.dir.display().to_string())),
-        (
-            "maxMB",
-            Json::n((s.max_bytes as f64 / 1048576.0 * 10.0).round() / 10.0),
-        ),
-        ("entries", Json::n(s.entries as f64)),
-        (
-            "MB",
-            Json::n((s.bytes as f64 / 1048576.0 * 10.0).round() / 10.0),
-        ),
-        ("writable", Json::Bool(s.writable)),
-        ("sealed", Json::Bool(s.sealed)),
-        ("hits", Json::n(s.hits as f64)),
-        ("revalidated", Json::n(s.revalidated as f64)),
-        ("stored", Json::n(s.stored as f64)),
-        ("misses", Json::n(s.misses as f64)),
-        ("bypassed", Json::n(s.bypassed as f64)),
-        ("evicted", Json::n(s.evicted as f64)),
-        ("errors", Json::n(s.errors as f64)),
-    ])
+    Some(wire::Cache {
+        dir: s.dir.display().to_string(),
+        max_mb: (s.max_bytes as f64 / 1048576.0 * 10.0).round() / 10.0,
+        entries: s.entries as f64,
+        mb: (s.bytes as f64 / 1048576.0 * 10.0).round() / 10.0,
+        writable: s.writable,
+        sealed: s.sealed,
+        hits: s.hits as f64,
+        revalidated: s.revalidated as f64,
+        stored: s.stored as f64,
+        misses: s.misses as f64,
+        bypassed: s.bypassed as f64,
+        evicted: s.evicted as f64,
+        errors: s.errors as f64,
+    })
 }
 
 /// `http::pool` needs redjs's `net-h2`, which sk-runtime enables by default.
-pub fn pool_json() -> Json {
+pub fn pool_json() -> wire::Pool {
     let s = sk_runtime::redjs::webapi::http::pool::stats();
-    Json::obj(vec![
-        ("h1", Json::n(s.h1_connections as f64)),
-        ("h2", Json::n(s.h2_connections as f64)),
-        ("requests", Json::n(s.requests as f64)),
-        ("reused", Json::n(s.reused as f64)),
-        ("retries", Json::n(s.retries as f64)),
-    ])
+    wire::Pool {
+        h1: s.h1_connections as f64,
+        h2: s.h2_connections as f64,
+        requests: s.requests as f64,
+        reused: s.reused as f64,
+        retries: s.retries as f64,
+    }
 }
 
 /// Registers the host fns the tee calls.
@@ -1121,7 +1120,7 @@ pub fn since(since: u64) -> (Vec<String>, u64, u64) {
 }
 
 /// The `net_detail` answer: everything recorded about the exchange behind summary row `seq`.
-pub fn detail(seq: u64) -> Result<Json, String> {
+pub fn detail(seq: u64) -> Result<wire::Detail, String> {
     with_ring(|ring| ring.detail(seq))
 }
 
@@ -1639,6 +1638,10 @@ const TEE_JS: &str = r#"
 mod tests {
     use super::*;
 
+    fn detail(ring: &Ring, seq: u64) -> Result<Json, String> {
+        ring.detail(seq)
+            .map(|d| json::parse(&sk_devtools_proto::to_wire(&d)).unwrap())
+    }
     fn summary(ring: &mut Ring, rid: Option<u64>) -> u64 {
         let raw = match rid {
             Some(r) => format!("{{\"kind\":\"fetch\",\"url\":\"https://a.test/x\",\"rid\":{r}}}"),
@@ -1670,6 +1673,15 @@ mod tests {
     }
 
     #[test]
+    fn summary_keeps_explicit_nulls() {
+        let raw = r#"{"seq":1,"kind":"ws","url":"ws://host","status":null}"#;
+        assert_eq!(
+            serde_json::to_value(entry(raw)).unwrap(),
+            serde_json::from_str::<serde_json::Value>(raw).unwrap()
+        );
+    }
+
+    #[test]
     fn a_row_finds_its_record_through_its_rid() {
         let mut ring = Ring::new();
         let rid = begun(&mut ring, "fetch");
@@ -1687,7 +1699,7 @@ mod tests {
                 r#"{"mime":"application/json","complete":true}"#,
             ),
         );
-        let d = ring.detail(seq).unwrap();
+        let d = detail(&ring, seq).unwrap();
         assert_eq!(
             d.get("entry")
                 .and_then(|e| e.get("seq"))
@@ -1710,10 +1722,10 @@ mod tests {
         let marker =
             ring.record(r#"{"kind":"reload","url":"","cause":"location.reload()","at":1}"#);
         assert_eq!(marker, before + 1, "the seqs run on through a reload");
-        let d = ring.detail(marker).unwrap();
+        let d = detail(&ring, marker).unwrap();
         assert!(matches!(d.get("detail"), Some(Json::Null)));
         assert_eq!(
-            ring.detail(before)
+            detail(&ring, before)
                 .unwrap()
                 .get("rid")
                 .and_then(Json::as_f64),
@@ -1743,7 +1755,7 @@ mod tests {
         assert_eq!(row.get("conn").and_then(Json::as_f64), Some(7.0));
         assert_eq!(row.get("reused").and_then(Json::as_bool), Some(true));
         assert_eq!(row.get("seq").and_then(Json::as_f64), Some(seq as f64));
-        let d = ring.detail(seq).unwrap();
+        let d = detail(&ring, seq).unwrap();
         let t = d.get("transport").unwrap();
         assert_eq!(t.get("protocol").and_then(Json::as_str), Some("h2"));
         assert_eq!(t.get("connectionId").and_then(Json::as_f64), Some(7.0));
@@ -1779,7 +1791,7 @@ mod tests {
         let row = json::parse(&ring.entries.back().unwrap().1).unwrap();
         assert_eq!(row.get("cache").and_then(Json::as_str), Some("hit"));
         assert!(row.get("proto").is_none() && row.get("conn").is_none());
-        let t = ring.detail(seq).unwrap();
+        let t = detail(&ring, seq).unwrap();
         assert_eq!(
             t.get("transport")
                 .and_then(|t| t.get("cache"))
@@ -1837,9 +1849,9 @@ mod tests {
     fn a_row_without_a_record_says_so_rather_than_failing() {
         let mut ring = Ring::new();
         let seq = summary(&mut ring, None);
-        let d = ring.detail(seq).unwrap();
+        let d = detail(&ring, seq).unwrap();
         assert_eq!(d.get("detail"), Some(&Json::Null));
-        assert!(ring.detail(seq + 10).is_err());
+        assert!(detail(&ring, seq + 10).is_err());
     }
 
     #[test]
@@ -1853,7 +1865,7 @@ mod tests {
         );
         ring.merge_meta(rid, json::parse(r#"{"timing":{"bodyMs":20}}"#).unwrap(), 30);
         let seq = summary(&mut ring, Some(rid));
-        let t = ring.detail(seq).unwrap();
+        let t = detail(&ring, seq).unwrap();
         let t = t.get("timing").unwrap();
         assert_eq!(t.get("headersMs").and_then(Json::as_f64), Some(12.0));
         assert_eq!(t.get("bodyMs").and_then(Json::as_f64), Some(20.0));
@@ -1871,7 +1883,7 @@ mod tests {
             30,
         );
         let seq = summary(&mut ring, Some(rid));
-        let d = ring.detail(seq).unwrap();
+        let d = detail(&ring, seq).unwrap();
         assert_eq!(d.get("metaTruncated").and_then(Json::as_bool), Some(true));
         assert!(d.get("request").and_then(|r| r.get("x")).is_none());
         assert_eq!(
@@ -1899,11 +1911,11 @@ mod tests {
         }
         assert_eq!(ring.held, (BODY_BUDGET / BODY_CAP) * BODY_CAP);
         assert_eq!(ring.evicted, 60 - (BODY_BUDGET / BODY_CAP) as u64);
-        let oldest = ring.detail(seqs[0]).unwrap();
+        let oldest = detail(&ring, seqs[0]).unwrap();
         let b = oldest.get("response").and_then(|r| r.get("body")).unwrap();
         assert_eq!(b.get("evicted").and_then(Json::as_bool), Some(true));
         assert!(b.get("data").is_none());
-        let newest = ring.detail(*seqs.last().unwrap()).unwrap();
+        let newest = detail(&ring, *seqs.last().unwrap()).unwrap();
         let b = newest.get("response").and_then(|r| r.get("body")).unwrap();
         assert_eq!(
             b.get("stored").and_then(Json::as_f64),
@@ -1945,7 +1957,7 @@ mod tests {
         ring.ws_count(rid, true, 3.0, 3.0);
         let last = summary(&mut ring, Some(rid));
         for seq in [first, last] {
-            let d = ring.detail(seq).unwrap();
+            let d = detail(&ring, seq).unwrap();
             let ws = d.get("ws").unwrap();
             assert_eq!(ws.get("sent").and_then(Json::as_f64), Some(1.0));
             assert_eq!(ws.get("received").and_then(Json::as_f64), Some(2.0));

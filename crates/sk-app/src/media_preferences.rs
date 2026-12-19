@@ -190,7 +190,10 @@ thread_local! {
 }
 
 #[cfg(sk_devtools)]
-pub fn command(feature: &str, value: &str) -> Result<crate::json::Json, &'static str> {
+pub fn command(
+    feature: &str,
+    value: &str,
+) -> Result<sk_devtools_proto::reply::Media, &'static str> {
     let mut settings = OVERRIDE.get();
     let binary = |yes, no| {
         if value == "system" {
@@ -222,7 +225,7 @@ pub fn command(feature: &str, value: &str) -> Result<crate::json::Json, &'static
     }
     OVERRIDE.set(settings);
     sk_runtime::frames::wake();
-    Ok(crate::json::Json::Bool(true))
+    Ok(true)
 }
 
 #[cfg(test)]

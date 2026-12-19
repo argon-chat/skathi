@@ -40,7 +40,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gpui::{App, Window};
 use sk_runtime::{with_commit, JsRuntime};
 
-use crate::json::{self, Json, Raw};
+use crate::json::{self, Json};
+use sk_devtools_proto::{self as proto, reply as wire, request, Command, Reply, Request};
 
 /// Backstop so a wedged pump cannot leak listener threads blocked forever on a channel.
 const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -48,7 +49,7 @@ const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 struct Job {
     generation: u64,
     connection: std::sync::Weak<()>,
-    req: Json,
+    req: Result<Request, String>,
     reply: Sender<String>,
 }
 
@@ -670,13 +671,13 @@ fn cmd_net_cache(op: Option<&str>) -> String {
         // Flush queued writes (at most 2 s) so stats show what is on disk.
         "stats" => {
             cache::flush();
-            ok(net::cache_json())
+            ok(proto::network::CacheReply::Stats(net::cache_json()))
         }
         "clear" => match cache::clear() {
-            Ok(freed) => ok(Json::obj(vec![
-                ("freed", Json::n(freed as f64)),
-                ("now", net::cache_json()),
-            ])),
+            Ok(freed) => ok(proto::network::CacheReply::Clear {
+                freed: freed as f64,
+                now: net::cache_json(),
+            }),
             Err(e) => err(format!("net_cache clear: {e}")),
         },
         other => err(format!(
@@ -758,6 +759,13 @@ fn serve(stream: TcpStream) {
     }
 }
 
+fn parse_request(req: &Json) -> Result<Request, String> {
+    serde_json::from_value(req.into()).map_err(|_| match req.get("cmd").and_then(Json::as_str) {
+        None | Some("") => "no `cmd` in the request".to_owned(),
+        Some(cmd) => format!("unknown command `{cmd}`"),
+    })
+}
+
 /// One request line of JSON to one reply line. The token check lives here so both framings
 /// share it.
 fn handle_request(line: &str, connection: std::sync::Weak<()>) -> String {
@@ -778,22 +786,23 @@ fn handle_request(line: &str, connection: std::sync::Weak<()>) -> String {
             } else {
                 // Read-only inspection and aggregation own no JSC/Window values; keep them off the
                 // UI frame pump.
-                match req.get("cmd").and_then(Json::as_str) {
-                    Some("indexeddb") => indexeddb::command(&req).map_or_else(err, ok),
-                    Some("allocations") => {
-                        let result = allocations::command_authenticated(&req, generation);
-                        if result.is_ok() && req.get("op").and_then(Json::as_str) == Some("start") {
-                            if let Some(ms) = req.get("leaseMs").and_then(Json::as_f64) {
+                let parsed = parse_request(&req);
+                match parsed.as_ref().map(|r| &r.command) {
+                    Ok(Command::IndexedDb(args)) => indexeddb::command(args).map_or_else(err, ok),
+                    Ok(Command::Allocations(args)) => {
+                        let result = allocations::command_authenticated(args, generation);
+                        if result.is_ok() && args.op.as_deref() == Some("start") {
+                            if let Some(ms) = args.lease_ms {
                                 leases::arm(ms as u64);
                             }
                         }
                         result.map_or_else(err, ok)
                     }
-                    Some("capture-heartbeat") => {
+                    Ok(Command::CaptureHeartbeat(_)) => {
                         leases::refresh();
-                        ok(Json::obj(vec![("renewed", Json::Bool(true))]))
+                        ok(wire::Heartbeat { renewed: true })
                     }
-                    _ => submit(req, generation, connection),
+                    _ => submit(parsed, generation, connection),
                 }
             }
         }
@@ -910,7 +919,11 @@ fn http_reply(out: &mut TcpStream, status: &str, body: &str) {
     let _ = out.flush();
 }
 
-fn submit(req: Json, generation: u64, connection: std::sync::Weak<()>) -> String {
+fn submit(
+    req: Result<Request, String>,
+    generation: u64,
+    connection: std::sync::Weak<()>,
+) -> String {
     let (tx, rx): (Sender<String>, Receiver<String>) = mpsc::channel();
     {
         let mut queue = QUEUE.lock().unwrap();
@@ -941,11 +954,13 @@ fn submit(req: Json, generation: u64, connection: std::sync::Weak<()>) -> String
 }
 
 fn err(msg: impl Into<String>) -> String {
-    Json::obj(vec![("ok", Json::Bool(false)), ("error", Json::s(msg))]).to_json()
+    proto::to_wire(&Reply::<()>::Error {
+        ok: false,
+        error: msg.into(),
+    })
 }
-
-fn ok(data: Json) -> String {
-    Json::obj(vec![("ok", Json::Bool(true)), ("data", data)]).to_json()
+fn ok(data: impl serde::Serialize) -> String {
+    proto::to_wire(&Reply::Success { ok: true, data })
 }
 
 thread_local! {
@@ -1000,7 +1015,10 @@ pub fn pump() {
         let _ = reply.send(err("the app revoked this devtools session"));
         return;
     }
-    let response = run(&req, &reply, generation, connection);
+    let response = match req {
+        Ok(req) => run(req, &reply, generation, connection),
+        Err(message) => Outcome::Done(err(message)),
+    };
     TARGET_WINDOW.with(|c| c.set(None));
     match response {
         Outcome::Background => {}
@@ -1066,17 +1084,11 @@ fn resume_pending(mut p: Pending) -> Option<Pending> {
         if sk_tree::flush_changes() {
             window.refresh();
         }
-        ok(Json::obj(vec![
-            ("node", Json::n(f64::from(p.node))),
-            ("delivered", Json::n(delivered as f64)),
-            (
-                "value",
-                match sk_tree::devtools::input_value(p.node, cx) {
-                    Some(v) => Json::s(v),
-                    None => Json::Null,
-                },
-            ),
-        ]))
+        ok(wire::Input {
+            node: p.node,
+            delivered,
+            value: sk_tree::devtools::input_value(p.node, cx),
+        })
     })
     .unwrap_or_else(|| err("not in a commit phase"));
     let _ = p.reply.send(reply);
@@ -1084,229 +1096,214 @@ fn resume_pending(mut p: Pending) -> Option<Pending> {
 }
 
 fn run(
-    req: &Json,
+    req: Request,
     reply: &Sender<String>,
     generation: u64,
     connection: std::sync::Weak<()>,
 ) -> Outcome {
-    let cmd = req.get("cmd").and_then(Json::as_str).unwrap_or("");
-    let window_arg = req.get("window").and_then(Json::as_f64).map(|w| w as u64);
+    let window_arg = req.window.map(|w| w as u64);
     TARGET_WINDOW.with(|c| c.set(window_arg));
-    let arg = |name: &str| req.get(name).and_then(Json::as_str).map(str::to_string);
-    let num = |name: &str| req.get(name).and_then(Json::as_f64);
-    let flag = |name: &str| req.get(name).and_then(Json::as_bool).unwrap_or(false);
-    let text = match cmd {
-        "ping" => ok(Json::obj(vec![
-            ("pid", Json::n(std::process::id() as f64)),
-            ("root", Json::n(f64::from(sk_tree::devtools::root_id()))),
-            (
-                "entryError",
-                crate::crash_window::entry_error().map_or(Json::Null, Json::s),
-            ),
-        ])),
-        "query" => match arg("selector") {
+    let text = match req.command {
+        Command::Ping(_) => ok(wire::Ping {
+            pid: std::process::id(),
+            root: sk_tree::devtools::root_id(),
+            entry_error: crate::crash_window::entry_error(),
+        }),
+        Command::Query(a) => match a.selector {
             None => err("query needs a `selector`"),
-            Some(sel) => cmd_query(&sel, flag("quiet"), flag("ids")),
+            Some(sel) => cmd_query(&sel, a.quiet.unwrap_or(false), a.ids.unwrap_or(false)),
         },
-        "text" => match arg("selector") {
+        Command::Text(a) => match a.selector {
             None => err("text needs a `selector`"),
-            Some(sel) => cmd_text(&sel, num("index")),
+            Some(sel) => cmd_text(&sel, a.index),
         },
-        "tree" => cmd_tree(
-            arg("selector").as_deref(),
-            num("depth"),
-            num("node").or_else(|| {
+        Command::Tree(a) => cmd_tree(
+            a.selector.as_deref(),
+            a.depth,
+            a.node.or_else(|| {
                 window_arg
                     .map(|id| f64::from(window_root(id)))
                     .filter(|r| *r > 0.0)
             }),
         ),
-        "styles" => cmd_styles(arg("selector").as_deref(), num("index"), num("node")),
-        "rules" => cmd_rules(arg("selector").as_deref(), num("index"), num("node")),
-        "highlight" => cmd_highlight(
-            arg("selector").as_deref(),
-            num("index"),
-            num("node"),
-            req.get("clear").and_then(Json::as_bool).unwrap_or(false),
-            num("ttlMs"),
-            arg("label"),
+        Command::Styles(a) => cmd_styles(a.selector.as_deref(), a.index, a.node),
+        Command::Rules(a) => cmd_rules(a.selector.as_deref(), a.index, a.node),
+        Command::Highlight(a) => cmd_highlight(
+            a.selector.as_deref(),
+            a.index,
+            a.node,
+            a.clear.unwrap_or(false),
+            a.ttl_ms,
+            a.label,
             window_arg,
         ),
-        "pick" => match arg("op") {
+        Command::Pick(a) => match a.op {
             Some(op) => picker::command(&op),
             None => cmd_pick(window_arg),
         },
-        "pinch" => cmd_pinch(
-            arg("selector").as_deref(),
-            num("index"),
-            num("x"),
-            num("y"),
-            arg("kind").as_deref().unwrap_or("gesture"),
-            num("scale"),
+        Command::Pinch(a) => cmd_pinch(
+            a.selector.as_deref(),
+            a.index,
+            a.x,
+            a.y,
+            a.kind.as_deref().unwrap_or("gesture"),
+            a.scale,
             gpui::Modifiers {
-                control: flag("ctrl"),
-                shift: flag("shift"),
-                alt: flag("alt"),
-                platform: flag("meta"),
+                control: a.ctrl.unwrap_or(false),
+                shift: a.shift.unwrap_or(false),
+                alt: a.alt.unwrap_or(false),
+                platform: a.meta.unwrap_or(false),
                 ..Default::default()
             },
         ),
-        "wheel" => cmd_wheel(
+        Command::Wheel(a) => cmd_wheel(
             connection,
-            arg("selector").as_deref(),
-            num("index"),
-            num("x"),
-            num("y"),
-            num("dx"),
-            num("dy"),
-            req.get("lines").and_then(Json::as_bool).unwrap_or(false),
+            a.selector.as_deref(),
+            a.index,
+            a.x,
+            a.y,
+            a.dx,
+            a.dy,
+            a.lines.unwrap_or(false),
             gpui::Modifiers {
-                control: req.get("ctrl").and_then(Json::as_bool).unwrap_or(false),
-                shift: req.get("shift").and_then(Json::as_bool).unwrap_or(false),
-                alt: req.get("alt").and_then(Json::as_bool).unwrap_or(false),
+                control: a.ctrl.unwrap_or(false),
+                shift: a.shift.unwrap_or(false),
+                alt: a.alt.unwrap_or(false),
                 ..Default::default()
             },
         ),
-        "click" => match arg("selector") {
+        Command::Click(a) => match a.selector {
             None => err("click needs a `selector`"),
-            Some(sel) => cmd_click(&sel, num("index"), num("button")),
+            Some(sel) => cmd_click(&sel, a.index, a.button),
         },
-        "scroll" => match arg("selector") {
+        Command::Scroll(a) => match a.selector {
             None => err("scroll needs a `selector`"),
-            Some(sel) => cmd_scroll(&sel, num("index"), num("dx"), num("dy")),
+            Some(sel) => cmd_scroll(&sel, a.index, a.dx, a.dy),
         },
-        "focus" => match arg("selector") {
+        Command::Focus(a) => match a.selector {
             None => err("focus needs a `selector`"),
-            Some(sel) => cmd_focus(&sel, num("index")),
+            Some(sel) => cmd_focus(&sel, a.index),
         },
-        "ime" => match (arg("selector"), arg("text")) {
+        Command::Ime(a) => match (a.selector, a.text) {
             (Some(sel), Some(text)) => {
-                let commit = req.get("commit").and_then(Json::as_bool).unwrap_or(false);
-                cmd_ime(&sel, num("index"), &text, commit)
+                let commit = a.commit.unwrap_or(false);
+                cmd_ime(&sel, a.index, &text, commit)
             }
             _ => err("ime needs a `selector` and a `text` (\"\" cancels the composition)"),
         },
-        "mouse_pressure" => cmd_mouse_pressure(
-            arg("selector").as_deref(),
-            num("index"),
-            num("x"),
-            num("y"),
-            num("stage"),
-            num("pressure"),
+        Command::MousePressure(a) => cmd_mouse_pressure(
+            a.selector.as_deref(),
+            a.index,
+            a.x,
+            a.y,
+            a.stage,
+            a.pressure,
         ),
-        "mouse" if arg("kind").as_deref() == Some("release") => {
+        Command::Mouse(a) if a.kind.as_deref() == Some("release") => {
             with_target(|window, _| window.vn_pointer_control().release(&connection));
-            ok(Json::Null)
+            ok(None::<wire::Mouse>)
         }
-        "mouse" => cmd_mouse(
+        Command::Mouse(a) => cmd_mouse(
             connection,
-            arg("selector").as_deref(),
-            num("index"),
-            num("x"),
-            num("y"),
-            arg("kind").as_deref(),
-            num("button"),
+            a.selector.as_deref(),
+            a.index,
+            a.x,
+            a.y,
+            a.kind.as_deref(),
+            a.button,
             MouseExtras {
-                held: req.get("held").and_then(Json::as_bool).unwrap_or(false),
-                clicks: num("clicks").map_or(1, |n| n.clamp(1.0, 3.0) as usize),
-                shift: req.get("shift").and_then(Json::as_bool).unwrap_or(false),
+                held: a.held.unwrap_or(false),
+                clicks: a.clicks.map_or(1, |n| n.clamp(1.0, 3.0) as usize),
+                shift: a.shift.unwrap_or(false),
             },
         ),
-        "drag-files" => cmd_drag_files(req, false),
-        "drag-document" => cmd_drag_files(req, true),
-        "pen" => {
-            let tilt = |name: &str| num(name).unwrap_or(0.0) as f32;
-            cmd_pen(
-                arg("selector").as_deref(),
-                num("index"),
-                num("x"),
-                num("y"),
-                arg("kind").as_deref(),
-                PenExtras {
-                    pressure: num("pressure").map_or(0.5, |p| p.clamp(0.0, 1.0)) as f32,
-                    tilt_x: tilt("tiltX"),
-                    tilt_y: tilt("tiltY"),
-                    twist: tilt("twist"),
-                    eraser: flag("eraser"),
-                    barrel: flag("barrel"),
-                    from: num("fromX")
-                        .zip(num("fromY"))
-                        .map(|(x, y)| (x as f32, y as f32)),
-                    from_pressure: num("fromPressure").map(|p| p.clamp(0.0, 1.0) as f32),
-                    steps: num("steps").map_or(1, |n| n.clamp(1.0, 64.0) as usize),
-                    interval: num("interval").map_or(4.0, |ms| ms.clamp(0.0, 1000.0)),
-                },
-            )
-        }
-        "touch" => cmd_touch(
-            arg("selector").as_deref(),
-            num("index"),
-            num("x"),
-            num("y"),
-            arg("kind").as_deref(),
+        Command::DragFiles(a) => cmd_drag_files(&a, false),
+        Command::DragDocument(a) => cmd_drag_files(&a.into(), true),
+        Command::Pen(a) => cmd_pen(
+            a.selector.as_deref(),
+            a.index,
+            a.x,
+            a.y,
+            a.kind.as_deref(),
+            PenExtras {
+                pressure: a.pressure.map_or(0.5, |p| p.clamp(0.0, 1.0)) as f32,
+                tilt_x: a.tilt_x.unwrap_or(0.0) as f32,
+                tilt_y: a.tilt_y.unwrap_or(0.0) as f32,
+                twist: a.twist.unwrap_or(0.0) as f32,
+                eraser: a.eraser.unwrap_or(false),
+                barrel: a.barrel.unwrap_or(false),
+                from: a.from_x.zip(a.from_y).map(|(x, y)| (x as f32, y as f32)),
+                from_pressure: a.from_pressure.map(|p| p.clamp(0.0, 1.0) as f32),
+                steps: a.steps.map_or(1, |n| n.clamp(1.0, 64.0) as usize),
+                interval: a.interval.map_or(4.0, |ms| ms.clamp(0.0, 1000.0)),
+            },
+        ),
+        Command::Touch(a) => cmd_touch(
+            a.selector.as_deref(),
+            a.index,
+            a.x,
+            a.y,
+            a.kind.as_deref(),
             TouchExtras {
-                id: num("id").map_or(1, |n| n.clamp(0.0, 1e9) as u64),
-                pressure: num("pressure").map(|p| p.clamp(0.0, 1.0) as f32),
-                width: num("width").map(|w| w.max(0.0) as f32),
-                height: num("height").map(|h| h.max(0.0) as f32),
-                time: num("time").filter(|t| t.is_finite()),
+                id: a.id.map_or(1, |n| n.clamp(0.0, 1e9) as u64),
+                pressure: a.pressure.map(|p| p.clamp(0.0, 1.0) as f32),
+                width: a.width.map(|w| w.max(0.0) as f32),
+                height: a.height.map(|h| h.max(0.0) as f32),
+                time: a.time.filter(|t| t.is_finite()),
             },
         ),
-        "eval" => match arg("js") {
+        Command::Eval(a) => match a.js {
             None => err("eval needs `js`"),
             Some(js) => cmd_eval(&js),
         },
-        "logs" => cmd_logs(num("since")),
-        "net" => cmd_net(num("since")),
-        // Hyphenated spelling accepted; MCP tool names derive from the underscore form.
-        "net_detail" | "net-detail" => match num("seq") {
+        Command::Logs(a) => cmd_logs(a.since),
+        Command::Net(a) => cmd_net(a.since),
+        Command::NetDetail(a) => match a.seq {
             None => err("net_detail needs a `seq` — a row's `seq` from `net`"),
             Some(seq) => cmd_net_detail(seq),
         },
-        "net_cache" | "net-cache" => cmd_net_cache(arg("op").as_deref()),
-        "perf" => ok(perf_data()),
-        "mem" => {
-            let gc = req.get("gc").and_then(Json::as_bool).unwrap_or(false);
-            let regions = req.get("regions").and_then(Json::as_bool).unwrap_or(false);
-            let code = req.get("code").and_then(Json::as_bool).unwrap_or(false);
+        Command::NetCache(a) => cmd_net_cache(a.op.as_deref()),
+        Command::Perf(_) => ok(perf_data()),
+        Command::Mem(a) => {
+            let gc = a.gc.unwrap_or(false);
+            let regions = a.regions.unwrap_or(false);
+            let code = a.code.unwrap_or(false);
             match with_target(|window, cx| mem::report(gc, code, regions, window, cx)) {
-                #[cfg(feature = "webgpu")]
-                Some(Json::Obj(mut data)) => {
-                    let sets = sk_runtime::redjs_webgpu::shader_set::stats();
-                    data.push((
-                        "webgpuShaderSets".to_string(),
-                        Json::obj(vec![
-                            ("blobPipelines", Json::n(sets.blob_pipelines as f64)),
-                            ("wgslPipelines", Json::n(sets.wgsl_pipelines as f64)),
-                            ("fallbacks", Json::n(sets.fallbacks as f64)),
-                        ]),
-                    ));
-                    let cache = sk_runtime::redjs_webgpu::pipeline_cache::stats();
-                    data.push((
-                        "webgpuPipelineCache".to_string(),
-                        Json::obj(vec![
-                            ("supported", Json::n(cache.supported as f64)),
-                            ("devices", Json::n(cache.devices as f64)),
-                            ("loadedBytes", Json::n(cache.loaded_bytes as f64)),
-                            ("savedBytes", Json::n(cache.saved_bytes as f64)),
-                            ("rejected", Json::n(cache.rejected as f64)),
-                        ]),
-                    ));
-                    ok(Json::Obj(data))
+                Some(report) => {
+                    let data = proto::memory::Memory::new(report);
+                    #[cfg(feature = "webgpu")]
+                    let data = {
+                        let mut data = data;
+                        let sets = sk_runtime::redjs_webgpu::shader_set::stats();
+                        data.webgpu_shader_sets = Some(proto::memory::ShaderSets {
+                            blob_pipelines: sets.blob_pipelines as f64,
+                            wgsl_pipelines: sets.wgsl_pipelines as f64,
+                            fallbacks: sets.fallbacks as f64,
+                        });
+                        let cache = sk_runtime::redjs_webgpu::pipeline_cache::stats();
+                        data.webgpu_pipeline_cache = Some(proto::memory::PipelineCache {
+                            supported: cache.supported as f64,
+                            devices: cache.devices as f64,
+                            loaded_bytes: cache.loaded_bytes as f64,
+                            saved_bytes: cache.saved_bytes as f64,
+                            rejected: cache.rejected as f64,
+                        });
+                        data
+                    };
+                    ok(data)
                 }
-                Some(data) => ok(data),
                 None => err("no such window"),
             }
         }
-        "trace"
+        Command::Trace(a)
             if matches!(
-                arg("op").as_deref(),
+                a.op.as_deref(),
                 Some(
                     "recording-start" | "recording-stop" | "recording-status" | "frames" | "frame"
                 )
             ) =>
         {
-            let result = match arg("op").as_deref() {
+            let result = match a.op.as_deref() {
                 Some("recording-start") => {
                     #[cfg(target_os = "windows")]
                     {
@@ -1315,9 +1312,9 @@ fn run(
                             .unwrap_or(0);
                         trace::set_recording_native_window(native as usize);
                     }
-                    let result = trace::recording_start(num("cap").map(|n| n.max(0.0) as usize));
+                    let result = trace::recording_start(a.cap.map(|n| n.max(0.0) as usize));
                     if result.is_ok() {
-                        if let Some(ms) = num("leaseMs") {
+                        if let Some(ms) = a.lease_ms {
                             leases::arm(ms as u64);
                         }
                         if let Some(key) = with_target(|window, _| sk_tree::windows::key(window)) {
@@ -1329,15 +1326,15 @@ fn run(
                 Some("recording-stop") => trace::recording_stop(),
                 Some("recording-status") => trace::recording_status(),
                 Some("frames") => trace::frame_page(
-                    num("offset").unwrap_or(0.0).max(0.0) as usize,
-                    num("limit").unwrap_or(240.0).clamp(1.0, 240.0) as usize,
+                    a.offset.unwrap_or(0.0).max(0.0) as usize,
+                    a.limit.unwrap_or(240.0).clamp(1.0, 240.0) as usize,
                 ),
-                Some("frame") => match num("frameId") {
+                Some("frame") => match a.frame_id {
                     Some(id) if id.is_finite() && id >= 0.0 && id.fract() == 0.0 => {
                         trace::frame_detail(
                             id as u64,
-                            num("offset").unwrap_or(0.0).max(0.0) as usize,
-                            num("limit").unwrap_or(1000.0).clamp(1.0, 1000.0) as usize,
+                            a.offset.unwrap_or(0.0).max(0.0) as usize,
+                            a.limit.unwrap_or(1000.0).clamp(1.0, 1000.0) as usize,
                         )
                     }
                     _ => Err("trace frame needs an integer frameId".into()),
@@ -1346,43 +1343,44 @@ fn run(
             };
             result.map_or_else(err, ok)
         }
-        "trace" => cmd_trace(
-            arg("op").as_deref(),
-            req.get("frames").and_then(Json::as_bool).unwrap_or(false),
-            arg("label").as_deref(),
-            num("cap"),
+        Command::Trace(a) => cmd_trace(
+            a.op.as_deref(),
+            a.frames.unwrap_or(false),
+            a.label.as_deref(),
+            a.cap,
         ),
-        "windows" => cmd_windows(req.get("native").and_then(Json::as_bool) == Some(true)),
-        "raise" => cmd_raise(),
-        "storage" => cmd_storage(
-            arg("area").as_deref(),
-            arg("op").as_deref(),
-            arg("key").as_deref(),
-            arg("value").as_deref(),
+        Command::Windows(a) => cmd_windows(a.native == Some(true)),
+        Command::Raise(_) => cmd_raise(),
+        Command::Storage(a) => cmd_storage(
+            a.area.as_deref(),
+            a.op.as_deref(),
+            a.key.as_deref(),
+            a.value.as_deref(),
         ),
-        "screenshot" => cmd_screenshot(arg("path").as_deref(), arg("backend").as_deref()),
-        "dialog" => cmd_dialog(
-            arg("op").as_deref(),
-            num("id"),
-            req.get("paths"),
-            arg("button").or_else(|| num("button").map(|n| (n as i64).to_string())),
+        Command::Screenshot(a) => cmd_screenshot(a.path.as_deref(), a.backend.as_deref()),
+        Command::Dialog(a) => cmd_dialog(
+            a.op.as_deref(),
+            a.id,
+            a.paths.as_ref(),
+            a.button.map(|b| match b {
+                request::Button::Label(label) => label,
+                request::Button::Index(n) => (n as i64).to_string(),
+            }),
         ),
-        "isolates" | "permissions"
-            if cmd == "isolates" || arg("op").as_deref().unwrap_or("list") == "list" =>
+        cmd @ (Command::Isolates(_) | Command::Permissions(_))
+            if cmd.schedule() == request::Schedule::IsolatePool =>
         {
             let describe = crate::stdlib::isolator::describe();
-            let permissions =
-                (cmd == "permissions").then(|| Json::from(Raw(sk_permissions::describe_json())));
+            let permissions = matches!(cmd, Command::Permissions(_)).then(permission_states);
             let reply = reply.clone();
             crate::embed::pool_run(Box::new(move || {
                 let isolates = describe();
-                let data = if let Some(Json::Obj(mut fields)) = permissions {
-                    fields.push(("isolates".into(), isolates));
-                    Json::Obj(fields)
+                let response = if let Some(mut states) = permissions {
+                    states.isolates = Some(isolates);
+                    ok(states)
                 } else {
-                    isolates
+                    ok(isolates)
                 };
-                let response = ok(data);
                 let _ = reply.send(
                     if enabled() && generation == ACCEPT_GEN.load(Ordering::SeqCst) {
                         response
@@ -1393,19 +1391,40 @@ fn run(
             }));
             return Outcome::Background;
         }
-        "permissions" => cmd_permissions(arg("op").as_deref(), arg("name").as_deref()),
-        "effects" => effects::command(arg("op").as_deref(), num("node"), arg("value").as_deref())
-            .map_or_else(err, ok),
-        "media" => crate::media_preferences::command(
-            &arg("feature").unwrap_or_default(),
-            &arg("value").unwrap_or_default(),
+        Command::Permissions(a) => cmd_permissions(a.op.as_deref(), a.name.as_deref()),
+        Command::Effects(a) => {
+            effects::command(a.op.as_deref(), a.node, a.value.as_deref()).map_or_else(err, ok)
+        }
+        Command::Media(a) => crate::media_preferences::command(
+            &a.feature.unwrap_or_default(),
+            &a.value.unwrap_or_default(),
         )
         .map_or_else(err, ok),
-        "power" => crate::power::command(arg("scheme").as_deref(), arg("pressure").as_deref())
-            .map_or_else(err, ok),
-        "type" | "key" => return start_input_command(cmd, req, reply),
-        "" => err("no `cmd` in the request"),
-        other => err(format!("unknown command `{other}`")),
+        Command::Power(a) => {
+            crate::power::command(a.scheme.as_deref(), a.pressure.as_deref()).map_or_else(err, ok)
+        }
+        Command::Type(a) => {
+            let Some(text) = a.text else {
+                return Outcome::Done(err("type needs a `text`"));
+            };
+            return start_input_command(
+                a.selector.as_deref(),
+                a.index,
+                Some(text),
+                Vec::new(),
+                reply,
+            );
+        }
+        Command::Key(a) => {
+            let Some(key) = a.key else {
+                return Outcome::Done(err("key needs a `key` (e.g. \"Enter\", \"Shift+Tab\")"));
+            };
+            return start_input_command(a.selector.as_deref(), a.index, None, vec![key], reply);
+        }
+        Command::Isolates(_)
+        | Command::IndexedDb(_)
+        | Command::Allocations(_)
+        | Command::CaptureHeartbeat(_) => unreachable!(),
     };
     Outcome::Done(text)
 }
@@ -1522,46 +1541,22 @@ fn short(id: u32) -> String {
     }
 }
 
-fn bounds_json(b: Option<(f32, f32, f32, f32)>) -> Json {
-    match b {
-        None => Json::Null,
-        Some((x, y, w, h)) => Json::obj(vec![
-            ("x", Json::n(x)),
-            ("y", Json::n(y)),
-            ("w", Json::n(w)),
-            ("h", Json::n(h)),
-        ]),
-    }
+fn bounds((x, y, w, h): (f32, f32, f32, f32)) -> wire::Bounds {
+    wire::Bounds { x, y, w, h }
 }
-
-fn node_json(id: u32, with_text: bool) -> Json {
+fn node_match(id: u32, with_text: bool) -> wire::NodeMatch {
     let Some(n) = sk_tree::devtools::node_info(id) else {
-        return Json::obj(vec![
-            ("id", Json::n(f64::from(id))),
-            ("gone", Json::Bool(true)),
-        ]);
+        return wire::NodeMatch::Gone { id, gone: true };
     };
-    let mut entries = vec![
-        ("id", Json::n(f64::from(id))),
-        ("tag", Json::s(n.tag)),
-        (
-            "classes",
-            Json::arr(n.classes.into_iter().map(Json::Str).collect()),
-        ),
-    ];
-    if with_text {
-        let text = sk_tree::devtools::text_content(id).unwrap_or_default();
-        entries.push(("text", Json::s(text)));
-    }
-    entries.push(("bounds", bounds_json(n.bounds)));
-    entries.push((
-        "scopes",
-        Json::arr(n.scopes.into_iter().map(Json::Str).collect()),
-    ));
-    if n.group_anchor {
-        entries.push(("groupAnchor", Json::Bool(true)));
-    }
-    Json::obj(entries)
+    wire::NodeMatch::Live(wire::Node {
+        id,
+        tag: n.tag,
+        classes: n.classes,
+        text: with_text.then(|| sk_tree::devtools::text_content(id).unwrap_or_default()),
+        bounds: n.bounds.map(bounds),
+        scopes: n.scopes,
+        group_anchor: n.group_anchor,
+    })
 }
 
 /// `quiet`: an invalid selector is only the reply's error, not an advisory in the app's log (the
@@ -1575,22 +1570,19 @@ fn cmd_query(selector: &str, quiet: bool, ids_only: bool) -> String {
             err(advisory)
         }
         Ok((ids, warnings)) => {
-            let nodes = if ids_only {
-                ids.iter().map(|&id| Json::n(f64::from(id))).collect()
+            let count = ids.len();
+            let matches = if ids_only {
+                wire::Matches::Ids { ids }
             } else {
-                ids.iter().map(|&id| node_json(id, true)).collect()
+                wire::Matches::Nodes {
+                    nodes: ids.into_iter().map(|id| node_match(id, true)).collect(),
+                }
             };
-            let mut entries = vec![
-                ("count", Json::n(ids.len() as f64)),
-                (if ids_only { "ids" } else { "nodes" }, Json::arr(nodes)),
-            ];
-            if !warnings.is_empty() {
-                entries.push((
-                    "warnings",
-                    Json::arr(warnings.into_iter().map(Json::Str).collect()),
-                ));
-            }
-            ok(Json::obj(entries))
+            ok(wire::Query {
+                count,
+                matches,
+                warnings,
+            })
         }
     }
 }
@@ -1605,18 +1597,16 @@ fn cmd_text(selector: &str, index: Option<f64>) -> String {
                 .clone()
                 .or_else(|| sk_tree::devtools::text_content(id))
                 .unwrap_or_default();
-            ok(Json::obj(vec![
-                ("id", Json::n(f64::from(id))),
-                ("text", Json::s(text)),
-                (
-                    "source",
-                    Json::s(if live.is_some() {
-                        "input-widget"
-                    } else {
-                        "textContent"
-                    }),
-                ),
-            ]))
+            ok(wire::Text {
+                id,
+                text,
+                source: if live.is_some() {
+                    "input-widget"
+                } else {
+                    "textContent"
+                }
+                .into(),
+            })
         }
     }
 }
@@ -1633,66 +1623,32 @@ fn cmd_tree(selector: Option<&str>, depth: Option<f64>, node: Option<f64>) -> St
         return err("nothing is mounted yet");
     }
     let max = depth.map(|d| d as i32).unwrap_or(6);
-    fn dump(id: u32, left: i32) -> Json {
-        let Some(n) = sk_tree::devtools::node_info(id) else {
-            return Json::Null;
-        };
-        let mut entries = vec![
-            ("id", Json::n(f64::from(id))),
-            ("kind", Json::s(n.kind)),
-            ("tag", Json::s(n.tag)),
-        ];
-        if !n.classes.is_empty() {
-            entries.push((
-                "classes",
-                Json::arr(n.classes.into_iter().map(Json::Str).collect()),
-            ));
-        }
-        if !n.props.is_empty() {
-            entries.push((
-                "props",
-                Json::Obj(
-                    n.props
-                        .into_iter()
-                        .map(|(k, v)| (k, Json::Str(v)))
-                        .collect(),
-                ),
-            ));
-        }
-        if !n.scopes.is_empty() {
-            entries.push((
-                "scopes",
-                Json::arr(n.scopes.into_iter().map(Json::Str).collect()),
-            ));
-        }
-        if !n.listeners.is_empty() {
-            entries.push((
-                "listeners",
-                Json::arr(n.listeners.into_iter().map(Json::s).collect()),
-            ));
-        }
-        if !n.text.is_empty() {
-            entries.push(("text", Json::s(n.text)));
-        }
-        entries.push(("bounds", bounds_json(n.bounds)));
-        if !n.children.is_empty() {
-            if left <= 0 {
-                entries.push(("truncated", Json::n(n.children.len() as f64)));
+    fn dump(id: u32, left: i32) -> Option<wire::Tree> {
+        let n = sk_tree::devtools::node_info(id)?;
+        Some(wire::Tree {
+            id,
+            kind: n.kind.into(),
+            tag: n.tag,
+            classes: n.classes,
+            props: n.props.into_iter().collect(),
+            scopes: n.scopes,
+            listeners: n.listeners.into_iter().map(str::to_owned).collect(),
+            text: n.text,
+            bounds: n.bounds.map(bounds),
+            truncated: (left <= 0 && !n.children.is_empty()).then_some(n.children.len()),
+            children: if left <= 0 {
+                Vec::new()
             } else {
-                entries.push((
-                    "children",
-                    Json::arr(n.children.into_iter().map(|c| dump(c, left - 1)).collect()),
-                ));
-            }
-        }
-        Json::obj(entries)
+                n.children.into_iter().map(|c| dump(c, left - 1)).collect()
+            },
+        })
     }
     ok(dump(root, max))
 }
 
-fn painted_text_lines(id: u32) -> Json {
+fn painted_text_lines(id: u32) -> Vec<wire::Bounds> {
     let Some((x, y, w, h)) = sk_tree::devtools::overlay_bounds(id) else {
-        return Json::arr(Vec::new());
+        return Vec::new();
     };
     let lines = with_target(|window, _| {
         let scale = window.scale_factor();
@@ -1708,11 +1664,11 @@ fn painted_text_lines(id: u32) -> Json {
                 if right <= left || bottom <= top || line.color.a <= 0. || line.thickness.0 <= 0. {
                     return None;
                 }
-                Some(bounds_json(Some((left, top, right - left, bottom - top))))
+                Some(bounds((left, top, right - left, bottom - top)))
             })
             .collect()
     });
-    Json::arr(lines.unwrap_or_default())
+    lines.unwrap_or_default()
 }
 
 fn cmd_styles(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> String {
@@ -1723,22 +1679,15 @@ fn cmd_styles(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> 
                 "node {id} has no computed style — it is a text/anchor node, or the cascade has \
                  not run since it was created"
             )),
-            Some(buckets) => ok(Json::obj(vec![
-                ("id", Json::n(f64::from(id))),
-                ("hovered", Json::Bool(sk_tree::devtools::is_hovered(id))),
-                ("paintedTextLines", painted_text_lines(id)),
-                (
-                    "computed",
-                    Json::Obj(
-                        buckets
-                            .into_iter()
-                            .map(|(k, v)| {
-                                (k.to_string(), Json::arr(v.lines().map(Json::s).collect()))
-                            })
-                            .collect(),
-                    ),
-                ),
-            ])),
+            Some(buckets) => ok(wire::Styles {
+                id,
+                hovered: sk_tree::devtools::is_hovered(id),
+                painted_text_lines: painted_text_lines(id),
+                computed: buckets
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), v.lines().map(str::to_owned).collect()))
+                    .collect(),
+            }),
         },
     }
 }
@@ -1755,71 +1704,40 @@ fn cmd_rules(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> S
             "node {id} has no matched rules to report — it is gone, or no stylesheet is installed"
         ));
     };
-    let mut captured = 0usize;
-    let items: Vec<Json> = rules
-        .iter()
-        .map(|r| {
-            captured += r.declarations.len();
-            let mut entries = vec![
-                ("selector", Json::s(r.selector.clone())),
-                ("specificity", Json::n(f64::from(r.specificity))),
-                ("order", Json::n(f64::from(r.order))),
-                ("state", Json::s(r.state)),
-                (
-                    "declarations",
-                    Json::arr(
-                        r.declarations
-                            .iter()
-                            .map(|(p, v, important)| {
-                                let mut d = vec![
-                                    ("property", Json::s(p.clone())),
-                                    ("value", Json::s(v.clone())),
-                                ];
-                                if *important {
-                                    d.push(("important", Json::Bool(true)));
-                                }
-                                Json::obj(d)
-                            })
-                            .collect(),
-                    ),
-                ),
-            ];
-            if let Some(layer) = &r.layer {
-                entries.push(("layer", Json::s(layer.clone())));
-            }
-            if let Some(m) = &r.media {
-                entries.push(("media", Json::s(m.clone())));
-            }
-            if r.ancestor_state {
-                entries.push(("ancestorState", Json::Bool(true)));
-            }
-            if let Some(p) = r.pseudo {
-                entries.push(("pseudo", Json::s(p)));
-            }
-            if !r.diagnostics.is_empty() {
-                entries.push((
-                    "diagnostics",
-                    Json::arr(r.diagnostics.iter().map(|d| Json::s(d.clone())).collect()),
-                ));
-            }
-            Json::obj(entries)
+    let note = (!rules.is_empty() && rules.iter().all(|r| r.declarations.is_empty())).then(|| {
+        "no declaration text: this host's stylesheet was compiled with rule-text capture \
+                 off — the selectors and their cascade order are still exact"
+            .into()
+    });
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|r| wire::Rule {
+            selector: r.selector,
+            specificity: r.specificity,
+            order: r.order,
+            state: r.state.into(),
+            declarations: r
+                .declarations
+                .into_iter()
+                .map(|(property, value, important)| wire::Declaration {
+                    property,
+                    value,
+                    important,
+                })
+                .collect(),
+            layer: r.layer,
+            media: r.media,
+            ancestor_state: r.ancestor_state,
+            pseudo: r.pseudo.map(str::to_owned),
+            diagnostics: r.diagnostics,
         })
         .collect();
-    let mut out = vec![
-        ("id", Json::n(f64::from(id))),
-        ("count", Json::n(items.len() as f64)),
-        ("rules", Json::arr(items)),
-    ];
-    if captured == 0 && !rules.is_empty() {
-        out.push((
-            "note",
-            Json::s(
-                "no declaration text: this host's stylesheet was compiled with rule-text capture \
-                 off — the selectors and their cascade order are still exact",
-            ),
-        ));
-    }
-    ok(Json::obj(out))
+    ok(wire::Rules {
+        id,
+        count: rules.len(),
+        rules,
+        note,
+    })
 }
 
 struct Highlight {
@@ -1960,7 +1878,7 @@ fn cmd_highlight(
     if clear || (selector.is_none() && node.is_none()) {
         *HIGHLIGHT.lock().unwrap() = None;
         let _ = with_target(|window, _| window.refresh());
-        return ok(Json::obj(vec![("cleared", Json::Bool(true))]));
+        return ok(wire::Highlight::Cleared { cleared: true });
     }
     let id = match resolve_target(selector, index, node) {
         Ok(id) => id,
@@ -1977,13 +1895,12 @@ fn cmd_highlight(
     });
     // Refresh the window that paints it; a pop-out does not repaint off the primary's refresh.
     let _ = with_target(|window, _| window.refresh());
-    let bounds = sk_tree::devtools::node_info(id).and_then(|n| n.bounds);
-    ok(Json::obj(vec![
-        ("id", Json::n(f64::from(id))),
-        ("bounds", bounds_json(bounds)),
-        // Not painted (e.g. a `<KeepAlive>`d page) is not an error, but a silent no-op would look broken.
-        ("painted", Json::Bool(bounds.is_some())),
-    ]))
+    let rect = sk_tree::devtools::node_info(id).and_then(|n| n.bounds);
+    ok(wire::Highlight::Node {
+        id,
+        bounds: rect.map(bounds),
+        painted: rect.is_some(),
+    })
 }
 
 /// A poll, not a mode. Without `window` every window is asked and the one the pointer is over
@@ -2025,28 +1942,16 @@ fn cmd_pick(window_arg: Option<u64>) -> String {
     let Some((id, x, y, inside, vw, vh, path)) = chosen else {
         return err("no such window");
     };
-    let node = path.last().copied();
-    let mut entries = vec![
-        ("x", Json::n(x)),
-        ("y", Json::n(y)),
-        ("insideWindow", Json::Bool(inside)),
-        ("window", Json::n(id as f64)),
-        (
-            "viewport",
-            Json::obj(vec![("w", Json::n(vw)), ("h", Json::n(vh))]),
-        ),
-        (
-            "path",
-            Json::arr(path.iter().map(|&id| Json::n(f64::from(id))).collect()),
-        ),
-    ];
-    match node {
-        None => entries.push(("node", Json::Null)),
-        Some(id) => {
-            entries.push(("node", node_json(id, false)));
-        }
-    }
-    ok(Json::obj(entries))
+    let node = path.last().map(|&id| node_match(id, false));
+    ok(wire::Pick {
+        x,
+        y,
+        inside_window: inside,
+        window: id,
+        viewport: wire::Viewport { w: vw, h: vh },
+        path,
+        node,
+    })
 }
 
 fn cmd_click(selector: &str, index: Option<f64>, button: Option<f64>) -> String {
@@ -2075,14 +1980,11 @@ fn cmd_click(selector: &str, index: Option<f64>, button: Option<f64>) -> String 
     });
     match proceed {
         None => err("not in a commit phase"),
-        Some(proceed) => ok(Json::obj(vec![
-            ("id", Json::n(f64::from(id))),
-            (
-                "at",
-                Json::obj(vec![("x", Json::n(cx_)), ("y", Json::n(cy))]),
-            ),
-            ("defaultPrevented", Json::Bool(!proceed)),
-        ])),
+        Some(proceed) => ok(wire::Click {
+            id,
+            at: wire::Point { x: cx_, y: cy },
+            default_prevented: !proceed,
+        }),
     }
 }
 
@@ -2103,11 +2005,11 @@ fn cmd_scroll(selector: &str, index: Option<f64>, dx: Option<f64>, dy: Option<f6
     match out {
         None => err("not in a commit phase"),
         Some(Err(e)) => err(e),
-        Some(Ok((left, top))) => ok(Json::obj(vec![
-            ("id", Json::n(f64::from(id))),
-            ("scrollLeft", Json::n(left)),
-            ("scrollTop", Json::n(top)),
-        ])),
+        Some(Ok((left, top))) => ok(wire::Scroll {
+            id,
+            scroll_left: left,
+            scroll_top: top,
+        }),
     }
 }
 
@@ -2120,7 +2022,7 @@ fn cmd_focus(selector: &str, index: Option<f64>) -> String {
     match with_node_window(id, |window, app| sk_tree::devtools::focus(id, window, app)) {
         None => err("not in a commit phase"),
         Some(Err(e)) => err(e),
-        Some(Ok(())) => ok(Json::obj(vec![("id", Json::n(f64::from(id)))])),
+        Some(Ok(())) => ok(wire::Focus { id }),
     }
 }
 
@@ -2141,10 +2043,7 @@ fn cmd_ime(selector: &str, index: Option<f64>, text: &str, commit: bool) -> Stri
     match out {
         None => err("not in a commit phase"),
         Some(Err(e)) => err(e),
-        Some(Ok(value)) => ok(Json::obj(vec![
-            ("node", Json::n(f64::from(id))),
-            ("value", value.map_or(Json::Null, Json::s)),
-        ])),
+        Some(Ok(value)) => ok(wire::Ime { node: id, value }),
     }
 }
 
@@ -2367,11 +2266,11 @@ fn cmd_pen(
     });
     match done {
         None => err("not in a commit phase"),
-        Some(()) => ok(Json::obj(vec![
-            ("x", Json::n(f64::from(point.0))),
-            ("y", Json::n(f64::from(point.1))),
-            ("kind", Json::s(kind.to_string())),
-        ])),
+        Some(()) => ok(wire::Pen {
+            x: point.0,
+            y: point.1,
+            kind: kind.into(),
+        }),
     }
 }
 
@@ -2456,32 +2355,29 @@ fn cmd_touch(
     });
     match done {
         None => err("not in a commit phase"),
-        Some(()) => ok(Json::obj(vec![
-            ("x", Json::n(f64::from(point.0))),
-            ("y", Json::n(f64::from(point.1))),
-            ("kind", Json::s(kind.to_string())),
-            ("id", Json::n(extras.id as f64)),
-        ])),
+        Some(()) => ok(wire::Touch {
+            x: point.0,
+            y: point.1,
+            kind: kind.into(),
+            id: extras.id,
+        }),
     }
 }
 
-fn cmd_drag_files(req: &Json, document: bool) -> String {
-    let s = |key: &str| req.get(key).and_then(Json::as_str);
-    let n = |key: &str| req.get(key).and_then(Json::as_f64);
-    let flag = |key: &str| req.get(key).and_then(Json::as_bool).unwrap_or(false);
-    let kind = s("kind").unwrap_or("drop");
+fn cmd_drag_files(a: &request::DragFiles, document: bool) -> String {
+    let kind = a.kind.as_deref().unwrap_or("drop");
     let driven = if document {
         match kind {
             "arm" => {
                 return if sk_tree::devtools::arm_document_drag() {
-                    ok(Json::Bool(true))
+                    ok(wire::Drag::Acknowledged(true))
                 } else {
                     err("another document drag is pending")
                 }
             }
             "cancel" => {
                 return if sk_tree::devtools::finish_document_drag(gpui::DropOperation::None) {
-                    ok(Json::Bool(true))
+                    ok(wire::Drag::Acknowledged(true))
                 } else {
                     err("no document drag to cancel")
                 }
@@ -2494,26 +2390,24 @@ fn cmd_drag_files(req: &Json, document: bool) -> String {
     } else {
         None
     };
-    let (node, (x, y)) = match aim(s("selector"), n("index"), n("x"), n("y"), "drag-files") {
+    let (node, (x, y)) = match aim(a.selector.as_deref(), a.index, a.x, a.y, "drag-files") {
         Ok(v) => v,
         Err(e) => return err(e),
     };
     let at = gpui::point(gpui::px(x), gpui::px(y));
-    let paths = req
-        .get("paths")
-        .and_then(Json::as_arr)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(Json::as_str)
-        .map(std::path::PathBuf::from)
-        .collect();
+    let paths = match &a.paths {
+        Some(request::Paths::List(paths)) => paths.iter().map(std::path::PathBuf::from).collect(),
+        _ => Default::default(),
+    };
     let enter = gpui::FileDropEvent::Entered {
         position: at,
         paths: gpui::ExternalPaths(paths),
     };
     let submit = gpui::FileDropEvent::Submit { position: at };
     let sequence = match kind {
-        "drop" if req.get("paths").is_some() || s("text").is_some() || s("url").is_some() => {
+        "drop"
+            if a.paths.is_some() || a.text.as_deref().is_some() || a.url.as_deref().is_some() =>
+        {
             vec![enter, submit]
         }
         "enter" => vec![enter],
@@ -2523,18 +2417,21 @@ fn cmd_drag_files(req: &Json, document: bool) -> String {
         _ => return err("drag-files kind must be enter, over, leave or drop"),
     };
     let offer = driven.unwrap_or_else(|| gpui::DragOffer {
-        allowed: n("allowed").map_or(7, |mask| mask.clamp(0., 7.) as u8),
+        allowed: a.allowed.map_or(7, |mask| mask.clamp(0., 7.) as u8),
         modifiers: gpui::Modifiers {
-            control: flag("ctrl"),
-            shift: flag("shift"),
-            alt: flag("alt"),
-            platform: flag("meta"),
+            control: a.ctrl.unwrap_or(false),
+            shift: a.shift.unwrap_or(false),
+            alt: a.alt.unwrap_or(false),
+            platform: a.meta.unwrap_or(false),
             ..Default::default()
         },
-        strings: [("text", "text/plain"), ("url", "text/uri-list")]
-            .into_iter()
-            .filter_map(|(key, mime)| Some((mime.into(), s(key)?.into())))
-            .collect(),
+        strings: [
+            (a.text.as_deref(), "text/plain"),
+            (a.url.as_deref(), "text/uri-list"),
+        ]
+        .into_iter()
+        .filter_map(|(key, mime)| Some((mime.into(), key?.into())))
+        .collect(),
     });
     in_window(node, |window, cx| {
         let mut op = gpui::DropOperation::None;
@@ -2553,7 +2450,9 @@ fn cmd_drag_files(req: &Json, document: bool) -> String {
             gpui::DropOperation::Link => "link",
             gpui::DropOperation::Copy => "copy",
         };
-        ok(Json::obj(vec![("dropEffect", Json::s(effect))]))
+        ok(wire::Drag::Effect {
+            drop_effect: effect.into(),
+        })
     })
     .unwrap_or_else(|| err("drag-files has no active window"))
 }
@@ -2590,7 +2489,7 @@ fn cmd_mouse_pressure(
             app,
         );
     }) {
-        Some(()) => ok(Json::Bool(true)),
+        Some(()) => ok(true),
         None => err("not in a commit phase"),
     }
 }
@@ -2646,23 +2545,22 @@ fn cmd_mouse(
     });
     match done {
         None => err("not in a commit phase"),
-        Some(focused) => ok(Json::obj(vec![
-            ("x", Json::n(f64::from(point.0))),
-            ("y", Json::n(f64::from(point.1))),
-            ("kind", Json::s(kind.to_string())),
-            // Focus owner after the gesture; JS cannot report it while the window is inactive.
-            match focused {
-                Some(id) => ("focused", Json::n(f64::from(id))),
-                None => ("focused", Json::Null),
-            },
-        ])),
+        Some(focused) => ok(wire::Mouse {
+            x: point.0,
+            y: point.1,
+            kind: kind.into(),
+            focused,
+        }),
     }
 }
 
 fn cmd_eval(src: &str) -> String {
+    evaluate(src).map_or_else(err, ok)
+}
+fn evaluate(src: &str) -> Result<wire::Eval, String> {
     let result = JsRuntime::with(|runtime| eval::evaluate(runtime.ctx(), src));
     match result {
-        Err(e) => err(format!("eval helper failed: {e}")),
+        Err(e) => Err(format!("eval helper failed: {e}")),
         Ok(text) => {
             let _ = with_commit(|_window, cx| {
                 if sk_tree::flush_changes() {
@@ -2671,7 +2569,9 @@ fn cmd_eval(src: &str) -> String {
                     crate::popout::notify_all(cx);
                 }
             });
-            ok(Json::from(Raw(text)))
+            Ok(json::parse(&text)
+                .and_then(|v| serde_json::from_value((&v).into()).ok())
+                .unwrap_or(wire::Eval::Raw(text)))
         }
     }
 }
@@ -2679,76 +2579,45 @@ fn cmd_eval(src: &str) -> String {
 fn cmd_logs(since: Option<f64>) -> String {
     let since = since.unwrap_or(0.0).max(0.0) as u64;
     let (entries, missed) = sk_tree::log::since(since);
-    let mut out = vec![
-        (
-            "entries",
-            Json::arr(
-                entries
-                    .iter()
-                    .map(|e| {
-                        Json::obj(vec![
-                            ("seq", Json::n(e.seq as f64)),
-                            ("at", Json::n(e.at_ms as f64)),
-                            ("kind", Json::s(e.kind)),
-                            ("text", Json::s(e.text.clone())),
-                            (
-                                "styles",
-                                match &e.styles {
-                                    Some(runs) => Json::from(Raw(runs.clone())),
-                                    None => Json::Null,
-                                },
-                            ),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-        ("next", Json::n(sk_tree::log::next_seq() as f64)),
-        (
-            "status",
-            match sk_tree::log::status() {
-                Some(s) => Json::s(s),
-                None => Json::Null,
-            },
-        ),
-    ];
-    if missed > 0 {
-        out.push(("dropped", Json::n(missed as f64)));
-    }
-    ok(Json::obj(out))
+    ok(wire::Logs {
+        entries: entries
+            .into_iter()
+            .map(|e| wire::LogEntry {
+                seq: e.seq,
+                at: e.at_ms,
+                kind: e.kind.into(),
+                text: e.text,
+                styles: e.styles.and_then(|s| serde_json::from_str(&s).ok()),
+            })
+            .collect(),
+        next: sk_tree::log::next_seq(),
+        status: sk_tree::log::status(),
+        dropped: (missed > 0).then_some(missed),
+    })
 }
 
 /// Both focus first and finish on the NEXT frame (see [`Pending`]); `key` without a selector goes
 /// to the focused element and does not wait.
-fn start_input_command(cmd: &str, req: &Json, reply: &Sender<String>) -> Outcome {
-    let keys: Vec<String> = match cmd {
-        "key" => match req.get("key").and_then(Json::as_str) {
-            None => return Outcome::Done(err("key needs a `key` (e.g. \"Enter\", \"Shift+Tab\")")),
-            Some(k) => vec![k.to_string()],
-        },
-        _ => Vec::new(),
-    };
-    let text = match cmd {
-        "type" => match req.get("text").and_then(Json::as_str) {
-            None => return Outcome::Done(err("type needs a `text`")),
-            Some(t) => Some(t.to_string()),
-        },
-        _ => None,
-    };
+fn start_input_command(
+    selector: Option<&str>,
+    index: Option<f64>,
+    text: Option<String>,
+    keys: Vec<String>,
+    reply: &Sender<String>,
+) -> Outcome {
     // Validate the keystroke before spending a frame on focus.
     for k in &keys {
         if let Err(e) = parse_keystroke(k) {
             return Outcome::Done(err(e));
         }
     }
-    let selector = req.get("selector").and_then(Json::as_str);
-    let index = req.get("index").and_then(Json::as_f64);
+
     let node = match selector {
         Some(sel) => match resolve_one(sel, index) {
             Ok(id) => id,
             Err(e) => return Outcome::Done(err(e)),
         },
-        None if cmd == "key" => {
+        None if text.is_none() => {
             let out = with_target(|window, app| {
                 for k in &keys {
                     match parse_keystroke(k) {
@@ -2759,7 +2628,9 @@ fn start_input_command(cmd: &str, req: &Json, reply: &Sender<String>) -> Outcome
                 if sk_tree::flush_changes() {
                     window.refresh();
                 }
-                ok(Json::obj(vec![("delivered", Json::n(keys.len() as f64))]))
+                ok(wire::Key::Delivered {
+                    delivered: keys.len(),
+                })
             });
             return Outcome::Done(out.unwrap_or_else(|| err("not in a commit phase")));
         }
@@ -2938,12 +2809,12 @@ fn cmd_wheel(
     };
     match done {
         None => err("no such window"),
-        Some(_) => ok(Json::obj(vec![
-            ("x", Json::n(point.0)),
-            ("y", Json::n(point.1)),
-            ("dx", Json::n(dx)),
-            ("dy", Json::n(dy)),
-        ])),
+        Some(_) => ok(wire::Wheel {
+            x: point.0,
+            y: point.1,
+            dx,
+            dy,
+        }),
     }
 }
 
@@ -2996,11 +2867,11 @@ fn cmd_pinch(
         }
         prevented
     }) {
-        Some(prevented) => ok(Json::obj(vec![
-            ("x", Json::n(f64::from(x))),
-            ("y", Json::n(f64::from(y))),
-            ("defaultPrevented", Json::Bool(prevented)),
-        ])),
+        Some(prevented) => ok(wire::Pinch {
+            x,
+            y,
+            default_prevented: prevented,
+        }),
         None => err("pinch needs a live target window"),
     }
 }
@@ -3008,7 +2879,7 @@ fn cmd_pinch(
 fn cmd_windows(native: bool) -> String {
     let main = crate::main_window_id();
     let popouts = crate::popout::list();
-    let mut out: Vec<Json> = Vec::new();
+    let mut out = Vec::new();
     for id in window_ids() {
         let root = window_root(id);
         let title = if Some(id) == main {
@@ -3038,96 +2909,69 @@ fn cmd_windows(native: bool) -> String {
             (false, Some(_)) => "popup",
             (false, None) => "popout",
         };
-        let mut entry = vec![
-            ("id", Json::n(id as f64)),
-            ("kind", Json::s(kind)),
-            ("title", Json::s(title)),
-            ("root", Json::n(f64::from(root))),
-            (
-                "viewport",
-                Json::obj(vec![("w", Json::n(w)), ("h", Json::n(h))]),
-            ),
-            ("scale", Json::n(scale)),
-            ("focused", Json::Bool(active)),
-            ("hovered", Json::Bool(hovered)),
-            (
-                "screen",
-                Json::obj(vec![
-                    ("x", Json::n(f64::from(f32::from(bounds.origin.x)))),
-                    ("y", Json::n(f64::from(f32::from(bounds.origin.y)))),
-                    ("w", Json::n(f64::from(f32::from(bounds.size.width)))),
-                    ("h", Json::n(f64::from(f32::from(bounds.size.height)))),
-                ]),
-            ),
-        ];
+        let mut entry = wire::Window {
+            id,
+            kind: kind.into(),
+            title,
+            root,
+            viewport: wire::Viewport { w, h },
+            scale,
+            focused: active,
+            hovered,
+            screen: wire::Bounds {
+                x: bounds.origin.x.into(),
+                y: bounds.origin.y.into(),
+                w: bounds.size.width.into(),
+                h: bounds.size.height.into(),
+            },
+            native: None,
+            appearance: None,
+            owner: popup.map(|p| p.1),
+            margin: popup.map(|p| p.2),
+        };
         if native {
-            if let Some(platform) = with_window_id(id, |w, _| w.platform_debug_state())
-                .and_then(|v| json::parse(&v.to_string()))
-            {
-                entry.push(("native", platform));
-            }
+            entry.native = with_window_id(id, |w, _| w.platform_debug_state());
             #[cfg(target_os = "macos")]
             if let Some(a) = crate::window::appearance::debug(crate::popout_mac::view_of(
                 crate::window::native_window(Some(id)),
             )) {
-                let name = |n: Option<String>| n.map_or(Json::Null, Json::s);
-                entry.push((
-                    "appearance",
-                    Json::obj(vec![
-                        ("window", name(a.window)),
-                        ("effective", name(a.effective)),
-                        ("app", name(a.app)),
-                    ]),
-                ));
+                entry.appearance = Some(wire::Appearance {
+                    window: a.window,
+                    effective: a.effective,
+                    app: a.app,
+                });
             }
         }
-        if let Some((_, owner, margin)) = popup {
-            entry.push(("owner", Json::n(owner as f64)));
-            entry.push(("margin", Json::n(f64::from(margin))));
-        }
-        out.push(Json::obj(entry));
+        out.push(entry);
     }
-    ok(Json::obj(vec![
-        ("windows", Json::arr(out)),
-        ("pid", Json::n(std::process::id() as f64)),
-        (
-            "inspectors",
-            Json::arr(
-                crate::inspector::children()
-                    .into_iter()
-                    .map(|(window, pid)| {
-                        Json::obj(vec![
-                            (
-                                "window",
-                                match window {
-                                    Some(w) => Json::n(w as f64),
-                                    None => Json::Null,
-                                },
-                            ),
-                            ("pid", Json::n(f64::from(pid))),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-    ]))
+    ok(wire::Windows {
+        windows: out,
+        pid: std::process::id(),
+        inspectors: crate::inspector::children()
+            .into_iter()
+            .map(|(window, pid)| wire::Inspector { window, pid })
+            .collect(),
+    })
 }
 
 /// Brings this window to the front; the only command that deliberately takes focus.
 fn cmd_raise() -> String {
     // A test host stays behind the person's windows (src/quiet.rs).
     if crate::quiet::never_focus() {
-        return ok(Json::obj(vec![
-            ("raised", Json::Bool(false)),
-            ("why", Json::s("SK_WINDOW_FOCUS=never")),
-        ]));
+        return ok(wire::Raise {
+            raised: false,
+            why: Some("SK_WINDOW_FOCUS=never".into()),
+        });
     }
     let done = with_target(|window, _| {
         window.activate_window();
         true
     });
     match done {
-        Some(_) => ok(Json::obj(vec![("raised", Json::Bool(true))])),
+        Some(_) => ok(wire::Raise {
+            raised: true,
+            why: None,
+        }),
         None => err("no such window"),
     }
 }
@@ -3139,7 +2983,7 @@ fn cmd_trace(op: Option<&str>, frames: bool, label: Option<&str>, cap: Option<f6
         "peek" => trace::report(false, frames),
         "mark" => {
             trace::mark(label.unwrap_or(""));
-            Ok(Json::obj(vec![("marked", Json::Bool(true))]))
+            Ok(proto::trace::Trace::Marked { marked: true })
         }
         other => Err(format!(
             "trace: unknown op `{other}` — start, stop, peek or mark"
@@ -3155,116 +2999,71 @@ fn cmd_trace(op: Option<&str>, frames: bool, label: Option<&str>, cap: Option<f6
 /// four times a second.
 const PERF_SAMPLES: usize = 240;
 
-fn perf_data() -> Json {
+fn perf_data() -> wire::Perf {
     let snap = crate::perf::snapshot();
     let (avg, p50, p95, max, fps) = snap.stats();
     let (work_p50, work_p95, work_max) = snap.work_stats();
     let round2 = |v: f32| f64::from((v * 100.0).round() / 100.0);
     let skip = snap.samples.len().saturating_sub(PERF_SAMPLES);
-    let tail: Vec<Json> = snap.samples[skip..]
-        .iter()
-        .map(|ms| Json::n(round2(*ms)))
-        .collect();
-    let work: Vec<Json> = snap.work[skip..]
-        .iter()
-        .map(|ms| Json::n(round2(*ms)))
-        .collect();
-    let flags: Vec<Json> = snap.flags[skip..]
-        .iter()
-        .map(|f| Json::n(f64::from(*f)))
-        .collect();
-    let share = |flag: u8| Json::n(f64::from((snap.share(flag) * 1000.0).round() / 1000.0));
-    let mut fields = vec![
-        ("frames", Json::n(snap.frames as f64)),
-        ("processReplies", Json::n(snap.process.count as f64)),
-        ("processReplyFrames", Json::n(snap.process.frames as f64)),
-        (
-            "maxProcessReplyFrames",
-            Json::n(snap.process.max_frames as f64),
-        ),
-        ("uptimeMs", Json::n(f64::from(snap.uptime_ms.round()))),
-        (
-            "bootMs",
-            match snap.boot_to_first_frame_ms {
-                Some(ms) => Json::n(f64::from((ms * 10.0).round() / 10.0)),
-                None => Json::Null,
-            },
-        ),
-        (
-            "bootJs",
-            Json::arr(
-                crate::perf::boot_js()
-                    .into_iter()
-                    .map(|(label, scripts, ms)| {
-                        Json::obj(vec![
-                            ("label", Json::s(label)),
-                            ("scripts", Json::n(f64::from(scripts))),
-                            ("ms", Json::n(round2(ms))),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-        ("avgMs", Json::n(round2(avg))),
-        ("p50Ms", Json::n(round2(p50))),
-        ("p95Ms", Json::n(round2(p95))),
-        ("maxMs", Json::n(round2(max))),
-        ("fps", Json::n(f64::from((fps * 10.0).round() / 10.0))),
-        (
-            "budgetMs",
-            match crate::window::frame_budget_ms() {
-                Some(ms) => Json::n((f64::from(ms) * 100.0).round() / 100.0),
-                None => Json::Null,
-            },
-        ),
-        ("samples", Json::arr(tail)),
-        ("work", Json::arr(work)),
-        ("flags", Json::arr(flags)),
-        ("workP50Ms", Json::n(round2(work_p50))),
-        ("workP95Ms", Json::n(round2(work_p95))),
-        ("workMaxMs", Json::n(round2(work_max))),
-        ("pacedShare", share(crate::perf::FLAG_PACED)),
-        ("drewShare", share(crate::perf::FLAG_DREW)),
-        ("throttledShare", share(crate::perf::FLAG_THROTTLED)),
-        ("idle", crate::idle::status()),
-        ("nodes", Json::n(f64::from(sk_tree::devtools::node_count()))),
-        (
-            "builds",
-            Json::n(sk_tree::devtools::frame_counts().0 as f64),
-        ),
-        (
-            "presents",
-            Json::n(sk_tree::devtools::frame_counts().1 as f64),
-        ),
-        (
-            "containerRelayouts",
-            Json::n(sk_tree::devtools::container_query_counts().0 as f64),
-        ),
-        (
-            "containersMoved",
-            Json::n(sk_tree::devtools::container_query_counts().1 as f64),
-        ),
-        // Scroll containers registered with the wheel router last frame. Filled by the paint walk,
-        // so a retained-render replay cannot rebuild it.
-        (
-            "scrollChain",
-            Json::n(f64::from(sk_tree::devtools::scroll_chain_count())),
-        ),
-        ("windows", Json::n(window_ids().len() as f64)),
-        ("phases", Json::Bool(sk_tree::perf::env_enabled())),
-    ];
-    if let Some(timing) = crate::inspector::timing() {
-        fields.push(("inspectorMs", timing));
+    let share = |flag: u8| (snap.share(flag) * 1000.0).round() / 1000.0;
+    let (builds, presents) = sk_tree::devtools::frame_counts();
+    let (container_relayouts, containers_moved) = sk_tree::devtools::container_query_counts();
+    wire::Perf {
+        frames: snap.frames,
+        process_replies: snap.process.count,
+        process_reply_frames: snap.process.frames,
+        max_process_reply_frames: snap.process.max_frames,
+        uptime_ms: snap.uptime_ms.round(),
+        boot_ms: snap
+            .boot_to_first_frame_ms
+            .map(|ms| (ms * 10.).round() / 10.),
+        boot_js: crate::perf::boot_js()
+            .into_iter()
+            .map(|(label, scripts, ms)| wire::BootScript {
+                label: label.into(),
+                scripts,
+                ms: round2(ms),
+            })
+            .collect(),
+        avg_ms: round2(avg),
+        p50_ms: round2(p50),
+        p95_ms: round2(p95),
+        max_ms: round2(max),
+        fps: (fps * 10.).round() / 10.,
+        budget_ms: crate::window::frame_budget_ms().map(|ms| (f64::from(ms) * 100.).round() / 100.),
+        samples: snap.samples[skip..].iter().copied().map(round2).collect(),
+        work: snap.work[skip..].iter().copied().map(round2).collect(),
+        flags: snap.flags[skip..].to_vec(),
+        work_p50_ms: round2(work_p50),
+        work_p95_ms: round2(work_p95),
+        work_max_ms: round2(work_max),
+        paced_share: share(crate::perf::FLAG_PACED),
+        drew_share: share(crate::perf::FLAG_DREW),
+        throttled_share: share(crate::perf::FLAG_THROTTLED),
+        idle: crate::idle::status(),
+        nodes: sk_tree::devtools::node_count(),
+        builds,
+        presents,
+        container_relayouts,
+        containers_moved,
+        scroll_chain: sk_tree::devtools::scroll_chain_count(),
+        windows: window_ids().len(),
+        phases: sk_tree::perf::env_enabled(),
+        inspector_ms: crate::inspector::timing(),
     }
-    Json::obj(fields)
 }
 
 pub(crate) fn perf_json() -> String {
-    let Json::Obj(mut entries) = perf_data() else {
-        return String::new();
-    };
-    entries.insert(0, ("t".to_string(), Json::s("perf")));
-    Json::Obj(entries).to_json()
+    #[derive(serde::Serialize)]
+    struct Push {
+        t: &'static str,
+        #[serde(flatten)]
+        data: wire::Perf,
+    }
+    proto::to_wire(&Push {
+        t: "perf",
+        data: perf_data(),
+    })
 }
 
 /// Goes through the app's own JS (`eval`), not `sk-storage`, so pending writes are included.
@@ -3339,18 +3138,15 @@ fn cmd_storage(
     }})(globalThis.{global}, {})"#,
         json::quote(area)
     );
-    let reply = cmd_eval(&js);
-    let Some(parsed) = json::parse(&reply) else {
-        return reply;
-    };
-    if parsed.get("ok").and_then(Json::as_bool) != Some(true) {
-        return reply;
-    }
-    match parsed.get("data").and_then(|d| d.get("value")) {
-        Some(Json::Null) | None => err(format!(
+    match evaluate(&js) {
+        Err(e) => err(e),
+        Ok(wire::Eval::Result { value, .. }) if !value.is_null() => {
+            ok(serde_json::from_value::<wire::Storage>(value)
+                .expect("storage result or arbitrary JSON"))
+        }
+        _ => err(format!(
             "this host has no `{global}` — it was built without the `storages` feature"
         )),
-        Some(v) => ok(v.clone()),
     }
 }
 
@@ -3360,7 +3156,7 @@ fn cmd_storage(
 fn cmd_dialog(
     op: Option<&str>,
     id: Option<f64>,
-    paths: Option<&Json>,
+    paths: Option<&request::Paths>,
     button: Option<String>,
 ) -> String {
     use sk_desktop::dialog::{scripted, scripted_mode};
@@ -3370,8 +3166,8 @@ fn cmd_dialog(
              real one, which is the user's to answer",
         );
     }
-    fn embed(v: impl std::fmt::Display) -> Json {
-        Json::from(Raw(v.to_string()))
+    fn embed(v: serde_json::Value) -> wire::Dialog {
+        serde_json::from_value(v).expect("scripted dialog response")
     }
     let id: Option<u64> = id.filter(|n| n.is_finite() && *n > 0.0).map(|n| n as u64);
     match op.unwrap_or("list") {
@@ -3381,8 +3177,8 @@ fn cmd_dialog(
                 return err("dialog answer needs the dialog's `id` (see `dialog list`)");
             };
             let list: Vec<std::path::PathBuf> = match paths {
-                Some(Json::Arr(items)) => items.iter().filter_map(Json::as_str).map(Into::into).collect(),
-                Some(Json::Str(s)) => s.split('|').map(str::trim).filter(|p| !p.is_empty()).map(Into::into).collect(),
+                Some(request::Paths::List(items)) => items.iter().map(Into::into).collect(),
+                Some(request::Paths::Text(s)) => s.split('|').map(str::trim).filter(|p| !p.is_empty()).map(Into::into).collect(),
                 _ => return err("dialog answer needs `paths`: an array of absolute paths, or one string split by `|`"),
             };
             match scripted::answer(id, list) {
@@ -3419,13 +3215,17 @@ fn cmd_dialog(
 
 /// `list` (default) gives each capability's `state` and the stored `decisions`; `reset` forgets
 /// the answer for `name`, or all, so the next request asks again. Works on any host, unlike `dialog`.
+fn permission_states() -> wire::Permissions {
+    serde_json::from_str(&sk_permissions::describe_json()).expect("permissions response")
+}
+
 fn cmd_permissions(op: Option<&str>, name: Option<&str>) -> String {
     match op.unwrap_or("list") {
         "reset" => match sk_permissions::reset(name) {
-            Ok(names) => ok(Json::obj(vec![
-                ("reset", Json::arr(names.into_iter().map(Json::s).collect())),
-                ("now", Json::from(Raw(sk_permissions::describe_json()))),
-            ])),
+            Ok(names) => ok(wire::Reset {
+                reset: names.into_iter().map(Into::into).collect(),
+                now: permission_states(),
+            }),
             Err(e) => err(e),
         },
         other => err(format!(
@@ -3437,15 +3237,12 @@ fn cmd_permissions(op: Option<&str>, name: Option<&str>) -> String {
 fn cmd_net(since: Option<f64>) -> String {
     let since = since.unwrap_or(0.0).max(0.0) as u64;
     let (entries, next, dropped) = net::since(since);
-    ok(Json::obj(vec![
-        (
-            "entries",
-            Json::arr(entries.into_iter().map(|t| Json::from(Raw(t))).collect()),
-        ),
-        ("next", Json::n(next as f64)),
-        ("dropped", Json::n(dropped as f64)),
-        ("pool", net::pool_json()),
-    ]))
+    ok(proto::network::Net {
+        entries: entries.into_iter().map(|t| net::entry(&t)).collect(),
+        next,
+        dropped,
+        pool: net::pool_json(),
+    })
 }
 
 /// Everything behind one Network row (headers, bodies, cookies, timing, socket counts). Asked
@@ -3486,60 +3283,83 @@ fn cmd_screenshot(path: Option<&str>, backend: Option<&str>) -> String {
     };
     match screenshot::capture(&target, backend) {
         Err(e) => err(e),
-        Ok(shot) => {
-            let mut entries = vec![
-                ("path", Json::s(shot.path.to_string_lossy().to_string())),
-                ("width", Json::n(f64::from(shot.width))),
-                ("height", Json::n(f64::from(shot.height))),
-                ("hwnd", Json::s(format!("{:#x}", shot.hwnd))),
-                ("backend", Json::s(shot.backend.to_string())),
-                // bitmap_x = css_x * scale + clientX. `render_to_image` reads the client area
-                // (offsets 0); `print_window` captures the whole window rect, border included.
-                ("clientX", Json::n(f64::from(shot.client_origin.0))),
-                ("clientY", Json::n(f64::from(shot.client_origin.1))),
-                ("scale", Json::n(f64::from(shot.scale))),
-            ];
-            if let Some(why) = shot.fallback {
-                entries.push((
-                    "fallback",
-                    Json::s(format!(
-                        "render_to_image unavailable ({why}) — used PrintWindow"
-                    )),
-                ));
-            }
-            if shot.has_alpha {
-                entries.push(("hasAlpha", Json::Bool(true)));
-                entries.push((
-                    "note",
-                    Json::s(
-                        "the capture has transparent pixels: this window uses a mica/acrylic \
+        Ok(shot) => ok(wire::Screenshot {
+            path: shot.path.to_string_lossy().to_string(),
+            width: shot.width,
+            height: shot.height,
+            hwnd: format!("{:#x}", shot.hwnd),
+            backend: shot.backend.into(),
+            client_x: shot.client_origin.0,
+            client_y: shot.client_origin.1,
+            scale: shot.scale,
+            fallback: shot
+                .fallback
+                .map(|why| format!("render_to_image unavailable ({why}) — used PrintWindow")),
+            has_alpha: shot.has_alpha,
+            note: shot.has_alpha.then(|| {
+                "the capture has transparent pixels: this window uses a mica/acrylic \
                          backdrop, which DWM composites UNDER the app and render_to_image \
                          therefore cannot see — pass backend=\"print_window\" for the composed \
-                         image",
-                    ),
-                ));
-            }
-            if shot.iconic {
-                entries.push(("iconic", Json::Bool(true)));
-                entries.push((
-                    "warning",
-                    Json::s(if shot.backend == "render_to_image" {
-                        "the window is minimized — gpui keeps the render target, so this is a \
+                         image"
+                    .into()
+            }),
+            iconic: shot.iconic,
+            warning: shot.iconic.then(|| {
+                if shot.backend == "render_to_image" {
+                    "the window is minimized — gpui keeps the render target, so this is a \
                          re-render of the last scene the app painted before it was minimized"
-                    } else {
-                        "the window is minimized — PrintWindow can only return whatever the \
+                } else {
+                    "the window is minimized — PrintWindow can only return whatever the \
                          compositor last held, which may be stale or blank"
-                    }),
-                ));
-            }
-            ok(Json::obj(entries))
-        }
+                }
+                .into()
+            }),
+        }),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::http_request_line;
+
+    #[test]
+    fn invalid_arguments_keep_the_command_errors() {
+        let (tx, _) = std::sync::mpsc::channel();
+        for (src, message) in [
+            (r#"{}"#, "no `cmd` in the request"),
+            (r#"{"cmd":"other"}"#, "unknown command `other`"),
+            (
+                r#"{"cmd":"query","selector":1}"#,
+                "query needs a `selector`",
+            ),
+            (
+                r#"{"cmd":"net-detail"}"#,
+                "net_detail needs a `seq` — a row's `seq` from `net`",
+            ),
+            (
+                r#"{"cmd":"storage","op":"set"}"#,
+                "storage set needs a `key`",
+            ),
+        ] {
+            let text = match super::parse_request(&crate::json::parse(src).unwrap()) {
+                Ok(req) => match super::run(req, &tx, 0, std::sync::Weak::new()) {
+                    super::Outcome::Done(s) => s,
+                    _ => panic!("unexpected deferred response"),
+                },
+                Err(e) => super::err(e),
+            };
+            assert_eq!(text, format!(r#"{{"ok":false,"error":"{message}"}}"#));
+        }
+    }
+
+    #[test]
+    fn storage_length_survives_the_eval_json_reader() {
+        let src = r#"{"area":"local","length":1,"entries":[{"key":"a","value":"b"}]}"#;
+        let v = crate::json::parse(src).unwrap();
+        let data: super::wire::Storage = serde_json::from_value((&v).into()).unwrap();
+        assert!(matches!(data, super::wire::Storage::List { length: 1, .. }));
+        assert_eq!(super::proto::to_wire(&data), src);
+    }
 
     #[test]
     fn mouse_release_does_not_insert_an_unpressed_move_into_a_captured_drag() {

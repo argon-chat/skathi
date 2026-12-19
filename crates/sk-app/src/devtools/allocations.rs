@@ -2,10 +2,8 @@
 //! buffer. Analysis is outside the hook and never represents JS heap/RSS as
 //! individual allocation events.
 
-use crate::{
-    heapcount::{self, recording},
-    json::Json,
-};
+use crate::heapcount::{self, recording};
+use sk_devtools_proto::{allocations as wire, request::Allocations};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Mutex,
@@ -91,28 +89,25 @@ fn merge(destination: &mut Counters, source: &Counters) {
     destination.live_bytes += source.live_bytes;
     destination.live_blocks += source.live_blocks;
 }
-fn counts(counters: &Counters) -> Vec<(&'static str, Json)> {
-    vec![
-        ("allocatedBytes", Json::n(counters.allocated_bytes as f64)),
-        ("freedBytes", Json::n(counters.freed_bytes as f64)),
-        ("allocations", Json::n(counters.allocations as f64)),
-        ("frees", Json::n(counters.frees as f64)),
-        ("liveBytes", Json::n(counters.live_bytes as f64)),
-        ("liveBlocks", Json::n(counters.live_blocks as f64)),
-        (
-            "netBytes",
-            Json::n(counters.allocated_bytes as f64 - counters.freed_bytes as f64),
-        ),
-    ]
+fn counts(counters: &Counters) -> wire::Counts {
+    wire::Counts {
+        allocated_bytes: counters.allocated_bytes,
+        freed_bytes: counters.freed_bytes,
+        allocations: counters.allocations,
+        frees: counters.frees,
+        live_bytes: counters.live_bytes,
+        live_blocks: counters.live_blocks,
+        net_bytes: counters.allocated_bytes as f64 - counters.freed_bytes as f64,
+    }
 }
 fn number(
-    request: &Json,
+    value: Option<f64>,
     key: &str,
     default: usize,
     min: usize,
     max: usize,
 ) -> Result<usize, String> {
-    match request.get(key).and_then(Json::as_f64) {
+    match value {
         None => Ok(default),
         Some(value)
             if value.is_finite()
@@ -134,9 +129,12 @@ pub(super) fn cancel_recording() {
 }
 
 /// Does not touch JSC or GPUI; safe on the authenticated listener thread.
-pub(super) fn command_authenticated(request: &Json, generation: u64) -> Result<Json, String> {
+pub(super) fn command_authenticated(
+    request: &Allocations,
+    generation: u64,
+) -> Result<wire::Allocations, String> {
     let _suppressed = recording::suppress();
-    let operation = request.get("op").and_then(Json::as_str).unwrap_or("status");
+    let operation = request.op.as_deref().unwrap_or("status");
     let mut guard = ANALYSIS.lock().unwrap_or_else(|error| error.into_inner());
     if !super::enabled()
         || generation != super::ACCEPT_GEN.load(std::sync::atomic::Ordering::SeqCst)
@@ -148,13 +146,13 @@ pub(super) fn command_authenticated(request: &Json, generation: u64) -> Result<J
     }
     if operation == "start" {
         let capacity = number(
-            request,
+            request.max_events,
             "maxEvents",
             recording::MAX_EVENTS,
             1024,
             recording::MAX_EVENTS,
         )?;
-        let sample_every = number(request, "sampleEvery", 1, 1, 4096)?;
+        let sample_every = number(request.sample_every, "sampleEvery", 1, 1, 4096)?;
         let status = recording::start(capacity, sample_every);
         *guard = Some(Analysis {
             session: status.session,
@@ -184,22 +182,14 @@ pub(super) fn command_authenticated(request: &Json, generation: u64) -> Result<J
     }
     analysis.drain(&status);
     let sites = recording::sites();
-    let minimum = number(request, "minSize", 0, 0, usize::MAX)?;
-    let maximum = number(request, "maxSize", usize::MAX, 0, usize::MAX)?;
+    let minimum = number(request.min_size, "minSize", 0, 0, usize::MAX)?;
+    let maximum = number(request.max_size, "maxSize", usize::MAX, 0, usize::MAX)?;
     if minimum > maximum {
         return Err("minSize exceeds maxSize".into());
     }
-    let limit = number(request, "limit", 300, 1, 2000)?;
-    let category_filter = request
-        .get("category")
-        .and_then(Json::as_str)
-        .unwrap_or("")
-        .to_lowercase();
-    let site_filter = request
-        .get("site")
-        .and_then(Json::as_str)
-        .unwrap_or("")
-        .to_lowercase();
+    let limit = number(request.limit, "limit", 300, 1, 2000)?;
+    let category_filter = request.category.as_deref().unwrap_or("").to_lowercase();
+    let site_filter = request.site.as_deref().unwrap_or("").to_lowercase();
     let mut grouped: BTreeMap<(u32, usize), Counters> = BTreeMap::new();
     let mut totals = Counters::default();
     for (&(site, size), counters) in &analysis.rows {
@@ -239,90 +229,56 @@ pub(super) fn command_authenticated(request: &Json, generation: u64) -> Result<J
     rows.truncate(limit);
     let rows = rows
         .into_iter()
-        .map(|(category, site, class, counters)| {
-            let mut fields = counts(&counters);
-            fields.extend([
-                ("category", Json::s(category)),
-                ("site", Json::s(site)),
-                ("sizeClass", Json::n(class as f64)),
-            ]);
-            Json::obj(fields)
+        .map(|(category, site, class, counters)| wire::Row {
+            counts: counts(&counters),
+            category,
+            site,
+            size_class: class,
         })
         .collect();
     let heap = match (analysis.baseline, heapcount::snapshot()) {
-        (Some(before), Some(now)) => Json::obj(vec![
-            ("liveBytes", Json::n(now.0 as f64)),
-            ("liveBlocks", Json::n(now.1 as f64)),
-            ("deltaBytes", Json::n((now.0 - before.0) as f64)),
-            ("deltaBlocks", Json::n((now.1 - before.1) as f64)),
-            (
-                "allocationsSinceStart",
-                Json::n(now.3.saturating_sub(before.3) as f64),
-            ),
-        ]),
-        _ => Json::Null,
+        (Some(before), Some(now)) => Some(wire::Heap {
+            live_bytes: now.0 as f64,
+            live_blocks: now.1 as f64,
+            delta_bytes: (now.0 - before.0) as f64,
+            delta_blocks: (now.1 - before.1) as f64,
+            allocations_since_start: now.3.saturating_sub(before.3) as f64,
+        }),
+        _ => None,
     };
-    Ok(Json::obj(vec![
-        ("available", Json::Bool(true)),
-        ("session", Json::n(status.session as f64)),
-        ("recording", Json::Bool(status.recording)),
-        ("startedAtMs", Json::n(status.started_at_ms)),
-        ("elapsedMs", Json::n(status.elapsed_ms)),
-        ("sampleEvery", Json::n(status.sample_every as f64)),
-        ("maxEvents", Json::n(status.capacity as f64)),
-        ("capturedEvents", Json::n(analysis.cursor as f64)),
-        ("droppedEvents", Json::n(status.dropped as f64)),
-        (
-            "complete",
-            Json::Bool(
-                status.dropped == 0
-                    && analysis.anomalies == 0
-                    && matched_rows <= limit
-                    && analysis.cursor >= status.reserved.min(status.capacity),
-            ),
-        ),
-        (
-            "coverage",
-            Json::obj(vec![
-                (
-                    "rust",
-                    Json::s(
-                        "Global allocator events; pointer-hash sampling, observed bytes are not extrapolated",
-                    ),
-                ),
-                (
-                    "js",
-                    Json::s("Not recorded: JS object allocation hooks are unavailable"),
-                ),
-                (
-                    "jsc",
-                    Json::s(
-                        "Not recorded: JSC/mimalloc allocations are outside the Rust allocator",
-                    ),
-                ),
-                (
-                    "native",
-                    Json::s("Not recorded: COM, GPU driver, OS and C/C++ allocators"),
-                ),
-                (
-                    "sites",
-                    Json::s(
-                        "Explicit native scopes with source locations; unscoped events remain unscoped. No inferred stacks.",
-                    ),
-                ),
-                (
-                    "allocatorObserved",
-                    Json::Bool(status.reserved != 0 || heapcount::on()),
-                ),
-                ("bufferBytes", Json::n(recording::reserved_bytes() as f64)),
-            ]),
-        ),
-        ("totals", Json::obj(counts(&totals))),
-        ("heap", heap),
-        ("rows", Json::arr(rows)),
-        ("matchedRows", Json::n(matched_rows as f64)),
-        ("truncated", Json::Bool(matched_rows > limit)),
-    ]))
+    Ok(wire::Allocations {
+        available: true,
+        session: status.session as f64,
+        recording: status.recording,
+        started_at_ms: status.started_at_ms,
+        elapsed_ms: status.elapsed_ms,
+        sample_every: status.sample_every as f64,
+        max_events: status.capacity as f64,
+        captured_events: analysis.cursor as f64,
+        dropped_events: status.dropped as f64,
+        complete: status.dropped == 0
+            && analysis.anomalies == 0
+            && matched_rows <= limit
+            && analysis.cursor >= status.reserved.min(status.capacity),
+        coverage: wire::Coverage {
+            rust: "Global allocator events; pointer-hash sampling, \
+                   observed bytes are not extrapolated"
+                .into(),
+            js: "Not recorded: JS object allocation hooks are unavailable".into(),
+            jsc: "Not recorded: JSC/mimalloc allocations are outside the Rust allocator".into(),
+            native: "Not recorded: COM, GPU driver, OS and C/C++ allocators".into(),
+            sites: "Explicit native scopes with source locations; \
+                    unscoped events remain unscoped. No inferred stacks."
+                .into(),
+            allocator_observed: status.reserved != 0 || heapcount::on(),
+            buffer_bytes: recording::reserved_bytes() as f64,
+        },
+        totals: counts(&totals),
+        heap,
+        rows,
+        matched_rows: matched_rows as f64,
+        truncated: matched_rows > limit,
+    })
 }
 
 #[cfg(test)]
@@ -343,7 +299,10 @@ mod tests {
     }
     #[test]
     fn stale_authorization_cannot_start_capture() {
-        let request = Json::obj(vec![("op", Json::s("start"))]);
+        let request = Allocations {
+            op: Some("start".into()),
+            ..Default::default()
+        };
         let stale = super::super::ACCEPT_GEN
             .load(std::sync::atomic::Ordering::SeqCst)
             .wrapping_add(1);

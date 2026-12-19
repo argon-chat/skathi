@@ -404,7 +404,7 @@ fn send_to(id: u64, text: &str) {
 fn hello() -> String {
     Json::obj(vec![
         ("t", Json::s("hello")),
-        ("proto", Json::n(1.0)),
+        ("proto", Json::n(sk_devtools_proto::PROTO)),
         ("pid", Json::n(std::process::id() as f64)),
         ("logCursor", Json::n(sk_tree::log::next_seq() as f64)),
         ("treeRev", Json::n(sk_tree::tree_revision() as f64)),
@@ -511,20 +511,18 @@ pub fn broadcast_frame() {
 
     let net = super::net::drain();
     if !net.is_empty() {
-        broadcast(
-            &mut subs,
-            WANT_NET,
-            &Json::obj(vec![
-                ("t", Json::s("net")),
-                (
-                    "entries",
-                    Json::arr(net.into_iter().map(|raw| Json::from(Raw(raw))).collect()),
-                ),
-                // Transport counters only move when a request does, so they ride the entries.
-                ("pool", super::net::pool_json()),
-            ])
-            .to_json(),
-        );
+        #[derive(serde::Serialize)]
+        struct NetPush {
+            t: &'static str,
+            entries: Vec<sk_devtools_proto::network::Entry>,
+            pool: sk_devtools_proto::network::Pool,
+        }
+        let push = NetPush {
+            t: "net",
+            entries: net.iter().map(|raw| super::net::entry(raw)).collect(),
+            pool: super::net::pool_json(),
+        };
+        broadcast(&mut subs, WANT_NET, &sk_devtools_proto::to_wire(&push));
     }
 
     let now = std::time::Instant::now();

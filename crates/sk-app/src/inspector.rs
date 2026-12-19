@@ -13,8 +13,6 @@ use gpui::App;
 use sk_runtime::JsRuntime;
 use sk_tree::surface::monotonic_ns;
 
-use crate::json::Json;
-
 struct Timing {
     origin_ns: u64,
     marks: Vec<(&'static str, f64)>,
@@ -59,16 +57,16 @@ pub fn mark(name: &'static str) {
     mark_at(name, monotonic_ns());
 }
 
-pub fn timing() -> Option<Json> {
+pub fn timing() -> Option<std::collections::BTreeMap<String, f64>> {
     TIMING.with(|t| {
-        let t = t.borrow();
-        Some(Json::obj(
-            t.as_ref()?
+        Some(
+            t.borrow()
+                .as_ref()?
                 .marks
                 .iter()
-                .map(|&(k, ms)| (k, Json::n(ms)))
+                .map(|&(k, ms)| (k.to_owned(), ms))
                 .collect(),
-        ))
+        )
     })
 }
 
@@ -574,11 +572,11 @@ mod tests {
         mark_at("connected", 14_000_000);
         mark_at("connected", 18_000_000);
         let marks = timing().unwrap();
-        assert_eq!(marks.get("processStart"), Some(&Json::n(1.5)));
-        assert_eq!(marks.get("connected"), Some(&Json::n(4.0)));
+        assert_eq!(marks.get("processStart"), Some(&1.5));
+        assert_eq!(marks.get("connected"), Some(&4.0));
         assert_eq!(marks.get("treePaint"), None);
 
         start_timing(11_500_000, None);
-        assert_eq!(timing().unwrap().get("processStart"), Some(&Json::n(0.0)));
+        assert_eq!(timing().unwrap().get("processStart"), Some(&0.0));
     }
 }

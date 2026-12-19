@@ -6271,6 +6271,7 @@ dependencies = [
  "sk-clipboard",
  "sk-css",
  "sk-desktop",
+ "sk-devtools-proto",
  "sk-effects",
  "sk-elements",
  "sk-ffi",
@@ -6384,6 +6385,14 @@ dependencies = [
  "windows-collections 0.100.0",
  "windows-core 0.100.0",
  "zbus 6.5.0",
+]
+
+[[package]]
+name = "sk-devtools-proto"
+version = "0.13.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

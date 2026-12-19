@@ -116,38 +116,31 @@ thread_local! {
 }
 
 #[cfg_attr(not(sk_devtools), allow(dead_code))]
-pub fn status() -> crate::json::Json {
-    use crate::json::Json;
-    let ms = |d: Duration| Json::n((d.as_secs_f64() * 10_000.0).round() / 10.0);
-    let Some((wave, frame, wait)) = LAST.with(Cell::get) else {
-        return Json::Null;
-    };
-    let wave = wave.map_or(Json::Null, |w| {
-        Json::obj(vec![
-            ("quiet", Json::Bool(w.quiet())),
-            ("rafFired", Json::n(f64::from(w.raf_fired))),
-            ("rafPending", Json::n(f64::from(w.raf_pending))),
-            ("nextWorkMs", w.next_work.map_or(Json::Null, ms)),
-            ("jsMs", ms(w.elapsed)),
-            ("audio", Json::Bool(w.audio)),
-        ])
+pub fn status() -> Option<sk_devtools_proto::reply::Idle> {
+    use sk_devtools_proto::reply::{Idle, Wave};
+    let ms = |d: Duration| (d.as_secs_f64() * 10_000.).round() / 10.;
+    let (wave, frame, wait) = LAST.with(Cell::get)?;
+    let wave = wave.map(|w| Wave {
+        quiet: w.quiet(),
+        raf_fired: w.raf_fired,
+        raf_pending: w.raf_pending,
+        next_work_ms: w.next_work.map(ms),
+        js_ms: ms(w.elapsed),
+        audio: w.audio,
     });
-    Json::obj(vec![
-        ("enabled", Json::Bool(enabled())),
-        ("streak", Json::n(f64::from(STREAK.with(Cell::get)))),
-        (
-            "waitMs",
-            match wait {
-                Pace::Within(d) => ms(d),
-                Pace::Every | Pace::OnDemand => Json::Null,
-            },
-        ),
-        ("onDemand", Json::Bool(wait == Pace::OnDemand)),
-        ("moved", Json::Bool(frame.moved)),
-        ("animating", Json::Bool(frame.animating)),
-        ("focused", Json::Bool(frame.focused)),
-        ("wave", wave),
-    ])
+    Some(Idle {
+        enabled: enabled(),
+        streak: STREAK.with(Cell::get),
+        wait_ms: match wait {
+            Pace::Within(d) => Some(ms(d)),
+            Pace::Every | Pace::OnDemand => None,
+        },
+        on_demand: wait == Pace::OnDemand,
+        moved: frame.moved,
+        animating: frame.animating,
+        focused: frame.focused,
+        wave,
+    })
 }
 
 /// Whether the last frame handed the clock a deliberate wait, so the gap to the next frame is pacing.

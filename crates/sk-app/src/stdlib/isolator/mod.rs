@@ -142,7 +142,7 @@ struct App {
     modules: Vec<String>,
     resolver: Option<Root>,
     #[cfg(sk_devtools)]
-    description: crate::json::Json,
+    description: Option<sk_devtools_proto::reply::Isolate>,
 }
 
 struct ConsoleRate {
@@ -918,7 +918,7 @@ mod tests {
                         modules: Vec::new(),
                         resolver: None,
                         #[cfg(sk_devtools)]
-                        description: crate::json::Json::Null,
+                        description: None,
                     }),
                 );
                 deliver(

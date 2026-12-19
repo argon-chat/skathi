@@ -1,7 +1,7 @@
 //! Modal native element picking; consumed gestures keep their release latches
 //! across stop, lease expiry and restart until the physical gesture completes.
-use crate::json::Json;
 use gpui::{App, MouseButton, PlatformInput, Window};
+use sk_devtools_proto::reply;
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -141,36 +141,18 @@ pub(super) fn command(op: &str) -> String {
     }
     super::ok(STATE.with(|slot| {
         let state = slot.borrow();
-        let mut fields = vec![
-            ("generation", Json::n(state.generation as f64)),
-            ("active", Json::Bool(state.active)),
-            ("selected", Json::Bool(state.selected)),
-            ("cancelled", Json::Bool(state.cancelled)),
-            ("x", Json::n(state.point.0)),
-            ("y", Json::n(state.point.1)),
-            ("insideWindow", Json::Bool(!state.path.is_empty())),
-            (
-                "path",
-                Json::arr(
-                    state
-                        .path
-                        .iter()
-                        .map(|&id| Json::n(f64::from(id)))
-                        .collect(),
-                ),
-            ),
-            (
-                "node",
-                state
-                    .path
-                    .last()
-                    .map_or(Json::Null, |&id| super::node_json(id, false)),
-            ),
-        ];
-        if let Some(id) = state.window {
-            fields.push(("window", Json::n(id as f64)));
+        reply::Picker {
+            generation: state.generation,
+            active: state.active,
+            selected: state.selected,
+            cancelled: state.cancelled,
+            x: state.point.0,
+            y: state.point.1,
+            inside_window: !state.path.is_empty(),
+            path: state.path.clone(),
+            node: state.path.last().map(|&id| super::node_match(id, false)),
+            window: state.window,
         }
-        Json::obj(fields)
     }))
 }
 

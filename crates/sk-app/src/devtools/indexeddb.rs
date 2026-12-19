@@ -1,6 +1,6 @@
 //! Authenticated inspector reads go directly to the live IDB server. This
 //! module runs off the VM thread and never opens/upgrades a JS database.
-use crate::json::Json;
+use sk_devtools_proto::{indexeddb as wire, request::IndexedDb};
 
 #[cfg(feature = "indexeddb")]
 mod enabled {
@@ -9,8 +9,8 @@ mod enabled {
         inspection::{self, Preview, Query, Response},
         keypath::KeyPath,
     };
-    fn text(request: &Json, key: &str, required: bool) -> Result<String, String> {
-        let value = request.get(key).and_then(Json::as_str).unwrap_or("");
+    fn text(input: Option<&str>, key: &str, required: bool) -> Result<String, String> {
+        let value = input.unwrap_or("");
         if required && value.is_empty() {
             return Err(format!("indexeddb requires {key}"));
         }
@@ -19,95 +19,74 @@ mod enabled {
         }
         Ok(value.to_owned())
     }
-    fn path(path: &KeyPath) -> Json {
+    fn path(path: &KeyPath) -> wire::KeyPath {
         match path {
-            KeyPath::String(path) => Json::s(String::from_utf16_lossy(path)),
-            KeyPath::List(paths) => Json::arr(
-                paths
-                    .iter()
-                    .take(128)
-                    .map(|path| Json::s(String::from_utf16_lossy(path)))
-                    .collect(),
-            ),
+            KeyPath::String(p) => wire::KeyPath::String(String::from_utf16_lossy(p)),
+            KeyPath::List(paths) => {
+                wire::KeyPath::List(paths.iter().map(|p| String::from_utf16_lossy(p)).collect())
+            }
         }
     }
-    fn preview(value: Preview) -> Json {
-        let mut fields = vec![
-            ("type", Json::s(value.kind)),
-            ("preview", Json::s(value.preview)),
-            ("truncated", Json::Bool(value.truncated)),
-        ];
-        if !value.children.is_empty() {
-            fields.push((
-                "children",
-                Json::arr(
-                    value
-                        .children
-                        .into_iter()
-                        .map(|child| {
-                            Json::obj(vec![
-                                ("name", Json::s(child.name)),
-                                ("value", preview(child.value)),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ));
+    fn preview(v: Preview) -> wire::Preview {
+        wire::Preview {
+            r#type: v.kind.into(),
+            preview: v.preview,
+            truncated: v.truncated,
+            children: v
+                .children
+                .into_iter()
+                .map(|c| wire::Child {
+                    name: c.name,
+                    value: preview(c.value),
+                })
+                .collect(),
+            size: v.size.map(|n| n as f64),
+            mime: v.mime,
+            name: v.name,
+            r#ref: v.reference.map(|n| n as f64),
+            object_id: v.object_id.map(|n| n as f64),
         }
-        if let Some(size) = value.size {
-            fields.push(("size", Json::n(size as f64)));
-        }
-        if let Some(mime) = value.mime {
-            fields.push(("mime", Json::s(mime)));
-        }
-        if let Some(name) = value.name {
-            fields.push(("name", Json::s(name)));
-        }
-        if let Some(reference) = value.reference {
-            fields.push(("ref", Json::n(reference as f64)));
-        }
-        if let Some(id) = value.object_id {
-            fields.push(("objectId", Json::n(id as f64)));
-        }
-        Json::obj(fields)
     }
-    pub(super) fn command(request: &Json) -> Result<Json, String> {
-        let operation = request.get("op").and_then(Json::as_str).unwrap_or("list");
+
+    pub(super) fn command(request: &IndexedDb) -> Result<wire::Reply, String> {
+        let operation = request.op.as_deref().unwrap_or("list");
         if operation == "list" && !sk_runtime::redjs::webapi::indexeddb::server::started() {
-            return Ok(Json::obj(vec![
-                ("available", Json::Bool(false)),
-                (
-                    "backend",
-                    Json::s("IndexedDB has not been initialized by the application"),
-                ),
-                ("databases", Json::arr(Vec::new())),
-                ("truncated", Json::Bool(false)),
-            ]));
+            return Ok(wire::Reply::List {
+                available: false,
+                backend: "IndexedDB has not been initialized by the application".into(),
+                databases: vec![],
+                truncated: Some(false),
+            });
         }
         let query = match operation {
             "list" => Query::List,
             "schema" => Query::Schema {
-                database: text(request, "database", true)?.encode_utf16().collect(),
+                database: text(request.database.as_deref(), "database", true)?
+                    .encode_utf16()
+                    .collect(),
             },
             "records" => {
-                let limit = request.get("limit").and_then(Json::as_f64).unwrap_or(50.0);
+                let limit = request.limit.unwrap_or(50.0);
                 if !limit.is_finite() || limit.fract() != 0.0 || !(1.0..=100.0).contains(&limit) {
                     return Err("indexeddb limit must be between 1 and 100".into());
                 }
-                let search = text(request, "search", false)?;
+                let search = text(request.search.as_deref(), "search", false)?;
                 if search.chars().count() > 256 {
                     return Err("indexeddb search exceeds 256 characters".into());
                 }
                 let after = request
-                    .get("after")
-                    .and_then(Json::as_str)
+                    .after
+                    .as_deref()
                     .filter(|value| !value.is_empty())
                     .map(inspection::unhex)
                     .transpose()?;
                 Query::Records {
-                    database: text(request, "database", true)?.encode_utf16().collect(),
-                    store: text(request, "store", true)?,
-                    index: Some(text(request, "index", false)?).filter(|value| !value.is_empty()),
+                    database: text(request.database.as_deref(), "database", true)?
+                        .encode_utf16()
+                        .collect(),
+                    store: text(request.store.as_deref(), "store", true)?,
+                    index: Some(text(request.index.as_deref(), "index", false)?)
+                        .filter(|value| !value.is_empty()),
                     after,
                     limit: limit as usize,
                     search,
@@ -127,122 +106,79 @@ mod enabled {
                 backend,
                 databases,
                 truncated,
-            } => Json::obj(vec![
-                ("available", Json::Bool(available)),
-                ("backend", Json::s(backend)),
-                (
-                    "databases",
-                    Json::arr(
-                        databases
-                            .into_iter()
-                            .map(|database| {
-                                Json::obj(vec![
-                                    ("name", Json::s(database.name)),
-                                    ("version", Json::n(database.version as f64)),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ),
-                ("truncated", Json::Bool(truncated)),
-            ]),
+            } => wire::Reply::List {
+                available,
+                backend: backend.into(),
+                databases: databases
+                    .into_iter()
+                    .map(|db| wire::Database {
+                        name: db.name,
+                        version: db.version as f64,
+                    })
+                    .collect(),
+                truncated: Some(truncated),
+            },
             Response::Schema {
                 database,
                 version,
                 stores,
                 truncated,
-            } => Json::obj(vec![
-                ("available", Json::Bool(true)),
-                ("database", Json::s(database)),
-                ("version", Json::n(version as f64)),
-                (
-                    "stores",
-                    Json::arr(
-                        stores
+            } => wire::Reply::Schema {
+                available: true,
+                database,
+                version: version as f64,
+                stores: stores
+                    .into_iter()
+                    .map(|s| wire::Store {
+                        name: s.name,
+                        key_path: s.key_path.as_ref().map(path),
+                        auto_increment: s.auto_increment,
+                        count: s.count as f64,
+                        indexes: s
+                            .indexes
                             .into_iter()
-                            .map(|store| {
-                                Json::obj(vec![
-                                    ("name", Json::s(store.name)),
-                                    (
-                                        "keyPath",
-                                        store.key_path.as_ref().map(path).unwrap_or(Json::Null),
-                                    ),
-                                    ("autoIncrement", Json::Bool(store.auto_increment)),
-                                    ("count", Json::n(store.count as f64)),
-                                    (
-                                        "indexes",
-                                        Json::arr(
-                                            store
-                                                .indexes
-                                                .into_iter()
-                                                .map(|index| {
-                                                    Json::obj(vec![
-                                                        ("name", Json::s(index.name)),
-                                                        ("keyPath", path(&index.key_path)),
-                                                        ("unique", Json::Bool(index.unique)),
-                                                        (
-                                                            "multiEntry",
-                                                            Json::Bool(index.multi_entry),
-                                                        ),
-                                                        ("count", Json::n(index.count as f64)),
-                                                    ])
-                                                })
-                                                .collect(),
-                                        ),
-                                    ),
-                                ])
+                            .map(|i| wire::Index {
+                                name: i.name,
+                                key_path: path(&i.key_path),
+                                unique: i.unique,
+                                multi_entry: i.multi_entry,
+                                count: i.count as f64,
                             })
                             .collect(),
-                    ),
-                ),
-                ("truncated", Json::Bool(truncated)),
-            ]),
+                    })
+                    .collect(),
+                truncated,
+            },
             Response::Records {
                 records,
                 next_cursor,
                 has_more,
                 scanned,
                 truncated,
-            } => Json::obj(vec![
-                ("available", Json::Bool(true)),
-                (
-                    "records",
-                    Json::arr(
-                        records
-                            .into_iter()
-                            .map(|record| {
-                                Json::obj(vec![
-                                    ("key", preview(record.key)),
-                                    ("primaryKey", preview(record.primary_key)),
-                                    ("value", preview(record.value)),
-                                    ("encodedBytes", Json::n(record.encoded_bytes as f64)),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ),
-                (
-                    "nextCursor",
-                    next_cursor
-                        .map(|cursor| Json::s(inspection::hex(&cursor)))
-                        .unwrap_or(Json::Null),
-                ),
-                ("hasMore", Json::Bool(has_more)),
-                ("scanned", Json::n(scanned as f64)),
-                ("truncated", Json::Bool(truncated)),
-                (
-                    "searchScope",
-                    Json::s(
-                        "Key and bounded structured-clone preview; Blob bodies are not searched",
-                    ),
-                ),
-            ]),
+            } => wire::Reply::Records {
+                available: true,
+                records: records
+                    .into_iter()
+                    .map(|r| wire::Record {
+                        key: preview(r.key),
+                        primary_key: preview(r.primary_key),
+                        value: preview(r.value),
+                        encoded_bytes: r.encoded_bytes as f64,
+                    })
+                    .collect(),
+                next_cursor: next_cursor.map(|c| inspection::hex(&c)),
+                has_more,
+                scanned: scanned as f64,
+                truncated,
+                search_scope:
+                    "Key and bounded structured-clone preview; Blob bodies are not searched".into(),
+            },
         })
     }
 }
 
 /// Does not access JSC; invoke on the authenticated listener thread.
-pub(super) fn command(request: &Json) -> Result<Json, String> {
+pub(super) fn command(request: &IndexedDb) -> Result<wire::Reply, String> {
     #[cfg(feature = "indexeddb")]
     {
         enabled::command(request)
@@ -250,10 +186,11 @@ pub(super) fn command(request: &Json) -> Result<Json, String> {
     #[cfg(not(feature = "indexeddb"))]
     {
         let _ = request;
-        Ok(Json::obj(vec![
-            ("available", Json::Bool(false)),
-            ("backend", Json::s("IndexedDB is not enabled in this build")),
-            ("databases", Json::arr(Vec::new())),
-        ]))
+        Ok(wire::Reply::List {
+            available: false,
+            backend: "IndexedDB is not enabled in this build".into(),
+            databases: Vec::new(),
+            truncated: None,
+        })
     }
 }
