@@ -5,7 +5,10 @@ section: Devtools
 order: 7
 ---
 
-A `float: left` does nothing and the console has scrolled past the warning. **Issues** (Ctrl+8) keeps every such finding in one list, once each, while the app runs. The tab shows how many there are.
+import Shot from "../../src/components/Shot.astro";
+import issuesShot from "../../src/assets/devtools/issues.png";
+
+The console has scrolled past the warning about `float: left`. Open **Issues** (Ctrl+8) to find it again. The badge on the tab counts findings. **No issues** means the inspector has no findings for the app so far.
 
 ## What it lists
 
@@ -16,12 +19,17 @@ A `float: left` does nothing and the console has scrolled past the warning. **Is
 | Host advisories    | What the host warned about while the app ran, such as a web API it handles its own way |
 | Deprecations       | An API that still works and will go away                                               |
 
-Each issue shows the property it is about, how many elements it hits and the file and line of the rule. The same finding on fifty elements is one issue with **50 elements**, not fifty lines.
+The inspector groups repeated occurrences of a finding. For example, adding `float: left` to the Showcase button rule produces one finding with **2 elements**. The row shows the property, file and line when available.
 
-**Group by** switches between grouping by kind and by file. By file is the quicker way to clean up one stylesheet.
+<Shot
+  src={issuesShot}
+  alt="An expanded unsupported float declaration in styles.css shows the affected primary and reset buttons and a Read about it link."
+/>
+
+Under **Group by**, choose **Kind** to compare similar findings or **File** to work through one stylesheet. Findings without a file appear under **Seen while running** in the file view.
 
 ## Go to the cause
 
-Expand an issue to see the elements it hits. Click one to select it in **Elements**, with **Styles** filtered to the property the issue is about. An issue with a code links to its page in [sk check codes](/sk-check/), which explains the finding and the fix.
+Expand a finding to read the explanation and suggested fix. If it lists affected elements, click one to select it in **Elements**. When the property is known, the inspector fills in the **Styles** filter for you.
 
-The compiler's findings are the ones `bunx sk check` prints for the same files. The host adds what it meets while the app runs, and names the elements each rule landed on.
+For a finding with a diagnostic code, **Read about it** opens the corresponding [sk check code](/sk-check/). The compiler reports the same findings through `bunx sk check`. The host adds observations from the running app.

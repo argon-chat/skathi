@@ -5,7 +5,14 @@ section: Devtools
 order: 1
 ---
 
-A button sits 2px lower than its neighbour. Open **Elements** to see how the two buttons fit into the tree and which rules gave each one its size.
+import Shot from "../../src/components/Shot.astro";
+import elementsRulesShot from "../../src/assets/devtools/elements-rules.png";
+import elementsComputedShot from "../../src/assets/devtools/elements-computed.png";
+import elementsHovShot from "../../src/assets/devtools/elements-hov.png";
+import elementsClsShot from "../../src/assets/devtools/elements-cls.png";
+import elementsListenersShot from "../../src/assets/devtools/elements-listeners.png";
+
+A button sits 2px lower than its neighbour. Open **Elements** (Ctrl+1) to see how the two buttons fit into the tree and which rules gave each one its size.
 
 ## Why is this button 2px off?
 
@@ -13,21 +20,46 @@ Press **Ctrl+Shift+C** and click the button in the app. The inspector picks it a
 
 In **Styles**, compare the rules that matched the two buttons. Look for a difference in `height`, `padding`, `border` or `margin`. A declaration crossed out in the cascade can help explain why changing a rule had no effect.
 
-Toggle a declaration to see what happens without it. To try a different value, select the value or choose **Add declaration**, enter a declaration such as `padding: 0 14px` and press Enter. This gives the selected element an inline override. Once you have the spacing right, put the change in your stylesheet.
+In the Showcase app, pick **Count up**. The `.btn` rule sets the button’s height and padding, while `.btn.primary` gives it a different background and shadow. To narrow a long list, type a property name, value or selector into **Filter**.
+
+<Shot
+  src={elementsRulesShot}
+  alt="Elements shows the Count up button and its primary, hover, active and base rules. The base rule sets a 32 px height and 14 px horizontal padding."
+/>
+
+Hover a declaration to reveal its checkbox and clear it to see what happens without that declaration. To try a different value, click the declaration or **+** beside `element.style`. Enter a declaration such as `padding: 0 14px` and press Enter. This gives the selected element an inline override. Once you have the spacing right, put the change in your stylesheet.
 
 ## What did it end up with?
 
 **Computed** lists the element's computed properties in name order, including CSS variables. If `background` uses `var(--accent)`, look up `--accent` here. **Box model** shows the dimensions and spacing of the selected element.
 
+<Shot
+  src={elementsComputedShot}
+  alt="Computed lists the button’s CSS variables, including --accent and --accent-strong, above its other properties."
+/>
+
 To check the element from JavaScript, open the [console drawer](/devtools/console/) and enter `$0.textContent`. On the main thread, `$0` refers to the current selection.
 
 ## Style a hover without hovering
 
-A `:hover` rule is hard to inspect: the moment the pointer moves to the inspector, the state is gone. Click **:hov** next to the Styles filter and choose a state to hold it on the selected element. **:hover**, **:active**, **:focus**, **:focus-visible** and **:focus-within** apply as if the user caused them, and the rules, the computed values and the layout follow. **:checked** and **:disabled** hold on form controls the same way. A dot in the tree marks an element with a forced state. Click the state again to let it go.
+With **Count up** selected, open **:hov** and choose **:hover**. The shadow changes in the app. In Styles, the hover rule wins and the normal shadow is crossed out. A dot beside the element marks the forced state. Click **:hover** again to release it.
 
-**:visited** is greyed out: Skathi keeps no history of visited links, so a `:visited` rule never matches.
+<Shot src={elementsHovShot} alt="The forced :hover state overrides the button’s normal box-shadow." />
 
-Click **.cls** to see the element's classes. Click a class to switch it off and on, or **+** to add one.
+You can also hold **:active**, **:focus**, **:focus-visible** and **:focus-within**. **:checked** appears for checkboxes, radio buttons and options, and **:disabled** for controls that support it. Skathi keeps no visited link history, so **:visited** is unavailable.
+
+Open **.cls** to see the element’s classes. Click **.primary** to remove it and watch what happens to the shadow. Click the class again to restore it, or use **+** to add a class.
+
+<Shot
+  src={elementsClsShot}
+  alt="The .cls bar shows the button’s btn and primary classes and a plus button to add classes."
+/>
+
+## Find event listeners
+
+**Listeners** groups event names by the element that registered them, starting with the selection and working up through its ancestors. If a click does more than you expected, check the parent elements for another click listener.
+
+<Shot src={elementsListenersShot} alt="Count up has a click listener and the root has a mousedown listener." />
 
 ## Change the tree while the app runs
 
@@ -38,7 +70,7 @@ Double-click an attribute name or value in the tree to edit it, or the text of a
 - **Duplicate element** and **Delete element**.
 - **Copy selector** copies a selector that matches only this element, and **Copy outerHTML** its markup.
 
-Press **Ctrl+Z** to undo the last edit. Edits change the running app only: the component that rendered the element may put its own values back when it next renders, and nothing reaches your source.
+Press **Ctrl+Z** outside a text field to undo the last tree edit. Edits affect only the running app. A component may restore its own values the next time it renders.
 
 ## Find an element without clicking it
 

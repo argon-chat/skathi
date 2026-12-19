@@ -6,9 +6,19 @@ section: Devtools
 order: 0
 ---
 
+import Shot from "../../src/components/Shot.astro";
+import appAndInspectorShot from "../../src/assets/devtools/app-and-inspector.png";
+import commandPaletteShot from "../../src/assets/devtools/command-palette.png";
+import settingsShot from "../../src/assets/devtools/settings.png";
+import settingsEmulationShot from "../../src/assets/devtools/settings-emulation.png";
+
 Press **F12** in a running Skathi app to open its native inspector. You can pick a button to see which rules gave it its size, run JavaScript in the app, or record the frames between a click and the next paint.
 
-The inspector runs in a second process of the app's own executable. It reads the app over a local connection, so you can still look at the last messages if the app stops answering.
+<Shot
+  src={appAndInspectorShot}
+  alt="Showcase highlights the Count up button. Elements shows its hover rule and the console drawer reads the button’s label."
+  caption="Pick an element in the app, then use $0 in the console to inspect it."
+/>
 
 ## Open it
 
@@ -16,7 +26,7 @@ Run the app with `bun run dev` (`sk dev`) and press **F12**. The inspector opens
 
 F12 is caught before your app's key handlers, so an app cannot swallow it by accident. Your app still receives the `keydown`, as in a browser. F12 with Ctrl, Alt, Shift or Cmd held does not open the inspector.
 
-The inspector closes when the app quits.
+The app starts a second copy of its own executable with `--devtools --target <slot>`. That process runs the native inspector and connects to the running app through its local devtools port. If the app stops answering, you can still read the messages the inspector received. The inspector closes when the app quits.
 
 ### From your own code
 
@@ -32,7 +42,14 @@ export function openDevtools(): void {
 
 ## Find your way around
 
-The inspector attaches to the app that opened it. Press **Ctrl+Shift+P** to open the command palette. Type part of a command or panel name and press Enter. Try `theme` to choose **Light theme**, **Dark theme** or **System theme**. The last follows the operating system.
+The title bar shows the window you’re inspecting. Click its name to switch windows. The gear opens **Settings** and the command button beside it opens the **Command palette**. Below them, the element picker sits to the left of the panel tabs and the console drawer button sits at the right.
+
+Press **Ctrl+Shift+P**, type part of a panel or command name, then use the arrow keys and Enter. Try `theme` to see the three appearance options.
+
+<Shot
+  src={commandPaletteShot}
+  alt="The command palette lists Light theme, Dark theme and System theme for the search term theme."
+/>
 
 | Key              | Action                                                                                                      |
 | ---------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -47,37 +64,56 @@ The inspector attaches to the app that opened it. Press **Ctrl+Shift+P** to open
 
 On macOS, Cmd works wherever Ctrl is listed.
 
-## Where to go next
+## Choose a panel
 
-- [Elements and styles](/devtools/elements/) shows which CSS rules matched an element. Try changing a declaration while the app runs.
-- [Console](/devtools/console/) shows logs and errors. Pick a worker or isolate to run an expression there.
-- [Network and storage](/devtools/network-and-storage/) follows a request from **Network** to the data the app saved under **Application**.
-- [Performance and memory](/devtools/performance/) walks through a frame recording and a snapshot of live allocations.
-- [Effects](/devtools/effects/) shows how to try a different `--shading` value on an element.
-- [Components](/devtools/components/) reads and changes a Vue or Svelte component's props, state and Pinia stores.
-- [Issues](/devtools/issues/) lists the CSS the renderer ignores and the host's advisories, and leads to the element each one is about.
-- [Scripting the app](/devtools/scripting/) covers the same local connection from a script or test.
+| Panel                                                     | What you can do                                                                       |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| [Elements](/devtools/elements/)                           | Pick an element, inspect styles and listeners, force a state or edit the tree.        |
+| [Console](/devtools/console/)                             | Read logs and run JavaScript in the app, a worker or an isolate.                      |
+| [Network](/devtools/network-and-storage/#network)         | Compare request timings and inspect a response.                                       |
+| [Performance](/devtools/performance/)                     | Watch live charts or record an interaction on the timeline.                           |
+| [Memory](/devtools/performance/#memory)                   | Inspect heaps and compare native allocation snapshots.                                |
+| [Application](/devtools/network-and-storage/#application) | Edit storage, inspect runtime resources and try [shader effects](/devtools/effects/). |
+| [Components](/devtools/components/)                       | Inspect Vue or Svelte components and edit Vue state and Pinia stores.                 |
+| [Issues](/devtools/issues/)                               | Trace a warning to the affected elements and their CSS.                               |
+
+You can also [drive the app from a script](/devtools/scripting/).
+
+## Settings
+
+Choose **System** to follow the operating system’s theme, or pin the inspector to **Light** or **Dark**. To change the theme the app sees, use **Emulation** below.
+
+**Show internal nodes** reveals whitespace-only text and Vue’s comment anchors for conditional content, fragments and teleports. They appear dimmed in Elements.
+
+**Keep the app awake** keeps the app drawing at full speed while the inspector is connected, even if the window is covered or minimised. Leave it off to observe normal idle behaviour. A timeline recording keeps the app awake until you stop recording.
+
+<Shot src={settingsShot} alt="Settings with Dark selected, internal nodes hidden and Keep the app awake enabled." />
 
 ## Emulate a device or a preference
 
-Open **Settings** (the gear in the title bar) and scroll to **Emulation** to see the app the way another machine would:
+Scroll to **Emulation** in Settings to try a different environment while the app runs.
 
 - `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-contrast` and the other media features reach the app's stylesheets and `matchMedia`, with its `change` events.
 - **Window size** resizes the app's content to a phone, tablet or desktop size, or one you type.
 - **CPU throttling** makes the app's script and frame work take 2, 4 or 6 times as long, to find what drops frames on a slower machine.
 
-The device pixel ratio follows the display the window is on; Skathi cannot draw at another one. Every emulation ends when the inspector closes, and the app goes back to its own window size and media features.
+<Shot
+  src={settingsEmulationShot}
+  alt="Emulation overrides the app’s colour scheme to dark and slows script and frame work by a factor of four."
+/>
+
+Use **system** to clear a media override, **Original** to restore the window size and **Off** to remove CPU throttling. The device pixel ratio follows the display the window is on. All emulation ends when the inspector disconnects.
 
 ## More than one app or window
 
-Each app has one inspector. Press F12 in a [pop-out window](/guides/pop-out-windows/) and the same inspector switches to that window. You can also choose **Switch window** in the command palette. **Application** lists the app's **Windows** and lets you take a screenshot.
+Each running app has one inspector. The window switcher groups pop-outs under their owners. Press F12 in a [pop-out window](/guides/pop-out-windows/) and the same inspector switches to that window. You can also choose **Switch window** in the command palette. **Application** lists the app's **Windows** and lets you take a screenshot.
 
 ## Which builds have devtools
 
 | Command                          | Devtools                                                |
 | -------------------------------- | ------------------------------------------------------- |
 | `bun run dev` (`sk dev`)         | yes                                                     |
-| `bun run build` (`sk build`)     | yes: a debug build in `dist/debug`                      |
+| `bun run build` (`sk build`)     | yes, a debug build in `dist/debug`                      |
 | `bunx sk run`                    | yes: `sk build`, then starts the app                    |
 | `bun run publish` (`sk publish`) | only with `"publishDevtools": true` in `sk.config.json` |
 

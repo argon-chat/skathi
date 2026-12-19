@@ -101,6 +101,10 @@ impl Inspector {
             })
             .collect();
         let popovers: Vec<_> = self.menu.iter().map(|m| format!("{m:?}")).collect();
+        let style_heights: Vec<_> = (0..self.style_scroll.children_count())
+            .filter_map(|i| self.style_scroll.bounds_for_item(i))
+            .map(|bounds| f32::from(bounds.size.height))
+            .collect();
         json!({
             "tools":self.tools.state(), "source":self.source, "objects":self.objects,
             "network":self.network_rows().iter().map(|r|r.seq).collect::<Vec<_>>(),
@@ -119,6 +123,7 @@ impl Inspector {
             "theme": if self.theme.dark{"dark"}else{"light"}, "timing": (self.hooks.timing)(),
             "frame": self.frames, "offline": self.offline, "disabled": self.disabled,
             "errors": self.errors, "rules": self.rules, "styles": self.styles,
+            "styleHeights": style_heights,
             "components": self.components_state(), "issues": self.issues_state(),
             "edit": self.edit_state(), "emulation": self.tools.get("emulate"),
             "settings": {

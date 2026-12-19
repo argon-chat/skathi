@@ -57,6 +57,31 @@ test("search reveals a lazy node and tracks its rules, path, live classes and st
   await ui.action("side", { side: "Styles" });
 }, 40000);
 
+test("Styles gives each rule room for its declarations when the list overflows", async () => {
+  await target.eval(`(() => {
+    const sheet = document.createElement("style");
+    const probe = document.createElement("div");
+    probe.id = "style-probe";
+    for (let i = 0; i < 12; i++) {
+      probe.classList.add("probe-" + i);
+      sheet.textContent += ".probe-" + i + " { width: 1px; height: 1px; color: red; opacity: 0.5; }";
+    }
+    document.head.appendChild(sheet);
+    document.body.appendChild(probe);
+  })()`);
+  const node = (await target.query("#style-probe")).nodes[0]!.id;
+  await ui.action("select-node", { node });
+  const s = await ui.wait((s) => s.rules?.id === node && s.styleHeights.length >= 13);
+  const rules = s.rules!.rules.toReversed().slice(0, 12);
+  expect(rules).toHaveLength(12);
+  for (const [i, rule] of rules.entries()) {
+    expect(rule.selector).toStartWith(".probe-");
+    expect(rule.declarations).toHaveLength(4);
+    // The first card is element.style. Each rule needs its header and all 20 px declaration rows.
+    expect(s.styleHeights[i + 1]).toBeGreaterThanOrEqual(20 * (1 + rule.declarations.length));
+  }
+}, 40000);
+
 test("text and comment nodes read as Chrome shows them, and selecting one shows its element's styles", async () => {
   await target.eval(
     'const d = document.createElement("div"); d.id = "text-probe"; const s = document.createElement("span"); ' +

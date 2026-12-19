@@ -55,6 +55,7 @@ export interface InspectorState {
   input: string;
   timing: { connected: number; treeReceived: number; treePaint: number };
   side: string;
+  styleHeights: number[];
   styles: { id: number; css: Record<string, string> } | null;
   rules: {
     id: number;

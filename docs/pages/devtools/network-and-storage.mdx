@@ -5,9 +5,14 @@ section: Devtools
 order: 3
 ---
 
+import Shot from "../../src/components/Shot.astro";
+import networkShot from "../../src/assets/devtools/network.png";
+import storageShot from "../../src/assets/devtools/storage.png";
+import applicationShot from "../../src/assets/devtools/application.png";
+
 ## Network
 
-A list never loads. Open **Network** and choose **Fetch/XHR**. If the request is missing, check which source you selected in [Console](/devtools/console/). **All sources** includes requests from the app, its workers and its isolates.
+A list never loads. Open **Network** (Ctrl+3) and choose **Fetch/XHR**. If the request is missing, check which source you selected in [Console](/devtools/console/). **All sources** includes requests from the app, its workers and its isolates.
 
 Use **Ctrl+F** to find part of a URL. The filters also let you narrow the list to **Images**, **WS** for WebSockets, or **Errors**. Sort by status to group failed requests, or by time to find the slowest. The waterfall shows which requests overlapped.
 
@@ -19,16 +24,50 @@ Select a request to see its details. A 404 may be as simple as a spelling mistak
 - **Timing** shows when the request started and how long it took.
 - **Request** and **Response** offer **Preview**, **Text** and **Hex** for captured bodies. Expand a JSON object in Preview to check the shape of the data.
 
-Use **Refresh cache** to check the HTTP cache and **Clear cache** to empty it. Press Esc to close the request details.
+<Shot
+  src={networkShot}
+  alt="Network shows overlapping requests in the waterfall and a JSON response with three items in Preview."
+/>
+
+The footer shows transfer and cache totals. Use **Refresh cache figures** to update the totals or **Clear the HTTP cache** to empty the cache. Press Esc to close the request details.
 
 ### Take a request elsewhere
 
 Use **Copy as cURL** to repeat an HTTP request from a terminal. Check the URL, headers and body before sharing the command.
 
-## Storage
+## Application
 
-Open **Application** and choose **Local storage** or **Session storage** to inspect `localStorage` or `sessionStorage`. Choose **Refresh** after saving a setting in the app. You can also add an entry, edit its value or delete a key. To test a settings migration, put the old value back and reload the app.
+Open **Application** (Ctrl+6) and choose a section in the sidebar. Use **Refresh** after changing data in the app. A section can be empty because the app hasn’t used that feature yet. If the host can’t provide it, the panel explains why.
 
-In **IndexedDB**, pick a database to see its schema and an object store to read its records. Use **Next page** to continue through the store. You can delete records and use **Edit JSON** on values the inspector can write back as JSON.
+### Storage
 
-**Application** also lists windows, isolates and workers, permissions and power holds. Use **Media** and **Dialogs** to test how the app responds to different conditions, or open [Effects and GPU shaders](/devtools/effects/) to inspect rendering.
+Choose **Local storage** or **Session storage** to inspect `localStorage` or `sessionStorage`. If the table is empty, save a value in the app and refresh, or choose **Add entry** and enter a key and value. Double-click a row to edit its value. Right-click to copy a key or value, or delete the entry.
+
+<Shot
+  src={storageShot}
+  alt="Application lists the keys and values in Local storage, including the note read in Console."
+/>
+
+In **IndexedDB**, open a database to see its object stores, key paths and indexes. Choose a store to inspect its records and **Load more** to fetch another page. Right-click a record to delete it or choose **Edit JSON** when the inspector can write the value back as JSON.
+
+**No databases** means the app hasn’t opened one yet. **IndexedDB is off in this build** means the host needs the `indexeddb` feature.
+
+### Runtime
+
+- **Windows** lists each window’s kind and viewport size. Use the camera button to capture a window and see the preview and saved path.
+- **Isolates & workers** lists running contexts. Start a worker or isolate if the list is empty. Choose **Open in console** beside a source to run expressions there.
+- **Permissions** shows permission states and saved decisions. Use **Reset** on a permission that can prompt to try the prompt again.
+- **Power holds** shows the power scheme, pressure and battery status. Active holds include the reason, level, owner and duration. An empty list means the app has no active holds.
+
+### Emulation and rendering
+
+In **Media**, set `prefers-reduced-motion` to **reduce** and try an animation. Choose **system** to restore the system preference. The same overrides appear in [Settings](/devtools/overview/#emulate-a-device-or-a-preference).
+
+<Shot
+  src={applicationShot}
+  alt="Application’s Media section with reduced motion enabled and the other media features following the system."
+/>
+
+**Dialogs** distinguishes **Scripted dialogs are off** from **No pending dialogs**. In the first case, the app uses system dialogs. Start it with `SK_DIALOGS=scripted` to answer file pickers, message boxes and permission prompts here. In the second case, trigger a dialog in the app to see it appear.
+
+**Effects** lists shaded nodes and loaded effects. You can also pick an element in Elements to inspect it directly. If **GPU shaders** says **No shader sets loaded**, run a `window.gpu` pass and refresh. See [Effects](/devtools/effects/) for both workflows.

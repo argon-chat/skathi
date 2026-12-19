@@ -82,6 +82,7 @@ export function expandSamples(body: string): string {
 
 function expandTags(text: string): string {
   return text
+    .replace(/<Shot\s[^>]*?\balt="([^"]*)"[^>]*?\/>/gs, "*$1*")
     .replace(/^import\s[^\n]*\sfrom\s+["'][^"']+["'];?[ \t]*(?:\r?\n|$)/gm, "")
     .replace(/<Sample\s([^>]*?)\/>/gs, (_tag, attrs: string) => {
       const props: Record<string, string> = {};

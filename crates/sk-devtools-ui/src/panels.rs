@@ -117,6 +117,7 @@ impl Inspector {
     fn rule_card(&self, header: Div, body: Vec<Stateful<Div>>) -> Div {
         let t = self.theme;
         column()
+            .flex_shrink_0()
             .px_2()
             .py(px(6.))
             .border_b_1()

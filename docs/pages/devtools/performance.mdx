@@ -1,34 +1,65 @@
 ---
-title: Performance
+title: Performance and memory
 description: Read live frame and memory counters, record an interaction, inspect a frame's flame chart and track native allocations.
 section: Devtools
 order: 4
 ---
 
-Open **Performance** to see how smoothly the app runs. Record a short interaction to find out which part of a frame took the time. For memory that keeps growing, switch to **Memory**.
+import Shot from "../../src/components/Shot.astro";
+import performanceOverviewShot from "../../src/assets/devtools/performance-overview.png";
+import performanceFramesShot from "../../src/assets/devtools/performance-frames.png";
+import memoryShot from "../../src/assets/devtools/memory.png";
 
-## Overview: is it smooth right now?
+Open **Performance** (Ctrl+4) to watch the app run or record a short interaction. If memory keeps growing after the interaction ends, switch to [Memory](#memory).
 
-The live overview tracks frame time, frames per second, median CPU work per frame, GPU memory and resident memory. Leave it open while you use the app. If opening a menu makes the frame time jump, record the same interaction.
+## Monitor
 
-A 60 Hz display gives you about 16.7 ms per frame. At 120 Hz you have about 8.3 ms. Compare the CPU work with that budget. The time between frames also includes time waiting for the next one.
+Choose **Monitor** and open a menu in the app. Watch **Frame time** and **Frame rate** together. If the time between frames jumps, check **Main-thread work** to see whether the app spent more time doing work. That chart tracks the median work per frame. The interval between frames also includes time spent waiting.
 
-Start the app with `SK_PERF=1` in its environment to print a per-phase breakdown to the terminal.
+<Shot
+  src={performanceOverviewShot}
+  alt="Six live charts track frame time, frame rate, main-thread work, JS heap, resident memory and GPU memory over 30 seconds."
+/>
 
-## Frames: why did that click stutter?
+The dashed line shows the frame budget. At 60 Hz each frame has about 16.7 ms, at 120 Hz about 8.3 ms. For a per-phase breakdown in the terminal, start the app with `SK_PERF=1`.
 
-Press **Record**, open the menu and press **Stop**. If you are recording several actions, use **Add marker** to give each one a name.
+## Timeline
 
-Each bar in the timeline represents a frame. Select a bar or a marker to open that frame's flame chart. A wide span took longer, and a span underneath it ran inside it. The **Longest spans** list gives you the timings even when a label is too short to read.
+1. Choose **Timeline** and click **Record**. The recording keeps the app awake even when its window is covered or minimised.
+2. Repeat the interaction. Use **Add marker** to label a moment you want to find again.
+3. Click **Stop**. The recording releases its hold. If **Keep the app awake** is on in Settings, the app stays awake while the inspector is connected.
 
-For example, if a draw contains a long layout pass, check whether the interaction changed the size of a large part of the tree. The [performance advisories](/guides/performance-advisories/) in the console can also point to a component that re-rendered unnecessarily.
+The overview at the top shows the whole recording. Click a frame to zoom to it. Drag to select a range, use **Ctrl+wheel** to zoom and **Shift+drag** or the middle mouse button to pan. **Show the whole recording** resets the zoom.
 
-Press Esc to close the frame. Use **Earlier frames** and **Later frames** to move through a long recording.
+<Shot
+  src={performanceFramesShot}
+  alt="The Open Motion marker precedes an 18.8 ms frame. Bottom-up ranks building the native element tree first by self time."
+  caption="Opening the Motion page in Showcase. The gold frame exceeds the timeline’s 16.7 ms budget."
+/>
 
-## Allocations: what is holding native memory?
+Read the **Main thread** flame chart from left to right. A wider span took longer. A span below another ran inside it. The **GPU** track shows submission and presentation. Use the tabs below to narrow down the cost.
 
-Switch to **Memory** and press **Refresh** to read the process counters and the memory breakdown available on your platform. **Collect garbage** asks the app to run garbage collection. It changes what you are measuring, so take a reading first.
+- **Summary** shows the selected range, frame or span. A frame’s **Busy** time measures work, while **Until next frame** includes waiting. The timeline uses a fixed 16.7 ms budget for its comparisons.
+- **Bottom-up** groups work by activity. Sort by **Self time** to find where time went after subtracting calls to other functions.
+- **Call tree** shows which calls led to that work. Expand a row and compare **Total time** with **Self time** to follow an expensive child call.
 
-Where allocation tracking is available, press **Record allocations**, repeat the interaction and take a **Snapshot**. Compare the live bytes by allocation site after another repetition. A site that grows each time is a good place to start looking. Press **Stop allocations** when you finish.
+If layout dominates a frame, check how much of the tree changed size. The [performance advisories](/guides/performance-advisories/) in Console can help identify unnecessary renders.
 
-The allocation list tracks native memory. It does not list individual JavaScript objects.
+## Memory
+
+Open **Memory** (Ctrl+5) and click **Refresh** before and after the interaction. Compare the working set, JS heap, Rust heap and GPU memory. The figures available depend on the platform.
+
+<Shot
+  src={memoryShot}
+  alt="Memory shows the working set and heap totals, a breakdown by region, JavaScript heap usage and address space figures."
+/>
+
+Under **Breakdown**, sort by size or resident bytes and expand a region for details. **JavaScript heap** compares usage with capacity and reports object counts. **Address space** shows how much memory the process has committed, mapped or reserved where those figures are available.
+
+Take a reading before clicking **Collect garbage**. It runs two full collections and shows the before and after readings, including how many bytes the collections freed.
+
+### Allocations: what is holding native memory?
+
+Where allocation tracking is available, click **Record allocations**, perform the action once and click **Take snapshot**. Repeat the action and take a second snapshot. Under **Compare with**, choose the first snapshot and sort by **Δ Live**. A site that retains more bytes each time is worth investigating.
+
+Check the sampling rate and dropped event count when interpreting the totals. Click **Stop allocations** when you finish. Starting another recording clears the saved allocation snapshots. These samples cover native allocation sites. To track the JavaScript heap, use the heap figures above.

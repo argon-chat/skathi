@@ -6,25 +6,25 @@ section: Devtools
 order: 9
 ---
 
-A build that carries devtools listens on a local port for the inspector and for [scripts](/devtools/scripting/). That is what you want while you work on the app, and not what you want in the copy your users run.
+The app’s local listener serves both the native inspector and [scripts](/devtools/scripting/). Opening the inspector starts another process of the app’s executable with `--devtools`. Closing the inspector leaves the app listening for the next connection.
 
 ## Turn devtools off
 
-Three settings control whether a build that carries devtools listens for the inspector:
+In a build that includes devtools, you can control the listener at startup and while the app runs.
 
-- `"devtools": false` in `sk.config.json`, at the top level or in the `window` block, starts the app with devtools off: no F12 and no local port. See [`window.devtools`](/window-api/config-window-devtools/).
+- `"devtools": false` in `sk.config.json`, at the top level or in the `window` block, starts the app with devtools off. F12 won’t open the inspector and the app opens no devtools port. See [`window.devtools`](/window-api/config-window-devtools/).
 - `appDevtools.disable()` and `appDevtools.enable()` switch them at runtime. `appDevtools.onChange()` reports the change, and `appDevtools.isEnabled()` reads it.
 - The environment variable `SK_DEVTOOLS=1` turns them on and refuses `disable()`, which is useful to inspect an app that turns them off. `SK_DEVTOOLS=0` starts with them off.
 
-`SK_DEVTOOLS_KEY=off` disables only the F12 key; `appDevtools.open()` and the local port still work.
+Disabling devtools closes the listener and removes its handshake file. An attached inspector shows **DevTools are turned off**. To disable only the F12 shortcut, set `SK_DEVTOOLS_KEY=off`. The local port and `appDevtools.open()` still work.
 
 F12 in an app with devtools off prints why nothing opened, once, to the terminal and the console.
 
 ## Release builds
 
-Two switches decide whether a shipped app has devtools: `"publishDevtools"` in `sk.config.json`, which `sk publish` writes into the app's payload, and the host the payload runs on, which either has the devtools compiled in or does not.
+`sk publish` records `publishDevtools` in the payload and selects a host to match. Set `"publishDevtools": true` in `sk.config.json` to keep the inspector for a private release build. The production bundle still omits [component debug information](/devtools/components/#if-the-tree-is-empty).
 
-`sk publish` without `"publishDevtools": true` marks the payload as published without devtools and stamps it into a host built without them. The inspector, F12 and the local port are not in the executable, and nothing can turn them on: `SK_DEVTOOLS=1` and `appDevtools.enable()` have no effect.
+`sk publish` without `"publishDevtools": true` marks the payload as published without devtools and stamps it into a host built without them. The inspector, F12 and the local port are not in the executable. `SK_DEVTOOLS=1` and `appDevtools.enable()` have no effect.
 
 `appDevtools` still exists in that build, so code that calls it does not need a check. `appDevtools.available` is `false`, `isEnabled()` returns `false`, and `open()` returns `false` and prints an advisory.
 

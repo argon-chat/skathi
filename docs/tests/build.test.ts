@@ -92,6 +92,12 @@ describe("built documentation (run bun run build first)", () => {
     }
   });
 
+  test("devtools screenshots have descriptions in the Markdown exports", () => {
+    const markdown = read("devtools/overview.md");
+    expect(markdown).not.toContain("<Shot");
+    expect(markdown).toContain("Showcase highlights the Count up button");
+  });
+
   test("Markdown exports print a page's charts as tables", () => {
     for (const page of ["comparison", "guides/memory", "embedding/shipping"]) {
       expect(read(`${page}.md`)).not.toContain("<BarChart");

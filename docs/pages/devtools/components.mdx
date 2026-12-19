@@ -1,21 +1,30 @@
 ---
 title: Components
-description: Walk a Vue or Svelte app's component tree, read and change props, state and Pinia stores while the app runs, and watch the events a component emits.
+description: Inspect Vue and Svelte components, edit Vue props and state, follow emitted events and inspect Pinia stores.
 section: Devtools
 order: 6
 ---
+
+import Shot from "../../src/components/Shot.astro";
+import componentsShot from "../../src/assets/devtools/components.png";
+import componentsPiniaShot from "../../src/assets/devtools/components-pinia.png";
 
 A counter shows the wrong total. Open **Components** (Ctrl+7) to see which component renders it, the props it received and the state it holds.
 
 ## Find the component
 
-The tree lists every mounted component under the name of its single-file component. Type in **Filter components** to narrow it down by name. Hover a row to highlight the component's elements in the app.
+The tree shows the components in the selected window. Type in **Filter components** to narrow it down by name. Hover a row to highlight the component's elements in the app.
 
-Two buttons move between the panels. **Reveal in Elements** selects the component's first root element in **Elements**. On an element, choose **Reveal component** from the context menu to go the other way.
+**Reveal in Elements** selects the component's first root element in **Elements**. On an element, choose **Reveal component** from the context menu to go the other way.
 
 ## Read its props and state
 
-Select a component to see its values, grouped the way Vue holds them:
+Select a Vue component to see its values. Here the Showcase counter has been split into a `CounterButton` component. After three clicks, it has emitted three `increment` events. Its `limit` prop is 10 and the computed value `remaining` is 7.
+
+<Shot
+  src={componentsShot}
+  alt="CounterButton under HomePage shows its props, previous count, computed remaining count, Pinia store and three increment events."
+/>
 
 | Section           | What it holds                                                  |
 | ----------------- | -------------------------------------------------------------- |
@@ -27,22 +36,29 @@ Select a component to see its values, grouped the way Vue holds them:
 | Fallthrough attrs | Attributes the component did not declare as props              |
 | Emitted events    | The last events it emitted, newest first, with their arguments |
 
-Expand an object, array, Map or Set to see what is inside. A large value shows its first entries and says how many there are. The file name in the header is the component's source; hover it for the full path.
+Expand an object, array, Map or Set to see what is inside. A large value shows its first entries and says how many there are. Hover the file name in the header to see the source path.
 
 ## Change a value while the app runs
 
-Click a string, number or `null` to edit it. Type a JSON literal, such as `"Pears"`, `3` or `null`, and press Enter. Click a boolean to flip it. The app re-renders as if your code had made the change.
+Click a value marked with a pencil to edit it. Type a JSON literal, such as `"Pears"`, `3` or `null`, and press Enter. Click a boolean to flip it. The app re-renders as if your code had made the change.
 
 Props, setup state and data can be edited. A prop you change is overwritten the next time the parent renders, so use the edit to try a value, then change the parent.
 
 ## Pinia stores
 
-When the app installs Pinia, **Pinia** next to **Components** lists its stores. Select one to see its state and getters. Edit the state the same way as a component's values: the getters and every component that reads the store update. A component's detail lists the stores its setup uses; click one to open it.
+When the app installs Pinia, choose **Pinia** next to **Components** or click a store in a component’s **Pinia stores** section. A store appears after the app first uses it.
+
+Edit **State** just as you would a component value. **Getters** are read-only and update along with the components that use the store. In this example, change `count` from `3` to `4` and watch `doubled` change from `6` to `8`.
+
+<Shot
+  src={componentsPiniaShot}
+  alt="The counter store shows count, step and history under State and doubled and canReset under Getters."
+/>
 
 ## Svelte
 
-For a Svelte app the tree shows each component with its file, and **Props** shows the props it received. Svelte compiles `$state` and `$derived` into the component's code, so the inspector cannot read them, and Svelte components call callback props instead of emitting events, so there is no event log. Both are noted in the panel.
+Select a Svelte component to see its file and read its **Props**. Svelte compiles `$state` and `$derived` into closures, so the inspector can’t display those values. Svelte uses callback props for events, so the panel has no emitted event log.
 
-## In a published build
+## If the tree is empty
 
-The panel reads the app through the hook Vue's development build reports to. A production bundle leaves it out, so a published app carries none of it, even with devtools kept.
+**No components** means the window has no mounted Vue or Svelte app, or the bundle lacks component debug information. Check the window switcher and run the app with `sk dev`. Keeping devtools in a [published build](/devtools/release-builds/) doesn’t restore the framework’s development hooks.

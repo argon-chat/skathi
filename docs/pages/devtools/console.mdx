@@ -5,6 +5,9 @@ section: Devtools
 order: 2
 ---
 
+import Shot from "../../src/components/Shot.astro";
+import consoleShot from "../../src/assets/devtools/console.png";
+
 Open **Console** with **Ctrl+2**. To keep an element or a request in view while you work, press **Ctrl+&#96;** to open the console drawer. The panel and the drawer share the same messages and prompt history.
 
 ## A click that does nothing
@@ -15,14 +18,20 @@ The console also shows `console.log`, `info`, `warn`, `error` and `debug` calls,
 
 ## Ask the app
 
-Choose **All sources** to see messages together. Expressions run on the main thread in this mode. Choose a worker or isolate to see its messages and evaluate JavaScript in its own context. The source selection carries over to [Network](/devtools/network-and-storage/).
+When a worker or isolate is available, the source menu appears. Choose **All sources** to see messages together. Expressions run on the main thread in this mode. Choose a worker or isolate to see its messages and evaluate JavaScript in its own context. The source selection carries over to [Network](/devtools/network-and-storage/).
 
 On the main thread, pick a button in [Elements](/devtools/elements/) and enter `$0.textContent` to read its label. You can also ask the app directly.
 
 ```js
-document.querySelector(".btn.primary")?.textContent;
+$0.textContent;
+document.querySelectorAll(".feature").length;
 localStorage.getItem("note");
 ```
+
+<Shot
+  src={consoleShot}
+  alt="An expanded counter log shows the current and previous count. The console returns the selected button’s label, the number of feature cards and a saved note."
+/>
 
 Press Enter to run an expression. Up and Down walk the history. On the main thread, Tab or Ctrl+Space asks for completions. Esc dismisses the suggestions.
 
@@ -30,4 +39,4 @@ Under `sk dev`, `__SK__.importModule("src/stores/counter.ts")` returns a promise
 
 ## Cut through the noise
 
-Choose a level to narrow the messages to warnings or errors, or press **Ctrl+F** to find text. Select lines and use **Copy** to take them elsewhere. **Ctrl+L** clears the console.
+Open **All levels** and choose **warn** or **error**, or press **Ctrl+F** to find text. Select lines and use **Copy selected lines** to take them elsewhere. **Ctrl+L** clears the console.
