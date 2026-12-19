@@ -3,7 +3,8 @@ import { appendFileSync, cpSync, mkdtempSync, rmSync, symlinkSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCheck } from "../check";
-import { fileFindings } from "../check/css";
+import { Packages } from "../check/packages";
+import { cssFindings, fileFindings } from "../check/css";
 import type { CheckReport } from "../check/schema";
 import { buildApp } from "../cli/build-app";
 import { packageDir } from "../runtime-path";
@@ -45,6 +46,72 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
 
   test("supported CSS, defaults, var() and @supports fallbacks are not reported", () => {
     expect(css(report(), "src/fine.css")).toEqual([]);
+  });
+
+  test("only emitted Tailwind classes outside the app's selectors are utilities", () => {
+    const names =
+      "contrast-item contrast-grid resize-handle table-row-actions float-panel columns-header contrast-50 hover:resize-x resize-none contrast-[1.2]";
+    const text = '<template><div class="' + names + '"/></template><style scoped>.resize-none {color:red}</style>';
+    const root = process.cwd();
+    const file = join(root, "View.vue");
+    const tokens = (found: ReturnType<typeof fileFindings>) =>
+      found.filter((f) => f.code === "SK4002").map((f) => text.slice(f.range.start.character, f.range.end.character));
+    expect(tokens(fileFindings(file, text, true))).toEqual(["contrast-50", "hover:resize-x", "contrast-[1.2]"]);
+    expect(
+      tokens(
+        cssFindings({
+          packages: new Packages(root),
+          deps: true,
+          tailwind: true,
+          sources: [
+            { file, text },
+            { file: join(root, "main.css"), text: ".contrast-50 { color: red }" },
+          ],
+          compiled: {
+            entry: join(root, "main.ts"),
+            css: String.raw`.hover\:resize-x:hover, .resize-none, .contrast-50 {color:red}`,
+          },
+        }),
+      ),
+    ).toEqual(["hover:resize-x"]);
+  });
+
+  test("source-only checks recognize perspective origins and translate-z lengths", () => {
+    const expected = [
+      "perspective-origin-top-left",
+      "perspective-origin-center",
+      "perspective-origin-[33%_66%]",
+      "translate-z-1/2",
+      "-translate-z-px",
+      "hover:translate-z-full",
+    ];
+    const text =
+      '<div class="' + expected.join(" ") + ' perspective-origin-widget translate-z-item translate-z-1/0"></div>';
+    const found = fileFindings("view.html", text, true);
+    expect(found.map((f) => [f.code, text.slice(f.range.start.character, f.range.end.character)])).toEqual(
+      expected.map((name) => ["SK4002", name]),
+    );
+  });
+
+  test("scanner log prefixes are silent only in the compiled Tailwind sheet", () => {
+    const css = String.raw`.\[mcp\:debug\] {mcp:debug} .\[js\:error\] {js:error} .x {float:left}`;
+    expect(fileFindings("sheet.css", css, "compiled").map((f) => f.code)).toEqual(["SK4001"]);
+    expect(fileFindings("sheet.css", css, false).map((f) => f.code)).toEqual(["SK4001", "SK4001", "SK4001"]);
+    const root = process.cwd();
+    const file = join(root, "author.css");
+    const entry = join(root, "main.ts");
+    expect(
+      cssFindings({
+        packages: new Packages(root),
+        deps: true,
+        tailwind: true,
+        sources: [{ file, text: ".x {mcp:debug}" }],
+        compiled: { entry, css },
+      }).map((f) => [f.file, f.code]),
+    ).toEqual([
+      [file, "SK4001"],
+      [entry, "SK4001"],
+    ]);
   });
 
   test("only the compiled Tailwind preflight resets are silent", () => {

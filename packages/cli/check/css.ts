@@ -215,16 +215,61 @@ function syntax(nodes: ChildNode[], file: string, block: Block): CssNode[] {
 const unsupportedUtility =
   /^(?:-?(?:grayscale|brightness|contrast|sepia|hue-rotate|invert|saturate|float|clear|columns|break-(?:after|before|inside)|table|inline-table|border-collapse|border-separate|border-spacing|caption|resize|mix-blend|bg-blend|perspective|backface|transform-3d|rotate-[xy]|translate-z|scale-z|backdrop-(?:grayscale|brightness|contrast|sepia|hue-rotate|invert|opacity)))(?:-|$)/;
 
-function utilityFindings(file: string, text: string, lines: Lines): Finding[] {
+// Source-only checks have no generated selectors to look up.
+const utilityValues = [
+  /^-?(?:backdrop-)?(?:grayscale|brightness|contrast|sepia|hue-rotate|invert|saturate|opacity|rotate-[xy]|translate-z|scale-z|columns|border-spacing(?:-[xy])?)-(?:\d+(?:\.\d+)?|\[.+\]|\(.+\))$/,
+  /^(?:backdrop-)?(?:grayscale|sepia|invert)$/,
+  /^-?translate-z-(?:px|full|\d+\/[1-9]\d*)$/,
+  /^perspective-origin-(?:center|left|right|(?:top|bottom)(?:-left|-right)?|\[.+\]|\(.+\))$/,
+  /^resize(?:-none|-x|-y)?$/,
+  /^(?:(?:float|clear)-(?:left|right|start|end|none)|clear-both)$/,
+  /^columns-(?:auto|[2-7]?xl|[23]?xs|sm|md|lg)$/,
+  /^break-(?:after|before|inside)-(?:auto|avoid|all|avoid-page|page|left|right|column|avoid-column)$/,
+  /^(?:table(?:-auto|-fixed|-caption|-cell|-column(?:-group)?|-footer-group|-header-group|-row(?:-group)?)?|inline-table)$/,
+  /^(?:border-(?:collapse|separate)|caption-(?:top|bottom))$/,
+  /^(?:mix|bg)-blend-(?:normal|multiply|screen|overlay|darken|lighten|color-dodge|color-burn|hard-light|soft-light|difference|exclusion|hue|saturation|color|luminosity|plus-lighter|plus-darker)$/,
+  /^(?:perspective-(?:dramatic|near|normal|midrange|distant|none|\[.+\]|\(.+\))|backface-(?:visible|hidden)|transform-3d)$/,
+];
+
+function collectClasses(root: Root, names: Set<string>) {
+  root.walkRules((rule) => {
+    for (const match of rule.selector.matchAll(/\.((?:\\.|[\w-])+)/g)) names.add(match[1]!.replace(/\\(.)/g, "$1"));
+  });
+}
+
+function classes(css: string, names: Set<string>) {
+  try {
+    collectClasses(postcss.parse(css), names);
+  } catch {
+    // Invalid CSS is diagnosed separately.
+  }
+}
+
+interface Candidates {
+  authored: Set<string>;
+  emitted?: Set<string>;
+  scanned: Set<string>;
+}
+
+function utilityFindings(
+  file: string,
+  text: string,
+  lines: Lines,
+  local: Set<string>,
+  candidates?: Candidates,
+): Finding[] {
   const found: Finding[] = [];
   for (const attr of text.matchAll(/\bclass(?:Name)?\s*=\s*(["'])(.*?)\1/gs)) {
     const content = attr[2]!;
     for (const token of content.matchAll(/\S+/g)) {
       const name = token[0];
-      const parts = name.split(":");
+      const parts = name.split(/:(?![^\[]*\])/);
       const utility = parts.pop()!.replace(/^!|!$/g, "");
       const rtl = parts.includes("rtl");
-      if (!rtl && !unsupportedUtility.test(utility)) continue;
+      if (!rtl) {
+        if (!unsupportedUtility.test(utility) || candidates?.authored.has(name) || local.has(name)) continue;
+        if (!(candidates?.emitted?.has(name) ?? utilityValues.some((pattern) => pattern.test(utility)))) continue;
+      }
       const at = attr.index + attr[0].indexOf(attr[1]!) + 1 + token.index;
       found.push({
         code: rtl ? "SK4003" : "SK4002",
@@ -273,29 +318,42 @@ export function fileFindings(
   source: string,
   tailwind: boolean | "compiled",
   emittedMessages?: ReadonlySet<string>,
+  candidates?: Candidates,
 ): Finding[] {
   const out: Finding[] = [];
   const lines = new Lines(source);
-  if (tailwind && /\.(?:vue|svelte|html?)$/i.test(file)) out.push(...utilityFindings(file, source, lines));
-  for (const block of styleBlocks(file, source)) {
+  const blocks = styleBlocks(file, source);
+  if (tailwind && /\.(?:vue|svelte|html?)$/i.test(file)) {
+    const local = new Set<string>();
+    for (const block of blocks) if (!block.inline && (block.scoped || !candidates)) classes(block.css, local);
+    out.push(...utilityFindings(file, source, lines, local, candidates));
+  }
+  for (const block of blocks) {
     let root: Root;
     try {
       root = postcss.parse(block.css);
     } catch {
       continue;
     }
-    if (tailwind === "compiled") omitPreflightDefaults(root);
-    else if (tailwind)
+    if (tailwind === "compiled") {
+      if (candidates?.emitted) collectClasses(root, candidates.emitted);
+      omitPreflightDefaults(root);
+    } else if (tailwind)
       root.walkDecls((d) => {
         if (needsV4(d.value)) d.remove();
       });
     const nodes = syntax(root.nodes, file, block);
     if (!nodes.length) continue;
-    for (const { start, end, ...diagnostic } of inspectCss({
+    for (const { start, end, unknown, ...diagnostic } of inspectCss({
       nodes,
       tag: block.tag ?? null,
       tailwind: tailwind === true,
     })) {
+      if (tailwind === "compiled" && unknown) {
+        // Preserve the match for an authored declaration while discarding scanner-only findings.
+        candidates?.scanned.add(diagnostic.message);
+        continue;
+      }
       if (!block.inline && emittedMessages && !emittedMessages.has(diagnostic.message)) continue;
       out.push({ ...diagnostic, file, range: lines.range(block.offset + start, block.offset + end), related: [] });
     }
@@ -401,10 +459,24 @@ export function cssFindings(input: {
   const out: Finding[] = [];
   const byPackage = new Map<string, { name: string; found: Finding[] }>();
   // Scope and PostCSS transforms can remove source warnings or introduce new ones.
+  const candidates: Candidates = { authored: new Set(), scanned: new Set() };
+  if (input.tailwind) {
+    for (const { file, text } of input.sources) {
+      for (const block of styleBlocks(file, text))
+        if (!block.inline && !block.scoped) classes(block.css, candidates.authored);
+    }
+    if (input.compiled) candidates.emitted = new Set();
+  }
   const emitted =
     input.compiled &&
-    fileFindings(input.compiled.entry + ".css", input.compiled.css, input.tailwind ? "compiled" : false);
-  const messages = emitted && new Set(emitted.map((finding) => finding.message));
+    fileFindings(
+      input.compiled.entry + ".css",
+      input.compiled.css,
+      input.tailwind ? "compiled" : false,
+      undefined,
+      candidates,
+    );
+  const messages = emitted && new Set([...candidates.scanned, ...emitted.map((finding) => finding.message)]);
   const located = new Set<string>();
   let skippedDependency = false;
   for (const { file, text } of input.sources) {
@@ -413,7 +485,7 @@ export function cssFindings(input: {
       skippedDependency = true;
       continue;
     }
-    const found = fileFindings(file, text, input.tailwind, messages);
+    const found = fileFindings(file, text, input.tailwind, messages, candidates);
     if (emitted) for (const finding of found) located.add(finding.message);
     if (!owner) {
       out.push(...found);

@@ -55,6 +55,7 @@ pub struct Diagnostic {
     pub end: usize,
     pub message: String,
     pub help: String,
+    pub unknown: bool,
 }
 
 const COMPAT: &str = "SK4006";
@@ -110,6 +111,7 @@ fn emit(
         code,
         message: message.into(),
         help: help.into(),
+        unknown: false,
         start: at.0,
         end: at.1,
     });
@@ -494,6 +496,12 @@ fn declaration(
             format!("the renderer does not fully apply `{name}: {value}`"),
             reason,
         );
+        if code == "SK4001" {
+            let known_prefix = ["-webkit-", "-moz-", "-ms-", "-o-"]
+                .iter()
+                .any(|prefix| name.strip_prefix(prefix).and_then(catalog::entry).is_some());
+            out.last_mut().unwrap().unknown = !known_prefix;
+        }
         return;
     }
     above_white(base, value, at, out);
@@ -612,6 +620,10 @@ mod tests {
                 ("SK4001", 49),
                 ("SK4002", 60)
             ]
+        );
+        assert_eq!(
+            out.iter().map(|d| d.unknown).collect::<Vec<_>>(),
+            [false, false, true, false]
         );
         assert!(out[3].help.contains("second drop-shadow"));
     }

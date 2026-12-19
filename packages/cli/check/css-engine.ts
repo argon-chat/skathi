@@ -16,6 +16,7 @@ export type CssNode = Span &
   );
 
 interface CssDiagnostic extends Span {
+  unknown: boolean;
   code: string;
   message: string;
   help: string;
