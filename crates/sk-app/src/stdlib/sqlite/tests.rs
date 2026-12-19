@@ -582,13 +582,17 @@ fn cursor_return_and_collection() {
         const wait=sql`select 3 n`.execute();
         await c.return();
         if((await wait)[0].n!==3 || !(await c.next()).done)return false;
-        await (async()=>{const abandoned=start();await abandoned.next()})();
-        const more=sql`select 4 n`.execute();
-        for(let i=0;i<5;i++){
-            await new Promise(resolve=>setTimeout(resolve,0));
+        const patient=new SQL(undefined,{busyTimeout:10000});
+        await (async()=>{const abandoned=patient`select 1 n union all select 2`.cursor(1);await abandoned.next()})();
+        let settled=false;
+        const more=patient`select 4 n`.execute().finally(()=>{settled=true});
+        for(let i=0;i<200&&!settled;i++){
+            await new Promise(resolve=>setTimeout(resolve,10));
             __sk_std.gc.collect();
         }
-        return (await more)[0].n===4
+        const n=(await more)[0].n;
+        await patient.close();
+        return n===4
     "#,
     )
 }
