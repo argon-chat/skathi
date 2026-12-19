@@ -19,14 +19,8 @@ pub(crate) unsafe fn worker_started(id: u64, g: *mut c_void) {
     }
     // SAFETY: the worker init hook holds this context's lock.
     let c = unsafe { Context::from_raw(g) };
-    let key = "__sk_devtools_console";
-    // SAFETY: the console host_fn has the sysv ABI.
-    if let Ok(f) = unsafe { c.function_sysv(key, 4, sk_devtools_console as *const _) } {
-        let _ = c.global_set(key, f);
-        let _ = c.eval_named(CONSOLE_TEE_JS, "sk://devtools-console.js");
-    }
-    net::register(&c);
-    let _ = c.eval_named(net::TEE_JS, "sk://devtools-net.js");
+    console::install(&c);
+    net::install(&c, false);
 }
 pub(crate) fn worker_ended(id: ContextId) {
     WORKERS.lock().unwrap().remove(&id);
@@ -102,7 +96,7 @@ pub(super) fn evaluate(source: String, js: String, reply: Destination, generatio
                 messaging::run_on(owner, move |g| {
                     if call.live() {
                         // SAFETY: run_on invokes this closure on the owning worker under its VM lock.
-                        call.finish(eval::evaluate(&unsafe { Context::from_raw(g) }, &js));
+                        call.finish(eval::evaluate(&unsafe { Context::from_raw(g) }, &js, None));
                     }
                 });
             }

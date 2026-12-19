@@ -6,6 +6,7 @@ const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   fetch(req) {
+    if (new URL(req.url).pathname === "/large") return new Response("x".repeat(300000));
     return Response.json({ path: new URL(req.url).pathname, items: [1, 2] });
   },
 });
@@ -36,6 +37,25 @@ test("Network streams, sorts and opens a captured exchange", async () => {
   expect((await ui.action("network-tab", { tab: "Response" })).tools.tab).toBe("Response");
   expect((await ui.key("escape")).tools.detail).toBeNull();
 }, 40000);
+
+test("Network caps the preview without consuming the application response", async () => {
+  await target.eval(
+    `globalThis.__largeLength=0;fetch("${url}/large",{method:"POST",body:"probe"}).then(r=>r.text()).then(s=>__largeLength=s.length);0`,
+  );
+  const deadline = Date.now() + 10000;
+  while (!(await target.eval("__largeLength")) && Date.now() < deadline) await Bun.sleep(50);
+  expect(await target.eval("__largeLength")).toBe(300000);
+  const net: { entries: { seq: number; url: string; source: string }[] } = await target.send("net");
+  const row = net.entries.find((r) => r.url === url + "/large");
+  expect(row?.source).toBe("main");
+  const detail: {
+    request: { body: { data: string } };
+    response: { body: { stored: number; truncated: boolean } };
+  } = await target.send("net_detail", { seq: row!.seq });
+  expect(detail.request.body.data).toBe("probe");
+  expect(detail.response.body.stored).toBe(256 * 1024);
+  expect(detail.response.body.truncated).toBe(true);
+}, 15000);
 
 test("Performance records a marker and opens a frame", async () => {
   await panel("Performance");

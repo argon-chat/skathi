@@ -1,5 +1,6 @@
-//! Authenticated inspector reads go directly to the live IDB server. This
-//! module runs off the VM thread and never opens/upgrades a JS database.
+//! Reads go directly to the live IDB server. Edits use a readwrite cursor on the VM thread.
+use super::native::Scope;
+use crate::js::{Result as JsResult, Value};
 use sk_devtools_proto::{indexeddb as wire, request::IndexedDb};
 
 #[cfg(feature = "indexeddb")]
@@ -196,17 +197,21 @@ pub(super) fn command(request: &IndexedDb) -> Result<wire::Reply, String> {
 }
 
 thread_local! {
-    static EDITS:std::cell::RefCell<std::collections::BTreeMap<u64,(u64,super::Destination)>>=const{std::cell::RefCell::new(std::collections::BTreeMap::new())};
+    static EDITS: std::cell::RefCell<std::collections::BTreeMap<u64, (u64, super::Destination)>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
-sk_runtime::host_fn!(pub(super) fn result(g,args){
-    let id=args.arg(0).as_number().unwrap_or_default() as u64;
-    let message=unsafe{sk_runtime::redjs::webapi::util::read_string(g,args.arg(1).0)}.unwrap_or_default();
-    if let Some((generation,reply))=EDITS.with(|q|q.borrow_mut().remove(&id)){
-        reply.send(if generation!=super::ACCEPT_GEN.load(super::Ordering::SeqCst){super::err("Session ended")}else if message.is_empty(){super::ok(true)}else{super::err(message)});
+fn finish(id: u64, result: Result<(), String>) {
+    if let Some((generation, reply)) = EDITS.with(|q| q.borrow_mut().remove(&id)) {
+        reply.send(
+            if generation != super::ACCEPT_GEN.load(super::Ordering::SeqCst) {
+                super::err("Session ended")
+            } else {
+                result.map_or_else(super::err, |()| super::ok(true))
+            },
+        );
     }
-    sk_runtime::redjs::api::Value::undefined().0
-});
+}
 
 pub(super) fn cancel() {
     for (_, reply) in EDITS.with(|q| q.take()).into_values() {
@@ -214,46 +219,143 @@ pub(super) fn cancel() {
     }
 }
 
+fn transaction(
+    js: &Scope,
+    id: u64,
+    db: Value,
+    open: Value,
+    store: &str,
+    replace: bool,
+) -> JsResult<()> {
+    let key = js.slot(open, "key");
+    let range = js.builtin("IDBKeyRange", "only", &[key])?;
+    let name = js.str(store);
+    let tx = js.call(db, "transaction", &[name, js.str("readwrite")])?;
+    js.set(
+        tx,
+        "onabort",
+        js.callback("abort", 1, move |js, args| {
+            let tx = args.this();
+            let mut why = js.text(js.slot(tx, "why"));
+            if why.is_empty() {
+                why = js.field(tx, "error")
+            }
+            if why.is_empty() {
+                why = "Transaction aborted. Refresh the store.".into()
+            }
+            finish(id, Err(why));
+            Ok(Value::undefined())
+        }),
+    )?;
+    js.set(
+        tx,
+        "oncomplete",
+        js.callback("complete", 1, move |_, _| {
+            finish(id, Ok(()));
+            Ok(Value::undefined())
+        }),
+    )?;
+    let object = js.call(tx, "objectStore", &[name])?;
+    let request = js.call(object, "openCursor", &[range])?;
+    js.attach(request, "replacement", js.slot(open, "replacement"));
+    js.attach(request, "transaction", tx);
+    js.set(
+        request,
+        "onsuccess",
+        js.callback("cursor", 1, move |js, args| {
+            let request = args.this();
+            let tx = js.slot(request, "transaction");
+            let cursor = js.get(request, "result");
+            let result = if cursor.is_null() || cursor.is_undefined() {
+                Err("Record disappeared. Refresh the store.".to_string())
+            } else if replace {
+                js.call(cursor, "update", &[js.slot(request, "replacement")])
+                    .map_err(|e| js.error(e))
+            } else {
+                js.call(cursor, "delete", &[]).map_err(|e| js.error(e))
+            };
+            if let Err(why) = result {
+                js.attach(tx, "why", js.str(&why));
+                if js.call(tx, "abort", &[]).is_err() {
+                    finish(id, Err(why))
+                }
+            }
+            Ok(Value::undefined())
+        }),
+    )
+}
+
+fn start(js: &Scope, id: u64, args: super::request::IndexedEdit) -> Result<(), String> {
+    let replace = match args.op.as_deref() {
+        Some("set") => true,
+        Some("remove") => false,
+        _ => return Err("Use set or remove.".into()),
+    };
+    let store = args.store.ok_or("Choose a store.")?;
+    let db = args.database.ok_or("Choose a database.")?;
+    let parse = |value: Option<String>| {
+        js.builtin("JSON", "parse", &[js.str(&value.unwrap_or_default())])
+            .map_err(|e| js.error(e))
+    };
+    let key = parse(args.key)?;
+    let value = if replace {
+        parse(args.value)?
+    } else {
+        Value::undefined()
+    };
+    (|| -> JsResult<()> {
+        let open = js.builtin("indexedDB", "open", &[js.str(&db)])?;
+        js.attach(open, "key", key);
+        js.attach(open, "replacement", value);
+        let timeout = js.callback("timeout", 0, move |_, _| {
+            finish(
+                id,
+                Err("Open timed out. Close blocking transactions and retry.".into()),
+            );
+            Ok(Value::undefined())
+        });
+        let timer = js.call(js.c.global(), "setTimeout", &[timeout, Value::int32(10000)])?;
+        js.attach(open, "timer", timer);
+        js.set(
+            open,
+            "onupgradeneeded",
+            js.callback("upgrade", 1, |js, args| {
+                js.call(js.get(args.this(), "transaction"), "abort", &[])
+            }),
+        )?;
+        for event in ["onerror", "onsuccess"] {
+            let store = store.clone();
+            js.set(
+                open,
+                event,
+                js.callback(event, 1, move |js, args| {
+                    let open = args.this();
+                    let _ = js.call(js.c.global(), "clearTimeout", &[js.slot(open, "timer")]);
+                    if event == "onerror" {
+                        finish(id, Err(js.field(open, "error")))
+                    } else {
+                        let db = js.get(open, "result");
+                        if EDITS.with(|q| q.borrow().contains_key(&id))
+                            && let Err(e) = transaction(js, id, db, open, &store, replace)
+                        {
+                            finish(id, Err(js.error(e)))
+                        }
+                        let _ = js.call(db, "close", &[]);
+                    }
+                    Ok(Value::undefined())
+                }),
+            )?;
+        }
+        Ok(())
+    })()
+    .map_err(|e| js.error(e))
+}
+
 pub(super) fn edit(args: super::request::IndexedEdit, reply: super::Destination, generation: u64) {
     static NEXT: super::AtomicU64 = super::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, super::Ordering::Relaxed);
-    let script = format!(
-        r#"((id,{{op,database,store,key,value}})=>{{
-      const done = message=>__sk_idb_result(id,String(message||""));
-      try {{
-        if (!["set","remove"].includes(op)) throw Error("Use set or remove.");
-        const primary=JSON.parse(key), replacement=op==="set"?JSON.parse(value):null;
-        let expired=false;
-        const timer=setTimeout(()=>{{expired=true;done("Open timed out. Close blocking transactions and retry.")}},10000);
-        const open=indexedDB.open(database);
-        open.onupgradeneeded=()=>open.transaction.abort();
-        open.onerror=()=>{{clearTimeout(timer);done(open.error)}};
-        open.onsuccess=()=>{{
-          clearTimeout(timer);
-          const db=open.result;
-          if(expired){{db.close();return}}
-          try {{
-            const tx=db.transaction(store,"readwrite"), cursor=tx.objectStore(store).openCursor(IDBKeyRange.only(primary));
-            let why;
-            tx.onabort=()=>done(why||tx.error||"Transaction aborted. Refresh the store.");
-            tx.oncomplete=()=>done("");
-            cursor.onsuccess=()=>{{
-              try {{
-                if (!cursor.result) throw Error("Record disappeared. Refresh the store.");
-                if(op==="set") cursor.result.update(replacement);
-                else cursor.result.delete();
-              }} catch(e) {{why=e;tx.abort()}}
-            }};
-          }}catch(e){{done(e)}}finally{{db.close()}}
-        }};
-      }}catch(e){{done(e)}}
-    }})({id},{})"#,
-        super::proto::to_wire(&args)
-    );
     EDITS.with(|q| q.borrow_mut().insert(id, (generation, reply)));
-    if let Err(e) = super::JsRuntime::with(|rt| rt.eval(&script, "sk://devtools-idb.js"))
-        && let Some((_, reply)) = EDITS.with(|q| q.borrow_mut().remove(&id))
-    {
-        reply.send(super::err(e.header))
+    if let Err(message) = super::JsRuntime::with(|rt| start(&Scope::new(rt.ctx()), id, args)) {
+        finish(id, Err(message))
     }
 }

@@ -34,6 +34,8 @@ pub(crate) use binding::describe;
 pub(super) use binding::install;
 pub(crate) use binding::terminate_for_reload;
 pub(crate) use protocol::callback_identity;
+#[cfg(sk_devtools)]
+pub(crate) use protocol::network;
 type G = *mut c_void;
 
 struct Root {
@@ -476,15 +478,7 @@ impl Endpoint {
             );
             #[cfg(sk_devtools)]
             if grants.inspect_network && network.is_some() {
-                let key = "__sk_devtools_net";
-                if let Ok(f) = c.function_sysv(key, 4, protocol::network as *const _) {
-                    let _ = c.global_set(key, f);
-                    let _ = c.eval_named(
-                        crate::devtools::ISOLATE_BRIDGE,
-                        "sk://devtools-network-bridge.js",
-                    );
-                    let _ = c.eval_named(crate::devtools::NETWORK_TEE, "sk://devtools-net.js");
-                }
+                crate::devtools::install_network(&c, true);
             }
             let prelude = c
                 .eval_named(

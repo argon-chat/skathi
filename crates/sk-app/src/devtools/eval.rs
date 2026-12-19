@@ -1,138 +1,186 @@
-//! Privileged devtools source evaluation, through the embedding API.
-//! The JS formatter receives values; it never calls eval or Function.
-use sk_runtime::redjs::{
-    api::{Context, Error, Value},
-    ffi,
-};
-use std::{cell::Cell, ffi::c_void};
+use super::native::Scope;
+use crate::js::{Context, Error, Value};
 
-const FORMATTER: &str = r#"
-(function (value, thrown) {
-  try {
-    if (thrown) throw value;
-    var json;
-    try { json = JSON.stringify(value); } catch (_) { json = undefined; }
-    if (json === undefined) json = JSON.stringify(value === undefined ? null : String(value));
-    return '{"value":' + json + ',"type":' + JSON.stringify(typeof value) + '}';
-  } catch (error) {
-    return JSON.stringify({
-      exception: (error && error.name ? error.name + ': ' + (error.message || '') : String(error)),
-      stack: (error && error.stack) ? String(error.stack) : ''
-    });
-  }
-})
-"#;
-#[derive(Clone, Copy)]
-struct Formatter {
-    context: *mut c_void,
-    context_id: u64,
-    function: Value,
+fn node(js: &Scope, id: f64) -> crate::js::Result<Value> {
+    js.call(
+        js.c.global(),
+        "__sk_devtools_node",
+        &[Value::number(id as u32 as f64)],
+    )
 }
 
-thread_local! {
-    // A single formatter for this thread's current VM. No global JS name can
-    // be overwritten by the source being evaluated. The context id fences reuse.
-    static FORMATTER_CACHE: Cell<Option<Formatter>> = const { Cell::new(None) };
-}
-
-struct Rooted<'a> {
-    context: &'a Context,
-    value: Value,
-}
-impl<'a> Rooted<'a> {
-    fn new(context: &'a Context, value: Value) -> Self {
-        context.protect(value);
-        Self { context, value }
-    }
-}
-impl Drop for Rooted<'_> {
-    fn drop(&mut self) {
-        self.context.unprotect(self.value);
-    }
-}
-
-fn error_text(context: &Context, error: Error) -> String {
-    match error {
-        Error::Exception(value) => {
-            let rooted = Rooted::new(context, value);
-            context
-                .to_rust_string(rooted.value)
-                .unwrap_or_else(|_| "JS exception while formatting eval result".into())
-        }
-        error => error.to_string(),
-    }
-}
-
-fn formatter(context: &Context) -> Result<Value, String> {
-    let context_id = unsafe { ffi::redjs_context_id(context.raw()) };
-    if context_id == 0 {
-        return Err("devtools eval requires a registered runtime context".into());
-    }
-    if let Some(cached) = FORMATTER_CACHE.with(Cell::get) {
-        if cached.context_id == context_id && cached.context == context.raw() {
-            return Ok(cached.function);
-        }
-    }
-    let function = context
-        .eval_named(FORMATTER, "sk://devtools-eval-formatter.js")
-        .map_err(|error| error_text(context, error))?;
-    context.protect(function);
-    let old = FORMATTER_CACHE.with(|cache| {
-        cache.replace(Some(Formatter {
-            context: context.raw(),
-            context_id,
-            function,
-        }))
-    });
-    if let Some(old) = old {
-        // A released/recycled context's heap is gone: forget its stale word,
-        // just as the runtime's context registries do, without dereferencing it.
-        if unsafe { ffi::redjs_context_id(old.context) } == old.context_id {
-            unsafe { ffi::redjs_unprotect(old.context, old.function.0) };
-        }
-    }
-    Ok(function)
-}
-
-pub(super) fn evaluate(context: &Context, source: &str) -> Result<String, String> {
-    let (value, thrown) = match context.eval_named(source, "sk://devtools-eval.js") {
-        Ok(value) => (value, false),
-        Err(Error::Exception(value)) => (value, true),
-        Err(error) => return Err(error_text(context, error)),
+pub(super) fn evaluate(
+    context: &Context,
+    source: &str,
+    selected: Option<f64>,
+) -> Result<String, String> {
+    let js = Scope::new(context);
+    let global = context.global();
+    let binding = if let Some(id) = selected {
+        let key = js.str("$0");
+        let old = js
+            .builtin("Object", "getOwnPropertyDescriptor", &[global, key])
+            .map_err(|e| js.error(e))?;
+        let value = node(&js, id).map_err(|e| js.error(e))?;
+        context
+            .define(global, &context.atom("$0"), value, 1 | 2)
+            .map_err(|e| js.error(e))?;
+        Some((old, key))
+    } else {
+        None
     };
-    format_value(context, value, thrown)
+    let result = context.eval_named(source, "sk://devtools-eval.js");
+    if let Some((old, key)) = binding {
+        match &result {
+            Ok(v) | Err(Error::Exception(v)) => {
+                js.keep(*v);
+            }
+            _ => {}
+        }
+        if old.is_undefined() {
+            js.builtin("Reflect", "deleteProperty", &[global, key])
+        } else {
+            js.builtin("Object", "defineProperty", &[global, key, old])
+        }
+        .map_err(|e| js.error(e))?;
+    }
+    match result {
+        Ok(v) => format_value(context, v, false),
+        Err(Error::Exception(v)) => format_value(context, v, true),
+        Err(e) => Err(js.error(e)),
+    }
 }
+
+pub(super) fn stringify(js: &Scope, v: Value) -> crate::js::Result<String> {
+    if js.c.kind(v) == 6 {
+        let string = js.read(js.c.global(), "String")?;
+        return js
+            .c
+            .to_rust_string(js.keep(js.c.call(string, Value::undefined(), &[v])?));
+    }
+    js.c.to_rust_string(v)
+}
+
 pub(super) fn format_value(
     context: &Context,
     value: Value,
     thrown: bool,
 ) -> Result<String, String> {
-    // Both successful completion values and thrown objects are initially raw
-    // JS values. Keep them rooted across call-site profiling, helper invocation
-    // and any toJSON/getter that runs (and may itself trigger a collection).
-    let value = Rooted::new(context, value);
-    let formatter = formatter(context)?;
-    let formatted = context
-        .call(
-            formatter,
-            Value::undefined(),
-            &[value.value, Value::boolean(thrown)],
-        )
-        .map_err(|error| error_text(context, error))?;
-    let formatted = Rooted::new(context, formatted);
-    context
-        .to_rust_string(formatted.value)
-        .map_err(|error| error_text(context, error))
+    let js = Scope::new(context);
+    let value = js.keep(value);
+    let exception = |v: Value| -> Result<String, String> {
+        let v = js.keep(v);
+        let name = js.field(v, "name");
+        let exception = if name.is_empty() {
+            stringify(&js, v).map_err(|e| js.error(e))?
+        } else {
+            format!("{name}: {}", js.field(v, "message"))
+        };
+        Ok(super::proto::to_wire(&super::wire::Eval::Exception {
+            exception,
+            stack: js.field(v, "stack"),
+        }))
+    };
+    if thrown {
+        return exception(value);
+    }
+    let kind = match context.kind(value) {
+        0 => "undefined",
+        2 => "boolean",
+        3 | 4 => "number",
+        5 => "string",
+        6 => "symbol",
+        7 => "bigint",
+        9 => "function",
+        _ => "object",
+    };
+    let json = match js.builtin("JSON", "stringify", &[value]) {
+        Ok(s) if context.kind(s) == 5 => context.read_string(s).map_err(|e| js.error(e))?,
+        _ if value.is_undefined() => "null".into(),
+        _ => match stringify(&js, value) {
+            Ok(s) => crate::json::quote(&s),
+            Err(Error::Exception(v)) => return exception(v),
+            Err(e) => return Err(js.error(e)),
+        },
+    };
+    Ok(format!(r#"{{"value":{json},"type":"{kind}"}}"#))
 }
 
-pub(super) fn bind(source: &str, node: Option<f64>) -> String {
-    match node {
-        Some(id) => format!(
-            "{{const $0 = __sk_devtools_node({});\n{source}\n}}",
-            id as u32
-        ),
-        None => source.to_owned(),
+fn properties(
+    js: &Scope,
+    receiver: Option<&str>,
+    prefix: &str,
+    selected: Option<f64>,
+) -> crate::js::Result<Vec<String>> {
+    let mut value = js.c.global();
+    if let Some(path) = receiver {
+        for (i, key) in path.split('.').enumerate() {
+            let key = key.trim_end_matches('?');
+            if key.is_empty()
+                || !key
+                    .chars()
+                    .all(|c| c == '$' || c == '_' || c.is_alphanumeric())
+            {
+                return Ok(vec![]);
+            }
+            if i == 0
+                && key == "$0"
+                && let Some(id) = selected
+            {
+                value = node(js, id)?;
+                continue;
+            }
+            if i == 0 && matches!(key, "globalThis" | "this") {
+                continue;
+            }
+            let name = js.str(key);
+            let mut found = None;
+            // A proxy can return itself from getPrototypeOf.
+            for _ in 0..128 {
+                if value.is_null() || value.is_undefined() {
+                    break;
+                }
+                let desc = js.builtin("Object", "getOwnPropertyDescriptor", &[value, name])?;
+                if !desc.is_undefined() {
+                    if js
+                        .builtin("Object", "hasOwn", &[desc, js.str("value")])?
+                        .as_bool()
+                        == Some(true)
+                    {
+                        found = Some(js.read(desc, "value")?);
+                    }
+                    break;
+                }
+                value = js.builtin("Object", "getPrototypeOf", &[value])?;
+            }
+            let Some(v) = found else { return Ok(vec![]) };
+            value = v;
+        }
     }
+    let mut names = Vec::new();
+    if receiver.is_none() && selected.is_some() && "$0".starts_with(prefix) {
+        names.push("$0".into())
+    }
+    for _ in 0..128 {
+        if value.is_null() || value.is_undefined() {
+            break;
+        }
+        let list = js.builtin("Object", "getOwnPropertyNames", &[value])?;
+        for i in 0..js.c.array_length(list)? {
+            let key = js.c.read_string(js.c.get_index(list, i)?)?;
+            if key.starts_with(prefix) {
+                names.push(key)
+            }
+        }
+        let proto = js.builtin("Object", "getPrototypeOf", &[value])?;
+        if proto == value {
+            break;
+        }
+        value = proto;
+    }
+    names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    names.dedup();
+    Ok(names)
 }
 
 pub(super) fn complete(args: super::request::Complete) -> Result<super::wire::Completion, String> {
@@ -155,72 +203,30 @@ pub(super) fn complete(args: super::request::Complete) -> Result<super::wire::Co
         .trim_end()
         .strip_suffix('.')
         .map(|s| s.trim_end_matches('?').trim());
-    let mut names = Vec::new();
-    let mut base = receiver.unwrap_or("globalThis");
-    while let Some((head, tail)) = base.rsplit_once('.') {
-        if tail.is_empty() || !tail.chars().all(identifier) {
-            break;
-        }
-        names.push(tail);
-        base = head.trim_end_matches('?');
-    }
-    names.reverse();
-    let globals = receiver.is_none();
-    let include_node = globals && args.node.is_some();
-    let global_name = !globals && base != "$0" && base.chars().all(identifier);
-    let expr = format!(
-        r#"((resolve, parts) => {{
-        function descriptor(obj, key) {{
-            for (let p = obj; p != null; p = Object.getPrototypeOf(p)) {{
-                const desc = Object.getOwnPropertyDescriptor(p, key);
-                if (desc) return desc;
-            }}
-        }}
-        const root = {global_name} && descriptor(globalThis, {});
-        if (root && !('value' in root)) return [];
-        let value = resolve();
-        for (const key of parts) {{
-            const desc = descriptor(value, key);
-            if (!desc || !('value' in desc)) return [];
-            value = desc.value;
-        }}
-        const names = new Set();
-        for (let p = value; p != null; p = Object.getPrototypeOf(p))
-            for (const k of Object.getOwnPropertyNames(p)) names.add(k);
-        if ({include_node}) names.add('$0');
-        return [...names].filter(k => k.startsWith({})).sort();
-    }})(() => ({base}), {})"#,
-        crate::json::quote(base),
-        crate::json::quote(prefix),
-        super::proto::to_wire(&names),
-    );
-    let source = bind(&expr, args.node);
-    let json = sk_runtime::JsRuntime::with(|rt| evaluate(rt.ctx(), &source))?;
-    let result: super::wire::Eval = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-    match result {
-        super::wire::Eval::Result { value, .. } => Ok(super::wire::Completion {
-            items: serde_json::from_value(value).map_err(|e| e.to_string())?,
+    sk_runtime::JsRuntime::with(|rt| {
+        let js = Scope::new(rt.ctx());
+        Ok(super::wire::Completion {
+            items: properties(&js, receiver, prefix, args.node).map_err(|e| js.error(e))?,
             from: before.encode_utf16().count(),
-        }),
-        super::wire::Eval::Exception { exception, .. } => Err(exception),
-        _ => Err("completion did not return names".into()),
-    }
+        })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use redjs::ffi;
     use sk_runtime::JsRuntime;
 
-    struct RestoreEval<'a>(Rooted<'a>);
+    struct RestoreEval<'a>(&'a Context, Value);
     impl Drop for RestoreEval<'_> {
         fn drop(&mut self) {
-            let _ = self.0.context.global_set("eval", self.0.value);
+            let _ = self.0.global_set("eval", self.1);
         }
     }
     fn run(context: &Context, source: &str) -> serde_json::Value {
         serde_json::from_str(
-            &evaluate(context, source).expect("host evaluation/serialization failed"),
+            &evaluate(context, source, None).expect("host evaluation/serialization failed"),
         )
         .expect("invalid protocol JSON")
     }
@@ -243,6 +249,8 @@ mod tests {
             assert_eq!(items("__dtObj.pro"), ["probe", "propertyIsEnumerable"]);
             assert!(items("__dtObj.probe.").is_empty());
             assert!(items("Object.create(null).").is_empty());
+            assert!(items("(++__dtRead).").is_empty());
+            assert!(items("__dtObj?.probe.").is_empty());
             assert!(items("Math.sq").contains(&"sqrt".into()));
             assert!(items("Mat").contains(&"Math".into()));
             JsRuntime::with(|rt| {
@@ -251,6 +259,21 @@ mod tests {
                     .eval("delete globalThis.__dtRead;delete globalThis.__dtObj")
                     .unwrap();
             });
+        });
+    }
+
+    #[test]
+    fn selected_node_restores_the_original_descriptor_even_on_throw() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                let c = rt.ctx();
+                c.eval("globalThis.__sk_devtools_node = id => ({id}); Object.defineProperty(globalThis,'$0',{configurable:true,get(){return 'old'}})").unwrap();
+                let result = evaluate(c, "throw new Error(String($0.id))", Some(13.)).unwrap();
+                assert!(result.contains("Error: 13"));
+                assert_eq!(run(c, "$0")["value"], "old");
+                c.eval("delete globalThis.$0; delete globalThis.__sk_devtools_node")
+                    .unwrap();
+            })
         });
     }
 
@@ -314,13 +337,16 @@ mod tests {
     }
 
     #[test]
-    fn formatting_keeps_values_and_cached_function_rooted_through_gc() {
+    fn formatting_keeps_values_rooted_through_gc() {
         sk_runtime::testing::on_js_thread(|| {
             JsRuntime::with(|runtime| {
                 let context = runtime.ctx();
                 let collect = context
-                    .function("__sk_eval_collect", 0, |global, _frame| unsafe {
-                        ffi::redjs_gc(global, 0);
+                    .function("__sk_eval_collect", 0, |global, _frame| {
+                        // SAFETY: this fixture runs on the owning VM thread.
+                        unsafe {
+                            ffi::redjs_gc(global, 0);
+                        }
                         Value::undefined().0
                     })
                     .expect("cannot create collection fixture");
@@ -346,7 +372,8 @@ mod tests {
             JsRuntime::with(|runtime| {
                 let context = runtime.ctx();
                 let original = context.global_get("eval").expect("eval missing");
-                let _restore = RestoreEval(Rooted::new(context, original));
+                let js = Scope::new(context);
+                let _restore = RestoreEval(context, js.keep(original));
                 context.eval_named("globalThis.eval = function () { throw new EvalError('disabled eval probe'); };", "eval-test-setup").expect("cannot replace JIT eval");
                 let actual = run(context, "({ answer: 42 })");
 

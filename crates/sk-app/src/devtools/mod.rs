@@ -4,17 +4,17 @@ mod allocations;
 mod components;
 mod connection;
 pub(crate) use connection::broadcast_frame;
+mod console;
 mod diff;
 mod edit;
 mod effects;
 pub(crate) mod emulation;
 mod eval;
 mod issues;
+mod native;
 mod shaders;
 mod sources;
-pub(crate) use net::{
-    isolate_event, packet as network_packet, ISOLATE_BRIDGE, TEE_JS as NETWORK_TEE,
-};
+pub(crate) use net::{install as install_network, isolate_event};
 #[cfg(feature = "webgpu")]
 pub(crate) use shaders::loaded;
 pub(crate) use sources::{worker_ended, worker_started, Evaluation};
@@ -261,120 +261,6 @@ fn stop_listener() {
     sk_tree::log::record("dev", msg);
 }
 
-const CONSOLE_TEE_JS: &str = r#"
-(function () {
-  if (!globalThis.console) return;
-
-  // Errors print as header plus stack (JSON.stringify gives `{}`: their fields are
-  // non-enumerable). JSC's `stack` lacks V8's "Name: message" line, so the header is added here.
-  var isError = function (v) {
-    if (!v || typeof v !== "object") return false;
-    if (v instanceof Error) return true;
-    var tag = Object.prototype.toString.call(v);
-    return tag === "[object Error]" || tag === "[object DOMException]";
-  };
-  var errorHead = function (e) {
-    var name = String(e.name || "Error");
-    return e.message ? name + ": " + e.message : name;
-  };
-  var show = function (v) {
-    if (typeof v === "string") return v;
-    if (isError(v)) {
-      var head = errorHead(v);
-      var stack = typeof v.stack === "string" ? v.stack : "";
-      return !stack ? head : stack.indexOf(head) === 0 ? stack : head + "\n" + stack;
-    }
-    try {
-      var s = JSON.stringify(v, function (_k, x) {
-        if (typeof x === "bigint") return x + "n";
-        return isError(x) ? errorHead(x) : x;
-      });
-      return s === undefined ? String(v) : s;
-    }
-    catch (e) { return String(v); }
-  };
-
-  // WHATWG Console formatter: %s %d %i %f %o %O %j, %% for a literal percent, and %c, which
-  // consumes its argument as CSS and prints nothing. Leftover arguments are appended.
-  var SPEC = /%([sdifoOjc%])/g;
-  var format = function (args, objects) {
-    var append = function (out, arg) {
-      var printed = show(arg);
-      if (arg && typeof arg === "object" && /^[{\[]/.test(printed)) objects.push(out.length);
-      return out + printed;
-    };
-    if (typeof args[0] !== "string" || args.length < 2 || !/%[sdifoOjc%]/.test(args[0])) {
-      var text = "";
-      for (var j = 0; j < args.length; j++) text = append(text + (j ? " " : ""), args[j]);
-      return { text: text, runs: null };
-    }
-    var next = 1;
-    var runs = [];
-    var out = "", start = 0;
-    args[0].replace(SPEC, function (whole, kind, offset) {
-      out += args[0].slice(start, offset);
-      start = offset + whole.length;
-      if (kind === "%") { out += "%"; return; }
-      if (next >= args.length) { out += whole; return; }
-      var arg = args[next++];
-      switch (kind) {
-        case "c":
-          runs.push({ at: out.length, css: String(arg == null ? "" : arg) });
-          break;
-        case "d":
-        case "i":
-          out += typeof arg === "symbol" || typeof arg === "bigint" ? String(arg) : String(parseInt(arg, 10));
-          break;
-        case "f":
-          out += typeof arg === "symbol" ? String(arg) : String(parseFloat(arg));
-          break;
-        case "s":
-          out += typeof arg === "string" ? arg : show(arg);
-          break;
-        default:
-          out = append(out, arg);
-      }
-    });
-    out += args[0].slice(start);
-    for (; next < args.length; next++) out = append(out + " ", args[next]);
-    return { text: out, runs: runs.length ? runs : null };
-  };
-
-  ["log", "info", "warn", "error", "debug"].forEach(function (name) {
-    var orig = console[name];
-    if (typeof orig !== "function") return;
-    console[name] = function () {
-      var args = Array.prototype.slice.call(arguments);
-      try {
-        var objects = [], f = format(args, objects);
-        __sk_devtools_console(name, f.text, f.runs ? JSON.stringify(f.runs) : "", JSON.stringify(objects));
-      } catch (e) {}
-      return orig.apply(console, args);
-    };
-  });
-})();
-"#;
-
-sk_runtime::host_fn!(fn sk_devtools_console(g, args) {
-    let level = unsafe { sk_runtime::redjs::webapi::util::read_string(g, args.arg(0).0) }
-        .unwrap_or_default();
-    let text = unsafe { sk_runtime::redjs::webapi::util::read_string(g, args.arg(1).0) }
-        .unwrap_or_default();
-    let kind: &'static str = match level.as_str() {
-        "warn" => "warn",
-        "error" => "error",
-        "debug" => "debug",
-        "info" => "info",
-        _ => "log",
-    };
-    // Third argument: style runs as JSON, present only when the call carried `%c`.
-    let styles = unsafe { sk_runtime::redjs::webapi::util::read_string(g, args.arg(2).0) }
-        .filter(|s| !s.is_empty() && s != "undefined");
-    let offsets=unsafe{sk_runtime::redjs::webapi::util::read_string(g,args.arg(3).0)}.and_then(|s|serde_json::from_str(&s).ok());
-    sk_tree::log::record_from(&sources::name(g),kind, text, styles,offsets);
-    sk_runtime::redjs::api::Value::undefined().0
-});
-
 struct AppDevtools;
 
 impl sk_runtime::app_devtools::DevtoolsHost for AppDevtools {
@@ -445,7 +331,7 @@ sk_runtime::raw_host_fn! { fn sk_trace_callback_end(_g, cf) { unsafe {
 }} }
 
 /// Call before the app bundle boots. Unconditional so `appDevtools` can answer while devtools are
-/// off; the JS tees are not (see [`install_tees_once`]).
+/// off; the inspector hooks are not (see [`install_tees_once`]).
 pub fn install(rt: &JsRuntime) {
     sk_tree::devtools::install_lookup(rt);
     rt.register(
@@ -458,10 +344,7 @@ pub fn install(rt: &JsRuntime) {
         1,
         sk_trace_callback_end as *const _,
     );
-    rt.register("__sk_idb_result", 2, indexeddb::result as *const _);
-    rt.register("__sk_devtools_console", 4, sk_devtools_console as *const _);
     unsafe { sk_runtime::app_devtools::install(rt.raw(), Some(Box::new(AppDevtools))) };
-    net::install(rt);
     if enabled() {
         install_tees_once();
     }
@@ -474,10 +357,8 @@ fn install_tees_once() {
         return;
     }
     JsRuntime::with(|rt| {
-        if let Err(e) = rt.eval(CONSOLE_TEE_JS, "sk://devtools-console.js") {
-            eprintln!("[devtools] console tee failed: {}\n{}", e.header, e.stack);
-        }
-        net::install_tee(rt);
+        console::install(rt.ctx());
+        net::install(rt.ctx(), false);
     });
 }
 
@@ -1159,7 +1040,7 @@ fn run(
                 return Outcome::Background;
             }
             None => err("eval needs `js`"),
-            Some(js) => cmd_eval(host, &eval::bind(&js, a.node)),
+            Some(js) => cmd_eval(host, &js, a.node),
         },
         Command::Logs(a) => cmd_logs(a.since),
         Command::Net(a) => cmd_net(a.since),
@@ -1296,7 +1177,6 @@ fn run(
         }
         #[cfg(feature = "storages")]
         Command::Storage(a) => cmd_storage(
-            host,
             a.area.as_deref(),
             a.op.as_deref(),
             a.key.as_deref(),
@@ -2628,19 +2508,16 @@ fn style_toggle(args: request::StyleToggle) -> Result<wire::StyleEdit, String> {
     })
 }
 
-fn cmd_eval(host: &mut Host<'_>, src: &str) -> String {
-    evaluate(host, src).map_or_else(err, ok)
-}
-fn evaluate(host: &mut Host<'_>, src: &str) -> Result<wire::Eval, String> {
-    let result = JsRuntime::with(|runtime| eval::evaluate(runtime.ctx(), src));
+fn cmd_eval(host: &mut Host<'_>, src: &str, node: Option<f64>) -> String {
+    let result = JsRuntime::with(|runtime| eval::evaluate(runtime.ctx(), src, node));
     match result {
-        Err(e) => Err(format!("eval helper failed: {e}")),
+        Err(e) => err(format!("eval helper failed: {e}")),
         Ok(text) => {
             if sk_tree::flush_changes() {
                 crate::notify_shell(host.cx);
                 crate::popout::notify_all(host.cx);
             }
-            Ok(json::parse(&text)
+            ok(json::parse(&text)
                 .and_then(|v| serde_json::from_value((&v).into()).ok())
                 .unwrap_or(wire::Eval::Raw(text)))
         }
@@ -3154,7 +3031,6 @@ pub(crate) fn perf_json() -> String {
 
 #[cfg(feature = "storages")]
 fn cmd_storage(
-    host: &mut Host<'_>,
     area: Option<&str>,
     op: Option<&str>,
     key: Option<&str>,
@@ -3179,72 +3055,7 @@ fn cmd_storage(
     ) {
         return result.map_or_else(err, ok);
     }
-    // Isolate storage is owned by its scoped realm binding.
-    let action = match op.unwrap_or("list") {
-        "list" => String::from(
-            "const entries = [];
-             for (let i = 0; i < a.length; i++) {
-                 const k = a.key(i);
-                 entries.push({key: show(k), value: show(a.getItem(k))});
-             }
-             return {area, length: a.length, entries};",
-        ),
-        "set" => {
-            let Some(k) = key else {
-                return err("storage set needs a `key`");
-            };
-            let k = json::quote(k);
-            let v = json::quote(value.unwrap_or(""));
-            format!(
-                "const k = read({k}); a.setItem(k, read({v}));
-                     return {{area, key: show(k), value: show(a.getItem(k))}};"
-            )
-        }
-        "remove" => {
-            let Some(k) = key else {
-                return err("storage remove needs a `key`");
-            };
-            let k = json::quote(k);
-            format!(
-                "const k = read({k}); a.removeItem(k);
-                     return {{area, key: show(k), removed: true}};"
-            )
-        }
-        "clear" => String::from("a.clear(); return {area, cleared: true, length: a.length};"),
-        other => {
-            return err(format!(
-                "unknown storage op {other:?} — use \"list\", \"set\", \"remove\" or \"clear\""
-            ))
-        }
-    };
-    // Escape before eval's JSON result crosses the UTF-8 boundary. Double literal
-    // backslashes only where they could be mistaken for a surrogate escape.
-    let js = format!(
-        r#"(function(a, area) {{
-        if (!a) return null;
-        function show(s) {{
-            return s.replace(/(?<!\\)(\\*)([\ud800-\udfff]|u[dD][89a-fA-F][0-9a-fA-F]{{2}})/gu,
-                (_, slashes, c) => slashes.repeat(2) + (c.length === 1 ? "\\u" + c.charCodeAt(0).toString(16) : c));
-        }}
-        function read(s) {{
-            return s.replace(/(?<!\\)(\\+)u([dD][89a-fA-F][0-9a-fA-F]{{2}})/g,
-                (_, slashes, hex) => "\\".repeat(slashes.length >> 1) +
-                    (slashes.length % 2 ? String.fromCharCode(parseInt(hex, 16)) : "u" + hex));
-        }}
-        {action}
-    }})(globalThis.{global}, {})"#,
-        json::quote(area)
-    );
-    match evaluate(host, &js) {
-        Err(e) => err(e),
-        Ok(wire::Eval::Result { value, .. }) if !value.is_null() => {
-            ok(serde_json::from_value::<wire::Storage>(value)
-                .expect("storage result or arbitrary JSON"))
-        }
-        _ => err(format!(
-            "this host has no `{global}` — it was built without the `storages` feature"
-        )),
-    }
+    storage::scoped(area, global, op.unwrap_or("list"), key, value).map_or_else(err, ok)
 }
 
 /// Scripted answers for waiting dialogs; only under `SK_DIALOGS=scripted` (the devtools never

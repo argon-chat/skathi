@@ -154,3 +154,85 @@ fn surrogate_keys_round_trip() {
         assert_eq!(show(&read(s)), s);
     }
 }
+pub(super) fn scoped(
+    area: &str,
+    global: &str,
+    op: &str,
+    key: Option<&str>,
+    value: Option<&str>,
+) -> Result<Storage, String> {
+    use super::native::Scope;
+    use crate::js::{Result as JsResult, Value};
+    use redjs::webapi::util;
+    JsRuntime::with(|rt| {
+        let js = Scope::new(rt.ctx());
+        let storage = js.get(js.c.global(), global);
+        if js.c.kind(storage) < 8 {
+            return Err(format!(
+                "This host has no {global}. Enable storage and retry."
+            ));
+        }
+        let string = |s: &str| {
+            // SAFETY: the UTF-16 source is copied into the current context.
+            js.keep(Value(unsafe {
+                util::js_string16(js.c.raw(), &read(s).units())
+            }))
+        };
+        let display = |v: Value| {
+            // SAFETY: v is rooted in this scope and the result owns its units.
+            show(
+                &unsafe { util::read_string16(js.c.raw(), v.0) }
+                    .unwrap_or_default()
+                    .into(),
+            )
+        };
+        let area = area.to_owned();
+        let length = || js.get(storage, "length").as_number().unwrap_or_default() as usize;
+        (|| -> JsResult<Storage> {
+            Ok(match op {
+                "list" => {
+                    let mut entries = vec![];
+                    for i in 0..length() {
+                        let k = js.call(storage, "key", &[Value::number(i as f64)])?;
+                        entries.push(StorageEntry {
+                            key: display(k),
+                            value: display(js.call(storage, "getItem", &[k])?),
+                        });
+                    }
+                    Storage::List {
+                        area,
+                        length: entries.len(),
+                        entries,
+                    }
+                }
+                "clear" => {
+                    js.call(storage, "clear", &[])?;
+                    Storage::Cleared {
+                        area,
+                        cleared: true,
+                        length: length(),
+                    }
+                }
+                "set" => {
+                    let k = string(key.unwrap_or_default());
+                    js.call(storage, "setItem", &[k, string(value.unwrap_or_default())])?;
+                    Storage::Set {
+                        area,
+                        key: display(k),
+                        value: display(js.call(storage, "getItem", &[k])?),
+                    }
+                }
+                _ => {
+                    let k = string(key.unwrap_or_default());
+                    js.call(storage, "removeItem", &[k])?;
+                    Storage::Removed {
+                        area,
+                        key: display(k),
+                        removed: true,
+                    }
+                }
+            })
+        })()
+        .map_err(|e| js.error(e))
+    })
+}

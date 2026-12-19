@@ -148,6 +148,20 @@ fn control_actions_use_focused_fields_and_current_selection() {
             v.key("escape", w, cx);
             assert!(v.tools.net.search.is_empty());
             v.tools.data.insert("trace".into(), json!({"sessionId":2}));
+            let page = json!({"cmd":"trace","op":"frames"});
+            v.tool_reply(
+                &page,
+                &Ok(json!({"sessionId":2,"offset":0,"frames":[{"id":7,"marks":["Probe"]}]})),
+            );
+            v.tool_reply(
+                &page,
+                &Ok(json!({"sessionId":2,"offset":1,"frames":[{"id":8}]})),
+            );
+            assert_eq!(
+                v.tools.get("frames")["frames"][0]["marks"],
+                json!(["Probe"])
+            );
+            assert_eq!(v.tools.get("frames")["frames"][1]["id"], 8);
             v.tools.frame = Some(7);
             let request = json!({"cmd":"trace","op":"frame","frameId":7});
             v.tool_reply(

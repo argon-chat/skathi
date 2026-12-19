@@ -366,6 +366,19 @@ impl Inspector {
                     }
                     "frames" => {
                         self.timeline.merge(&data);
+                        let offset = count(&data["offset"]) as usize;
+                        if offset > 0
+                            && let Some(prev) = self.tools.data.get_mut("frames")
+                            && prev["sessionId"] == data["sessionId"]
+                            && let Some(first) = prev["frames"].as_array_mut()
+                            && first.len() >= offset
+                            && let Some(page) = data["frames"].as_array_mut()
+                        {
+                            first.truncate(offset);
+                            first.append(page);
+                            *page = std::mem::take(first);
+                            data["offset"] = 0.into();
+                        }
                         if let Some(next) = data["nextOffset"].as_u64() {
                             self.send_tool(frame_page(next));
                         }
