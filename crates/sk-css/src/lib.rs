@@ -2985,6 +2985,41 @@ impl Engine {
                 matched[*i] = rule;
             }
         }
+        let disabled = node.disabled_declarations();
+        let mut edits = Vec::new();
+        if !disabled.is_empty() {
+            for (i, rule) in matched.iter().enumerate() {
+                if !disabled.iter().any(|&(order, _)| order == rule.order) {
+                    continue;
+                }
+                let Some(decls) = &rule.decls else { continue };
+                let mut body = String::new();
+                for (j, (name, value, important)) in decls.iter().enumerate() {
+                    if disabled.contains(&(rule.order, j)) {
+                        continue;
+                    }
+                    body.push_str(name);
+                    body.push(':');
+                    body.push_str(value);
+                    if *important {
+                        body.push_str(" !important");
+                    }
+                    body.push(';');
+                }
+                if let Ok(block) = lightningcss::declaration::DeclarationBlock::parse_string(
+                    &body,
+                    Default::default(),
+                ) {
+                    let mut edited = (*rule).clone();
+                    edited.has_important = !block.important_declarations.is_empty();
+                    edited.set_declarations(&mapper::convert_block(&block));
+                    edits.push((i, edited));
+                }
+            }
+            for (i, rule) in &edits {
+                matched[*i] = rule;
+            }
+        }
         let t1 = probe.then(std::time::Instant::now);
 
         let uses_siblings = (inline.is_some()
@@ -2998,6 +3033,7 @@ impl Engine {
             siblings::Scope::enter(index, count)
         });
         let share_key = (self.share
+            && edits.is_empty()
             && !uses_siblings
             && !starting
             && !has_starting

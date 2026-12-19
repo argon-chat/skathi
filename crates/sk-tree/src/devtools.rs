@@ -586,3 +586,128 @@ mod tests {
 pub fn gpu_canvas_presentation_stats() -> (u64, u64) {
     crate::render::canvas::native_stats()
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Created(u32),
+    Inserted {
+        id: u32,
+        parent: u32,
+        index: usize,
+        old_parent: u32,
+    },
+    Removed {
+        id: u32,
+        parent: u32,
+    },
+    Props(u32),
+    Classes(u32),
+    Text(u32),
+    Restyled,
+}
+
+#[derive(Default)]
+pub(crate) struct ChangeLog {
+    pending: Vec<Change>,
+    committed: Option<(u64, Vec<Change>)>,
+    overflow: bool,
+}
+
+impl ChangeLog {
+    pub fn push(&mut self, change: Change) {
+        if self.pending.len() >= 4096 {
+            self.overflow = true;
+        } else {
+            self.pending.push(change);
+        }
+    }
+
+    pub fn commit(&mut self, seq: u64) {
+        // A second flush can reuse ids before the first diff is serialized.
+        self.overflow |= self.committed.is_some();
+        self.committed = Some((seq, std::mem::take(&mut self.pending)));
+    }
+
+    pub fn take(&mut self, seq: u64) -> Option<Vec<Change>> {
+        let (revision, changes) = self.committed.take()?;
+        (!std::mem::take(&mut self.overflow) && seq == revision).then_some(changes)
+    }
+}
+
+pub fn changes(subscribed: bool, seq: u64) -> Option<Vec<Change>> {
+    tree::with_tree(|t| {
+        if !subscribed {
+            t.changes = None;
+            return None;
+        }
+        t.changes.get_or_insert_with(Default::default).take(seq)
+    })
+}
+
+pub fn position(id: u32) -> Option<(u32, usize, usize)> {
+    tree::read_tree(|t| {
+        let parent = t.node(id)?.parent;
+        let index = t.node(parent)?.children.iter().position(|&n| n == id)?;
+        let mut depth = 1;
+        let mut cur = parent;
+        while cur != t.root {
+            cur = t.node(cur)?.parent;
+            depth += 1;
+            if depth > 4096 {
+                return None;
+            }
+        }
+        Some((parent, index, depth))
+    })
+}
+
+pub fn toggle(id: u32, order: u32, index: usize) -> bool {
+    tree::with_tree(|t| {
+        let disabled = t.disabled.entry(id).or_default();
+        let enabled = if let Some(pos) = disabled.iter().position(|&key| key == (order, index)) {
+            disabled.swap_remove(pos);
+            true
+        } else {
+            disabled.push((order, index));
+            false
+        };
+        if disabled.is_empty() {
+            t.disabled.remove(&id);
+        }
+        t.mark_dirty();
+        t.touch(id);
+        enabled
+    })
+}
+
+pub fn disabled(id: u32, order: u32, index: usize) -> bool {
+    tree::read_tree(|t| {
+        t.disabled
+            .get(&id)
+            .is_some_and(|items| items.contains(&(order, index)))
+    })
+}
+
+pub fn install_lookup(rt: &sk_runtime::JsRuntime) {
+    sk_runtime::host_fn!(fn lookup(g, args) {
+        let id = args.arg(0).as_number().unwrap_or_default() as u32;
+        // SAFETY: the lookup checks its owning runtime against this live context.
+        unsafe { crate::native_dom::node_by_id(g,id) }
+    });
+    rt.register("__sk_devtools_node", 1, lookup as *const _);
+}
+
+#[test]
+fn log_overflow_and_sequence_gaps_require_a_base() {
+    let mut log = ChangeLog::default();
+    for _ in 0..4097 {
+        log.push(Change::Text(2));
+    }
+    log.commit(10);
+    assert!(log.take(10).is_none());
+    log.commit(11);
+    assert!(log.take(12).is_none());
+    log.push(Change::Restyled);
+    log.commit(13);
+    assert_eq!(log.take(13), Some(vec![Change::Restyled]));
+}

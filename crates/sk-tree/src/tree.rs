@@ -1,6 +1,7 @@
 //! The retained tree: a slab of nodes keyed by dense `u32` ids (0 = none), mutated only from the VM
 //! thread via the `__sk_*` host functions.
 
+use crate::devtools::Change;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -386,6 +387,8 @@ pub struct TreeMem {
 
 #[derive(Default)]
 pub struct Tree {
+    pub(crate) changes: Option<Box<crate::devtools::ChangeLog>>,
+    pub(crate) disabled: HashMap<u32, Vec<(u32, usize)>>,
     nodes: Vec<Option<Node>>,
     pub(crate) details: crate::details::Details,
     pub(crate) validation: crate::validation::Observed,
@@ -471,6 +474,12 @@ pub(crate) fn dispatcher() -> u64 {
 }
 
 impl Tree {
+    fn record(&mut self, change: Change) {
+        if let Some(log) = self.changes.as_mut() {
+            log.push(change);
+        }
+    }
+
     fn new() -> Self {
         Tree {
             nodes: vec![None],
@@ -719,6 +728,7 @@ impl Tree {
             computed: None,
             motion_attached: false,
         });
+        self.record(Change::Created(id));
         self.mark_restyle(id);
         id
     }
@@ -754,6 +764,7 @@ impl Tree {
             let flips = n.kind == Kind::Text && n.text.is_empty() != text.is_empty();
             let mut parent = n.parent;
             n.text = text;
+            self.record(Change::Text(id));
             self.dirty = true;
             self.mark_restyle(id);
             if flips {
@@ -782,8 +793,10 @@ impl Tree {
         self.sibling_positions.get_mut().remove(&id);
         for c in children {
             crate::validation::subtree_changed(self, c, id);
+            self.record(Change::Removed { id: c, parent: id });
             self.free_subtree(c);
         }
+        self.record(Change::Text(id));
         if let Some(n) = self.node_mut(id) {
             n.text = text;
         }
@@ -816,6 +829,9 @@ impl Tree {
         let was_bare = self.bare_if_asked(parent);
         // An element with inline text gaining a real child: the inline text is stale
         // (setElementText always precedes), so drop it.
+        if self.changes.is_some() && self.node(parent).is_some_and(|p| !p.text.is_empty()) {
+            self.record(Change::Text(parent));
+        }
         let idx = {
             let Some(p) = self.node_mut(parent) else {
                 return;
@@ -832,6 +848,12 @@ impl Tree {
         if let Some(c) = self.node_mut(child) {
             c.parent = parent;
         }
+        self.record(Change::Inserted {
+            id: child,
+            parent,
+            index: idx,
+            old_parent,
+        });
         self.mark_restyle(child);
         if self
             .node(child)
@@ -882,6 +904,7 @@ impl Tree {
         let element = self.node(id).is_some_and(|node| node.kind == Kind::Element);
         let was_bare = self.bare_if_asked(parent);
         let at = self.detach(id);
+        self.record(Change::Removed { id, parent });
         self.free_subtree(id);
         if parent != 0 {
             self.child_list_changed(parent, at, false, was_bare);
@@ -1026,6 +1049,7 @@ impl Tree {
         if self.root == id {
             self.root = 0;
         }
+        self.disabled.remove(&id);
         self.freed.push(id);
     }
 
@@ -1181,6 +1205,7 @@ impl Tree {
                     }
                 }
             }
+            self.record(Change::Props(id));
             self.dirty = true;
             self.mark_own_inputs(id, reach);
             self.touch_mutated(id, false);
@@ -1246,6 +1271,7 @@ impl Tree {
             };
             n.classes = next;
             n.class_attr = classes.to_string();
+            self.record(Change::Classes(id));
             self.dirty = true;
             self.mark_own_inputs(id, reach);
             self.touch_mutated(id, false);
@@ -1432,6 +1458,7 @@ impl Tree {
     }
 
     pub fn mark_dirty(&mut self) {
+        self.record(Change::Restyled);
         self.dirty = true;
         self.dirty_all = true;
     }
@@ -3719,6 +3746,9 @@ impl<'t> sk_css::MatchDom for NodeRef<'t> {
             sk_css::Interaction::Active => crate::live_state::active_holds(self.tree, self.id),
             _ => crate::live_state::focus_holds(self.tree, self.id, state),
         }
+    }
+    fn disabled_declarations(&self) -> &[(u32, usize)] {
+        self.tree.disabled.get(&self.id).map_or(&[], Vec::as_slice)
     }
     fn key(&self) -> u64 {
         self.id as u64
@@ -6334,5 +6364,68 @@ mod tests {
             widths(),
             vec![Some(gpui::px(8.0).into()), Some(gpui::px(8.0).into())]
         );
+    }
+}
+
+#[cfg(test)]
+mod changes_tests {
+    use super::*;
+    #[test]
+    fn mutators_are_logged_until_the_commit_releases_ids() {
+        let mut t = Tree::new();
+        let root = t.create_root();
+        assert!(t.changes.is_none());
+        t.changes = Some(Box::default());
+        let name = t.intern("div");
+        let el = t.create_element(name);
+        let id = t.create_text();
+        let anchor = t.create_anchor();
+        t.insert(el, root, 0);
+        t.insert(id, el, 0);
+        t.set_text(id, "hello".into());
+        t.set_class(el, "a");
+        t.set_prop(el, name, Some("value".into()));
+        t.insert(id, root, el);
+        t.remove(id);
+        t.mark_dirty();
+        let log = t.changes.as_mut().unwrap();
+        log.commit(5);
+        assert_eq!(
+            log.take(5).unwrap(),
+            vec![
+                Change::Created(el),
+                Change::Created(id),
+                Change::Created(anchor),
+                Change::Inserted {
+                    id: el,
+                    parent: root,
+                    index: 0,
+                    old_parent: 0
+                },
+                Change::Inserted {
+                    id,
+                    parent: el,
+                    index: 0,
+                    old_parent: 0
+                },
+                Change::Text(id),
+                Change::Classes(el),
+                Change::Props(el),
+                Change::Inserted {
+                    id,
+                    parent: root,
+                    index: 0,
+                    old_parent: el
+                },
+                Change::Removed { id, parent: root },
+                Change::Restyled
+            ]
+        );
+        t.release_freed();
+        assert_eq!(t.create_anchor(), id);
+        let log = t.changes.as_mut().unwrap();
+        log.commit(6);
+        log.commit(7);
+        assert!(log.take(7).is_none());
     }
 }

@@ -1,13 +1,9 @@
-//! Programmatic control of a running dev host over a local TCP port.
-//!
-//! The listener thread never touches JSC, gpui or the retained tree: it queues `(request, reply
-//! channel)` and blocks. [`pump`] runs on the gpui main thread inside the frame pump's commit
-//! publication and executes one command per frame, so every command sees a committed tree.
-//!
-//! Discovery is `<dist>/devtools.json` (`{port, pid, token}`) via [`crate::slot`]. The same port
-//! also answers HTTP/1.1 (`POST /`, one command per connection) so JS can reach it with `fetch()`.
+//! Local DevTools commands and subscriptions.
 
 mod allocations;
+mod connection;
+mod diff;
+pub(crate) mod discovery;
 mod effects;
 mod eval;
 mod indexeddb;
@@ -27,6 +23,8 @@ mod mem_fold;
 mod net;
 mod picker;
 mod screenshot;
+#[cfg(feature = "storages")]
+mod storage;
 pub(crate) mod trace;
 pub mod ws;
 
@@ -34,11 +32,12 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use connection::Destination;
 use gpui::{App, Window};
-use sk_runtime::{with_commit, JsRuntime};
+use sk_runtime::JsRuntime;
 
 use crate::json::{self, Json};
 use sk_devtools_proto::{self as proto, reply as wire, request, Command, Reply, Request};
@@ -50,7 +49,7 @@ struct Job {
     generation: u64,
     connection: std::sync::Weak<()>,
     req: Result<Request, String>,
-    reply: Sender<String>,
+    reply: Destination,
 }
 
 static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
@@ -196,6 +195,7 @@ fn start_listener() {
         ("port", Json::n(f64::from(port))),
         ("pid", Json::n(std::process::id() as f64)),
         ("token", Json::s(&token)),
+        ("role", Json::s(discovery::role())),
     ]);
     if let Err(e) = std::fs::write(&path, format!("{}\n", doc.to_json())) {
         eprintln!(
@@ -205,6 +205,7 @@ fn start_listener() {
         return;
     }
     PORT.store(port, Ordering::SeqCst);
+    discovery::publish();
     let generation = ACCEPT_GEN.load(Ordering::SeqCst);
     eprintln!(
         "[devtools] listening on 127.0.0.1:{port} — {} (pid {})",
@@ -231,10 +232,12 @@ fn stop_listener() {
     // A blank token never matches (`handle_request` refuses an empty one).
     TOKEN.lock().unwrap().clear();
     ws::close_all();
+    discovery::remove();
     let path = crate::slot::path("devtools.json");
     let _ = std::fs::remove_file(&path);
-    // Blocked clients get a disconnected channel rather than the 60 s timeout.
-    QUEUE.lock().unwrap().clear();
+    for job in QUEUE.lock().unwrap().drain(..) {
+        job.reply.send(err("the app revoked this devtools session"));
+    }
     if port != 0 {
         ACCEPT_GEN.fetch_add(1, Ordering::SeqCst);
         let _ = TcpStream::connect_timeout(
@@ -408,98 +411,6 @@ impl sk_runtime::app_devtools::DevtoolsHost for AppDevtools {
     }
 }
 
-fn read_target(dir: &std::path::Path) -> Option<Json> {
-    let text = std::fs::read_to_string(dir.join("devtools.json")).ok()?;
-    let doc = json::parse(&text)?;
-    let port = doc.get("port").and_then(Json::as_f64)? as u16;
-    let token = doc.get("token").and_then(Json::as_str)?.to_string();
-    let pid = doc.get("pid").and_then(Json::as_f64).unwrap_or(0.0);
-    let alive = TcpStream::connect_timeout(
-        &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
-        std::time::Duration::from_millis(150),
-    )
-    .is_ok();
-    Some(Json::obj(vec![
-        (
-            "slot",
-            Json::s(dir.file_name().map_or_else(
-                || dir.display().to_string(),
-                |n| n.to_string_lossy().to_string(),
-            )),
-        ),
-        ("dir", Json::s(dir.display().to_string())),
-        ("port", Json::n(f64::from(port))),
-        ("pid", Json::n(pid)),
-        ("token", Json::s(token)),
-        ("alive", Json::Bool(alive)),
-        ("self", Json::Bool(pid as u32 == std::process::id())),
-    ]))
-}
-
-/// Where handshakes may live: beside our own dist, the e2e slot pool, and each packaged app's
-/// instance directories (see `crate::slot`).
-fn scan_roots() -> Vec<std::path::PathBuf> {
-    let mut roots = Vec::new();
-    let own = crate::slot::path("devtools.json");
-    if let Some(parent) = own.parent().and_then(|d| d.parent()) {
-        roots.push(parent.to_path_buf());
-        if let Some(packages) = parent.parent() {
-            roots.push(packages.join("test").join(".sk-test").join("slots"));
-        }
-    }
-    if let Ok(apps) = std::fs::read_dir(crate::slot::apps_root()) {
-        for app in apps.flatten() {
-            let path = app.path();
-            if path.is_dir() && !roots.contains(&path) {
-                roots.push(path);
-            }
-        }
-    }
-    roots
-}
-
-fn collect_targets_json() -> String {
-    let preferred = crate::inspector::mode()
-        .and_then(|m| m.target.clone())
-        .or_else(|| std::env::var("SK_DEVTOOLS_TARGET").ok())
-        .unwrap_or_default();
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if !preferred.is_empty() {
-        dirs.push(std::path::PathBuf::from(&preferred));
-    }
-    for root in scan_roots() {
-        let Ok(entries) = std::fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() && path.join("devtools.json").is_file() && !dirs.contains(&path) {
-                dirs.push(path);
-            }
-        }
-    }
-    let targets: Vec<Json> = dirs.iter().filter_map(|d| read_target(d)).collect();
-    Json::obj(vec![
-        (
-            "preferred",
-            if preferred.is_empty() {
-                Json::Null
-            } else {
-                Json::s(preferred)
-            },
-        ),
-        (
-            "self",
-            Json::obj(vec![
-                ("pid", Json::n(std::process::id() as f64)),
-                ("dir", Json::s(crate::slot::dir().display().to_string())),
-            ]),
-        ),
-        ("targets", Json::arr(targets)),
-    ])
-    .to_json()
-}
-
 #[derive(Default)]
 struct TargetScan {
     running: bool,
@@ -546,7 +457,7 @@ fn targets_json() -> String {
     static DISCOVERY: OnceLock<TargetDiscovery> = OnceLock::new();
     match DISCOVERY
         .get_or_init(TargetDiscovery::default)
-        .poll(collect_targets_json)
+        .poll(discovery::collect_targets_json)
     {
         Ok(Some(result)) => result,
         Ok(None) => "{\"pending\":true}".into(),
@@ -583,6 +494,7 @@ sk_runtime::raw_host_fn! { fn sk_trace_callback_end(_g, cf) { unsafe {
 /// Call before the app bundle boots. Unconditional so `appDevtools` can answer while devtools are
 /// off; the JS tees are not (see [`install_tees_once`]).
 pub fn install(rt: &JsRuntime) {
+    sk_tree::devtools::install_lookup(rt);
     rt.register(
         "__sk_trace_callback_begin",
         1,
@@ -732,7 +644,7 @@ fn serve(stream: TcpStream) {
     let Ok(write_half) = stream.try_clone() else {
         return;
     };
-    let mut out = write_half;
+    let out = write_half;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -742,71 +654,109 @@ fn serve(stream: TcpStream) {
         serve_http(&line, reader, out);
         return;
     }
-    let connection = Arc::new(());
-    loop {
-        if !line.trim().is_empty() {
-            let response = handle_request(&line, Arc::downgrade(&connection));
-            if out.write_all(response.as_bytes()).is_err() || out.write_all(b"\n").is_err() {
-                return;
-            }
-            let _ = out.flush();
-        }
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-    }
+    connection::serve(reader, out, line);
 }
 
 fn parse_request(req: &Json) -> Result<Request, String> {
-    serde_json::from_value(req.into()).map_err(|_| match req.get("cmd").and_then(Json::as_str) {
-        None | Some("") => "no `cmd` in the request".to_owned(),
-        Some(cmd) => format!("unknown command `{cmd}`"),
-    })
+    let request: Request = serde_json::from_value(req.into()).map_err(|_| {
+        match req.get("cmd").and_then(Json::as_str) {
+            None | Some("") => "no `cmd` in the request".to_owned(),
+            Some(cmd) => format!("unknown command `{cmd}`"),
+        }
+    })?;
+    match &request.command {
+        Command::Query(a) if a.selector.is_none() => Err("query needs a `selector`".into()),
+        Command::NetDetail(a) if a.seq.is_none() => {
+            Err("net_detail needs a `seq` — a row's `seq` from `net`".into())
+        }
+        Command::Storage(a) if a.key.is_none() && a.op.as_deref() == Some("set") => {
+            Err("storage set needs a `key`".into())
+        }
+        _ => Ok(request),
+    }
 }
 
-/// One request line of JSON to one reply line. The token check lives here so both framings
-/// share it.
-fn handle_request(line: &str, connection: std::sync::Weak<()>) -> String {
-    match json::parse(line) {
-        None => err("request is not valid JSON"),
-        Some(req) => {
-            let generation = ACCEPT_GEN.load(Ordering::SeqCst);
-            // A blank token never matches, so a request on a socket accepted just before
-            // `disable()` is refused.
-            let want = TOKEN.lock().unwrap().clone();
-            let ok_token = !want.is_empty()
-                && req
-                    .get("token")
-                    .and_then(Json::as_str)
-                    .is_some_and(|t| t == want);
-            if !ok_token {
-                err("bad or missing token — read it from <dist>/devtools.json")
-            } else {
-                // Read-only inspection and aggregation own no JSC/Window values; keep them off the
-                // UI frame pump.
-                let parsed = parse_request(&req);
-                match parsed.as_ref().map(|r| &r.command) {
-                    Ok(Command::IndexedDb(args)) => indexeddb::command(args).map_or_else(err, ok),
-                    Ok(Command::Allocations(args)) => {
-                        let result = allocations::command_authenticated(args, generation);
-                        if result.is_ok() && args.op.as_deref() == Some("start") {
-                            if let Some(ms) = args.lease_ms {
-                                leases::arm(ms as u64);
-                            }
-                        }
-                        result.map_or_else(err, ok)
-                    }
-                    Ok(Command::CaptureHeartbeat(_)) => {
-                        leases::refresh();
-                        ok(wire::Heartbeat { renewed: true })
-                    }
-                    _ => submit(parsed, generation, connection),
-                }
-            }
+fn authenticate(req: Option<Json>) -> Result<Json, &'static str> {
+    let req = req.ok_or("request is not valid JSON")?;
+    let token = TOKEN.lock().unwrap();
+    if token.is_empty() || req.get("token").and_then(Json::as_str) != Some(token.as_str()) {
+        return Err("bad or missing token — read it from <dist>/devtools.json");
+    }
+    Ok(req)
+}
+
+fn handle_request(line: &str) -> String {
+    let generation = ACCEPT_GEN.load(Ordering::SeqCst);
+    let req = match authenticate(json::parse(line)) {
+        Err(msg) => return err(msg),
+        Ok(req) => req,
+    };
+    let (tx, rx) = mpsc::channel();
+    let connection = Arc::new(());
+    dispatch(
+        req,
+        generation,
+        Arc::downgrade(&connection),
+        Destination::Http(tx),
+    );
+    let result = rx.recv_timeout(REPLY_TIMEOUT);
+    drop(connection);
+    signal_reads();
+    match result {
+        Ok(reply) => reply,
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            err("the app disabled its devtools while this command was queued")
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            err("the app did not run a queued command within 60s")
         }
     }
+}
+
+fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: Destination) {
+    let parsed = parse_request(&req);
+    let text = match parsed.as_ref().map(|r| &r.command) {
+        Ok(Command::IndexedDb(args)) => indexeddb::command(args).map_or_else(err, ok),
+        Ok(Command::Allocations(args)) => {
+            let result = allocations::command_authenticated(args, generation);
+            if result.is_ok() && args.op.as_deref() == Some("start") {
+                if let Some(ms) = args.lease_ms {
+                    leases::arm(ms as u64);
+                }
+            }
+            result.map_or_else(err, ok)
+        }
+        Ok(Command::CaptureHeartbeat(_)) => {
+            leases::refresh();
+            ok(wire::Heartbeat { renewed: true })
+        }
+        _ => {
+            let mut queue = QUEUE.lock().unwrap();
+            if !enabled() || generation != ACCEPT_GEN.load(Ordering::SeqCst) {
+                reply.send(err("the app revoked this devtools session"));
+                return;
+            }
+            let job = Job {
+                generation,
+                connection,
+                req: parsed,
+                reply,
+            };
+            let first = queue.is_empty();
+            let read = job.read();
+            queue.push_back(job);
+            drop(queue);
+            if first {
+                if read {
+                    signal_reads();
+                } else {
+                    sk_runtime::frames::wake();
+                }
+            }
+            return;
+        }
+    };
+    reply.send(text);
 }
 
 const MAX_HTTP_BODY: usize = 4 << 20;
@@ -888,7 +838,7 @@ fn serve_http(request_line: &str, mut reader: BufReader<TcpStream>, mut out: Tcp
             }
             match String::from_utf8(body) {
                 Err(_) => reply("400 Bad Request", err("the request body is not UTF-8")),
-                Ok(text) => reply("200 OK", handle_request(&text, std::sync::Weak::new())),
+                Ok(text) => reply("200 OK", handle_request(&text)),
             }
         }
         _ => reply(
@@ -919,40 +869,6 @@ fn http_reply(out: &mut TcpStream, status: &str, body: &str) {
     let _ = out.flush();
 }
 
-fn submit(
-    req: Result<Request, String>,
-    generation: u64,
-    connection: std::sync::Weak<()>,
-) -> String {
-    let (tx, rx): (Sender<String>, Receiver<String>) = mpsc::channel();
-    {
-        let mut queue = QUEUE.lock().unwrap();
-        if !enabled() || generation != ACCEPT_GEN.load(Ordering::SeqCst) {
-            return err("the app revoked this devtools session");
-        }
-        queue.push_back(Job {
-            generation,
-            connection,
-            req,
-            reply: tx,
-        });
-    }
-    sk_runtime::frames::wake();
-    match rx.recv_timeout(REPLY_TIMEOUT) {
-        Ok(reply) => reply,
-        // Disconnected means `stop_listener` cleared the queue (`appDevtools.disable()`), which
-        // is a different diagnosis from a wedged app.
-        Err(mpsc::RecvTimeoutError::Disconnected) => err(
-            "the app disabled its devtools while this command was queued \
-             (appDevtools.disable()) — the listener is closed",
-        ),
-        Err(mpsc::RecvTimeoutError::Timeout) => err(
-            "the app's frame pump did not run a queued command within 60s — the main thread is \
-             wedged (a modal drag loop, a blocked JS call, or a caught native panic)",
-        ),
-    }
-}
-
 fn err(msg: impl Into<String>) -> String {
     proto::to_wire(&Reply::<()>::Error {
         ok: false,
@@ -976,35 +892,182 @@ struct Pending {
     node: u32,
     text: Option<String>,
     keys: Vec<String>,
-    reply: Sender<String>,
+    reply: Destination,
     waited: u32,
-    /// The command's `window` argument; `TARGET_WINDOW` is reset by the time this resumes.
-    /// `None` = the primary window.
     window: Option<u64>,
 }
 
 /// Frames to wait for focus before giving up (~0.5 s at 60 fps).
 const PENDING_MAX_FRAMES: u32 = 30;
 
-/// A command is queued or parked: keeps the frame clock at display rate.
-pub fn busy() -> bool {
-    PENDING.with(|p| p.borrow().is_some()) || !QUEUE.lock().unwrap().is_empty()
+impl Job {
+    fn read(&self) -> bool {
+        self.req
+            .as_ref()
+            .map_or(true, |r| r.command.schedule() != request::Schedule::Pump)
+    }
 }
 
-/// Runs one command per frame. Call inside the commit publication so `with_commit` resolves.
-pub fn pump() {
+static READS: Mutex<Option<futures::channel::mpsc::Sender<()>>> = Mutex::new(None);
+thread_local! {
+    static NEXT_WAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn signal_reads() {
+    if let Some(tx) = READS.lock().unwrap().as_mut() {
+        let _ = tx.try_send(());
+    }
+}
+
+pub fn install_reader(cx: &mut App) {
+    use futures::StreamExt;
+    use std::time::{Duration, Instant};
+    let (tx, mut rx) = futures::channel::mpsc::channel(1);
+    *READS.lock().unwrap() = Some(tx);
+    signal_reads();
+    cx.spawn(async move |cx| {
+        let mut frame = 0;
+        let mut start = Instant::now();
+        let mut spent = Duration::ZERO;
+        while rx.next().await.is_some() {
+            loop {
+                let current = crate::FRAME_NO.get();
+                let period = Duration::from_secs_f32(
+                    crate::window::frame_budget_ms()
+                        .unwrap_or(16.67)
+                        .clamp(1., 100.)
+                        / 1000.,
+                );
+                if frame != current || start.elapsed() >= period {
+                    frame = current;
+                    start = Instant::now();
+                    spent = Duration::ZERO;
+                }
+                if spent >= Duration::from_millis(4) {
+                    cx.background_executor()
+                        .timer(period.saturating_sub(start.elapsed()))
+                        .await;
+                    continue;
+                }
+                let before = Instant::now();
+                let more = cx.update(|cx| {
+                    let Some(handle) = crate::MAIN_WINDOW.get() else {
+                        return false;
+                    };
+                    if sk_runtime::bridge::poisoned() || sk_runtime::with_app(|_| ()).is_some() {
+                        return false;
+                    }
+                    handle
+                        .update(cx, |_, window, cx| read_next(window, cx))
+                        .unwrap_or(false)
+                });
+                spent += before.elapsed();
+                if !more {
+                    break;
+                }
+                let mut yielded = false;
+                std::future::poll_fn(|w| {
+                    if yielded {
+                        return std::task::Poll::Ready(());
+                    }
+                    yielded = true;
+                    w.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                })
+                .await;
+            }
+        }
+    })
+    .detach();
+}
+
+fn read_next(window: &mut Window, cx: &mut App) -> bool {
+    let mut host = Host {
+        window,
+        cx,
+        target: None,
+    };
+    clear_expired(&mut host);
+    if NEXT_WAVE.get() {
+        return false;
+    }
+    let job = {
+        let mut queue = QUEUE.lock().unwrap();
+        if queue.front().is_some_and(|job| !job.read()) {
+            drop(queue);
+            sk_runtime::frames::wake();
+            return false;
+        }
+        queue.pop_front()
+    };
+    if let Some(job) = job {
+        if sk_tree::layout_owed() {
+            sk_runtime::with_published(
+                host.window,
+                host.cx,
+                sk_runtime::Phase::Commit,
+                sk_tree::sync_layout,
+            );
+        }
+        execute(&mut host, job);
+    }
+    ws::windows(&mut host);
+    ws::broadcast_frame();
+    !QUEUE.lock().unwrap().is_empty()
+}
+
+fn clear_expired(host: &mut Host<'_>) {
+    let mut slot = HIGHLIGHT.lock().unwrap();
+    if slot.as_ref().is_some_and(Highlight::expired) {
+        let window = slot.take().unwrap().window;
+        drop(slot);
+        host.target = window;
+        host.target(|w, _| w.refresh());
+        host.target = None;
+    } else if let Some(until) = slot.as_ref().and_then(|h| h.until) {
+        sk_runtime::frames::wake_at(until);
+    }
+}
+
+pub fn busy() -> bool {
+    NEXT_WAVE.get() || QUEUE.lock().unwrap().front().is_some_and(|job| !job.read())
+}
+
+pub fn pump(window: &mut Window, cx: &mut App) {
     if leases::expired() {
         let _ = trace::recording_stop();
         allocations::stop_recording();
     }
-    let resumed = PENDING.with(|p| p.borrow_mut().take()).map(resume_pending);
-    if let Some(still_pending) = resumed {
-        PENDING.with(|p| *p.borrow_mut() = still_pending);
+    let mut host = Host {
+        window,
+        cx,
+        target: None,
+    };
+    clear_expired(&mut host);
+    ws::windows(&mut host);
+    if let Some(p) = PENDING.with(|p| p.borrow_mut().take()) {
+        let pending = resume_pending(&mut host, p);
+        PENDING.with(|p| *p.borrow_mut() = pending);
+        sk_runtime::frames::wake_at(std::time::Instant::now());
         return;
     }
-    let Some(job) = QUEUE.lock().unwrap().pop_front() else {
+    NEXT_WAVE.set(false);
+    let mut queue = QUEUE.lock().unwrap();
+    let Some(job) = queue.front() else { return };
+    if job.read() {
+        drop(queue);
+        signal_reads();
         return;
-    };
+    }
+    let job = queue.pop_front().unwrap();
+    drop(queue);
+    // Input and JS can queue microtasks. The following read belongs to the next wave.
+    NEXT_WAVE.set(true);
+    sk_runtime::frames::wake_at(std::time::Instant::now());
+    execute(&mut host, job);
+}
+
+fn execute(host: &mut Host<'_>, job: Job) {
     let Job {
         generation,
         connection,
@@ -1012,18 +1075,17 @@ pub fn pump() {
         reply,
     } = job;
     if !enabled() || generation != ACCEPT_GEN.load(Ordering::SeqCst) {
-        let _ = reply.send(err("the app revoked this devtools session"));
+        reply.send(err("the app revoked this devtools session"));
         return;
     }
     let response = match req {
-        Ok(req) => run(req, &reply, generation, connection),
+        Ok(req) => run(host, req, &reply, generation, connection),
         Err(message) => Outcome::Done(err(message)),
     };
-    TARGET_WINDOW.with(|c| c.set(None));
     match response {
         Outcome::Background => {}
         Outcome::Done(text) => {
-            let _ = reply.send(text);
+            reply.send(text);
         }
         Outcome::Parked(mut pending) => {
             pending.generation = generation;
@@ -1038,73 +1100,77 @@ enum Outcome {
     Parked(Pending),
 }
 
-fn resume_pending(mut p: Pending) -> Option<Pending> {
+fn resume_pending(host: &mut Host<'_>, mut p: Pending) -> Option<Pending> {
     if !enabled() || p.generation != ACCEPT_GEN.load(Ordering::SeqCst) {
-        let _ = p.reply.send(err("the app revoked this devtools session"));
+        p.reply.send(err("the app revoked this devtools session"));
         return None;
     }
-    // Re-publish the command's window for the resume: focus and keystrokes are per window.
-    let _scope = TargetScope::new(p.window);
-    let focused = with_node_window(p.node, |window, cx| {
-        sk_tree::devtools::is_focused(p.node, window, cx)
-    })
-    .unwrap_or(false);
+    host.target = p.window;
+    let focused = host
+        .node(p.node, |window, cx| {
+            sk_tree::devtools::is_focused(p.node, window, cx)
+        })
+        .unwrap_or(false);
     if !focused {
         p.waited += 1;
         if p.waited < PENDING_MAX_FRAMES {
             return Some(p);
         }
-        let _ = p.reply.send(err(format!(
+        p.reply.send(err(format!(
             "node {} never took focus within {PENDING_MAX_FRAMES} frames — is it disabled, or \
              detached from the painted tree?",
             p.node
         )));
         return None;
     }
-    let reply = with_node_window(p.node, |window, cx| {
-        let mut delivered = 0usize;
-        if let Some(text) = &p.text {
-            for ch in text.chars() {
-                if !type_char(ch, window, cx) {
-                    break;
-                }
-                delivered += 1;
-            }
-        }
-        for k in &p.keys {
-            match parse_keystroke(k) {
-                Ok(ks) => {
-                    send_keystroke(ks, window, cx);
+    let reply = host
+        .node(p.node, |window, cx| {
+            let mut delivered = 0usize;
+            if let Some(text) = &p.text {
+                for ch in text.chars() {
+                    if !type_char(ch, window, cx) {
+                        break;
+                    }
                     delivered += 1;
                 }
-                Err(e) => return err(e),
             }
-        }
-        // The edit path reports `input` on a `Window::defer`; flush so the next command sees it.
-        if sk_tree::flush_changes() {
-            window.refresh();
-        }
-        ok(wire::Input {
-            node: p.node,
-            delivered,
-            value: sk_tree::devtools::input_value(p.node, cx),
+            for k in &p.keys {
+                match parse_keystroke(k) {
+                    Ok(ks) => {
+                        send_keystroke(ks, window, cx);
+                        delivered += 1;
+                    }
+                    Err(e) => return err(e),
+                }
+            }
+            // The edit path reports `input` on a `Window::defer`; flush so the next command sees it.
+            if sk_tree::flush_changes() {
+                window.refresh();
+            }
+            ok(wire::Input {
+                node: p.node,
+                delivered,
+                value: sk_tree::devtools::input_value(p.node, cx),
+            })
         })
-    })
-    .unwrap_or_else(|| err("not in a commit phase"));
-    let _ = p.reply.send(reply);
+        .unwrap_or_else(|| err("the target window is unavailable"));
+    p.reply.send(reply);
     None
 }
 
 fn run(
+    host: &mut Host<'_>,
     req: Request,
-    reply: &Sender<String>,
+    reply: &Destination,
     generation: u64,
     connection: std::sync::Weak<()>,
 ) -> Outcome {
     let window_arg = req.window.map(|w| w as u64);
-    TARGET_WINDOW.with(|c| c.set(window_arg));
+    host.target = window_arg;
     let text = match req.command {
         Command::Ping(_) => ok(wire::Ping {
+            proto: Some(proto::PROTO),
+            features: proto::FEATURES.iter().map(|s| s.to_string()).collect(),
             pid: std::process::id(),
             root: sk_tree::devtools::root_id(),
             entry_error: crate::crash_window::entry_error(),
@@ -1115,7 +1181,7 @@ fn run(
         },
         Command::Text(a) => match a.selector {
             None => err("text needs a `selector`"),
-            Some(sel) => cmd_text(&sel, a.index),
+            Some(sel) => cmd_text(host, &sel, a.index),
         },
         Command::Tree(a) => cmd_tree(
             a.selector.as_deref(),
@@ -1126,9 +1192,10 @@ fn run(
                     .filter(|r| *r > 0.0)
             }),
         ),
-        Command::Styles(a) => cmd_styles(a.selector.as_deref(), a.index, a.node),
+        Command::Styles(a) => cmd_styles(host, a.selector.as_deref(), a.index, a.node),
         Command::Rules(a) => cmd_rules(a.selector.as_deref(), a.index, a.node),
         Command::Highlight(a) => cmd_highlight(
+            host,
             a.selector.as_deref(),
             a.index,
             a.node,
@@ -1136,12 +1203,14 @@ fn run(
             a.ttl_ms,
             a.label,
             window_arg,
+            connection,
         ),
         Command::Pick(a) => match a.op {
-            Some(op) => picker::command(&op),
-            None => cmd_pick(window_arg),
+            Some(op) => picker::command(host, &op),
+            None => cmd_pick(host, window_arg),
         },
         Command::Pinch(a) => cmd_pinch(
+            host,
             a.selector.as_deref(),
             a.index,
             a.x,
@@ -1157,6 +1226,7 @@ fn run(
             },
         ),
         Command::Wheel(a) => cmd_wheel(
+            host,
             connection,
             a.selector.as_deref(),
             a.index,
@@ -1174,24 +1244,25 @@ fn run(
         ),
         Command::Click(a) => match a.selector {
             None => err("click needs a `selector`"),
-            Some(sel) => cmd_click(&sel, a.index, a.button),
+            Some(sel) => cmd_click(host, &sel, a.index, a.button),
         },
         Command::Scroll(a) => match a.selector {
             None => err("scroll needs a `selector`"),
-            Some(sel) => cmd_scroll(&sel, a.index, a.dx, a.dy),
+            Some(sel) => cmd_scroll(host, &sel, a.index, a.dx, a.dy),
         },
         Command::Focus(a) => match a.selector {
             None => err("focus needs a `selector`"),
-            Some(sel) => cmd_focus(&sel, a.index),
+            Some(sel) => cmd_focus(host, &sel, a.index),
         },
         Command::Ime(a) => match (a.selector, a.text) {
             (Some(sel), Some(text)) => {
                 let commit = a.commit.unwrap_or(false);
-                cmd_ime(&sel, a.index, &text, commit)
+                cmd_ime(host, &sel, a.index, &text, commit)
             }
             _ => err("ime needs a `selector` and a `text` (\"\" cancels the composition)"),
         },
         Command::MousePressure(a) => cmd_mouse_pressure(
+            host,
             a.selector.as_deref(),
             a.index,
             a.x,
@@ -1200,10 +1271,11 @@ fn run(
             a.pressure,
         ),
         Command::Mouse(a) if a.kind.as_deref() == Some("release") => {
-            with_target(|window, _| window.vn_pointer_control().release(&connection));
+            host.target(|window, _| window.vn_pointer_control().release(&connection));
             ok(None::<wire::Mouse>)
         }
         Command::Mouse(a) => cmd_mouse(
+            host,
             connection,
             a.selector.as_deref(),
             a.index,
@@ -1217,9 +1289,10 @@ fn run(
                 shift: a.shift.unwrap_or(false),
             },
         ),
-        Command::DragFiles(a) => cmd_drag_files(&a, false),
-        Command::DragDocument(a) => cmd_drag_files(&a.into(), true),
+        Command::DragFiles(a) => cmd_drag_files(host, &a, false),
+        Command::DragDocument(a) => cmd_drag_files(host, &a.into(), true),
         Command::Pen(a) => cmd_pen(
+            host,
             a.selector.as_deref(),
             a.index,
             a.x,
@@ -1239,6 +1312,7 @@ fn run(
             },
         ),
         Command::Touch(a) => cmd_touch(
+            host,
             a.selector.as_deref(),
             a.index,
             a.x,
@@ -1252,9 +1326,12 @@ fn run(
                 time: a.time.filter(|t| t.is_finite()),
             },
         ),
+        Command::StyleSet(a) => style_set(a).map_or_else(err, ok),
+        Command::StyleToggle(a) => style_toggle(a).map_or_else(err, ok),
+        Command::Complete(a) => eval::complete(a).map_or_else(err, ok),
         Command::Eval(a) => match a.js {
             None => err("eval needs `js`"),
-            Some(js) => cmd_eval(&js),
+            Some(js) => cmd_eval(host, &eval::bind(&js, a.node)),
         },
         Command::Logs(a) => cmd_logs(a.since),
         Command::Net(a) => cmd_net(a.since),
@@ -1268,7 +1345,7 @@ fn run(
             let gc = a.gc.unwrap_or(false);
             let regions = a.regions.unwrap_or(false);
             let code = a.code.unwrap_or(false);
-            match with_target(|window, cx| mem::report(gc, code, regions, window, cx)) {
+            match host.target(|window, cx| mem::report(gc, code, regions, window, cx)) {
                 Some(report) => {
                     let data = proto::memory::Memory::new(report);
                     #[cfg(feature = "webgpu")]
@@ -1307,7 +1384,8 @@ fn run(
                 Some("recording-start") => {
                     #[cfg(target_os = "windows")]
                     {
-                        let native = with_target(|window, _| crate::window::capture_hwnd(window))
+                        let native = host
+                            .target(|window, _| crate::window::capture_hwnd(window))
                             .flatten()
                             .unwrap_or(0);
                         trace::set_recording_native_window(native as usize);
@@ -1317,7 +1395,7 @@ fn run(
                         if let Some(ms) = a.lease_ms {
                             leases::arm(ms as u64);
                         }
-                        if let Some(key) = with_target(|window, _| sk_tree::windows::key(window)) {
+                        if let Some(key) = host.target(|window, _| sk_tree::windows::key(window)) {
                             trace::set_recording_window_id(key);
                         }
                     }
@@ -1349,15 +1427,21 @@ fn run(
             a.label.as_deref(),
             a.cap,
         ),
-        Command::Windows(a) => cmd_windows(a.native == Some(true)),
-        Command::Raise(_) => cmd_raise(),
+        Command::Windows(a) => ok(windows_data(host, a.native == Some(true))),
+        Command::Raise(_) => cmd_raise(host),
+        #[cfg(not(feature = "storages"))]
+        Command::Storage(_) => {
+            err("storage is unavailable — build the host with the `storages` feature")
+        }
+        #[cfg(feature = "storages")]
         Command::Storage(a) => cmd_storage(
+            host,
             a.area.as_deref(),
             a.op.as_deref(),
             a.key.as_deref(),
             a.value.as_deref(),
         ),
-        Command::Screenshot(a) => cmd_screenshot(a.path.as_deref(), a.backend.as_deref()),
+        Command::Screenshot(a) => cmd_screenshot(host, a.path.as_deref(), a.backend.as_deref()),
         Command::Dialog(a) => cmd_dialog(
             a.op.as_deref(),
             a.id,
@@ -1381,7 +1465,7 @@ fn run(
                 } else {
                     ok(isolates)
                 };
-                let _ = reply.send(
+                reply.send(
                     if enabled() && generation == ACCEPT_GEN.load(Ordering::SeqCst) {
                         response
                     } else {
@@ -1393,7 +1477,7 @@ fn run(
         }
         Command::Permissions(a) => cmd_permissions(a.op.as_deref(), a.name.as_deref()),
         Command::Effects(a) => {
-            effects::command(a.op.as_deref(), a.node, a.value.as_deref()).map_or_else(err, ok)
+            effects::command(host, a.op.as_deref(), a.node, a.value.as_deref()).map_or_else(err, ok)
         }
         Command::Media(a) => crate::media_preferences::command(
             &a.feature.unwrap_or_default(),
@@ -1408,6 +1492,7 @@ fn run(
                 return Outcome::Done(err("type needs a `text`"));
             };
             return start_input_command(
+                host,
                 a.selector.as_deref(),
                 a.index,
                 Some(text),
@@ -1419,7 +1504,14 @@ fn run(
             let Some(key) = a.key else {
                 return Outcome::Done(err("key needs a `key` (e.g. \"Enter\", \"Shift+Tab\")"));
             };
-            return start_input_command(a.selector.as_deref(), a.index, None, vec![key], reply);
+            return start_input_command(
+                host,
+                a.selector.as_deref(),
+                a.index,
+                None,
+                vec![key],
+                reply,
+            );
         }
         Command::Isolates(_)
         | Command::IndexedDb(_)
@@ -1429,58 +1521,41 @@ fn run(
     Outcome::Done(text)
 }
 
-thread_local! {
-    static TARGET_WINDOW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+struct Host<'a> {
+    window: &'a mut Window,
+    cx: &'a mut App,
+    target: Option<u64>,
 }
 
-/// Runs `f` against the window that paints `node`, unless the command named a window itself.
-fn with_node_window<R>(node: u32, f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
-    let id = TARGET_WINDOW
-        .get()
-        .unwrap_or_else(|| sk_tree::windows::window_of_node(node));
-    with_window_id(id, f)
-}
-
-/// Scopes a `window` argument, restoring the previous one on drop (a parked command resumes a
-/// frame after the argument was cleared).
-struct TargetScope(Option<u64>);
-
-impl TargetScope {
-    fn new(window: Option<u64>) -> Self {
-        TargetScope(TARGET_WINDOW.with(|c| c.replace(window)))
+impl Host<'_> {
+    fn node<R>(&mut self, node: u32, f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
+        let id = self
+            .target
+            .unwrap_or_else(|| sk_tree::windows::window_of_node(node));
+        self.window(id, f)
     }
-}
 
-impl Drop for TargetScope {
-    fn drop(&mut self) {
-        TARGET_WINDOW.with(|c| c.set(self.0));
+    fn target<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
+        match self.target {
+            None => Some(f(self.window, self.cx)),
+            Some(id) => self.window(id, f),
+        }
     }
-}
 
-/// Runs `f` against the window the current command addressed (the pump publishes only the
-/// primary one).
-pub(crate) fn with_target<R>(f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
-    match TARGET_WINDOW.with(|c| c.get()) {
-        None => with_commit(f),
-        Some(id) => with_window_id(id, f),
-    }
-}
-
-fn with_window_id<R>(id: u64, f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
-    if crate::main_window_id() == Some(id) {
-        return with_commit(f);
-    }
-    if sk_tree::popup_windows().iter().any(|p| p.0 == id) {
-        return with_commit(|_, cx| {
-            let handle = cx
+    fn window<R>(&mut self, id: u64, f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
+        if crate::main_window_id() == Some(id) {
+            return Some(f(self.window, self.cx));
+        }
+        if sk_tree::popup_windows().iter().any(|p| p.0 == id) {
+            let handle = self
+                .cx
                 .windows()
                 .into_iter()
                 .find(|h| h.window_id().as_u64() == id)?;
-            handle.update(cx, |_, window, cx| f(window, cx)).ok()
-        })
-        .flatten();
+            return handle.update(self.cx, |_, window, cx| f(window, cx)).ok();
+        }
+        crate::popout::with_window(id, self.cx, f)
     }
-    with_commit(|_, cx| crate::popout::with_window(id, cx, f)).flatten()
 }
 
 /// The node a window paints as its root: `0` for the primary window. Key of the per-window
@@ -1587,12 +1662,12 @@ fn cmd_query(selector: &str, quiet: bool, ids_only: bool) -> String {
     }
 }
 
-fn cmd_text(selector: &str, index: Option<f64>) -> String {
+fn cmd_text(host: &mut Host<'_>, selector: &str, index: Option<f64>) -> String {
     match resolve_one(selector, index) {
         Err(e) => err(e),
         Ok(id) => {
             // A native <input>'s content lives in the widget, not in a child text node.
-            let live = with_commit(|_, cx| sk_tree::devtools::input_value(id, cx)).flatten();
+            let live = sk_tree::devtools::input_value(id, host.cx);
             let text = live
                 .clone()
                 .or_else(|| sk_tree::devtools::text_content(id))
@@ -1623,34 +1698,35 @@ fn cmd_tree(selector: Option<&str>, depth: Option<f64>, node: Option<f64>) -> St
         return err("nothing is mounted yet");
     }
     let max = depth.map(|d| d as i32).unwrap_or(6);
-    fn dump(id: u32, left: i32) -> Option<wire::Tree> {
-        let n = sk_tree::devtools::node_info(id)?;
-        Some(wire::Tree {
-            id,
-            kind: n.kind.into(),
-            tag: n.tag,
-            classes: n.classes,
-            props: n.props.into_iter().collect(),
-            scopes: n.scopes,
-            listeners: n.listeners.into_iter().map(str::to_owned).collect(),
-            text: n.text,
-            bounds: n.bounds.map(bounds),
-            truncated: (left <= 0 && !n.children.is_empty()).then_some(n.children.len()),
-            children: if left <= 0 {
-                Vec::new()
-            } else {
-                n.children.into_iter().map(|c| dump(c, left - 1)).collect()
-            },
-        })
-    }
     ok(dump(root, max))
 }
 
-fn painted_text_lines(id: u32) -> Vec<wire::Bounds> {
+fn dump(id: u32, left: i32) -> Option<wire::Tree> {
+    let n = sk_tree::devtools::node_info(id)?;
+    Some(wire::Tree {
+        id,
+        kind: n.kind.into(),
+        tag: n.tag,
+        classes: n.classes,
+        props: n.props.into_iter().collect(),
+        scopes: n.scopes,
+        listeners: n.listeners.into_iter().map(str::to_owned).collect(),
+        text: n.text,
+        bounds: n.bounds.map(bounds),
+        truncated: (left <= 0 && !n.children.is_empty()).then_some(n.children.len()),
+        children: if left <= 0 {
+            Vec::new()
+        } else {
+            n.children.into_iter().map(|c| dump(c, left - 1)).collect()
+        },
+    })
+}
+
+fn painted_text_lines(host: &mut Host<'_>, id: u32) -> Vec<wire::Bounds> {
     let Some((x, y, w, h)) = sk_tree::devtools::overlay_bounds(id) else {
         return Vec::new();
     };
-    let lines = with_target(|window, _| {
+    let lines = host.target(|window, _| {
         let scale = window.scale_factor();
         window
             .vn_painted_text_lines()
@@ -1671,7 +1747,12 @@ fn painted_text_lines(id: u32) -> Vec<wire::Bounds> {
     lines.unwrap_or_default()
 }
 
-fn cmd_styles(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> String {
+fn cmd_styles(
+    host: &mut Host<'_>,
+    selector: Option<&str>,
+    index: Option<f64>,
+    node: Option<f64>,
+) -> String {
     match resolve_target(selector, index, node) {
         Err(e) => err(e),
         Ok(id) => match sk_tree::devtools::computed_styles(id) {
@@ -1682,7 +1763,7 @@ fn cmd_styles(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> 
             Some(buckets) => ok(wire::Styles {
                 id,
                 hovered: sk_tree::devtools::is_hovered(id),
-                painted_text_lines: painted_text_lines(id),
+                painted_text_lines: painted_text_lines(host, id),
                 computed: buckets
                     .into_iter()
                     .map(|(k, v)| (k.to_owned(), v.lines().map(str::to_owned).collect()))
@@ -1719,7 +1800,9 @@ fn cmd_rules(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> S
             declarations: r
                 .declarations
                 .into_iter()
-                .map(|(property, value, important)| wire::Declaration {
+                .enumerate()
+                .map(|(index, (property, value, important))| wire::Declaration {
+                    disabled: sk_tree::devtools::disabled(id, r.order, index),
                     property,
                     value,
                     important,
@@ -1741,13 +1824,19 @@ fn cmd_rules(selector: Option<&str>, index: Option<f64>, node: Option<f64>) -> S
 }
 
 struct Highlight {
+    owner: Option<std::sync::Weak<()>>,
     node: u32,
     /// Which window paints the outline; `None` = the primary one.
     window: Option<u64>,
-    /// When the overlay expires; `None` = until cleared. A polling client sets a short one so a
-    /// crashed inspector leaves nothing behind.
     until: Option<std::time::Instant>,
     label: Option<String>,
+}
+
+impl Highlight {
+    fn expired(&self) -> bool {
+        self.owner.as_ref().is_some_and(|o| o.strong_count() == 0)
+            || self.until.is_some_and(|t| std::time::Instant::now() >= t)
+    }
 }
 
 static HIGHLIGHT: Mutex<Option<Highlight>> = Mutex::new(None);
@@ -1766,11 +1855,10 @@ fn overlay_for(window: Option<u64>, root: u32) -> Option<gpui::Deferred> {
     use gpui::prelude::*;
     use gpui::{div, px, rgba};
     let mut slot = HIGHLIGHT.lock().unwrap();
-    let expired = slot
+    if slot
         .as_ref()
-        .and_then(|h| h.until)
-        .is_some_and(|until| std::time::Instant::now() >= until);
-    if expired {
+        .is_some_and(|h| h.window.or_else(crate::main_window_id) == window && h.expired())
+    {
         *slot = None;
     }
     let h = slot.as_ref()?;
@@ -1867,6 +1955,7 @@ fn resolve_target(
 }
 
 fn cmd_highlight(
+    host: &mut Host<'_>,
     selector: Option<&str>,
     index: Option<f64>,
     node: Option<f64>,
@@ -1874,27 +1963,40 @@ fn cmd_highlight(
     ttl_ms: Option<f64>,
     label: Option<String>,
     window: Option<u64>,
+    connection: std::sync::Weak<()>,
 ) -> String {
     if clear || (selector.is_none() && node.is_none()) {
-        *HIGHLIGHT.lock().unwrap() = None;
-        let _ = with_target(|window, _| window.refresh());
+        let previous = HIGHLIGHT.lock().unwrap().take();
+        if let Some(h) = previous {
+            host.target = h.window;
+            host.target(|window, _| window.refresh());
+        }
         return ok(wire::Highlight::Cleared { cleared: true });
     }
     let id = match resolve_target(selector, index, node) {
         Ok(id) => id,
         Err(e) => return err(e),
     };
-    let ttl = ttl_ms
-        .filter(|ms| *ms > 0.0)
-        .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
-    *HIGHLIGHT.lock().unwrap() = Some(Highlight {
+    let ttl = ttl_ms.filter(|ms| *ms > 0.0).and_then(|ms| {
+        std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms as u64))
+    });
+    if let Some(deadline) = ttl {
+        sk_runtime::frames::wake_at(deadline);
+    }
+    let previous = HIGHLIGHT.lock().unwrap().replace(Highlight {
         node: id,
         window,
+        owner: ttl.is_none().then_some(connection),
         until: ttl,
         label,
     });
+    if let Some(old) = previous.filter(|h| h.window != window) {
+        host.target = old.window;
+        host.target(|w, _| w.refresh());
+        host.target = window;
+    }
     // Refresh the window that paints it; a pop-out does not repaint off the primary's refresh.
-    let _ = with_target(|window, _| window.refresh());
+    let _ = host.target(|window, _| window.refresh());
     let rect = sk_tree::devtools::node_info(id).and_then(|n| n.bounds);
     ok(wire::Highlight::Node {
         id,
@@ -1905,7 +2007,7 @@ fn cmd_highlight(
 
 /// A poll, not a mode. Without `window` every window is asked and the one the pointer is over
 /// wins. The hit test is gpui's own and must run inside the window whose frame owns the hitboxes.
-fn cmd_pick(window_arg: Option<u64>) -> String {
+fn cmd_pick(host: &mut Host<'_>, window_arg: Option<u64>) -> String {
     let candidates: Vec<u64> = match window_arg {
         Some(id) => vec![id],
         None => window_ids(),
@@ -1917,7 +2019,7 @@ fn cmd_pick(window_arg: Option<u64>) -> String {
     let mut chosen: Option<Facts> = None;
     for id in candidates {
         let root = window_root(id);
-        let Some(facts) = with_window_id(id, |window, _| {
+        let Some(facts) = host.window(id, |window, _| {
             let p = window.mouse_position();
             let size = window.viewport_size();
             (
@@ -1954,7 +2056,12 @@ fn cmd_pick(window_arg: Option<u64>) -> String {
     })
 }
 
-fn cmd_click(selector: &str, index: Option<f64>, button: Option<f64>) -> String {
+fn cmd_click(
+    host: &mut Host<'_>,
+    selector: &str,
+    index: Option<f64>,
+    button: Option<f64>,
+) -> String {
     let id = match resolve_one(selector, index) {
         Ok(id) => id,
         Err(e) => return err(e),
@@ -1971,15 +2078,16 @@ fn cmd_click(selector: &str, index: Option<f64>, button: Option<f64>) -> String 
         ));
     };
     // Must match what `mouse` would aim at; the raw centre is the fallback for a node gpui would not hit.
-    let (cx_, cy) = with_node_window(id, |window, _| sk_tree::devtools::aim_point(id, window))
+    let (cx_, cy) = host
+        .node(id, |window, _| sk_tree::devtools::aim_point(id, window))
         .flatten()
         .unwrap_or((x + w / 2.0, y + h / 2.0));
     // The listener chain belongs to the window that paints the node.
-    let proceed = with_node_window(id, |window, app| {
+    let proceed = host.node(id, |window, app| {
         sk_tree::devtools::click(id, cx_, cy, button.unwrap_or(0.0), window, app)
     });
     match proceed {
-        None => err("not in a commit phase"),
+        None => err("the target window is unavailable"),
         Some(proceed) => ok(wire::Click {
             id,
             at: wire::Point { x: cx_, y: cy },
@@ -1988,12 +2096,18 @@ fn cmd_click(selector: &str, index: Option<f64>, button: Option<f64>) -> String 
     }
 }
 
-fn cmd_scroll(selector: &str, index: Option<f64>, dx: Option<f64>, dy: Option<f64>) -> String {
+fn cmd_scroll(
+    host: &mut Host<'_>,
+    selector: &str,
+    index: Option<f64>,
+    dx: Option<f64>,
+    dy: Option<f64>,
+) -> String {
     let id = match resolve_one(selector, index) {
         Ok(id) => id,
         Err(e) => return err(e),
     };
-    let out = with_node_window(id, |window, app| {
+    let out = host.node(id, |window, app| {
         sk_tree::devtools::scroll(
             id,
             dx.unwrap_or(0.0) as f32,
@@ -2003,7 +2117,7 @@ fn cmd_scroll(selector: &str, index: Option<f64>, dx: Option<f64>, dy: Option<f6
         )
     });
     match out {
-        None => err("not in a commit phase"),
+        None => err("the target window is unavailable"),
         Some(Err(e)) => err(e),
         Some(Ok((left, top))) => ok(wire::Scroll {
             id,
@@ -2013,14 +2127,14 @@ fn cmd_scroll(selector: &str, index: Option<f64>, dx: Option<f64>, dy: Option<f6
     }
 }
 
-fn cmd_focus(selector: &str, index: Option<f64>) -> String {
+fn cmd_focus(host: &mut Host<'_>, selector: &str, index: Option<f64>) -> String {
     let id = match resolve_one(selector, index) {
         Ok(id) => id,
         Err(e) => return err(e),
     };
     // Focus is per window: the handle goes on the painting window's focus path, where keystrokes travel.
-    match with_node_window(id, |window, app| sk_tree::devtools::focus(id, window, app)) {
-        None => err("not in a commit phase"),
+    match host.node(id, |window, app| sk_tree::devtools::focus(id, window, app)) {
+        None => err("the target window is unavailable"),
         Some(Err(e)) => err(e),
         Some(Ok(())) => ok(wire::Focus { id }),
     }
@@ -2028,12 +2142,18 @@ fn cmd_focus(selector: &str, index: Option<f64>) -> String {
 
 /// A text field's IME: `text` is the composition's new pre-edit, or with `commit` its committed
 /// text. The field need not be focused.
-fn cmd_ime(selector: &str, index: Option<f64>, text: &str, commit: bool) -> String {
+fn cmd_ime(
+    host: &mut Host<'_>,
+    selector: &str,
+    index: Option<f64>,
+    text: &str,
+    commit: bool,
+) -> String {
     let id = match resolve_one(selector, index) {
         Ok(id) => id,
         Err(e) => return err(e),
     };
-    let out = with_node_window(id, |window, app| {
+    let out = host.node(id, |window, app| {
         let done = sk_tree::devtools::ime(id, text, commit, window, app);
         if sk_tree::flush_changes() {
             window.refresh();
@@ -2041,7 +2161,7 @@ fn cmd_ime(selector: &str, index: Option<f64>, text: &str, commit: bool) -> Stri
         done.map(|()| sk_tree::devtools::input_value(id, app))
     });
     match out {
-        None => err("not in a commit phase"),
+        None => err("the target window is unavailable"),
         Some(Err(e)) => err(e),
         Some(Ok(value)) => ok(wire::Ime { node: id, value }),
     }
@@ -2092,15 +2212,20 @@ fn mouse_inputs(
 
 /// One window for aim and dispatch: a selector names the window that paints the node, bare x/y
 /// use the command's window.
-fn in_window<R>(node: Option<u32>, f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
+fn in_window<R>(
+    host: &mut Host<'_>,
+    node: Option<u32>,
+    f: impl FnOnce(&mut Window, &mut App) -> R,
+) -> Option<R> {
     match node {
-        Some(id) => with_node_window(id, f),
-        None => with_target(f),
+        Some(id) => host.node(id, f),
+        None => host.target(f),
     }
 }
 
 /// The node a gesture is aimed at, if a selector named one, and the window point it lands on.
 fn aim(
+    host: &mut Host<'_>,
     selector: Option<&str>,
     index: Option<f64>,
     x: Option<f64>,
@@ -2112,10 +2237,10 @@ fn aim(
         (Some(id), _, _) => {
             // Not the centre of `bounds` (untransformed): gpui's matrix maps it, and gpui's hit
             // test then confirms the point lands on the node, so an unreachable control is reported.
-            match in_window(Some(id), |window, _| {
+            match in_window(host, Some(id), |window, _| {
                 sk_tree::devtools::aim_point(id, window)
             }) {
-                None => return Err("not in a commit phase".into()),
+                None => return Err("the target window is unavailable".into()),
                 Some(Some(p)) => p,
                 Some(None) => {
                     return Err(format!(
@@ -2242,6 +2367,7 @@ fn pen_input(
 
 /// A pen gesture through gpui's dispatch, the way a platform reports a stylus. No OS input.
 fn cmd_pen(
+    host: &mut Host<'_>,
     selector: Option<&str>,
     index: Option<f64>,
     x: Option<f64>,
@@ -2249,7 +2375,7 @@ fn cmd_pen(
     kind: Option<&str>,
     extras: PenExtras,
 ) -> String {
-    let (node, point) = match aim(selector, index, x, y, "pen") {
+    let (node, point) = match aim(host, selector, index, x, y, "pen") {
         Ok(aimed) => aimed,
         Err(e) => return err(e),
     };
@@ -2260,12 +2386,12 @@ fn cmd_pen(
         ));
     }
     let position = gpui::Point::new(gpui::px(point.0), gpui::px(point.1));
-    let done = in_window(node, |window, app| {
+    let done = in_window(host, node, |window, app| {
         window.dispatch_event(pen_input(kind, position, &extras), app);
         window.refresh();
     });
     match done {
-        None => err("not in a commit phase"),
+        None => err("the target window is unavailable"),
         Some(()) => ok(wire::Pen {
             x: point.0,
             y: point.1,
@@ -2310,6 +2436,7 @@ fn touch_instant(ms: f64) -> std::time::Instant {
 
 /// A touch contact through gpui's dispatch, the way a platform reports a finger. No OS input.
 fn cmd_touch(
+    host: &mut Host<'_>,
     selector: Option<&str>,
     index: Option<f64>,
     x: Option<f64>,
@@ -2317,7 +2444,7 @@ fn cmd_touch(
     kind: Option<&str>,
     extras: TouchExtras,
 ) -> String {
-    let (node, point) = match aim(selector, index, x, y, "touch") {
+    let (node, point) = match aim(host, selector, index, x, y, "touch") {
         Ok(aimed) => aimed,
         Err(e) => return err(e),
     };
@@ -2347,14 +2474,14 @@ fn cmd_touch(
         orientation: None,
     };
     let at = extras.time.map(touch_instant);
-    let done = in_window(node, |window, app| {
+    let done = in_window(host, node, |window, app| {
         sk_tree::devtools::stamp_touch(at);
         window.dispatch_event(gpui::PlatformInput::Touch(event), app);
         sk_tree::devtools::stamp_touch(None);
         window.refresh();
     });
     match done {
-        None => err("not in a commit phase"),
+        None => err("the target window is unavailable"),
         Some(()) => ok(wire::Touch {
             x: point.0,
             y: point.1,
@@ -2364,7 +2491,7 @@ fn cmd_touch(
     }
 }
 
-fn cmd_drag_files(a: &request::DragFiles, document: bool) -> String {
+fn cmd_drag_files(host: &mut Host<'_>, a: &request::DragFiles, document: bool) -> String {
     let kind = a.kind.as_deref().unwrap_or("drop");
     let driven = if document {
         match kind {
@@ -2390,7 +2517,7 @@ fn cmd_drag_files(a: &request::DragFiles, document: bool) -> String {
     } else {
         None
     };
-    let (node, (x, y)) = match aim(a.selector.as_deref(), a.index, a.x, a.y, "drag-files") {
+    let (node, (x, y)) = match aim(host, a.selector.as_deref(), a.index, a.x, a.y, "drag-files") {
         Ok(v) => v,
         Err(e) => return err(e),
     };
@@ -2433,7 +2560,7 @@ fn cmd_drag_files(a: &request::DragFiles, document: bool) -> String {
         .filter_map(|(key, mime)| Some((mime.into(), key?.into())))
         .collect(),
     });
-    in_window(node, |window, cx| {
+    in_window(host, node, |window, cx| {
         let mut op = gpui::DropOperation::None;
         for event in sequence {
             op = window
@@ -2458,6 +2585,7 @@ fn cmd_drag_files(a: &request::DragFiles, document: bool) -> String {
 }
 
 fn cmd_mouse_pressure(
+    host: &mut Host<'_>,
     selector: Option<&str>,
     index: Option<f64>,
     x: Option<f64>,
@@ -2474,11 +2602,11 @@ fn cmd_mouse_pressure(
     let Some(pressure) = pressure else {
         return err("mouse_pressure needs pressure");
     };
-    let (node, (x, y)) = match aim(selector, index, x, y, "mouse_pressure") {
+    let (node, (x, y)) = match aim(host, selector, index, x, y, "mouse_pressure") {
         Ok(aimed) => aimed,
         Err(e) => return err(e),
     };
-    match in_window(node, |window, app| {
+    match in_window(host, node, |window, app| {
         window.dispatch_event(
             gpui::PlatformInput::MousePressure(gpui::MousePressureEvent {
                 stage,
@@ -2490,13 +2618,14 @@ fn cmd_mouse_pressure(
         );
     }) {
         Some(()) => ok(true),
-        None => err("not in a commit phase"),
+        None => err("the target window is unavailable"),
     }
 }
 
 /// Unlike `click` (synthesized into JS from a node id), content masks, paint order,
 /// `pointer-events` and hover all apply. No OS cursor moves.
 fn cmd_mouse(
+    host: &mut Host<'_>,
     connection: std::sync::Weak<()>,
     selector: Option<&str>,
     index: Option<f64>,
@@ -2506,7 +2635,7 @@ fn cmd_mouse(
     button: Option<f64>,
     extras: MouseExtras,
 ) -> String {
-    let (node, point) = match aim(selector, index, x, y, "mouse") {
+    let (node, point) = match aim(host, selector, index, x, y, "mouse") {
         Ok(aimed) => aimed,
         Err(e) => return err(e),
     };
@@ -2531,8 +2660,7 @@ fn cmd_mouse(
         shift: extras.shift,
         ..Default::default()
     };
-    // Not `with_commit`: a coordinate needs its window, and a pop-out has its own client space.
-    let done = in_window(node, |window, app| {
+    let done = in_window(host, node, |window, app| {
         if cfg!(windows) {
             window.vn_pointer_control().drive(connection);
         }
@@ -2544,7 +2672,7 @@ fn cmd_mouse(
         sk_tree::devtools::focused_node(window, app)
     });
     match done {
-        None => err("not in a commit phase"),
+        None => err("the target window is unavailable"),
         Some(focused) => ok(wire::Mouse {
             x: point.0,
             y: point.1,
@@ -2554,21 +2682,60 @@ fn cmd_mouse(
     }
 }
 
-fn cmd_eval(src: &str) -> String {
-    evaluate(src).map_or_else(err, ok)
+fn style_set(args: request::StyleSet) -> Result<wire::StyleEdit, String> {
+    let node = resolve_target(None, None, args.node)?;
+    let property = args
+        .property
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("style-set needs a property")?;
+    let value = args
+        .value
+        .as_deref()
+        .ok_or("style-set needs a value")?
+        .trim();
+    let enabled = !value.is_empty();
+    let value = value.strip_suffix("!important").unwrap_or(value).trim_end();
+    sk_tree::devtools::set_inline_style(node, property, enabled.then_some((value, true)));
+    Ok(wire::StyleEdit { node, enabled })
 }
-fn evaluate(src: &str) -> Result<wire::Eval, String> {
+
+fn style_toggle(args: request::StyleToggle) -> Result<wire::StyleEdit, String> {
+    let node = resolve_target(None, None, args.node)?;
+    let rule = args
+        .rule
+        .filter(|n| *n >= 0. && n.fract() == 0.)
+        .ok_or("style-toggle needs a rule order")? as u32;
+    let index = args
+        .index
+        .filter(|n| *n >= 0. && n.fract() == 0.)
+        .ok_or("style-toggle needs a declaration index")? as usize;
+    if !sk_tree::devtools::matched_rules(node).is_some_and(|rules| {
+        rules
+            .iter()
+            .any(|r| r.order == rule && index < r.declarations.len())
+    }) {
+        return Err("no such matched declaration — use an order and index from rules".into());
+    }
+    Ok(wire::StyleEdit {
+        node,
+        enabled: sk_tree::devtools::toggle(node, rule, index),
+    })
+}
+
+fn cmd_eval(host: &mut Host<'_>, src: &str) -> String {
+    evaluate(host, src).map_or_else(err, ok)
+}
+fn evaluate(host: &mut Host<'_>, src: &str) -> Result<wire::Eval, String> {
     let result = JsRuntime::with(|runtime| eval::evaluate(runtime.ctx(), src));
     match result {
         Err(e) => Err(format!("eval helper failed: {e}")),
         Ok(text) => {
-            let _ = with_commit(|_window, cx| {
-                if sk_tree::flush_changes() {
-                    // Preserve unaffected cached subtrees, as after_wave does for the same DOM change.
-                    crate::notify_shell(cx);
-                    crate::popout::notify_all(cx);
-                }
-            });
+            if sk_tree::flush_changes() {
+                crate::notify_shell(host.cx);
+                crate::popout::notify_all(host.cx);
+            }
             Ok(json::parse(&text)
                 .and_then(|v| serde_json::from_value((&v).into()).ok())
                 .unwrap_or(wire::Eval::Raw(text)))
@@ -2599,11 +2766,12 @@ fn cmd_logs(since: Option<f64>) -> String {
 /// Both focus first and finish on the NEXT frame (see [`Pending`]); `key` without a selector goes
 /// to the focused element and does not wait.
 fn start_input_command(
+    host: &mut Host<'_>,
     selector: Option<&str>,
     index: Option<f64>,
     text: Option<String>,
     keys: Vec<String>,
-    reply: &Sender<String>,
+    reply: &Destination,
 ) -> Outcome {
     // Validate the keystroke before spending a frame on focus.
     for k in &keys {
@@ -2618,7 +2786,7 @@ fn start_input_command(
             Err(e) => return Outcome::Done(err(e)),
         },
         None if text.is_none() => {
-            let out = with_target(|window, app| {
+            let out = host.target(|window, app| {
                 for k in &keys {
                     match parse_keystroke(k) {
                         Ok(ks) => send_keystroke(ks, window, app),
@@ -2632,20 +2800,18 @@ fn start_input_command(
                     delivered: keys.len(),
                 })
             });
-            return Outcome::Done(out.unwrap_or_else(|| err("not in a commit phase")));
+            return Outcome::Done(out.unwrap_or_else(|| err("the target window is unavailable")));
         }
         None => return Outcome::Done(err("type needs a `selector`")),
     };
-    let focus = with_node_window(node, |window, app| {
+    let focus = host.node(node, |window, app| {
         sk_tree::devtools::focus(node, window, app)
     });
     match focus {
-        None => return Outcome::Done(err("not in a commit phase")),
+        None => return Outcome::Done(err("the target window is unavailable")),
         Some(Err(e)) => return Outcome::Done(err(e)),
         Some(Ok(())) => {}
     }
-    // Keystrokes wait a frame (see [`Pending`]); the window rides along because the next command
-    // resets `TARGET_WINDOW`.
     Outcome::Parked(Pending {
         generation: ACCEPT_GEN.load(Ordering::SeqCst),
         node,
@@ -2653,7 +2819,7 @@ fn start_input_command(
         keys,
         reply: reply.clone(),
         waited: 0,
-        window: TARGET_WINDOW.with(|c| c.get()),
+        window: host.target,
     })
 }
 
@@ -2737,6 +2903,7 @@ fn parse_keystroke(spec: &str) -> Result<gpui::Keystroke, String> {
 
 /// Unlike `scroll` (which drives a `ScrollHandle` directly). Deltas are the DOM's: `dy > 0` scrolls down.
 fn cmd_wheel(
+    host: &mut Host<'_>,
     connection: std::sync::Weak<()>,
     selector: Option<&str>,
     index: Option<f64>,
@@ -2804,8 +2971,8 @@ fn cmd_wheel(
         true
     };
     let done = match node {
-        Some(id) => with_node_window(id, wheel),
-        None => with_target(wheel),
+        Some(id) => host.node(id, wheel),
+        None => host.target(wheel),
     };
     match done {
         None => err("no such window"),
@@ -2819,6 +2986,7 @@ fn cmd_wheel(
 }
 
 fn cmd_pinch(
+    host: &mut Host<'_>,
     selector: Option<&str>,
     index: Option<f64>,
     x: Option<f64>,
@@ -2843,12 +3011,12 @@ fn cmd_pinch(
         None if !phases.contains(&Moved) => 1.0,
         _ => return err("pinch needs a finite positive scale for each change"),
     };
-    let (node, (x, y)) = match aim(selector, index, x, y, "pinch") {
+    let (node, (x, y)) = match aim(host, selector, index, x, y, "pinch") {
         Ok(point) => point,
         Err(e) => return err(e),
     };
     let position = gpui::point(gpui::px(x), gpui::px(y));
-    match in_window(node, |window, app| {
+    match in_window(host, node, |window, app| {
         let mut prevented = false;
         for &phase in phases {
             let event = gpui::PinchEvent {
@@ -2876,7 +3044,7 @@ fn cmd_pinch(
     }
 }
 
-fn cmd_windows(native: bool) -> String {
+fn windows_data(host: &mut Host<'_>, native: bool) -> wire::Windows {
     let main = crate::main_window_id();
     let popouts = crate::popout::list();
     let mut out = Vec::new();
@@ -2890,7 +3058,7 @@ fn cmd_windows(native: bool) -> String {
                 .find(|(w, _, _)| *w == id)
                 .map_or_else(String::new, |(_, _, t)| t.clone())
         };
-        let facts = with_window_id(id, |window, _| {
+        let facts = host.window(id, |window, _| {
             let size = window.viewport_size();
             (
                 f32::from(size.width),
@@ -2930,7 +3098,7 @@ fn cmd_windows(native: bool) -> String {
             margin: popup.map(|p| p.2),
         };
         if native {
-            entry.native = with_window_id(id, |w, _| w.platform_debug_state());
+            entry.native = host.window(id, |w, _| w.platform_debug_state());
             #[cfg(target_os = "macos")]
             if let Some(a) = crate::window::appearance::debug(crate::popout_mac::view_of(
                 crate::window::native_window(Some(id)),
@@ -2944,18 +3112,18 @@ fn cmd_windows(native: bool) -> String {
         }
         out.push(entry);
     }
-    ok(wire::Windows {
+    wire::Windows {
         windows: out,
         pid: std::process::id(),
         inspectors: crate::inspector::children()
             .into_iter()
             .map(|(window, pid)| wire::Inspector { window, pid })
             .collect(),
-    })
+    }
 }
 
 /// Brings this window to the front; the only command that deliberately takes focus.
-fn cmd_raise() -> String {
+fn cmd_raise(host: &mut Host<'_>) -> String {
     // A test host stays behind the person's windows (src/quiet.rs).
     if crate::quiet::never_focus() {
         return ok(wire::Raise {
@@ -2963,7 +3131,7 @@ fn cmd_raise() -> String {
             why: Some("SK_WINDOW_FOCUS=never".into()),
         });
     }
-    let done = with_target(|window, _| {
+    let done = host.target(|window, _| {
         window.activate_window();
         true
     });
@@ -3066,8 +3234,9 @@ pub(crate) fn perf_json() -> String {
     })
 }
 
-/// Goes through the app's own JS (`eval`), not `sk-storage`, so pending writes are included.
+#[cfg(feature = "storages")]
 fn cmd_storage(
+    host: &mut Host<'_>,
     area: Option<&str>,
     op: Option<&str>,
     key: Option<&str>,
@@ -3083,6 +3252,16 @@ fn cmd_storage(
             ))
         }
     };
+    if let Some(result) = storage::command(
+        area,
+        global == "localStorage",
+        op.unwrap_or("list"),
+        key,
+        value,
+    ) {
+        return result.map_or_else(err, ok);
+    }
+    // Isolate storage is owned by its scoped realm binding.
     let action = match op.unwrap_or("list") {
         "list" => String::from(
             "const entries = [];
@@ -3138,7 +3317,7 @@ fn cmd_storage(
     }})(globalThis.{global}, {})"#,
         json::quote(area)
     );
-    match evaluate(&js) {
+    match evaluate(host, &js) {
         Err(e) => err(e),
         Ok(wire::Eval::Result { value, .. }) if !value.is_null() => {
             ok(serde_json::from_value::<wire::Storage>(value)
@@ -3257,8 +3436,8 @@ fn cmd_net_detail(seq: f64) -> String {
     }
 }
 
-fn cmd_screenshot(path: Option<&str>, backend: Option<&str>) -> String {
-    if let Some(id) = TARGET_WINDOW.with(|c| c.get()) {
+fn cmd_screenshot(host: &mut Host<'_>, path: Option<&str>, backend: Option<&str>) -> String {
+    if let Some(id) = host.target {
         if !window_ids().contains(&id) {
             return err(format!(
                 "no window {id} in this process — `windows` lists the ids"
@@ -3281,7 +3460,7 @@ fn cmd_screenshot(path: Option<&str>, backend: Option<&str>) -> String {
             }
         },
     };
-    match screenshot::capture(&target, backend) {
+    match screenshot::capture(host, &target, backend) {
         Err(e) => err(e),
         Ok(shot) => ok(wire::Screenshot {
             path: shot.path.to_string_lossy().to_string(),
@@ -3323,8 +3502,27 @@ mod tests {
     use super::http_request_line;
 
     #[test]
+    fn only_a_persistent_highlight_depends_on_its_owner() {
+        let connection = std::sync::Arc::new(());
+        let mut h = super::Highlight {
+            node: 1,
+            window: None,
+            label: None,
+            owner: Some(std::sync::Arc::downgrade(&connection)),
+            until: None,
+        };
+        assert!(!h.expired());
+        drop(connection);
+        assert!(h.expired());
+        h.owner = None;
+        h.until = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        assert!(!h.expired());
+        h.until = Some(std::time::Instant::now());
+        assert!(h.expired());
+    }
+
+    #[test]
     fn invalid_arguments_keep_the_command_errors() {
-        let (tx, _) = std::sync::mpsc::channel();
         for (src, message) in [
             (r#"{}"#, "no `cmd` in the request"),
             (r#"{"cmd":"other"}"#, "unknown command `other`"),
@@ -3341,13 +3539,8 @@ mod tests {
                 "storage set needs a `key`",
             ),
         ] {
-            let text = match super::parse_request(&crate::json::parse(src).unwrap()) {
-                Ok(req) => match super::run(req, &tx, 0, std::sync::Weak::new()) {
-                    super::Outcome::Done(s) => s,
-                    _ => panic!("unexpected deferred response"),
-                },
-                Err(e) => super::err(e),
-            };
+            let text =
+                super::err(super::parse_request(&crate::json::parse(src).unwrap()).unwrap_err());
             assert_eq!(text, format!(r#"{{"ok":false,"error":"{message}"}}"#));
         }
     }

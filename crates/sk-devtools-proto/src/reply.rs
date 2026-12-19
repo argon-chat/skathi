@@ -4,7 +4,24 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Completion {
+    pub items: Vec<String>,
+    pub from: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StyleEdit {
+    pub node: u32,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Ping {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proto: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
     pub pid: u32,
     pub root: u32,
     pub entry_error: Option<String>,
@@ -100,6 +117,8 @@ pub struct Styles {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Declaration {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
     pub property: String,
     pub value: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -663,7 +663,7 @@ pub(crate) fn off_input<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-pub(crate) fn layout_owed() -> bool {
+pub fn layout_owed() -> bool {
     VIEWPORT_LAYOUT_PENDING.get()
         || tree::read_tree(|t| t.is_dirty())
         || FLUSHED_AT_BUILD.with(|c| c.get()) == Some(render::build_count())
@@ -761,6 +761,11 @@ pub fn flush_changes_kind() -> Flush {
     if dirty || resized {
         let revision = TREE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         LOCAL_TREE_REVISION.set(revision.wrapping_add(1));
+        tree::with_tree(|t| {
+            if let Some(log) = t.changes.as_mut() {
+                log.commit(revision.wrapping_add(1));
+            }
+        });
         FLUSHED_AT_BUILD.with(|c| c.set(Some(render::build_count())));
     }
     let forced = !IN_SYNC_LAYOUT.with(|c| c.get()) && FLUSHED_BY_SYNC.with(|c| c.replace(false));
@@ -1016,6 +1021,36 @@ mod tests {
                 .and_then(|n| n.computed.as_ref())
                 .and_then(|c| c.base.opacity)
         })
+    }
+
+    #[test]
+    fn toggling_one_declaration_recascades_only_the_selected_node() {
+        let (a, b) = tree::with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let a = t.create_element(div);
+            let b = t.create_element(div);
+            t.insert(a, root, 0);
+            t.insert(b, root, 0);
+            (a, b)
+        });
+        sk_css::set_capture_rule_text(true);
+        tree::set_engine(sk_css::Engine::compile(
+            "div{opacity:0.2}div{opacity:0.7;color:red}",
+        ));
+        flush_changes();
+        let rule = devtools::matched_rules(a).unwrap().pop().unwrap();
+        assert_eq!(opacity_of(a), Some(0.7));
+        assert!(!devtools::toggle(a, rule.order, 0));
+        flush_changes();
+        assert_eq!(opacity_of(a), Some(0.2));
+        assert_eq!(opacity_of(b), Some(0.7));
+        assert!(devtools::toggle(a, rule.order, 0));
+        flush_changes();
+        assert_eq!(opacity_of(a), Some(0.7));
+        devtools::set_inline_style(a, "opacity", Some(("0.4", true)));
+        flush_changes();
+        assert_eq!(opacity_of(a), Some(0.4));
     }
 
     #[test]

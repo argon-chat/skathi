@@ -59,6 +59,11 @@ fn storage() -> &'static FileStorage {
 }
 
 impl FileStorage {
+    fn snapshot(&self) -> Option<Vec<StorageEntry>> {
+        let state = self.state.lock().unwrap();
+        state.loaded.then(|| state.snapshot.clone())
+    }
+
     fn note(&self, st: &mut State, what: String) {
         eprintln!("[storage] {what}");
         st.error = Some(what);
@@ -640,6 +645,19 @@ pub(crate) fn embedder_app_name() -> Option<String> {
     APP_NAME.lock().unwrap().clone()
 }
 
+/// Includes the last synchronous store even while persistence is pending.
+pub fn inspect_local(
+    context: &sk_runtime::redjs::api::Context,
+    action: api::StorageAction,
+) -> Option<Result<Vec<StorageEntry>, &'static str>> {
+    if matches!(action, api::StorageAction::List) && api::has_unscoped_storage(context) {
+        if let Some(entries) = storage().snapshot() {
+            return Some(Ok(entries));
+        }
+    }
+    api::inspect_area(context, true, action)
+}
+
 /// Installs the backend into redjs and registers the extension surface. Call before any app code: the
 /// area loads lazily, and a late install would hand the app an empty `localStorage`.
 pub fn install(rt: &JsRuntime, app_name: Option<String>) {
@@ -670,6 +688,18 @@ pub fn install(rt: &JsRuntime, app_name: Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_reads_pending_writes_without_persistence() {
+        let host = FileStorage {
+            state: Mutex::new(State::default()),
+        };
+        assert!(host.snapshot().is_none());
+        let entries = widen(&[("key".into(), "pending".into())]);
+        host.store_utf16(&entries);
+        assert_eq!(host.snapshot().unwrap(), entries);
+        assert!(host.state.lock().unwrap().dirty);
+    }
 
     #[cfg(windows)]
     #[test]

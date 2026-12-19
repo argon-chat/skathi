@@ -429,14 +429,43 @@ export const cli = {
       });
     },
   },
+  "style-set": {
+    description: "Override an inline style until reload. An empty value removes it.",
+    usage: ["  style-set <property> <value> --node ID"],
+    cli: (rest, flags) => {
+      const node = num(flags.node);
+      if (node === undefined || !rest[0] || rest.length < 2) die("style-set needs --node, a property and a value");
+      return { node, property: rest[0], value: rest.slice(1).join(" ") };
+    },
+  },
+  "style-toggle": {
+    description: "Toggle one declaration of a matched rule for this node.",
+    usage: ["  style-toggle --node ID --rule ORDER --index N"],
+    cli: (_, flags) => {
+      const node = num(flags.node),
+        rule = num(flags.rule),
+        index = num(flags.index);
+      if (node === undefined || rule === undefined || index === undefined)
+        die("style-toggle needs --node, --rule and --index");
+      return { node, rule, index };
+    },
+  },
+  complete: {
+    description: "Complete console input at a UTF-16 offset, with the selected node as $0.",
+    usage: ["  complete <text> [--cursor N] [--node ID]"],
+    cli: (rest, flags) => {
+      const text = rest.join(" ");
+      return compact({ text, cursor: num(flags.cursor) ?? text.length, node: num(flags.node) });
+    },
+  },
   eval: {
     description:
       "Evaluate JavaScript inside the app's JSC, in global scope. Returns {value, type} or " +
       "{exception, stack}. The escape hatch for everything the other tools do not cover.",
-    usage: ["  eval     <js source>"],
-    cli: (rest) => {
+    usage: ["  eval     <js source> [--node ID]"],
+    cli: (rest, flags) => {
       if (!rest.length) die("eval needs a JS source string");
-      return { js: rest.join(" ") };
+      return compact({ js: rest.join(" "), node: num(flags.node) });
     },
   },
   logs: {

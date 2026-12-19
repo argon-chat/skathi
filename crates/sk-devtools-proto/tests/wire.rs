@@ -236,3 +236,24 @@ fn an_error_is_not_an_empty_success() {
         serde_json::from_str(r#"{"ok":false,"error":"bad request"}"#).unwrap();
     assert!(matches!(reply, Reply::Error { .. }));
 }
+
+#[test]
+fn argument_dependent_commands_end_read_batches_only_for_writes() {
+    for (name, read, write) in [
+        ("effects", "painted", "set"),
+        ("effects", "node", "reset"),
+        ("storage", "list", "remove"),
+        ("trace", "peek", "start"),
+        ("permissions", "list", "reset"),
+        ("net_cache", "stats", "clear"),
+    ] {
+        let schedule = |op| {
+            serde_json::from_value::<Request>(serde_json::json!({"cmd":name,"op":op}))
+                .unwrap()
+                .command
+                .schedule()
+        };
+        assert_ne!(schedule(read), Schedule::Pump);
+        assert_eq!(schedule(write), Schedule::Pump);
+    }
+}

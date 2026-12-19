@@ -89,6 +89,10 @@ describe("CLI parity", () => {
     const cases: [string[], Record<string, string | boolean>, Record<string, unknown>][] = [
       [["query", ".tab"], {}, { cmd: "query", selector: ".tab" }],
       [["rules", ".tab"], { index: "2" }, { cmd: "rules", selector: ".tab", index: 2 }],
+      [["style-set", "color", "red"], { node: "2" }, { cmd: "style-set", node: 2, property: "color", value: "red" }],
+      [["style-toggle"], { node: "2", rule: "3", index: "0" }, { cmd: "style-toggle", node: 2, rule: 3, index: 0 }],
+      [["complete", "$0.id"], { node: "2" }, { cmd: "complete", node: 2, text: "$0.id", cursor: 5 }],
+      [["eval", "$0.id"], { node: "2" }, { cmd: "eval", node: 2, js: "$0.id" }],
       [["perf"], {}, { cmd: "perf" }],
       [["windows"], {}, { cmd: "windows" }],
       [["raise"], {}, { cmd: "raise" }],

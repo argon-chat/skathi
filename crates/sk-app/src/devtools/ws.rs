@@ -1,18 +1,4 @@
-//! The push channel: a WebSocket server on the devtools port.
-//!
-//! One port, three framings told apart by the first request line: `{` is NDJSON, `POST /` is HTTP
-//! (a command), `GET /` with `Upgrade: websocket` is this.
-//!
-//! Once per frame, in the publication the command queue drains in, everything that moved (log
-//! lines, tree revision, frame-time sample, status line, network entries) is written to every
-//! attached socket.
-//!
-//! Hand-rolled: redjs's WebSocket client cannot answer an upgrade (it validates the accept key
-//! instead of computing it and rejects masked frames); only [`accept_key`] and the opcode
-//! constants are reused.
-//!
-//! Clients send little: `{"since": N}` (log cursor), `{"sub": ["logs","perf","tree"]}` (streams,
-//! default all), `ping`, `close`. Commands stay on HTTP.
+//! Shared DevTools event streams and WebSocket framing.
 
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
@@ -28,24 +14,138 @@ use crate::json::{self, Json, Raw};
 const PERF_EVERY_MS: u64 = 250;
 
 /// A socket past this many queued messages has a wedged peer and is dropped.
-const MAX_QUEUED: usize = 512;
+pub(super) const MAX_QUEUED: usize = 512;
 
 const WANT_LOGS: u32 = 1;
 const WANT_PERF: u32 = 2;
 const WANT_TREE: u32 = 4;
 const WANT_NET: u32 = 8;
 const WANT_STATUS: u32 = 16;
+const WANT_PICK: u32 = 32;
+const WANT_WINDOWS: u32 = 64;
 const WANT_ALL: u32 = WANT_LOGS | WANT_PERF | WANT_TREE | WANT_NET | WANT_STATUS;
 
 struct Sub {
     id: u64,
-    tx: Sender<Vec<u8>>,
-    queued: Arc<AtomicUsize>,
+    sink: Sink,
+    tree: super::diff::Subscription,
+    windows: String,
+    status: Option<String>,
     /// The log sequence this socket has been sent up to.
     cursor: u64,
     want: u32,
     /// Shuts down both socket halves when devtools revoke this subscription.
     socket: TcpStream,
+}
+
+enum Sink {
+    WebSocket(Sender<Vec<u8>>, Arc<AtomicUsize>),
+    Line(Arc<super::connection::Output>),
+}
+
+impl Sub {
+    fn send(&self, text: &str) {
+        match &self.sink {
+            Sink::WebSocket(tx, queued) => {
+                queue(tx, queued, encode(OP_TEXT, text.as_bytes()));
+            }
+            Sink::Line(output) => {
+                let message = match text.strip_prefix("{\"t\":") {
+                    Some(payload) => format!("{{\"event\":{payload}"),
+                    None => text.to_owned(),
+                };
+                output.event(message);
+            }
+        }
+    }
+}
+
+pub(super) fn subscribe(
+    id: &mut Option<u64>,
+    socket: &TcpStream,
+    out: &Arc<super::connection::Output>,
+    req: &Json,
+    generation: u64,
+) -> Result<serde_json::Value, String> {
+    let list = req
+        .get("sub")
+        .and_then(Json::as_arr)
+        .ok_or("sub needs a list of streams")?;
+    let mut want = 0;
+    for name in list {
+        want |= match name.as_str() {
+            Some("logs") => WANT_LOGS,
+            Some("perf") => WANT_PERF,
+            Some("net") => WANT_NET,
+            Some("pick") => WANT_PICK,
+            Some("windows") => WANT_WINDOWS,
+            Some("status") => WANT_STATUS,
+            Some("tree") => WANT_TREE,
+            _ => return Err(format!("unknown stream {}", name.to_json())),
+        };
+    }
+    let mut subs = SUBS.lock().unwrap();
+    if !session_matches(
+        super::enabled(),
+        generation,
+        super::ACCEPT_GEN.load(Ordering::SeqCst),
+    ) {
+        return Err("this devtools session was revoked".into());
+    }
+    let key = *id.get_or_insert_with(|| NEXT_ID.fetch_add(1, Ordering::Relaxed));
+    subs.retain(|s| s.id != key);
+    if want != 0 {
+        subs.push(Sub {
+            id: key,
+            sink: Sink::Line(out.clone()),
+            socket: socket.try_clone().map_err(|e| e.to_string())?,
+            cursor: req.get("since").and_then(Json::as_f64).unwrap_or_default() as u64,
+            want,
+            tree: super::diff::Subscription::new(req.get("depth").and_then(Json::as_f64)),
+            windows: String::new(),
+            status: None,
+        });
+    }
+    drop(subs);
+    super::signal_reads();
+    Ok(serde_json::json!({"proto":sk_devtools_proto::PROTO,"features":sk_devtools_proto::FEATURES}))
+}
+
+pub(super) fn pick(phase: &str, picker: impl FnOnce() -> sk_devtools_proto::reply::Picker) {
+    let subs = SUBS.lock().unwrap();
+    if subs.iter().any(|s| s.want & WANT_PICK != 0) {
+        let mut event = serde_json::to_value(picker()).unwrap();
+        event["event"] = "pick".into();
+        event["phase"] = phase.into();
+        let text = event.to_string();
+        for sub in subs.iter().filter(|s| s.want & WANT_PICK != 0) {
+            sub.send(&text);
+        }
+    }
+}
+
+pub(super) fn windows(host: &mut super::Host<'_>) {
+    if !SUBS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| s.want & WANT_WINDOWS != 0)
+    {
+        return;
+    }
+    let text = super::proto::to_wire(&super::windows_data(host, false));
+    let event = format!("{{\"event\":\"windows\",{}", &text[1..]);
+    for sub in SUBS
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .filter(|s| s.want & WANT_WINDOWS != 0)
+    {
+        if sub.windows != event {
+            sub.send(&event);
+            sub.windows.clone_from(&event);
+        }
+    }
 }
 
 static SUBS: Mutex<Vec<Sub>> = Mutex::new(Vec::new());
@@ -125,8 +225,10 @@ pub fn serve(
         }
         subs.push(Sub {
             id,
-            tx: tx.clone(),
-            queued: queued.clone(),
+            sink: Sink::WebSocket(tx.clone(), queued.clone()),
+            tree: Default::default(),
+            windows: String::new(),
+            status: None,
             cursor: since,
             want: WANT_ALL,
             socket,
@@ -375,7 +477,7 @@ fn queue(tx: &Sender<Vec<u8>>, queued: &Arc<AtomicUsize>, frame: Vec<u8>) -> boo
     tx.send(frame).is_ok()
 }
 
-fn drop_sub(id: u64) {
+pub(super) fn drop_sub(id: u64) {
     if let Ok(mut subs) = SUBS.lock() {
         subs.retain(|s| s.id != id);
     }
@@ -394,16 +496,24 @@ pub fn close_all() {
 }
 
 fn send_to(id: u64, text: &str) {
-    let frame = encode(OP_TEXT, text.as_bytes());
     let Ok(subs) = SUBS.lock() else { return };
     if let Some(sub) = subs.iter().find(|s| s.id == id) {
-        queue(&sub.tx, &sub.queued, frame);
+        sub.send(text);
     }
 }
 
 fn hello() -> String {
     Json::obj(vec![
         ("t", Json::s("hello")),
+        (
+            "features",
+            Json::arr(
+                sk_devtools_proto::FEATURES
+                    .iter()
+                    .map(|s| Json::s(*s))
+                    .collect(),
+            ),
+        ),
         ("proto", Json::n(sk_devtools_proto::PROTO)),
         ("pid", Json::n(std::process::id() as f64)),
         ("logCursor", Json::n(sk_tree::log::next_seq() as f64)),
@@ -415,15 +525,24 @@ fn hello() -> String {
 thread_local! {
     static LAST_PERF: std::cell::Cell<Option<std::time::Instant>> =
         const { std::cell::Cell::new(None) };
-    static LAST_STATUS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static LAST_TREE_REV: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Runs in the command queue's publication, so a socket is told what a command on the same frame would see.
+/// Publishes committed changes on the foreground thread.
 pub fn broadcast_frame() {
     let Ok(mut subs) = SUBS.lock() else { return };
+    let rev = sk_tree::tree_revision();
+    let subscribed = subs
+        .iter()
+        .any(|s| s.want & WANT_TREE != 0 && matches!(s.sink, Sink::Line(_)));
+    let changes = sk_tree::devtools::changes(subscribed, rev);
     if subs.is_empty() {
         return;
+    }
+    for sub in subs.iter_mut().filter(|s| s.want & WANT_TREE != 0) {
+        if let Sink::Line(out) = &sub.sink {
+            sub.tree.publish(out, rev, changes.as_deref());
+        }
     }
 
     // logs: one `since` over the oldest cursor, sliced per subscriber, so N sockets do not walk the ring N times.
@@ -476,13 +595,12 @@ pub fn broadcast_frame() {
                 ])
                 .to_json();
                 sub.cursor = next;
-                queue(&sub.tx, &sub.queued, encode(OP_TEXT, payload.as_bytes()));
+                sub.send(&payload);
             }
         }
     }
 
     // The tree revision: a number, not a tree, so the client decides whether to spend the target's frame on a `tree` command.
-    let rev = sk_tree::tree_revision();
     if LAST_TREE_REV.with(|c| c.replace(rev)) != rev {
         broadcast(
             &mut subs,
@@ -492,20 +610,14 @@ pub fn broadcast_frame() {
     }
 
     if let Some(status) = sk_tree::log::status() {
-        let changed = LAST_STATUS.with(|s| {
-            if *s.borrow() == status {
-                false
-            } else {
-                *s.borrow_mut() = status.clone();
-                true
+        for sub in subs.iter_mut().filter(|s| s.want & WANT_STATUS != 0) {
+            if sub.status.as_ref() != Some(&status) {
+                sub.send(
+                    &Json::obj(vec![("t", Json::s("status")), ("text", Json::s(&status))])
+                        .to_json(),
+                );
+                sub.status = Some(status.clone());
             }
-        });
-        if changed {
-            broadcast(
-                &mut subs,
-                WANT_STATUS,
-                &Json::obj(vec![("t", Json::s("status")), ("text", Json::s(status))]).to_json(),
-            );
         }
     }
 
@@ -539,10 +651,9 @@ pub fn broadcast_frame() {
 }
 
 fn broadcast(subs: &mut [Sub], want: u32, text: &str) {
-    let frame = encode(OP_TEXT, text.as_bytes());
     for sub in subs.iter() {
-        if sub.want & want != 0 {
-            queue(&sub.tx, &sub.queued, frame.clone());
+        if sub.want & want != 0 && !(want == WANT_TREE && matches!(sub.sink, Sink::Line(_))) {
+            sub.send(text);
         }
     }
 }

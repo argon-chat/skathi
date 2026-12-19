@@ -118,6 +118,88 @@ pub(super) fn evaluate(context: &Context, source: &str) -> Result<String, String
         .map_err(|error| error_text(context, error))
 }
 
+pub(super) fn bind(source: &str, node: Option<f64>) -> String {
+    match node {
+        Some(id) => format!(
+            "{{const $0 = __sk_devtools_node({});\n{source}\n}}",
+            id as u32
+        ),
+        None => source.to_owned(),
+    }
+}
+
+pub(super) fn complete(args: super::request::Complete) -> Result<super::wire::Completion, String> {
+    let text = args.text.ok_or("complete needs text")?;
+    let cursor = args
+        .cursor
+        .filter(|n| *n >= 0. && n.fract() == 0.)
+        .ok_or("complete needs a cursor offset")? as usize;
+    let units: Vec<_> = text.encode_utf16().collect();
+    let src = String::from_utf16(
+        units
+            .get(..cursor)
+            .ok_or("cursor is past the end of text")?,
+    )
+    .map_err(|_| "cursor splits a UTF-16 pair")?;
+    let identifier = |c: char| c == '$' || c == '_' || c.is_alphanumeric();
+    let before = src.trim_end_matches(identifier);
+    let prefix = &src[before.len()..];
+    let receiver = before
+        .trim_end()
+        .strip_suffix('.')
+        .map(|s| s.trim_end_matches('?').trim());
+    let mut names = Vec::new();
+    let mut base = receiver.unwrap_or("globalThis");
+    while let Some((head, tail)) = base.rsplit_once('.') {
+        if tail.is_empty() || !tail.chars().all(identifier) {
+            break;
+        }
+        names.push(tail);
+        base = head.trim_end_matches('?');
+    }
+    names.reverse();
+    let globals = receiver.is_none();
+    let include_node = globals && args.node.is_some();
+    let global_name = !globals && base != "$0" && base.chars().all(identifier);
+    let expr = format!(
+        r#"((resolve, parts) => {{
+        function descriptor(obj, key) {{
+            for (let p = obj; p != null; p = Object.getPrototypeOf(p)) {{
+                const desc = Object.getOwnPropertyDescriptor(p, key);
+                if (desc) return desc;
+            }}
+        }}
+        const root = {global_name} && descriptor(globalThis, {});
+        if (root && !('value' in root)) return [];
+        let value = resolve();
+        for (const key of parts) {{
+            const desc = descriptor(value, key);
+            if (!desc || !('value' in desc)) return [];
+            value = desc.value;
+        }}
+        const names = new Set();
+        for (let p = value; p != null; p = Object.getPrototypeOf(p))
+            for (const k of Object.getOwnPropertyNames(p)) names.add(k);
+        if ({include_node}) names.add('$0');
+        return [...names].filter(k => k.startsWith({})).sort();
+    }})(() => ({base}), {})"#,
+        crate::json::quote(base),
+        crate::json::quote(prefix),
+        super::proto::to_wire(&names),
+    );
+    let source = bind(&expr, args.node);
+    let json = sk_runtime::JsRuntime::with(|rt| evaluate(rt.ctx(), &source))?;
+    let result: super::wire::Eval = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    match result {
+        super::wire::Eval::Result { value, .. } => Ok(super::wire::Completion {
+            items: serde_json::from_value(value).map_err(|e| e.to_string())?,
+            from: before.encode_utf16().count(),
+        }),
+        super::wire::Eval::Exception { exception, .. } => Err(exception),
+        _ => Err("completion did not return names".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +216,35 @@ mod tests {
             &evaluate(context, source).expect("host evaluation/serialization failed"),
         )
         .expect("invalid protocol JSON")
+    }
+
+    #[test]
+    fn completion_lists_inherited_names_without_invoking_accessors() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                rt.ctx().eval("globalThis.__dtRead = 0; globalThis.__dtObj = Object.create({get probe(){ ++__dtRead; return 'x' }});").unwrap();
+            });
+            let items = |text: &str| {
+                complete(super::super::request::Complete {
+                    text: Some(text.into()),
+                    cursor: Some(text.encode_utf16().count() as f64),
+                    node: None,
+                })
+                .unwrap()
+                .items
+            };
+            assert_eq!(items("__dtObj.pro"), ["probe", "propertyIsEnumerable"]);
+            assert!(items("__dtObj.probe.").is_empty());
+            assert!(items("Object.create(null).").is_empty());
+            assert!(items("Math.sq").contains(&"sqrt".into()));
+            assert!(items("Mat").contains(&"Math".into()));
+            JsRuntime::with(|rt| {
+                assert_eq!(run(rt.ctx(), "__dtRead")["value"], 0);
+                rt.ctx()
+                    .eval("delete globalThis.__dtRead;delete globalThis.__dtObj")
+                    .unwrap();
+            });
+        });
     }
 
     #[test]

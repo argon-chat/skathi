@@ -17,40 +17,42 @@ thread_local! {
 }
 
 pub(super) fn command(
+    host: &mut super::Host<'_>,
     op: Option<&str>,
     node: Option<f64>,
     value: Option<&str>,
 ) -> Result<Effects, String> {
     match op.unwrap_or("list") {
         "list" => Ok(Effects::List(list())),
-        "painted" => super::with_target(|window, _| {
-            let schemas = sk_effects::effects();
-            Effects::Painted(
-                window
-                    .vn_painted_effects()
-                    .filter_map(|quad| {
-                        let schema = schemas.iter().find(|s| s.id == quad.effect_id)?;
-                        Some(wire::Painted {
-                            effect: schema.name.into(),
-                            time: quad.time,
-                            quality: schema
-                                .quality_param
-                                .map(|slot| quad.params[usize::from(slot)]),
+        "painted" => host
+            .target(|window, _| {
+                let schemas = sk_effects::effects();
+                Effects::Painted(
+                    window
+                        .vn_painted_effects()
+                        .filter_map(|quad| {
+                            let schema = schemas.iter().find(|s| s.id == quad.effect_id)?;
+                            Some(wire::Painted {
+                                effect: schema.name.into(),
+                                time: quad.time,
+                                quality: schema
+                                    .quality_param
+                                    .map(|slot| quad.params[usize::from(slot)]),
+                            })
                         })
-                    })
-                    .collect(),
-            )
-        })
-        .ok_or_else(|| "the addressed window is unavailable".into()),
+                        .collect(),
+                )
+            })
+            .ok_or_else(|| "the addressed window is unavailable".into()),
         "node" => node_arg(node).map(|id| Effects::Node(Box::new(detail(id)))),
         "set" => {
             let id = node_arg(node)?;
             let value = value.map(str::trim).filter(|v| !v.is_empty()).ok_or(
                 "effects set needs a `value` — the `--shading` text, e.g. `frost(0.6, 14px)` or `none`",
             )?;
-            Ok(set(id, value))
+            Ok(set(host, id, value))
         }
-        "reset" => node_arg(node).map(reset),
+        "reset" => node_arg(node).map(|id| reset(host, id)),
         other => Err(format!(
             "unknown effects op `{other}` — use list, painted, node, set or reset"
         )),
@@ -251,7 +253,7 @@ fn detail(id: u32) -> wire::Node {
     }
 }
 
-fn set(id: u32, value: &str) -> Effects {
+fn set(host: &mut super::Host<'_>, id: u32, value: &str) -> Effects {
     let mut diagnostics = Vec::new();
     let parsed = sk_css::parse_inline(&format!("{SHADING}: {value}"), &mut diagnostics);
     // An inline normal declaration loses to an `!important` rule; the override must still show.
@@ -262,7 +264,7 @@ fn set(id: u32, value: &str) -> Effects {
             .or_insert_with(|| sk_tree::devtools::inline_style(id, SHADING));
     });
     sk_tree::devtools::set_inline_style(id, SHADING, Some((value, important)));
-    refresh(id);
+    host.node(id, |w, _| w.refresh());
     Effects::Set {
         id,
         value: value.into(),
@@ -271,7 +273,7 @@ fn set(id: u32, value: &str) -> Effects {
     }
 }
 
-fn reset(id: u32) -> Effects {
+fn reset(host: &mut super::Host<'_>, id: u32) -> Effects {
     let original = ORIGINALS.with(|o| o.borrow_mut().remove(&id));
     let restored = match &original {
         None => false,
@@ -281,7 +283,7 @@ fn reset(id: u32) -> Effects {
                 SHADING,
                 previous.as_ref().map(|(v, i)| (v.as_str(), *i)),
             );
-            refresh(id);
+            host.node(id, |w, _| w.refresh());
             true
         }
     };
@@ -290,10 +292,6 @@ fn reset(id: u32) -> Effects {
         restored,
         inline: original.flatten().map(|(v, _)| v),
     }
-}
-
-fn refresh(id: u32) {
-    let _ = super::with_node_window(id, |window, _| window.refresh());
 }
 
 #[cfg(test)]

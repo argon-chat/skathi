@@ -102,9 +102,9 @@ pub fn next_default_path() -> PathBuf {
 /// UFCS: the inherent `Window::window_handle()` shadows the `HasWindowHandle` method. Falls back to
 /// a pid lookup only when no window was named, since that finds whichever window enumerates first.
 #[cfg(windows)]
-fn hwnd_of_window() -> Option<isize> {
-    let named = super::TARGET_WINDOW.with(|c| c.get()).is_some();
-    super::with_target(|window, _| {
+fn hwnd_of_window(host: &mut super::Host<'_>) -> Option<isize> {
+    let named = host.target.is_some();
+    host.target(|window, _| {
         let handle = <gpui::Window as HasWindowHandle>::window_handle(window).ok()?;
         match handle.as_raw() {
             RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
@@ -156,28 +156,29 @@ impl Drop for Gdi {
 }
 
 #[cfg(not(windows))]
-fn hwnd_of_window() -> Option<isize> {
+fn hwnd_of_window(_host: &mut super::Host<'_>) -> Option<isize> {
     None
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn capture_print_window(_path: &Path) -> Result<Shot, String> {
+fn capture_print_window(_host: &mut super::Host<'_>, _path: &Path) -> Result<Shot, String> {
     Err("print_window is not available on this platform; use render_to_image".into())
 }
 
 /// The window server's composed image of the window: webviews under the app's surface included.
 #[cfg(target_os = "macos")]
-fn capture_print_window(path: &Path) -> Result<Shot, String> {
+fn capture_print_window(host: &mut super::Host<'_>, path: &Path) -> Result<Shot, String> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let (view, scale) = super::with_target(|window, _| {
-        let handle = <gpui::Window as HasWindowHandle>::window_handle(window).ok()?;
-        let RawWindowHandle::AppKit(h) = handle.as_raw() else {
-            return None;
-        };
-        Some((h.ns_view.as_ptr(), window.scale_factor()))
-    })
-    .flatten()
-    .ok_or_else(|| "no live gpui window (not inside a committed frame)".to_string())?;
+    let (view, scale) = host
+        .target(|window, _| {
+            let handle = <gpui::Window as HasWindowHandle>::window_handle(window).ok()?;
+            let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+                return None;
+            };
+            Some((h.ns_view.as_ptr(), window.scale_factor()))
+        })
+        .flatten()
+        .ok_or_else(|| "no live gpui window (not inside a committed frame)".to_string())?;
     let shot = sk_desktop::capture::own_window(view).map_err(|e| e.message)?;
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -204,14 +205,14 @@ fn capture_print_window(path: &Path) -> Result<Shot, String> {
     })
 }
 
-pub fn capture(path: &Path, backend: Backend) -> Result<Shot, String> {
+pub fn capture(host: &mut super::Host<'_>, path: &Path, backend: Backend) -> Result<Shot, String> {
     match backend {
-        Backend::RenderToImage => capture_render_to_image(path),
-        Backend::PrintWindow => capture_print_window(path),
-        Backend::Auto => match capture_render_to_image(path) {
+        Backend::RenderToImage => capture_render_to_image(host, path),
+        Backend::PrintWindow => capture_print_window(host, path),
+        Backend::Auto => match capture_render_to_image(host, path) {
             Ok(shot) => Ok(shot),
             // The readback is one upstream release away from breaking: `auto` degrades to the compositor and says so.
-            Err(why) => capture_print_window(path).map(|mut shot| {
+            Err(why) => capture_print_window(host, path).map(|mut shot| {
                 shot.fallback = Some(why);
                 shot
             }),
@@ -219,18 +220,18 @@ pub fn capture(path: &Path, backend: Backend) -> Result<Shot, String> {
     }
 }
 
-fn capture_render_to_image(path: &Path) -> Result<Shot, String> {
+fn capture_render_to_image(host: &mut super::Host<'_>, path: &Path) -> Result<Shot, String> {
     // Not `?`: the handle is reply metadata only; the readback never touches the HWND.
-    let hwnd_raw = hwnd_of_window();
+    let hwnd_raw = hwnd_of_window(host);
     #[cfg(windows)]
     let iconic = hwnd_raw
         .is_some_and(|raw| unsafe { IsIconic(HWND(raw as *mut core::ffi::c_void)) }.as_bool());
     #[cfg(not(windows))]
     let iconic = false;
 
-    let captured =
-        super::with_target(|window, _| (window.render_to_image(), window.scale_factor()))
-            .ok_or_else(|| "no live gpui window (not inside a committed frame)".to_string())?;
+    let captured = host
+        .target(|window, _| (window.render_to_image(), window.scale_factor()))
+        .ok_or_else(|| "no live gpui window (not inside a committed frame)".to_string())?;
     let (image, scale) = captured;
     let image = image.map_err(|e| format!("render_to_image failed: {e}"))?;
 
@@ -264,9 +265,9 @@ fn capture_render_to_image(path: &Path) -> Result<Shot, String> {
 }
 
 #[cfg(windows)]
-fn capture_print_window(path: &Path) -> Result<Shot, String> {
-    let hwnd_raw =
-        hwnd_of_window().ok_or_else(|| "could not find this process' window handle".to_string())?;
+fn capture_print_window(host: &mut super::Host<'_>, path: &Path) -> Result<Shot, String> {
+    let hwnd_raw = hwnd_of_window(host)
+        .ok_or_else(|| "could not find this process' window handle".to_string())?;
     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
 
     let mut rect = RECT::default();
@@ -278,7 +279,9 @@ fn capture_print_window(path: &Path) -> Result<Shot, String> {
     }
     let iconic = unsafe { IsIconic(hwnd) }.as_bool();
     let client_origin = client_origin(hwnd, &rect);
-    let scale = super::with_target(|window, _| window.scale_factor()).unwrap_or(1.0);
+    let scale = host
+        .target(|window, _| window.scale_factor())
+        .unwrap_or(1.0);
 
     // Top-down (negative height) 32-bit BGRA, so row 0 is the top row and no flip is needed.
     let mut info = BITMAPINFO::default();

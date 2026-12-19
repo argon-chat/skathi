@@ -57,6 +57,7 @@ pub enum Button {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Schedule {
     Pump,
+    Read,
     Listener,
     IsolatePool,
 }
@@ -71,7 +72,7 @@ pub struct Metadata {
 
 impl Metadata {
     pub fn needs_frame(&self) -> bool {
-        self.schedule != Schedule::Listener
+        self.schedule == Schedule::Pump
     }
     pub fn off_pump(&self) -> bool {
         self.schedule == Schedule::Listener
@@ -166,6 +167,25 @@ macro_rules! commands {
 impl Command {
     pub fn schedule(&self) -> Schedule {
         match self {
+            Self::Effects(args) if matches!(args.op.as_deref(), Some("set" | "reset")) => {
+                Schedule::Pump
+            }
+            Self::Dialog(args) if args.op.as_deref().is_some_and(|op| op != "list") => {
+                Schedule::Pump
+            }
+            Self::Power(args) if args.scheme.is_some() || args.pressure.is_some() => Schedule::Pump,
+            Self::Storage(args) if args.op.as_deref().is_some_and(|op| op != "list") => {
+                Schedule::Pump
+            }
+            Self::NetCache(args) if args.op.as_deref() == Some("clear") => Schedule::Pump,
+            Self::Trace(args)
+                if matches!(
+                    args.op.as_deref(),
+                    Some("start" | "stop" | "mark" | "recording-start" | "recording-stop")
+                ) =>
+            {
+                Schedule::Pump
+            }
             Self::Permissions(args) if args.op.as_deref().unwrap_or("list") != "list" => {
                 Schedule::Pump
             }
@@ -182,28 +202,28 @@ const SINCE: &str = "first sequence number to return (the `next` from the last c
 const X: &str = "window x, when no selector is given";
 const Y: &str = "window y, when no selector is given";
 commands! {
-    Ping("ping", Pump, true) -> reply::Ping {
+    Ping("ping" | "hello", Read, true) -> reply::Ping {
     }
-    Query("query", Pump, true) -> reply::Query {
+    Query("query", Read, true) -> reply::Query {
         selector: String => "selector", SELECTOR, true;
         quiet: bool => "quiet";
         ids: bool => "ids";
     }
-    Text("text", Pump, true) -> reply::Text {
+    Text("text", Read, true) -> reply::Text {
         selector: String => "selector", SELECTOR, true;
         index: f64 => "index", INDEX, false;
     }
-    Tree("tree", Pump, true) -> Option<reply::Tree> {
+    Tree("tree", Read, true) -> Option<reply::Tree> {
         selector: String => "selector", "subtree root (default: the mounted root, or what `window` paints)", false;
         node: f64 => "node", "subtree root as a node id, when you already have one", false;
         depth: f64 => "depth", "levels to descend (default 6)", false;
     }
-    Styles("styles", Pump, true) -> reply::Styles {
+    Styles("styles", Read, true) -> reply::Styles {
         selector: String => "selector", SELECTOR, false;
         index: f64 => "index", INDEX, false;
         node: f64 => "node", NODE, false;
     }
-    Rules("rules", Pump, true) -> reply::Rules {
+    Rules("rules", Read, true) -> reply::Rules {
         selector: String => "selector", SELECTOR, false;
         index: f64 => "index", INDEX, false;
         node: f64 => "node", NODE, false;
@@ -345,27 +365,43 @@ commands! {
         alt: bool => "alt", "physical Alt/Option", false;
         meta: bool => "meta", "physical Meta/Command", false;
     }
+    StyleSet("style-set", Pump, true) -> reply::StyleEdit {
+        node: f64 => "node", NODE, true;
+        property: String => "property", "CSS property name", true;
+        value: String => "value", "inline CSS value, empty to remove", true;
+    }
+    StyleToggle("style-toggle", Pump, true) -> reply::StyleEdit {
+        node: f64 => "node", NODE, true;
+        rule: f64 => "rule", "source order from rules", true;
+        index: f64 => "index", "zero-based declaration index", true;
+    }
+    Complete("complete", Read, true) -> reply::Completion {
+        text: String => "text", "console input", true;
+        cursor: f64 => "cursor", "UTF-16 cursor offset", true;
+        node: f64 => "node", NODE, false;
+    }
     Eval("eval", Pump, true) -> reply::Eval {
         js: String => "js", "JavaScript source", true;
+        node: f64 => "node", NODE, false;
     }
-    Logs("logs", Pump, true) -> reply::Logs {
+    Logs("logs", Read, true) -> reply::Logs {
         since: f64 => "since", SINCE, false;
     }
     Screenshot("screenshot", Pump, true) -> reply::Screenshot {
         path: String => "path", "output PNG path (default: <dist>/screenshots/<n>.png)", false;
         backend: String => "backend", "\"auto\" (default), \"render_to_image\" or \"print_window\"", false;
     }
-    Windows("windows", Pump, true) -> reply::Windows {
+    Windows("windows", Read, true) -> reply::Windows {
         native: bool => "native", "include native window diagnostics", false;
     }
-    Perf("perf", Pump, true) -> reply::Perf {
+    Perf("perf", Read, true) -> reply::Perf {
     }
-    Mem("mem", Pump, true) -> memory::Memory {
+    Mem("mem", Read, true) -> memory::Memory {
         gc: bool => "gc", "run two full JSC collections first and report before/after (changes state)", false;
         code: bool => "code", "like gc, after deleting all compiled code that is not running (bytecode, JIT): what is left is data", false;
         regions: bool => "regions", "also walk the process heap (it is locked meanwhile — tens of ms on a big heap) so the address walk can tell the heap's reservations apart, and list the biggest unattributed ones", false;
     }
-    Trace("trace", Pump, true) -> trace::Trace {
+    Trace("trace", Read, true) -> trace::Trace {
         op: String => "op", "recording-start | recording-stop | recording-status | frames | frame; legacy start | stop | peek (default) | mark", false;
         frame_id: f64 => "frameId", "for op=frame: a captured frame id", false;
         offset: f64 => "offset", "paged result offset, starting at zero", false;
@@ -375,16 +411,16 @@ commands! {
         cap: f64 => "cap", "recording-start: 16..10000 frames (default 1200); legacy start default 20000", false;
         lease_ms: f64 => "leaseMs";
     }
-    Net("net", Pump, true) -> network::Net {
+    Net("net", Read, true) -> network::Net {
         since: f64 => "since", SINCE, false;
     }
-    NetDetail("net_detail" | "net-detail", Pump, true) -> network::Detail {
+    NetDetail("net_detail" | "net-detail", Read, true) -> network::Detail {
         seq: f64 => "seq", "the row's `seq`, from sk_net", true;
     }
-    NetCache("net_cache" | "net-cache", Pump, true) -> network::CacheReply {
+    NetCache("net_cache" | "net-cache", Read, true) -> network::CacheReply {
         op: String => "op", "\"stats\" (default) or \"clear\"", false;
     }
-    Storage("storage", Pump, true) -> reply::Storage {
+    Storage("storage", Read, true) -> reply::Storage {
         area: String => "area", "\"local\" (default) or \"session\"", false;
         op: String => "op", "\"list\" (default), \"set\", \"remove\" or \"clear\"", false;
         key: String => "key", "the entry to set or remove, using the spelling from list", false;
@@ -410,7 +446,7 @@ commands! {
         limit: f64 => "limit", "maximum grouped rows, 1..2000 (default 300)", false;
         lease_ms: f64 => "leaseMs";
     }
-    Dialog("dialog", Pump, true) -> reply::Dialog {
+    Dialog("dialog", Read, true) -> reply::Dialog {
         op: String => "op", "\"list\" (default), \"answer\", \"choose\" or \"cancel\"", false;
         id: f64 => "id", "the dialog to answer, choose in or cancel (from `list`)", false;
         paths: DialogPaths => "paths", "for op=answer: absolute paths, separated by `|` (the wire also takes an array)", false;
@@ -422,7 +458,7 @@ commands! {
         op: String => "op", "\"list\" (default) or \"reset\"", false;
         name: String => "name", "for op=reset: the permission, e.g. \"microphone\" (default: every one with a prompt)", false;
     }
-    Power("power", Pump, true) -> reply::Power {
+    Power("power", Read, true) -> reply::Power {
         scheme: String => "scheme", "\"balanced\", \"saving\", \"performance\" or \"system\"", false;
         pressure: String => "pressure", "\"nominal\", \"fair\", \"serious\", \"critical\" or \"system\"", false;
     }
@@ -430,7 +466,7 @@ commands! {
         feature: String => "feature", "Media feature name", false;
         value: String => "value", "Feature keyword or system", false;
     }
-    Effects("effects", Pump, true) -> effects::Effects {
+    Effects("effects", Read, true) -> effects::Effects {
         op: String => "op", "\"list\" (default), \"painted\", \"node\", \"set\" or \"reset\"", false;
         node: f64 => "node", NODE, false;
         value: String => "value", "for op=set: the `--shading` value, e.g. frost(0.6, 14px) or none", false;

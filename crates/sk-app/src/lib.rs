@@ -652,10 +652,9 @@ pub(crate) fn js_wave(window: &mut Window, cx: &mut App, wave: Wave) {
                 wave == Wave::Background || window::page_hidden(),
             );
         });
-        // One devtools command per frame, in this publication, so it never sees a half-applied patch.
         #[cfg(sk_devtools)]
         {
-            devtools::pump();
+            sk_runtime::with_commit(devtools::pump);
         }
         js::frame();
         JsRuntime::with(|rt| {
@@ -1273,6 +1272,7 @@ fn run_app() {
             inspector::install_hotkey(cx);
             // A debugger must not outlive its subject (the child also watches us, for a crash).
             std::mem::forget(cx.on_app_quit(|_| {
+                devtools::discovery::remove();
                 shutdown::step("inspector", inspector::close_children);
                 std::future::ready(())
             }));
@@ -1597,6 +1597,8 @@ fn run_app() {
                     }
                 };
                 MAIN_WINDOW.with(|w| w.set(Some(handle.into())));
+                #[cfg(sk_devtools)]
+                if devtools_available { devtools::install_reader(cx); }
                 let installed = JsRuntime::with(|rt| -> Result<(), String> {
                     if !devtools_mode {
                         embed::setup(rt)?;

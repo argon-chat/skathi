@@ -14,7 +14,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
 use std::io::{self, Write};
 
-pub const PROTO: u32 = 1;
+pub const PROTO: u32 = 2;
+pub const FEATURES: &[&str] = &[
+    "ids",
+    "sub",
+    "tree-diff",
+    "pick",
+    "style-set",
+    "style-toggle",
+    "complete",
+    "$0",
+];
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -53,4 +63,31 @@ pub fn to_wire(value: &impl Serialize) -> String {
         ))
         .expect("serializable devtools message");
     String::from_utf8(bytes).expect("JSON is UTF-8")
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Placement {
+    pub parent: u32,
+    pub index: usize,
+    pub node: reply::Tree,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+pub enum TreeEvent {
+    Tree {
+        seq: u64,
+        root: Option<reply::Tree>,
+    },
+    #[serde(rename = "tree-diff")]
+    Diff {
+        seq: u64,
+        added: Vec<Placement>,
+        removed: Vec<u32>,
+        moved: Vec<Placement>,
+        changed: Vec<reply::Tree>,
+    },
+    Restyled {
+        seq: u64,
+    },
 }

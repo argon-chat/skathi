@@ -4,6 +4,7 @@ export { num, toolName, UsageError, WINDOW_ARG, type ArgSpec, type CommandSpec, 
 
 export const COMMANDS: CommandSpec[] = [
   { cmd: "ping", ...cli["ping"],
+    aliases: ["hello"],
     args: {
     },
   },
@@ -196,9 +197,31 @@ export const COMMANDS: CommandSpec[] = [
       meta: { type: "boolean", description: "physical Meta/Command" },
     },
   },
+  { cmd: "style-set", ...cli["style-set"],
+    args: {
+      node: { type: "number", description: "a node id from sk_tree/sk_query, when you already have one", required: true },
+      property: { type: "string", description: "CSS property name", required: true },
+      value: { type: "string", description: "inline CSS value, empty to remove", required: true },
+    },
+  },
+  { cmd: "style-toggle", ...cli["style-toggle"],
+    args: {
+      node: { type: "number", description: "a node id from sk_tree/sk_query, when you already have one", required: true },
+      rule: { type: "number", description: "source order from rules", required: true },
+      index: { type: "number", description: "zero-based declaration index", required: true },
+    },
+  },
+  { cmd: "complete", ...cli["complete"],
+    args: {
+      text: { type: "string", description: "console input", required: true },
+      cursor: { type: "number", description: "UTF-16 cursor offset", required: true },
+      node: { type: "number", description: "a node id from sk_tree/sk_query, when you already have one" },
+    },
+  },
   { cmd: "eval", ...cli["eval"],
     args: {
       js: { type: "string", description: "JavaScript source", required: true },
+      node: { type: "number", description: "a node id from sk_tree/sk_query, when you already have one" },
     },
   },
   { cmd: "logs", ...cli["logs"],

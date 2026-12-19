@@ -18,6 +18,9 @@ impl<'i, I: SelectorImpl<'i>> ExtractImpl for parcel_selectors::parser::Selector
 pub(crate) type Impl = <LcssSelector<'static> as ExtractImpl>::I;
 
 pub trait MatchDom: Copy {
+    fn disabled_declarations(&self) -> &[(u32, usize)] {
+        &[]
+    }
     fn key(&self) -> u64;
     fn parent(&self) -> Option<Self>;
     fn prev_sibling(&self) -> Option<Self>;

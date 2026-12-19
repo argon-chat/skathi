@@ -156,7 +156,7 @@ fn port_alive(port: u16) -> bool {
 
 /// Is `pid` a running process? "Cannot tell" counts as alive — the cost of a
 /// wrong "dead" is deleting a live instance's handshake.
-fn pid_alive(pid: u32) -> bool {
+pub(crate) fn pid_alive(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }

@@ -93,29 +93,29 @@ pub(super) fn stop() {
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = None;
 }
-fn refresh_all() {
+fn refresh_all(host: &mut super::Host<'_>) {
     for id in super::window_ids() {
-        let _ = super::with_window_id(id, |window, _| window.refresh());
+        let _ = host.window(id, |window, _| window.refresh());
     }
 }
-fn arm() {
+fn arm(host: &mut super::Host<'_>) {
     for id in super::window_ids() {
-        let _ = super::with_window_id(id, |window, _| {
+        let _ = host.window(id, |window, _| {
             window.set_input_interceptor(Some(Rc::new(intercept)));
             window.refresh();
         });
     }
 }
-pub(super) fn command(op: &str) -> String {
+pub(super) fn command(host: &mut super::Host<'_>, op: &str) -> String {
     match op {
         "start" => {
             stop();
             STATE.with(|state| state.borrow_mut().begin(Instant::now()));
-            arm();
+            arm(host);
         }
         "stop" => {
             stop();
-            refresh_all();
+            refresh_all(host);
         }
         "status" => {
             let (active, expired) = STATE.with(|slot| {
@@ -131,15 +131,19 @@ pub(super) fn command(op: &str) -> String {
                 *super::HIGHLIGHT
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = None;
-                refresh_all();
+                refresh_all(host);
             }
             if active {
-                arm();
+                arm(host);
             }
         }
         _ => return super::err("pick op must be start, status or stop"),
     }
-    super::ok(STATE.with(|slot| {
+    super::ok(snapshot())
+}
+
+fn snapshot() -> reply::Picker {
+    STATE.with(|slot| {
         let state = slot.borrow();
         reply::Picker {
             generation: state.generation,
@@ -153,7 +157,7 @@ pub(super) fn command(op: &str) -> String {
             node: state.path.last().map(|&id| super::node_match(id, false)),
             window: state.window,
         }
-    }))
+    })
 }
 
 fn intercept(event: &PlatformInput, window: &mut Window, _: &mut App) -> bool {
@@ -226,6 +230,7 @@ fn intercept(event: &PlatformInput, window: &mut Window, _: &mut App) -> bool {
                 state.track_mouse(event.button);
                 state.until = None;
             });
+            super::ws::pick("chosen", snapshot);
             true
         }
         PlatformInput::KeyDown(key) => {
@@ -244,15 +249,21 @@ fn hover(point: gpui::Point<gpui::Pixels>, window: &mut Window) {
     let (x, y) = (f32::from(point.x), f32::from(point.y));
     let path = sk_tree::devtools::hit_test_in(super::window_root(id), x, y, window);
     let node = path.last().copied();
-    STATE.with(|slot| {
+    let changed = STATE.with(|slot| {
         let mut state = slot.borrow_mut();
+        let changed = state.window != Some(id) || state.path != path;
         state.window = Some(id);
         state.point = (x, y);
         state.path = path;
+        changed
     });
+    if changed {
+        super::ws::pick("hover", snapshot);
+    }
     *super::HIGHLIGHT
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = node.map(|node| super::Highlight {
+        owner: None,
         node,
         window: Some(id),
         until: Some(Instant::now() + LEASE),
