@@ -34,6 +34,7 @@
     "@types/d3-zoom": "3.0.9",
     "@vueuse/core": "15.0.0",
     "d3-selection": "3.0.1",
-    "d3-zoom": "3.0.1"
+    "d3-zoom": "3.0.1",
+    "vite-plus": "^1.7.0"
   }
 }

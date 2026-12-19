@@ -13,6 +13,25 @@ fn add(t: &mut Tree, tag: &str, parent: u32, props: &[(&str, &str)]) -> u32 {
 }
 
 #[test]
+fn incomplete_numbers_and_empty_fields_have_distinct_validity() {
+    with_tree(|t| {
+        let root = t.create_root();
+        let id = add(t, "input", root, &[("type", "number"), ("min", "1")]);
+        edit(t, id, Some(""), false);
+        assert!(matches(t, id, ":valid", true));
+        number_edit(t, id, true);
+        assert!(evaluate(t, id).bad);
+        assert!(matches(t, id, ":invalid", true));
+        assert!(matches(t, id, ":in-range", true));
+        number_edit(t, id, false);
+        assert!(matches(t, id, ":valid", true));
+        number_edit(t, id, true);
+        assigned(t, id);
+        assert!(!evaluate(t, id).bad);
+    });
+}
+
+#[test]
 fn composition_is_an_edit_until_blur() {
     with_tree(|t| {
         let root = t.create_root();

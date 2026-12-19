@@ -2608,6 +2608,7 @@ fn type_char(ch: char, window: &mut Window, cx: &mut App) -> bool {
 }
 
 fn send_keystroke(ks: gpui::Keystroke, window: &mut Window, cx: &mut App) {
+    sk_tree::devtools::keyboard_input(window);
     // `dispatch_keystroke` covers key-down plus the character; key-up has no wrapper, so it goes
     // through `dispatch_event` for `@keyup` handlers.
     window.dispatch_keystroke(ks.clone(), cx);

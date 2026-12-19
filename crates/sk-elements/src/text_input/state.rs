@@ -710,11 +710,17 @@ impl TextInputState {
 
     /// Reports the current value and its edit to the framework, recording the framework's write-back
     /// of it as an echo. Deferred, so the callback may call back into this entity.
-    fn emit_change(&mut self, intent: InputIntent, window: &mut Window, cx: &mut Context<Self>) {
+    fn emit_change(
+        &mut self,
+        mut intent: InputIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(on_change) = self.on_change.clone() else {
             return;
         };
         let value = self.value().to_owned();
+        intent.bad_input = value.is_empty() && !self.content.is_empty();
         let source = self.controlled_value.clone();
         let this = cx.weak_entity();
         window.defer(cx, move |window, cx| {

@@ -489,12 +489,19 @@ impl Element for Scrollbar {
         let held = inner
             .last_scroll
             .is_some_and(|t| now.saturating_duration_since(t) < IDLE);
-        let want = self.style.always_visible
-            || held
-            || inner.hovered.is_some()
-            || inner.dragging.is_some();
+        let want = self.style.track_width.is_some()
+            && (self.style.always_visible
+                || held
+                || inner.hovered.is_some()
+                || inner.dragging.is_some());
         if want != inner.visible {
-            inner.fade_from = sample_opacity(&inner, now);
+            inner.fade_from = if self.style.track_width.is_none() {
+                0.
+            } else if self.style.always_visible {
+                1.
+            } else {
+                sample_opacity(&inner, now)
+            };
             inner.fade_at = now;
             inner.visible = want;
         }

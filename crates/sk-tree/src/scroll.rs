@@ -632,19 +632,15 @@ fn into_view_within(
         let Some(handle) = render::scroll_handle_of(ancestor) else {
             continue;
         };
-        let viewport = handle.bounds();
-        if viewport.size.width <= px(0.) && viewport.size.height <= px(0.) {
+        // A culled scrollport moves with its parent, but its handle still has the last prepaint's origin.
+        let Some((vx, vy, vw, mut vh)) = scrollport(ancestor) else {
+            continue;
+        };
+        if vw <= 0. && vh <= 0. {
             continue;
         }
-        let [bt, br, bb, bl] = scrollport_insets(ancestor);
-        let (vx, vy) = (
-            f32::from(viewport.origin.x) + bl,
-            f32::from(viewport.origin.y) + bt,
-        );
-        let (vw, mut vh) = (
-            (f32::from(viewport.size.width) - bl - br).max(0.0),
-            (f32::from(viewport.size.height) - bt - bb).max(0.0),
-        );
+        let (sx, sy) = unpainted_shift(ancestor);
+        let (vx, vy) = (vx + sx, vy + sy);
         if let Some(limit) = limit {
             vh = vh.min((limit - vy).max(0.0));
         }

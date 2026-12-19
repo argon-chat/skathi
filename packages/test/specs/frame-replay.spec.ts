@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { launch, readPng, SCREENSHOTS, type SkApp } from "../src/index";
+import { launch, readPng, SCREENSHOTS, type SkApp, WAYLAND } from "../src/index";
 
 interface Frame {
   build?: { elements: number };
@@ -69,7 +69,7 @@ test("scroll-only replay shifts retained ink and hitboxes, missing ink falls bac
     expect(frames.some(replayed)).toBe(true);
     expect(await app.eval("document.querySelector('#lime').getBoundingClientRect().y")).toBe(300);
     expect(await app.eval("document.elementFromPoint(50,320).id")).toBe("lime");
-    if (SCREENSHOTS) {
+    if (SCREENSHOTS || WAYLAND) {
       const shot = readPng(await app.screenshot());
       const k = shot.width / 640;
       expect(shot.at(Math.floor(50 * k), Math.floor(320 * k))).toEqual([0, 255, 0]);

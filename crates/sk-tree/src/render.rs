@@ -6824,6 +6824,9 @@ fn build_input<V: 'static>(
     // layout may draw in the `input` handler.
     let on_change: sk_elements::OnChange = std::rc::Rc::new(move |text, intent, window, cx| {
         crate::text_control::begin_edit(id);
+        if number.is_some() {
+            tree::with_tree(|t| crate::validation::number_edit(t, id, intent.bad_input));
+        }
         let payload = EventPayload {
             key: Some(text),
             ..intent_payload(intent)

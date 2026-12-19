@@ -1460,6 +1460,9 @@ impl WaylandWindowStatePtr {
                         limits.max = Some(s);
                         limits.min = None;
                         limits.fit(s, true)
+                    } else if !resizing && !tiling.is_tiled() {
+                        // A floating configure can still suggest the size from before a limits change.
+                        state.size_constraints.fit(s, true)
                     } else {
                         s
                     }
@@ -2391,6 +2394,14 @@ impl PlatformWindow for WaylandWindow {
 
     fn on_button_layout_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
+    }
+
+    fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::RgbaImage> {
+        self.borrow_mut()
+            .renderer
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("The Wayland window has no renderer"))?
+            .render_to_image(scene)
     }
 
     fn draw(&self, scene: &Scene) {

@@ -21,7 +21,12 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const page = (name: string) => app.locator(`nav a[href="/${name}"]`).click();
+async function page(name: string) {
+  const link = `nav a[href="/${name}"]`;
+  await app.locator(link).click();
+  await app.locator(`${link}.router-link-exact-active`).waitFor();
+  await waitFor("!document.activeViewTransition");
+}
 const show = async (selector: string) => {
   await app.eval(`document.querySelector("${selector}").scrollIntoView({block:"center",behavior:"instant"})`);
   await app.locator(selector).waitFor();

@@ -141,6 +141,8 @@ impl InputType {
 pub struct InputIntent {
     pub input_type: InputType,
     pub data: Option<String>,
+    /// The edit left nonempty text that cannot be exposed as a number.
+    pub bad_input: bool,
 }
 
 impl InputIntent {
@@ -148,6 +150,7 @@ impl InputIntent {
         Self {
             input_type,
             data: None,
+            bad_input: false,
         }
     }
 
@@ -155,6 +158,7 @@ impl InputIntent {
         Self {
             input_type,
             data: Some(data.to_owned()),
+            bad_input: false,
         }
     }
 }

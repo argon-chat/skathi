@@ -316,7 +316,8 @@ fn evaluate(t: &Tree, id: u32) -> Validity {
         };
     }
     if numeric {
-        v.bad = t.date_edits.get(&id).is_some_and(|e| e.incomplete());
+        v.bad = (ty == "number" && flag(t, id, ":bad-input"))
+            || t.date_edits.get(&id).is_some_and(|e| e.incomplete());
         if !value.is_empty() && range::parse(ty, value).is_none() {
             v.bad = t.prop(id, ":edit-value").is_some();
             v.missing = required && ty != "range";
@@ -521,7 +522,12 @@ pub(crate) fn blur(t: &mut Tree, id: u32) {
     bubble::dismiss(id);
 }
 
+pub(crate) fn number_edit(t: &mut Tree, id: u32, bad: bool) {
+    write(t, id, ":bad-input", bad.then(String::new));
+}
+
 pub(crate) fn assigned(t: &mut Tree, id: u32) {
+    number_edit(t, id, false);
     write(t, id, ":user-edited", None);
     write(t, id, ":edit-value", None);
 }

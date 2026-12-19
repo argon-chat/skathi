@@ -293,6 +293,8 @@ host_fn!(fn sk_set_prop(g, args) {
         if t.name(key) == "value" {
             text_control::assigned(t, id, value.as_deref());
             validation::assigned(t, id);
+        } else if t.name(key) == "type" && t.prop(id, "type") != value.as_deref() {
+            validation::number_edit(t, id, false);
         }
         t.set_prop(id, key, value);
         let change = details.then(|| details::changed(t, id, key, was_open));

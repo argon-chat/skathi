@@ -4,7 +4,7 @@ export const LINUX = process.platform === "linux";
 /** The CI's Wayland session is headless sway, where windows float: no maximize, and the compositor keeps their size. */
 export const WAYLAND = LINUX && !!process.env.WAYLAND_DISPLAY;
 
-/** gpui's Linux backend has no `render_to_image`, so a Linux host takes no screenshot. */
+/** Platforms running the full pixel assertion suite. Wayland also supports explicit scene readback. */
 export const SCREENSHOTS = !LINUX;
 
 /** What is on screen: PrintWindow on Windows, elsewhere the last scene rendered again. */

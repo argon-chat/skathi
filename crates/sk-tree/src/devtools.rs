@@ -515,9 +515,13 @@ fn prune(dump: &str) -> String {
 
 pub fn focus(id: u32, window: &mut Window, cx: &mut App) -> Result<(), String> {
     crate::render::focus_node(id, window, cx)?;
+    keyboard_input(window);
+    Ok(())
+}
+
+pub fn keyboard_input(window: &mut Window) {
     window.vn_set_keyboard_input(true);
     crate::live_state::note_modality(window);
-    Ok(())
 }
 
 pub fn is_focused(id: u32, window: &Window, cx: &App) -> bool {

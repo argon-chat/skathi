@@ -1271,6 +1271,7 @@ impl Tree {
                 | ":user-edited"
                 | ":custom-error"
                 | ":edit-value"
+                | ":bad-input"
                 | ":pattern-mismatch"
                 | ":value-attribute"
                 | ":has-files"

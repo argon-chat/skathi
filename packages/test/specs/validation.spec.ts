@@ -286,7 +286,12 @@ test("typed numbers move through both range selectors and expose bad input", asy
     await app.locator("#hikers").type("2");
     expect(await js("return rangeState()")).toEqual([0.4, false, false]);
     await app.locator("#hikers").type("x");
+    expect(await js('return document.getElementById("hikers").value')).toBe("22");
+    await app.locator("#hikers").type("e");
     expect(await js("return rangeState()")).toEqual([0.7, false, true]);
+    expect(await js('return document.getElementById("hikers").value')).toBe("");
+    await app.locator("#hikers").type("1");
+    expect(await js("return rangeState()")).toEqual([0.4, false, false]);
   } finally {
     await js("removeRange(); return 0;");
   }
