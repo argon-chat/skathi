@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
-import { launch } from "../src/index";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { launch, WINDOWS } from "../src/index";
 import { controls } from "./_native-inspector";
 
 const target = await launch({ app: "hello", label: "dt-target" });
@@ -55,6 +57,101 @@ test("search reveals a lazy node and tracks its rules, path, live classes and st
   await ui.action("side", { side: "Styles" });
 }, 40000);
 
+test("text and comment nodes read as Chrome shows them, and selecting one shows its element's styles", async () => {
+  await target.eval(
+    'const d = document.createElement("div"); d.id = "text-probe"; const s = document.createElement("span"); ' +
+      's.textContent = "inline label"; d.appendChild(document.createTextNode("Lead text ")); d.appendChild(s); ' +
+      'd.appendChild(document.createTextNode("   ")); d.appendChild(document.createComment("probe")); ' +
+      'd.appendChild(document.createTextNode(" tail")); document.body.appendChild(d); 0',
+  );
+  const probe = (await target.query("#text-probe")).nodes[0]!.id;
+  await ui.action("panel", { panel: "Elements" });
+  await ui.action("select-node", { node: probe });
+  await ui.key("right");
+  const below = (s: { rows: { id: number; kind: string; text: string; depth: number }[] }) => {
+    const at = s.rows.findIndex((r) => r.id === probe);
+    const depth = s.rows[at]!.depth;
+    const rest = s.rows.slice(at + 1);
+    const end = rest.findIndex((r) => r.depth <= depth);
+    return (end < 0 ? rest : rest.slice(0, end)).map((r) => [r.kind, r.kind === "element" ? "" : r.text.trim()]);
+  };
+  const plain = await ui.wait((s) => below(s).length === 3);
+  expect(below(plain)).toEqual([
+    ["text", "Lead text"],
+    ["element", ""],
+    ["text", "tail"],
+  ]);
+  const lead = plain.rows.find((r) => r.kind === "text" && r.text.trim() === "Lead text")!.id;
+  await ui.action("select-node", { node: lead });
+  const borrowed = await ui.wait((s) => s.selected === lead && s.styles?.id === probe);
+  expect(borrowed.errors[0]).toBeNull();
+  const shown = await ui.palette("Show internal nodes");
+  expect(shown.settings.internal).toBe(true);
+  expect(below(await ui.wait((s) => below(s).length === 5))).toContainEqual(["anchor", "probe"]);
+  expect((await ui.palette("Show internal nodes")).settings.internal).toBe(false);
+}, 40000);
+
+test("a recording and the keep-awake setting hold the app awake until they end", async () => {
+  const holds = async () => ((await target.send("awake")) as { holds: string[] }).holds;
+  const until = async (want: (h: string[]) => boolean) => {
+    const deadline = Date.now() + 6000;
+    while (!want(await holds())) {
+      if (Date.now() > deadline) throw new Error(`awake holds stayed ${JSON.stringify(await holds())}`);
+      await Bun.sleep(50);
+    }
+  };
+  expect(await holds()).toEqual([]);
+  await ui.action("tool", { request: { cmd: "trace", op: "recording-start" } });
+  await ui.wait((s) => s.tools.data.trace?.recording === true);
+  expect(await holds()).toEqual(["recording"]);
+  await ui.action("tool", { request: { cmd: "trace", op: "recording-stop" } });
+  await ui.wait((s) => s.tools.data.trace?.recording === false);
+  expect(await holds()).toEqual([]);
+
+  expect((await ui.palette("Keep the app awake")).settings.awake).toBe(true);
+  await until((h) => h.includes("setting"));
+  const saved = join(inspector.slotDir, "devtools-settings.json");
+  expect(JSON.parse(readFileSync(saved, "utf8")).keepAwake).toBe(true);
+  await ui.palette("Keep the app awake");
+  await until((h) => h.length === 0);
+
+  const restart = join(inspector.slotDir, "restart-settings.json");
+  writeFileSync(restart, JSON.stringify({ keepAwake: true }));
+  const restarted = await launch({
+    app: "devtools",
+    inspector: target,
+    label: "dt-awake",
+    env: { SK_DEVTOOLS_SETTINGS: restart },
+  });
+  try {
+    expect((await controls(restarted).wait((s) => s.pid === target.pid)).settings.awake).toBe(true);
+    await until((h) => h.includes("setting"));
+  } finally {
+    await restarted.close();
+  }
+  await until((h) => h.length === 0);
+}, 60000);
+
+test("Dialogs explains scripted dialogs instead of failing when the app runs real ones", async () => {
+  const app = await launch({ app: "hello", label: "dt-dialogs", env: { SK_DIALOGS: "system" } });
+  try {
+    const view = await launch({ app: "devtools", inspector: app, label: "dt-dialogs-ui" });
+    try {
+      const control = controls(view);
+      await control.wait((s) => s.pid === app.pid);
+      await control.action("panel", { panel: "Application" });
+      await control.action("section", { section: "Dialogs" });
+      const s = await control.wait((s) => !!s.tools.data.dialog);
+      expect((s.tools.data.dialog as { unavailable: string }).unavailable).toContain("SK_DIALOGS=scripted");
+      expect(s.errors[5]).toBeNull();
+    } finally {
+      await view.close();
+    }
+  } finally {
+    await app.close();
+  }
+}, 60000);
+
 test("pick mode follows the target's chosen node", async () => {
   await ui.key("ctrl+shift+c");
   const deadline = Date.now() + 6000;
@@ -88,6 +185,55 @@ test("drawer shares logs, evaluation history and $0 completion with Console", as
   expect(logged.lines.find((l) => l.text.includes("probe object"))?.styles?.[0]?.css).toContain("#0099ff");
   expect((await ui.key("ctrl+l")).lines).toEqual([]);
 }, 40000);
+
+test("console input runs on Enter, breaks lines on Shift+Enter and walks history with real keystrokes", async () => {
+  const press = (key: string) => ui.action("keystroke", { key });
+  await ui.key("ctrl+2");
+  await press("ctrl+a");
+  await ui.type("6 *");
+  await press("shift+enter");
+  await ui.wait((s) => s.input === "6 *\n");
+  await ui.type("7");
+  await press("enter");
+  await ui.wait((s) => s.input === "" && s.lines.some((l) => l.kind === "result" && l.text === "42"));
+  await ui.type("draft");
+  await press("up");
+  await ui.wait((s) => s.input === "6 *\n7");
+  await press("down");
+  await ui.wait((s) => s.input === "draft");
+  await press("ctrl+a");
+  await ui.type("document.bo");
+  await press("ctrl+space");
+  await ui.wait((s) => s.popovers.includes("Completion") && s.items.includes("body"));
+  await press("escape");
+  await ui.wait((s) => !s.popovers.includes("Completion") && s.input === "document.bo");
+  await press("ctrl+a");
+  await ui.type("({ answer: { value: 42 } })");
+  await press("enter");
+  const object = await ui.wait(
+    (s) => s.input === "" && s.lines.some((l) => l.kind === "result" && l.text.startsWith("{")),
+  );
+  const seq = object.lines.findLast((l) => l.kind === "result")!.seq;
+  expect((await ui.action("object", { path: `log/${seq}/0` })).objects).toContain(`log/${seq}/0`);
+}, 40000);
+
+test.skipIf(!WINDOWS)(
+  "title bar drags and maximises while its controls stay clickable",
+  async () => {
+    const width: number = (await inspector.send("windows")).windows[0].viewport.w;
+    const area = async (x: number, y: number) =>
+      ((await inspector.send("ui-action", { action: "hit-test", x, y })) as { area: string | null }).area;
+    expect(await area(width / 2, 18)).toBe("Drag");
+    expect(await area(60, 18)).toBe("Drag");
+    expect(await area(200, 18)).toBe("NoDrag");
+    expect(await area(width - 165, 18)).toBe("NoDrag");
+    expect(await area(width - 115, 18)).toBe("Min");
+    expect(await area(width - 69, 18)).toBe("Max");
+    expect(await area(width - 23, 18)).toBe("Close");
+    expect(await area(width / 2, 52)).toBeNull();
+  },
+  20000,
+);
 
 test("the app can turn off devtools with the native inspector attached", async () => {
   const app = await launch({ app: "packages/test/fixtures/devtools-on/src/main.ts", label: "dt-switch" });

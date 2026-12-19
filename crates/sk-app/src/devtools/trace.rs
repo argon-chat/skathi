@@ -770,6 +770,56 @@ pub(crate) fn frame_detail(
     }))
 }
 
+pub(crate) fn span_range(
+    from_ms: f64,
+    to_ms: f64,
+    min_ms: f64,
+    limit: usize,
+) -> Result<wire::Trace, String> {
+    let status = sk_runtime::redjs::profiling::status()
+        .ok_or_else(|| "no frame recording exists".to_string())?;
+    let mut spans = Vec::new();
+    let mut truncated = false;
+    let mut offset = Some(0);
+    'pages: while let Some(at) = offset
+        && let Some(page) = sk_runtime::redjs::profiling::frames(at, 240)
+    {
+        for frame in &page.frames {
+            if frame.start_ms + frame.duration_ms < from_ms || frame.start_ms > to_ms {
+                continue;
+            }
+            let mut detail = Some(0);
+            while let Some(at) = detail
+                && let Some(page) = sk_runtime::redjs::profiling::frame_detail(frame.id, at, 1000)
+            {
+                for span in page.spans.iter().filter(|s| {
+                    s.duration_ms >= min_ms
+                        && s.start_ms + s.duration_ms >= from_ms
+                        && s.start_ms <= to_ms
+                }) {
+                    if spans.len() == limit {
+                        truncated = true;
+                        break 'pages;
+                    }
+                    let mut span = recording_span_json(span);
+                    span.frame_id = Some(frame.id as f64);
+                    spans.push(span);
+                }
+                detail = page.next_offset;
+            }
+        }
+        offset = page.next_offset;
+    }
+    Ok(wire::Trace::Range(wire::SpanRange {
+        session_id: status.session_id as f64,
+        from_ms,
+        to_ms,
+        min_ms,
+        truncated,
+        spans,
+    }))
+}
+
 fn milliseconds(value: f64) -> f64 {
     (value * 1000.).round() / 1000.
 }
@@ -845,6 +895,7 @@ fn recording_frame_json(frame: &sk_runtime::redjs::profiling::FrameSummary) -> w
 }
 fn recording_span_json(span: &sk_runtime::redjs::profiling::EventSpan) -> wire::Span {
     wire::Span {
+        frame_id: None,
         id: span.id as f64,
         parent_id: span.parent_id.map(|v| v as f64),
         category: span.category.into(),

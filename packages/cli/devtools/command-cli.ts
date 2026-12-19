@@ -815,6 +815,18 @@ export const cli = {
     usage: ["  raise                              bring the window to the front"],
     cli: () => ({}),
   },
+  awake: {
+    description:
+      "Keep the app awake while this connection lasts: no idle pacing, a frame every refresh, and a " +
+      "visible page even when the window is covered or minimised. A timeline recording takes the " +
+      "same hold. Without on/off it lists the holds in force.",
+    usage: [
+      "  awake                              the holds in force",
+      "  awake on                           hold the app awake until `awake off` or disconnect",
+      "  awake off                          release this connection's hold",
+    ],
+    cli: (rest) => compact({ on: rest[0] === "on" ? true : rest[0] === "off" ? false : undefined }),
+  },
 } satisfies Record<string, Cli>;
 
 export interface McpTool {

@@ -22,7 +22,7 @@ pub enum Event {
     Connected(u64),
     Reply {
         request: Value,
-        result: Result<Value, String>,
+        result: Result<Value, Failure>,
     },
     Push(Value),
     Offline {
@@ -165,14 +165,38 @@ async fn session(
     }
 }
 
-fn reply(mut value: Value) -> Result<Value, String> {
+/// A reply with `ok: false`. `unavailable` marks a state the app or build cannot serve, not a fault.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub message: String,
+    pub unavailable: bool,
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Failure {}
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.into(),
+            unavailable: false,
+        }
+    }
+}
+
+fn reply(mut value: Value) -> Result<Value, Failure> {
     if value["ok"] == true {
         Ok(value["data"].take())
     } else {
-        Err(value["error"]
-            .as_str()
-            .unwrap_or("Target request failed")
-            .into())
+        Err(Failure {
+            message: value["error"]
+                .as_str()
+                .unwrap_or("The target request failed")
+                .into(),
+            unavailable: value["unavailable"] == true,
+        })
     }
 }
 

@@ -15,7 +15,11 @@ pub fn path(root: &Tree, id: u32) -> Vec<u32> {
 }
 
 pub fn label(n: &Tree) -> String {
-    let mut s = if n.tag.is_empty() {
+    let mut s = if n.kind == "text" {
+        "#text".into()
+    } else if n.kind == "anchor" {
+        "#comment".into()
+    } else if n.tag.is_empty() {
         n.kind.clone()
     } else {
         n.tag.clone()
@@ -58,6 +62,19 @@ impl Inspector {
             .zip(self.selected)
             .map_or_else(Vec::new, |(root, id)| path(root, id))
     }
+    /// The element whose styles the side pane shows: the selection, or a text or comment node's parent.
+    pub fn style_node(&self) -> Option<u32> {
+        let root = self.root()?;
+        let selected = self.selected?;
+        let path = path(root, selected);
+        path.into_iter()
+            .rev()
+            .find(|id| find(root, *id).is_some_and(|n| n.kind == "element"))
+            .or(Some(selected))
+    }
+    pub fn selected_node(&self) -> Option<&Tree> {
+        find(self.root()?, self.selected?)
+    }
     pub fn lines(&self) -> Vec<&LogEntry> {
         self.model
             .logs
@@ -77,7 +94,7 @@ impl Inspector {
             .into_iter()
             .map(|(node, depth)| {
                 json!({
-                    "id": node.id, "depth": depth,
+                    "id": node.id, "depth": depth, "kind": node.kind,
                     "label": label(node), "text": node.text,
                     "expanded": self.expanded.contains(&node.id), "truncated": node.truncated
                 })
@@ -88,6 +105,11 @@ impl Inspector {
             "tools":self.tools.state(), "source":self.source, "objects":self.objects,
             "network":self.network_rows().iter().map(|r|r.seq).collect::<Vec<_>>(),
             "samples":self.model.perf.len(),
+            "perf": {
+                "live": self.timeline.live, "frames": self.timeline.frames.len(),
+                "spans": self.timeline.spans.len(), "loading": self.timeline.loading,
+                "view": self.timeline.view.map(|(a, b)| [a, b]), "tab": self.timeline.tab,
+            },
             "panel": PANELS[self.panel], "drawer": self.drawer, "side": SIDES[self.side],
             "window": self.window, "pid": self.model.windows.as_ref().map(|ws|ws.pid),
             "windows": self.model.windows.as_ref().map(|ws|&ws.windows),
@@ -97,6 +119,10 @@ impl Inspector {
             "theme": if self.theme.dark{"dark"}else{"light"}, "timing": (self.hooks.timing)(),
             "frame": self.frames, "offline": self.offline, "disabled": self.disabled,
             "errors": self.errors, "rules": self.rules, "styles": self.styles,
+            "settings": {
+                "open": self.settings_open, "internal": self.settings.internal,
+                "awake": self.settings.awake, "awakeHolds": self.tools.get("awake")["holds"],
+            },
             "input": self.shared.core.borrow().doc().text(), "field": self.field.read(cx).text(),
             "editorFocused": self.editor.focus_handle(cx).is_focused(w)
         })
@@ -163,7 +189,7 @@ impl Inspector {
         }
     }
     fn details(&self) {
-        if let Some(node) = self.selected {
+        if let Some(node) = self.style_node() {
             for cmd in ["styles", "rules"] {
                 self.client
                     .request(json!({"cmd":cmd,"node":node,"window":self.window,"css":true}))
@@ -251,6 +277,9 @@ impl Inspector {
                 self.refresh();
                 if version >= 2 {
                     self.client.request(json!({"cmd":"net","since":0}));
+                    if self.settings.awake {
+                        self.sync_awake()
+                    }
                     if self.window.is_some() {
                         self.client.request(json!({"cmd":"windows","window":self.window,"inspectorPid":std::process::id()}))
                     }
@@ -304,9 +333,12 @@ impl Inspector {
                 {
                     return;
                 }
-                if matches!(cmd, "rules" | "styles" | "complete")
-                    && request["node"].as_u64() != self.selected.map(u64::from)
+                if matches!(cmd, "rules" | "styles")
+                    && request["node"].as_u64() != self.style_node().map(u64::from)
                 {
+                    return;
+                }
+                if cmd == "complete" && request["node"].as_u64() != self.selected.map(u64::from) {
                     return;
                 }
                 if self.tool_reply(&request, &result) {
@@ -318,9 +350,8 @@ impl Inspector {
                         if cmd == "pick" {
                             self.picking = false
                         }
-                        if !matches!(cmd, "query" | "highlight") {
-                            self.errors[stream_panel(cmd)] =
-                                Some(format!("{e}  Check the target and retry."))
+                        if !matches!(cmd, "query" | "highlight") && !e.unavailable {
+                            self.errors[stream_panel(cmd)] = Some(sentence(&e.message))
                         }
                     }
                     Ok(data) => match cmd {
@@ -345,6 +376,7 @@ impl Inspector {
                                 serde_json::from_value(data["ids"].clone()).unwrap_or_default();
                             self.match_nodes(true)
                         }
+                        "eval" if request["silent"] == true => {}
                         "eval" => {
                             let selected = std::mem::replace(
                                 &mut self.source,
@@ -368,10 +400,14 @@ impl Inspector {
                             self.source = selected;
                         }
                         "complete"
-                            if request["text"] == self.shared.core.borrow().doc().text()
+                            if self.completing
+                                && self.menu.is_none()
+                                && (self.drawer || self.panel == 1)
+                                && request["text"] == self.shared.core.borrow().doc().text()
                                 && request["cursor"]
                                     == self.shared.core.borrow().selection().head =>
                         {
+                            self.completing = false;
                             self.completion = serde_json::from_value(data).ok();
                             if self
                                 .completion
@@ -383,6 +419,9 @@ impl Inspector {
                             }
                         }
                         "windows" | "logs" | "net" | "perf" => self.ingest(cmd, data),
+                        "awake" => {
+                            self.tools.data.insert("awake".into(), data);
+                        }
                         _ => {}
                     },
                 }
@@ -394,14 +433,13 @@ impl Inspector {
         let changed = stream == "tree-diff"
             && data["changed"].as_array().is_some_and(|rows| {
                 rows.iter()
-                    .any(|n| n["id"].as_u64() == self.selected.map(u64::from))
+                    .any(|n| n["id"].as_u64() == self.style_node().map(u64::from))
             });
         let update = match self.model.ingest(stream, data) {
             Ok(update) => update,
             Err(e) => {
-                self.errors[stream_panel(stream)] = Some(format!(
-                    "{e}  Refresh the panel and check the target version."
-                ));
+                self.errors[stream_panel(stream)] =
+                    Some(sentence(&format!("{e}; refresh the panel")));
                 return;
             }
         };
@@ -445,10 +483,8 @@ impl Inspector {
                     self.reconcile(true)
                 }
             }
-            Update::None if stream == "logs" => {
-                if self.selection.anchor.is_none() {
-                    self.log_scroll.scroll_to_bottom()
-                }
+            Update::None if stream == "logs" && self.selection.anchor.is_none() => {
+                self.log_scroll.scroll_to_bottom()
             }
             _ => {}
         }
@@ -456,7 +492,13 @@ impl Inspector {
     pub fn log(&mut self, kind: &str, text: String) {
         self.model.log(LogEntry {
             seq: self.local_seq,
-            objects: if kind == "result" { None } else { Some(vec![]) },
+            objects: Some(
+                if kind == "result" && (text.starts_with('{') || text.starts_with('[')) {
+                    vec![0]
+                } else {
+                    vec![]
+                },
+            ),
             source: if self.source.is_empty() {
                 "main".into()
             } else {

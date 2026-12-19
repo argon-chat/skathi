@@ -40,15 +40,12 @@ impl Inspector {
         let cache = self.tools.get("net_cache");
         let mut toolbar = self.toolbar().id("net-filter").overflow_x_scroll();
         for kind in ["All", "Fetch/XHR", "Images", "WS", "Errors"] {
-            toolbar = toolbar.child(
-                self.toggle(
-                    kind,
-                    net.kind == kind || (kind == "All" && net.kind.is_empty()),
-                    Action::Filter(kind.into()),
-                    cx,
-                )
-                .rounded_sm(),
-            )
+            toolbar = toolbar.child(self.chip(
+                kind,
+                net.kind == kind || (kind == "All" && net.kind.is_empty()),
+                Action::Filter(kind.into()),
+                cx,
+            ))
         }
         let source = if self.source.is_empty() {
             "All sources"
@@ -56,143 +53,293 @@ impl Inspector {
             &self.source
         };
         toolbar = toolbar
-            .child(self.button(format!("{source} ▾"), Action::Menu(Menu::Sources), cx))
+            .when(self.several_sources() || !self.source.is_empty(), |b| {
+                b.child(self.divider()).child(self.dropdown(
+                    source,
+                    Action::Menu(Menu::Sources),
+                    cx,
+                ))
+            })
             .child(div().flex_1())
-            .child(self.button("Refresh cache", request("net_cache", "stats"), cx));
+            .child(self.tip(
+                self.icon_button(
+                    Icon::Refresh,
+                    "Refresh cache figures",
+                    request("net_cache", "stats"),
+                    cx,
+                ),
+                "Refresh cache figures",
+            ));
         if !cache.is_null() {
-            toolbar = toolbar.child(self.button("Clear cache", request("net_cache", "clear"), cx))
+            toolbar = toolbar.child(self.tip(
+                self.icon_button(
+                    Icon::Trash,
+                    "Clear the HTTP cache",
+                    request("net_cache", "clear"),
+                    cx,
+                ),
+                "Clear the HTTP cache",
+            ))
         }
         let widths = self.tools.widths;
         let width = widths.iter().sum::<f32>();
-        let mut head = row()
-            .bg(t.bar)
-            .w(px(width))
-            .border_b_1()
-            .border_color(t.border);
-        for (i, key) in COLUMNS.iter().enumerate() {
-            let arrow = if net.sort != Some(i) {
-                ""
-            } else if net.descending {
-                " ↓"
-            } else {
-                " ↑"
-            };
-            head = head
-                .child(
-                    self.button(format!("{key}{arrow}"), Action::Sort(i), cx)
-                        .w(px(widths[i] - 6.))
-                        .justify_start()
-                        .overflow_hidden()
-                        .text_color(t.muted),
-                )
-                .child(
-                    div()
-                        .id(("resize", i))
-                        .w(px(6.))
-                        .h(t.row)
-                        .flex_shrink_0()
-                        .border_r_1()
-                        .border_color(t.border)
-                        .cursor(CursorStyle::ResizeLeftRight)
-                        .hover(move |s| s.bg(t.accent))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |v, e: &MouseDownEvent, _, _| {
-                                v.tools.resize = Some((i, f32::from(e.position.x), widths[i]))
-                            }),
-                        ),
-                );
-        }
         let start = rows
             .iter()
             .filter_map(|r| r.at)
             .reduce(f64::min)
             .unwrap_or_default();
-        let duration = rows
+        let end = rows
             .iter()
-            .map(|r| r.at.unwrap_or(start) - start + r.ms.unwrap_or_default())
-            .fold(1., f64::max);
+            .map(|r| r.at.unwrap_or(start) + r.ms.unwrap_or_default())
+            .fold(start, f64::max);
+        let duration = crate::timeline::nice((end - start).max(1.) * 1.05);
+        let lane = widths[6] - 16.;
+        let scale = lane / duration as f32;
+        let step = duration / 4.;
+        let ticks: Vec<f64> = (0..=4).map(|i| i as f64 * step).collect();
+        let mut head = row()
+            .h(px(26.))
+            .bg(t.bar)
+            .w(px(width))
+            .border_b_1()
+            .border_color(t.border)
+            .text_size(px(11.));
+        for (i, key) in COLUMNS.iter().enumerate() {
+            let sorted = net.sort == Some(i);
+            let mut cell = self
+                .clickable(
+                    SharedString::from(format!("net-col-{key}")),
+                    Action::Sort(i),
+                    cx,
+                )
+                .aria_label(*key)
+                .h_full()
+                .w(px(widths[i] - 4.))
+                .px_2()
+                .gap_1()
+                .rounded(px(0.))
+                .overflow_hidden()
+                .text_color(if sorted { t.text } else { t.muted })
+                .when((4..6).contains(&i), |c| c.justify_end());
+            if i == 6 {
+                cell = cell.relative().children(ticks.iter().skip(1).map(|v| {
+                    div()
+                        .absolute()
+                        .top(px(5.))
+                        .left(px(8. + *v as f32 * scale - 40.))
+                        .w(px(36.))
+                        .text_right()
+                        .text_size(px(10.))
+                        .text_color(t.subtle)
+                        .child(crate::timeline::ms(*v))
+                }));
+                cell = cell.child(div().child(if sorted { "Waterfall" } else { "" }));
+            } else {
+                cell = cell.child(*key);
+            }
+            if sorted {
+                cell = cell.child(
+                    icon(if net.descending {
+                        Icon::ArrowDown
+                    } else {
+                        Icon::ArrowUp
+                    })
+                    .size(px(12.))
+                    .text_color(t.accent),
+                );
+            }
+            head = head.child(cell).child(
+                div()
+                    .id(("resize", i))
+                    .w(px(4.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .child(div().w(px(1.)).h(px(14.)).mt(px(6.)).bg(t.border))
+                    .hover(move |s| s.bg(t.focus.opacity(0.4)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, e: &MouseDownEvent, _, _| {
+                            v.tools.resize = Some((i, f32::from(e.position.x), widths[i]))
+                        }),
+                    ),
+            );
+        }
         let mut table = div()
             .id("net-table")
             .flex_1()
             .min_h_0()
             .overflow_scroll()
             .child(head);
+        let left = widths[..6].iter().sum::<f32>();
         for r in &rows {
             let seq = r.seq as u64;
             let selected = self.tools.detail == Some(seq);
-            let error = r.error.is_some() || r.status.is_some_and(|s| s >= 400.);
+            let failed = r.error.is_some() || r.status.is_some_and(|s| s >= 400.);
             let mut line = row()
                 .w(px(width))
                 .id(("request", seq))
-                .h(px(27.))
+                .relative()
+                .h(px(24.))
                 .border_b_1()
-                .border_color(t.border)
+                .border_color(t.border.opacity(0.6))
                 .cursor_pointer()
-                .hover(move |s| s.bg(t.selection))
-                .when(selected, |s| s.bg(t.selection))
+                .when(!selected, |s| s.hover(move |s| s.bg(t.hover)))
+                .when(selected, |s| s.bg(t.selected))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.send_tool(json!({"cmd":"net_detail","seq":seq}));
                     cx.notify()
                 }));
-            let name = if self.source.is_empty() && client::source(r) != "main" {
-                format!("[{}] {}", client::source(r), client::name(r))
-            } else {
-                client::name(r).to_string()
-            };
-            let cells = [
-                name,
-                r.status.map_or_else(
-                    || if error { "Failed".into() } else { "—".into() },
-                    |s| s.to_string(),
-                ),
-                r.method.clone().unwrap_or_default(),
-                r.kind.clone(),
-                if r.received.is_some() || client::bytes(r) > 0. {
-                    bytes(client::bytes(r))
-                } else {
-                    "—".into()
-                },
-                r.ms.map_or("—".into(), |ms| format!("{ms:.1} ms")),
-            ];
-            for (i, value) in cells.into_iter().enumerate() {
+            for v in ticks.iter().skip(1) {
                 line = line.child(
                     div()
-                        .flex_shrink_0()
-                        .w(px(widths[i]))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(left + 8. + *v as f32 * scale))
+                        .w(px(1.))
+                        .bg(t.border.opacity(0.5)),
+                );
+            }
+            let src = client::source(r);
+            let status = r.status.map_or_else(
+                || {
+                    if failed {
+                        "Failed".into()
+                    } else {
+                        "Pending".into()
+                    }
+                },
+                |s| format!("{s:.0}"),
+            );
+            let size = if r.received.is_some() || client::bytes(r) > 0. {
+                bytes(client::bytes(r))
+            } else {
+                "—".into()
+            };
+            let time = r.ms.map_or("—".into(), crate::timeline::ms);
+            line = line
+                .child(
+                    row()
+                        .w(px(widths[0]))
+                        .flex_none()
+                        .px_2()
+                        .gap_2()
+                        .overflow_hidden()
+                        .child(
+                            icon(match r.kind.as_str() {
+                                "ws" => Icon::Globe,
+                                "img" => Icon::File,
+                                _ => Icon::File,
+                            })
+                            .size(px(14.))
+                            .text_color(if failed {
+                                t.error
+                            } else {
+                                t.subtle
+                            }),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(if failed { t.error } else { t.text })
+                                .child(client::name(r).to_string()),
+                        )
+                        .when(self.source.is_empty() && src != "main", |c| {
+                            c.child(self.badge(src.to_owned(), t.muted))
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(widths[1]))
+                        .flex_none()
                         .px_2()
                         .truncate()
-                        .text_color(if error {
+                        .text_color(if failed {
                             t.error
-                        } else if i == 0 {
-                            t.accent
+                        } else if r.status.is_some_and(|s| s >= 300.) {
+                            t.warn
                         } else {
                             t.text
                         })
-                        .child(value),
+                        .child(status),
                 )
-            }
-            let scale = (widths[6] - 16.) / duration as f32;
-            table = table.child(
-                line.child(
+                .child(
+                    div()
+                        .w(px(widths[2]))
+                        .flex_none()
+                        .px_2()
+                        .truncate()
+                        .text_color(t.muted)
+                        .child(r.method.clone().unwrap_or_default()),
+                )
+                .child(
+                    div()
+                        .w(px(widths[3]))
+                        .flex_none()
+                        .px_2()
+                        .truncate()
+                        .text_color(t.muted)
+                        .child(r.kind.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(widths[4]))
+                        .flex_none()
+                        .px_2()
+                        .text_right()
+                        .truncate()
+                        .font_family(t.mono)
+                        .text_size(px(11.))
+                        .child(size),
+                )
+                .child(
+                    div()
+                        .w(px(widths[5]))
+                        .flex_none()
+                        .px_2()
+                        .text_right()
+                        .truncate()
+                        .font_family(t.mono)
+                        .text_size(px(11.))
+                        .child(time),
+                )
+                .child(
                     div()
                         .ml(px(8. + (r.at.unwrap_or(start) - start) as f32 * scale))
-                        .h(px(8.))
-                        .w(px((r.ms.unwrap_or_default() as f32 * scale).max(3.)))
-                        .rounded_sm()
-                        .bg(if error {
+                        .h(px(10.))
+                        .w(px((r.ms.unwrap_or_default() as f32 * scale).max(2.)))
+                        .rounded(px(2.))
+                        .bg(if failed {
                             t.error
+                        } else if r.ms.is_none() {
+                            t.subtle
                         } else {
-                            t.accent.opacity(0.7)
+                            t.accent
                         }),
-                ),
-            )
+                );
+            table = table.child(line)
         }
+        let mut panel = fill().child(toolbar);
         if rows.is_empty() {
-            table = table
-                .child(self.note("No matching requests. Load a resource or change the filters."))
+            panel = panel.child(self.empty(
+                Icon::Globe,
+                if self.model.requests.is_empty() {
+                    "No requests yet"
+                } else {
+                    "No requests match"
+                },
+                if self.model.requests.is_empty() {
+                    "Requests the app makes appear here as they start."
+                } else {
+                    "Change the type filter, the source or the URL filter."
+                },
+            ))
+        } else {
+            panel = panel.child(table)
         }
-        let mut panel = fill().child(toolbar).child(table);
         if self.tools.detail.is_some() {
             panel = panel.child(self.network_detail(cx))
         }
@@ -200,7 +347,7 @@ impl Inspector {
             "No disk cache".into()
         } else {
             format!(
-                "Cache   {} entries   ·   {} / {} MB   ·   {} hits   ·   {} misses",
+                "Cache {} entries · {} of {} MB · {} hits · {} misses",
                 text(&cache["entries"]),
                 text(&cache["MB"]),
                 text(&cache["maxMB"]),
@@ -209,96 +356,272 @@ impl Inspector {
             )
         };
         panel.child(
-            self.toolbar()
+            row()
+                .h(px(24.))
+                .flex_none()
+                .px_3()
+                .gap_4()
+                .bg(t.bar)
+                .border_t_1()
+                .border_color(t.border)
+                .text_size(px(11.))
                 .text_color(t.muted)
                 .child(format!(
-                    "{} requests   ·   {} received",
+                    "{} {}",
                     rows.len(),
+                    if rows.len() == 1 {
+                        "request"
+                    } else {
+                        "requests"
+                    }
+                ))
+                .child(format!(
+                    "{} transferred",
                     bytes(rows.iter().map(|r| client::bytes(r)).sum())
                 ))
+                .when(end > start, |r| {
+                    r.child(format!("Finished in {}", crate::timeline::ms(end - start)))
+                })
                 .child(div().flex_1())
                 .child(summary),
         )
     }
-    fn network_detail(&self, cx: &Context<Self>) -> Div {
-        let d = self.tools.get("net_detail");
-        let mut tabs = self.toolbar();
-        for (i, label) in NET_TABS.iter().enumerate() {
-            tabs = tabs.child(self.toggle(label, i == self.tools.tab, Action::NetTab(i), cx))
+    fn header_list(&self, title: &str, headers: &[Value]) -> Div {
+        let t = self.theme;
+        let mut out = column().child(self.heading(title.to_owned()));
+        if headers.is_empty() {
+            return out.child(
+                row()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .text_color(t.muted)
+                    .child(icon(Icon::Info).size(px(14.)).text_color(t.subtle))
+                    .child(format!(
+                        "No {} were captured for this request.",
+                        title.to_lowercase()
+                    )),
+            );
         }
-        tabs = tabs
+        for h in headers {
+            out = out.child(
+                row()
+                    .items_start()
+                    .min_h(px(24.))
+                    .px_3()
+                    .py(px(3.))
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(t.border.opacity(0.6))
+                    .child(
+                        div()
+                            .w(px(176.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_color(t.muted)
+                            .child(text(&h[0])),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(t.text)
+                            .child(text(&h[1])),
+                    ),
+            )
+        }
+        out
+    }
+    fn network_detail(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let d = self.tools.get("net_detail");
+        let mut tabs = row().h_full();
+        for (i, label) in NET_TABS.iter().enumerate() {
+            let selected = i == self.tools.tab;
+            tabs = tabs.child(
+                self.clickable(
+                    SharedString::from(format!("net-tab-{label}")),
+                    Action::NetTab(i),
+                    cx,
+                )
+                .aria_label(*label)
+                .role(Role::Tab)
+                .aria_selected(selected)
+                .relative()
+                .h_full()
+                .px_3()
+                .rounded(px(0.))
+                .text_color(if selected { t.text } else { t.muted })
+                .child(*label)
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_2()
+                        .right_2()
+                        .h(px(2.))
+                        .when(selected, |b| b.bg(t.accent)),
+                ),
+            )
+        }
+        let bar = row()
+            .h(px(32.))
+            .flex_none()
+            .pr_2()
+            .gap_1()
+            .bg(t.bar)
+            .border_b_1()
+            .border_color(t.border)
+            .child(tabs)
             .child(div().flex_1())
             .when(!d.is_null(), |r| {
-                r.child(self.button("Copy as cURL", Action::CopyCurl, cx))
+                r.child(self.labeled(Icon::Copy, "Copy as cURL", Action::CopyCurl, cx))
             })
-            .child(self.button("×", Action::Escape, cx));
-        let mut body = div()
-            .id("net-detail")
-            .flex_1()
-            .overflow_scroll()
-            .child(self.pair("URL", text(&d["entry"]["url"])));
-        if let Some(note) = d["note"].as_str() {
-            body = body.child(self.note(note.to_owned()))
-        }
-        match self.tools.tab {
-            0 => {
-                for (k, title) in [
-                    ("request", "Request headers"),
-                    ("response", "Response headers"),
-                ] {
-                    body = body.child(self.heading(title));
-                    if array(&d[k]["headers"]).is_empty() {
-                        body = body.child(self.note("No headers captured."));
-                    }
-                    for h in array(&d[k]["headers"]) {
-                        body = body.child(self.pair(text(&h[0]), text(&h[1])))
+            .child(self.tip(
+                self.icon_button(Icon::Close, "Close details", Action::Escape, cx),
+                "Close details",
+            ));
+        let entry = &d["entry"];
+        let mut body = div().id("net-detail").flex_1().overflow_scroll();
+        if d.is_null() {
+            body = body.child(self.note("Loading request details…"));
+        } else {
+            if let Some(note) = d["note"].as_str() {
+                body = body.child(
+                    row()
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .bg(t.warn.opacity(0.08))
+                        .text_color(t.warn)
+                        .child(icon(Icon::Info).size(px(14.)))
+                        .child(note.to_owned()),
+                )
+            }
+            match self.tools.tab {
+                0 => {
+                    body = body
+                        .child(self.heading("General"))
+                        .child(self.pair("Request URL", text(&entry["url"])))
+                        .child(self.pair(
+                            "Request method",
+                            entry["method"].as_str().unwrap_or("GET").to_owned(),
+                        ))
+                        .child(
+                            self.pair(
+                                "Status code",
+                                entry["status"]
+                                    .as_f64()
+                                    .map_or_else(|| text(&entry["error"]), |s| format!("{s:.0}")),
+                            ),
+                        )
+                        .child(self.pair("Type", text(&entry["kind"])))
+                        .child(
+                            self.header_list("Response headers", array(&d["response"]["headers"])),
+                        )
+                        .child(
+                            self.header_list("Request headers", array(&d["request"]["headers"])),
+                        );
+                }
+                1 => {
+                    for (group, title) in [("timing", "Timing"), ("transport", "Transport")] {
+                        let fields = d[group].as_object();
+                        body = body.child(self.heading(title));
+                        if fields.is_none_or(|f| f.is_empty()) {
+                            body = body.child(self.note(format!(
+                                "No {} figures for this request.",
+                                title.to_lowercase()
+                            )));
+                        }
+                        let peak = fields
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|(_, v)| v.as_f64())
+                            .fold(1e-9, f64::max);
+                        for (key, v) in fields.into_iter().flatten() {
+                            body = body.child(
+                                row()
+                                    .h(px(24.))
+                                    .px_3()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(176.))
+                                            .flex_none()
+                                            .text_color(t.muted)
+                                            .child(key.clone()),
+                                    )
+                                    .when_some(v.as_f64().filter(|_| group == "timing"), |r, n| {
+                                        r.child(
+                                            div()
+                                                .w(px(160.))
+                                                .h(px(6.))
+                                                .rounded(px(3.))
+                                                .bg(t.hover)
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .rounded(px(3.))
+                                                        .w(relative((n / peak) as f32))
+                                                        .bg(t.accent),
+                                                ),
+                                        )
+                                    })
+                                    .child(
+                                        div().font_family(t.mono).text_size(px(11.)).child(text(v)),
+                                    ),
+                            )
+                        }
                     }
                 }
-            }
-            1 => {
-                for group in ["timing", "transport"] {
-                    body = body.child(self.heading(group));
-                    for (key, v) in d[group].as_object().into_iter().flatten() {
-                        body = body.child(self.pair(key.clone(), text(v)))
-                    }
+                tab => {
+                    body = body.child(self.body(
+                        &d[if tab == 2 { "request" } else { "response" }]["body"],
+                        cx,
+                    ))
                 }
-            }
-            tab => {
-                body = body.child(self.body(
-                    &d[if tab == 2 { "request" } else { "response" }]["body"],
-                    cx,
-                ))
             }
         }
         column()
-            .h(relative(0.51))
+            .h(relative(0.5))
             .flex_shrink_0()
             .border_t_1()
-            .border_color(self.theme.border)
-            .child(tabs)
+            .border_color(t.strong)
+            .child(bar)
             .child(body)
     }
     fn body(&self, body: &Value, cx: &Context<Self>) -> Div {
         let Some(data) = body["data"].as_str() else {
-            return self.note(if body["evicted"] == true {
-                "Body evicted. Repeat the request."
-            } else {
-                "No captured body. Refresh the request after it completes."
-            });
+            return self.empty(
+                Icon::Inbox,
+                if body["evicted"] == true {
+                    "Body evicted"
+                } else {
+                    "No body captured"
+                },
+                if body["evicted"] == true {
+                    "The capture buffer dropped this body. Repeat the request to see it."
+                } else {
+                    "This request has no captured body yet. Open it again after it completes."
+                },
+            );
         };
         let raw = if body["encoding"] == "base64" {
             STANDARD.decode(data).unwrap_or_default()
         } else {
             data.as_bytes().to_vec()
         };
-        let mut bar = row();
+        let mut bar = row().gap_1().pb_2();
         for (i, label) in ["Preview", "Text", "Hex"].iter().enumerate() {
-            bar = bar.child(self.toggle(label, self.tools.format == i, Action::Format(i), cx))
+            bar = bar.child(self.chip(label, self.tools.format == i, Action::Format(i), cx))
         }
         if body["truncated"] == true {
-            bar = bar.child("Capture truncated")
+            bar = bar.child(self.badge("Capture truncated", self.theme.warn))
         }
-        let out = div().p_2().font_family(self.theme.mono).child(bar);
+        let out = div()
+            .p_3()
+            .font_family(self.theme.mono)
+            .child(bar.font_family(self.theme.ui));
         if self.tools.format == 0 {
             if let Ok(value) = serde_json::from_slice::<Value>(&raw) {
                 return out.child(self.object(

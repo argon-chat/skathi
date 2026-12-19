@@ -156,6 +156,52 @@ pub fn last_paced() -> bool {
 fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("SK_IDLE_PACING").map_or(true, |v| v.trim() != "0"))
+        && !awake()
+}
+
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+type Hold = (&'static str, std::sync::Weak<()>);
+static HOLDS: std::sync::Mutex<Vec<Hold>> = std::sync::Mutex::new(Vec::new());
+
+/// A devtools connection holds the app awake: every frame drawn, never a hidden page. A hold ends
+/// with [`release`] or when its connection drops.
+#[cfg_attr(not(sk_devtools), allow(dead_code))]
+pub fn hold(reason: &'static str, owner: std::sync::Weak<()>) {
+    let mut holds = HOLDS.lock().unwrap();
+    holds.retain(|(r, o)| !(*r == reason && o.ptr_eq(&owner)) && o.strong_count() > 0);
+    holds.push((reason, owner));
+    HELD.store(true, std::sync::atomic::Ordering::Release);
+    sk_runtime::frames::wake();
+}
+
+#[cfg_attr(not(sk_devtools), allow(dead_code))]
+pub fn release(reason: &'static str, owner: Option<&std::sync::Weak<()>>) {
+    let mut holds = HOLDS.lock().unwrap();
+    holds.retain(|(r, o)| !(*r == reason && owner.is_none_or(|w| o.ptr_eq(w))));
+    HELD.store(!holds.is_empty(), std::sync::atomic::Ordering::Release);
+}
+
+/// `(reason, held by owner)` for every live hold.
+#[cfg_attr(not(sk_devtools), allow(dead_code))]
+pub fn holds(owner: &std::sync::Weak<()>) -> Vec<(&'static str, bool)> {
+    awake();
+    HOLDS
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(r, o)| (*r, o.ptr_eq(owner)))
+        .collect()
+}
+
+pub fn awake() -> bool {
+    if !HELD.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    let mut holds = HOLDS.lock().unwrap();
+    holds.retain(|(_, o)| o.strong_count() > 0);
+    let held = !holds.is_empty();
+    HELD.store(held, std::sync::atomic::Ordering::Release);
+    held
 }
 
 pub fn note_wave(wave: Wave) {
@@ -186,7 +232,11 @@ pub fn rearm(window: &mut gpui::Window, pump: Pump, focused: bool) {
         due: sk_runtime::frames::take_wake_at()
             .map(|at| at.saturating_duration_since(std::time::Instant::now())),
     };
-    let (streak, wait) = decide(STREAK.with(Cell::get), wave, frame);
+    let (streak, wait) = if awake() {
+        (0, Pace::Every)
+    } else {
+        decide(STREAK.with(Cell::get), wave, frame)
+    };
     let settle = crate::reclaim::note_quiet(wait != Pace::Every)
         .map(|at| at.saturating_duration_since(std::time::Instant::now()));
     let wait = match (wait, settle) {

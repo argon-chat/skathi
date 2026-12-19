@@ -119,6 +119,7 @@ fn control_actions_use_focused_fields_and_current_selection() {
     assert_eq!(send(json!({"cmd":"ui-state"}))["theme"], "dark");
     handle
         .update(&mut cx, |v, w, cx| {
+            v.completing = true;
             v.event(
                 Event::Reply {
                     request: json!({"cmd":"complete","node":2,"text":"$0.__skId","cursor":9}),

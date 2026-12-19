@@ -7,7 +7,9 @@ export interface InspectorState {
   path: number[];
   protocol: number;
   pid: number;
-  rows: { id: number; label: string; text: string }[];
+  rows: { id: number; label: string; text: string; kind: string; depth: number }[];
+  settings: { open: boolean; internal: boolean; awake: boolean; awakeHolds: string[] | null };
+  perf: { live: boolean; frames: number; spans: number; view: [number, number] | null };
   network: number[];
   samples: number;
   errors: (string | null)[];
@@ -36,7 +38,7 @@ export interface InspectorState {
       screenshot?: { path: string };
       effects?: { nodes: unknown[] };
       permissions?: { states: unknown[] };
-      dialog?: unknown[];
+      dialog?: unknown[] | { unavailable: string };
       shaders?: { bindings: { binding: number; fields: { name: string; value: number[] }[] }[] }[];
     };
   };

@@ -190,9 +190,11 @@ host_fn!(fn sk_create_text(_g, _args) {
     ret_id(tree::with_tree(|t| t.create_text()))
 });
 
-host_fn!(fn sk_create_anchor(_g, _args) {
+host_fn!(fn sk_create_anchor(g, args) {
     perf::note_dom(perf::DomOp::Create);
-    ret_id(tree::with_tree(|t| t.create_anchor()))
+    let label = args.arg(0);
+    let label = (!label.is_undefined()).then(|| unsafe { read_string(g, label.0) }).flatten();
+    ret_id(tree::with_tree(|t| t.create_labeled_anchor(label)))
 });
 
 host_fn!(fn sk_set_text(g, args) {

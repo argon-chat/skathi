@@ -284,6 +284,15 @@ pub struct Heartbeat {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Awake {
+    /// This connection holds the app awake.
+    pub requested: bool,
+    /// Every hold in force, from any connection: `setting`, `recording`.
+    pub holds: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LogStyle {
     pub at: usize,
     pub css: String,
@@ -454,6 +463,8 @@ pub struct Idle {
 pub struct Perf {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resident_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub js_heap_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_bytes: Option<u64>,
     pub frames: u64,

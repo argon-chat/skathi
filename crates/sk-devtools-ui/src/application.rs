@@ -27,19 +27,104 @@ fn plain(v: &Value) -> Option<Value> {
         _ => None,
     }
 }
+fn flat(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => None,
+        Value::Array(a) if a.iter().all(|x| !x.is_object() && !x.is_array()) => {
+            Some(a.iter().map(text).collect::<Vec<_>>().join(", "))
+        }
+        Value::Array(a) => Some(format!("{} items", a.len())),
+        Value::Object(o) => Some(
+            o.iter()
+                .filter(|(_, x)| !x.is_object() && !x.is_array())
+                .map(|(k, x)| format!("{k} {}", text(x)))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        ),
+        _ => Some(text(v)),
+    }
+}
+const NAV_ICONS: &[Icon] = &[
+    Icon::Drive,
+    Icon::Clock,
+    Icon::Database,
+    Icon::Window,
+    Icon::Layers,
+    Icon::Shield,
+    Icon::Battery,
+    Icon::Monitor,
+    Icon::Message,
+    Icon::Sparkles,
+    Icon::Cube,
+];
+
 impl Inspector {
+    fn table_row(
+        &self,
+        id: SharedString,
+        menu: Vec<(String, Action)>,
+        edit: Option<Action>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        row()
+            .id(id)
+            .min_h(px(26.))
+            .px_3()
+            .gap_3()
+            .border_b_1()
+            .border_color(t.border.opacity(0.6))
+            .hover(move |s| s.bg(t.hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                    if e.click_count == 2
+                        && let Some(action) = edit.clone()
+                    {
+                        v.act(action, w, cx)
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                    v.mouse = (f32::from(e.position.x), f32::from(e.position.y));
+                    v.act(Action::RowMenu(menu.clone()), w, cx)
+                }),
+            )
+    }
+    fn table_header(&self, cells: &[(&str, f32)]) -> Div {
+        let t = self.theme;
+        let mut head = row()
+            .h(px(26.))
+            .px_3()
+            .gap_3()
+            .bg(t.bar)
+            .border_b_1()
+            .border_color(t.border)
+            .text_size(px(11.))
+            .text_color(t.muted);
+        for (name, width) in cells {
+            head = head.child(if *width > 0. {
+                div().w(px(*width)).flex_none().child(name.to_string())
+            } else {
+                div().flex_1().child(name.to_string())
+            });
+        }
+        head
+    }
     pub fn application(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let section = self.tools.section;
         let mut nav = column()
             .id("app-nav")
             .overflow_y_scroll()
-            .w(px(184.))
+            .w(px(196.))
             .h_full()
             .bg(t.bar)
             .border_r_1()
             .border_color(t.border)
-            .py_2();
+            .p_1();
         for (i, label) in SECTIONS.iter().enumerate() {
             if let Some(title) = match i {
                 0 => Some("Storage"),
@@ -47,14 +132,40 @@ impl Inspector {
                 7 => Some("Emulation & rendering"),
                 _ => None,
             } {
-                nav = nav.child(self.heading(title).text_size(px(12.)))
+                nav = nav.child(
+                    div()
+                        .px_2()
+                        .pt_3()
+                        .pb_1()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.subtle)
+                        .child(title),
+                )
             }
+            let selected = i == section;
             nav = nav.child(
-                self.button(*label, Action::Section(i), cx)
-                    .h(px(29.))
-                    .pl_4()
-                    .justify_start()
-                    .when(i == section, |b| b.bg(t.selection).text_color(t.accent)),
+                self.clickable(
+                    SharedString::from(format!("section-{label}")),
+                    Action::Section(i),
+                    cx,
+                )
+                .aria_label(*label)
+                .h(px(28.))
+                .px_2()
+                .gap_2()
+                .text_color(if selected { t.text } else { t.muted })
+                .when(selected, |b| b.bg(t.selected))
+                .hover(move |s| {
+                    s.bg(if selected { t.selected } else { t.hover })
+                        .text_color(t.text)
+                })
+                .child(icon(NAV_ICONS[i]).size(px(14.)).text_color(if selected {
+                    t.accent
+                } else {
+                    t.subtle
+                }))
+                .child(*label),
             )
         }
         let mut content = div()
@@ -68,399 +179,936 @@ impl Inspector {
             .child(
                 div()
                     .pl_1()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .child(SECTIONS[section]),
             )
             .child(div().flex_1());
-        if section != 7 {
-            bar = bar.child(self.button("Refresh", Action::Refresh, cx))
-        }
-        let mut empty = None;
-        match section {
-            0 | 1 => {
-                let area = if section == 0 { "local" } else { "session" };
-                let entries = array(&data(area)["entries"]);
-                bar = bar.child(
-                    self.button(
-                        "+ Add entry",
+        let mut empty: Option<(Icon, &str, &str)> = None;
+        let key = [
+            "local",
+            "session",
+            "indexeddb",
+            "windows",
+            "isolates",
+            "permissions",
+            "power",
+            "media",
+            "dialog",
+            "effects",
+            "shaders",
+        ][section];
+        let off = match (section, data(key)["unavailable"].as_str()) {
+            (8, Some(_)) => Some((
+                Icon::Message,
+                "Scripted dialogs are off",
+                "File pickers, message boxes and permission prompts are real system dialogs that only the person using the app can answer. Start the app with SK_DIALOGS=scripted and they wait here instead, for you or a test to answer.",
+            )),
+            (_, Some(message)) => Some((Icon::Info, "Not available in this app", message)),
+            (2, None) if data(key)["available"] == false => Some((
+                Icon::Database,
+                "IndexedDB is off in this build",
+                "Build the host with the indexeddb feature to store and inspect databases.",
+            )),
+            _ => None,
+        };
+        if let Some(off) = off {
+            empty = Some(off)
+        } else {
+            match section {
+                0 | 1 => {
+                    let area = if section == 0 { "local" } else { "session" };
+                    let entries = array(&data(area)["entries"]);
+                    bar = bar.child(self.labeled(
+                        Icon::Plus,
+                        "Add entry",
                         Action::Prompt(
                             "New storage key",
                             json!({"cmd":"new-key","area":area}),
                             String::new(),
                         ),
                         cx,
-                    )
-                    .text_color(t.accent),
-                );
-                if entries.is_empty() {
-                    empty = Some("Storage is empty. Add an entry or save a value in the app.")
+                    ));
+                    if entries.is_empty() {
+                        empty = Some((
+                            Icon::Drive,
+                            "Storage is empty",
+                            "Add an entry, or save a value in the app and refresh.",
+                        ))
+                    } else {
+                        content = content.child(self.table_header(&[("Key", 240.), ("Value", 0.)]));
+                    }
+                    for (i, e) in entries.iter().enumerate() {
+                        let key = text(&e["key"]);
+                        let value = text(&e["value"]);
+                        let edit = Action::Prompt(
+                            "Edit value",
+                            storage(area, &key, Some("")),
+                            value.clone(),
+                        );
+                        let menu = vec![
+                            ("Edit value".to_owned(), edit.clone()),
+                            ("Copy value".to_owned(), Action::CopyText(value.clone())),
+                            ("Copy key".to_owned(), Action::CopyText(key.clone())),
+                            ("Delete".to_owned(), Action::Send(storage(area, &key, None))),
+                        ];
+                        content = content.child(
+                            self.tip(
+                                self.table_row(
+                                    SharedString::from(format!("entry-{i}")),
+                                    menu,
+                                    Some(edit),
+                                    cx,
+                                )
+                                .child(div().w(px(240.)).flex_none().truncate().child(key))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(t.mono)
+                                        .text_size(px(11.))
+                                        .text_color(t.muted)
+                                        .child(value),
+                                ),
+                                "Double-click to edit · right-click for more",
+                            ),
+                        )
+                    }
                 }
-                for (i, e) in entries.iter().enumerate() {
-                    let key = text(&e["key"]);
-                    let value = text(&e["value"]);
-                    content = content.child(
+                2 => {
+                    let db = &self.tools.database;
+                    let store = &self.tools.store;
+                    let list = data("indexeddb");
+                    if db.is_empty() {
+                        if array(&list["databases"]).is_empty() {
+                            empty = Some((
+                                Icon::Database,
+                                "No databases",
+                                "The app has not opened an IndexedDB database yet.",
+                            ));
+                        } else {
+                            content = content
+                                .child(self.table_header(&[("Database", 0.), ("Version", 96.)]));
+                        }
+                        for entry in array(&list["databases"]) {
+                            let open = Action::Send(
+                                json!({"cmd":"indexeddb","op":"schema","database":entry["name"]}),
+                            );
+                            content = content.child(
+                                self.table_row(
+                                    SharedString::from(format!("db-{}", text(&entry["name"]))),
+                                    vec![("Open".into(), open.clone())],
+                                    Some(open.clone()),
+                                    cx,
+                                )
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(move |v, _, w, cx| v.act(open.clone(), w, cx)),
+                                )
+                                .child(
+                                    row()
+                                        .flex_1()
+                                        .gap_2()
+                                        .child(
+                                            icon(Icon::Database).size(px(14.)).text_color(t.subtle),
+                                        )
+                                        .child(text(&entry["name"])),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(96.))
+                                        .flex_none()
+                                        .text_color(t.muted)
+                                        .child(text(&entry["version"])),
+                                ),
+                            )
+                        }
+                        if let Some(backend) = list["backend"].as_str() {
+                            bar = bar.child(div().text_color(t.subtle).child(backend.to_owned()));
+                        }
+                    } else if store.is_empty() {
+                        bar = bar.child(self.labeled(
+                            Icon::ChevronLeft,
+                            "All databases",
+                            Action::Escape,
+                            cx,
+                        ));
+                        content = content.child(self.table_header(&[
+                            ("Object store", 0.),
+                            ("Records", 96.),
+                            ("Key path", 160.),
+                            ("Indexes", 160.),
+                        ]));
+                        for s in array(&data("schema")["stores"]) {
+                            let open = Action::Send(
+                                json!({"cmd":"indexeddb","op":"records","database":db,"store":s["name"]}),
+                            );
+                            let indexes = array(&s["indexes"])
+                                .iter()
+                                .map(|i| text(&i["name"]))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            content = content.child(
+                                self.table_row(
+                                    SharedString::from(format!("store-{}", text(&s["name"]))),
+                                    vec![("Open".into(), open.clone())],
+                                    Some(open.clone()),
+                                    cx,
+                                )
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(move |v, _, w, cx| v.act(open.clone(), w, cx)),
+                                )
+                                .child(
+                                    row()
+                                        .flex_1()
+                                        .gap_2()
+                                        .child(
+                                            icon(Icon::Layers).size(px(14.)).text_color(t.subtle),
+                                        )
+                                        .child(text(&s["name"])),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(96.))
+                                        .flex_none()
+                                        .text_color(t.muted)
+                                        .child(text(&s["count"])),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(160.))
+                                        .flex_none()
+                                        .truncate()
+                                        .font_family(t.mono)
+                                        .text_size(px(11.))
+                                        .child(format!(
+                                            "{}{}",
+                                            text(&s["keyPath"]),
+                                            if s["autoIncrement"] == true {
+                                                " · auto"
+                                            } else {
+                                                ""
+                                            }
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(160.))
+                                        .flex_none()
+                                        .truncate()
+                                        .text_color(t.muted)
+                                        .child(if indexes.is_empty() {
+                                            "—".into()
+                                        } else {
+                                            indexes
+                                        }),
+                                ),
+                            )
+                        }
+                    } else {
+                        bar = bar.child(self.labeled(Icon::ChevronLeft, db, Action::Escape, cx));
+                        let page = data("records");
+                        content = content.child(self.table_header(&[("Key", 200.), ("Value", 0.)]));
+                        for (i, r) in array(&page["records"]).iter().enumerate() {
+                            let key = &r["primaryKey"];
+                            let value = plain(&r["value"]);
+                            let mut menu = vec![];
+                            let mut edit = None;
+                            if let Some(k) = plain(key) {
+                                let req = |op: &str| json!({"cmd":"idb-edit","op":op,"database":db,"store":store,"key":k.to_string()});
+                                if let Some(v) = &value {
+                                    let action = Action::Prompt(
+                                        "Replace JSON value",
+                                        req("set"),
+                                        v.to_string(),
+                                    );
+                                    menu.push(("Edit JSON".to_owned(), action.clone()));
+                                    menu.push((
+                                        "Copy JSON".to_owned(),
+                                        Action::CopyText(v.to_string()),
+                                    ));
+                                    edit = Some(action);
+                                }
+                                menu.push(("Delete".to_owned(), Action::Send(req("remove"))));
+                            }
+                            content = content.child(
+                                self.table_row(
+                                    SharedString::from(format!("record-{i}")),
+                                    menu,
+                                    edit,
+                                    cx,
+                                )
+                                .items_start()
+                                .py_1()
+                                .child(
+                                    div()
+                                        .w(px(200.))
+                                        .flex_none()
+                                        .truncate()
+                                        .font_family(t.mono)
+                                        .text_size(px(11.))
+                                        .child(text(&key["preview"])),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(self.object(
+                                        format!("record/{db}/{store}/{i}"),
+                                        "",
+                                        value.as_ref().unwrap_or(&r["value"]),
+                                        cx,
+                                    )),
+                                ),
+                            )
+                        }
+                        if page["hasMore"] == true {
+                            content = content.child(row().p_2().child(self.button(
+                            "Load more",
+                            Action::Send(json!({"cmd":"indexeddb","op":"records","database":db,"store":store,"after":page["nextCursor"]})),
+                            cx,
+                        )))
+                        }
+                    }
+                }
+                3 => {
+                    content = content.child(self.table_header(&[
+                        ("Window", 0.),
+                        ("Kind", 120.),
+                        ("Viewport", 120.),
+                        ("", 32.),
+                    ]));
+                    for win in self.model.windows.iter().flat_map(|w| &w.windows) {
+                        content = content.child(
+                            row()
+                                .min_h(px(28.))
+                                .px_3()
+                                .gap_3()
+                                .border_b_1()
+                                .border_color(t.border.opacity(0.6))
+                                .child(
+                                    row()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_2()
+                                        .child(
+                                            icon(Icon::Window).size(px(14.)).text_color(t.subtle),
+                                        )
+                                        .child(div().truncate().child(win.title.clone())),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(120.))
+                                        .flex_none()
+                                        .text_color(t.muted)
+                                        .child(win.kind.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(120.))
+                                        .flex_none()
+                                        .font_family(t.mono)
+                                        .text_size(px(11.))
+                                        .child(format!("{} × {}", win.viewport.w, win.viewport.h)),
+                                )
+                                .child(self.tip(
+                                    self.icon_button(
+                                        Icon::Camera,
+                                        "Screenshot",
+                                        Action::Send(json!({"cmd":"screenshot","window":win.id})),
+                                        cx,
+                                    ),
+                                    "Take a screenshot",
+                                )),
+                        )
+                    }
+                    if let Some(path) = data("screenshot")["path"].as_str() {
+                        content = content.child(self.pair("Saved to", path.to_owned())).child(
+                            div().p_3().child(
+                                gpui::img(PathBuf::from(path))
+                                    .w_full()
+                                    .h(px(360.))
+                                    .rounded(px(4.))
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            ),
+                        )
+                    }
+                }
+                4 => {
+                    let sources = array(data("sources"));
+                    let isolates = array(data("isolates"));
+                    if sources.is_empty() && isolates.is_empty() {
+                        empty = Some((
+                            Icon::Layers,
+                            "No workers or isolates",
+                            "Workers and isolates the app starts are listed here.",
+                        ));
+                    }
+                    if !sources.is_empty() {
+                        content = content
+                            .child(self.heading("Console sources"))
+                            .child(self.table_header(&[("Source", 0.), ("", 140.)]));
+                        for s in sources {
+                            let name = text(s);
+                            content = content.child(
+                                row()
+                                    .min_h(px(28.))
+                                    .px_3()
+                                    .gap_3()
+                                    .border_b_1()
+                                    .border_color(t.border.opacity(0.6))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .font_family(t.mono)
+                                            .text_size(px(11.))
+                                            .child(name.clone()),
+                                    )
+                                    .child(div().w(px(140.)).flex_none().child(self.labeled(
+                                        Icon::Terminal,
+                                        "Open in console",
+                                        Action::Source(name),
+                                        cx,
+                                    ))),
+                            )
+                        }
+                    }
+                    if !isolates.is_empty() {
+                        content = content
+                            .child(self.heading("Isolates"))
+                            .child(self.table_header(&[
+                                ("Name", 0.),
+                                ("Level", 96.),
+                                ("State", 96.),
+                                ("Modules", 200.),
+                            ]));
+                        for v in isolates {
+                            content = content.child(
+                                row()
+                                    .min_h(px(28.))
+                                    .px_3()
+                                    .gap_3()
+                                    .border_b_1()
+                                    .border_color(t.border.opacity(0.6))
+                                    .child(
+                                        row()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_2()
+                                            .child(div().truncate().child(text(&v["name"])))
+                                            .child(
+                                                div()
+                                                    .text_color(t.subtle)
+                                                    .child(format!("#{}", text(&v["id"]))),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(96.))
+                                            .flex_none()
+                                            .child(self.badge(text(&v["level"]), t.accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(96.))
+                                            .flex_none()
+                                            .text_color(if v["state"] == "running" {
+                                                t.success
+                                            } else {
+                                                t.muted
+                                            })
+                                            .child(text(&v["state"])),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(200.))
+                                            .flex_none()
+                                            .truncate()
+                                            .text_color(t.muted)
+                                            .child({
+                                                let m = array(&v["modules"])
+                                                    .iter()
+                                                    .map(text)
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ");
+                                                if m.is_empty() {
+                                                    "—".into()
+                                                } else {
+                                                    m
+                                                }
+                                            }),
+                                    ),
+                            )
+                        }
+                    }
+                }
+                5 => {
+                    let p = data("permissions");
+                    content = content.child(self.table_header(&[
+                        ("Permission", 220.),
+                        ("State", 0.),
+                        ("", 96.),
+                    ]));
+                    for s in array(&p["states"]) {
+                        let state = text(&s["state"]);
+                        content = content.child(
                         row()
-                            .id(("entry", i))
+                            .min_h(px(28.))
                             .px_3()
-                            .py_1()
+                            .gap_3()
                             .border_b_1()
+                            .border_color(t.border.opacity(0.6))
+                            .child(div().w(px(220.)).flex_none().child(text(&s["name"])))
+                            .child(div().flex_1().child(self.badge(
+                                state.clone(),
+                                match state.as_str() {
+                                    "granted" => t.success,
+                                    "denied" => t.error,
+                                    _ => t.muted,
+                                },
+                            )))
+                            .child(div().w(px(96.)).flex_none().when(s["prompts"] == true, |d| {
+                                d.child(self.labeled(Icon::Reset, "Reset", Action::Send(json!({"cmd":"permissions","op":"reset","name":s["name"]})), cx))
+                            })),
+                    )
+                    }
+                    let decisions = array(&p["decisions"]);
+                    if !decisions.is_empty() {
+                        content = content
+                            .child(self.heading("Decisions"))
+                            .child(self.table_header(&[("Permission", 220.), ("Decision", 0.)]));
+                        for d in decisions {
+                            content =
+                                content.child(self.pair(text(&d["name"]), text(&d["decision"])));
+                        }
+                    }
+                    if let Some(file) = p["file"].as_str() {
+                        content = content.child(self.pair("Stored in", file.to_owned()));
+                    }
+                }
+                6 => {
+                    let power = data("power");
+                    content = content
+                        .child(self.heading("System"))
+                        .child(self.pair("Power scheme", text(&power["scheme"])))
+                        .child(self.pair("Pressure", text(&power["pressure"])))
+                        .child(self.pair("On battery", text(&power["onBattery"])))
+                        .child(self.heading("Active holds"));
+                    if array(&power["holds"]).is_empty() {
+                        content = content.child(self.note(
+                            "No active holds. Holds the app takes with skathi:power appear here.",
+                        ))
+                    } else {
+                        content = content.child(self.table_header(&[
+                            ("Reason", 0.),
+                            ("Level", 120.),
+                            ("Owner", 120.),
+                            ("Held", 96.),
+                        ]));
+                    }
+                    for h in array(&power["holds"]) {
+                        content = content.child(
+                            row()
+                                .min_h(px(28.))
+                                .px_3()
+                                .gap_3()
+                                .border_b_1()
+                                .border_color(t.border.opacity(0.6))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(text(&h["reason"])),
+                                )
+                                .child(div().w(px(120.)).flex_none().child(text(&h["level"])))
+                                .child(
+                                    div()
+                                        .w(px(120.))
+                                        .flex_none()
+                                        .text_color(t.muted)
+                                        .child(text(&h["owner"])),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(96.))
+                                        .flex_none()
+                                        .font_family(t.mono)
+                                        .text_size(px(11.))
+                                        .child(format!("{} ms", text(&h["heldMs"]))),
+                                ),
+                        )
+                    }
+                }
+                7 => content = content.children(self.media_rows(cx)),
+                8 => {
+                    if array(data("dialog")).is_empty() {
+                        empty = Some((
+                            Icon::Message,
+                            "No pending dialogs",
+                            "Scripted dialogs the app opens wait here until you answer them.",
+                        ))
+                    }
+                    for d in array(data("dialog")) {
+                        let id = &d["id"];
+                        let mut actions = row().gap_2().pt_2().child(self.button(
+                            "Cancel",
+                            Action::Send(json!({"cmd":"dialog","op":"cancel","id":id})),
+                            cx,
+                        ));
+                        if array(&d["buttons"]).is_empty() {
+                            actions = actions.child(self.primary(
+                                "Answer…",
+                                Action::Prompt(
+                                    "Absolute paths separated by |",
+                                    json!({"cmd":"dialog","op":"answer","id":id}),
+                                    String::new(),
+                                ),
+                                cx,
+                            ))
+                        }
+                        for label in array(&d["buttons"]) {
+                            actions = actions.child(self.button(
+                                text(label),
+                                Action::Send(
+                                    json!({"cmd":"dialog","op":"choose","id":id,"button":label}),
+                                ),
+                                cx,
+                            ))
+                        }
+                        let mut card = column()
+                            .m_3()
+                            .p_3()
+                            .gap_1()
+                            .rounded(px(6.))
+                            .border_1()
                             .border_color(t.border)
                             .child(
+                                row()
+                                    .gap_2()
+                                    .child(icon(Icon::Message).size(px(14.)).text_color(t.accent))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(text(&d["what"])),
+                                    ),
+                            );
+                        for (k, v) in d.as_object().into_iter().flatten() {
+                            if matches!(k.as_str(), "id" | "what" | "buttons") {
+                                continue;
+                            }
+                            card = card.child(
+                                row()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(120.))
+                                            .flex_none()
+                                            .text_color(t.muted)
+                                            .child(k.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(flat(v).unwrap_or_else(|| "—".into())),
+                                    ),
+                            )
+                        }
+                        content = content.child(card.child(actions));
+                    }
+                }
+                9 => {
+                    let list = data("effects");
+                    let node = data("node");
+                    if let Some(id) = self.style_node() {
+                        bar = bar.child(self.labeled(
+                            Icon::Inspect,
+                            &format!("Inspect node #{id}"),
+                            Action::Send(json!({"cmd":"effects","op":"node","node":id})),
+                            cx,
+                        ))
+                    }
+                    if !node.is_null() {
+                        let id = &node["id"];
+                        content = content
+                            .child(
+                                row()
+                                    .px_2()
+                                    .py_1()
+                                    .gap_1()
+                                    .child(self.labeled(
+                                        Icon::ChevronLeft,
+                                        &format!("Node {id}"),
+                                        Action::Escape,
+                                        cx,
+                                    ))
+                                    .child(div().flex_1())
+                                    .child(self.labeled(
+                                        Icon::Pencil,
+                                        "Set shading",
+                                        Action::Prompt(
+                                            "CSS --shading value",
+                                            json!({"cmd":"effects","op":"set","node":id}),
+                                            node["value"].as_str().unwrap_or("none").into(),
+                                        ),
+                                        cx,
+                                    ))
+                                    .child(self.labeled(
+                                        Icon::Reset,
+                                        "Reset",
+                                        Action::Send(
+                                            json!({"cmd":"effects","op":"reset","node":id}),
+                                        ),
+                                        cx,
+                                    )),
+                            )
+                            .child(self.heading("Properties"));
+                        for (k, label) in [
+                            ("tag", "Element"),
+                            ("value", "Value"),
+                            ("source", "Source"),
+                            ("effect", "Effect"),
+                            ("params", "Parameters"),
+                            ("animated", "Animated"),
+                            ("overridden", "Overridden"),
+                            ("authored", "Authored"),
+                            ("authoredSource", "Authored in"),
+                            ("inline", "Inline"),
+                        ] {
+                            if let Some(v) = flat(&node[k]) {
+                                content = content.child(self.pair(label, v));
+                            }
+                        }
+                        let decls = array(&node["declarations"]);
+                        if !decls.is_empty() {
+                            content = content.child(self.heading("Declarations"));
+                            for d in decls {
+                                content = content.child(self.pair(
+                                    format!(
+                                        "{}{}",
+                                        text(&d["selector"]),
+                                        if d["state"] == "base" {
+                                            String::new()
+                                        } else {
+                                            format!(":{}", text(&d["state"]))
+                                        }
+                                    ),
+                                    format!(
+                                        "{}{}",
+                                        text(&d["value"]),
+                                        if d["important"] == true {
+                                            " !important"
+                                        } else {
+                                            ""
+                                        }
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    let nodes = array(&list["nodes"]);
+                    if !nodes.is_empty() {
+                        content = content
+                            .child(self.heading("Shaded nodes"))
+                            .child(self.table_header(&[("Node", 96.), ("Value", 0.)]));
+                    }
+                    for v in nodes {
+                        let open =
+                            Action::Send(json!({"cmd":"effects","op":"node","node":v["id"]}));
+                        content = content.child(
+                            self.table_row(
+                                SharedString::from(format!("effect-{}", text(&v["id"]))),
+                                vec![("Inspect".into(), open.clone())],
+                                Some(open.clone()),
+                                cx,
+                            )
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(move |view, _, w, cx| view.act(open.clone(), w, cx)),
+                            )
+                            .child(
                                 div()
-                                    .w(px(215.))
-                                    .text_color(t.tag)
-                                    .truncate()
-                                    .child(key.clone()),
+                                    .w(px(96.))
+                                    .flex_none()
+                                    .font_family(t.mono)
+                                    .text_size(px(11.))
+                                    .child(format!("#{}", text(&v["id"]))),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .font_family(t.mono)
                                     .truncate()
-                                    .child(value.clone()),
-                            )
-                            .child(
-                                self.button(
-                                    "Edit",
-                                    Action::Prompt(
-                                        "Edit value",
-                                        storage(area, &key, Some("")),
-                                        value,
-                                    ),
-                                    cx,
-                                )
-                                .text_color(t.accent),
-                            )
-                            .child(
-                                self.button("Delete", Action::Send(storage(area, &key, None)), cx)
-                                    .text_color(t.error),
+                                    .font_family(t.mono)
+                                    .text_size(px(11.))
+                                    .child(text(&v["value"])),
                             ),
-                    )
-                }
-            }
-            2 => {
-                let db = &self.tools.database;
-                let store = &self.tools.store;
-                let list = data("indexeddb");
-                if db.is_empty() {
-                    if array(&list["databases"]).is_empty() {
-                        content = content
-                            .child(self.note(format!("No databases. {}", text(&list["backend"]))))
-                    }
-                    for entry in array(&list["databases"]) {
-                        content=content.child(row().child(self.button(format!("› {}   ·   v{}",text(&entry["name"]),text(&entry["version"])),Action::Send(json!({"cmd":"indexeddb","op":"schema","database":entry["name"]})),cx).text_color(t.accent)))
-                    }
-                } else if store.is_empty() {
-                    content = content.child(self.button(format!("‹  {db}"), Action::Escape, cx));
-                    for s in array(&data("schema")["stores"]) {
-                        content=content.child(row().child(self.button(format!("› {}   ·   {} records",text(&s["name"]),text(&s["count"])),Action::Send(json!({"cmd":"indexeddb","op":"records","database":db,"store":s["name"]})),cx).text_color(t.accent)))
-                        .child(self.pair("Key path",text(&s["keyPath"]))).child(self.pair("Auto increment",text(&s["autoIncrement"]))).child(self.object(format!("indexes/{}",s["name"]),"Indexes",&s["indexes"],cx).px_3())
-                    }
-                } else {
-                    content = content.child(row().child(self.button(
-                        format!("‹  {db}  /  {store}"),
-                        Action::Escape,
-                        cx,
-                    )));
-                    let page = data("records");
-                    for (i, r) in array(&page["records"]).iter().enumerate() {
-                        let key = &r["primaryKey"];
-                        let value = plain(&r["value"]);
-                        let mut actions = row()
-                            .id(("record", i))
-                            .px_2()
-                            .bg(t.bar)
-                            .child(text(&key["preview"]))
-                            .child(div().flex_1());
-                        if let Some(k) = plain(key) {
-                            let req = |op: &str| json!({"cmd":"idb-edit","op":op,"database":db,"store":store,"key":k.to_string()});
-                            if let Some(v) = &value {
-                                actions = actions.child(self.button(
-                                    "Edit JSON",
-                                    Action::Prompt("Replace JSON value", req("set"), v.to_string()),
-                                    cx,
-                                ))
-                            }
-                            actions = actions.child(
-                                self.button("Delete", Action::Send(req("remove")), cx)
-                                    .text_color(t.error),
-                            )
-                        }
-                        content = content.child(actions).child(
-                            self.object(
-                                format!("record/{db}/{store}/{i}"),
-                                "",
-                                value.as_ref().unwrap_or(&r["value"]),
-                                cx,
-                            )
-                            .px_3(),
                         )
                     }
-                    if page["hasMore"] == true {
-                        content=content.child(self.button("Next page",Action::Send(json!({"cmd":"indexeddb","op":"records","database":db,"store":store,"after":page["nextCursor"]})),cx))
-                    }
-                }
-            }
-            3 => {
-                for win in self.model.windows.iter().flat_map(|w| &w.windows) {
-                    content = content.child(
-                        row()
-                            .px_3()
-                            .py_1()
-                            .child(format!(
-                                "{}   ·   {}   ·   {} × {}",
-                                win.title, win.kind, win.viewport.w, win.viewport.h
-                            ))
-                            .child(div().flex_1())
-                            .child(self.button(
-                                "Screenshot",
-                                Action::Send(json!({"cmd":"screenshot","window":win.id})),
-                                cx,
-                            )),
-                    )
-                }
-                if let Some(path) = data("screenshot")["path"].as_str() {
-                    content = content.child(self.pair("Saved to", path.to_owned())).child(
-                        gpui::img(PathBuf::from(path))
-                            .w_full()
-                            .h(px(360.))
-                            .object_fit(gpui::ObjectFit::Contain),
-                    )
-                }
-            }
-            4 => {
-                for s in array(data("sources")) {
-                    let name = text(s);
-                    content = content.child(
-                        row()
-                            .px_3()
-                            .py_1()
-                            .child(name.clone())
-                            .child(div().flex_1())
-                            .child(
-                                self.button("Inspect source", Action::Source(name), cx)
-                                    .text_color(t.accent),
-                            ),
-                    )
-                }
-                for v in array(data("isolates")) {
-                    content = content.child(
-                        self.object(format!("isolate/{}", v["id"]), &text(&v["name"]), v, cx)
-                            .px_3(),
-                    )
-                }
-            }
-            5 => {
-                for p in array(&data("permissions")["states"]) {
-                    content = content.child(
-                        row()
-                            .px_3()
-                            .py_1()
-                            .border_b_1()
-                            .border_color(t.border)
-                            .child(div().w(px(220.)).child(text(&p["name"])))
-                            .child(div().flex_1().text_color(t.value).child(text(&p["state"])))
-                            .when(p["prompts"] == true, |r| {
-                                r.child(self.button(
-                                    "Reset",
-                                    Action::Send(
-                                        json!({"cmd":"permissions","op":"reset","name":p["name"]}),
-                                    ),
-                                    cx,
-                                ))
-                            }),
-                    )
-                }
-                content = content.child(
-                    self.object(
-                        "permissions".into(),
-                        "Decisions",
-                        &data("permissions")["decisions"],
-                        cx,
-                    )
-                    .px_3(),
-                )
-            }
-            6 => {
-                let power = data("power");
-                content = content
-                    .child(self.pair("Power scheme", text(&power["scheme"])))
-                    .child(self.pair("Pressure", text(&power["pressure"])))
-                    .child(self.pair("On battery", text(&power["onBattery"])));
-                if array(&power["holds"]).is_empty() {
-                    empty = Some("No active holds.")
-                }
-                for h in array(&power["holds"]) {
-                    content = content.child(self.pair(
-                        text(&h["reason"]),
-                        format!(
-                            "{} · {} · {} ms · {}",
-                            text(&h["level"]),
-                            text(&h["owner"]),
-                            text(&h["heldMs"]),
-                            text(&h["backend"])
-                        ),
-                    ))
-                }
-            }
-            7 => {
-                for (key, values) in [
-                    ("orientation", "landscape portrait"),
-                    ("prefers-contrast", "more less custom no-preference"),
-                    ("forced-colors", "active none"),
-                    ("inverted-colors", "inverted none"),
-                    ("scripting", "enabled none"),
-                ] {
-                    let selected = self.tools.media.get(key).map_or("system", String::as_str);
-                    content = content.child(
-                        row()
-                            .px_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(t.border)
-                            .child(div().w(px(172.)).child(key))
-                            .children(
-                                std::iter::once("system")
-                                    .chain(values.split_whitespace())
-                                    .map(|v| {
-                                        self.toggle(
-                                            v,
-                                            v == selected,
-                                            Action::Send(
-                                                json!({"cmd":"media","feature":key,"value":v}),
-                                            ),
-                                            cx,
-                                        )
-                                    }),
-                            ),
-                    )
-                }
-            }
-            8 => {
-                if array(data("dialog")).is_empty() {
-                    empty = Some("No pending scripted dialogs.")
-                }
-                for d in array(data("dialog")) {
-                    let id = &d["id"];
-                    let mut line =
-                        row()
-                            .id(("dialog", id.as_u64().unwrap_or_default()))
-                            .child(self.button(
-                                "Cancel",
-                                Action::Send(json!({"cmd":"dialog","op":"cancel","id":id})),
-                                cx,
+                    let loaded = array(&list["loaded"]);
+                    if !loaded.is_empty() {
+                        content = content.child(self.heading("Loaded effects"));
+                        for l in loaded {
+                            content = content.child(self.pair(
+                                text(&l["name"]),
+                                format!(
+                                    "#{} · {}",
+                                    text(&l["id"]),
+                                    if l["builtin"] == true {
+                                        "built-in"
+                                    } else {
+                                        "app"
+                                    }
+                                ),
                             ));
-                    if array(&d["buttons"]).is_empty() {
-                        line = line.child(self.button(
-                            "Answer",
-                            Action::Prompt(
-                                "Absolute paths separated by |",
-                                json!({"cmd":"dialog","op":"answer","id":id}),
-                                String::new(),
-                            ),
-                            cx,
+                        }
+                    }
+                    let manifests = array(&list["manifests"]);
+                    if !manifests.is_empty() {
+                        content = content.child(self.heading("Manifests"));
+                        for m in manifests {
+                            content = content.child(self.pair(
+                                text(&m["origin"]),
+                                format!(
+                                    "{}{}",
+                                    if m["builtin"] == true {
+                                        "built-in"
+                                    } else {
+                                        "app"
+                                    },
+                                    flat(&m["manifest"]["effects"])
+                                        .map_or(String::new(), |e| format!(" · {e}"))
+                                ),
+                            ));
+                        }
+                    }
+                    if nodes.is_empty()
+                        && node.is_null()
+                        && list["loaded"].as_array().is_none_or(Vec::is_empty)
+                    {
+                        empty = Some((Icon::Sparkles, "No shader effects", "Nodes with a --shading effect appear here. Select a node in Elements to inspect it."));
+                    }
+                }
+                _ => {
+                    if array(data("shaders")).is_empty() {
+                        empty = Some((
+                            Icon::Cube,
+                            "No shader sets loaded",
+                            "Run a window.gpu pass in the app, then refresh.",
                         ))
                     }
-                    for label in array(&d["buttons"]) {
-                        line = line.child(self.button(
-                            text(label),
-                            Action::Send(
-                                json!({"cmd":"dialog","op":"choose","id":id,"button":label}),
-                            ),
-                            cx,
-                        ))
-                    }
-                    content = content
-                        .child(self.object(format!("dialog/{id}"), &text(&d["what"]), d, cx))
-                        .child(line);
-                }
-            }
-            9 => {
-                let list = data("effects");
-                let node = data("node");
-                if let Some(id) = self.selected {
-                    bar = bar.child(self.button(
-                        format!("Inspect node #{id}"),
-                        Action::Send(json!({"cmd":"effects","op":"node","node":id})),
-                        cx,
-                    ))
-                }
-                if !node.is_null() {
-                    let id = &node["id"];
-                    content = content
-                        .child(
-                            row()
-                                .child(self.button(format!("‹ Node {id}"), Action::Escape, cx))
-                                .child(self.button(
-                                    "Set shading",
-                                    Action::Prompt(
-                                        "CSS --shading value",
-                                        json!({"cmd":"effects","op":"set","node":id}),
-                                        node["value"].as_str().unwrap_or("none").into(),
-                                    ),
-                                    cx,
-                                ))
-                                .child(self.button(
-                                    "Reset",
-                                    Action::Send(json!({"cmd":"effects","op":"reset","node":id})),
-                                    cx,
-                                )),
-                        )
-                        .child(
-                            self.object(format!("effect/{id}"), "Properties", node, cx)
-                                .px_3(),
-                        )
-                }
-                for v in array(&list["nodes"]) {
-                    content = content.child(row().child(self.button(
-                        format!("› #{}   {}", text(&v["id"]), text(&v["value"])),
-                        Action::Send(json!({"cmd":"effects","op":"node","node":v["id"]})),
-                        cx,
-                    )))
-                }
-                for key in ["loaded", "manifests"] {
-                    content = content.child(self.object(key.into(), key, &list[key], cx).px_3())
-                }
-            }
-            _ => {
-                if array(data("shaders")).is_empty() {
-                    empty = Some("No shader sets loaded. Run a window.gpu pass, then refresh.")
-                }
-                for s in array(data("shaders")) {
-                    content = content.child(self.heading(text(&s["key"]))).child(
-                        self.object(format!("shader/{}", s["id"]), "Structs", &s["structs"], cx)
-                            .px_3(),
-                    );
-                    for b in array(&s["bindings"]) {
-                        content = content.child(self.pair(
-                            format!("{}.{}", text(&b["group"]), text(&b["slot"])),
-                            format!(
-                                "{}  ·  {}",
-                                text(&b["type"]),
-                                if b["editable"] == true {
-                                    "Writer"
+                    for s in array(data("shaders")) {
+                        content = content.child(self.heading(text(&s["key"])));
+                        let structs: Vec<(String, &Value)> = match &s["structs"] {
+                            Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), v)).collect(),
+                            Value::Array(a) => a.iter().map(|v| (text(&v["name"]), v)).collect(),
+                            _ => vec![],
+                        };
+                        for (name, st) in structs {
+                            let fields = array(&st["members"])
+                                .iter()
+                                .map(|m| {
+                                    let ty = &m["type"];
+                                    format!(
+                                        "{}: {}",
+                                        text(&m["name"]),
+                                        ty["wgsl"].as_str().map_or_else(|| text(ty), str::to_owned)
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            content = content.child(self.pair(
+                                format!("struct {name}"),
+                                if fields.is_empty() {
+                                    "—".into()
                                 } else {
-                                    "GPUBuffer · read only"
-                                }
-                            ),
-                        ));
-                        for field in array(&b["fields"]) {
-                            content = content.child(self.shader_field(b, field, cx))
+                                    fields
+                                },
+                            ));
+                        }
+                        for b in array(&s["bindings"]) {
+                            content = content.child(self.pair(
+                                format!(
+                                    "@group({}) @binding({})",
+                                    text(&b["group"]),
+                                    text(&b["slot"])
+                                ),
+                                format!(
+                                    "{} · {}",
+                                    text(&b["type"]),
+                                    if b["editable"] == true {
+                                        "writable"
+                                    } else {
+                                        "GPUBuffer · read only"
+                                    }
+                                ),
+                            ));
+                            for field in array(&b["fields"]) {
+                                content = content.child(self.shader_field(b, field, cx))
+                            }
                         }
                     }
                 }
             }
         }
-        if let Some(message) = empty {
-            content = content.child(self.note(message))
+        if section != 7 {
+            bar = bar.child(self.tip(
+                self.icon_button(Icon::Refresh, "Refresh", Action::Refresh, cx),
+                "Refresh",
+            ))
         }
+        let body = match empty {
+            Some((glyph, title, message)) => self.empty(glyph, title, message),
+            None => fill().child(content),
+        };
         row()
             .flex_1()
             .min_h_0()
             .items_stretch()
             .child(nav)
-            .child(fill().child(bar).child(content))
+            .child(fill().child(bar).child(body))
+    }
+
+    pub fn media_rows(&self, cx: &Context<Self>) -> Vec<Div> {
+        let t = self.theme;
+        [
+            ("orientation", "landscape portrait"),
+            ("prefers-contrast", "more less custom no-preference"),
+            ("forced-colors", "active none"),
+            ("inverted-colors", "inverted none"),
+            ("scripting", "enabled none"),
+        ]
+        .into_iter()
+        .map(|(key, values)| {
+            let selected = self.tools.media.get(key).map_or("system", String::as_str);
+            row()
+                .px_3()
+                .min_h(px(36.))
+                .gap_1()
+                .border_b_1()
+                .border_color(t.border.opacity(0.6))
+                .child(
+                    div()
+                        .w(px(172.))
+                        .flex_none()
+                        .font_family(t.mono)
+                        .text_size(px(11.))
+                        .child(key),
+                )
+                .children(
+                    std::iter::once("system")
+                        .chain(values.split_whitespace())
+                        .map(|v| {
+                            self.chip(
+                                v,
+                                v == selected,
+                                Action::Send(json!({"cmd":"media","feature":key,"value":v})),
+                                cx,
+                            )
+                        }),
+                )
+        })
+        .collect()
     }
 
     fn shader_field(&self, b: &Value, field: &Value, cx: &Context<Self>) -> Div {
@@ -573,6 +1221,9 @@ impl Inspector {
                 )
                 .text_color(t.accent),
             )
-            .child(self.button("Reset", Action::Send(req("reset")), cx))
+            .child(self.tip(
+                self.icon_button(Icon::Reset, "Reset", Action::Send(req("reset")), cx),
+                "Reset to the default",
+            ))
     }
 }

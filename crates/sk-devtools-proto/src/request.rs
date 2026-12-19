@@ -406,10 +406,13 @@ commands! {
         regions: bool => "regions", "also walk the process heap (it is locked meanwhile — tens of ms on a big heap) so the address walk can tell the heap's reservations apart, and list the biggest unattributed ones", false;
     }
     Trace("trace", Read, true) -> trace::Trace {
-        op: String => "op", "recording-start | recording-stop | recording-status | frames | frame; legacy start | stop | peek (default) | mark", false;
+        op: String => "op", "recording-start | recording-stop | recording-status | frames | frame | spans; legacy start | stop | peek (default) | mark", false;
         frame_id: f64 => "frameId", "for op=frame: a captured frame id", false;
         offset: f64 => "offset", "paged result offset, starting at zero", false;
-        limit: f64 => "limit", "page size: frames <=240, frame spans <=1000", false;
+        limit: f64 => "limit", "page size: frames <=240, frame spans <=1000, range spans <=50000", false;
+        from_ms: f64 => "fromMs", "for op=spans: the range start, in ms since the recording started", false;
+        to_ms: f64 => "toMs", "for op=spans: the range end, in ms since the recording started", false;
+        min_ms: f64 => "minMs", "for op=spans: leave out spans shorter than this", false;
         frames: bool => "frames", "legacy stop/peek: include every stored aggregate frame", false;
         label: String => "label", "legacy mark: the label", false;
         cap: f64 => "cap", "recording-start: 16..10000 frames (default 1200); legacy start default 20000", false;
@@ -491,6 +494,9 @@ commands! {
     Raise("raise", Pump, true) -> reply::Raise {
     }
     CaptureHeartbeat("capture-heartbeat", Listener, false) -> reply::Heartbeat {
+    }
+    Awake("awake", Pump, true) -> reply::Awake {
+        on: bool => "on", "true: the app draws every frame and stays a visible page even when covered or minimised, until false or until this connection closes; absent reports the holds", false;
     }
     MousePressure("mouse_pressure", Pump, false) -> reply::MousePressure {
         selector: String => "selector";

@@ -224,7 +224,8 @@ fn number_and_string_spelling() {
     assert_eq!(
         to_wire(&Reply::<()>::Error {
             ok: false,
-            error: "\u{8}\u{c}".into()
+            error: "\u{8}\u{c}".into(),
+            unavailable: false,
         }),
         r#"{"ok":false,"error":"\u0008\u000c"}"#
     );

@@ -30,8 +30,17 @@ pub const FEATURES: &[&str] = &[
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Reply<T> {
-    Error { ok: bool, error: String },
-    Success { ok: bool, data: T },
+    Error {
+        ok: bool,
+        error: String,
+        /// The command exists but this app or build cannot serve it: an expected state, not a failure.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unavailable: bool,
+    },
+    Success {
+        ok: bool,
+        data: T,
+    },
 }
 
 // The original wire uses Display for doubles and long escapes for BS and FF.

@@ -612,6 +612,8 @@ export async function launch(options: LaunchOptions): Promise<SkApp> {
   // at open, no `window.focus()` raise or taskbar flash (crates/sk-app/src/quiet.rs).
   if (env.SK_WINDOW_FOCUS === undefined) env.SK_WINDOW_FOCUS = "never";
   if (env.SK_CRASH_DUMPS === undefined) env.SK_CRASH_DUMPS = join(WORK_DIR, "crashdumps");
+  // An inspector under test keeps its settings in its slot, never in the person's own.
+  if (options.inspector) env.SK_DEVTOOLS_SETTINGS = join(slotDir, "devtools-settings.json");
   Object.assign(env, options.env ?? {});
   // A spec's own SK_LOG keeps the run's per-target directives (CI's `gpui_renderer_wgpu=info` names the GPU).
   const runTargets = (process.env.SK_LOG ?? "").split(",").filter((part) => part.includes("="));

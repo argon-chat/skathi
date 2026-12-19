@@ -1,5 +1,5 @@
 use super::*;
-use sk_devtools_client::Network;
+use sk_devtools_client::{Failure, Network};
 
 pub const FRAME_PAGE: u64 = 240;
 pub fn frame_page(offset: u64) -> Value {
@@ -135,6 +135,15 @@ pub fn bytes(n: f64) -> String {
         format!("{n:.0} B")
     }
 }
+/// One readable sentence from a host message: capitalised, one full stop.
+pub fn sentence(message: &str) -> String {
+    let body = message.trim().trim_end_matches(['.', '!', ' ']);
+    let mut chars = body.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        None => "The request failed.".into(),
+    }
+}
 pub fn request(cmd: &str, op: &str) -> Action {
     Action::Send(json!({"cmd":cmd,"op":op}))
 }
@@ -192,8 +201,7 @@ impl Inspector {
         }
     }
     pub fn trace_frames(&mut self) {
-        let total = count(&self.tools.get("frames")["total"]);
-        self.send_tool(frame_page(total.saturating_sub(FRAME_PAGE)))
+        self.send_tool(frame_page(self.timeline.frames.len() as u64))
     }
     pub fn send_tool(&mut self, mut req: Value) {
         if (req["cmd"] == "trace" && req["op"] == "recording-start")
@@ -216,6 +224,8 @@ impl Inspector {
                 self.tools.format = 0;
             }
             ("trace", "recording-start") => {
+                self.timeline.reset();
+                self.timeline.live = false;
                 self.tools.frame = None;
                 self.tools.data.remove("frame");
                 self.tools.data.remove("frames");
@@ -243,7 +253,7 @@ impl Inspector {
         }
         self.client.request(req)
     }
-    pub fn tool_reply(&mut self, req: &Value, result: &Result<Value, String>) -> bool {
+    pub fn tool_reply(&mut self, req: &Value, result: &Result<Value, Failure>) -> bool {
         let Some(panel) = owner(req) else {
             return false;
         };
@@ -262,8 +272,19 @@ impl Inspector {
             return true;
         }
         let mut data = match result {
+            Err(e) if e.unavailable => {
+                let key = if cmd == "storage" {
+                    req["area"].as_str().unwrap_or("local")
+                } else {
+                    cmd
+                };
+                self.tools
+                    .data
+                    .insert(key.to_owned(), json!({"unavailable": sentence(&e.message)}));
+                return true;
+            }
             Err(e) => {
-                self.errors[panel] = Some(format!("{cmd} · {e}  Check the target and retry."));
+                self.errors[panel] = Some(sentence(&e.message));
                 return true;
             }
             Ok(v) => v.clone(),
@@ -284,6 +305,11 @@ impl Inspector {
             ("dialog", "answer" | "choose" | "cancel") => {
                 self.client.request(json!({"cmd":"dialog","op":"list"}));
             }
+            ("allocations", "snapshot") => self.memory.snapshots.push(data.clone()),
+            ("allocations", "start") => {
+                self.memory.snapshots.clear();
+                self.memory.base = None;
+            }
             ("effects", "node") => key = "node",
             ("effects", "set" | "reset") => {
                 self.client.request(json!({"cmd":"effects","op":"list"}));
@@ -296,36 +322,60 @@ impl Inspector {
                 }));
             }
             ("indexeddb", "schema" | "records") => key = op,
-            ("trace", "frames" | "frame") => {
+            ("trace", "frames" | "frame" | "spans") => {
                 key = op;
                 if data["sessionId"] != self.tools.get("trace")["sessionId"] {
+                    if op == "spans" {
+                        self.timeline.loading = false;
+                    }
                     return true;
                 }
-                if op == "frames" {
-                    let latest = count(&data["total"]).saturating_sub(FRAME_PAGE);
-                    if data["recording"] == true && latest > count(&data["offset"]) + FRAME_PAGE {
-                        self.send_tool(frame_page(latest));
+                match op {
+                    "spans" => {
+                        self.timeline.ingest_spans(&data);
+                        return true;
                     }
-                } else {
-                    let offset = count(&data["offset"]);
-                    if offset > 0 {
-                        let Some(prev) = self.tools.data.get_mut("frame") else {
-                            return true;
-                        };
-                        if count(&prev["nextOffset"]) != offset {
-                            return true;
-                        }
-                        if let (Some(first), Some(rest)) =
-                            (prev["spans"].as_array_mut(), data["spans"].as_array_mut())
-                        {
-                            first.append(rest);
-                            std::mem::swap(first, rest);
+                    "frames" => {
+                        self.timeline.merge(&data);
+                        if let Some(next) = data["nextOffset"].as_u64() {
+                            self.send_tool(frame_page(next));
                         }
                     }
-                    if let Some(next) = data["nextOffset"].as_u64().filter(|n| *n > offset) {
-                        self.client.request(json!({
-                            "cmd":"trace", "op":"frame", "frameId":req["frameId"], "offset":next, "limit":1000
-                        }));
+                    _ => {
+                        let offset = count(&data["offset"]);
+                        if offset > 0 {
+                            let Some(prev) = self.tools.data.get_mut("frame") else {
+                                return true;
+                            };
+                            if count(&prev["nextOffset"]) != offset {
+                                return true;
+                            }
+                            if let (Some(first), Some(rest)) =
+                                (prev["spans"].as_array_mut(), data["spans"].as_array_mut())
+                            {
+                                first.append(rest);
+                                std::mem::swap(first, rest);
+                            }
+                        } else {
+                            let id = count(&data["frame"]["id"]);
+                            if let Some(i) = self.timeline.frames.iter().position(|f| f.id == id) {
+                                let f = &self.timeline.frames[i];
+                                let (start, end) = (f.start, f.start + f.dur);
+                                let (a, b) = self.timeline.visible();
+                                if start < a || end > b {
+                                    let half = (b - a) / 2.;
+                                    let mid = (start + end) / 2.;
+                                    self.timeline.set_view(mid - half, mid + half);
+                                }
+                                self.timeline.live = false;
+                                self.timeline.selected = Some(timeline::Hit::Frame(i));
+                            }
+                        }
+                        if let Some(next) = data["nextOffset"].as_u64().filter(|n| *n > offset) {
+                            self.client.request(json!({
+                                "cmd":"trace", "op":"frame", "frameId":req["frameId"], "offset":next, "limit":1000
+                            }));
+                        }
                     }
                 }
             }
@@ -333,10 +383,16 @@ impl Inspector {
                 self.trace_frames();
                 return true;
             }
-            ("trace", _) if count(&data["frameCount"]) > 0 => {
-                let total = count(&data["frameCount"]);
-                self.send_tool(frame_page(total.saturating_sub(FRAME_PAGE)));
+            ("trace", "recording-stop") => {
+                self.timeline.live = false;
+                self.timeline.loaded = None;
+                self.timeline.view = None;
+                self.timeline.range = None;
+                if count(&data["frameCount"]) > 0 {
+                    self.trace_frames();
+                }
             }
+            ("trace", _) if count(&data["frameCount"]) > 0 => self.trace_frames(),
             _ => {}
         }
         self.tools.data.insert(key.to_owned(), data);
@@ -349,39 +405,48 @@ impl Inspector {
         true
     }
     pub fn heading(&self, label: impl Into<SharedString>) -> Div {
-        div()
+        let t = self.theme;
+        row()
+            .h(px(28.))
             .px_3()
-            .py_1()
-            .bg(self.theme.bar)
-            .text_color(self.theme.muted)
-            .font_weight(FontWeight::SEMIBOLD)
+            .bg(t.bar)
+            .border_b_1()
+            .border_color(t.border)
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.muted)
             .child(label.into())
     }
     pub fn pair(&self, label: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
+        let t = self.theme;
         row()
             .items_start()
+            .min_h(px(24.))
             .px_3()
-            .py_1()
+            .py(px(3.))
+            .gap_3()
             .border_b_1()
-            .border_color(self.theme.border)
+            .border_color(t.border.opacity(0.6))
             .child(
                 div()
-                    .w(px(184.))
+                    .w(px(176.))
                     .flex_shrink_0()
-                    .text_color(self.theme.muted)
+                    .text_color(t.muted)
+                    .truncate()
                     .child(label.into()),
             )
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
-                    .font_family(self.theme.mono)
+                    .text_color(t.text)
                     .child(value.into()),
             )
     }
     pub fn toolbar(&self) -> Div {
         row()
-            .h(px(34.))
+            .h(px(32.))
+            .flex_none()
             .px_2()
             .gap_1()
             .bg(self.theme.bar)

@@ -108,7 +108,7 @@ impl EditorState {
         self.focus_handle.clone()
     }
 
-    pub(crate) fn marked_range(&self) -> Option<Range<usize>> {
+    pub fn marked_range(&self) -> Option<Range<usize>> {
         self.marked.as_ref().map(|(r, _)| r.clone())
     }
 

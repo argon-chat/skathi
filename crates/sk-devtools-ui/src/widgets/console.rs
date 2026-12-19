@@ -58,38 +58,115 @@ fn styled(line: &LogEntry) -> StyledText {
     StyledText::new(line.text.clone()).with_highlights(runs)
 }
 
+pub const INPUT_LINE: f32 = 18.;
+
 impl Inspector {
+    pub fn input_height(&self) -> f32 {
+        let lines = self.shared.core.borrow().doc().text().matches('\n').count() + 1;
+        lines.clamp(1, 8) as f32 * INPUT_LINE + 17.
+    }
+    fn scalar(&self, v: &Value) -> Div {
+        let t = self.theme;
+        let (color, text) = match v {
+            Value::String(s) => (t.string, format!("\"{s}\"")),
+            Value::Number(n) => (t.number, n.to_string()),
+            Value::Bool(b) => (t.keyword, b.to_string()),
+            Value::Null => (t.subtle, "null".into()),
+            _ => (t.text, v.to_string()),
+        };
+        div().text_color(color).child(text)
+    }
+    fn summary(&self, v: &Value) -> Div {
+        let t = self.theme;
+        let mut out = row().gap_1().text_color(t.text);
+        match v {
+            Value::Array(a) => {
+                out = out.child(
+                    div()
+                        .text_color(t.muted)
+                        .child(format!("Array({})", a.len())),
+                );
+                let mut items = row().child("[");
+                for (i, x) in a.iter().take(4).enumerate() {
+                    if i > 0 {
+                        items = items.child(", ");
+                    }
+                    items = items.child(match x {
+                        Value::Array(_) => div().child("[…]"),
+                        Value::Object(_) => div().child("{…}"),
+                        _ => self.scalar(x),
+                    });
+                }
+                if a.len() > 4 {
+                    items = items.child(", …");
+                }
+                out.child(items.child("]"))
+            }
+            Value::Object(o) => {
+                let mut items = row().child("{");
+                for (i, (k, x)) in o.iter().take(3).enumerate() {
+                    items = items
+                        .child(if i > 0 { ", " } else { "" })
+                        .child(div().text_color(t.muted).child(format!("{k}: ")))
+                        .child(match x {
+                            Value::Array(_) => div().child("[…]"),
+                            Value::Object(_) => div().child("{…}"),
+                            _ => self.scalar(x),
+                        });
+                }
+                if o.len() > 3 {
+                    items = items.child(", …");
+                }
+                out.child(items.child("}"))
+            }
+            _ => out.child(self.scalar(v)),
+        }
+    }
     pub fn object(&self, path: String, key: &str, v: &Value, cx: &Context<Self>) -> Div {
         let t = self.theme;
-        let mut content = column().font_family(t.mono);
-        let mut line = row().items_start();
-        if !key.is_empty() {
-            line = line.child(div().text_color(t.tag).child(format!("{key}: ")))
+        let content = column().font_family(t.mono);
+        let line = row().items_start().min_h(px(18.));
+        let key_label = (!key.is_empty()).then(|| {
+            row()
+                .child(div().text_color(t.property).child(key.to_owned()))
+                .child(div().text_color(t.subtle).child(":\u{a0}"))
+        });
+        if !v.is_array() && !v.is_object() {
+            return content.child(
+                line.child(div().w(px(14.)).flex_none())
+                    .children(key_label)
+                    .child(self.scalar(v)),
+            );
         }
-        let label = match v {
-            Value::Array(a) => format!("Array({})", a.len()),
-            Value::Object(o) => format!(
-                "{{ {}{} }}",
-                o.keys()
-                    .take(2)
-                    .map(|key| key.chars().take(16).collect::<String>())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                if o.len() > 2 { " …" } else { "" }
-            ),
-            _ => return content.child(line.child(div().text_color(t.value).child(v.to_string()))),
-        };
         let open = self.objects.contains(&path);
-        content = content.child(
-            line.child(
-                self.button(
-                    format!("{} {label}", if open { "▾" } else { "▸" }),
-                    Action::Object(path.clone()),
-                    cx,
-                )
-                .px_1()
-                .text_color(t.accent),
-            ),
+        let mut content = content.child(
+            self.clickable(
+                SharedString::from(format!("object-{path}")),
+                Action::Object(path.clone()),
+                cx,
+            )
+            .aria_label(if open { "Collapse" } else { "Expand" })
+            .aria_expanded(open)
+            .min_h(px(18.))
+            .rounded(px(2.))
+            .border_0()
+            .child(
+                row()
+                    .w(px(14.))
+                    .flex_none()
+                    .justify_center()
+                    .text_color(t.subtle)
+                    .child(
+                        icon(if open {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        })
+                        .size(px(12.)),
+                    ),
+            )
+            .children(key_label)
+            .child(self.summary(v)),
         );
         if open {
             let children = v
@@ -104,19 +181,30 @@ impl Inspector {
                         .flatten()
                         .map(|(k, x)| (k.clone(), x)),
                 );
+            let mut nested = column()
+                .ml(px(6.))
+                .pl(px(8.))
+                .border_l_1()
+                .border_color(t.border);
             for (i, (k, x)) in children.take(512).enumerate() {
-                content = content.child(self.object(format!("{path}/{i}"), &k, x, cx).pl_4())
+                nested = nested.child(self.object(format!("{path}/{i}"), &k, x, cx))
             }
             if v.as_array().is_some_and(|a| a.len() > 512)
                 || v.as_object().is_some_and(|a| a.len() > 512)
             {
-                content = content.child("… Showing the first 512 entries")
+                nested = nested.child(
+                    div()
+                        .text_color(t.muted)
+                        .font_family(t.ui)
+                        .child("Showing the first 512 entries"),
+                )
             }
+            content = content.child(nested)
         }
         content
     }
     fn preview(&self, line: &LogEntry, cx: &Context<Self>) -> Div {
-        let mut content = row().flex_wrap().min_w_0().flex_1().items_start();
+        let mut content = row().flex_wrap().min_w_0().flex_1().items_start().gap_x_1();
         let mut at = 0;
         let previews = match &line.objects {
             None => sk_devtools_client::previews(&line.text),
@@ -138,14 +226,23 @@ impl Inspector {
             }
             if range.start > at {
                 let mut prefix = line.clone();
-                prefix.text = line.text[at..range.start].into();
-                content = content.child(styled(&prefix));
+                prefix.text = line.text[at..range.start].trim_end().into();
+                if !prefix.text.is_empty() {
+                    content = content.child(styled(&prefix));
+                }
             }
             content = content.child(self.object(format!("log/{}/{i}", line.seq), "", &obj, cx));
             at = range.end;
         }
         if at == 0 {
-            content.child(styled(line))
+            if line.kind == "result" && line.objects.as_ref().is_some_and(Vec::is_empty) {
+                content.child(match serde_json::from_str::<Value>(&line.text) {
+                    Ok(v) => self.scalar(&v),
+                    Err(_) => div().child(line.text.clone()),
+                })
+            } else {
+                content.child(styled(line))
+            }
         } else {
             content.child(line.text[at..].to_string())
         }
@@ -163,6 +260,9 @@ impl Inspector {
             cx.write_to_clipboard(ClipboardItem::new_string(text))
         }
     }
+    pub fn several_sources(&self) -> bool {
+        self.sources().len() > 2
+    }
     pub fn console(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let level = if self.level.is_empty() {
@@ -170,6 +270,7 @@ impl Inspector {
         } else {
             &self.level
         };
+        let several = self.several_sources();
         let source = if self.source.is_empty() {
             "All sources"
         } else {
@@ -179,41 +280,59 @@ impl Inspector {
             .border_b_1()
             .border_color(t.border)
             .bg(t.bar)
-            .h(t.row + px(6.))
-            .child(self.button(format!("{level} ▾"), Action::Menu(Menu::Levels), cx))
-            .child(self.button(format!("{source} ▾"), Action::Menu(Menu::Sources), cx))
+            .h(px(32.))
+            .px_2()
+            .gap_1()
+            .child(self.tip_key(
+                self.icon_button(Icon::Ban, "Clear console", Action::Clear, cx),
+                "Clear console",
+                Some("Ctrl+L"),
+            ))
+            .child(self.divider())
+            .child(self.dropdown(level, Action::Menu(Menu::Levels), cx))
+            .when(several || !self.source.is_empty(), |r| {
+                r.child(self.dropdown(source, Action::Menu(Menu::Sources), cx))
+            })
             .child(div().flex_1())
-            .child(self.button("Copy", Action::Copy, cx))
-            .child(self.button("Clear", Action::Clear, cx));
-        let logs = div()
-            .font_family(t.mono)
-            .children(self.lines().into_iter().enumerate().map(|(i, line)| {
-                let seq = line.seq;
-                let color = match line.kind.as_str() {
-                    "error" | "exception" => t.error,
-                    "warn" => t.warn,
-                    "result" => t.value,
-                    "input" => t.accent,
-                    _ => t.text,
+            .when(self.selection.anchor.is_some(), |r| {
+                r.child(self.tip(
+                    self.icon_button(Icon::Copy, "Copy selected lines", Action::Copy, cx),
+                    "Copy selected lines",
+                ))
+            });
+        let lines = self.lines();
+        let count = lines.len();
+        let logs = div().font_family(t.mono).text_size(px(12.)).children(
+            lines.into_iter().enumerate().map(|(i, line)| {
+                let (color, glyph, tint) = match line.kind.as_str() {
+                    "error" | "exception" => (t.error, Some(Icon::Error), Some(t.error)),
+                    "warn" => (t.warn, Some(Icon::Warning), Some(t.warn)),
+                    "input" => (t.text, Some(Icon::Prompt), None),
+                    "result" => (t.text, Some(Icon::Result), None),
+                    "info" => (t.text, Some(Icon::Info), None),
+                    _ => (t.text, None, None),
                 };
-                column()
-                    .id(("line", seq))
+                let selected = self.selection.contains(i);
+                row()
+                    .id(("line", line.seq))
                     .tab_index(0)
                     .cursor_text()
+                    .items_start()
+                    .min_h(px(22.))
+                    .py(px(2.))
+                    .pl_2()
+                    .pr_3()
+                    .gap(px(6.))
                     .border_b_1()
-                    .border_color(t.border)
-                    .text_color(color)
-                    .border_l_2()
-                    .border_color(if color == t.text {
-                        t.border
-                    } else {
-                        color.opacity(0.65)
+                    .border_color(match tint {
+                        Some(c) => c.opacity(0.2),
+                        None => t.border,
                     })
-                    .when(
-                        matches!(line.kind.as_str(), "warn" | "error" | "exception"),
-                        |r| r.bg(color.opacity(0.08)),
-                    )
-                    .when(self.selection.contains(i), |r| r.bg(t.selection))
+                    .text_color(color)
+                    .when_some(tint, |r, c| {
+                        r.bg(c.opacity(if t.dark { 0.08 } else { 0.06 }))
+                    })
+                    .when(selected, |r| r.bg(t.selection))
                     .focus_visible(move |s| s.bg(t.selection))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -238,57 +357,130 @@ impl Inspector {
                     }))
                     .child(
                         row()
-                            .min_h(t.row)
-                            .items_start()
-                            .px_2()
-                            .gap_2()
-                            .when(self.source.is_empty(), |r| {
-                                r.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_family(t.ui)
-                                        .text_color(t.muted)
-                                        .child(line.source.clone()),
-                                )
-                            })
-                            .child(self.preview(line, cx)),
+                            .w(px(14.))
+                            .h(px(18.))
+                            .flex_none()
+                            .justify_center()
+                            .when_some(glyph, |r, g| {
+                                r.child(icon(g).size(px(12.)).text_color(match tint {
+                                    Some(c) => c,
+                                    None if line.kind == "input" => t.accent,
+                                    None => t.subtle,
+                                }))
+                            }),
                     )
-            }));
+                    .child(self.preview(line, cx))
+                    .when(several && self.source.is_empty(), |r| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .font_family(t.ui)
+                                .text_size(px(11.))
+                                .text_color(t.subtle)
+                                .child(line.source.clone()),
+                        )
+                    })
+            }),
+        );
         let options = EditorOptions {
-            placeholder: "Evaluate JavaScript   ·   Tab to complete".into(),
-            font_size: px(13.),
+            placeholder: "Evaluate JavaScript".into(),
+            font_size: px(12.),
             tab_index: Some(0),
             text_color: t.text,
-            placeholder_color: t.muted,
+            placeholder_color: t.subtle,
             caret_color: t.accent,
-            selection_color: t.selection,
+            selection_color: t.selected,
             ..Default::default()
         };
+        let height = self.input_height();
+        let focused = self.editor_focused;
         fill()
-            .border_t_1()
-            .border_color(t.border)
+            .bg(t.surface)
             .child(toolbar)
             .when_some(self.errors[1].clone(), |r, e| {
-                r.child(div().px_2().text_color(t.error).child(e))
+                r.child(
+                    row()
+                        .px_3()
+                        .py_1()
+                        .gap_2()
+                        .text_color(t.error)
+                        .bg(t.error.opacity(0.08))
+                        .child(icon(Icon::Error).size(px(14.)))
+                        .child(e),
+                )
             })
-            .child(self.scroll("logs", &self.log_scroll, logs.id("logs")))
+            .child(if count == 0 {
+                self.empty(
+                    Icon::Terminal,
+                    if self.model.logs.is_empty() {
+                        "Console is empty"
+                    } else {
+                        "No messages match"
+                    },
+                    if self.model.logs.is_empty() {
+                        "Messages the app logs appear here. Evaluate JavaScript below."
+                    } else {
+                        "Change the level, source or filter to see more messages."
+                    },
+                )
+            } else {
+                self.scroll("logs", &self.log_scroll, logs.id("logs"))
+            })
             .child(
                 row()
+                    .id("console-input")
                     .border_t_1()
-                    .border_color(t.border)
-                    .h(px(48.))
-                    .px_2()
-                    .gap_2()
+                    .border_color(if focused {
+                        t.focus.opacity(0.6)
+                    } else {
+                        t.border
+                    })
+                    .h(px(height))
+                    .flex_none()
+                    .pl_2()
+                    .pr_1()
+                    .pt(px(8.))
+                    .gap(px(6.))
+                    .items_start()
+                    .cursor_text()
                     .font_family(t.mono)
-                    .child(div().text_color(t.accent).child("›"))
-                    .child(div().flex().flex_1().min_w_0().h_full().child(editor(
-                        &self.editor,
-                        options,
-                        EditorHandlers::default(),
-                        vec![],
-                        cx,
-                    )))
-                    .child(self.button("Run", Action::Run, cx).text_color(t.accent)),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, w, cx| v.editor.focus_handle(cx).focus(w, cx)),
+                    )
+                    .child(
+                        row()
+                            .w(px(14.))
+                            .h(px(INPUT_LINE))
+                            .flex_none()
+                            .justify_center()
+                            .child(icon(Icon::Prompt).size(px(12.)).text_color(t.accent)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(height - 17.))
+                            .line_height(px(INPUT_LINE))
+                            .child(editor(
+                                &self.editor,
+                                options,
+                                EditorHandlers::default(),
+                                vec![],
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div().mt(px(-4.)).child(
+                            self.tip_key(
+                                self.icon_base(Icon::Play, "Run", Action::Run, cx)
+                                    .text_color(t.accent)
+                                    .hover(move |s| s.bg(t.selection).text_color(t.accent)),
+                                "Run · Shift+Enter for a new line",
+                                Some("Enter"),
+                            ),
+                        ),
+                    ),
             )
     }
 }

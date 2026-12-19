@@ -97,7 +97,7 @@ export const nodeOps: NodeOps = {
     __sk_set_text(n.__skId, n.text);
     return n;
   },
-  createComment: () => mk(__sk_create_anchor(), 3, "#comment"),
+  createComment: (text) => mk(__DEV__ && text ? __sk_create_anchor(text) : __sk_create_anchor(), 3, "#comment"),
   setText: (node, text) => {
     node.text = String(text);
     __sk_set_text(node.__skId, node.text);

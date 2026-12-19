@@ -19,7 +19,8 @@ declare function __sk_intern(name: string): SkNameId;
 
 declare function __sk_create_element(tag: SkNameId): SkNodeId;
 declare function __sk_create_text(): SkNodeId;
-declare function __sk_create_anchor(): SkNodeId;
+/** `label`: the comment's text (`v-if`), kept for devtools. */
+declare function __sk_create_anchor(label?: string): SkNodeId;
 /** Creates THE root node (`:root`, `html`, `body`). Called exactly once, by `createApp().mount()`. */
 declare function __sk_create_root(): SkNodeId;
 

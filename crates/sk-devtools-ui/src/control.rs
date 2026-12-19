@@ -1,4 +1,5 @@
 use super::*;
+use crate::performance::PerfOp;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::mpsc;
@@ -133,6 +134,32 @@ impl Inspector {
             "ui-action" => {
                 let action = req["action"].as_str().unwrap_or_default();
                 match action {
+                    "hit-test" => {
+                        let coord = |name: &str| {
+                            req[name]
+                                .as_f64()
+                                .map(|n| px(n as f32))
+                                .ok_or_else(|| format!("Pass {name}"))
+                        };
+                        let area = w.window_control_area_at(point(coord("x")?, coord("y")?));
+                        return Ok(json!({"area": area.map(|a| format!("{a:?}"))}));
+                    }
+                    "perf" => self.act(
+                        Action::Perf(match req["op"].as_str().unwrap_or_default() {
+                            "monitor" => PerfOp::Live(true),
+                            "timeline" => PerfOp::Live(false),
+                            "zoom-in" => PerfOp::ZoomIn,
+                            "zoom-out" => PerfOp::ZoomOut,
+                            "fit" => PerfOp::Fit,
+                            "tab" => PerfOp::Tab(index(
+                                &["Summary", "Bottom-up", "Call tree"],
+                                &req["tab"],
+                            )?),
+                            op => return Err(format!("Unknown perf op {op}")),
+                        }),
+                        w,
+                        cx,
+                    ),
                     "section" => {
                         self.act(Action::Section(index(SECTIONS, &req["section"])?), w, cx)
                     }
@@ -176,13 +203,13 @@ impl Inspector {
                         self.act(Action::Toggle(rule, index), w, cx)
                     }
                     "type" => self.type_text(req["text"].as_str().ok_or("Pass text")?, w, cx)?,
-                    "key" => {
+                    "key" | "keystroke" => {
                         let key = req["key"]
                             .as_str()
                             .ok_or("Pass a key")?
                             .to_lowercase()
                             .replace("cmd+", "ctrl+");
-                        if !self.key(&key, w, cx) {
+                        if action == "keystroke" || !self.key(&key, w, cx) {
                             let key = gpui::Keystroke::parse_with_os(
                                 &key.replace('+', "-"),
                                 cx.platform_info().os,

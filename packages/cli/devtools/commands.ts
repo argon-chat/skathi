@@ -254,10 +254,13 @@ export const COMMANDS: CommandSpec[] = [
   },
   { cmd: "trace", ...cli["trace"],
     args: {
-      op: { type: "string", description: "recording-start | recording-stop | recording-status | frames | frame; legacy start | stop | peek (default) | mark" },
+      op: { type: "string", description: "recording-start | recording-stop | recording-status | frames | frame | spans; legacy start | stop | peek (default) | mark" },
       frameId: { type: "number", description: "for op=frame: a captured frame id" },
       offset: { type: "number", description: "paged result offset, starting at zero" },
-      limit: { type: "number", description: "page size: frames <=240, frame spans <=1000" },
+      limit: { type: "number", description: "page size: frames <=240, frame spans <=1000, range spans <=50000" },
+      fromMs: { type: "number", description: "for op=spans: the range start, in ms since the recording started" },
+      toMs: { type: "number", description: "for op=spans: the range end, in ms since the recording started" },
+      minMs: { type: "number", description: "for op=spans: leave out spans shorter than this" },
       frames: { type: "boolean", description: "legacy stop/peek: include every stored aggregate frame" },
       label: { type: "string", description: "legacy mark: the label" },
       cap: { type: "number", description: "recording-start: 16..10000 frames (default 1200); legacy start default 20000" },
@@ -350,6 +353,11 @@ export const COMMANDS: CommandSpec[] = [
   },
   { cmd: "raise", ...cli["raise"],
     args: {
+    },
+  },
+  { cmd: "awake", ...cli["awake"],
+    args: {
+      on: { type: "boolean", description: "true: the app draws every frame and stays a visible page even when covered or minimised, until false or until this connection closes; absent reports the holds" },
     },
   },
 ];

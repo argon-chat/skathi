@@ -1,19 +1,23 @@
 mod actions;
 mod application;
 mod control;
+mod icons;
+mod memory;
 mod model;
 mod network;
 mod panels;
 mod performance;
+mod settings;
 #[cfg(all(test, windows))]
 mod tests;
 mod theme;
+mod timeline;
 mod tools;
 use tools::*;
 mod widgets;
 
 use accesskit::Role;
-use actions::Action;
+use actions::{Action, Setting};
 #[cfg(windows)]
 use gpui::WindowBackgroundAppearance;
 use gpui::{
@@ -23,6 +27,7 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, StyledText, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowControlArea, WindowOptions,
 };
+use icons::{icon, Icon};
 use serde_json::{json, Value};
 use sk_devtools_client::{find, Client, Event, Model, Update, INITIAL_DEPTH, MAX_DEPTH};
 use sk_devtools_proto::reply::{Completion, LogEntry, Rules, Styles, Tree};
@@ -46,7 +51,7 @@ const PANELS: &[&str] = &[
     "Memory",
     "Application",
 ];
-const SIDES: &[&str] = &["Styles", "Computed", "Box model"];
+const SIDES: &[&str] = &["Styles", "Computed", "Box model", "Listeners"];
 const COMMANDS: &[(&str, Action)] = &[
     ("Light theme", Action::Pin(Some(false))),
     ("Dark theme", Action::Pin(Some(true))),
@@ -59,6 +64,9 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Add declaration", Action::Edit(String::new())),
     ("Reconnect", Action::Reconnect),
     ("Switch window", Action::Menu(Menu::Windows)),
+    ("Settings", Action::Settings(true)),
+    ("Show internal nodes", Action::Setting(Setting::Internal)),
+    ("Keep the app awake", Action::Setting(Setting::Awake)),
 ];
 
 fn command(name: &str) -> Option<Action> {
@@ -102,6 +110,7 @@ pub fn run(target: PathBuf, slot: PathBuf, window: Option<u64>, hooks: Hooks) {
         .map_err(|e| eprintln!("Cannot start inspector controls: {e}"))
         .ok();
     gpui_platform::application()
+        .with_assets(icons::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             sk_elements::init(cx);
@@ -117,7 +126,6 @@ pub fn run(target: PathBuf, slot: PathBuf, window: Option<u64>, hooks: Hooks) {
                     appears_transparent: true,
                     traffic_light_position: cfg!(target_os = "macos")
                         .then_some(point(px(13.), px(11.))),
-                    ..Default::default()
                 }),
                 #[cfg(windows)]
                 window_background: WindowBackgroundAppearance::MicaBackdrop,
@@ -206,6 +214,7 @@ enum Menu {
     Levels,
     Sources,
     Completion,
+    Actions,
     Declaration,
     Value,
 }
@@ -230,17 +239,30 @@ struct Inspector {
     drag: bool,
     theme: Theme,
     pin: Option<bool>,
+    settings: settings::Settings,
+    settings_open: bool,
     contrast: bool,
     focus: FocusHandle,
     menu: Option<Menu>,
     cursor: usize,
     search: bool,
     field: Entity<TextInputState>,
+    style_field: Entity<TextInputState>,
+    style_needle: String,
+    mouse: (f32, f32),
+    anchor: (f32, f32),
+    editor_focused: bool,
+    timeline: timeline::Timeline,
+    menu_items: Vec<(String, Action)>,
+    memory: memory::MemoryView,
     writes: u32,
     editor: Entity<EditorState>,
     shared: std::rc::Rc<EditorShared>,
     history: Vec<String>,
     history_at: usize,
+    draft: String,
+    completing: bool,
+    _keys: gpui::Subscription,
     completion: Option<Completion>,
     level: String,
     source: String,
@@ -280,8 +302,39 @@ impl Inspector {
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         let shared = EditorShared::new();
+        // The editor's own keystroke interceptor and key bindings run before any capture
+        // listener, so Enter, history and completion keys are claimed here first.
+        let weak = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, w, cx| {
+            let Some(event) = &event.key_down else {
+                return;
+            };
+            let _ = weak.update(cx, |v, cx| {
+                let k = &event.keystroke;
+                let composing = v.editor.focus_handle(cx).is_focused(w)
+                    && v.editor.read(cx).marked_range().is_some();
+                if k.modifiers.alt || composing {
+                    return;
+                }
+                let key = format!(
+                    "{}{}{}",
+                    if k.modifiers.control || k.modifiers.platform {
+                        "ctrl+"
+                    } else {
+                        ""
+                    },
+                    if k.modifiers.shift { "shift+" } else { "" },
+                    k.key.to_lowercase()
+                );
+                if v.key(&key, w, cx) {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+            });
+        });
         let contrast = (hooks.contrast)();
-        let dark = system_dark(w);
+        let settings = settings::Settings::load();
+        let dark = settings.dark.unwrap_or_else(|| system_dark(w));
         Self {
             client,
             model: Model::default(),
@@ -302,17 +355,30 @@ impl Inspector {
             drag: false,
             theme: Theme::new(dark, contrast, cx),
             contrast,
-            pin: None,
+            pin: settings.dark,
+            settings,
+            settings_open: false,
             focus,
             menu: None,
             cursor: 0,
             search: false,
             field: cx.new(|cx| TextInputState::new(w, cx)),
+            style_field: cx.new(|cx| TextInputState::new(w, cx)),
+            style_needle: String::new(),
+            mouse: (0., 0.),
+            anchor: (8., 72.),
+            editor_focused: false,
+            timeline: timeline::Timeline::default(),
+            menu_items: vec![],
+            memory: memory::MemoryView::default(),
             writes: 0,
             editor: cx.new(|cx| EditorState::new(shared.clone(), w, cx)),
             shared,
             history: vec![],
             history_at: 0,
+            draft: String::new(),
+            completing: false,
+            _keys: keys,
             completion: None,
             level: String::new(),
             source: String::new(),

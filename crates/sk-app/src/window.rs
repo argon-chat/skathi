@@ -1399,7 +1399,7 @@ pub fn page_hidden() -> bool {
 
 /// A background-but-shown window remains visible.
 fn hidden(s: &Snapshot) -> bool {
-    !s.visible || s.minimized || s.cloaked || s.occluded
+    (!s.visible || s.minimized || s.cloaked || s.occluded) && !crate::idle::awake()
 }
 
 fn visibility_delta(previous: Option<bool>, snapshot: &Snapshot) -> Option<bool> {

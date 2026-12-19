@@ -1,28 +1,407 @@
 use super::*;
-use sk_devtools_client::{flame, series};
+use crate::timeline::{category_color, category_label, ms, nice, paint_text, Hit, BUDGET_MS};
+use gpui::PathBuilder;
+use sk_devtools_client::series;
+use std::collections::HashMap;
+
+pub const LIVE: usize = 120;
+const TABS: &[&str] = &["Summary", "Bottom-up", "Call tree"];
+
+#[derive(Clone, Debug)]
+pub enum PerfOp {
+    Live(bool),
+    ZoomIn,
+    ZoomOut,
+    Fit,
+    Tab(usize),
+    Sort(usize),
+    Open(String),
+    ClearRange,
+}
+
+struct Metric {
+    key: &'static str,
+    label: &'static str,
+    unit: &'static str,
+    color: Hsla,
+    floor: f64,
+}
+
+#[derive(Clone)]
+struct Node {
+    name: String,
+    category: String,
+    total: f64,
+    self_ms: f64,
+    count: usize,
+    children: Vec<String>,
+}
 
 impl Inspector {
+    pub fn perf_op(&mut self, op: PerfOp) {
+        let tl = &mut self.timeline;
+        match op {
+            PerfOp::Live(live) => tl.live = live,
+            PerfOp::ZoomIn => tl.zoom(0.5, None),
+            PerfOp::ZoomOut => tl.zoom(2., None),
+            PerfOp::Fit => {
+                tl.view = None;
+                tl.range = None
+            }
+            PerfOp::Tab(i) => tl.tab = i,
+            PerfOp::Sort(i) => {
+                tl.sort = if tl.sort.0 == i {
+                    (i, !tl.sort.1)
+                } else {
+                    (i, true)
+                }
+            }
+            PerfOp::Open(path) => {
+                if !tl.open.remove(&path) {
+                    tl.open.insert(path);
+                }
+            }
+            PerfOp::ClearRange => tl.range = None,
+        }
+    }
+    fn scale(&self, key: &'static str, peak: f64, floor: f64) -> f64 {
+        let want = nice((peak * 1.15).max(floor));
+        let mut scales = self.timeline.scales.borrow_mut();
+        let current = scales.entry(key).or_insert(want);
+        if want > *current || want < *current / 2.5 {
+            *current = want;
+        }
+        *current
+    }
+    fn chart(
+        &self,
+        m: &Metric,
+        points: Vec<f64>,
+        budget: Option<f64>,
+        scale: f64,
+    ) -> gpui::Canvas<()> {
+        let t = self.theme;
+        let color = m.color;
+        let hover = self.timeline.chart_x;
+        let cell = self.timeline.chart.clone();
+        let unit = m.unit;
+        let ui = t.ui;
+        gpui::canvas(
+            move |bounds, _, _| cell.set(bounds),
+            move |bounds, _, w, cx| {
+                let left = f32::from(bounds.left());
+                let top = f32::from(bounds.top()) + 6.;
+                let gutter = 56.;
+                let width = f32::from(bounds.size.width) - gutter;
+                let height = f32::from(bounds.size.height) - 8.;
+                let bottom = top + height;
+                let y_of = |v: f64| bottom - ((v / scale).clamp(0., 1.) as f32) * height;
+                let x_of = |i: usize, n: usize| {
+                    left + width - (n - 1 - i) as f32 / (LIVE - 1) as f32 * width
+                };
+                for frac in [0., 0.5, 1.] {
+                    let y = (bottom - frac * height).round();
+                    w.paint_quad(gpui::fill(
+                        Bounds::new(point(px(left), px(y)), size(px(width), px(1.))),
+                        t.border.opacity(if frac == 0. { 1. } else { 0.55 }),
+                    ));
+                    let label = format!("{} {unit}", fmt_axis(scale * frac as f64));
+                    let shift = 13. - 12. * frac;
+                    paint_text(
+                        w,
+                        cx,
+                        &label,
+                        point(px(left + width + 8.), px(y - shift)),
+                        t.subtle,
+                        10.,
+                        ui,
+                        None,
+                    );
+                }
+                if let Some(b) = budget {
+                    let y = y_of(b).round() + 0.5;
+                    let mut dash = PathBuilder::stroke(px(1.)).dash_array(&[px(4.), px(3.)]);
+                    dash.move_to(point(px(left), px(y)));
+                    dash.line_to(point(px(left + width), px(y)));
+                    if let Ok(path) = dash.build() {
+                        w.paint_path(path, t.warn.opacity(0.8));
+                    }
+                    paint_text(
+                        w,
+                        cx,
+                        &format!("{} budget", ms(b)),
+                        point(px(left + 4.), px(y - 15.)),
+                        t.warn,
+                        10.,
+                        ui,
+                        None,
+                    );
+                }
+                let n = points.len();
+                if n >= 2 {
+                    let mut area = PathBuilder::fill();
+                    area.move_to(point(px(x_of(0, n)), px(bottom)));
+                    for (i, v) in points.iter().enumerate() {
+                        area.line_to(point(px(x_of(i, n)), px(y_of(*v))));
+                    }
+                    area.line_to(point(px(x_of(n - 1, n)), px(bottom)));
+                    area.close();
+                    if let Ok(path) = area.build() {
+                        w.paint_path(path, color.opacity(0.14));
+                    }
+                    let mut line = PathBuilder::stroke(px(1.5));
+                    for (i, v) in points.iter().enumerate() {
+                        let p = point(px(x_of(i, n)), px(y_of(*v)));
+                        if i == 0 {
+                            line.move_to(p)
+                        } else {
+                            line.line_to(p)
+                        }
+                    }
+                    if let Ok(path) = line.build() {
+                        w.paint_path(path, color);
+                    }
+                }
+                if let Some(frac) = hover
+                    && n > 0
+                {
+                    let x = left + frac * width;
+                    w.paint_quad(gpui::fill(
+                        Bounds::new(
+                            point(px(x.round()), px(top - 4.)),
+                            size(px(1.), px(height + 8.)),
+                        ),
+                        t.muted.opacity(0.6),
+                    ));
+                    if let Some(i) = hover_index(frac, n) {
+                        let (cx0, cy) = (x_of(i, n), y_of(points[i]));
+                        w.paint_quad(
+                            gpui::fill(
+                                Bounds::new(point(px(cx0 - 4.), px(cy - 4.)), size(px(8.), px(8.))),
+                                color,
+                            )
+                            .corner_radii(4.)
+                            .border_widths(1.5)
+                            .border_color(t.surface),
+                        );
+                    }
+                }
+            },
+        )
+    }
+    fn monitor(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let t = self.theme;
+        let latest = self.model.perf.back();
+        let budget = latest
+            .and_then(|p| p["budgetMs"].as_f64())
+            .unwrap_or(BUDGET_MS);
+        let metrics = [
+            Metric {
+                key: "avgMs",
+                label: "Frame time",
+                unit: "ms",
+                color: t.series[0],
+                floor: budget * 2.,
+            },
+            Metric {
+                key: "fps",
+                label: "Frame rate",
+                unit: "fps",
+                color: t.series[1],
+                floor: 60.,
+            },
+            Metric {
+                key: "workP50Ms",
+                label: "Main-thread work",
+                unit: "ms",
+                color: t.series[2],
+                floor: 4.,
+            },
+            Metric {
+                key: "jsHeapBytes",
+                label: "JS heap",
+                unit: "MB",
+                color: t.series[3],
+                floor: 8.,
+            },
+            Metric {
+                key: "residentBytes",
+                label: "Resident memory",
+                unit: "MB",
+                color: t.series[0],
+                floor: 64.,
+            },
+            Metric {
+                key: "gpuBytes",
+                label: "GPU memory",
+                unit: "MB",
+                color: t.series[4],
+                floor: 16.,
+            },
+        ];
+        let mut rows = column().flex_1().min_h_0();
+        for m in &metrics {
+            let points: Vec<f64> = series(&self.model, m.key)
+                .into_iter()
+                .rev()
+                .take(LIVE)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let peak = points.iter().copied().fold(0., f64::max);
+            let scale = self.scale(m.key, peak, m.floor);
+            let shown = self
+                .timeline
+                .chart_x
+                .and_then(|f| hover_index(f, points.len()))
+                .and_then(|i| points.get(i))
+                .or(points.last())
+                .copied();
+            let stats = (!points.is_empty()).then(|| {
+                let avg = points.iter().sum::<f64>() / points.len() as f64;
+                format!(
+                    "avg {}  ·  max {}",
+                    fmt_value(avg, m.unit),
+                    fmt_value(peak, m.unit)
+                )
+            });
+            rows =
+                rows.child(
+                    row()
+                        .flex_1()
+                        .min_h(px(56.))
+                        .items_stretch()
+                        .border_b_1()
+                        .border_color(t.border)
+                        .child(
+                            column()
+                                .w(px(188.))
+                                .flex_none()
+                                .px_3()
+                                .justify_center()
+                                .gap(px(2.))
+                                .border_r_1()
+                                .border_color(t.border)
+                                .child(
+                                    row()
+                                        .gap_2()
+                                        .child(div().size(px(8.)).rounded(px(2.)).bg(m.color))
+                                        .child(div().text_color(t.muted).child(m.label)),
+                                )
+                                .child(
+                                    row()
+                                        .gap_1()
+                                        .items_baseline()
+                                        .child(
+                                            div()
+                                                .text_size(px(18.))
+                                                .line_height(px(24.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(if shown.is_some() {
+                                                    t.text
+                                                } else {
+                                                    t.subtle
+                                                })
+                                                .child(match shown {
+                                                    Some(v) => fmt_value(v, ""),
+                                                    None => "—".into(),
+                                                }),
+                                        )
+                                        .when(shown.is_some(), |r| {
+                                            r.child(div().text_color(t.muted).child(m.unit))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(t.subtle)
+                                        .truncate()
+                                        .child(stats.unwrap_or_else(|| {
+                                            "Not reported on this platform".into()
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().px_2().child(
+                                self.chart(m, points, (m.key == "avgMs").then_some(budget), scale)
+                                    .size_full(),
+                            ),
+                        ),
+                );
+        }
+        let axis = row()
+            .h(px(20.))
+            .flex_none()
+            .child(div().w(px(188.)).flex_none())
+            .child(
+                row()
+                    .flex_1()
+                    .pl_2()
+                    .pr(px(64.))
+                    .justify_between()
+                    .text_size(px(10.))
+                    .text_color(t.subtle)
+                    .child("−30 s")
+                    .child("−20 s")
+                    .child("−10 s")
+                    .child("now"),
+            );
+        column()
+            .id("monitor")
+            .flex_1()
+            .min_h_0()
+            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| {
+                let b = v.timeline.chart.get();
+                let x =
+                    f32::from(e.position.x - b.left()) / (f32::from(b.size.width) - 56.).max(1.);
+                let frac = (0.0..=1.0).contains(&x).then_some(x);
+                if frac != v.timeline.chart_x {
+                    v.timeline.chart_x = frac;
+                    cx.notify()
+                }
+            }))
+            .on_hover(cx.listener(|v, over: &bool, _, cx| {
+                if !*over {
+                    v.timeline.chart_x = None;
+                    cx.notify()
+                }
+            }))
+            .child(rows)
+            .child(axis)
+    }
     pub fn performance(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let status = self.tools.get("trace");
-        let live = status["recording"] == true;
+        let recording = status["recording"] == true;
+        let tl = &self.timeline;
+        let has = !tl.frames.is_empty();
         let mut bar = self.toolbar().child(
-            self.button(
-                if live { "■  Stop" } else { "●  Record" },
-                request(
-                    "trace",
-                    if live {
-                        "recording-stop"
-                    } else {
-                        "recording-start"
-                    },
-                ),
-                cx,
-            )
-            .text_color(t.error),
+            self.tip(
+                self.labeled(
+                    if recording { Icon::Stop } else { Icon::Record },
+                    if recording { "Stop" } else { "Record" },
+                    request(
+                        "trace",
+                        if recording {
+                            "recording-stop"
+                        } else {
+                            "recording-start"
+                        },
+                    ),
+                    cx,
+                )
+                .text_color(t.error),
+                if recording {
+                    "Stop recording and analyze"
+                } else {
+                    "Record frames, spans and markers"
+                },
+            ),
         );
-        if live {
-            bar = bar.child(self.button(
+        if recording {
+            bar = bar.child(self.labeled(
+                Icon::Flag,
                 "Add marker",
                 Action::Prompt(
                     "Marker label",
@@ -32,317 +411,735 @@ impl Inspector {
                 cx,
             ))
         }
-        let frames = self.tools.get("frames");
-        if !live && count(&frames["total"]) > FRAME_PAGE {
-            let at = count(&frames["offset"]);
-            if at > 0 {
-                bar = bar.child(self.button(
-                    "Earlier frames",
-                    Action::Send(frame_page(at.saturating_sub(FRAME_PAGE))),
-                    cx,
+        bar = bar
+            .child(self.divider())
+            .child(self.chip("Monitor", tl.live, Action::Perf(PerfOp::Live(true)), cx))
+            .child(self.chip("Timeline", !tl.live, Action::Perf(PerfOp::Live(false)), cx))
+            .child(div().flex_1());
+        if recording {
+            bar = bar.child(
+                row()
+                    .gap_2()
+                    .text_color(t.error)
+                    .child(div().size(px(8.)).rounded(px(4.)).bg(t.error))
+                    .child(format!(
+                        "Recording · {} frames",
+                        count(&status["frameCount"]).max(tl.frames.len() as u64)
+                    )),
+            );
+        } else if !tl.live && has {
+            let (a, z) = tl.visible();
+            let (ta, tz) = tl.total();
+            bar = bar
+                .child(
+                    div()
+                        .text_color(t.muted)
+                        .mr_2()
+                        .child(format!("{} of {}", ms(z - a), ms(tz - ta))),
+                )
+                .child(self.tip_key(self.icon_button(Icon::ZoomOut, "Zoom out", Action::Perf(PerfOp::ZoomOut), cx), "Zoom out", Some("Ctrl+wheel")))
+                .child(self.tip_key(self.icon_button(Icon::ZoomIn, "Zoom in", Action::Perf(PerfOp::ZoomIn), cx), "Zoom in", Some("Ctrl+wheel")))
+                .child(self.tip(self.icon_button(Icon::Fit, "Show the whole recording", Action::Perf(PerfOp::Fit), cx), "Show the whole recording"))
+                .child(self.tip(
+                    self.icon_button(Icon::Info, "Timeline controls", Action::Perf(PerfOp::Fit), cx),
+                    "Drag to select a range · Shift+drag or middle-drag to pan · Ctrl+wheel to zoom · click a frame to zoom to it",
                 ));
-            }
-            if let Some(next) = frames["nextOffset"].as_u64() {
-                bar = bar.child(self.button("Later frames", Action::Send(frame_page(next)), cx));
-            }
         }
-        let mut charts = row().gap_3().p_3();
-        for (label, key, unit, color) in [
-            ("Frame", "avgMs", "ms", t.accent),
-            ("FPS", "fps", "fps", t.value),
-            ("CPU work · p50", "workP50Ms", "ms", t.tag),
-            ("GPU memory", "gpuBytes", "MB", t.warn),
-            ("Resident", "residentBytes", "MB", t.accent),
-        ] {
-            let points = series(&self.model, key);
-            let peak = points.iter().copied().fold(1., f64::max);
-            let last = points
-                .last()
-                .map_or_else(|| "Unavailable".into(), |v| format!("{v:.1} {unit}"));
-            charts = charts.child(
+        let out = fill().child(bar);
+        if tl.live {
+            return out.child(self.monitor(cx));
+        }
+        if recording && !has {
+            return out.child(self.empty(
+                Icon::Activity,
+                "Recording",
+                "Interact with the app, add markers at moments worth finding again, then stop to analyze the frames.",
+            ));
+        }
+        if !has {
+            return out.child(self.empty(
+                Icon::Activity,
+                "No recording yet",
+                "Record while you interact with the app. The timeline shows every frame, its main-thread spans, GPU submission and your markers.",
+            ));
+        }
+        out.child(self.overview(cx))
+            .child(
                 column()
                     .flex_1()
-                    .gap_1()
-                    .child(div().text_color(t.muted).child(label))
+                    .min_h(px(160.))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .child(self.tracks(cx)),
+            )
+            .when(tl.truncated, |c| {
+                c.child(
+                    row()
+                        .px_3()
+                        .h(px(24.))
+                        .gap_2()
+                        .bg(t.warn.opacity(0.08))
+                        .text_color(t.warn)
+                        .child(icon(Icon::Warning).size(px(14.)))
+                        .child("This range has more spans than can be shown at once. Zoom in to see all of them."),
+                )
+            })
+            .child(self.perf_details(cx))
+    }
+    fn perf_details(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let tl = &self.timeline;
+        let mut tabs = row().h_full();
+        for (i, name) in TABS.iter().enumerate() {
+            let selected = tl.tab == i;
+            tabs = tabs.child(
+                self.clickable(
+                    SharedString::from(format!("perf-tab-{name}")),
+                    Action::Perf(PerfOp::Tab(i)),
+                    cx,
+                )
+                .aria_label(*name)
+                .role(Role::Tab)
+                .aria_selected(selected)
+                .relative()
+                .h_full()
+                .px_3()
+                .rounded(px(0.))
+                .text_color(if selected { t.text } else { t.muted })
+                .child(*name)
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_2()
+                        .right_2()
+                        .h(px(2.))
+                        .when(selected, |b| b.bg(t.accent)),
+                ),
+            )
+        }
+        let (a, z) = tl.range_or_view();
+        let origin = tl.total().0;
+        let header = row()
+            .h(px(32.))
+            .flex_none()
+            .pr_2()
+            .border_y_1()
+            .border_color(t.border)
+            .bg(t.bar)
+            .child(tabs)
+            .child(div().flex_1())
+            .child(div().text_color(t.muted).child(format!(
+                "{} {} – {}",
+                if tl.range.is_some() {
+                    "Selection"
+                } else {
+                    "Range"
+                },
+                ms(a - origin),
+                ms(z - origin)
+            )))
+            .when(tl.range.is_some(), |r| {
+                r.child(self.tip(
+                    self.icon_button(
+                        Icon::Close,
+                        "Clear selection",
+                        Action::Perf(PerfOp::ClearRange),
+                        cx,
+                    ),
+                    "Clear selection",
+                ))
+            });
+        let body = match tl.tab {
+            0 => self.perf_summary(),
+            1 => self.bottom_up(cx),
+            _ => self.call_tree(cx),
+        };
+        column()
+            .h(relative(0.4))
+            .min_h(px(150.))
+            .flex_shrink_0()
+            .child(header)
+            .child(
+                div()
+                    .id("perf-details")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+    fn in_range(&self) -> impl Iterator<Item = &crate::timeline::SpanRow> {
+        let (a, z) = self.timeline.range_or_view();
+        self.timeline
+            .spans
+            .iter()
+            .filter(move |s| s.start + s.dur >= a && s.start <= z)
+    }
+    fn stat(&self, label: &str, value: String) -> Div {
+        let t = self.theme;
+        column()
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(t.muted)
+                    .child(label.to_owned()),
+            )
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(value),
+            )
+    }
+    fn perf_summary(&self) -> Div {
+        let t = self.theme;
+        let tl = &self.timeline;
+        if let Some(Hit::Span(i)) = tl.selected
+            && let Some(s) = tl.spans.get(i)
+        {
+            let parent = s.parent.and_then(|p| tl.spans.iter().find(|x| x.id == p));
+            let children = tl.spans.iter().filter(|x| x.parent == Some(s.id)).count();
+            return column()
+                .p_3()
+                .gap_3()
+                .child(
+                    row()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(10.))
+                                .rounded(px(2.))
+                                .bg(category_color(&t, &s.category)),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.))
+                                .child(s.name.clone()),
+                        )
+                        .child(self.badge(category_label(&s.category).to_owned(), t.muted)),
+                )
+                .child(
+                    row()
+                        .gap_6()
+                        .child(self.stat("Total time", ms(s.dur)))
+                        .child(self.stat("Self time", ms(s.self_ms)))
+                        .child(self.stat("Start", ms(s.start - tl.total().0)))
+                        .child(self.stat("Frame", s.frame.to_string()))
+                        .child(self.stat("Children", children.to_string())),
+                )
+                .when_some(parent, |c, p| {
+                    c.child(self.pair("Called from", p.name.clone()))
+                })
+                .when_some(s.site.clone(), |c, site| c.child(self.pair("Source", site)));
+        }
+        if let Some(Hit::Frame(i)) = tl.selected
+            && let Some(f) = tl.frames.get(i)
+        {
+            let total: f64 = f.categories.iter().map(|c| c.1).sum::<f64>().max(1e-9);
+            return column()
+                .p_3()
+                .gap_3()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .child(format!("Frame {}", f.id)),
+                )
+                .child(
+                    row()
+                        .gap_6()
+                        .child(self.stat("Busy", ms(f.cpu)))
+                        .child(self.stat("Until next frame", ms(f.dur)))
+                        .child(self.stat("Start", ms(f.start - tl.total().0)))
+                        .child(self.stat(
+                            "Budget",
+                            if f.cpu > BUDGET_MS {
+                                format!("+{}", ms(f.cpu - BUDGET_MS))
+                            } else {
+                                "Met".into()
+                            },
+                        )),
+                )
+                .child(self.breakdown(
+                    f.categories.iter().map(|(c, v)| (c.clone(), *v)).collect(),
+                    total,
+                ));
+        }
+        let (a, z) = tl.range_or_view();
+        let frames: Vec<f64> = tl
+            .frames
+            .iter()
+            .filter(|f| f.start + f.dur >= a && f.start <= z)
+            .map(|f| f.cpu)
+            .collect();
+        let mut sorted = frames.clone();
+        sorted.sort_by(f64::total_cmp);
+        let p95 = sorted
+            .get(((sorted.len() as f64 * 0.95).ceil() as usize).saturating_sub(1))
+            .copied()
+            .unwrap_or_default();
+        let mut by: HashMap<String, f64> = HashMap::new();
+        for s in self.in_range() {
+            let overlap = (s.start + s.dur).min(z) - s.start.max(a);
+            let share = if s.dur > 0. {
+                (overlap / s.dur).clamp(0., 1.)
+            } else {
+                1.
+            };
+            *by.entry(s.category.clone()).or_default() += s.self_ms * share;
+        }
+        let total = (z - a).max(1e-9);
+        column()
+            .p_3()
+            .gap_3()
+            .child(
+                row()
+                    .gap_6()
+                    .child(self.stat("Duration", ms(z - a)))
+                    .child(self.stat("Frames", frames.len().to_string()))
+                    .child(self.stat(
+                        "Average busy",
+                        if frames.is_empty() {
+                            "—".into()
+                        } else {
+                            ms(frames.iter().sum::<f64>() / frames.len() as f64)
+                        },
+                    ))
+                    .child(self.stat(
+                        "95th percentile busy",
+                        if frames.is_empty() {
+                            "—".into()
+                        } else {
+                            ms(p95)
+                        },
+                    ))
                     .child(
-                        div()
-                            .text_color(color)
-                            .text_size(px(17.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(last),
-                    )
-                    .child(
-                        div().bg(color.opacity(0.06)).child(
-                            gpui::canvas(
-                                |_, _, _| (),
-                                move |bounds, _, w, _| {
-                                    let step =
-                                        f32::from(bounds.size.width) / points.len().max(1) as f32;
-                                    for (i, n) in points.iter().rev().enumerate() {
-                                        let h = (f32::from(bounds.size.height)
-                                            * (*n / peak) as f32)
-                                            .max(1.);
-                                        let origin = point(
-                                            bounds.right() - px((i + 1) as f32 * step),
-                                            bounds.bottom() - px(h),
-                                        );
-                                        w.paint_quad(gpui::fill(
-                                            Bounds::new(origin, size(px(step.max(1.)), px(h))),
-                                            color.opacity(0.75),
-                                        ));
-                                    }
-                                },
-                            )
-                            .w_full()
-                            .h(px(64.)),
+                        self.stat(
+                            "Over budget",
+                            frames
+                                .iter()
+                                .filter(|d| **d > BUDGET_MS)
+                                .count()
+                                .to_string(),
                         ),
                     ),
             )
-        }
-        let rows = array(&frames["frames"]);
-        let mut out = fill()
-            .child(bar.child(div().flex_1()).child(if live {
-                "Recording"
-            } else {
-                "Live overview"
-            }))
-            .child(charts);
-        if rows.is_empty() {
-            return out.child(self.heading("Frame timeline")).child(self.note(
-                "Record while interacting with the app, then select a frame to inspect its spans.",
-            ));
-        }
-        let max = rows
-            .iter()
-            .filter_map(|f| f["durationMs"].as_f64())
-            .fold(16.67, f64::max);
-        let mut timeline = row()
-            .id("timeline")
-            .items_end()
-            .overflow_x_scroll()
-            .px_3()
-            .h(px(106.));
-        let mut markers = row().id("marks").overflow_x_scroll().px_2();
-        for f in rows {
-            let ms = f["durationMs"].as_f64().unwrap_or_default();
-            let id = count(&f["id"]);
-            let action =
-                Action::Send(json!({"cmd":"trace","op":"frame","frameId":id,"limit":1000}));
-            let marks = array(&f["marks"]);
-            let color = if self.tools.frame == Some(id) {
-                t.tag
-            } else if ms > 16.67 {
-                t.warn
-            } else {
-                t.accent
-            };
-            let bar = self
-                .button("", action.clone(), cx)
-                .px_0()
-                .mr(px(2.))
-                .w(px(10.))
-                .h(px((ms / max * 82.) as f32 + 4.))
-                .bg(color.opacity(0.77))
-                .when(!marks.is_empty(), |r| r.border_t_4().border_color(t.error));
-            timeline = timeline.child(self.tip(bar, format!("Frame {id} · {ms:.2} ms")));
-            for mark in marks {
-                markers = markers.child(
-                    self.button(format!("◆ {} · {id}", text(mark)), action.clone(), cx)
-                        .text_color(t.warn),
-                )
-            }
-        }
-        out = out
-            .child(self.heading(format!(
-                "Frame timeline    ·    {} frames    ·    {:.1} ms peak",
-                text(&frames["total"]),
-                max
-            )))
-            .child(timeline)
-            .child(markers);
-        let detail = self.tools.get("frame");
-        if detail.is_null() {
-            return out.child(self.note("Select a bar to see the flame chart."));
-        }
-        let spans = flame(detail);
-        let height = (spans.iter().map(|s| s.depth).max().unwrap_or_default() + 1) as f32 * 26.;
-        let mut plot = div().relative().h(px(height)).w_full().min_w(px(940.));
-        for (i, s) in spans.iter().enumerate() {
-            let color = [t.accent, t.value, t.tag, t.warn][s.depth % 4];
-            let label = format!("{}  {:.2} ms", s.label, s.ms);
-            plot = plot.child(
-                div()
-                    .id(("flame-span", i))
-                    .child(
-                        self.tip(
-                            self.button(
-                                if s.width > 0.042 {
-                                    label.clone()
-                                } else {
-                                    String::new()
-                                },
-                                Action::CopyText(label.clone()),
-                                cx,
-                            ),
-                            label,
-                        )
-                        .w_full()
-                        .overflow_hidden()
-                        .justify_start()
-                        .px_0()
-                        .text_color(color)
-                        .bg(color.opacity(0.35))
-                        .border_r_1()
-                        .border_color(t.surface),
-                    )
-                    .absolute()
-                    .left(relative(s.left))
-                    .top(px(26. * s.depth as f32))
-                    .w(relative(s.width))
-                    .min_w(px(2.)),
-            )
-        }
-        let mut ranked = spans.iter().collect::<Vec<_>>();
-        ranked.sort_by(|a, b| b.ms.total_cmp(&a.ms));
-        out.child(self.heading(format!(
-            "Frame {}    ·    {} ms    ·    {} spans",
-            text(&detail["frame"]["id"]),
-            text(&detail["frame"]["durationMs"]),
-            text(&detail["total"])
-        )))
-        .child(
-            div()
-                .id("flame")
-                .flex_1()
-                .overflow_scroll()
-                .p_3()
-                .child(plot)
-                .child(self.heading("Longest spans"))
-                .children(
-                    ranked
-                        .iter()
-                        .take(12)
-                        .map(|s| self.pair(format!("{:.3} ms", s.ms), s.label.to_owned())),
-                )
-                .children(
-                    array(&detail["frame"]["hints"])
-                        .iter()
-                        .map(|h| self.note(text(&h["message"]))),
-                ),
-        )
+            .child(self.breakdown(by.into_iter().collect(), total))
     }
-    pub fn memory(&self, cx: &Context<Self>) -> Div {
+    fn breakdown(&self, mut parts: Vec<(String, f64)>, total: f64) -> Div {
         let t = self.theme;
-        let m = self.tools.get("mem");
-        let a = self.tools.get("allocations");
-        let live = a["recording"] == true;
-        let supported = m["supported"] != false;
-        let mut bar = self
-            .toolbar()
-            .child(self.button("Refresh", Action::Refresh, cx));
-        if supported {
-            bar = bar.child(self.button(
-                "Collect garbage",
-                Action::Send(json!({"cmd":"mem","gc":true,"regions":true})),
-                cx,
-            ))
-        }
-        if a["available"] != false {
-            bar = bar
-                .child(div().flex_1())
-                .child(
-                    self.button(
-                        if live {
-                            "Stop allocations"
-                        } else {
-                            "Record allocations"
-                        },
-                        request("allocations", if live { "stop" } else { "start" }),
-                        cx,
-                    )
-                    .text_color(t.error),
-                )
-                .child(self.button("Snapshot", request("allocations", "snapshot"), cx))
-        }
-        let mut left = div()
-            .id("regions")
-            .flex_1()
-            .h_full()
-            .overflow_scroll()
-            .border_r_1()
-            .border_color(t.border);
-        if !supported {
-            left = left.child(self.note(text(&m["reason"])))
-        }
-        let resident = series(&self.model, "residentBytes");
-        let rss = m["process"]["workingSetMB"]
-            .as_f64()
-            .or(m["process"]["residentMB"].as_f64())
-            .or(resident.last().copied());
-        left = left.child(self.heading("Process memory")).child(self.pair(
-            "Resident set",
-            rss.map_or("Unavailable".into(), |v| format!("{v:.1} MB")),
-        ));
-        let b = &m["breakdown"];
-        let total = b["totalBytes"].as_f64().unwrap_or_default().max(1.);
-        if let Some(basis) = b["basis"].as_str() {
-            left = left.child(self.heading(format!("Regions · {basis}")))
-        }
-        for c in array(&b["categories"]) {
-            let n = c["bytes"].as_f64().unwrap_or_default();
-            left = left.child(self.pair(text(&c["label"]), bytes(n))).child(
+        parts.retain(|p| p.1 > 0.0005);
+        parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let busy: f64 = parts.iter().map(|p| p.1).sum();
+        let idle = (total - busy).max(0.);
+        let mut bar = row()
+            .h(px(10.))
+            .w_full()
+            .rounded(px(3.))
+            .overflow_hidden()
+            .bg(t.hover);
+        for (c, v) in &parts {
+            bar = bar.child(
                 div()
-                    .bg(t.accent)
-                    .w(relative((n / total).min(1.) as f32))
-                    .h(px(3.)),
+                    .h_full()
+                    .w(relative((v / total.max(busy)) as f32))
+                    .bg(category_color(&t, c)),
             )
         }
-        for (name, k) in [
-            ("Garbage collection", "gc"),
-            ("JavaScriptCore", "jsc"),
-            ("Regions", "addressSpace"),
-            ("GPU", "gpu"),
-            ("Rust heap", "rustHeap"),
-        ] {
-            if !m[k].is_null() {
-                left = left.child(
-                    self.object(format!("mem/{k}"), name, &m[k], cx)
-                        .px_3()
-                        .py_1(),
+        let mut legend = column().gap(px(2.));
+        for (c, v) in parts
+            .iter()
+            .map(|(c, v)| (Some(c.as_str()), *v))
+            .chain((idle > 0.).then_some((None, idle)))
+        {
+            legend = legend.child(
+                row()
+                    .h(px(20.))
+                    .gap_2()
+                    .child(div().size(px(8.)).rounded(px(2.)).bg(match c {
+                        Some(c) => category_color(&t, c),
+                        None => t.hover,
+                    }))
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .text_color(t.text)
+                            .child(c.map_or("Idle / untracked", category_label).to_owned()),
+                    )
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .text_right()
+                            .font_family(t.mono)
+                            .child(ms(v)),
+                    )
+                    .child(
+                        div()
+                            .w(px(56.))
+                            .text_right()
+                            .text_color(t.muted)
+                            .font_family(t.mono)
+                            .child(format!("{:.1}%", v / total.max(busy) * 100.)),
+                    ),
+            )
+        }
+        column().gap_2().max_w(px(560.)).child(bar).child(legend)
+    }
+    fn table_head(&self, columns: &[(&str, f32, bool)], cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let (sort, desc) = self.timeline.sort;
+        let mut head = row()
+            .h(px(24.))
+            .px_2()
+            .bg(t.bar)
+            .border_b_1()
+            .border_color(t.border)
+            .text_color(t.muted)
+            .text_size(px(11.));
+        for (i, (name, width, right)) in columns.iter().enumerate() {
+            let cell = self
+                .clickable(
+                    SharedString::from(format!("perf-col-{name}")),
+                    Action::Perf(PerfOp::Sort(i)),
+                    cx,
                 )
+                .aria_label(SharedString::from(name.to_string()))
+                .h_full()
+                .px_1()
+                .gap_1()
+                .rounded(px(0.))
+                .when(*right, |c| c.justify_end())
+                .when(*width > 0., |c| c.w(px(*width)).flex_none())
+                .when(*width == 0., |c| c.flex_1())
+                .text_color(if sort == i { t.text } else { t.muted })
+                .child(SharedString::from(name.to_string()))
+                .when(sort == i, |c| {
+                    c.child(icon(if desc { Icon::ArrowDown } else { Icon::ArrowUp }).size(px(12.)))
+                });
+            head = head.child(cell);
+        }
+        head
+    }
+    fn bottom_up(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        type Totals = (f64, f64, usize, Option<String>);
+        let mut groups: HashMap<(String, String), Totals> = HashMap::new();
+        for s in self.in_range() {
+            let e = groups
+                .entry((s.name.clone(), s.category.clone()))
+                .or_insert((0., 0., 0, s.site.clone()));
+            e.0 += s.self_ms;
+            e.1 += s.dur;
+            e.2 += 1;
+        }
+        let mut rows: Vec<_> = groups.into_iter().collect();
+        let (sort, desc) = self.timeline.sort;
+        rows.sort_by(|a, b| {
+            let o = match sort {
+                0 => a.1 .0.total_cmp(&b.1 .0),
+                1 => a.1 .1.total_cmp(&b.1 .1),
+                2 => a.1 .2.cmp(&b.1 .2),
+                _ => b.0 .0.cmp(&a.0 .0),
+            };
+            if desc {
+                o.reverse()
+            } else {
+                o
+            }
+        });
+        if rows.is_empty() {
+            return self.empty(
+                Icon::Activity,
+                "No activity in this range",
+                "Select a busier range or zoom out.",
+            );
+        }
+        let peak = rows.iter().map(|r| r.1 .0).fold(1e-9, f64::max);
+        let mut table = column().child(self.table_head(
+            &[
+                ("Self time", 132., true),
+                ("Total time", 96., true),
+                ("Calls", 64., true),
+                ("Activity", 0., false),
+            ],
+            cx,
+        ));
+        for ((name, category), (self_ms, total, calls, site)) in rows.into_iter().take(300) {
+            table = table.child(
+                row()
+                    .h(px(22.))
+                    .px_2()
+                    .border_b_1()
+                    .border_color(t.border.opacity(0.6))
+                    .hover(|s| s.bg(t.hover))
+                    .font_family(t.mono)
+                    .child(
+                        div()
+                            .w(px(132.))
+                            .flex_none()
+                            .relative()
+                            .px_1()
+                            .text_right()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(4.))
+                                    .bottom(px(4.))
+                                    .right_0()
+                                    .w(relative((self_ms / peak) as f32))
+                                    .rounded(px(2.))
+                                    .bg(category_color(&t, &category).opacity(0.3)),
+                            )
+                            .child(ms(self_ms)),
+                    )
+                    .child(
+                        div()
+                            .w(px(96.))
+                            .flex_none()
+                            .px_1()
+                            .text_right()
+                            .text_color(t.muted)
+                            .child(ms(total)),
+                    )
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .flex_none()
+                            .px_1()
+                            .text_right()
+                            .text_color(t.muted)
+                            .child(calls.to_string()),
+                    )
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w_0()
+                            .px_1()
+                            .gap_2()
+                            .font_family(t.ui)
+                            .child(
+                                div()
+                                    .size(px(8.))
+                                    .flex_none()
+                                    .rounded(px(2.))
+                                    .bg(category_color(&t, &category)),
+                            )
+                            .child(div().truncate().child(name))
+                            .when_some(site, |r, s| {
+                                r.child(div().flex_none().text_color(t.subtle).child(s))
+                            }),
+                    ),
+            )
+        }
+        table
+    }
+    fn call_tree(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let spans: Vec<_> = self.in_range().collect();
+        let by_id: HashMap<u64, &crate::timeline::SpanRow> =
+            spans.iter().map(|s| (s.id, *s)).collect();
+        let mut nodes: HashMap<String, Node> = HashMap::new();
+        let mut roots: Vec<String> = vec![];
+        let mut paths: HashMap<u64, String> = HashMap::new();
+        let mut ordered = spans.clone();
+        ordered.sort_by_key(|s| s.depth);
+        for s in ordered {
+            let parent = s
+                .parent
+                .filter(|p| by_id.contains_key(p))
+                .and_then(|p| paths.get(&p).cloned());
+            let path = match &parent {
+                Some(p) => format!("{p}\u{1f}{}", s.name),
+                None => s.name.clone(),
+            };
+            paths.insert(s.id, path.clone());
+            let fresh = !nodes.contains_key(&path);
+            let node = nodes.entry(path.clone()).or_insert_with(|| Node {
+                name: s.name.clone(),
+                category: s.category.clone(),
+                total: 0.,
+                self_ms: 0.,
+                count: 0,
+                children: vec![],
+            });
+            node.total += s.dur;
+            node.self_ms += s.self_ms;
+            node.count += 1;
+            if fresh {
+                match parent {
+                    Some(p) => {
+                        if let Some(n) = nodes.get_mut(&p) {
+                            n.children.push(path)
+                        }
+                    }
+                    None => roots.push(path),
+                }
             }
         }
-        let mut right = div()
-            .id("allocations")
-            .flex_1()
-            .h_full()
-            .overflow_scroll()
-            .child(self.heading("Allocation snapshots"));
-        if a["available"] == false {
-            right = right.child(self.note("Allocation tracking is unavailable in this build."))
-        } else if a["session"].as_f64().unwrap_or_default() == 0. {
-            right=right.child(self.note("Record allocations during an interaction, then take a snapshot to see live bytes by site."))
-        } else {
-            right = right
-                .child(self.pair("Captured events", text(&a["capturedEvents"])))
-                .child(self.pair("Dropped events", text(&a["droppedEvents"])));
-            for (name, k) in [
-                ("Live", "liveBytes"),
-                ("Allocated", "allocatedBytes"),
-                ("Freed", "freedBytes"),
-            ] {
-                right =
-                    right.child(self.pair(name, bytes(a["totals"][k].as_f64().unwrap_or_default())))
+        if roots.is_empty() {
+            return self.empty(
+                Icon::Activity,
+                "No activity in this range",
+                "Select a busier range or zoom out.",
+            );
+        }
+        let total: f64 = roots
+            .iter()
+            .filter_map(|r| nodes.get(r))
+            .map(|n| n.total)
+            .sum::<f64>()
+            .max(1e-9);
+        let mut table = column().child(self.table_head(
+            &[
+                ("Total time", 132., true),
+                ("Self time", 96., true),
+                ("Calls", 64., true),
+                ("Activity", 0., false),
+            ],
+            cx,
+        ));
+        let (sort, desc) = self.timeline.sort;
+        let order = |list: &mut Vec<String>| {
+            list.sort_by(|a, b| {
+                let (a, b) = (&nodes[a], &nodes[b]);
+                let o = match sort {
+                    1 => a.self_ms.total_cmp(&b.self_ms),
+                    2 => a.count.cmp(&b.count),
+                    3 => b.name.cmp(&a.name),
+                    _ => a.total.total_cmp(&b.total),
+                };
+                if desc {
+                    o.reverse()
+                } else {
+                    o
+                }
+            })
+        };
+        let mut stack: Vec<(String, usize)> = {
+            let mut r = roots.clone();
+            order(&mut r);
+            r.into_iter().rev().map(|p| (p, 0)).collect()
+        };
+        let mut shown = 0;
+        while let Some((path, depth)) = stack.pop() {
+            if shown > 400 {
+                break;
             }
-            for r in array(&a["rows"]) {
-                right = right.child(self.pair(
-                    bytes(r["liveBytes"].as_f64().unwrap_or_default()),
-                    format!("{} · {}", text(&r["category"]), text(&r["site"])),
-                ))
+            shown += 1;
+            let n = &nodes[&path];
+            let open = (depth == 0) != self.timeline.open.contains(&path);
+            let branch = !n.children.is_empty();
+            table = table.child(
+                row()
+                    .h(px(22.))
+                    .px_2()
+                    .border_b_1()
+                    .border_color(t.border.opacity(0.6))
+                    .hover(|s| s.bg(t.hover))
+                    .font_family(t.mono)
+                    .child(
+                        div()
+                            .w(px(132.))
+                            .flex_none()
+                            .px_1()
+                            .text_right()
+                            .child(format!("{}  {:>5.1}%", ms(n.total), n.total / total * 100.)),
+                    )
+                    .child(
+                        div()
+                            .w(px(96.))
+                            .flex_none()
+                            .px_1()
+                            .text_right()
+                            .text_color(t.muted)
+                            .child(ms(n.self_ms)),
+                    )
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .flex_none()
+                            .px_1()
+                            .text_right()
+                            .text_color(t.muted)
+                            .child(n.count.to_string()),
+                    )
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w_0()
+                            .pl(px(4. + depth as f32 * 14.))
+                            .gap_1()
+                            .font_family(t.ui)
+                            .child(if branch {
+                                self.clickable(
+                                    SharedString::from(format!("tree-{path}")),
+                                    Action::Perf(PerfOp::Open(path.clone())),
+                                    cx,
+                                )
+                                .aria_label(if open { "Collapse" } else { "Expand" })
+                                .size(px(16.))
+                                .flex_none()
+                                .justify_center()
+                                .border_0()
+                                .text_color(t.subtle)
+                                .child(
+                                    icon(if open {
+                                        Icon::ChevronDown
+                                    } else {
+                                        Icon::ChevronRight
+                                    })
+                                    .size(px(12.)),
+                                )
+                                .into_any_element()
+                            } else {
+                                div().w(px(16.)).flex_none().into_any_element()
+                            })
+                            .child(
+                                div()
+                                    .size(px(8.))
+                                    .flex_none()
+                                    .rounded(px(2.))
+                                    .bg(category_color(&t, &n.category)),
+                            )
+                            .child(div().ml_1().truncate().child(n.name.clone())),
+                    ),
+            );
+            if open && branch {
+                let mut kids = n.children.clone();
+                order(&mut kids);
+                stack.extend(kids.into_iter().rev().map(|k| (k, depth + 1)));
             }
         }
-        fill()
-            .child(bar)
-            .child(row().flex_1().min_h_0().child(left).child(right))
+        table
+    }
+}
+
+fn hover_index(frac: f32, n: usize) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    let from_right = ((1. - frac) * (LIVE - 1) as f32).round() as usize;
+    (from_right < n).then(|| n - 1 - from_right)
+}
+fn fmt_axis(v: f64) -> String {
+    if v >= 100. || v.fract() == 0. {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.1}")
+    }
+}
+fn fmt_value(v: f64, unit: &str) -> String {
+    let n = if v >= 100. {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.1}")
+    };
+    if unit.is_empty() {
+        n
+    } else {
+        format!("{n} {unit}")
     }
 }

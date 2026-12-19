@@ -433,6 +433,8 @@ pub struct Tree {
     generated_focus: HashMap<u32, Vec<u32>>,
     custom_watchers: HashMap<(u64, sk_css::Interaction), std::collections::HashSet<u32>>,
     custom_marks: std::collections::HashSet<u32>,
+    /// What a dev runtime's `createComment` said (`v-if`, `teleport start`), for devtools.
+    anchor_labels: HashMap<u32, Box<str>>,
     sampled_vars: HashMap<u32, std::rc::Rc<sk_css::Vars>>,
     prior_samples: HashMap<u32, std::rc::Rc<sk_css::Vars>>,
     names: Vec<String>,
@@ -749,6 +751,18 @@ impl Tree {
         self.fresh(Kind::Anchor, 0)
     }
 
+    pub fn create_labeled_anchor(&mut self, label: Option<String>) -> u32 {
+        let id = self.create_anchor();
+        if let Some(label) = label.filter(|l| !l.is_empty()) {
+            self.anchor_labels.insert(id, label.into());
+        }
+        id
+    }
+
+    pub fn anchor_label(&self, id: u32) -> Option<&str> {
+        self.anchor_labels.get(&id).map(|l| &**l)
+    }
+
     pub fn create_root(&mut self) -> u32 {
         let tag = self.intern("root");
         let id = self.fresh(Kind::Element, tag);
@@ -1034,6 +1048,7 @@ impl Tree {
         self.viewport_inline.remove(&id);
         self.viewport_styles.remove(&id);
         self.custom_marks.remove(&id);
+        self.anchor_labels.remove(&id);
         self.sampled_vars.remove(&id);
         self.prior_samples.remove(&id);
         if let Some(deps) = node

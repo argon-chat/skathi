@@ -316,6 +316,8 @@ pub struct Callsite {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Span {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_id: Option<f64>,
     pub id: f64,
     pub parent_id: Option<f64>,
     pub category: String,
@@ -369,6 +371,17 @@ pub struct Frame {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpanRange {
+    pub session_id: f64,
+    pub from_ms: f64,
+    pub to_ms: f64,
+    pub min_ms: f64,
+    pub truncated: bool,
+    pub spans: Vec<Span>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub enum Trace {
     Started(Started),
@@ -377,4 +390,5 @@ pub enum Trace {
     Status(Status),
     Frames(FramePage),
     Frame(FrameDetail),
+    Range(SpanRange),
 }

@@ -663,6 +663,15 @@ fn err(msg: impl Into<String>) -> String {
     proto::to_wire(&Reply::<()>::Error {
         ok: false,
         error: msg.into(),
+        unavailable: false,
+    })
+}
+/// The command exists, but this app or build cannot serve it.
+fn unavailable(msg: impl Into<String>) -> String {
+    proto::to_wire(&Reply::<()>::Error {
+        ok: false,
+        error: msg.into(),
+        unavailable: true,
     })
 }
 fn ok(data: impl serde::Serialize) -> String {
@@ -825,6 +834,7 @@ pub fn busy() -> bool {
 
 pub fn pump(window: &mut Window, cx: &mut App) {
     if leases::expired() {
+        crate::idle::release("recording", None);
         let _ = trace::recording_stop();
         allocations::stop_recording();
     }
@@ -1186,7 +1196,12 @@ fn run(
             if matches!(
                 a.op.as_deref(),
                 Some(
-                    "recording-start" | "recording-stop" | "recording-status" | "frames" | "frame"
+                    "recording-start"
+                        | "recording-stop"
+                        | "recording-status"
+                        | "frames"
+                        | "frame"
+                        | "spans"
                 )
             ) =>
         {
@@ -1208,10 +1223,14 @@ fn run(
                         if let Some(key) = host.target(|window, _| sk_tree::windows::key(window)) {
                             trace::set_recording_window_id(key);
                         }
+                        crate::idle::hold("recording", connection.clone());
                     }
                     result
                 }
-                Some("recording-stop") => trace::recording_stop(),
+                Some("recording-stop") => {
+                    crate::idle::release("recording", None);
+                    trace::recording_stop()
+                }
                 Some("recording-status") => trace::recording_status(),
                 Some("frames") => trace::frame_page(
                     a.offset.unwrap_or(0.0).max(0.0) as usize,
@@ -1227,6 +1246,12 @@ fn run(
                     }
                     _ => Err("trace frame needs an integer frameId".into()),
                 },
+                Some("spans") => trace::span_range(
+                    a.from_ms.unwrap_or(0.0),
+                    a.to_ms.unwrap_or(f64::INFINITY),
+                    a.min_ms.unwrap_or(0.0).max(0.0),
+                    a.limit.unwrap_or(20000.0).clamp(1.0, 50000.0) as usize,
+                ),
                 _ => unreachable!(),
             };
             result.map_or_else(err, ok)
@@ -1244,9 +1269,22 @@ fn run(
             ok(windows_data(host, a.native == Some(true)))
         }
         Command::Raise(_) => cmd_raise(host),
+        Command::Awake(a) => {
+            match a.on {
+                Some(true) => crate::idle::hold("setting", connection.clone()),
+                Some(false) => crate::idle::release("setting", Some(&connection)),
+                None => {}
+            }
+            let _ = host.target(|window, _| window.refresh());
+            let holds = crate::idle::holds(&connection);
+            ok(wire::Awake {
+                requested: holds.iter().any(|(r, mine)| *mine && *r == "setting"),
+                holds: holds.into_iter().map(|(r, _)| r.to_owned()).collect(),
+            })
+        }
         #[cfg(not(feature = "storages"))]
         Command::Storage(_) => {
-            err("storage is unavailable — build the host with the `storages` feature")
+            unavailable("storage is unavailable — build the host with the `storages` feature")
         }
         #[cfg(feature = "storages")]
         Command::Storage(a) => cmd_storage(
@@ -1572,9 +1610,13 @@ fn cmd_styles(
     match resolve_target(selector, index, node) {
         Err(e) => err(e),
         Ok(id) => match sk_tree::devtools::computed_styles(id) {
+            None if sk_tree::devtools::node_info(id).is_some_and(|n| n.kind != "element") => {
+                unavailable(format!(
+                    "node {id} is a text or comment node, which has no style of its own"
+                ))
+            }
             None => err(format!(
-                "node {id} has no computed style — it is a text/anchor node, or the cascade has \
-                 not run since it was created"
+                "node {id} has no computed style yet: the cascade has not run since it was created"
             )),
             Some(buckets) => ok(wire::Styles {
                 id,
@@ -3026,6 +3068,7 @@ fn perf_data() -> wire::Perf {
     let (container_relayouts, containers_moved) = sk_tree::devtools::container_query_counts();
     wire::Perf {
         resident_bytes: crate::gc::resident(),
+        js_heap_bytes: sk_runtime::JsRuntime::try_with(|rt| rt.ctx().heap_stats().heap_size as u64),
         #[cfg(windows)]
         gpu_bytes: mem::gpu_bytes(),
         #[cfg(not(windows))]
@@ -3193,7 +3236,7 @@ fn cmd_dialog(
 ) -> String {
     use sk_desktop::dialog::{scripted, scripted_mode};
     if !scripted_mode() {
-        return err(
+        return unavailable(
             "dialog needs the app started with SK_DIALOGS=scripted — without it every dialog is a \
              real one, which is the user's to answer",
         );

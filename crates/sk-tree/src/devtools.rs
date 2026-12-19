@@ -190,7 +190,10 @@ pub fn node_info(id: u32) -> Option<NodeInfo> {
                 .iter()
                 .map(|(k, v, _)| (t.name(*k).to_string(), v.clone()))
                 .collect(),
-            text: n.text.clone(),
+            text: match n.kind {
+                Kind::Anchor => t.anchor_label(id).unwrap_or_default().to_owned(),
+                _ => n.text.clone(),
+            },
             parent: n.parent,
             children: n.children.clone(),
             listeners: event_names(n.listeners),

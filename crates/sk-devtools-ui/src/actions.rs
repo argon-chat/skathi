@@ -38,6 +38,16 @@ pub enum Action {
     Max,
     Split,
     Escape,
+    Perf(crate::performance::PerfOp),
+    Mem(crate::memory::MemOp),
+    RowMenu(Vec<(String, Action)>),
+    Settings(bool),
+    Setting(Setting),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Setting {
+    Internal,
+    Awake,
 }
 impl Inspector {
     fn window_choices(&self) -> Vec<(u64, String)> {
@@ -94,9 +104,15 @@ impl Inspector {
                 .map(String::from)
                 .to_vec(),
             Some(Menu::Sources) => self.sources(),
-            Some(Menu::Context) => ["Copy path", "Add declaration", "Refresh"]
-                .map(String::from)
-                .to_vec(),
+            Some(Menu::Actions) => self.menu_items.iter().map(|(l, _)| l.clone()).collect(),
+            Some(Menu::Context) => [
+                "Copy path",
+                "Scroll into view",
+                "Add declaration",
+                "Refresh",
+            ]
+            .map(String::from)
+            .to_vec(),
             Some(Menu::Completion) => self
                 .completion
                 .as_ref()
@@ -131,6 +147,11 @@ impl Inspector {
                 }
                 self.selection = Selection::default();
             }
+            Some(Menu::Actions) => {
+                if let Some((_, action)) = self.menu_items.get(i).cloned() {
+                    self.act(action, w, cx)
+                }
+            }
             Some(Menu::Context) => match i {
                 0 => {
                     let text = self
@@ -141,7 +162,11 @@ impl Inspector {
                         .join(" > ");
                     cx.write_to_clipboard(ClipboardItem::new_string(text))
                 }
-                1 => self.act(Action::Edit(String::new()), w, cx),
+                1 => self.client.request(json!({
+                    "cmd": "eval", "source": "main", "node": self.style_node(), "silent": true,
+                    "js": "$0.scrollIntoView({block:\"center\",inline:\"nearest\"})",
+                })),
+                2 => self.act(Action::Edit(String::new()), w, cx),
                 _ => self.refresh(),
             },
             Some(Menu::Completion) => {
@@ -239,6 +264,12 @@ impl Inspector {
             }
         }
     }
+    pub fn sync_awake(&mut self) {
+        if self.version >= 2 {
+            self.client
+                .request(json!({"cmd":"awake","on":self.settings.awake}))
+        }
+    }
     fn pick(&mut self) {
         self.picking = !self.picking;
         self.client.request(
@@ -262,6 +293,7 @@ impl Inspector {
             .request(json!({"cmd":"eval","js":code,"node":self.selected,"source":self.source}));
         self.history.push(code);
         self.history_at = self.history.len();
+        self.draft.clear();
         self.set_code("", w, cx)
     }
     pub fn act(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
@@ -326,6 +358,7 @@ impl Inspector {
             Action::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Action::Panel(i) => {
                 self.panel = i;
+                self.settings_open = false;
                 self.tools.net.search.clear();
                 self.load_panel();
                 self.search = false;
@@ -342,7 +375,28 @@ impl Inspector {
             }
             Action::Side(i) => self.side = i,
             Action::Choose(i) => self.choose(i, w, cx),
-            Action::Pin(pin) => self.pin = pin,
+            Action::Pin(pin) => {
+                self.pin = pin;
+                self.settings.dark = pin;
+                self.settings.save()
+            }
+            Action::Settings(open) => {
+                self.settings_open = open;
+                self.menu = None;
+                self.search = false;
+                if open && self.version >= 2 {
+                    self.client.request(json!({"cmd":"awake"}))
+                }
+            }
+            Action::Setting(Setting::Internal) => {
+                self.settings.internal = !self.settings.internal;
+                self.settings.save()
+            }
+            Action::Setting(Setting::Awake) => {
+                self.settings.awake = !self.settings.awake;
+                self.settings.save();
+                self.sync_awake()
+            }
             Action::Pick => self.pick(),
             Action::Drawer => {
                 if self.panel == 1 {
@@ -376,6 +430,9 @@ impl Inspector {
             }
             Action::Reconnect => self.client.reconnect(),
             Action::Menu(menu) => {
+                if !matches!(menu, Menu::Context | Menu::Actions) {
+                    self.anchor = ((self.mouse.0 - 12.).max(8.), self.mouse.1 + 14.);
+                }
                 self.cursor = 0;
                 self.menu = Some(menu);
                 if menu == Menu::Sources {
@@ -404,7 +461,7 @@ impl Inspector {
                 }
             }
             Action::Toggle(rule, index) => self.client.request(
-                json!({"cmd":"style-toggle","rule":rule,"index":index,"node":self.selected}),
+                json!({"cmd":"style-toggle","rule":rule,"index":index,"node":self.style_node()}),
             ),
             Action::Edit(s) => {
                 self.menu = Some(Menu::Declaration);
@@ -444,6 +501,14 @@ impl Inspector {
             Action::Escape => {
                 self.key("escape", w, cx);
             }
+            Action::Perf(op) => self.perf_op(op),
+            Action::Mem(op) => self.mem_op(op),
+            Action::RowMenu(items) => {
+                self.menu_items = items;
+                self.anchor = (self.mouse.0, self.mouse.1 + 4.);
+                self.cursor = 0;
+                self.menu = Some(Menu::Actions);
+            }
         }
         cx.notify();
     }
@@ -456,12 +521,16 @@ impl Inspector {
     }
     pub fn key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let editor = self.editor.focus_handle(cx).is_focused(w);
-        let field = self.field.read(cx).is_focused(w);
+        let field = self.field.read(cx).is_focused(w) || self.style_field.read(cx).is_focused(w);
+        let pending = std::mem::take(&mut self.completing);
         let action = match key {
+            "escape" | "esc" if pending => return true,
             "f12" => return true,
             "escape" | "esc" => {
                 if let Some(menu) = self.menu.take() {
-                    if menu != Menu::Completion {
+                    if menu == Menu::Completion {
+                        self.completion = None;
+                    } else {
                         if self.search {
                             let s = self.search_text();
                             self.field(&s, w, cx)
@@ -469,6 +538,8 @@ impl Inspector {
                             self.focus.focus(w, cx)
                         }
                     }
+                } else if self.settings_open {
+                    self.settings_open = false;
                 } else if self.search {
                     self.search = false;
                     self.needle.clear();
@@ -508,7 +579,7 @@ impl Inspector {
                 };
                 self.client.request(json!({
                     "cmd": "style-set", "property": property.trim(),
-                    "value": value.trim().trim_end_matches(';'), "node": self.selected,
+                    "value": value.trim().trim_end_matches(';'), "node": self.style_node(),
                 }));
                 self.menu = None;
                 self.focus.focus(w, cx);
@@ -539,19 +610,38 @@ impl Inspector {
             "tab" | "ctrl+space"
                 if editor
                     && (self.source.is_empty() || self.source == "main")
-                    && self.version >= 2
-                    && !self.shared.core.borrow().doc().text().is_empty()
-                    && (key == "ctrl+space" || self.completion.is_none()) =>
+                    && self.version >= 2 =>
             {
+                self.completing = true;
                 let core = self.shared.core.borrow();
                 self.client.request(json!({"cmd":"complete","node":self.selected,"text":core.doc().text(),"cursor":core.selection().head}));
                 return true;
             }
             "up" | "down"
-                if editor
-                    && !self.history.is_empty()
-                    && !self.shared.core.borrow().doc().text().contains('\n') =>
+                if editor && !self.history.is_empty() && {
+                    let core = self.shared.core.borrow();
+                    let text = core.doc().text();
+                    let caret = core.selection().head;
+                    let edge = if key == "up" {
+                        text.split('\n')
+                            .next()
+                            .unwrap_or_default()
+                            .encode_utf16()
+                            .count()
+                            >= caret
+                    } else {
+                        text.rsplit_once('\n')
+                            .is_none_or(|(prefix, _)| caret > prefix.encode_utf16().count())
+                    };
+                    edge && core.selection().from() == core.selection().to()
+                } =>
             {
+                if self.history_at == self.history.len() {
+                    if key == "down" {
+                        return false;
+                    }
+                    self.draft = self.shared.core.borrow().doc().text().to_owned();
+                }
                 self.history_at = if key == "up" {
                     self.history_at.saturating_sub(1)
                 } else {
@@ -561,8 +651,8 @@ impl Inspector {
                     &self
                         .history
                         .get(self.history_at)
-                        .cloned()
-                        .unwrap_or_default(),
+                        .unwrap_or(&self.draft)
+                        .clone(),
                     w,
                     cx,
                 );
