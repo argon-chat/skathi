@@ -64,6 +64,7 @@ ffi = ["sk-app/ffi"]
 process = ["sk-app/process"]
 # `skathi:fs`: files by path, in the app's own folders and what `Builder::allow_fs_read` and `allow_fs_write` list.
 fs = ["sk-app/fs"]
+sqlite = ["sk-app/sqlite"]
 # `skathi:serial`: the serial ports `Builder::allow_serial` lists.
 serial = ["sk-app/serial"]
 # `skathi:hid`: the USB HID devices `Builder::allow_hid` lists.

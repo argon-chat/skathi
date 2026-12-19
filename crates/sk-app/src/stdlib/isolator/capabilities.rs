@@ -275,10 +275,10 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
         let fs = get("fs")?;
         let read = list(fs, "read")?.unwrap_or_default();
         let write = list(fs, "write")?.unwrap_or_default();
-        if !cfg!(feature = "fs") && (!read.is_empty() || !write.is_empty()) {
+        if !cfg!(feature = "fs-policy") && (!read.is_empty() || !write.is_empty()) {
             return Err(fail(
                 "unsupported",
-                "Build the host with the fs feature to grant filesystem access",
+                "Build the host with fs or sqlite to grant filesystem access",
             ));
         }
         let mut modules = Vec::new();

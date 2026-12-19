@@ -533,7 +533,7 @@ const CODES: CodeInfo[] = [
     code: "SK6005",
     severity: "warning",
     title:
-      "a dependency imports `skathi:ffi`, `skathi:process`, `skathi:fs`, `skathi:serial`, `skathi:hid`, `skathi:usb` or a socket class of `skathi:network`",
+      "a dependency imports `skathi:ffi`, `skathi:process`, `skathi:fs`, `skathi:sqlite`, `skathi:serial`, `skathi:hid`, `skathi:usb` or a socket class of `skathi:network`",
     explanation:
       "Code in node_modules loads native libraries and calls them inside the app's process, starts programs, reads and writes files, opens serial ports, HID or USB devices, or connects to hosts on the network, with the permissions the app's sk.config.json gives. It can use any entry in the list, not only the one the package is for, and with `skathi:fs` the app's own folders too.",
     example: 'node_modules/some-codec/index.js: import { dlopen } from "skathi:ffi";',
@@ -553,7 +553,7 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: 'a "permissions.fs" entry opens the whole home folder or a whole disk',
     explanation:
-      'An entry of "$HOME", a drive root (C:\\) or "/" lets the app\'s code, and every package in it, read or write everything the user can. The host still keeps its own folders closed, but the user\'s documents, keys and other apps\' data are open. The warning is reported where `skathi:fs` is imported.',
+      'An entry of "$HOME", a drive root (C:\\) or "/" lets the app\'s code, and every package in it, read or write everything the user can. The host still keeps its own folders closed, but the user\'s documents, keys and other apps\' data are open. The warning is reported where `skathi:fs` or `skathi:sqlite` is imported.',
     example: '"permissions": { "fs": { "read": ["$HOME"] } }',
     fix: 'List the folders the app needs: "$DOCUMENTS/Reports", "$DOWNLOADS". Allow SK6009 once the wide entry is what you mean.',
   },

@@ -15,7 +15,7 @@ import { X509Certificate } from "node:crypto";
 import { createSecureServer } from "node:http2";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launch, MACOS, testHost, WAYLAND, WINDOWS } from "../src/index";
+import { launch, MACOS, needs, testHost, WAYLAND, WINDOWS } from "../src/index";
 
 const app = await launch({
   app: "packages/test/apps/isolator/src/main.ts",
@@ -25,6 +25,7 @@ afterAll(() => app.close());
 
 type Level = "vm" | "realm" | "process";
 const LEVELS: Level[] = ["vm", "realm", "process"];
+const sqlite = (await needs("sqlite")) ? test : test.skip;
 
 async function runAt(level: Level, source: string, timeout = 30_000, host = app): Promise<unknown> {
   await host.eval(`globalThis.__skIsoResult = ""; (async () => {
@@ -3242,3 +3243,39 @@ describe("shared pools", () => {
     ).toEqual([false, "unsupported"]);
   }, 30_000);
 });
+sqlite.each(LEVELS)(
+  "%s limits SQLite to memory and the isolate's own grant",
+  async (level) => {
+    const data = String(await app.eval("__SK_TEST_FILES__.dirs.data"));
+    mkdirSync(data, { recursive: true });
+    const root = mkdtempSync(join(data, "sqlite-"));
+    try {
+      const allowed = join(root, "allowed");
+      mkdirSync(allowed);
+      const result = await runAt(
+        level,
+        `
+      const root=${JSON.stringify(root.replaceAll("\\", "/"))};
+      const isolate=await create({modules:["skathi:sqlite"],fs:{write:[root+"/allowed"]}});
+      try{
+        isolate.define("db",\`import {Database} from 'skathi:sqlite';
+          export function go(root){
+            const memory=new Database();
+            const file=new Database(root+"/allowed/test.db");
+            const denied=root+"/other.db";
+            const err=f=>{try{f()}catch(e){return e.code||e.name}};
+            const out=[memory.query("select 42 n").get().n,file.readonly,err(()=>new Database(denied)),
+              err(()=>memory.run("attach ? as remote",denied)),err(()=>memory.run("vacuum into ?",denied)),err(()=>new Database("relative.db"))];
+            memory.close();file.close();return out;
+          }\`);
+        return await (await isolate.import("db")).call("go",root);
+      }finally{await isolate.terminate()}
+    `,
+      );
+      expect(result).toEqual([42, false, "EFORBIDDEN", "SQLITE_PERM", "SQLITE_PERM", "TypeError"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30000,
+);

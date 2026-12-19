@@ -243,6 +243,12 @@ fn under(path: &Path, root: &Path) -> bool {
     })
 }
 
+/// Whether `a` and `b` name the same entry, names compared as the file system would.
+#[cfg(feature = "sqlite")]
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    a.components().count() == b.components().count() && under(a, b)
+}
+
 fn same_name(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
     if cfg!(any(windows, target_os = "macos")) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()

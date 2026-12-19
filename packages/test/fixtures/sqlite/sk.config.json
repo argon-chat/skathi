@@ -1,0 +1,5 @@
+{
+  "name": "sk-test-sqlite",
+  "permissions": { "fs": { "write": ["$HOME/granted"] } },
+  "window": { "title": "SQLite", "width": 360, "height": 200 }
+}

@@ -31,6 +31,7 @@ export interface Allowed {
 
 const FFI = "skathi:ffi";
 const PROCESS = "skathi:process";
+const SQLITE = "skathi:sqlite";
 const FS = "skathi:fs";
 const SERIAL = "skathi:serial";
 const HID = "skathi:hid";
@@ -188,7 +189,8 @@ export function allowedOf(raw: unknown): Allowed {
 }
 
 interface Module {
-  name: typeof FFI | typeof PROCESS | typeof FS | typeof SERIAL | typeof HID | typeof USB | typeof NETWORK;
+  name:
+    typeof FFI | typeof PROCESS | typeof FS | typeof SQLITE | typeof SERIAL | typeof HID | typeof USB | typeof NETWORK;
   imports: ts.Expression[];
   /** Local names of the export whose calls take the checked name. */
   bindings: Set<ts.Node>;
@@ -227,7 +229,7 @@ export class PermissionRules {
       });
 
     const modules = new Map<string, Module>(
-      [FFI, PROCESS, FS, SERIAL, HID, USB, NETWORK].map((name) => [
+      [FFI, PROCESS, FS, SQLITE, SERIAL, HID, USB, NETWORK].map((name) => [
         name,
         { name, imports: [], bindings: new Set(), namespaces: new Set(), calls: [] } as Module,
       ]),
@@ -312,12 +314,13 @@ export class PermissionRules {
     }
 
     const fs = modules.get(FS)!;
-    const fsFirst = fs.imports[0];
-    if (fsFirst) {
+    for (const name of [FS, SQLITE]) {
+      const fsFirst = modules.get(name)!.imports[0];
+      if (!fsFirst) continue;
       if (unit.owner)
         report(
           "SK6005",
-          `the package \`${unit.owner.name}\` imports \`${FS}\`: it reads and writes files with this app's permissions`,
+          `the package \`${unit.owner.name}\` imports \`${name}\`: it reads and writes files with this app's permissions`,
           fsFirst,
         );
       if (!this.wideReported) {
@@ -330,7 +333,7 @@ export class PermissionRules {
               fsFirst,
             );
       }
-      this.fsPaths(fs.calls, report);
+      if (name === FS) this.fsPaths(fs.calls, report);
     }
 
     const serialFirst = modules.get(SERIAL)!.imports[0];

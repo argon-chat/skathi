@@ -27,6 +27,7 @@ storages = ["redjs/storages"]
 clipboard = ["redjs/clipboard"]
 # On its own: redjs's in-memory backend (nothing survives a restart).
 indexeddb = ["redjs/indexeddb"]
+sqlite = ["redjs/sqlite"]
 # SQLite3 Multiple Ciphers backend (~0.9 MB of the release exe); enabled by sk-storage's
 # `indexeddb` feature, since it only runs once an `IndexedDbHost` is installed.
 indexeddb-disk = ["indexeddb", "redjs/indexeddb-sqlite"]

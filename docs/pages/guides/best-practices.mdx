@@ -269,6 +269,10 @@ Save settings, documents and anything the app reads back at start with `fs.write
 
 Keep the app's files under [`dirs`](/std/fs-dirs/) (`dirs.data`, `dirs.config`, `dirs.cache`), which need no permission, and list in `"permissions.fs"` only the folders the user's work lives in. An entry for the whole home folder lets every package in the app read the user's files; `sk check` warns about it (SK6009).
 
+## Keep SQLite queries short on the window thread
+
+[`Database`](/std/sqlite-database/) runs synchronously. A short indexed lookup fits between frames. Put scans, large writes and index creation in a [worker](/guides/workers/) that opens its own connection. Bind values on a prepared statement and group related writes in a transaction. The [slow-query advisory](/guides/performance-advisories/#slow-sqlite-query) helps identify work to move.
+
 ## Choose how much locale data to ship
 
 On Windows and Linux, `Intl`, `toLocaleString()`, `localeCompare()` and `Intl.Segmenter` read ICU's locale data. A published app carries only the root locale in its exe, and `sk build` and `sk publish` put the rest beside it as `icu.skpk`, about 12 MB. An app that shows no locale-formatted text, or formats it itself, can leave that file out with `"intl": "invariant"` in [sk.config.json](/sk-config/#intl). `sk dev` and macOS apps always have every locale.

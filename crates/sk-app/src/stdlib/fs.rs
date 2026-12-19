@@ -11,13 +11,16 @@ use sk_runtime::redjs::webapi::util::*;
 use super::support::failure as error;
 use super::support::{self, *};
 
-#[cfg(feature = "fs")]
-mod access;
-#[cfg(feature = "fs")]
+#[cfg(feature = "fs-policy")]
+static WORKERS: support::workers::Workers = support::workers::Workers::new("skathi-fs");
+#[cfg(feature = "fs-policy")]
+#[cfg_attr(not(feature = "fs"), allow(dead_code))]
+pub(super) mod access;
+#[cfg(feature = "fs-policy")]
 pub(super) use access::{Authority, Narrowed};
 
 /// Checks an isolate's fs grants against the app's on a worker; `answer` runs on `g`'s thread.
-#[cfg(feature = "fs")]
+#[cfg(feature = "fs-policy")]
 pub(super) unsafe fn narrow_grants(
     g: *mut c_void,
     read: Vec<String>,
@@ -25,7 +28,7 @@ pub(super) unsafe fn narrow_grants(
     answer: impl FnOnce(*mut c_void, Result<(Narrowed, Authority), String>) + Send + 'static,
 ) {
     let (owner, g) = (support::tasks::owner(g), g as usize);
-    live::submit(Box::new(move |runs| {
+    WORKERS.submit(Box::new(move |runs| {
         let narrowed = if runs {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let app = access::Grants::current();
@@ -67,8 +70,8 @@ pub(super) fn image_reference(
     })
 }
 
-#[cfg(feature = "fs")]
-mod confined;
+#[cfg(feature = "fs-policy")]
+pub(super) mod confined;
 pub(super) mod dirs;
 #[cfg(feature = "fs")]
 mod handle;
@@ -245,7 +248,7 @@ mod live {
     use std::collections::VecDeque;
     use std::ffi::c_void;
     use std::path::{Path, PathBuf};
-    use std::sync::{mpsc, Arc, Condvar, Mutex};
+    use std::sync::{mpsc, Arc, Mutex};
 
     use sk_runtime::redjs::ffi::redjs_protect;
     use sk_runtime::redjs::glue;
@@ -263,130 +266,13 @@ mod live {
         thrown, uint8_array, Bad, Done, Job,
     };
 
-    const WORKERS: usize = 4;
-    /// Workers all isolates together may hold, so the app's calls always have one.
-    const ISOLATE_WORKERS: usize = WORKERS - 1;
-    const PER_ISOLATE_WORKERS: usize = 2;
-    /// Calls one isolate may have waiting or running.
+    pub(super) use crate::stdlib::support::workers::Scope;
     pub(super) const ISOLATE_JOBS: usize = 64;
-
-    pub(super) type Scope = Option<Arc<crate::permissions::Scope>>;
-
-    #[derive(Default)]
-    struct Pool {
-        waiting: VecDeque<Job>,
-        /// Isolates' calls, taken in order among the isolates that are under their share.
-        isolated: VecDeque<(Arc<crate::permissions::Scope>, Job)>,
-        /// Workers held per isolate, by the address of its scope.
-        holding: std::collections::HashMap<usize, usize>,
-        threads: usize,
-        idle: usize,
-    }
-
-    impl Pool {
-        fn held(&self) -> usize {
-            self.holding.values().sum()
-        }
-
-        /// The app's calls first, then an isolate's that fits its share; a call of an isolate that
-        /// has ended is taken at once, to be answered without running.
-        fn next(&mut self) -> Option<(Job, Option<usize>)> {
-            if let Some(job) = self.waiting.pop_front() {
-                return Some((job, None));
-            }
-            let room = self.held() < ISOLATE_WORKERS;
-            let at = self.isolated.iter().position(|(scope, _)| {
-                !scope.alive()
-                    || (room
-                        && self.holding.get(&key(scope)).copied().unwrap_or(0)
-                            < PER_ISOLATE_WORKERS)
-            })?;
-            let (scope, job) = self.isolated.remove(at)?;
-            if !scope.alive() {
-                return Some((Box::new(move |_| job(false)), None));
-            }
-            *self.holding.entry(key(&scope)).or_default() += 1;
-            Some((job, Some(key(&scope))))
-        }
-    }
-
-    fn key(scope: &Arc<crate::permissions::Scope>) -> usize {
-        Arc::as_ptr(scope) as usize
-    }
-
-    static POOL: Mutex<Option<Pool>> = Mutex::new(None);
-    static WORK: Condvar = Condvar::new();
-
-    fn work() {
-        loop {
-            let (job, held) = {
-                let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    let pool = guard.get_or_insert_with(Pool::default);
-                    if let Some(next) = pool.next() {
-                        break next;
-                    }
-                    pool.idle += 1;
-                    guard = WORK.wait(guard).unwrap_or_else(|e| e.into_inner());
-                    if let Some(pool) = guard.as_mut() {
-                        pool.idle -= 1;
-                    }
-                }
-            };
-            job(true);
-            if let Some(held) = held {
-                let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
-                let pool = guard.get_or_insert_with(Pool::default);
-                if let Some(n) = pool.holding.get_mut(&held) {
-                    *n -= 1;
-                    if *n == 0 {
-                        pool.holding.remove(&held);
-                    }
-                }
-                let more = !pool.isolated.is_empty();
-                drop(guard);
-                if more {
-                    WORK.notify_one();
-                }
-            }
-        }
-    }
-
-    /// Calls past the four workers wait their turn: `Promise.all` over a big folder is ordinary code.
     pub(super) fn submit(job: Job) {
-        submit_for(&None, job);
+        super::WORKERS.submit(job)
     }
-
-    /// [`submit`] for the context whose scope is `scope`: an isolate's call waits for its share of
-    /// the workers and is answered without running once the isolate has ended.
     pub(super) fn submit_for(scope: &Scope, job: Job) {
-        let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
-        let pool = guard.get_or_insert_with(Pool::default);
-        match scope {
-            Some(scope) => pool.isolated.push_back((scope.clone(), job)),
-            None => pool.waiting.push_back(job),
-        }
-        if pool.idle == 0 && pool.threads < WORKERS {
-            let spawned = std::thread::Builder::new()
-                .name(format!("skathi-fs-{}", pool.threads))
-                .spawn(work);
-            if spawned.is_ok() {
-                pool.threads += 1;
-            } else if pool.threads == 0 {
-                let unserved = std::mem::take(&mut pool.waiting);
-                let isolated = std::mem::take(&mut pool.isolated);
-                drop(guard);
-                for job in unserved
-                    .into_iter()
-                    .chain(isolated.into_iter().map(|(_, j)| j))
-                {
-                    job(false);
-                }
-                return;
-            }
-        }
-        drop(guard);
-        WORK.notify_one();
+        super::WORKERS.submit_for(scope, job)
     }
 
     #[derive(Default)]

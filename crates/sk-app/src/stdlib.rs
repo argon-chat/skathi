@@ -28,6 +28,7 @@ mod power;
 mod process;
 mod runtime;
 mod serial;
+mod sqlite;
 mod support;
 pub(crate) use support::tasks::queued;
 pub(crate) mod svg_image;
@@ -72,6 +73,7 @@ pub(crate) const MODULES: &[&str] = &[
     "process",
     "runtime",
     "serial",
+    "sqlite",
     "text",
     "time",
     "toml",
@@ -90,6 +92,7 @@ pub(crate) fn carried() -> impl Iterator<Item = &'static str> {
         "network" => cfg!(any(feature = "network", feature = "sockets")),
         "power" => cfg!(feature = "power"),
         "process" => cfg!(feature = "process"),
+        "sqlite" => cfg!(feature = "sqlite"),
         "serial" => cfg!(feature = "serial"),
         "usb" => cfg!(feature = "usb"),
         _ => true,
@@ -113,6 +116,7 @@ pub(crate) const WORKER_MODULES: &[&str] = &[
     "power",
     "process",
     "runtime",
+    "sqlite",
     "text",
     "time",
     "toml",
@@ -143,6 +147,7 @@ pub(super) const ISOLATE_MODULES: &[&str] = &[
     "image",
     "numeric",
     "power",
+    "sqlite",
     "text",
     "time",
     "toml",
@@ -185,6 +190,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         support::tasks::forget(id);
         power::worker_exit();
         runtime::gc::forget(id);
+        sqlite::forget(id);
         fs::forget_thread();
         process::forget_thread();
         ffi::forget(id);
@@ -227,6 +233,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
                         image::install(g, std);
                     }
                     "power" => power::install(g, std, profile),
+                    "sqlite" => sqlite::install(g, std, profile),
                     "text" => text::install(g, std),
                     "toml" => toml::install(g, std),
                     "units" => units::install(g, std),
@@ -268,6 +275,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
         if main {
             serial::install(g, std);
         }
+        sqlite::install(g, std, profile);
         text::install(g, std);
         time::install(g, std);
         units::install(g, std);

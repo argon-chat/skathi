@@ -140,6 +140,8 @@ To let a plugin keep the machine awake, include `"skathi:power"` in `modules`. N
 
 [`skathi:image`](#images), [`skathi:fs`](#files) and [`skathi:network`](#network) come with grants of their own, described below. A module that may not be granted rejects with `denied`.
 
+Grant [`skathi:sqlite`](/std/sqlite/) at any level for private memory databases. To open files, grant the corresponding `fs.read` or `fs.write` paths and use absolute names. The same grants cover `ATTACH`, `VACUUM INTO` and backups. SQLite makes no temporary files for an isolate. Under a VM or process memory limit, one value or row is at most a quarter of the limit, a memory database stops growing at half, and a statement whose page caches, schema and statements pass half is interrupted. The isolate's SQL cannot change `cache_size`, `max_page_count` or `mmap_size`. A backup that adds or removes encryption fails when twice the database's size exceeds the limit.
+
 ### Native modules
 
 Grant a module your embedder registered by listing `native:<name>`. Calls run through the app, so the parent owns the registrations and the service instances, at Max too.

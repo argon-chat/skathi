@@ -38,6 +38,7 @@ The engine is the same: the renderer, CSS, text layout, the JS engine and your c
 | Web Audio, `<lottie>`                                                            | yes            | yes                                  |
 | `<video>`                                                                        | yes            | yes, when GStreamer is on the system |
 | `skathi:ffi`, `skathi:fs`, `skathi:process`                                      | yes            | yes                                  |
+| `skathi:sqlite`                                                                  | yes            | yes                                  |
 | `skathi:serial`, `skathi:hid`, `skathi:usb`                                      | yes            | yes                                  |
 | `navigator.connection`, `skathi:network` with `TcpSocket`                        | yes            | yes                                  |
 | Web Crypto Ed25519, X25519, ECDSA and ECDH (P-384, P-521; P-256 not recommended) | no             | yes                                  |

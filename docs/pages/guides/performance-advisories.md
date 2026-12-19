@@ -51,3 +51,7 @@ Render only the items in view: a spacer as tall as the whole list, holding a `v-
 Reported when 1000 or more style, class, attribute and text writes reach the native tree in one frame, with the three components that made the most of them. Writes made while creating elements are not counted, and neither are writes through `element.style`. In a Svelte app, or for DOM code that runs outside a Vue update, the advisory gives the total without naming a component.
 
 When many elements take the same new value, set it once on a shared parent: a class, or a CSS variable the children read (`width: var(--col-3)`). Animate with `transform` or `element.animate()` instead of writing styles on every frame.
+
+## Slow SQLite query
+
+A synchronous SQLite call that takes over 8 ms on the window thread triggers `slow-query`. The console reports each SQL string once without printing its text or parameters. Check that the query uses an index, limit how many rows it returns, or run it on a [worker](/guides/workers/) with its own [Database](/std/sqlite-database/).

@@ -99,7 +99,7 @@ struct FsGrant {
     spelled_read: Vec<std::path::PathBuf>,
     spelled_write: Vec<std::path::PathBuf>,
     /// For a helper process, which checks the isolate's calls against it too.
-    #[cfg(feature = "fs")]
+    #[cfg(feature = "fs-policy")]
     authority: Option<super::fs::Authority>,
 }
 
@@ -472,6 +472,8 @@ impl Endpoint {
                     return Err("The VM could not enforce the memory limit".into());
                 }
             }
+            #[cfg(feature = "sqlite")]
+            super::sqlite::limits(g, grants.memory, grants.task_time);
             let std = Root::new(
                 g,
                 super::install_profile(g, super::Profile::Isolate, &grants.modules),
@@ -695,6 +697,10 @@ impl ModuleLoader for Loader {
                 "skathi:network" => {
                     Some("export const TcpSocket = import.meta.std.network.TcpSocket".into())
                 }
+                "skathi:sqlite" => Some(
+                    "export const {Database, Statement, SQLiteError} = import.meta.std.sqlite"
+                        .into(),
+                ),
                 "skathi:fs" => Some("export const fs = import.meta.std.fs.fs".into()),
                 "skathi:power" => Some("export const power = import.meta.std.power.power".into()),
                 _ => unsafe { read_string(p.prelude.g, get(p.prelude.g, p.prelude.v, key)) },

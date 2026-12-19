@@ -706,6 +706,7 @@ pub const FEATURES: &[(&str, bool)] = &[
     ("battery", cfg!(feature = "battery")),
     ("ffi", cfg!(feature = "ffi")),
     ("fs", cfg!(feature = "fs")),
+    ("sqlite", cfg!(feature = "sqlite")),
     ("process", cfg!(feature = "process")),
     ("serial", cfg!(feature = "serial")),
     ("hid", cfg!(feature = "hid")),

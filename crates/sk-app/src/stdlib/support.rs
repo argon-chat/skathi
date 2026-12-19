@@ -11,6 +11,8 @@ use sk_runtime::redjs::webapi::util::*;
 
 pub(crate) mod failure;
 pub(crate) mod tasks;
+#[cfg(feature = "fs-policy")]
+pub(crate) mod workers;
 
 pub(super) const RANGE_ERROR: u32 = 2;
 pub(super) const SYNTAX_ERROR: u32 = 3;

@@ -21,6 +21,7 @@ import * as power from "./power";
 import * as process from "./process";
 import * as runtime from "./runtime";
 import * as serial from "./serial";
+import * as sqlite from "./sqlite";
 import * as text from "./text";
 import * as time from "./time";
 import * as toml from "./toml";
@@ -70,6 +71,8 @@ export const stdModules: Readonly<Record<string, Record<string, unknown>>> = {
   runtime,
   /** The serial ports the config allows: `serial.list()`, `connect` and `disconnect`, and `serial.open()` with reads with timeouts, writes, streams, modem lines */
   serial,
+  /** SQLite databases, prepared statements, transactions, encryption and backups */
+  sqlite,
   /** `StringBuilder`, `StringReader`, `StringWriter`, `TextDiff`, `TextSearch`, `FuzzyMatcher`, `Glob` */
   text,
   /** `TimeSpan`, `Stopwatch`, `Deadline`, `Backoff`, `RetryPolicy`, `RateLimiter`, `TaskQueue`, `Timer`, `sleep()` */

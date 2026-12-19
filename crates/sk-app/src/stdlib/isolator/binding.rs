@@ -309,7 +309,7 @@ std_fn!(fn create(g, args) {
     let e = Endpoint::new(id, name, backend, budget, local);
     shared::bind(&e, opts.pools, &opts.grants.shared);
     let mut grants = opts.grants;
-    #[cfg(feature = "fs")]
+    #[cfg(feature = "fs-policy")]
     if !grants.fs.read.is_empty() || !grants.fs.write.is_empty() {
         let (read, write) = (grants.fs.read.clone(), grants.fs.write.clone());
         NARROWING.with(|n| n.borrow_mut().insert(id, (opts.level, grants)));
@@ -323,13 +323,13 @@ std_fn!(fn create(g, args) {
     Ok(promise)
 });
 
-#[cfg(feature = "fs")]
+#[cfg(feature = "fs-policy")]
 thread_local! {
     /// Isolates whose fs grants a worker is checking, with the grants to start them with.
     static NARROWING: RefCell<HashMap<u64, (String, Grants)>> = RefCell::new(HashMap::new());
 }
 
-#[cfg(feature = "fs")]
+#[cfg(feature = "fs-policy")]
 unsafe fn narrowed_fs(
     g: G,
     id: u64,

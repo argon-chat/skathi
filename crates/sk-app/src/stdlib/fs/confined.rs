@@ -1,13 +1,20 @@
+#[cfg(feature = "fs")]
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(feature = "fs")]
 use cap_fs_ext::OpenOptionsFollowExt;
-use cap_primitives::fs::{self, FollowSymlinks};
+use cap_primitives::fs;
+#[cfg(feature = "fs")]
+use cap_primitives::fs::FollowSymlinks;
 
+#[cfg(feature = "fs")]
 use super::access::Check;
+#[cfg(feature = "fs")]
 use super::error::{Access, Failure};
+#[cfg(feature = "fs")]
 use super::ops::{self, Open};
 
 pub(super) struct Entry {
@@ -44,6 +51,43 @@ impl Entry {
         })
     }
 
+    pub fn dir(&self) -> io::Result<File> {
+        fs::open_dir_nofollow(&self.parent, &self.name)
+    }
+}
+
+pub(crate) fn prepare_owned(root: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    for ancestor in root.ancestors() {
+        match Entry::at(ancestor).and_then(|entry| entry.dir()) {
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(ancestor),
+            Err(error) => return Err(error),
+        }
+    }
+    let options = fs::DirOptions::new();
+    #[cfg(unix)]
+    let options = {
+        use fs::DirBuilderExt;
+        let mut options = options;
+        options.mode(0o700);
+        options
+    };
+    for path in missing.into_iter().rev() {
+        let entry = Entry::at(path)?;
+        match fs::create_dir(&entry.parent, &entry.name, &options) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                entry.dir()?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "fs")]
+impl Entry {
     pub fn open(&self, how: Open) -> io::Result<File> {
         let mut o = fs::OpenOptions::new();
         o.follow(FollowSymlinks::No);
@@ -190,10 +234,6 @@ impl Entry {
         }
         // SAFETY: NtCreateFile succeeded and returned a handle nothing else owns.
         Ok(unsafe { File::from_raw_handle(handle) })
-    }
-
-    pub fn dir(&self) -> io::Result<File> {
-        fs::open_dir_nofollow(&self.parent, &self.name)
     }
 
     pub fn stat(&self) -> io::Result<fs::Metadata> {
@@ -351,6 +391,7 @@ impl Entry {
     }
 }
 
+#[cfg(feature = "fs")]
 pub(super) struct AtomicWrite {
     target: Entry,
     temporary: Entry,
@@ -360,6 +401,7 @@ pub(super) struct AtomicWrite {
     committed: bool,
 }
 
+#[cfg(feature = "fs")]
 impl AtomicWrite {
     /// The temporary file goes beside `path`, so the isolate must be able to write that folder.
     pub fn new(check: &Check, path: &Path, given: &Path, exclusive: bool) -> Result<Self, Failure> {
@@ -413,6 +455,7 @@ impl AtomicWrite {
     }
 }
 
+#[cfg(feature = "fs")]
 impl Drop for AtomicWrite {
     fn drop(&mut self) {
         if !self.committed {
@@ -423,8 +466,10 @@ impl Drop for AtomicWrite {
 
 /// The deepest a recursive copy or remove of an isolate goes, so a hostile tree cannot exhaust a
 /// worker's stack or hold a handle per level without end.
+#[cfg(feature = "fs")]
 pub(super) const MOST_DEPTH: usize = 256;
 
+#[cfg(feature = "fs")]
 fn too_deep(check: &Check, given: &Path) -> Failure {
     ops::coded(
         check,
@@ -435,6 +480,7 @@ fn too_deep(check: &Check, given: &Path) -> Failure {
     )
 }
 
+#[cfg(feature = "fs")]
 fn gone(check: &Check) -> Failure {
     Failure::new(
         "AbortError",
@@ -446,6 +492,7 @@ fn gone(check: &Check) -> Failure {
     )
 }
 
+#[cfg(feature = "fs")]
 fn kind_of(t: &fs::FileType) -> ops::Kind {
     if t.is_symlink() {
         ops::Kind::Symlink
@@ -458,6 +505,7 @@ fn kind_of(t: &fs::FileType) -> ops::Kind {
     }
 }
 
+#[cfg(feature = "fs")]
 struct Level {
     dir: File,
     names: std::vec::IntoIter<(OsString, ops::Kind)>,
@@ -467,6 +515,7 @@ struct Level {
 }
 
 /// Copies the folder `from` into `to`, walking both through held handles one level at a time.
+#[cfg(feature = "fs")]
 pub(super) fn copy_tree(
     check: &Check,
     from: &Path,
@@ -554,6 +603,7 @@ pub(super) fn copy_tree(
 }
 
 /// The folder `entry` names, made unless `overwrite` lets an existing one take the copy.
+#[cfg(feature = "fs")]
 fn made_dir(check: &Check, entry: &Entry, given: &Path, overwrite: bool) -> Result<File, Failure> {
     let write = ops::io_err(check, Access::Write, given);
     match entry.create_dir() {
@@ -565,6 +615,7 @@ fn made_dir(check: &Check, entry: &Entry, given: &Path, overwrite: bool) -> Resu
     Ok(dir)
 }
 
+#[cfg(feature = "fs")]
 fn copy_file(
     check: &Check,
     (from, source): (&Entry, &Path),
@@ -602,6 +653,7 @@ fn copy_file(
 }
 
 /// Removes the folder `entry` and everything in it, one level at a time.
+#[cfg(feature = "fs")]
 pub(super) fn remove_tree(check: &Check, entry: Entry, given: &Path) -> Result<(), Failure> {
     struct Doomed {
         dir: File,
@@ -646,36 +698,7 @@ pub(super) fn remove_tree(check: &Check, entry: Entry, given: &Path) -> Result<(
     Ok(())
 }
 
-pub(super) fn prepare_owned(root: &Path) -> io::Result<()> {
-    let mut missing = Vec::new();
-    for ancestor in root.ancestors() {
-        match Entry::at(ancestor).and_then(|entry| entry.dir()) {
-            Ok(_) => break,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(ancestor),
-            Err(error) => return Err(error),
-        }
-    }
-    let options = fs::DirOptions::new();
-    #[cfg(unix)]
-    let options = {
-        use fs::DirBuilderExt;
-        let mut options = options;
-        options.mode(0o700);
-        options
-    };
-    for path in missing.into_iter().rev() {
-        let entry = Entry::at(path)?;
-        match fs::create_dir(&entry.parent, &entry.name, &options) {
-            Ok(()) => (),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                entry.dir()?;
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
+#[cfg(feature = "fs")]
 pub(super) fn stat(path: &Path, follow: bool) -> io::Result<ops::Info> {
     let m = Entry::at(path)?.stat()?;
     if follow && m.is_symlink() {
@@ -700,6 +723,7 @@ pub(super) fn stat(path: &Path, follow: bool) -> io::Result<ops::Info> {
     })
 }
 
+#[cfg(feature = "fs")]
 pub(super) fn list(dir: &File) -> io::Result<Vec<(OsString, ops::Kind)>> {
     fs::read_base_dir(dir)?
         .map(|e| {
@@ -709,6 +733,7 @@ pub(super) fn list(dir: &File) -> io::Result<Vec<(OsString, ops::Kind)>> {
         .collect()
 }
 
+#[cfg(feature = "fs")]
 pub(super) fn create_dir(check: &Check, path: &Path, recursive: bool) -> Result<(), Failure> {
     let make = |p: &Path| Entry::at(p).and_then(|e| e.create_dir());
     if recursive {

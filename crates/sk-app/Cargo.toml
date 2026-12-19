@@ -49,7 +49,9 @@ ffi = []
 process = ["dep:regex"]
 # `skathi:fs`: files and folders by path, in the app's own folders and what `"permissions.fs"` lists.
 # Off, the module is there and every call rejects with `NotSupportedError`.
-fs = ["dep:notify", "dep:cap-primitives", "dep:cap-fs-ext"]
+fs = ["fs-policy", "dep:cap-fs-ext", "dep:notify"]
+fs-policy = ["dep:cap-primitives"]
+sqlite = ["fs-policy", "sk-runtime/sqlite"]
 # `skathi:serial`: the serial ports `"permissions.serial"` lists. Off, the module is there and
 # `serial.open()` rejects with `NotSupportedError`.
 serial = ["dep:sk-serial"]
@@ -75,7 +77,7 @@ devtools = []
 # Web Audio (`AudioContext` & co) via sk-runtime. `--no-default-features` builds a host with no
 # audio, about 40 fewer crates.
 default = [
-    "audio", "spatial-audio", "storages", "clipboard", "indexeddb", "webgpu", "types", "lottie", "video",
+    "audio", "spatial-audio", "storages", "clipboard", "indexeddb", "sqlite", "webgpu", "types", "lottie", "video",
     "hotkeys", "gamepad", "webview", "ffi", "process", "fs", "serial", "hid", "usb", "sockets", "tray", "notifications", "dialogs",
     "share", "webauthn", "media-session", "capture", "network", "badge", "power", "accessibility", "xdg-portal",
     "keyring",

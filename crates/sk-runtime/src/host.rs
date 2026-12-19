@@ -264,15 +264,32 @@ crate::host_fn!(fn js_advised(g, args) {
 crate::host_fn!(fn js_perf_advise(g, args) {
     let code = match unsafe { string_arg(g, args.arg(0).0) }.as_deref() {
         Some("wasted-render") => "wasted-render",
+        Some("slow-query") => "slow-query",
         Some("long-list") => "long-list",
         Some("host-writes") => "host-writes",
         _ => return UNDEF,
     };
     let key = unsafe { string_arg(g, args.arg(1).0) }.unwrap_or_default();
     let msg = unsafe { string_arg(g, args.arg(2).0) }.unwrap_or_default();
-    redjs::profiling::hint(code, &msg);
-    enc_bool(unsafe { warn_once(g, format!("perf:{code}:{key}"), &format!("[skathi perf] {msg}")) })
+    // SAFETY: this is a native callback in the calling context.
+    enc_bool(unsafe { perf_advise(g, code, &key, &msg) })
 });
+
+/// Records a performance hint and warns once per key.
+///
+/// # Safety
+/// The caller holds the lock for the live context.
+pub unsafe fn perf_advise(g: *mut c_void, code: &'static str, key: &str, msg: &str) -> bool {
+    redjs::profiling::hint(code, msg);
+    // SAFETY: the caller holds the context lock.
+    unsafe {
+        warn_once(
+            g,
+            format!("perf:{code}:{key}"),
+            &format!("[skathi perf] {msg}"),
+        )
+    }
+}
 
 /// `__sk_advise(key, message)` and `__sk_advised(key)`: the runtime's one-shot advisories share the
 /// host's set. `__sk_perf_advise(code, key, message)`: a dev-build performance advisory, a hint on the

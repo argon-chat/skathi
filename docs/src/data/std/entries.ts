@@ -18,6 +18,7 @@ import { os } from "./os";
 import { power } from "./power";
 import { process } from "./process";
 import { runtime } from "./runtime";
+import { sqlite } from "./sqlite";
 import { serial } from "./serial";
 import { text } from "./text";
 import { categories, type Category, type Module, type StdEntry } from "./shared";
@@ -58,6 +59,8 @@ export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
     "Programs started from JS without a shell: their output and input as streams, their exit code, and a run-to-the-end form that answers with the output as text. Only the programs sk.config.json lists under `permissions.process` start, with the arguments the list allows.",
   "skathi:fs":
     "Files and folders by path, on worker threads: read and write whole files, list, copy, move and remove, the app's own folders, and path strings by the platform's rules. The app's folders need no permission; any other path must be under an entry of `permissions.fs`.",
+  "skathi:sqlite":
+    "SQLite files and memory databases with prepared statements, transactions, user-defined functions, encrypted storage and online backups.",
   "skathi:serial":
     "Serial ports opened for this app alone: speed and framing, reads with a timeout, a pause that ends a frame or an exact length, writes with a timeout, web streams, and the modem lines. The ports there are, and events as they come and go. Only the ports sk.config.json allows under `permissions.serial`, by name or by USB device, are shown or open, and only ports with a device behind them.",
   "skathi:hid":
@@ -96,6 +99,7 @@ export const entries: readonly StdEntry[] = [
   ...ffi,
   ...process,
   ...fs,
+  ...sqlite,
   ...serial,
   ...hid,
   ...usb,

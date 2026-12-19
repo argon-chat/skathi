@@ -147,6 +147,7 @@ A worker file imports [`skathi:` modules](/std/) as the page does, and `.toml` f
 
 In a worker, a promise settles in the worker that made the call, and an event goes to the worker that opened what fires it:
 
+- [`skathi:sqlite`](/std/sqlite/) opens a separate connection in each worker. Send rows back with `postMessage` and set `busyTimeout` when several connections write the same file.
 - `skathi:fs`: every call, the chunks of a stream and the changes a watch reports.
 - `skathi:image`: decoding and encoding, which run on the same task threads as on the page.
 - `skathi:process`: the output, the exit and the stdin writes of a child the worker started.

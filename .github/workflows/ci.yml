@@ -268,6 +268,16 @@ jobs:
         run: cargo test --locked -p sk-iot-crypto --test wpt --target ${{ matrix.target }} -- --ignored
       - name: Tests
         run: cargo test --locked --workspace --target ${{ matrix.target }}
+      # redjs's CI has no Windows job. Besides rjs_/redjs_, a COFF archive defines only the
+      # compiler's COMDAT constants (__real@, __xmm@, __ymm@, ??_C@ string literals).
+      - if: runner.os == 'Windows'
+        name: SQLite exports only redjs symbols
+        shell: bash
+        run: |
+          set -eo pipefail
+          archive=$(grep -l rjs_sql_open_v2 $(find target/${{ matrix.target }}/debug/build -path '*redjs*' -name redjs_sqlite.lib) | head -1)
+          llvm-nm -g --defined-only "$archive" | awk 'NF == 3 { print $3 }' |
+            awk '/^rjs_sql_open_v2$/ { found=1 } !/^(rjs_|redjs_|__real@|__xmm@|__ymm@|\?\?_C@)/ { print; bad=1 } END { exit (bad || !found) }'
       - if: runner.os == 'Windows'
         name: Power request lifetime
         run: cargo test --locked -p sk-desktop --target ${{ matrix.target }} powercfg_lists_the_live_request -- --ignored

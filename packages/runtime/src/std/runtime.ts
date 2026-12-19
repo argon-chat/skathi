@@ -20,6 +20,7 @@ export type Feature =
   | "battery"
   | "ffi"
   | "fs"
+  | "sqlite"
   | "process"
   | "serial"
   | "hid"

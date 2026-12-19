@@ -15,6 +15,26 @@ import { analyzeCss, analyzeFrameworks, analyzeLoose, analyzeRules, analyzeUnit,
 const CHECK_DIR = join(import.meta.dir, "..", "check");
 
 describe("the code registry", () => {
+  test("a dependency using SQLite inherits filesystem grants", () => {
+    const dir = mkdtempSync(join(FIXTURES, "check-sqlite-"));
+    try {
+      const pkg = join(dir, "node_modules", "sql-kit");
+      mkdirSync(pkg, { recursive: true });
+      const file = join(pkg, "index.js");
+      writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "sql-kit", version: "1.0.0" }));
+      writeFileSync(file, 'import {Database} from "skathi:sqlite"; new Database();');
+      const report = analyzeUnit([], {
+        root: dir,
+        entry: file,
+        modules: [file],
+        permissions: allowedOf({ fs: { read: ["$HOME"] } }),
+      });
+      expect(report.diagnostics.map((d) => d.code)).toEqual(expect.arrayContaining(["SK6005", "SK6009"]));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("codes are unique", () => {
     const codes = ALL_CODES.map((c) => c.code);
     expect(new Set(codes).size).toBe(codes.length);

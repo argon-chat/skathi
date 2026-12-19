@@ -1452,7 +1452,7 @@ pub(crate) fn helper() -> io::Result<()> {
     let first = read(&mut io::stdin().lock(), &budget)?;
     let (id, mut grants): (u64, Grants) = serde_json::from_slice(&first.bytes)?;
     drop(first);
-    #[cfg(feature = "fs")]
+    #[cfg(feature = "fs-policy")]
     if let Some(app) = grants.fs.authority.take()
         && !app.adopt()
     {

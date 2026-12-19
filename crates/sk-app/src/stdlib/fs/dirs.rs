@@ -242,7 +242,7 @@ static HOST: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
 /// Takes the app's folders in a process that runs for the app; `false` when this process has
 /// already worked out folders of its own.
-#[cfg(feature = "fs")]
+#[cfg(feature = "fs-policy")]
 pub(crate) fn adopt(layout: Option<Layout>, user: User, host: Vec<PathBuf>) -> bool {
     LAYOUT.set(layout).is_ok() && USER.set(user).is_ok() && HOST.set(host).is_ok()
 }

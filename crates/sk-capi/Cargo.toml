@@ -15,7 +15,15 @@ name = "libskathi_0"
 [features]
 c_api = ["dep:sk-app", "dep:redjs", "sk-app/prod"]
 c_api_dev = ["dep:sk-app", "dep:redjs"]
+# `skathi:sqlite`, opt-in as in the `skathi` crate.
+sqlite = ["sk-app?/sqlite"]
 
 [dependencies]
 redjs = { path = "../../vendor/redjs/redjs", default-features = false, optional = true }
-sk-app = { path = "../sk-app", features = ["c_api"], optional = true }
+# sk-app's defaults without `sqlite`.
+sk-app = { path = "../sk-app", default-features = false, optional = true, features = [
+    "c_api", "audio", "spatial-audio", "storages", "clipboard", "indexeddb", "webgpu", "types", "lottie",
+    "video", "hotkeys", "gamepad", "webview", "ffi", "process", "fs", "serial", "hid", "usb", "sockets", "tray",
+    "notifications", "dialogs", "share", "webauthn", "media-session", "capture", "network", "badge", "power",
+    "accessibility", "xdg-portal", "keyring",
+] }
