@@ -28,11 +28,11 @@ Two switches decide whether a shipped app has devtools: `"publishDevtools"` in `
 
 `appDevtools` still exists in that build, so code that calls it does not need a check. `appDevtools.available` is `false`, `isEnabled()` returns `false`, and `open()` returns `false` and prints an advisory.
 
-On Windows x64, `sk publish --aot` with `"publishJit": false` and `"publishDevtools": true` uses the `aot-nojit-devtools` workload. It enables devtools only when the payload authorises them and `inspector.image.dll` is present beside the exe. The interpreter runs console expressions. [Ship without the JIT](/guides/aot/#ship-without-the-jit).
+On Windows x64 and macOS arm64, `sk publish --aot` with `"publishJit": false` and `"publishDevtools": true` uses the `aot-nojit-devtools` workload. The native inspector runs from the app's executable. Console expressions run in the app's interpreter. See [Ship without the JIT](/guides/aot/#ship-without-the-jit).
 
 ### Embedded hosts
 
-An app [embedded in your own executable](/embedding/dev-loop/#devtools) runs on whatever host you build. Its devtools are compiled in unless you turn on the `no-devtools` feature of the `skathi` crate. Such a host still honours a payload published without devtools: they start off, as with `"devtools": false`, and no port is opened. The code is still in the executable, though, so `SK_DEVTOOLS=1` or a call to `appDevtools.enable()` turns them on. Build the release exe with `no-devtools` to leave them out entirely.
+An app [embedded in your own executable](/embedding/dev-loop/#devtools) runs on whatever host you build. Its devtools are compiled in unless you turn on the `no-devtools` feature of the `skathi` crate. Such a host still honours a payload published without devtools: they start off, as with `"devtools": false`, and no port is opened. On a host with a JIT, `SK_DEVTOOLS=1` or a call to `appDevtools.enable()` can turn them on. A no-JIT host requires the payload to allow devtools. Build the release exe with `no-devtools` to leave them out entirely.
 
 ## Why to keep it off for users
 

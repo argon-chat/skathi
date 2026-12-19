@@ -439,9 +439,8 @@ pub(crate) fn relaunch(args: Vec<OsString>) -> Result<u32, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        cmd.creation_flags(sk_windows::raw::CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
     let child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
     let pid = child.id();

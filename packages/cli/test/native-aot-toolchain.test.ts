@@ -32,7 +32,7 @@ function info() {
   };
 }
 
-describe("native inspector build provenance", () => {
+describe("native AOT build provenance", () => {
   test("table receipt bytes are independent of checkout line endings", () => {
     const receipt = canonicalTableReceipt(pin.frontend.revision, pin.engine.revision);
     expect(Buffer.byteLength(receipt)).toBe(128);

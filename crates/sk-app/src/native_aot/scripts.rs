@@ -76,7 +76,7 @@ fn entry(script: &Json) -> Result<Entry, String> {
         key: field(script, "script")?.to_string(),
         container: container.to_string(),
         image_sha256: field(script, "imageSha256")?.to_string(),
-        image_bytes: positive_integer(script, "imageBytes", super::cache::MAX_IMAGE_BYTES as f64)
+        image_bytes: positive_integer(script, "imageBytes", super::MAX_IMAGE_BYTES as f64)
             .ok_or("invalid native image size")? as u64,
         source_sha256: field(script, "sourceBundleSha256")?.to_string(),
         identity: identity(field(script, "identity")?)?,

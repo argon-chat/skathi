@@ -59,12 +59,25 @@ bunx sk ctl net                            # the requests, as in the Network tab
 | JavaScript  | `eval`, `logs`                                                                                   |
 | Network     | `net`, `net_detail`, `net_cache`                                                                 |
 | Storage     | `storage`, `indexeddb`                                                                           |
-| Performance | `perf`, `trace` (record frames as in the Frames view), `mem`, `allocations`                      |
+| Performance | `perf`, `trace` (record and inspect frames)                                                      |
+| Memory      | `mem`, `allocations`                                                                             |
 | Windows     | `windows`, `screenshot`, `raise`                                                                 |
 | Effects     | `effects` (list, read, set and reset an element's effect)                                        |
 | Other       | `ping`, `dialog` (answer file dialogs and prompts in tests), `permissions` (read and reset them) |
 
 Run the script with `--help` for every command and its options.
+
+## Follow updates over TCP
+
+For a live feed, read `port` and `token` from the app's `devtools.json` in its slot. Connect to `127.0.0.1` on that port. The native inspector and `sk ctl` use newline-delimited JSON. Send one object per line, including the token on each request.
+
+```json
+{ "id": 1, "token": "<token>", "sub": ["logs", "perf"], "since": 0 }
+```
+
+The reply echoes `id` and reports the protocol version and features. Lines with `"event":"logs"` or `"event":"perf"` arrive on the same connection. Keep the log batch's `next` cursor to resume with `since`. Sending another `sub` replaces the list of streams. Send an empty list to stop them all.
+
+Protocol 2 also supports `tree`, `windows`, `net`, `status` and `pick`. The tree starts with a snapshot followed by changes. If you receive `"event":"resync"`, subscribe again to get a fresh snapshot.
 
 ## Running beside someone at work
 

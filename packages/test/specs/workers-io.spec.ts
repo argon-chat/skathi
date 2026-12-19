@@ -89,7 +89,7 @@ function open(pid: number, path: string): boolean {
       }
     });
   }
-  return execFileSync("lsof", ["-p", String(pid)], { encoding: "utf8" }).includes(path);
+  return execFileSync("lsof", ["-p", String(pid)], { windowsHide: true, encoding: "utf8" }).includes(path);
 }
 
 async function until(done: () => boolean, ms = 15_000): Promise<boolean> {

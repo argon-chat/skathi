@@ -32,8 +32,6 @@ export function devBundle(options: {
   config: AppConfig;
   host: string;
   managed?: boolean;
-  /** Files the host expects beside itself, copied to Contents/Frameworks (the native inspector image). */
-  frameworks?: string[];
   codesign?: string | null;
   log?: (line: string) => void;
 }): DevBundle {
@@ -65,9 +63,6 @@ export function devBundle(options: {
     changed =
       stageDotnetFiles({ source: dirname(host), contents, dev: true, copy, codesign: options.codesign ?? null }) ||
       changed;
-  }
-  for (const file of options.frameworks ?? []) {
-    if (existsSync(file) && copy(file, join(contents, "Frameworks", basename(file)))) changed = true;
   }
 
   let icon: ReturnType<typeof icnsFrom> | null = null;

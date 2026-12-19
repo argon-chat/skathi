@@ -207,7 +207,7 @@ if (splitFlavors.length) {
   for (const flavor of splitFlavors) {
     const native = await compileSplit(script, flavor, join(split, flavor));
     const manifest = JSON.stringify(
-      nativeManifest("application", compiler.info, native, {
+      nativeManifest(compiler.info, native, {
         image: NAMES.NATIVE_IMAGE,
         preludeSha256: aot.preludeSha256,
       }),

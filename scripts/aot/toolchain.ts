@@ -1,7 +1,7 @@
 // Trusted build inputs for native AOT images. Importing this module does
 // not download tools, generate code or execute a compiler.
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ToolchainPin } from "../../packages/cli/aot/pin";
 export {
@@ -75,7 +75,4 @@ export async function verifyTable(
   if (hash.digest("hex") !== pin.table.id)
     throw Error("Generated native AOT table/schema differs from the reviewed pin");
   await verifyFile(join(directory, "aot_builtin_table.json"), pin.table.dumpSha256);
-}
-export function needsTable(directory: string): boolean {
-  return !existsSync(join(directory, ".redjs-aot-table"));
 }

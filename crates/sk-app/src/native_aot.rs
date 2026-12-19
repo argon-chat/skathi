@@ -1,25 +1,19 @@
-//! Native AOT images: the embedded inspector's, and a packaged app's own (`sk build --aot`).
+//! Native application images for `sk build --aot`.
 //! A selected image is trusted executable code. Its compiler, host table, preludes and
 //! JavaScript source must all match this host.
 #![cfg_attr(not(feature = "prod"), allow(dead_code))]
-#[cfg(sk_devtools)]
-use crate::inspector::{engine_policy, EnginePolicy};
 use crate::json::{self, Json};
 use sk_runtime::{
     redjs::{aot, api::Error},
     JsRuntime,
 };
 use std::{cell::RefCell, ffi::OsStr, fs::File, path::Path};
-#[cfg(sk_devtools)]
-use std::{io::Read, path::PathBuf};
 
-pub(crate) mod cache;
+const MAX_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 mod container;
 #[cfg(sk_aot_kernels)]
 pub(crate) mod kernels;
 pub(crate) mod scripts;
-#[cfg(sk_devtools)]
-include!(concat!(env!("OUT_DIR"), "/devtools/native_inspector.rs"));
 
 const SCHEMA: &str = "skathi.native-aot";
 const TRANSFORM: &str = "opaque-host-v1";
@@ -27,24 +21,8 @@ const APP_PRELUDES_TRANSFORM: &str = "opaque-host-preludes-v2";
 const CLOSED_APP_TRANSFORM: &str = "opaque-host-closed-preludes-v3";
 const TARGET: &str = env!("SK_AOT_TARGET");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    #[cfg_attr(not(sk_devtools), allow(dead_code))]
-    Inspector,
-    Application,
-}
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Kind::Inspector => "inspector",
-            Kind::Application => "application",
-        }
-    }
-}
-
 struct Plan {
     entry: u32,
-    kind: Kind,
     includes_preludes: bool,
     closed: bool,
 }
@@ -74,18 +52,6 @@ fn identity(text: &str) -> Result<[u8; 16], String> {
     }
     Ok(result)
 }
-#[cfg(sk_devtools)]
-fn image_path(manifest: &Json, beside: &Path) -> Result<PathBuf, String> {
-    let name = field(manifest, "image")?;
-    if name.is_empty()
-        || name.chars().any(|c| matches!(c as u32, 0 | 47 | 58 | 92))
-        || name == "."
-        || name == ".."
-    {
-        return Err("AOT image must be a file beside its manifest".into());
-    }
-    Ok(beside.join(name))
-}
 fn positive_integer(manifest: &Json, name: &str, max: f64) -> Option<f64> {
     manifest
         .get(name)
@@ -102,8 +68,7 @@ fn preludes() -> Vec<u8> {
 
 /// What an image must have been compiled against to run on this host; `--sk-host-info` reports it.
 pub(crate) fn host_identity() -> Json {
-    #[allow(unused_mut)]
-    let mut identity = vec![
+    Json::obj(vec![
         ("target", Json::s(TARGET)),
         ("frontend", Json::s(aot::FRONTEND_REVISION)),
         ("engine", Json::s(aot::ENGINE_VERSION)),
@@ -119,18 +84,11 @@ pub(crate) fn host_identity() -> Json {
                 Json::s(crate::WINDOW_PRELUDE_JS),
             ]),
         ),
-    ];
-    // The container `sk build` ships beside an app with devtools, from beside this host.
-    #[cfg(sk_devtools)]
-    if let Some(name) = EMBEDDED_IMAGE_CONTAINER {
-        identity.push(("inspectorContainer", Json::s(name)));
-    }
-    Json::obj(identity)
+    ])
 }
 
 fn validate(
     manifest: &Json,
-    kind: Kind,
     source: &[u8],
     preludes: &[u8],
     image_digest: &str,
@@ -140,16 +98,16 @@ fn validate(
         return Err("unsupported AOT manifest version".into());
     }
     equal(manifest, "stage", "native-image")?;
-    equal(manifest, "kind", kind.name())?;
+    equal(manifest, "kind", "application")?;
     equal(manifest, "target", TARGET)?;
     equal(manifest, "frontend", aot::FRONTEND_REVISION)?;
     equal(manifest, "engine", aot::ENGINE_VERSION)?;
     equal(manifest, "tableId", aot::BUILD_TABLE_ID)?;
     equal(manifest, "compileOptions", aot::COMPILE_OPTIONS)?;
     let transform = field(manifest, "transform")?;
-    let includes_preludes = match (transform, kind) {
-        (TRANSFORM, _) => false,
-        (APP_PRELUDES_TRANSFORM | CLOSED_APP_TRANSFORM, Kind::Application) => true,
+    let includes_preludes = match transform {
+        TRANSFORM => false,
+        APP_PRELUDES_TRANSFORM | CLOSED_APP_TRANSFORM => true,
         _ => return Err("unsupported native AOT transform for this image kind".into()),
     };
     equal(manifest, "sourceBundleSha256", &aot::digest_hex(source))?;
@@ -161,7 +119,6 @@ fn validate(
     Ok((
         Plan {
             entry,
-            kind,
             includes_preludes,
             closed: transform == CLOSED_APP_TRANSFORM,
         },
@@ -170,19 +127,6 @@ fn validate(
 }
 
 const MAX_MANIFEST_BYTES: u64 = 65_536;
-
-#[cfg(sk_devtools)]
-fn read_manifest(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut text = String::new();
-    file.take(MAX_MANIFEST_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    if text.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err("AOT manifest is too large".into());
-    }
-    Ok(text)
-}
 
 /// Compact unless the app asks for the engine's own sizes: on Windows those commit about
 /// 325 MB more, in pages an app of ordinary size never touches.
@@ -211,50 +155,6 @@ fn open_image(path: &Path) -> std::io::Result<File> {
     }
     options.open(path)
 }
-/// The compressed image a build with `SK_DEVTOOLS_NATIVE_IMAGE_DLL` keeps in
-/// a resource-only DLL beside the executable: its `SKINSPECTOR` RCDATA. The
-/// DLL is mapped as data, never run, and stays mapped for the process; what
-/// it holds is trusted only once it inflates to the manifest's `imageSha256`.
-#[cfg(all(windows, sk_devtools))]
-fn image_resource(dll: &str) -> Result<&'static [u8], String> {
-    use windows::core::{w, HSTRING, PCWSTR};
-    use windows::Win32::System::LibraryLoader::{
-        FindResourceW, LoadLibraryExW, LoadResource, LockResource, SizeofResource,
-        LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
-    };
-    const RT_RCDATA: PCWSTR = PCWSTR(10 as _);
-    let exe = std::env::current_exe().map_err(|e| format!("native inspector: {e}"))?;
-    let path = exe
-        .parent()
-        .ok_or("native inspector: the executable has no folder")?
-        .join(dll);
-    let missing = |what: &str| format!("{}: {what}", path.display());
-    unsafe {
-        let module = LoadLibraryExW(
-            &HSTRING::from(path.as_os_str()),
-            None,
-            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
-        )
-        .map_err(|e| missing(&e.to_string()))?;
-        let resource = FindResourceW(Some(module), w!("SKINSPECTOR"), RT_RCDATA);
-        if resource.is_invalid() {
-            return Err(missing("no SKINSPECTOR resource"));
-        }
-        let global = LoadResource(Some(module), resource).map_err(|e| missing(&e.to_string()))?;
-        let pointer = LockResource(global) as *const u8;
-        let length = SizeofResource(Some(module), resource) as usize;
-        if pointer.is_null() || length == 0 {
-            return Err(missing("an empty SKINSPECTOR resource"));
-        }
-        // SAFETY: the module is never freed, and a data mapping is read-only.
-        Ok(std::slice::from_raw_parts(pointer, length))
-    }
-}
-#[cfg(all(not(windows), sk_devtools))]
-fn image_resource(dll: &str) -> Result<&'static [u8], String> {
-    Err(format!("native inspector: {dll} is a Windows resource DLL"))
-}
-
 /// Where a selected image's bytes are. None of them can change while the process uses them:
 /// files are opened denying writes, and the loader keeps a mapped module's file from being written.
 enum Image {
@@ -341,8 +241,7 @@ fn select(
         );
     }
     eprintln!(
-        "[native-aot] selected {} image {description} (entry {}, memory {profile:?}, sha256 checked in {:.1} ms)",
-        selected.kind.name(),
+        "[native-aot] selected application image {description} (entry {}, memory {profile:?}, sha256 checked in {:.1} ms)",
         selected.entry,
         hashed.as_secs_f64() * 1000.0
     );
@@ -352,121 +251,11 @@ fn select(
 
 /// On the actual VM thread, before ANY JSC initialization: a failure cannot
 /// switch a selected process back to JIT.
-pub(crate) fn prepare(devtools: bool) -> Result<(), String> {
-    if devtools {
-        #[cfg(sk_devtools)]
-        return prepare_inspector();
-    }
+pub(crate) fn prepare() -> Result<(), String> {
     #[cfg(feature = "prod")]
     return prepare_application();
     #[allow(unreachable_code)]
     Ok(())
-}
-
-#[cfg(sk_devtools)]
-pub(crate) fn inspector_sidecar() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    Some(image_directory(exe.parent()?).join(EMBEDDED_IMAGE_CONTAINER?))
-}
-
-#[cfg(sk_devtools)]
-fn prepare_inspector() -> Result<(), String> {
-    let policy = engine_policy(std::env::var_os("SK_DEVTOOLS_ENGINE").as_deref())?;
-    #[cfg(feature = "no-jit")]
-    {
-        if policy == EnginePolicy::Jit {
-            return Err(
-                "this host has no JIT; unset SK_DEVTOOLS_ENGINE to use the native inspector".into(),
-            );
-        }
-        if !inspector_sidecar().is_some_and(|file| file.is_file()) {
-            return Err("this host needs its native inspector image beside the executable".into());
-        }
-    }
-    if policy == EnginePolicy::Jit {
-        if aot::is_active() {
-            return Err("cannot switch an initialized native inspector to JIT".into());
-        }
-        eprintln!("[native-aot] explicit JIT inspector selected before initialization");
-        return Ok(());
-    }
-    // This explicit diagnostic override remains application-selected native
-    // code. Ordinary releases select only the manifest signed into their exe.
-    let external = std::env::var_os("SK_DEVTOOLS_NATIVE_IMAGE").map(PathBuf::from);
-    let (text, external) = if let Some(path) = external {
-        let path =
-            std::fs::canonicalize(path).map_err(|e| format!("native AOT manifest path: {e}"))?;
-        (read_manifest(&path)?, Some(path))
-    } else if let Some(text) = EMBEDDED_MANIFEST {
-        (text.to_string(), None)
-    } else if policy == EnginePolicy::Native {
-        return Err(
-            "native inspector requested but this build has no embedded native image".into(),
-        );
-    } else {
-        return Ok(());
-    };
-    let profile = memory_profile(std::env::var_os("SK_AOT_MEMORY_PROFILE").as_deref())?;
-    let manifest = json::parse(&text).ok_or("invalid native AOT manifest JSON")?;
-    let source =
-        crate::inspector::inspector_js().map_err(|e| format!("embedded inspector: {e}"))?;
-    let expected = field(&manifest, "imageSha256")?;
-    let (plan, id) = validate(
-        &manifest,
-        Kind::Inspector,
-        source.as_bytes(),
-        &preludes(),
-        expected,
-    )?;
-    let (mut image, description) = if let Some(path) = external {
-        let image = image_path(&manifest, path.parent().unwrap_or_else(|| Path::new(".")))?;
-        let file = open_image(&image).map_err(|e| format!("{}: {e}", image.display()))?;
-        let size = file.metadata().map_err(|e| e.to_string())?.len();
-        if size == 0 || size > cache::MAX_IMAGE_BYTES {
-            return Err("native AOT image exceeds the supported size".into());
-        }
-        (Image::File(file), image.display().to_string())
-    } else if let Some(bytes) = container::in_executable(container::INSPECTOR_SECTION) {
-        (Image::Mapped(bytes), "in this executable".to_string())
-    } else if let Some(dll) = EMBEDDED_IMAGE_DLL {
-        (
-            Image::File(cache::materialize(
-                "inspector.image",
-                image_resource(dll)?,
-                expected,
-                EMBEDDED_IMAGE_BYTES,
-            )?),
-            format!("{dll} sha256:{expected}"),
-        )
-    } else if let Some(path) = inspector_sidecar() {
-        match container::load(&path, container::INSPECTOR_SECTION) {
-            Ok(bytes) => (Image::Module(bytes), path.display().to_string()),
-            Err(error)
-                if !cfg!(feature = "no-jit")
-                    && error.kind() == std::io::ErrorKind::NotFound
-                    && policy == EnginePolicy::Auto =>
-            {
-                eprintln!(
-                    "[native-aot] no {} beside the executable: the inspector runs under the JIT",
-                    path.display()
-                );
-                return Ok(());
-            }
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        }
-    } else {
-        (
-            Image::File(cache::materialize(
-                "inspector.image",
-                EMBEDDED_IMAGE_DEFLATE,
-                expected,
-                EMBEDDED_IMAGE_BYTES,
-            )?),
-            format!("embedded sha256:{expected}"),
-        )
-    };
-    let hashed = verify(&mut image, &manifest, &description)?;
-    select(image, hashed, plan, id, profile, &description)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -640,18 +429,12 @@ fn prepare_image(manifest: &Json, script: &str, beside: Option<&Path>) -> Result
     let profile =
         memory_profile(std::env::var_os("SK_AOT_MEMORY_PROFILE").as_deref()).map_err(cannot_run)?;
     let expected = field(manifest, "imageSha256").map_err(cannot_run)?;
-    let (plan, id) = validate(
-        manifest,
-        Kind::Application,
-        script.as_bytes(),
-        &preludes(),
-        expected,
-    )
-    .map_err(cannot_run)?;
+    let (plan, id) =
+        validate(manifest, script.as_bytes(), &preludes(), expected).map_err(cannot_run)?;
     if cfg!(feature = "no-interpreter") && !plan.includes_preludes {
         return Err(cannot_run("the native image requires the host to evaluate its preludes from source, but this host has no interpreter".into()));
     }
-    let size = positive_integer(manifest, "imageBytes", cache::MAX_IMAGE_BYTES as f64)
+    let size = positive_integer(manifest, "imageBytes", MAX_IMAGE_BYTES as f64)
         .ok_or_else(|| cannot_run("invalid native image size".into()))? as u64;
     let (mut image, description) = application_place(manifest, beside).map_err(damaged)?;
     if image
@@ -681,9 +464,8 @@ pub(crate) fn source_line_offset() -> Option<u32> {
     SOURCE_LINE_OFFSET.get().copied()
 }
 
-/// Whether [`prepare`] selected an image of `kind` in this process.
-pub(crate) fn selected(kind: Kind) -> bool {
-    PLAN.with(|plan| plan.borrow().as_ref().is_some_and(|p| p.kind == kind))
+pub(crate) fn selected() -> bool {
+    PLAN.with(|plan| plan.borrow().is_some())
 }
 
 #[cfg(not(feature = "no-interpreter"))]
@@ -691,14 +473,8 @@ pub(crate) fn includes_preludes() -> bool {
     PLAN.with(|plan| plan.borrow().as_ref().is_some_and(|p| p.includes_preludes))
 }
 
-/// Runs the selected image's entry. `Ok(false)`: no image of `kind` was selected.
-pub(crate) fn boot(rt: &JsRuntime, kind: Kind) -> Result<bool, String> {
-    let Some(entry) = PLAN.with(|plan| {
-        plan.borrow()
-            .as_ref()
-            .filter(|p| p.kind == kind)
-            .map(|p| p.entry)
-    }) else {
+pub(crate) fn boot(rt: &JsRuntime) -> Result<bool, String> {
+    let Some(entry) = PLAN.with(|plan| plan.borrow().as_ref().map(|p| p.entry)) else {
         return Ok(false);
     };
     let ctx = rt.ctx();
@@ -713,20 +489,15 @@ pub(crate) fn boot(rt: &JsRuntime, kind: Kind) -> Result<bool, String> {
     match ctx.run_aot_module(entry) {
         Ok(aot::ModuleEvaluation::Fulfilled(_)) => {
             eprintln!(
-                "[native-aot] {} native entry completed in {} ms",
-                kind.name(),
+                "[native-aot] application native entry completed in {} ms",
                 started.elapsed().as_millis()
             );
             Ok(true)
         }
-        Ok(aot::ModuleEvaluation::Pending(promise)) if kind == Kind::Application => {
+        Ok(aot::ModuleEvaluation::Pending(promise)) => {
             crate::observe_entry(rt, promise).map_err(|error| error.to_string())?;
             Ok(true)
         }
-        Ok(aot::ModuleEvaluation::Pending(_)) => Err(format!(
-            "the {} native entry is awaiting host work; boot is not complete",
-            kind.name()
-        )),
         Err(Error::Exception(value)) => {
             let e = rt.describe(value);
             Err(format!("{}\n{}", e.header, e.stack))
@@ -776,20 +547,6 @@ mod tests {
         }
     }
 
-    #[cfg(sk_devtools)]
-    #[test]
-    fn rejects_oversized_manifest_before_parsing_or_starting_jsc() {
-        let exact = TempArtifact::new(&vec![b' '; MAX_MANIFEST_BYTES as usize]);
-        assert_eq!(
-            read_manifest(&exact.0).unwrap().len(),
-            MAX_MANIFEST_BYTES as usize
-        );
-        let oversized = TempArtifact::new(&vec![b' '; 2 * MAX_MANIFEST_BYTES as usize]);
-        assert!(read_manifest(&oversized.0).is_err());
-        let invalid_utf8 = TempArtifact::new(&[0xff]);
-        assert!(read_manifest(&invalid_utf8.0).is_err());
-    }
-
     #[cfg(windows)]
     #[test]
     fn verified_image_handle_pins_original_bytes_across_atomic_replacement() {
@@ -820,12 +577,12 @@ mod tests {
         drop(image);
         assert!(std::fs::OpenOptions::new().write(true).open(&old.0).is_ok());
     }
-    fn valid(kind: Kind) -> Json {
+    fn valid() -> Json {
         Json::obj(vec![
             ("schema", Json::s(SCHEMA)),
             ("version", Json::n(1.0)),
             ("stage", Json::s("native-image")),
-            ("kind", Json::s(kind.name())),
+            ("kind", Json::s("application")),
             ("target", Json::s(TARGET)),
             ("frontend", Json::s(aot::FRONTEND_REVISION)),
             ("engine", Json::s(aot::ENGINE_VERSION)),
@@ -836,9 +593,9 @@ mod tests {
             ("preludeSha256", Json::s(aot::digest_hex(b"preludes"))),
             ("imageSha256", Json::s(aot::digest_hex(b"image"))),
             ("imageBytes", Json::n(5.0)),
+            ("image", Json::s("app.image.dll")),
             ("entry", Json::n(1.0)),
             ("identity", Json::s("00000000000000000000000000000000")),
-            ("image", Json::s("devtools.image")),
         ])
     }
     fn change(document: &mut Json, name: &str, value: Json) {
@@ -849,90 +606,55 @@ mod tests {
     }
     #[test]
     fn rejects_stale_artifacts_before_loading_native_code() {
-        for kind in [Kind::Inspector, Kind::Application] {
+        assert!(validate(&valid(), b"bundle", b"preludes", &aot::digest_hex(b"image")).is_ok());
+        for name in [
+            "kind",
+            "target",
+            "frontend",
+            "engine",
+            "tableId",
+            "compileOptions",
+            "transform",
+            "sourceBundleSha256",
+            "preludeSha256",
+            "imageSha256",
+        ] {
+            let mut document = valid();
+            change(&mut document, name, Json::s("stale"));
             assert!(validate(
-                &valid(kind),
-                kind,
+                &document,
                 b"bundle",
                 b"preludes",
                 &aot::digest_hex(b"image")
-            )
-            .is_ok());
-            for name in [
-                "kind",
-                "target",
-                "frontend",
-                "engine",
-                "tableId",
-                "compileOptions",
-                "transform",
-                "sourceBundleSha256",
-                "preludeSha256",
-                "imageSha256",
-            ] {
-                let mut document = valid(kind);
-                change(&mut document, name, Json::s("stale"));
-                assert!(validate(
-                    &document,
-                    kind,
-                    b"bundle",
-                    b"preludes",
-                    &aot::digest_hex(b"image")
-                )
-                .is_err());
-            }
-            assert!(validate(
-                &valid(kind),
-                kind,
-                b"changed",
-                b"preludes",
-                &aot::digest_hex(b"image")
-            )
-            .is_err());
-            assert!(validate(
-                &valid(kind),
-                kind,
-                b"bundle",
-                b"preludes",
-                &aot::digest_hex(b"corrupt")
             )
             .is_err());
         }
-    }
-    #[test]
-    fn an_inspector_image_is_not_an_application_image() {
         assert!(validate(
-            &valid(Kind::Inspector),
-            Kind::Application,
-            b"bundle",
+            &valid(),
+            b"changed",
             b"preludes",
-            &aot::digest_hex(b"image"),
+            &aot::digest_hex(b"image")
         )
         .is_err());
         assert!(validate(
-            &valid(Kind::Application),
-            Kind::Inspector,
+            &valid(),
             b"bundle",
             b"preludes",
-            &aot::digest_hex(b"image"),
+            &aot::digest_hex(b"corrupt")
         )
         .is_err());
     }
     #[test]
     fn only_the_application_transforms_can_include_the_host_preludes() {
-        for (kind, transform, expected) in [
-            (Kind::Application, TRANSFORM, Some(false)),
-            (Kind::Inspector, TRANSFORM, Some(false)),
-            (Kind::Application, APP_PRELUDES_TRANSFORM, Some(true)),
-            (Kind::Inspector, APP_PRELUDES_TRANSFORM, None),
-            (Kind::Application, CLOSED_APP_TRANSFORM, Some(true)),
-            (Kind::Inspector, CLOSED_APP_TRANSFORM, None),
+        for (transform, expected) in [
+            (TRANSFORM, Some(false)),
+            (APP_PRELUDES_TRANSFORM, Some(true)),
+            (CLOSED_APP_TRANSFORM, Some(true)),
         ] {
-            let mut document = valid(kind);
+            let mut document = valid();
             change(&mut document, "transform", Json::s(transform));
             let result = validate(
                 &document,
-                kind,
                 b"bundle",
                 b"preludes",
                 &aot::digest_hex(b"image"),
@@ -949,7 +671,7 @@ mod tests {
     #[cfg(feature = "no-interpreter")]
     #[test]
     fn legacy_app_image_is_refused_before_loading_a_file_or_starting_jsc() {
-        let mut document = valid(Kind::Application);
+        let mut document = valid();
         change(
             &mut document,
             "preludeSha256",
@@ -969,11 +691,10 @@ mod tests {
             f64::INFINITY,
             u32::MAX as f64 + 1.0,
         ] {
-            let mut document = valid(Kind::Inspector);
+            let mut document = valid();
             change(&mut document, "entry", Json::n(entry));
             assert!(validate(
                 &document,
-                Kind::Inspector,
                 b"bundle",
                 b"preludes",
                 &aot::digest_hex(b"image")
@@ -991,7 +712,7 @@ mod tests {
                 Json::s(crate::WINDOW_PRELUDE_JS)
             ]))
         );
-        let mut document = valid(Kind::Application);
+        let mut document = valid();
         for name in [
             "target",
             "frontend",
@@ -1006,7 +727,6 @@ mod tests {
         }
         assert!(validate(
             &document,
-            Kind::Application,
             b"bundle",
             &preludes(),
             &aot::digest_hex(b"image")
@@ -1020,7 +740,7 @@ mod tests {
     #[test]
     fn the_application_manifest_is_found_beside_its_script_in_the_payload() {
         use sk_payload::{kind, name};
-        let manifest = valid(Kind::Application).to_json();
+        let manifest = valid().to_json();
         let full = payload(&[
             (kind::SCRIPT, name::SCRIPT, b"bundle"),
             (
@@ -1050,7 +770,7 @@ mod tests {
     }
     #[test]
     fn an_application_container_is_a_plain_file_beside_the_payload() {
-        let mut document = valid(Kind::Application);
+        let mut document = valid();
         if let Json::Obj(entries) = &mut document {
             entries.push(("place".into(), Json::s("beside")));
         }
@@ -1074,31 +794,5 @@ mod tests {
         assert!(error.contains("is missing"), "{error}");
         change(&mut document, "place", Json::s("cache"));
         assert!(application_place(&document, None).is_err());
-    }
-    #[cfg(sk_devtools)]
-    #[test]
-    fn image_must_be_a_normal_filename_beside_manifest() {
-        for name in [
-            "",
-            ".",
-            "..",
-            "../x",
-            "x/y",
-            r"x\y",
-            r"C:foo.image",
-            "foo:stream",
-            "x\0y",
-        ] {
-            let mut document = valid(Kind::Inspector);
-            change(&mut document, "image", Json::s(name));
-            assert!(
-                image_path(&document, Path::new("probe")).is_err(),
-                "{name:?}"
-            );
-        }
-        assert_eq!(
-            image_path(&valid(Kind::Inspector), Path::new("probe")).unwrap(),
-            Path::new("probe").join("devtools.image")
-        );
     }
 }

@@ -1,17 +1,4 @@
-//! Embeds the devtools inspector into the executable.
-//!
-//! `apps/devtools` is bundled by `bun prod.ts` into `$OUT_DIR/devtools/app.prod.js` (plus
-//! `window.json`), deflated, and embedded by `src/inspector.rs`. It is generated rather than checked
-//! in so the embedded bundle can never be older than its sources. Cargo dependencies use prebuilt
-//! bundles. `SK_DEVTOOLS_BUNDLE=<app.prod.js>` supplies a prebuilt bundle instead, for
-//! packaging jobs that build JS and Rust in separate stages. The published crate carries one in
-//! `devtools/`, written by `scripts/package-crates.ts`.
-
-#[path = "build_native_inspector.rs"]
-mod native_inspector;
-
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn main() {
     if let Some(header) = std::env::var_os("DEP_REDJS_MIMALLOC_HEADER") {
@@ -33,7 +20,6 @@ fn main() {
         }
     }
     println!("cargo::rustc-check-cfg=cfg(sk_devtools)");
-    println!("cargo:rerun-if-env-changed=SK_DEVTOOLS_BUNDLE");
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     let macos = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
     if msvc {
@@ -61,147 +47,18 @@ fn main() {
              `no-devtools` is the opt-OUT. Drop one — almost certainly `devtools`.\n"
         );
     }
-    if opted_out && std::env::var_os("CARGO_FEATURE_NATIVE_INSPECTOR").is_some() {
-        panic!("native-inspector and no-devtools are contradictory");
-    }
     if std::env::var_os("CARGO_FEATURE_NO_JIT").is_some() {
         assert!(
             std::env::var_os("CARGO_FEATURE_PROD").is_some(),
             "no-jit requires prod"
         );
-        if !opted_out {
-            assert!(
-                std::env::var_os("CARGO_FEATURE_NATIVE_INSPECTOR").is_some()
-                    && std::env::var_os("SK_DEVTOOLS_NATIVE_IMAGE_CONTAINER").is_some_and(|name| !name.is_empty()),
-                "no-jit with devtools requires native-inspector and SK_DEVTOOLS_NATIVE_IMAGE_CONTAINER; use no-devtools to omit the inspector"
-            );
-        }
     }
     if std::env::var_os("CARGO_FEATURE_NO_INTERPRETER").is_some() {
         assert!(opted_out, "no-interpreter requires no-devtools");
     }
-    if opted_out {
-        return;
+    if !opted_out {
+        println!("cargo:rustc-cfg=sk_devtools");
     }
-    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let repo = manifest.join("..").join("..");
-    let pkg = repo.join("packages/cli");
-    let entry = repo.join("apps/devtools/src/main.ts");
-    let carried = manifest.join("devtools/app.prod.js");
-    let in_repo = entry.is_file() && !cargo_git_checkout(&manifest);
-    let prebuilt = std::env::var_os("SK_DEVTOOLS_BUNDLE")
-        .map(PathBuf::from)
-        .or_else(|| (!in_repo && carried.is_file()).then_some(carried));
-    if !in_repo && prebuilt.is_none() {
-        if std::env::var_os("CARGO_FEATURE_NATIVE_INSPECTOR").is_some() {
-            panic!("native-inspector requires SK_DEVTOOLS_BUNDLE and its matching native image");
-        }
-        println!("cargo:warning=sk-app is building without the devtools inspector because this dependency has no prebuilt bundle. Set SK_DEVTOOLS_BUNDLE to app.prod.js to include the inspector, or enable `no-devtools` to silence this warning.");
-        return;
-    }
-    println!("cargo:rustc-cfg=sk_devtools");
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("devtools");
-    std::fs::create_dir_all(&out).expect("cannot create OUT_DIR/devtools");
-    let bundle = out.join("app.prod.js");
-    let window_json = out.join("window.json");
-
-    if in_repo {
-        watch_tree(&repo.join("apps/devtools"));
-        watch_tree(&repo.join("packages/runtime/src"));
-        for file in ["prod.ts", "tailwind.ts", "package.json"] {
-            println!("cargo:rerun-if-changed={}", disp(&pkg.join(file)));
-        }
-    }
-
-    if let Some(prebuilt) = prebuilt {
-        println!("cargo:rerun-if-changed={}", disp(&prebuilt));
-        let js = std::fs::read(&prebuilt).unwrap_or_else(|e| {
-            panic!(
-                "the inspector bundle {} cannot be read: {e}",
-                disp(&prebuilt)
-            )
-        });
-        std::fs::write(&bundle, js).expect("cannot write the inspector bundle into OUT_DIR");
-        let beside = prebuilt.with_file_name("window.json");
-        let cfg = std::fs::read_to_string(&beside).unwrap_or_else(|_| "{}\n".into());
-        std::fs::write(&window_json, cfg).expect("cannot write window.json into OUT_DIR");
-        deflate_bundle(&bundle);
-        native_inspector::prepare(&repo, &out);
-        return;
-    }
-    let status = Command::new("bun")
-        .current_dir(&pkg)
-        .arg("prod.ts")
-        .arg(&entry)
-        .arg(&bundle)
-        .status();
-
-    match status {
-        Ok(s) if s.success() => {}
-        Ok(s) => panic!(
-            "{}",
-            failure(
-                &pkg,
-                &entry,
-                &bundle,
-                &format!("`bun prod.ts` exited with {s}")
-            )
-        ),
-        Err(e) => panic!(
-            "{}",
-            failure(
-                &pkg,
-                &entry,
-                &bundle,
-                &format!("`bun` could not be run: {e}")
-            )
-        ),
-    }
-    if !bundle.is_file() {
-        panic!(
-            "{}",
-            failure(
-                &pkg,
-                &entry,
-                &bundle,
-                "`bun prod.ts` reported success but wrote no bundle"
-            )
-        );
-    }
-    // prod.ts writes one beside the bundle; this keeps a missing file from surfacing as an
-    // `include_str!` error.
-    if !window_json.is_file() {
-        std::fs::write(&window_json, "{}\n").expect("cannot write a placeholder window.json");
-    }
-    deflate_bundle(&bundle);
-    native_inspector::prepare(&repo, &out);
-}
-
-fn cargo_git_checkout(manifest: &Path) -> bool {
-    let cargo_home = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")));
-    let Some(checkouts) = cargo_home.and_then(|p| p.join("git/checkouts").canonicalize().ok())
-    else {
-        return false;
-    };
-    manifest
-        .canonicalize()
-        .is_ok_and(|p| p.starts_with(checkouts))
-}
-
-/// `<bundle>.deflate`, embedded by `src/inspector.rs`: only the inspector process evaluates the
-/// bundle, so every other binary carries it at about a quarter of the size. `window.json` stays
-/// plain: its window title is the marker `devtools-optout.spec.ts` looks for in the image.
-fn deflate_bundle(bundle: &Path) {
-    use std::io::Write;
-    let js = std::fs::read(bundle).expect("cannot read the inspector bundle back from OUT_DIR");
-    let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
-    enc.write_all(&js).expect("deflate into memory cannot fail");
-    let packed = enc.finish().expect("deflate into memory cannot fail");
-    let mut out = bundle.as_os_str().to_owned();
-    out.push(".deflate");
-    std::fs::write(PathBuf::from(out), packed).expect("cannot write the deflated inspector bundle");
 }
 
 /// `/DEBUG:NONE` for the `release` profile, so a shipped build does not write a huge `sk_app.pdb`.
@@ -296,8 +153,7 @@ fn macos_link() {
 }
 
 /// `SK_PKG_VERSION` (packages/cli/package.json `"version"`) and `SK_JSC_PIN` (the engine redjs
-/// builds against), reported by `--sk-host-info` and checked against a payload. Emitted before the
-/// `no-devtools` early return: both variants are hosts.
+/// builds against), reported by `--sk-host-info` and checked against a payload.
 fn host_identity() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let repo = manifest.join("..").join("..");
@@ -388,39 +244,6 @@ fn profile_dir() -> Option<String> {
         .parent()?
         .file_name()?;
     Some(profile.to_string_lossy().into_owned())
-}
-
-fn failure(pkg: &Path, entry: &Path, bundle: &Path, why: &str) -> String {
-    format!(
-        "\n\
-         ────────────────────────────────────────────────────────────────────\n\
-         the embedded devtools inspector could not be built: {why}\n\
-         \n\
-         This build embeds apps/devtools into the executable. It is generated rather\n\
-         than checked in so a shipped binary can never carry an inspector older than\n\
-         its sources, which is why this is a hard error and not a warning.\n\
-         \n\
-         Fix it one of three ways:\n\
-         \n\
-           1. install bun (https://bun.sh) and re-run cargo — this is the same\n\
-              toolchain `bun build.ts` already needs to produce dist/;\n\
-         \n\
-           2. build the bundle elsewhere and point the build at it:\n\
-                cd {pkg}\n\
-                bun prod.ts {entry} <somewhere>/app.prod.js\n\
-                SK_DEVTOOLS_BUNDLE=<somewhere>/app.prod.js cargo build …\n\
-         \n\
-           3. build a host with no inspector at all:\n\
-                cargo build -p sk-app --features no-devtools\n\
-              (the opt-OUT. Every other build,\n\
-               `--features prod` included, embeds the inspector.)\n\
-         \n\
-         expected output: {bundle}\n\
-         ────────────────────────────────────────────────────────────────────\n",
-        pkg = disp(pkg),
-        entry = disp(entry),
-        bundle = disp(bundle),
-    )
 }
 
 /// Every source file under `dir`, as `rerun-if-changed` lines. Directories are listed too, so that

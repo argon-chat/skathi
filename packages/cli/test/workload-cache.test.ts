@@ -39,7 +39,7 @@ beforeEach(() => {
   file(join(roots.shaderCompilers, "0.0.9", "redslangc.exe"), 40);
   file(join(roots.shaderCompilers, `${PIN.version}.partial`, "LICENSE"), 6);
   file(join(roots.nativeImages!, "a".repeat(64), "app.image"), 200);
-  file(join(roots.nativeImages!, "b".repeat(64), "inspector.image"), 100);
+  file(join(roots.nativeImages!, "b".repeat(64), "old.image"), 100);
   file(join(roots.legacy[0]!, "frontend-x", "bun.tgz"), 4000);
 });
 

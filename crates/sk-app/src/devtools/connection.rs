@@ -1,14 +1,13 @@
-use super::{err, json, ws, REPLY_TIMEOUT};
+use super::{err, json, REPLY_TIMEOUT};
+use crate::json::{Json, Raw};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 #[derive(Clone)]
-pub(super) enum Destination {
-    Http(mpsc::Sender<String>),
-    Line(Arc<Output>, Tag),
-}
+pub(super) struct Destination(Arc<Output>, Tag);
 
 #[derive(Clone)]
 pub(super) enum Tag {
@@ -18,16 +17,8 @@ pub(super) enum Tag {
 
 impl Destination {
     pub fn send(&self, text: String) {
-        match self {
-            Self::Http(tx) => {
-                let _ = tx.send(text);
-            }
-            Self::Line(out, tag) => {
-                let mut q = out.queue.lock().unwrap();
-                q.reply(tag, text);
-                out.changed.notify_all();
-            }
-        }
+        self.0.queue.lock().unwrap().reply(&self.1, text);
+        self.0.changed.notify_all();
     }
 }
 
@@ -60,7 +51,7 @@ impl Queue {
     }
 
     fn event(&mut self, text: String) {
-        if self.events.len() >= ws::MAX_QUEUED {
+        if self.events.len() >= MAX_QUEUED {
             self.events.clear();
             self.events.push_back(r#"{"event":"resync"}"#.into());
         } else {
@@ -114,7 +105,15 @@ impl Output {
     }
 }
 
-pub(super) fn serve(mut reader: BufReader<TcpStream>, mut stream: TcpStream, mut line: String) {
+pub(super) fn serve(socket: TcpStream) {
+    let Ok(mut stream) = socket.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return;
+    }
     let output = Arc::new(Output::default());
     let writer = output.clone();
     let _ = stream.set_write_timeout(Some(REPLY_TIMEOUT));
@@ -156,12 +155,12 @@ pub(super) fn serve(mut reader: BufReader<TcpStream>, mut stream: TcpStream, mut
                     Tag::Ordered(next - 1)
                 }
             };
-            let reply = Destination::Line(output.clone(), tag);
+            let reply = Destination(output.clone(), tag);
             let generation = super::ACCEPT_GEN.load(std::sync::atomic::Ordering::SeqCst);
             match super::authenticate(req) {
                 Err(message) => reply.send(err(message)),
                 Ok(req) if req.get("sub").is_some() => {
-                    let result = ws::subscribe(
+                    let result = subscribe(
                         &mut subscription,
                         reader.get_ref(),
                         &output,
@@ -179,7 +178,7 @@ pub(super) fn serve(mut reader: BufReader<TcpStream>, mut stream: TcpStream, mut
         }
     }
     if let Some(id) = subscription {
-        ws::drop_sub(id);
+        drop_sub(id);
     }
     drop(connection);
     super::signal_reads();
@@ -212,10 +211,297 @@ mod tests {
     fn resync_replaces_only_events() {
         let mut q = Queue::default();
         q.reply(&Tag::Ordered(0), "reply".into());
-        for _ in 0..=ws::MAX_QUEUED {
+        for _ in 0..=MAX_QUEUED {
             q.event("event".into());
         }
         assert_eq!(q.events, [r#"{"event":"resync"}"#]);
         assert_eq!(q.ready, ["reply"]);
+    }
+}
+
+/// How often a frame-time sample is pushed.
+const PERF_EVERY_MS: u64 = 250;
+
+const MAX_QUEUED: usize = 512;
+
+const WANT_LOGS: u32 = 1;
+const WANT_PERF: u32 = 2;
+const WANT_TREE: u32 = 4;
+const WANT_NET: u32 = 8;
+const WANT_STATUS: u32 = 16;
+const WANT_PICK: u32 = 32;
+const WANT_WINDOWS: u32 = 64;
+
+struct Sub {
+    id: u64,
+    output: Arc<Output>,
+    tree: super::diff::Subscription,
+    windows: String,
+    status: Option<String>,
+    /// The log sequence this socket has been sent up to.
+    cursor: u64,
+    want: u32,
+    /// Shuts down both socket halves when devtools revoke this subscription.
+    socket: TcpStream,
+}
+
+fn subscribe(
+    id: &mut Option<u64>,
+    socket: &TcpStream,
+    out: &Arc<Output>,
+    req: &Json,
+    generation: u64,
+) -> Result<serde_json::Value, String> {
+    let list = req
+        .get("sub")
+        .and_then(Json::as_arr)
+        .ok_or("sub needs a list of streams")?;
+    let mut want = 0;
+    for name in list {
+        want |= match name.as_str() {
+            Some("logs") => WANT_LOGS,
+            Some("perf") => WANT_PERF,
+            Some("net") => WANT_NET,
+            Some("pick") => WANT_PICK,
+            Some("windows") => WANT_WINDOWS,
+            Some("status") => WANT_STATUS,
+            Some("tree") => WANT_TREE,
+            _ => return Err(format!("unknown stream {}", name.to_json())),
+        };
+    }
+    let mut subs = SUBS.lock().unwrap();
+    if !session_matches(
+        super::enabled(),
+        generation,
+        super::ACCEPT_GEN.load(Ordering::SeqCst),
+    ) {
+        return Err("this devtools session was revoked".into());
+    }
+    let key = *id.get_or_insert_with(|| NEXT_ID.fetch_add(1, Ordering::Relaxed));
+    subs.retain(|s| s.id != key);
+    if want != 0 {
+        subs.push(Sub {
+            id: key,
+            output: out.clone(),
+            socket: socket.try_clone().map_err(|e| e.to_string())?,
+            cursor: req.get("since").and_then(Json::as_f64).unwrap_or_default() as u64,
+            want,
+            tree: super::diff::Subscription::new(req.get("depth").and_then(Json::as_f64)),
+            windows: String::new(),
+            status: None,
+        });
+    }
+    drop(subs);
+    super::signal_reads();
+    Ok(serde_json::json!({"proto":sk_devtools_proto::PROTO,"features":sk_devtools_proto::FEATURES}))
+}
+
+pub(super) fn pick(phase: &str, picker: impl FnOnce() -> sk_devtools_proto::reply::Picker) {
+    let subs = SUBS.lock().unwrap();
+    if subs.iter().any(|s| s.want & WANT_PICK != 0) {
+        let mut event = serde_json::to_value(picker()).unwrap();
+        event["event"] = "pick".into();
+        event["phase"] = phase.into();
+        let text = event.to_string();
+        for sub in subs.iter().filter(|s| s.want & WANT_PICK != 0) {
+            sub.output.event(text.clone());
+        }
+    }
+}
+
+pub(super) fn windows(host: &mut super::Host<'_>) {
+    if !SUBS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| s.want & WANT_WINDOWS != 0)
+    {
+        return;
+    }
+    let text = super::proto::to_wire(&super::windows_data(host, false));
+    let event = format!("{{\"event\":\"windows\",{}", &text[1..]);
+    for sub in SUBS
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .filter(|s| s.want & WANT_WINDOWS != 0)
+    {
+        if sub.windows != event {
+            sub.output.event(event.clone());
+            sub.windows.clone_from(&event);
+        }
+    }
+}
+
+static SUBS: Mutex<Vec<Sub>> = Mutex::new(Vec::new());
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn session_matches(enabled: bool, requested: u64, current: u64) -> bool {
+    enabled && requested == current
+}
+
+fn drop_sub(id: u64) {
+    if let Ok(mut subs) = SUBS.lock() {
+        subs.retain(|s| s.id != id);
+    }
+}
+
+/// For `appDevtools.disable()`: an attached inspector sees its feed close rather than go stale.
+pub fn close_all() {
+    let subscribers = {
+        let mut subs = SUBS.lock().unwrap_or_else(|error| error.into_inner());
+        std::mem::take(&mut *subs)
+    };
+    for subscriber in subscribers {
+        let _ = subscriber.socket.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+thread_local! {
+    static LAST_PERF: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Publishes committed changes on the foreground thread.
+pub fn broadcast_frame() {
+    let Ok(mut subs) = SUBS.lock() else { return };
+    let rev = sk_tree::tree_revision();
+    let subscribed = subs.iter().any(|s| s.want & WANT_TREE != 0);
+    let changes = sk_tree::devtools::changes(subscribed, rev);
+    if subs.is_empty() {
+        return;
+    }
+    for sub in subs.iter_mut().filter(|s| s.want & WANT_TREE != 0) {
+        sub.tree.publish(&sub.output, rev, changes.as_deref());
+    }
+
+    // logs: one `since` over the oldest cursor, sliced per subscriber, so N sockets do not walk the ring N times.
+    let want_logs = subs.iter().any(|s| s.want & WANT_LOGS != 0);
+    if want_logs {
+        let oldest = subs
+            .iter()
+            .filter(|s| s.want & WANT_LOGS != 0)
+            .map(|s| s.cursor)
+            .min()
+            .unwrap_or(0);
+        let (entries, dropped) = sk_tree::log::since(oldest);
+        if !entries.is_empty() {
+            let next = entries.last().map(|e| e.seq + 1).unwrap_or(oldest);
+            for sub in subs.iter_mut() {
+                if sub.want & WANT_LOGS == 0 {
+                    continue;
+                }
+                let mine: Vec<&sk_tree::log::Entry> =
+                    entries.iter().filter(|e| e.seq >= sub.cursor).collect();
+                if mine.is_empty() {
+                    continue;
+                }
+                let payload = Json::obj(vec![
+                    ("event", Json::s("logs")),
+                    (
+                        "entries",
+                        Json::arr(
+                            mine.iter()
+                                .map(|e| {
+                                    Json::obj(vec![
+                                        ("seq", Json::n(e.seq as f64)),
+                                        ("at", Json::n(e.at_ms as f64)),
+                                        ("source", Json::s(&e.source)),
+                                        (
+                                            "objects",
+                                            e.objects.as_ref().map_or(Json::Null, |items| {
+                                                Json::arr(
+                                                    items
+                                                        .iter()
+                                                        .map(|n| Json::n(*n as f64))
+                                                        .collect(),
+                                                )
+                                            }),
+                                        ),
+                                        ("kind", Json::s(e.kind)),
+                                        ("text", Json::s(e.text.clone())),
+                                        (
+                                            "styles",
+                                            match &e.styles {
+                                                Some(runs) => Json::from(Raw(runs.clone())),
+                                                None => Json::Null,
+                                            },
+                                        ),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    ("next", Json::n(next as f64)),
+                    ("dropped", Json::n(dropped as f64)),
+                ])
+                .to_json();
+                sub.cursor = next;
+                sub.output.event(payload);
+            }
+        }
+    }
+
+    if let Some(status) = sk_tree::log::status() {
+        for sub in subs.iter_mut().filter(|s| s.want & WANT_STATUS != 0) {
+            if sub.status.as_ref() != Some(&status) {
+                sub.output.event(
+                    Json::obj(vec![
+                        ("event", Json::s("status")),
+                        ("text", Json::s(&status)),
+                    ])
+                    .to_json(),
+                );
+                sub.status = Some(status.clone());
+            }
+        }
+    }
+
+    let net = super::net::drain();
+    if !net.is_empty() {
+        #[derive(serde::Serialize)]
+        struct NetPush {
+            event: &'static str,
+            entries: Vec<sk_devtools_proto::network::Entry>,
+            pool: sk_devtools_proto::network::Pool,
+        }
+        let push = NetPush {
+            event: "net",
+            entries: net.iter().map(|raw| super::net::entry(raw)).collect(),
+            pool: super::net::pool_json(),
+        };
+        broadcast(&mut subs, WANT_NET, &sk_devtools_proto::to_wire(&push));
+    }
+
+    let now = std::time::Instant::now();
+    let due = LAST_PERF.with(|c| match c.get() {
+        Some(t) if now.duration_since(t).as_millis() < u128::from(PERF_EVERY_MS) => false,
+        _ => {
+            c.set(Some(now));
+            true
+        }
+    });
+    if due {
+        broadcast(&mut subs, WANT_PERF, &super::perf_json());
+    }
+}
+
+fn broadcast(subs: &mut [Sub], want: u32, text: &str) {
+    for sub in subs.iter() {
+        if sub.want & want != 0 {
+            sub.output.event(text.to_owned());
+        }
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    #[test]
+    fn handshake_cannot_survive_disable_or_reenabled_generation() {
+        assert!(session_matches(true, 4, 4));
+        assert!(!session_matches(false, 4, 4));
+        assert!(!session_matches(true, 4, 5));
+        assert!(!session_matches(false, 4, 5));
     }
 }

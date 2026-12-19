@@ -165,6 +165,7 @@ function build(entry: string, log: BuildLog): string {
   log(`[sk-test] ${name}: building ${stamp ? "(sources moved)" : "(no dist yet)"} …`);
   const t0 = Date.now();
   const r = spawnSync("bun", ["--no-install", "build.ts", entry, cache], {
+    windowsHide: true,
     cwd: CLI_PKG,
     encoding: "utf8",
     timeout: BUILD_TIMEOUT_MS,

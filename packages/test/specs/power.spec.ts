@@ -25,7 +25,12 @@ async function awaitValue<T>(read: () => Promise<T>, done: (value: T) => boolean
 const js = async <T>(expression: string): Promise<T> => JSON.parse(await app.eval(`JSON.stringify(${expression})`));
 
 async function swayInhibited(): Promise<boolean | undefined> {
-  const tree = Bun.spawnSync(["swaymsg", "-r", "-t", "get_tree"]);
+  const tree = Bun.spawnSync(["swaymsg", "-r", "-t", "get_tree"], {
+    windowsHide: true,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   if (!tree.success) throw new Error(tree.stderr.toString());
   function visit(node: unknown): boolean | undefined {
     if (!node || typeof node !== "object") return;

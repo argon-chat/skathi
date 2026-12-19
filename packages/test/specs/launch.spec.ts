@@ -177,16 +177,19 @@ describe("a second launch", () => {
 const scheme = `sktest-${process.pid}`;
 const foreign = `sktest-foreign-${process.pid}`;
 const keyOf = (s: string) => `HKCU\\Software\\Classes\\${s}`;
-const regExists = (key: string) => spawnSync("reg", ["query", key], { stdio: "ignore" }).status === 0;
+const regExists = (key: string) => spawnSync("reg", ["query", key], { windowsHide: true, stdio: "pipe" }).status === 0;
 function regValue(key: string, name: string | null): string | null {
-  const r = spawnSync("reg", ["query", key, ...(name === null ? ["/ve"] : ["/v", name])], { encoding: "utf8" });
+  const r = spawnSync("reg", ["query", key, ...(name === null ? ["/ve"] : ["/v", name])], {
+    windowsHide: true,
+    encoding: "utf8",
+  });
   if (r.status !== 0) return null;
   const line = r.stdout.split(/\r?\n/).find((l) => /\sREG_SZ\s/.test(l));
   return line ? line.replace(/^.*?\sREG_SZ\s+/, "") : "";
 }
 const api = (call: string) => app.eval(`__SK_TEST_LAUNCH__.api.${call}`);
 afterAll(() => {
-  for (const s of [scheme, foreign]) spawnSync("reg", ["delete", keyOf(s), "/f"], { stdio: "ignore" });
+  for (const s of [scheme, foreign]) spawnSync("reg", ["delete", keyOf(s), "/f"], { windowsHide: true, stdio: "pipe" });
 });
 
 describe("protocols", () => {
@@ -229,7 +232,10 @@ describe("protocols", () => {
   test.skipIf(!WINDOWS)(
     "a scheme another app owns is refused, named, and left alone",
     async () => {
-      spawnSync("reg", ["add", keyOf(foreign), "/ve", "/d", "URL:Some Other App", "/f"], { stdio: "ignore" });
+      spawnSync("reg", ["add", keyOf(foreign), "/ve", "/d", "URL:Some Other App", "/f"], {
+        windowsHide: true,
+        stdio: "pipe",
+      });
       const answer = await api(`register(${JSON.stringify(foreign)})`);
       bunExpect(answer).toStartWith("TypeError:");
       bunExpect(answer).toContain("Some Other App");
@@ -237,7 +243,7 @@ describe("protocols", () => {
       bunExpect(regExists(`${keyOf(foreign)}\\shell`)).toBe(false);
       bunExpect(await api(`unregister(${JSON.stringify(foreign)})`)).toBe(false);
       bunExpect(regExists(keyOf(foreign))).toBe(true);
-      spawnSync("reg", ["delete", keyOf(foreign), "/f"], { stdio: "ignore" });
+      spawnSync("reg", ["delete", keyOf(foreign), "/f"], { windowsHide: true, stdio: "pipe" });
       bunExpect(await api(`register("https")`)).toStartWith("TypeError:");
       bunExpect(await api(`register("ms-settings")`)).toStartWith("TypeError:");
     },
@@ -252,6 +258,7 @@ describe("protocols", () => {
       bunExpect(await api(`isRegistered(${JSON.stringify(scheme)})`)).toBe(false);
       bunExpect(await api(`register(${JSON.stringify(scheme)})`)).toBe("ok");
       const r = spawnSync(exe, ["--sk-unregister-protocols"], {
+        windowsHide: true,
         cwd: REPO,
         env: secondEnv(),
         encoding: "utf8",

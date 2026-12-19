@@ -69,7 +69,7 @@ jobs:
             tools/sk-aot/.cache/bun
             tools/sk-aot/.cache/table
             tools/sk-aot/.cache/home
-          key: sk-aot-setup-${{ matrix.target }}-${{ hashFiles('packages/cli/aot/toolchain.lock.json', 'tools/sk-aot/setup.ts', 'scripts/aot/generate-table.ts', 'scripts/aot/toolchain.ts', 'vendor/redjs/redjs/pins.txt') }}
+          key: native-aot-setup-${{ matrix.target }}-${{ hashFiles('packages/cli/aot/toolchain.lock.json', 'tools/sk-aot/setup.ts', 'scripts/aot/generate-table.ts', 'scripts/aot/toolchain.ts', 'vendor/redjs/redjs/pins.txt') }}
       # Takes a free drive letter with subst for Bun's codegen and removes it before it exits.
       - if: steps.setup-cache.outputs.cache-hit != 'true'
         name: Set up (Bun sources at the pin, C dependencies, table, codegen)
@@ -130,6 +130,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p sk-aot-out
+          tar -czf sk-aot-out/table.tar.gz -C tools/sk-aot/.cache table
           gzip -9 -c "tools/sk-aot/target/$SK_AOT_TARGET/release/sk-aot$SK_AOT_EXT" > "sk-aot-out/$SK_AOT_ASSET$SK_AOT_EXT.gz"
           cp "$RUNNER_TEMP/sk-aot-info.json" "sk-aot-out/$SK_AOT_ASSET.info.json"
           ls -l sk-aot-out

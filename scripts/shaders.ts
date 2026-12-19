@@ -52,7 +52,9 @@ function buildCompiler(): string {
   if (!existsSync(manifest)) throw new Error("vendor/redslangc is not checked out (git submodule update --init)");
   const args = ["build", "--release", "--locked", "-p", "redslangc", "--manifest-path", manifest, "--target", triple];
   console.log(`cargo ${args.join(" ")}`);
-  const r = spawnSync("cargo", args, { stdio: "inherit" });
+  const r = spawnSync("cargo", args, { windowsHide: true, encoding: "utf8" });
+  process.stdout.write(r.stdout ?? "");
+  process.stderr.write(r.stderr ?? "");
   if (r.status !== 0) throw new Error(`cargo build of vendor/redslangc failed (exit ${r.status})`);
   return join(
     REPO,

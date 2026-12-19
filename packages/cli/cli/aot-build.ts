@@ -256,7 +256,7 @@ export async function buildNative(options: {
   if (problem) throw new AotError(problem);
   progress.detail(`${(native.image.length / 2 ** 20).toFixed(1)} MiB`);
   const manifest = {
-    ...nativeManifest("application", compiler.info, native, {
+    ...nativeManifest(compiler.info, native, {
       image: options.place.place === "beside" ? options.place.file : "",
       preludeSha256: aot.preludeSha256,
       includesPreludes: !!preludes,

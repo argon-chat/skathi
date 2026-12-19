@@ -3,8 +3,7 @@
 // scripts/release-hosts.ts) carries one gzipped host per platform, arch and variant, plus
 // `hosts.json`, which names each with its sha256 and its `--sk-host-info`: desktop hosts in `hosts`, the
 // hosts of other editions in `editions`, by edition, where a CLI older than editions never looks. Cached beside a host: the full ICU data
-// when it links only the root locale, the empty native image container when it has the AOT loader, and its
-// inspector's container when its inspector runs from one.
+// when it links only the root locale and the empty native image container when it has the AOT loader.
 //
 // Assets are read through the GitHub API, so a private repository works with GH_TOKEN or
 // GITHUB_TOKEN set. SK_HOST_REPO (owner/name) and SK_HOST_API point elsewhere, a fork or a mirror.
@@ -21,7 +20,6 @@ import {
   hostEdition,
   icuDataPath,
   imageTemplatePath,
-  inspectorContainerPath,
   requireHostArch,
   resolveHost,
   type HostInfo,
@@ -48,8 +46,6 @@ export interface HostManifestEntry {
   icu?: { file: string; sha256: string; size: number };
   /** A host with the native AOT loader: the empty container native images are written into, gzipped (`skimage.dll` once cached). */
   imageTemplate?: { file: string; sha256: string; size: number };
-  /** A host whose inspector is a container of its own: that container, gzipped (named by `info.aot.inspectorContainer`). */
-  inspector?: { file: string; sha256: string; size: number };
 }
 
 /** sk-aot (`sk build --aot`), matching the release's hosts. */
@@ -103,9 +99,6 @@ export const icuAssetName = (platform: Platform, arch: string): string => `sk-ic
 
 export const imageTemplateAssetName = (platform: Platform, arch: string): string =>
   `sk-image-template-${platform}-${arch}.${platform === "macos" ? "dylib" : "dll"}.gz`;
-
-export const inspectorAssetName = (platform: Platform, arch: string): string =>
-  `sk-inspector-image-${platform}-${arch}.${platform === "macos" ? "dylib" : "dll"}.gz`;
 
 export const aotCompilerAssetName = (platform: Platform, arch: string): string =>
   `sk-aot-${platform}-${arch}${platform === "windows" ? ".exe" : ""}.gz`;
@@ -258,11 +251,6 @@ export async function fetchHost(options: FetchOptions): Promise<{ path: string; 
   if (entry.imageTemplate) {
     const t = entry.imageTemplate;
     await cacheAsset(release, t.file, t.size, t.sha256, imageTemplatePath({ exe: dest }, platform), log);
-  }
-  const inspector = inspectorContainerPath({ exe: dest, info: entry.info });
-  if (inspector && entry.inspector) {
-    const i = entry.inspector;
-    await cacheAsset(release, i.file, i.size, i.sha256, inspector, log);
   }
   writeFileSync(join(dirname(dest), "host.json"), JSON.stringify(entry.info, null, 2) + "\n");
   log(`cached ${workloadDir(options.variant, edition)} workload ${version} → ${dest}`);

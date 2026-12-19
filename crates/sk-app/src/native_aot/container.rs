@@ -8,7 +8,6 @@ pub(super) use macho::kernels;
 const PAGE: usize = 4096;
 /// The first of the image's sections: its header and tables. Code and the rest follow.
 pub(super) const APP_SECTION: &[u8] = b".skapp";
-pub(super) const INSPECTOR_SECTION: &[u8] = b".skins";
 
 #[cfg(any(windows, test))]
 #[derive(Debug, PartialEq, Eq)]
@@ -222,7 +221,7 @@ mod tests {
         let found = unsafe { mapped(good.as_ptr(), APP_SECTION) }.unwrap();
         assert_eq!(found.as_ptr(), good[0x1000..].as_ptr());
         assert_eq!(found.len(), 0x1000);
-        assert!(unsafe { mapped(good.as_ptr(), INSPECTOR_SECTION) }.is_none());
+        assert!(unsafe { mapped(good.as_ptr(), b".other") }.is_none());
         let long = module(0x2000, 0x2000);
         assert!(unsafe { mapped(long.as_ptr(), APP_SECTION) }.is_none());
     }

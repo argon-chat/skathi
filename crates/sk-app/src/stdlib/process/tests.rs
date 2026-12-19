@@ -86,7 +86,7 @@ mod probe {
                 0
             }
             "tree" => {
-                let grandchild = std::process::Command::new(std::env::current_exe().unwrap())
+                let grandchild = crate::stdlib::test_command(std::env::current_exe().unwrap())
                     .env("SK_PROCESS_PROBE", "sleep")
                     .stdout(std::process::Stdio::null())
                     .spawn()

@@ -398,19 +398,6 @@ declare function __sk_perf_visible(id: SkNodeId): string;
 declare var __sk_trace_callback_begin: ((callback: unknown) => number) | undefined;
 declare var __sk_trace_callback_end: ((token: number) => void) | undefined;
 
-/** Polls background discovery: `{ pending: true }` until a scan completes, then every attachable instance as JSON (`{ preferred, self, targets }`). Absent with `--features no-devtools`. */
-declare function __sk_devtools_targets(): SkJson;
-
-/** How THIS process was started as an inspector (`sk-app --devtools`); published by another process, so readers guard. */
-declare var __SK_DEVTOOLS_ARGS__:
-  | {
-      target: string | null;
-      window: number | null;
-      parent: number | null;
-      embedded: boolean;
-    }
-  | undefined;
-
 type SkPermissionState = "granted" | "denied" | "prompt" | "unsupported";
 type SkPermissionName =
   "microphone" | "camera" | "display-capture" | "notifications" | "clipboard-read" | "clipboard-write" | "geolocation";

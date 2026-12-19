@@ -87,7 +87,7 @@ export const hasExited = (child: ChildProcess) => child.exitCode !== null || chi
 function killPid(pid: number, image: string | null, why: string) {
   if (process.platform === "win32") {
     noteKill(pid, image, why);
-    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "pipe", windowsHide: true });
     return;
   }
   try {

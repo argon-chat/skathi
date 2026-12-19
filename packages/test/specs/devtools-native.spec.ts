@@ -1,59 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
-import { connect } from "node:net";
-import { createInterface } from "node:readline";
 import { launch } from "../src/index";
-import { readHandshake } from "../src/wire";
+import { session } from "./_devtools-session";
 
 const app = await launch({ app: "hello", label: "native-protocol", window: [820, 600] });
 afterAll(() => app.close());
 
-type Message = {
-  id?: number;
-  ok?: boolean;
-  data?: { proto?: number; entries?: { key: string; value: string }[]; text?: string };
-  event?: string;
-  phase?: string;
-  seq?: number;
-  selected?: boolean;
-  node?: { id: number };
-  changed?: { id: number; props?: Record<string, string> }[];
-};
-
-async function session(
-  run: (
-    send: (...requests: Record<string, unknown>[]) => void,
-    next: (match: (message: Message) => boolean) => Promise<Message>,
-  ) => Promise<void>,
-) {
-  const { port, token } = readHandshake(app.slotDir);
-  const socket = connect({ host: "127.0.0.1", port });
-  const lines = createInterface({ input: socket });
-  const iterator = lines[Symbol.asyncIterator]();
-  const saved: Message[] = [];
-  const send = (...requests: Record<string, unknown>[]) => {
-    socket.write(requests.map((r) => JSON.stringify({ token, ...r }) + "\n").join(""));
-  };
-  const next = async (match: (message: Message) => boolean) => {
-    const index = saved.findIndex(match);
-    if (index !== -1) return saved.splice(index, 1)[0]!;
-    for (;;) {
-      const row = await iterator.next();
-      if (row.done) throw new Error("DevTools closed before the expected reply");
-      const message: Message = JSON.parse(row.value);
-      if (match(message)) return message;
-      saved.push(message);
-    }
-  };
-  try {
-    await run(send, next);
-  } finally {
-    lines.close();
-    socket.destroy();
-  }
-}
-
 test("pipelined requests preserve ids and the order of anonymous replies", async () => {
-  await session(async (send, next) => {
+  await session(app.slotDir, async (send, next) => {
     send({ cmd: "text", selector: ".mark" }, { id: 18, cmd: "ping" }, { id: 19, cmd: "query" }, { cmd: "ping" });
     expect((await next((m) => m.id === 18)).data?.proto).toBe(2);
     expect((await next((m) => m.id === 19)).ok).toBe(false);
@@ -64,7 +17,7 @@ test("pipelined requests preserve ids and the order of anonymous replies", async
 
 test("tree subscription starts with a base and pushes the next attribute change", async () => {
   const node = (await app.query(".mark")).nodes[0]!.id;
-  await session(async (send, next) => {
+  await session(app.slotDir, async (send, next) => {
     send({ id: 1, sub: ["tree"], depth: 32 });
     expect((await next((m) => m.id === 1)).ok).toBe(true);
     const base = await next((m) => m.event === "tree");
@@ -80,7 +33,7 @@ test("tree subscription starts with a base and pushes the next attribute change"
 }, 15000);
 
 test("pick sends hover and chosen nodes and keeps status", async () => {
-  await session(async (send, next) => {
+  await session(app.slotDir, async (send, next) => {
     send({ id: 1, sub: ["pick"] });
     await next((m) => m.id === 1);
     await app.send("pick", { op: "start" });
@@ -128,7 +81,7 @@ test("console completes $0 and inherited names without reading getters", async (
 }, 15000);
 
 test("native storage observes the last write even when JS reads throw", async () => {
-  await session(async (send, next) => {
+  await session(app.slotDir, async (send, next) => {
     try {
       send(
         {

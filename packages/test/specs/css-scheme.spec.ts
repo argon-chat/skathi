@@ -106,7 +106,7 @@ const osReducesTransparency = (): boolean => {
     const out = execFileSync(
       "reg",
       ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "/v", "EnableTransparency"],
-      { encoding: "utf8" },
+      { windowsHide: true, encoding: "utf8" },
     );
     return /EnableTransparency\s+REG_DWORD\s+0x0\b/.test(out);
   } catch {

@@ -407,7 +407,7 @@ function helpers(): number[] {
         ],
         { encoding: "utf8", windowsHide: true },
       )
-    : spawnSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" });
+    : spawnSync("ps", ["-axo", "pid=,ppid=,command="], { windowsHide: true, encoding: "utf8" });
   if (result.status !== 0) throw new Error(result.stderr || "Cannot inspect isolate helpers");
   return result.stdout
     .trim()

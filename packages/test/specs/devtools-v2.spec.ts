@@ -6,13 +6,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EDITION_EXE, launch, SCREENSHOTS } from "../src/index";
 
+import { session } from "./_devtools-session";
+import type { InspectorState } from "./_native-inspector";
+
 const T = 40_000;
 
 const app = await launch({
   app: "hello",
   window: [820, 600],
   label: "dt2",
-  env: { SK_DEVTOOLS_RAISE: "off", SK_DEVTOOLS_UI: "native" },
+  env: { SK_DEVTOOLS_RAISE: "off" },
 });
 
 const strays: ChildProcess[] = [];
@@ -54,7 +57,7 @@ async function until<T>(what: string, probe: () => Promise<T>, ms = 15_000): Pro
 }
 
 function command(port: number, token: string, cmd: string, args: Record<string, unknown> = {}) {
-  return new Promise<any>((resolveReply, reject) => {
+  return new Promise<InspectorState>((resolveReply, reject) => {
     const socket = connect({ host: "127.0.0.1", port });
     let buffer = "";
     const timer = setTimeout(() => {
@@ -93,29 +96,25 @@ describe("the inspector is embedded in the executable", () => {
       // The repo's own exe rather than the staged copy `launch` made: this host is started by hand,
       // so nothing needs to be able to delete it mid-run.
       const child = spawn(EDITION_EXE, ["--devtools", "--target", app.slotDir], {
-        env: { ...process.env, SK_DIST: slot, SK_WINDOW: "700x520", SK_DEVTOOLS_RAISE: "off" },
-        stdio: "ignore",
+        windowsHide: true,
+        env: { ...process.env, SK_DIST: slot, SK_WINDOW_FOCUS: "never", SK_DEVTOOLS_RAISE: "off" },
+        stdio: ["ignore", "pipe", "pipe"],
         detached: false,
       });
+      child.stdout.resume();
+      child.stderr.resume();
       strays.push(child);
 
       const shake = await until("the embedded inspector's handshake", async () =>
         existsSync(join(slot, "devtools.json")) ? handshake(slot) : null,
       );
-      const tree = await until("the inspector's own tree", async () => {
-        const t = await command(shake.port, shake.token, "tree", { depth: 3 });
-        return t && t.children && t.children.length ? t : null;
+      const state = await until("the inspector to paint the app tree", async () => {
+        const ui = await command(shake.port, shake.token, "ui-state");
+        return ui.timing.treePaint && ui.rows.length ? ui : null;
       });
-
-      const flat = JSON.stringify(tree);
-      bunExpect(flat).toContain("titlebar");
-      bunExpect(flat).toContain("toolbar");
-
-      const attached = await until("the inspector to attach", async () => {
-        const q = await command(shake.port, shake.token, "query", { selector: ".what .slot" });
-        return q.count === 1 ? q : null;
-      });
-      bunExpect(attached.nodes[0].text).toBe(app.slotDir.split(/[\\/]/).pop());
+      bunExpect(state.pid).toBe(app.pid);
+      bunExpect(state.panel).toBe("Elements");
+      bunExpect(state.protocol).toBe(2);
     },
     T,
   );
@@ -127,7 +126,7 @@ describe("F12", () => {
     async () => {
       const before = await app.send("windows");
       bunExpect(before.inspectors).toEqual([]);
-      const mainWindow = before.windows.find((w: any) => w.kind === "main");
+      const mainWindow = before.windows.find((w: { kind: string }) => w.kind === "main");
       bunExpect(mainWindow).toBeDefined();
 
       // A REAL keystroke through gpui's own key path — the same one a person's F12 takes.
@@ -206,59 +205,34 @@ describe("F12", () => {
   );
 });
 
-describe("the push channel", () => {
+describe("NDJSON subscriptions", () => {
   test(
-    "a log line arrives on the socket with nobody polling",
+    "logs and perf samples arrive without polling",
     async () => {
-      const shake = handshake(app.slotDir);
-      const url = `ws://127.0.0.1:${shake.port}/?token=${encodeURIComponent(shake.token)}&since=0`;
-      const socket = new WebSocket(url);
-      const seen: any[] = [];
-      socket.onmessage = (event: MessageEvent) => seen.push(JSON.parse(String(event.data)));
-      try {
-        await until("the socket to open", async () => socket.readyState === 1);
-        // The handshake message names the protocol and the cursor it will stream from, so a client
-        // knows what it is attached to before anything happens.
-        const hello = await until("hello", async () => seen.find((m) => m.t === "hello"));
-        bunExpect(hello.pid).toBe(app.pid);
-        bunExpect(typeof hello.logCursor).toBe("number");
-
+      await session(app.slotDir, async (send, next) => {
+        send({ id: 1, sub: ["logs", "perf"], since: 0 });
+        bunExpect((await next((m) => m.id === 1)).data?.proto).toBe(2);
         const marker = `sk-push-${Date.now()}`;
         await app.eval(`console.log(${JSON.stringify(marker)})`);
-
-        const line = await until(
-          "the pushed log line",
-          async () =>
-            seen
-              .filter((m) => m.t === "logs")
-              .flatMap((m) => m.entries || [])
-              .find((e: any) => e.text.includes(marker)),
-          6000,
-        );
-        bunExpect(line.kind).toBe("log");
-
-        const perf = await until("a perf sample", async () => seen.find((m) => m.t === "perf"), 6000);
+        const logs = await next((m) => m.event === "logs" && !!m.entries?.some((e) => e.text === marker));
+        bunExpect(logs.entries?.find((e) => e.text === marker)?.kind).toBe("log");
+        const perf = await next((m) => m.event === "perf" && !!m.fps);
         bunExpect(perf.fps).toBeGreaterThan(0);
         bunExpect(perf.nodes).toBeGreaterThan(0);
-      } finally {
-        socket.close();
-      }
+      });
     },
     T,
   );
 
   test(
-    "a bad token is refused before the upgrade",
+    "a bad token cannot subscribe",
     async () => {
-      const shake = handshake(app.slotDir);
-      const socket = new WebSocket(`ws://127.0.0.1:${shake.port}/?token=nope`);
-      const closed = await new Promise<boolean>((r) => {
-        socket.onopen = () => r(false);
-        socket.onerror = () => r(true);
-        socket.onclose = () => r(true);
-        setTimeout(() => r(false), 4000);
+      await session(app.slotDir, async (send, next) => {
+        send({ id: 1, token: "nope", sub: ["logs"] });
+        const reply = await next((m) => m.id === 1);
+        bunExpect(reply.ok).toBe(false);
+        bunExpect(reply.error).toContain("token");
       });
-      bunExpect(closed).toBe(true);
     },
     T,
   );
@@ -272,7 +246,7 @@ describe("per-window addressing", () => {
         app: "popout",
         window: [620, 460],
         label: "dt2-popout",
-        env: { SK_DEVTOOLS_RAISE: "off", SK_DEVTOOLS_UI: "native" },
+        env: { SK_DEVTOOLS_RAISE: "off" },
       });
       try {
         const before = await two.send("windows");
@@ -284,8 +258,8 @@ describe("per-window addressing", () => {
           return w.windows.length === 2 ? w : null;
         });
 
-        const main = listed.windows.find((w: any) => w.kind === "main");
-        const pop = listed.windows.find((w: any) => w.kind === "popout");
+        const main = listed.windows.find((w: { kind: string }) => w.kind === "main");
+        const pop = listed.windows.find((w: { kind: string }) => w.kind === "popout");
         bunExpect(pop.owner).toBe(main.id);
         await two.send("key", { key: "F12", window: main.id });
         const inspector = await until("one inspector", async () => (await two.send("windows")).inspectors[0]);
@@ -409,11 +383,11 @@ describe("what the inspector found in the framework", () => {
       bunExpect(line.text).toBe(`badge ${marker} x/42`);
       bunExpect(line.text).not.toContain("%c");
       bunExpect(line.text).not.toContain("00BCD4");
-      const styles = (line as any).styles;
+      const styles = line.styles!;
       bunExpect(Array.isArray(styles)).toBe(true);
-      bunExpect(styles[0].at).toBe(0);
-      bunExpect(styles[0].css).toContain("00BCD4");
-      bunExpect(styles[1].at).toBe(5);
+      bunExpect(styles[0]!.at).toBe(0);
+      bunExpect(styles[0]!.css).toContain("00BCD4");
+      bunExpect(styles[1]!.at).toBe(5);
 
       // `%%` is a literal percent — but ONLY when the formatter runs at all, which the Console
       // Standard says happens for a call with MORE THAN ONE argument.
@@ -476,7 +450,7 @@ describe("the new commands", () => {
       const key = `sk.spec.${Date.now()}`;
       await app.send("storage", { area: "local", op: "set", key, value: "written by the panel" });
       const listed = await app.send("storage", { area: "local", op: "list" });
-      bunExpect(listed.entries.some((e: any) => e.key === key)).toBe(true);
+      bunExpect(listed.entries.some((e: { key: string }) => e.key === key)).toBe(true);
 
       // It went through the app's OWN JS, so the app sees it too — which is the whole reason the
       // command is an `eval` rather than a read of the disk.
@@ -518,7 +492,7 @@ describe("the new commands", () => {
         "the failed fetch",
         async () => {
           const net = await app.send("net", { since: 0 });
-          return net.entries.find((e: any) => e.url.includes("/spec"));
+          return net.entries.find((e: { url: string }) => e.url.includes("/spec"));
         },
         10_000,
       );
@@ -531,7 +505,7 @@ describe("the new commands", () => {
   );
 
   test(
-    "`windows` names every window and every inspector",
+    "`windows` lists the app windows and the open inspector",
     async () => {
       const w = await app.send("windows");
       bunExpect(w.pid).toBe(app.pid);

@@ -19,6 +19,7 @@ export function seedTimeline(dir: string, remote: string, env: Record<string, st
   let file = 0;
   const run = (args: string[], extra: Record<string, string> = {}) => {
     const r = spawnSync("git", args, {
+      windowsHide: true,
       cwd: dir,
       encoding: "utf8",
       env: { ...process.env, ...env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", ...extra },
@@ -88,7 +89,7 @@ export function seedTimeline(dir: string, remote: string, env: Record<string, st
   run(["switch", "-q", "main"]);
   commit(4, "Show the sync state in the status bar");
 
-  spawnSync("git", ["init", "-q", "--bare", remote], { env: { ...process.env, ...env } });
+  spawnSync("git", ["init", "-q", "--bare", remote], { windowsHide: true, env: { ...process.env, ...env } });
   run(["remote", "add", "origin", remote]);
   run(["push", "-q", "origin", "main~1:refs/heads/main", "feature/themes", "release/0.3"]);
   run(["fetch", "-q", "origin"]);

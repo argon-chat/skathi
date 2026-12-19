@@ -37,13 +37,8 @@ export const featureExeDir = (features: string[], noDefaultFeatures = false) =>
   );
 
 /** The sources whose mtime decides whether a staged exe is still the truth. */
-const SOURCE_ROOTS = [join(REPO, "crates"), join(REPO, "apps", "devtools"), join(REPO, "packages", "runtime", "src")];
-const SOURCE_FILES = [
-  join(REPO, "Cargo.toml"),
-  join(REPO, "packages", "cli", "prod.ts"),
-  join(REPO, "packages", "cli", "build.ts"),
-  join(REPO, "packages", "cli", "tailwind.ts"),
-];
+const SOURCE_ROOTS = [join(REPO, "crates"), join(REPO, "packages", "runtime", "src")];
+const SOURCE_FILES = [join(REPO, "Cargo.toml")];
 const WATCHED = /\.(rs|toml|ts|vue|js|json)$/;
 
 function newest(dir: string, out = 0): number {
@@ -97,7 +92,7 @@ const CARGO_TIMEOUT_MS = 30 * 60_000;
 function run(cmd: string, args: string[], log: (l: string) => void) {
   if (cmd === "cargo") cmd = cargoCommand();
   log(`[sk-test] ${cmd} ${args.join(" ")}`);
-  const out = spawnSync(cmd, args, { cwd: REPO, encoding: "utf8", timeout: CARGO_TIMEOUT_MS });
+  const out = spawnSync(cmd, args, { windowsHide: true, cwd: REPO, encoding: "utf8", timeout: CARGO_TIMEOUT_MS });
   if (out.error) {
     const timedOut = (out.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
     throw new Error(

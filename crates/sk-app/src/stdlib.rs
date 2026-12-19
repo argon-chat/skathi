@@ -315,3 +315,15 @@ unsafe fn not_in_worker(g: *mut c_void, std: u64, key: &str, shown: &str) {
         sk_runtime::redjs::glue::rjs_atom_free(g, name);
     }
 }
+
+#[cfg(test)]
+fn test_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(sk_windows::raw::CREATE_NO_WINDOW);
+    }
+    command.stdin(std::process::Stdio::null());
+    command
+}

@@ -2,7 +2,7 @@
 //!
 //! One place, because the dev transport (`crate::dev`, dev builds only: `manifest.json`,
 //! `changes.json`, module scripts), the devtools listener (`crate::devtools`: publishes
-//! `devtools.json`, scans its siblings) and the embedded inspector (`--target`) must agree on it.
+//! `devtools.json`) and the embedded inspector (`--target`) must agree on it.
 //!
 //! A packaged exe has no `dist/`, but its devtools port must be discoverable, so its slot is
 //!
@@ -25,18 +25,6 @@ static HOST_SLOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 pub(crate) fn init(host: &sk_desktop::args::HostFlags) {
     if let Some(dir) = host.sk_dist.as_deref().filter(|d| !d.is_empty()) {
         let _ = HOST_SLOT.set(PathBuf::from(dir));
-    }
-    #[cfg(sk_devtools)]
-    if host.devtools
-        && HOST_SLOT.get().is_none()
-        && std::env::var_os("SK_DIST").is_none_or(|v| v.is_empty())
-    {
-        let dir = std::env::temp_dir()
-            .join("skathi")
-            .join("devtools")
-            .join(std::process::id().to_string());
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = HOST_SLOT.set(dir);
     }
 }
 
@@ -90,17 +78,14 @@ pub(crate) fn tidy_tests(from: &Path) {
     }
 }
 
-#[cfg_attr(not(sk_devtools), allow(dead_code))]
-pub fn apps_root() -> PathBuf {
-    std::env::temp_dir().join("skathi").join("apps")
-}
-
 #[cfg(feature = "prod")]
 #[cfg_attr(not(sk_devtools), allow(dead_code))]
 fn prod_dir() -> &'static PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = apps_root()
+        let dir = std::env::temp_dir()
+            .join("skathi")
+            .join("apps")
             .join(crate::payload::slot_name())
             .join(std::process::id().to_string());
         if let Err(e) = std::fs::create_dir_all(&dir) {

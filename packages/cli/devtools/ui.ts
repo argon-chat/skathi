@@ -2,12 +2,10 @@
 /**
  * Opens the Skathi inspector on a running app, from a shell.
  *
- *   bun devtools/ui.ts [--target <slot|app>] [--window WxH] [--wait]
+ *   bun devtools/ui.ts [--target <slot|app>] [--window ID] [--wait]
  *
  * Turns a friendly `--target` into `sk-app.exe --devtools --target <absolute slot>`, which is what
- * F12 spawns. The inspector's sources do not hot-reload: the bundle in the executable is the
- * inspector (`cargo build -p sk-app` rebuilds it; `SK_DEVTOOLS_BUNDLE=<app.prod.js>` skips the bun
- * invocation). If the target is running, the handshake is validated here, so a typo is a message.
+ * F12 spawns. Validate the handshake here so a typo is a message.
  */
 
 import { spawn } from "node:child_process";
@@ -32,7 +30,7 @@ options
                     beside packages/cli (dist, dist-shadcn, …), or an
                     app name (hello -> dist, shadcn -> dist-shadcn).
                     Default: dist
-  --window WxH      the inspector's window size (default: its sk.config.json)
+  --window ID       the app window to inspect (see sk ctl windows)
   --wait            stay in the foreground and forward the host's output
   --exe <path>      a different sk-app.exe
 `;
@@ -97,18 +95,23 @@ if (!existsSync(exe)) {
 const env: Record<string, string> = { ...(process.env as Record<string, string>) };
 // SK_DIST names the slot a host serves; an inspector gets a private slot under %TEMP%, so an
 // inherited SK_DIST would put its handshake on top of some app's: drop it.
-delete env.SK_DEVTOOLS_TARGET;
-if (typeof flags.window === "string" && flags.window) env.SK_WINDOW = flags.window;
+delete env.SK_DIST;
 
 const args = ["--devtools", "--target", targetSlot];
+if (typeof flags.window === "string" && flags.window) args.push("--window", flags.window);
 console.log(`[devtools:ui] ${exe} ${args.join(" ")}`);
 const child = spawn(exe, args, {
   env,
-  stdio: flags.wait ? "inherit" : "ignore",
-  detached: !flags.wait,
+  windowsHide: true,
+  stdio: flags.wait ? ["ignore", "pipe", "pipe"] : "ignore",
+  detached: !flags.wait && process.platform !== "win32",
 });
 if (flags.wait) {
-  child.on("exit", (code) => process.exit(code ?? 0));
+  child.stdout?.pipe(process.stdout);
+  child.stderr?.pipe(process.stderr);
+  child.on("close", (code) => {
+    process.exitCode = code ?? 1;
+  });
 } else {
   child.unref();
   console.log(`[devtools:ui] pid ${child.pid} — it keeps running after this script exits`);

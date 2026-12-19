@@ -1,5 +1,4 @@
-// Native AOT images as PE sections, written without a linker. `sk build --aot` appends the app's image (and, with
-// devtools, the inspector's) to a copy of the workload's empty `skimage.dll` beside the exe, or with
+// `sk build --aot` appends the app's image to a copy of the workload's empty `skimage.dll`, or with
 // "publishSingleFile" to the exe itself. The image stays uncompressed and keeps one contiguous, page-aligned range
 // in the file and in memory: the Windows loader maps the exe's sections, or the container's when the host loads it
 // with LoadLibraryExW, and the engine runs the image where it lies (crates/sk-app/src/native_aot/container.rs).
@@ -21,7 +20,6 @@ export interface ImageSectionNames {
 }
 /** The host finds an image by its first section's name. */
 export const APP_SECTIONS: ImageSectionNames = { header: ".skapp", code: ".skappx", data: ".skappd" };
-export const INSPECTOR_SECTIONS: ImageSectionNames = { header: ".skins", code: ".skinsx", data: ".skinsd" };
 const KERNEL_SECTION = ".skf32";
 
 /** The empty container a workload carries beside its host. */
@@ -31,8 +29,8 @@ const libraryExtension = (platform: Platform) =>
   platform === "windows" ? "dll" : platform === "macos" ? "dylib" : "so";
 
 /** A container's file name beside the app: the platform's shared-library form. */
-export function containerName(kind: "app" | "inspector", platform: Platform): string {
-  return `${kind}.image.${libraryExtension(platform)}`;
+export function containerName(platform: Platform): string {
+  return `app.image.${libraryExtension(platform)}`;
 }
 
 /**

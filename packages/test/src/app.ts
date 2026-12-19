@@ -6,8 +6,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
-  closeSync,
+  appendFileSync,
+  writeFileSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -69,7 +69,14 @@ export interface LaunchOptions {
   args?: string[];
 }
 
-export type LogEntry = { seq: number; at: number; kind: string; text: string };
+export type LogEntry = {
+  seq: number;
+  at: number;
+  kind: string;
+  text: string;
+  source?: string;
+  styles?: { at: number; css: string }[] | null;
+};
 export type Bounds = { x: number; y: number; w: number; h: number };
 export type NodeInfo = {
   id: number;
@@ -163,7 +170,6 @@ export class SkApp {
     readonly hostLog: string,
     readonly timeout: number,
     private readonly keepAlive: boolean,
-    private readonly logFd: number,
     readonly startedAt: number,
   ) {
     this.locatorDefaults = { timeout };
@@ -440,9 +446,6 @@ export class SkApp {
         killTree(this.child);
       } catch {}
     }
-    try {
-      closeSync(this.logFd);
-    } catch {}
     if (!this.keepAlive) {
       // Leaving it behind would grow without bound across runs.
       try {
@@ -585,7 +588,7 @@ export async function launch(options: LaunchOptions): Promise<SkApp> {
   const logsDir = join(WORK_DIR, "logs");
   mkdirSync(logsDir, { recursive: true });
   const hostLog = join(logsDir, `${label}-${process.pid}-${Date.now()}.log`);
-  const logFd = openSync(hostLog, "w");
+  writeFileSync(hostLog, "");
 
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
@@ -622,17 +625,21 @@ export async function launch(options: LaunchOptions): Promise<SkApp> {
   log(`[sk-test] ${label}: launching ${exe} on ${slotDir || "its own %TEMP% slot"}`);
   const startedAt = Date.now();
   const args = options.args ?? [];
-  if (options.inspector) env.SK_DEVTOOLS_UI = "native";
   const child = spawn(exe, options.inspector ? ["--devtools", "--target", options.inspector.slotDir, ...args] : args, {
+    windowsHide: true,
     cwd: REPO,
-    detached: true,
-    stdio: ["ignore", logFd, logFd],
+    detached: process.platform !== "win32",
+    stdio: ["ignore", "pipe", "pipe"],
     env,
   });
+  // Bun needs pipes, even for file logging, to set CREATE_NO_WINDOW on Windows.
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on("data", (chunk: Buffer) => appendFileSync(hostLog, chunk));
+    if (options.keepAlive && "unref" in stream && typeof stream.unref === "function") stream.unref();
+  }
   child.unref();
   const pid = child.pid;
   if (!pid) {
-    closeSync(logFd);
     throw new Error(`could not start ${exe}`);
   }
 
@@ -653,7 +660,6 @@ export async function launch(options: LaunchOptions): Promise<SkApp> {
   const fail = (why: string) => {
     try {
       killTree(child);
-      closeSync(logFd);
     } catch {}
     return new Error(
       `${label}: ${why}\n${hostLogTail(hostLog)}\n  exe:      ${exe}\n  dist:     ${slotDir}\n  host log: ${hostLog}`,
@@ -703,7 +709,6 @@ export async function launch(options: LaunchOptions): Promise<SkApp> {
     hostLog,
     timeout,
     options.keepAlive ?? false,
-    logFd,
     startedAt,
   );
   live.add(app);

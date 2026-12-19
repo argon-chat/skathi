@@ -148,6 +148,7 @@ function devBuild(blobs: string, ext: string) {
   const dist = join(WORK_DIR, "gpu-shader", `${blobs}-${process.pid}`);
   dirs.push(dist);
   const built = spawnSync("bun", ["--no-install", "build.ts", ENTRY, dist], {
+    windowsHide: true,
     cwd: join(REPO, "packages", "cli"),
     env: { ...process.env, SK_SHADER_BLOBS: blobs },
     encoding: "utf8",

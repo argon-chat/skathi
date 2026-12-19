@@ -31,7 +31,6 @@ import {
   hostEdition,
   hostInfo,
   type HostInfo,
-  inspectorContainerPath,
   PKG_DIR,
   REPO_ROOT,
   CLI_VERSION,
@@ -148,16 +147,11 @@ async function resolveWorkload(options: DevHostOptions): Promise<DevWorkload> {
 
 /** The host inside a dev `.app`, so TCC finds the app's usage descriptions; the bare host when that cannot be written. */
 function macDevApp(config: AppConfig, exe: string, managed: boolean): string {
-  let inspector: string | null = null;
-  try {
-    inspector = inspectorContainerPath({ exe, info: hostInfo(exe) });
-  } catch {}
   try {
     return devBundle({
       config,
       host: exe,
       managed,
-      frameworks: inspector ? [inspector] : [],
       codesign: Bun.which("codesign"),
       log: (line) => console.error(line),
     }).exe;

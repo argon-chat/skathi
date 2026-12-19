@@ -6,8 +6,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-include = ["src/**/*", "tests/appkit_quit.rs", "tests/isolate_host.rs", "build.rs", "build_native_inspector.rs", "devtools/app.prod.js", "devtools/window.json"]
-# Compiles `apps/devtools` into the executable and emits `cfg(sk_devtools)`.
+include = ["src/**/*", "tests/appkit_quit.rs", "tests/isolate_host.rs", "build.rs"]
 build = "build.rs"
 
 [[test]]
@@ -23,7 +22,6 @@ harness = false
 c_api = []
 battery = ["sk-runtime/battery"]
 native-aot = ["sk-runtime/native-aot"]
-native-inspector = ["native-aot"]
 # With `prod`: the aot-nojit workloads on Windows x64 and macOS arm64. The engine has no JIT, so the
 # host runs only apps with a native image (redjs `no-jit` needs REDJS_NO_JIT_DIR).
 no-jit = ["native-aot", "sk-runtime/no-jit"]
@@ -257,11 +255,7 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [build-dependencies]
-serde_json = "1"
-hex = "0.4"
-sha2 = "0.11.2"
 embed-resource = "=3.0.12"
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.13.0", default-features = false, features = ["font-kit"] }

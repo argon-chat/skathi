@@ -9,10 +9,12 @@ export async function withFirstFrame(
   check: (pid: number) => void | Promise<void>,
 ) {
   const child = spawn(exe, [], {
+    windowsHide: true,
     env: { ...env, SK_PERF: "1", SK_OWNER_PID: String(process.pid), SK_WINDOW_FOCUS: "never" },
-    detached: true,
-    stdio: ["ignore", "ignore", "pipe"],
+    detached: process.platform !== "win32",
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  child.stdout.resume();
   let log = "";
   const deadline = Date.now() + 20_000;
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {

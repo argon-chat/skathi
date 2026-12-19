@@ -158,7 +158,7 @@ fn dir_link(kind: DirLink, target: &Path, at: &Path) -> bool {
         DirLink::Symlink => link(target, at),
         #[cfg(windows)]
         DirLink::Junction => {
-            let out = std::process::Command::new("cmd")
+            let out = crate::stdlib::test_command("cmd")
                 .args(["/C", "mklink", "/J"])
                 .arg(at.to_string_lossy().replace('/', "\\"))
                 .arg(target.to_string_lossy().replace('/', "\\"))

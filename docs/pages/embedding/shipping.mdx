@@ -144,9 +144,9 @@ Add `no-wasm` to your `skathi` features for that archive. It implies `no-jit` an
 
 ### Include the inspector
 
-Use `native-inspector` in place of `no-devtools`. In the Skathi checkout, run `bun scripts/aot/prepare-inspector.ts --out target/inspector --cache target/aot-cache --table tools/sk-aot/.cache/table --container <template>`, using `skimage.dll` on Windows or `libskimage.dylib` on macOS. Set `SK_DEVTOOLS_BUNDLE` and `SK_DEVTOOLS_NATIVE_MANIFEST` to the `bundle` and `manifest` paths in `target/inspector/build.json`. Set `SK_DEVTOOLS_NATIVE_IMAGE_CONTAINER` to `inspector.image.dll` or `inspector.image.dylib` before rebuilding.
+Leave `no-devtools` out of the Cargo features and set `"publishDevtools": true` in the app configuration. The inspector runs from your own executable, including in an AOT build without the JIT. Only the app and its compiled scripts need image containers.
 
-Keep the inspector library beside the build executable for `sk publish --payload-only` and set `"publishDevtools": true` in the app configuration. When you package a `.app`, put the inspector library in `Contents/Frameworks` and sign it with the application image. A bare executable loads the inspector library from beside itself. To open devtools with F12, point `Builder::inspector_exe` to the executable and delegate its leading `--devtools` flag to `skathi::run_exe()`.
+For F12, set `Builder::inspector_exe` to the current executable and pass a leading `--devtools` to `skathi::run_exe()`, as in [Dev loop and devtools](/embedding/dev-loop/#devtools). The .NET host forwards the flag for you.
 
 ## Startup graphics memory on macOS
 

@@ -324,7 +324,7 @@ fn snapshot(rt: &JsRuntime, threads: Option<usize>) -> (usize, i64) {
 #[test]
 fn exit_with_live_realms() {
     if std::env::var_os("SK_TEST_LIVE_REALM").is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let status = crate::stdlib::test_command(std::env::current_exe().unwrap())
             .args([
                 std::thread::current().name().unwrap(),
                 "--exact",
@@ -398,7 +398,7 @@ fn run_thousand(rt: &JsRuntime, kind: &str) {
 fn agent_lifetimes(kind: &str, setup: impl FnOnce()) {
     if std::env::var("SKATHI_CHURN_GUEST").as_deref() != Ok(kind) {
         let test = std::thread::current();
-        let mut guest = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut guest = crate::stdlib::test_command(std::env::current_exe().unwrap());
         // Let the idle sweep discard all free blocks instead of caching up to 4 MiB.
         #[cfg(target_os = "linux")]
         if kind == "realm" {

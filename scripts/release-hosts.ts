@@ -1,15 +1,12 @@
 // The hosts a skathi release carries (.github/workflows/release.yml; read by packages/cli/cli/host-fetch.ts).
 //
-//   bun scripts/release-hosts.ts --out <dir> [--edition <name>] [--variant <name>]... [--native-inspector <build.json>]
+//   bun scripts/release-hosts.ts --out <dir> [--edition <name>] [--variant <name>]... [--native-aot <toolchain-dir>]
 //       [--no-jit <dir>]
 //     on each OS: cargo-build each variant of the edition (default: desktop; every published variant and the dev host),
 //     gzip it into <dir> and describe it in <dir>/hosts-<platform>-<arch>-<edition>.json. The prod hosts link only the
-//     root ICU locale; the full ICU data they leave out goes beside them, gzipped, for `sk build` to ship as icu.skpk. With --native-inspector (the
-//     build.json of scripts/aot/prepare-inspector.ts), every host carries the native AOT loader (an app
-//     built with --aot runs from its image), every host with devtools runs the inspector's native image
-//     from its companion library, and the sk-aot that compiled it is published beside them
-//     (<dir>/aot-<platform>-<arch>.json). A host with the loader comes with the empty container
-//     `sk build` writes an app's image into (crates/sk-image), and the inspector's container is made from it.
+//     root ICU locale. The full ICU data goes beside them, gzipped, for `sk build` to ship as icu.skpk.
+//     --native-aot takes the directory containing sk-aot and its builtin table. It ships the
+//     matching compiler and the empty image container for `sk build --aot` with the hosts.
 //     With --no-jit too (the directory of scripts/aot/no-jit.ts --out), the aot-nojit workload is built.
 //     Link maps for Windows and macOS AOT hosts enforce exclusion of the image compiler and of the
 //     entry points in the JIT and WebAssembly inventories for the no-JIT workload.
@@ -24,7 +21,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   DESKTOP,
@@ -36,14 +33,13 @@ import {
   platformVariants,
 } from "../packages/cli/cli/config";
 import { inventoryPath, REMOVED, TRIMMABLE, type Inventory } from "./aot/no-jit";
-import { writeInspectorContainer } from "./aot/inspector-container";
+import { loadPin, verifyCompilerInfo, verifyEngine, verifyTable } from "./aot/toolchain";
 import { compilerInfo, compilerMismatch } from "../packages/cli/aot/native";
 import {
   aotCompilerAssetName,
   hostAssetName,
   icuAssetName,
   imageTemplateAssetName,
-  inspectorAssetName,
   MANIFEST_NAME,
   sha256,
   type AotCompilerEntry,
@@ -59,10 +55,8 @@ import {
   hostInfo,
   icuDataPath,
   imageTemplatePath,
-  inspectorContainerPath,
   workloadDir,
 } from "../packages/cli/cli/host";
-import { containerName } from "../packages/cli/cli/image-sections";
 import { currentPlatform } from "../packages/cli/cli/platform";
 import { capiHeaders, engineArchive, packageEngine } from "./build-capi";
 
@@ -75,7 +69,7 @@ const { values } = parseArgs({
     edition: { type: "string" },
     merge: { type: "string" },
     variant: { type: "string", multiple: true },
-    "native-inspector": { type: "string" },
+    "native-aot": { type: "string" },
     "no-jit": { type: "string" },
     "check-tag": { type: "string" },
     "check-no-interpreter": { type: "string" },
@@ -117,7 +111,7 @@ if (values.merge) {
   const hosts = parts.flatMap((n) => JSON.parse(readFileSync(join(dir, n), "utf8")) as HostManifestEntry[]);
   const aotParts = readdirSync(dir).filter((n) => /^aot-.+\.json$/.test(n));
   const aot = aotParts.flatMap((n) => JSON.parse(readFileSync(join(dir, n), "utf8")) as AotCompilerEntry[]);
-  const beside = hosts.flatMap((h) => [h.icu, h.imageTemplate, h.inspector].filter((a) => a !== undefined));
+  const beside = hosts.flatMap((h) => [h.icu, h.imageTemplate].filter((a) => a !== undefined));
   for (const { file } of [...hosts, ...beside, ...aot]) {
     if (!existsSync(join(dir, file))) throw new Error(`${file} is listed but missing from ${dir}`);
   }
@@ -158,57 +152,36 @@ const out = resolve(values.out);
 mkdirSync(out, { recursive: true });
 const edition = values.edition ?? DESKTOP;
 if (!isEdition(edition)) throw new Error(`--edition: ${edition} is not an edition — ${EDITIONS.join(", ")}`);
-if (
-  edition !== DESKTOP &&
-  (values["native-inspector"] || values["no-jit"] || values.variant?.some((v) => noJitVariant(v)))
-) {
+if (edition !== DESKTOP && (values["native-aot"] || values["no-jit"] || values.variant?.some((v) => noJitVariant(v)))) {
   throw new Error(
-    `the ${edition} hosts are built without the native AOT loader: drop --native-inspector, --no-jit and the aot-nojit variants`,
+    `the ${edition} hosts are built without the native AOT loader: drop --native-aot, --no-jit and the aot-nojit variants`,
   );
 }
 const platform = currentPlatform();
 const arch = process.arch;
-// The receipt prepare-inspector.ts writes. Its paths go to every build, so redjs and the devtools
-// bundle are not rebuilt between variants; only the hosts with devtools take the feature.
-interface InspectorReceipt {
-  schema: string;
-  stage: string;
-  manifest: string;
-  bundle: string;
-  table: string;
-  compiler: string;
+async function toolchain(dir: string) {
+  const path = resolve(dir, platform === "windows" ? "sk-aot.exe" : "sk-aot");
+  const table = resolve(dir, "table");
+  const pin = loadPin();
+  verifyEngine(ROOT, pin);
+  await verifyTable(table, ROOT, pin);
+  const info = await compilerInfo(path);
+  verifyCompilerInfo({ ...info }, pin);
+  return { path, table, info };
 }
-let inspector: InspectorReceipt | null = null;
-if (values["native-inspector"]) {
-  inspector = JSON.parse(readFileSync(resolve(values["native-inspector"]), "utf8")) as InspectorReceipt;
-  if (inspector.schema !== "skathi.embedded-native-inspector" || inspector.stage !== "native-image") {
-    throw new Error(`${values["native-inspector"]} is not a native inspector receipt from prepare-inspector.ts`);
-  }
-}
-const inspectorEnv: Record<string, string> = inspector
-  ? {
-      REDJS_AOT_BUILTIN_TABLE_DIR: inspector.table,
-      SK_DEVTOOLS_BUNDLE: inspector.bundle,
-      SK_DEVTOOLS_NATIVE_MANIFEST: inspector.manifest,
-      SK_DEVTOOLS_NATIVE_IMAGE_DLL: "",
-      SK_DEVTOOLS_NATIVE_IMAGE_CONTAINER: containerName("inspector", platform),
-    }
-  : {};
 
-// Every host must load what this sk-aot makes: `sk build --aot` downloads it to match them.
-const aotCompiler = inspector ? { path: inspector.compiler, info: await compilerInfo(inspector.compiler) } : null;
-
+const aotCompiler = values["native-aot"] ? await toolchain(values["native-aot"]) : null;
 const noJit = values["no-jit"] ? resolve(values["no-jit"]) : null;
 const variants = values.variant ?? [
-  ...platformVariants(platform).filter((v) => !noJitVariant(v) || (inspector && noJit)),
+  ...platformVariants(platform).filter((v) => !noJitVariant(v) || (aotCompiler && noJit)),
   DEV_HOST,
 ];
-if (variants.some(noJitVariant) && !(inspector && noJit)) {
-  throw new Error("the no-JIT workloads need --native-inspector and --no-jit <dir>");
+if ((noJit && !aotCompiler) || (variants.some(noJitVariant) && !noJit)) {
+  throw new Error("the no-JIT workloads need --native-aot and --no-jit <dir>");
 }
 
 const maps =
-  platform === "windows" || (platform === "macos" && inspector) ? mkdtempSync(join(tmpdir(), "sk-host-maps-")) : null;
+  platform === "windows" || (platform === "macos" && aotCompiler) ? mkdtempSync(join(tmpdir(), "sk-host-maps-")) : null;
 const exportsOf = new Map<string, string[]>();
 function checkLink(
   variant: string,
@@ -295,23 +268,16 @@ function besideAsset(file: string, bytes: Uint8Array): { file: string; sha256: s
   return { file, sha256: digest, size: bytes.length };
 }
 
-function inspectorImage(receipt: InspectorReceipt): string {
-  const manifest = JSON.parse(readFileSync(receipt.manifest, "utf8")) as { image?: unknown };
-  if (typeof manifest.image !== "string") throw new Error(`${receipt.manifest} names no image`);
-  return join(dirname(receipt.manifest), manifest.image);
-}
-
 const entries: HostManifestEntry[] = [];
 for (const variant of variants) {
-  const devtools = variant === "standard" || variant === DEV_HOST || variant === NO_JIT_DEVTOOLS_VARIANT;
   const map = maps && join(maps, `${variant}.map`);
   const { exe, ms } = cargoBuildHost(variant, console.log, {
     env: {
-      ...inspectorEnv,
+      ...(aotCompiler ? { REDJS_AOT_BUILTIN_TABLE_DIR: aotCompiler.table } : {}),
       ...(noJitVariant(variant) && noJit ? { REDJS_NO_JIT_DIR: noJit } : {}),
       ...(map ? { SK_HOST_LINK_MAP: map } : {}),
     },
-    features: inspector ? (devtools ? ["native-aot", "native-inspector"] : ["native-aot"]) : [],
+    features: aotCompiler ? ["native-aot"] : [],
     edition,
   });
   const info = hostInfo(exe);
@@ -320,7 +286,14 @@ for (const variant of variants) {
   if (map && platform === "windows")
     exportsOf.set(
       variant,
-      checkLink(variant, exe, map, false, !!inspector, noJitVariant(variant) ? exportsOf.get(counterpart) : undefined),
+      checkLink(
+        variant,
+        exe,
+        map,
+        false,
+        !!aotCompiler,
+        noJitVariant(variant) ? exportsOf.get(counterpart) : undefined,
+      ),
     );
   const problem = checkHost(exe, info, variant, false, edition);
   if (problem) throw new Error(problem);
@@ -340,16 +313,6 @@ for (const variant of variants) {
   if (info.aot) {
     const template = new Uint8Array(readFileSync(imageTemplatePath({ exe })));
     entry.imageTemplate = besideAsset(imageTemplateAssetName(platform, arch), template);
-  }
-  const container = inspectorContainerPath({ exe, info });
-  if (container) {
-    if (!inspector) throw new Error(`${exe} runs its inspector from ${container}, but no --native-inspector was given`);
-    const containerBytes = writeInspectorContainer(
-      container,
-      new Uint8Array(readFileSync(imageTemplatePath({ exe }))),
-      new Uint8Array(readFileSync(inspectorImage(inspector))),
-    );
-    entry.inspector = besideAsset(inspectorAssetName(platform, arch), containerBytes);
   }
   entries.push(entry);
   console.log(`[release] ${file}: ${(bytes.length / 1048576).toFixed(1)} MB, cargo ${(ms / 1000).toFixed(0)} s`);

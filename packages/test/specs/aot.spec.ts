@@ -672,6 +672,8 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
       bunExpect(built.native!.container).toBe(WINDOWS ? null : join(imageDirectory(exe), "app.image.dylib"));
       async function runKernels(engine: "auto" | "jit", executable = exe) {
         const child = Bun.spawn([executable], {
+          windowsHide: true,
+          stdin: "ignore",
           env: {
             ...process.env,
             SK_OWNER_PID: String(process.pid),

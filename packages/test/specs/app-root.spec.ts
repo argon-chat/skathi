@@ -16,7 +16,7 @@ const vue: { version: string } = JSON.parse(
   readFileSync(resolve(import.meta.dir, "../../../node_modules/vue/package.json"), "utf8"),
 );
 writeFileSync(join(root, "package.json"), JSON.stringify({ private: true, dependencies: { vue: vue.version } }));
-const install = spawnSync(process.execPath, ["install"], { cwd: root, encoding: "utf8" });
+const install = spawnSync(process.execPath, ["install"], { windowsHide: true, cwd: root, encoding: "utf8" });
 if (install.status !== 0) throw new Error(`bun install vue failed:\n${install.stderr}`);
 const dir = join(root, "app");
 create(dir, { name: "app-root", template: "minimal", platforms: ["windows"] });

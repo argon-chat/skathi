@@ -49,11 +49,14 @@ describe.each(["dom", "native"] as const)("the Svelte template (%s renderer)", (
     async () => {
       // The host reads its slot's copy of the dist, as `sk dev`'s host reads the watcher's.
       const proc = Bun.spawn(["bun", "--no-install", "build.ts", join(REPO, entry), app.slotDir, "--watch"], {
+        windowsHide: true,
+        stdin: "ignore",
         cwd: join(REPO, "packages/cli"),
         stdout: "pipe",
-        stderr: "ignore",
+        stderr: "pipe",
         env: { ...process.env, SK_OWNER_PID: String(process.pid) },
       });
+      void new Response(proc.stderr).text();
       watcher = proc;
       const reader = proc.stdout.getReader();
       let seen = "";

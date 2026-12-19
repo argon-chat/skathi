@@ -56,10 +56,6 @@ function hostFor(variant: string) {
   const exe = join(scratch, "hosts", variant, "sk-app");
   unpack(entry, exe);
   unpack(entry.imageTemplate, imageTemplatePath({ exe }));
-  if (entry.inspector) {
-    assert.equal(entry.info.aot?.inspectorContainer, "inspector.image.dylib");
-    unpack(entry.inspector, join(dirname(exe), "inspector.image.dylib"));
-  }
   return exe;
 }
 
@@ -201,15 +197,18 @@ async function smokeInspector(exe: string): Promise<void> {
     SK_DIST: slot,
     SK_DATA_DIR: join(slot, "data"),
     SK_DEVTOOLS: "1",
-    SK_DEVTOOLS_ENGINE: "auto",
     SK_DEVTOOLS_RAISE: "off",
   };
-  delete env.SK_DEVTOOLS_NATIVE_IMAGE;
-  delete env.SK_DEVTOOLS_TARGET;
   const fd = openSync(log, "w");
   let child;
   try {
-    child = Bun.spawn([exe, "--devtools"], { cwd: sdk, env, stdin: "ignore", stdout: fd, stderr: fd });
+    child = Bun.spawn([exe, "--devtools", "--target", join(slot, "target")], {
+      cwd: sdk,
+      env,
+      stdin: "ignore",
+      stdout: fd,
+      stderr: fd,
+    });
   } finally {
     closeSync(fd);
   }
@@ -219,32 +218,17 @@ async function smokeInspector(exe: string): Promise<void> {
   let lastError: unknown;
   try {
     while (Date.now() < deadline && child.exitCode === null) {
-      const logs = output();
-      if (logs.includes("[native-aot] inspector native entry completed") && existsSync(join(slot, "devtools.json"))) {
-        assert.match(
-          logs,
-          /\[native-aot\] selected inspector image .*\/Contents\/Frameworks\/inspector\.image\.dylib \(entry /,
-        );
+      if (existsSync(join(slot, "devtools.json"))) {
         if (!wire) {
           const handshake = readHandshake(slot);
           assert.equal(handshake.pid, child.pid);
           wire = new Wire(handshake, 2_000);
         }
-        let tree: unknown;
         try {
-          tree = await wire.send("tree", { depth: 3 });
+          const state: { frame: number; panel: string } = await wire.send("ui-state");
+          if (state.frame > 0 && state.panel === "Elements") return;
         } catch (error) {
           lastError = error;
-        }
-        const dom = JSON.stringify(tree);
-        if (dom?.includes("titlebar") && dom.includes("toolbar") && child.exitCode === null) {
-          // Source sent over the wire exercises the interpreter after the native image has booted.
-          const reply: unknown = await wire.send("eval", {
-            js: "[eval('40 + 2'), new Function('n', 'return n + 1')(41), typeof WebAssembly]",
-          });
-          assert.deepEqual(reply, { value: [42, 42, "undefined"], type: "object" });
-          assert.equal(child.exitCode, null, output());
-          return;
         }
       }
       await Bun.sleep(100);
@@ -275,15 +259,14 @@ const original = sha256(readFileSync(image));
 publish(minimal, "minimal-nojit", nojit, true, false);
 assert.equal(sha256(readFileSync(image)), original, "identical inputs must retain the image signature");
 assert.match(command(slim.exe, [], { SK_APP_ENGINE: "jit" }, 3, 30_000), /aot-nojit.*no JIT/s);
+appendFileSync(join(minimal, "src/main.ts"), '\ndocument.title = "Diagnostic build";\n');
 const inspector = publish(minimal, "devtools", diagnostic, true, false, true);
 smoke(inspector.exe, true);
-const other = join(inspector.app, "Contents/Frameworks/inspector.image.dylib");
-assert(existsSync(other));
 await smokeInspector(inspector.exe);
 const saved = join(scratch, "signed-app.image.dylib");
 renameSync(image, saved);
 try {
-  copyFileSync(other, image);
+  copyFileSync(join(inspector.app, "Contents/Frameworks/app.image.dylib"), image);
   assert.match(command(slim.exe, [], {}, 3, 30_000), /app\.image\.dylib/);
   rmSync(image);
   writeFileSync(image, "invalid Mach-O");

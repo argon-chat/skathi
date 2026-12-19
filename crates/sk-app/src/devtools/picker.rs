@@ -163,7 +163,7 @@ fn snapshot() -> reply::Picker {
 fn intercept(event: &PlatformInput, window: &mut Window, _: &mut App) -> bool {
     let expired = STATE.with(|slot| slot.borrow_mut().expire(Instant::now()));
     if expired {
-        super::ws::pick("cancelled", snapshot);
+        super::connection::pick("cancelled", snapshot);
         *super::HIGHLIGHT
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
@@ -214,7 +214,7 @@ fn intercept(event: &PlatformInput, window: &mut Window, _: &mut App) -> bool {
         PlatformInput::KeyDown(key) if key.keystroke.key == "escape" => {
             STATE.with(|slot| slot.borrow_mut().track_key(&key.keystroke.key));
             stop();
-            super::ws::pick("cancelled", snapshot);
+            super::connection::pick("cancelled", snapshot);
             window.refresh();
             true
         }
@@ -232,7 +232,7 @@ fn intercept(event: &PlatformInput, window: &mut Window, _: &mut App) -> bool {
                 state.track_mouse(event.button);
                 state.until = None;
             });
-            super::ws::pick("chosen", snapshot);
+            super::connection::pick("chosen", snapshot);
             true
         }
         PlatformInput::KeyDown(key) => {
@@ -260,7 +260,7 @@ fn hover(point: gpui::Point<gpui::Pixels>, window: &mut Window) {
         changed
     });
     if changed {
-        super::ws::pick("hover", snapshot);
+        super::connection::pick("hover", snapshot);
     }
     *super::HIGHLIGHT
         .lock()

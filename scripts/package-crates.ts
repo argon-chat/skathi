@@ -67,11 +67,6 @@ function packageAll(): void {
     writeFileSync(patch, lines.join("\n") + "\n");
   }
 
-  run(
-    ["bun", "prod.ts", join(ROOT, "apps/devtools/src/main.ts"), join(ROOT, "crates/sk-app/devtools/app.prod.js")],
-    join(ROOT, "packages/cli"),
-  );
-
   mkdirSync(packages, { recursive: true });
   const done: Package[] = [];
   for (const step of steps) {

@@ -10,7 +10,7 @@ if (SCREENSHOTS) {
   const effectsDir = mkdtempSync(join(tmpdir(), "sk-layerfx-"));
   const built = Bun.spawnSync(
     ["bun", "scripts/shaders.ts", "--app", "packages/test/fixtures/layerfx", "--out", effectsDir],
-    { cwd: REPO, stdout: "pipe", stderr: "pipe" },
+    { windowsHide: true, stdin: "ignore", cwd: REPO, stdout: "pipe", stderr: "pipe" },
   );
   if (built.exitCode !== 0) throw new Error(`compiling the fixture's effects failed:\n${built.stderr.toString()}`);
 

@@ -100,7 +100,14 @@ async function expectNoHandshake(
 ) {
   const cache = await ensureBuild(resolveEntry(app));
   const slot = allocateSlot(cache, label);
-  const options = { ...process.env, SK_DIST: slot, SK_WINDOW: "420x220", SK_DEVTOOLS_RAISE: "off", ...env };
+  const options = {
+    ...process.env,
+    SK_DIST: slot,
+    SK_WINDOW: "420x220",
+    SK_WINDOW_FOCUS: "never",
+    SK_DEVTOOLS_RAISE: "off",
+    ...env,
+  };
   try {
     await withFirstFrame(exe, options, () => {
       bunExpect(existsSync(join(slot, "devtools.json"))).toBe(false);
@@ -151,8 +158,6 @@ describe.skipIf(EDITION !== "desktop")("a shipped build carries its own devtools
   test(
     "`--features no-devtools` compiles, and the image has none of it",
     async () => {
-      // Two proofs on purpose: the marker says the inspector's bundle and window config are not in
-      // the file, and running it says no listener was started.
       const without = await featureExe({ features: ["prod", "no-devtools"] });
       const with_ = await featureExe({ features: ["prod"] });
 

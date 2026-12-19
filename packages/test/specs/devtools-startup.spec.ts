@@ -19,7 +19,7 @@ async function sample(): Promise<Timing> {
     const { inspectors }: { inspectors: { pid: number; window: number }[] } = await app.send("windows");
     const child = inspectors[0];
     if (!child) throw new Error(`F12 did not open an inspector. ${await app.tailLogs()}`);
-    const slot = join(tmpdir(), "skathi", "devtools", `${app.pid}-w${child.window}`);
+    const slot = join(tmpdir(), "skathi", "devtools", String(app.pid));
     let last: unknown;
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {

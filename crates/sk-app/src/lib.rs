@@ -564,8 +564,6 @@ fn pump_frame(window: &mut Window, cx: &mut App) {
     }
     // Before the pump, so what the mousemove handler schedules drains this frame.
     sk_tree::flush_pending_mouse_move(window, cx);
-    #[cfg(sk_devtools)]
-    inspector::poll_frame(cx);
     js_wave(window, cx, Wave::Frame);
     window::note_painted_frame();
     after_wave(window, cx);
@@ -719,7 +717,7 @@ pub(crate) fn after_wave(window: &mut Window, cx: &mut App) {
     }
     // After the flush, so a socket is never told about a revision the tree has not reached.
     #[cfg(sk_devtools)]
-    devtools::ws::broadcast_frame();
+    devtools::broadcast_frame();
 }
 
 impl Render for Shell {
@@ -728,17 +726,13 @@ impl Render for Shell {
         let _allocation_scope = crate::heapcount::recording::scope("render", "frame/build");
         perf::render_begin();
         let el = self.render_body(window, cx);
-        #[cfg(sk_devtools)]
-        if inspector::take_tree_paint() {
-            window.defer(cx, |_, _| inspector::mark("treePaint"));
-        }
         window.defer(cx, |window, _| power::note_primary(window));
         #[cfg(target_os = "macos")]
         popout::attach_pending(cx);
         perf::render_done();
         // An input dispatch flushes its own changes and draws, and a paced pump may not follow it.
         #[cfg(sk_devtools)]
-        devtools::ws::broadcast_frame();
+        devtools::broadcast_frame();
         el
     }
 }
@@ -1071,10 +1065,8 @@ fn run_host(standalone: bool) {
     #[cfg(sk_devtools)]
     if args.host.devtools {
         inspector::start_timing(process_ns, args.host.devtools_open_ns);
-        if inspector::native() {
-            inspector::run_native();
-            return;
-        }
+        inspector::run();
+        return;
     }
     // `sk build`'s host check: a bare host prints one JSON line and exits. A packaged exe's argv belongs to its app.
     if args.host.host_info && !payload::embedded_present() {
@@ -1095,32 +1087,18 @@ fn run_host(standalone: bool) {
     responsible::claim();
     fault::install();
     owner::watch();
-    // Single instance, before the inspector, logger and gpui: a second launch forwards its
-    // argv/url/cwd and exits without a window. The inspector (`--devtools`) is never an instance.
     {
-        let launch_cfg = if args.host.devtools {
-            None
-        } else {
-            boot_mode::launch_config()
-        };
+        let launch_cfg = boot_mode::launch_config();
         // The instance key is the app's id and storage folder, not the slot.
         #[cfg(not(feature = "prod"))]
         let dev_slot = Some(slot::dir());
         #[cfg(feature = "prod")]
         let dev_slot = None;
-        let build_name = if args.host.devtools {
-            None
-        } else {
-            boot_mode::app_name()
-        };
-        let data_dir = if args.host.devtools {
-            None
-        } else {
-            embed::adopt_data_dir_override().unwrap_or_else(|e| {
-                eprintln!("[skathi] SK_DATA_DIR: {e}; set it to an absolute folder or unset it");
-                std::process::exit(1);
-            })
-        };
+        let build_name = boot_mode::app_name();
+        let data_dir = embed::adopt_data_dir_override().unwrap_or_else(|e| {
+            eprintln!("[skathi] SK_DATA_DIR: {e}; set it to an absolute folder or unset it");
+            std::process::exit(1);
+        });
         if let sk_desktop::launch::Outcome::Exit(code) = sk_desktop::launch::start_with_profile(
             args,
             launch_cfg.as_deref(),
@@ -1131,20 +1109,10 @@ fn run_host(standalone: bool) {
         ) {
             std::process::exit(code);
         }
-        if !args.host.devtools {
-            sk_desktop::launch::register_declared();
-        }
+        sk_desktop::launch::register_declared();
     }
     #[cfg(feature = "prod")]
-    {
-        #[cfg(sk_devtools)]
-        let inspecting = inspector::is_devtools_host();
-        #[cfg(not(sk_devtools))]
-        let inspecting = false;
-        if !inspecting {
-            prod::require_payload();
-        }
-    }
+    prod::require_payload();
     run_app();
     // Ends the process without the C runtime's exit path.
     shutdown::finish();
@@ -1173,9 +1141,7 @@ fn run_app() {
     // Before anything gpui does, so the renderer's boot messages are visible.
     install_logger();
     gpui::RenderShaders::for_host();
-    if !sk_desktop::args::process().host.devtools {
-        notifications::initialize();
-    }
+    notifications::initialize();
     #[cfg(target_os = "windows")]
     if let Err(error) = gpui_platform_windows::install_device_loss_observer(on_device_loss) {
         log::warn!("[gpu] {error:#}");
@@ -1238,13 +1204,8 @@ fn run_app() {
             })
             .detach();
         }
-        // `--devtools`: the app is the inspector, from this executable.
-        #[cfg(sk_devtools)]
-        let devtools_mode = inspector::is_devtools_host();
-        #[cfg(not(sk_devtools))]
-        let devtools_mode = false;
         #[cfg(all(sk_devtools, feature = "no-jit"))]
-        let devtools_available = prod::devtools_allowed(devtools_mode);
+        let devtools_available = prod::devtools_allowed();
         #[cfg(all(sk_devtools, not(feature = "no-jit")))]
         let devtools_available = true;
         sk_elements::init(cx);
@@ -1276,8 +1237,7 @@ fn run_app() {
             inspector::install_hotkey(cx);
             // A debugger must not outlive its subject (the child also watches us, for a crash).
             std::mem::forget(cx.on_app_quit(|_| {
-                devtools::discovery::remove();
-                shutdown::step("inspector", inspector::close_children);
+                shutdown::step("inspector", inspector::close_child);
                 std::future::ready(())
             }));
         }
@@ -1327,10 +1287,6 @@ fn run_app() {
 
         // The window config is read before `open_window` (creation-time-only options need it to
         // avoid a flash) and before the JS runtime (`"devtools": false` must be answered before a port is bound).
-        #[cfg(sk_devtools)]
-        let window_json =
-            if devtools_mode { inspector::window_config() } else { boot_mode::window_config() };
-        #[cfg(not(sk_devtools))]
         let window_json = boot_mode::window_config();
         // The HTTP cache cap rides in the same block; read before it is consumed.
         #[cfg(feature = "storages")]
@@ -1344,7 +1300,7 @@ fn run_app() {
         #[cfg(sk_devtools)]
         if devtools_available {
             devtools::boot(window::devtools_config_enabled(),
-                devtools_mode || boot_mode::devtools_published());
+                boot_mode::devtools_published());
         }
 
         // Seeded before `JsRuntime::init` so the first `navigator.onLine` read queues no event.
@@ -1359,27 +1315,12 @@ fn run_app() {
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         sk_desktop::touch::install(None);
 
-        #[cfg(all(sk_devtools, not(feature = "native-aot")))]
-        if let Some(summary) = devtools_mode.then(|| inspector::engine_without_native(
-            std::env::var_os("SK_DEVTOOLS_ENGINE").as_deref(),
-            std::env::var_os("SK_DEVTOOLS_NATIVE_IMAGE").is_some(),
-        ).err()).flatten() {
-            eprintln!("[native-aot] {summary}");
-            embed::finished(false, summary);
-            cx.quit();
-            return;
-        }
         #[cfg(feature = "native-aot")]
-        if let Err(error) = native_aot::prepare(devtools_mode) {
-            let summary = if devtools_mode {
-                format!("native inspector preparation failed: {error}")
-            } else {
-                error
-            };
+        if let Err(summary) = native_aot::prepare() {
             eprintln!("[native-aot] {summary}");
             let embedded =
                 payload::get().is_some_and(|l| matches!(l.source, payload::Source::Embedder(_)));
-            if !devtools_mode && !embedded {
+            if !embedded {
                 payload::message_box(&summary);
                 std::process::exit(3);
             }
@@ -1415,9 +1356,7 @@ fn run_app() {
             sk_permissions::install(rt);
             sk_locale::install(rt);
             // Without a backend every `<iframe src>` answers `error`.
-            if !devtools_mode {
-                install_iframe_backend();
-            }
+            install_iframe_backend();
             sk_desktop::set_log_sink(|kind, text| sk_tree::log::record(kind, text));
             sk_desktop::install(rt);
             #[cfg(feature = "power")]
@@ -1438,7 +1377,7 @@ fn run_app() {
             crash_window::set_app_name(&cfg.title);
             // Before any app code: the area loads lazily, so a late install would hand the app an empty `localStorage`.
             #[cfg(feature = "storages")]
-            if !devtools_mode {
+            {
                 let encrypted = embed::storage_encrypted();
                 if embed::data_dir().is_some() || encrypted.is_some() {
                     let directory = embed::data_dir().map(std::path::Path::to_path_buf)
@@ -1450,13 +1389,10 @@ fn run_app() {
                 }
             }
             #[cfg(feature = "storages")]
-            sk_storage::install(
-                rt,
-                if devtools_mode { Some("sk-devtools".to_string()) } else { boot_mode::app_name() },
-            );
+            sk_storage::install(rt, boot_mode::app_name());
             // After `install` (which names the app), before any JS; sealed when storage is.
             #[cfg(feature = "storages")]
-            if !devtools_mode {
+            {
                 if let Some(directory) = embed::data_dir() {
                     sk_storage::http_cache::install_at(http_cache_mb, directory.join("cache").join("http"));
                 } else {
@@ -1476,14 +1412,12 @@ fn run_app() {
             #[cfg(feature = "gamepad")]
             gamepad::install(rt)?;
             // Embedding plugins initialize against the installed storage and cookie jar.
-            if !devtools_mode {
-                #[cfg(feature = "tray")]
-                tray::install(rt)?;
-                #[cfg(feature = "notifications")]
-                notifications::install(rt)?;
-                #[cfg(feature = "hotkeys")]
-                hotkeys::install(rt)?;
-            }
+            #[cfg(feature = "tray")]
+            tray::install(rt)?;
+            #[cfg(feature = "notifications")]
+            notifications::install(rt)?;
+            #[cfg(feature = "hotkeys")]
+            hotkeys::install(rt)?;
             #[cfg(sk_devtools)]
             if devtools_available {
                 devtools::install(rt);
@@ -1501,7 +1435,7 @@ fn run_app() {
         let (bounds, display_id) = placement::initial_bounds(&cfg, cx);
         let notification_launch = notifications::background_launch();
         let startup_visible = embed::visible() && !notification_launch;
-        let startup_focus = !notification_launch && !devtools_mode && !quiet::never_focus() && embed::activates();
+        let startup_focus = !notification_launch && !quiet::never_focus() && embed::activates();
         if startup_visible {
             window::begin_startup_reveal();
         }
@@ -1531,7 +1465,6 @@ fn run_app() {
                 // The armed pump must not opt the window into the 33 ms unfocused throttle (JS timers would coarsen).
                 inactive_frame_interval: None,
                 low_latency_surface: cfg.low_latency_surface,
-                // Maps to `SW_SHOWNOACTIVATE`: F12 shows the inspector without taking the caret from the app.
                 show: false,
                 focus: startup_focus,
                 #[cfg(target_os = "linux")]
@@ -1541,10 +1474,6 @@ fn run_app() {
                 ..Default::default()
             },
             move |window, cx| {
-                #[cfg(sk_devtools)]
-                if devtools_mode {
-                    inspector::mark("windowCreated");
-                }
                 if std::env::var_os("SK_RETAINED_LAYOUT").as_deref() != Some(std::ffi::OsStr::new("0")) {
                     window.vn_enable_retained_layout();
                 }
@@ -1604,9 +1533,7 @@ fn run_app() {
                 #[cfg(sk_devtools)]
                 if devtools_available { devtools::install_reader(cx); }
                 let installed = JsRuntime::with(|rt| -> Result<(), String> {
-                    if !devtools_mode {
-                        embed::setup(rt)?;
-                    }
+                    embed::setup(rt)?;
                     embed::install(rt);
                     unsafe { sk_runtime::standins::install_missing(rt.raw()) };
                     Ok(())
@@ -1664,8 +1591,6 @@ fn run_app() {
                 });
 
                 // Host fns called at top level land in Phase::App.
-                #[cfg(sk_devtools)]
-                let mut startup_error: Option<String> = None;
                 with_published_app(cx, || {
                     JsRuntime::with(|rt| {
                         #[cfg(all(feature = "native-aot", not(feature = "no-interpreter")))]
@@ -1677,11 +1602,6 @@ fn run_app() {
                             for (script, url) in [(PRELUDE_JS, "sk://prelude.js"), (WINDOW_PRELUDE_JS, "sk://window.js")] {
                                 if let Err(e) = perf::boot_eval("preludes", || rt.eval(script, url)) {
                                     eprintln!("[js boot] {}\n{}", e.header, e.stack);
-                                    #[cfg(all(sk_devtools, feature = "native-aot"))]
-                                    if devtools_mode && sk_runtime::redjs::aot::is_active() {
-                                        startup_error = Some(format!("native inspector prelude failed: {}", e.header));
-                                        return;
-                                    }
                                 }
                             }
                         }
@@ -1697,31 +1617,11 @@ fn run_app() {
                                 eprintln!("[js boot] could not set __SK_SCENARIO__: {error}");
                             }
                         }
-                        #[cfg(sk_devtools)]
-                        if devtools_mode {
-                            if let Err(error) = perf::boot_eval("inspector (+mount)", || inspector::boot(rt)) {
-                                startup_error = Some(error);
-                                return;
-                            }
-                            inspector::mark("codeReady");
-                        } else {
-                            boot_mode::boot(rt);
-                        }
-                        #[cfg(not(sk_devtools))]
                         boot_mode::boot(rt);
                         window::content_loaded();
                         commit_boot_tree(rt);
                     });
                 });
-                #[cfg(sk_devtools)]
-                if let Some(error) = startup_error {
-                    let summary = format!("inspector startup failed: {error}");
-                    eprintln!("[native-aot] {summary}");
-                    embed::finished(false, summary);
-                    window::cancel_startup_reveal();
-                    cx.quit();
-                    return;
-                }
                 refresh_main(cx);
                 // AppKit can deliver the action while the first JS context is starting.
                 let notification_launch = notification_launch || notifications::background_launch();
@@ -1756,10 +1656,6 @@ fn run_app() {
                 }
                 if startup_focus && !notifications::background_launch() {
                     cx.activate(true);
-                }
-                #[cfg(sk_devtools)]
-                if devtools_mode {
-                    inspector::watch_parent();
                 }
                 embed::ready();
             });

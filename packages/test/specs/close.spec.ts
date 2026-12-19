@@ -105,6 +105,7 @@ describe("closing the app", () => {
       void app.eval("close(); 1").catch(() => {});
       expect(await hidden(hwnd)).toBeGreaterThanOrEqual(0);
       const second = spawn(stagedExe(), ["again"], {
+        windowsHide: true,
         cwd: REPO,
         env: {
           ...(process.env as Record<string, string>),
@@ -115,9 +116,11 @@ describe("closing the app", () => {
           SK_MEDIA_CAPTURE: "deny",
           SK_OWNER_PID: String(process.pid),
         },
-        detached: true,
-        stdio: "ignore",
+        detached: process.platform !== "win32",
+        stdio: ["ignore", "pipe", "pipe"],
       });
+      second.stdout.resume();
+      second.stderr.resume();
       second.unref();
       extra.push(second);
       let exited: number | null = null;

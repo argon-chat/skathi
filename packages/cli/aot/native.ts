@@ -1,6 +1,5 @@
 // One production bundle -> one native image: the opaque-host transform, then `sk-aot compile`
-// (bundle -> IR -> machine code). Shared by `sk build --aot` and the inspector's release build, so
-// both produce manifests the host validates the same way.
+// (bundle -> IR -> machine code).
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +27,13 @@ interface Ran {
 
 /** Async, so a spinner keeps turning while sk-aot works. */
 async function run(command: string[], cwd?: string): Promise<Ran> {
-  const child = Bun.spawn(command, { ...(cwd ? { cwd } : {}), stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+  const child = Bun.spawn(command, {
+    windowsHide: true,
+    ...(cwd ? { cwd } : {}),
+    stdout: "pipe",
+    stderr: "pipe",
+    stdin: "ignore",
+  });
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -209,11 +214,8 @@ export function removedFeatureProblem(
   );
 }
 
-export type NativeKind = "inspector" | "application";
-
 /** The manifest the host checks before it loads `image` (crates/sk-app/src/native_aot.rs). */
 export function nativeManifest(
-  kind: NativeKind,
   info: CompilerInfo,
   native: NativeImage,
   options: { image: string; preludeSha256: string; includesPreludes?: boolean },
@@ -222,7 +224,7 @@ export function nativeManifest(
     schema: "skathi.native-aot",
     version: 1,
     stage: "native-image",
-    kind,
+    kind: "application",
     ...info,
     image: options.image,
     imageSha256: native.imageSha256,

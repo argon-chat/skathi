@@ -15,7 +15,7 @@ import { seedTimeline } from "./_git-timeline";
 
 const T = 60_000;
 const DIALOGS = await needs("dialogs");
-const hasGit = spawnSync("git", ["--version"], { encoding: "utf8" }).status === 0;
+const hasGit = spawnSync("git", ["--version"], { windowsHide: true, encoding: "utf8" }).status === 0;
 if (!hasGit) console.warn("[git-template.spec] skipped: git is not installed or not on PATH");
 
 const dir = join(WORK_DIR, `git-template-${process.pid}`);
@@ -30,6 +30,7 @@ const shots = process.env.SK_SHOTS;
 
 function git(...args: string[]): string {
   const r = spawnSync("git", args, {
+    windowsHide: true,
     cwd: repoDir,
     encoding: "utf8",
     env: { ...process.env, ...ceiling, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
@@ -57,9 +58,7 @@ function seedRepo() {
   git("add", "notes.txt");
   git("commit", "-q", "-m", "Add notes");
   git("branch", "feature/login");
-  spawnSync("git", ["init", "-q", "--bare", remoteDir], {
-    env: { ...process.env, ...ceiling },
-  });
+  spawnSync("git", ["init", "-q", "--bare", remoteDir], { windowsHide: true, env: { ...process.env, ...ceiling } });
   git("remote", "add", "origin", remoteDir);
 
   const app = lines(40, "value");
@@ -440,7 +439,10 @@ describe.skipIf(!hasGit)("the git template", () => {
       await app!.locator("#push-button").click();
       await until(
         () =>
-          spawnSync("git", ["--git-dir", remoteDir, "branch", "--list", "topic/new-work"], { encoding: "utf8" }).stdout,
+          spawnSync("git", ["--git-dir", remoteDir, "branch", "--list", "topic/new-work"], {
+            windowsHide: true,
+            encoding: "utf8",
+          }).stdout,
         (out) => out.includes("topic/new-work"),
         "branch pushed",
       );

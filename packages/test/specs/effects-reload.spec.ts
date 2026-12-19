@@ -12,6 +12,8 @@ const FIXTURE = join(REPO, "packages/test/fixtures/layerfx");
 
 function compile(app: string, out: string) {
   const built = Bun.spawnSync(["bun", "scripts/shaders.ts", "--app", app, "--out", out], {
+    windowsHide: true,
+    stdin: "ignore",
     cwd: REPO,
     stdout: "pipe",
     stderr: "pipe",

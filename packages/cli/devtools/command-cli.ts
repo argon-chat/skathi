@@ -494,12 +494,11 @@ export const cli = {
   windows: {
     description:
       "Every OS window this process paints — {id, kind (main|popout), title, root, viewport, " +
-      "scale, focused, hovered} — plus `inspectors`, the devtools windows the target has open on " +
-      "ITSELF via F12. One process can paint several windows off one retained tree, so this is " +
+      "scale, focused, hovered} — plus `inspectors`, the inspector opened with F12 " +
+      "if present. One process can paint several windows off one retained tree, so this is " +
       "where the `window` argument's values come from.",
     usage: [
-      "  windows                            every OS window this process paints (and",
-      "                                     every inspector it has open on itself)",
+      "  windows                            the app windows and any open inspector",
       "  windows --native                   include platform window diagnostics",
     ],
     cli: (_rest, flags) => compact({ native: flags.native ? true : undefined }),

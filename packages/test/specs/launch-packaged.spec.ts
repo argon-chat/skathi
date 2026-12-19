@@ -13,9 +13,12 @@ const T = 30_000;
 const scheme = `sktest-pkg-${process.pid}`;
 const id = "gl.argon.sk-test.launch-packaged";
 const keyOf = (s: string) => `HKCU\\Software\\Classes\\${s}`;
-const regExists = (key: string) => spawnSync("reg", ["query", key], { stdio: "ignore" }).status === 0;
+const regExists = (key: string) => spawnSync("reg", ["query", key], { windowsHide: true, stdio: "pipe" }).status === 0;
 function regValue(key: string, name: string | null): string | null {
-  const r = spawnSync("reg", ["query", key, ...(name === null ? ["/ve"] : ["/v", name])], { encoding: "utf8" });
+  const r = spawnSync("reg", ["query", key, ...(name === null ? ["/ve"] : ["/v", name])], {
+    windowsHide: true,
+    encoding: "utf8",
+  });
   if (r.status !== 0) return null;
   const line = r.stdout.split(/\r?\n/).find((l) => /\sREG_SZ\s/.test(l));
   return line ? line.replace(/^.*?\sREG_SZ\s+/, "") : "";
@@ -46,7 +49,7 @@ writeFileSync(
 
 // Nothing of ours may exist before the exe starts: the registration below must be the exe's own
 // doing.
-spawnSync("reg", ["delete", keyOf(scheme), "/f"], { stdio: "ignore" });
+spawnSync("reg", ["delete", keyOf(scheme), "/f"], { windowsHide: true, stdio: "pipe" });
 
 const scratch = join(WORK_DIR, "launch-packaged", `cwd-${process.pid}`);
 mkdirSync(scratch, { recursive: true });
@@ -70,9 +73,9 @@ if (DESKTOP) {
 afterAll(() => {
   if (DESKTOP) {
     app.close();
-    spawnSync(p.exe, ["--sk-unregister-protocols"], { cwd: REPO, stdio: "ignore", timeout: 15_000 });
+    spawnSync(p.exe, ["--sk-unregister-protocols"], { windowsHide: true, cwd: REPO, stdio: "pipe", timeout: 15_000 });
   }
-  spawnSync("reg", ["delete", keyOf(scheme), "/f"], { stdio: "ignore" });
+  spawnSync("reg", ["delete", keyOf(scheme), "/f"], { windowsHide: true, stdio: "pipe" });
   rmSync(scratch, { recursive: true, force: true });
   rmSync(appDir, { recursive: true, force: true });
 });
@@ -146,7 +149,12 @@ describe.skipIf(!DESKTOP)("a second launch of the packaged exe", () => {
   test(
     "forwards its argv, cwd and paths to the running one and exits 0",
     async () => {
-      const r = spawnSync(p.exe, ["--open", doc], { cwd: scratch, env: secondEnv(), timeout: 15_000 });
+      const r = spawnSync(p.exe, ["--open", doc], {
+        windowsHide: true,
+        cwd: scratch,
+        env: secondEnv(),
+        timeout: 15_000,
+      });
       bunExpect(r.status).toBe(0);
       const got = await untilEvents(1);
       bunExpect(got.events.length).toBe(1);
@@ -184,6 +192,7 @@ describe.skipIf(!DESKTOP)("uninstalling", () => {
     "--sk-unregister-protocols removes the exe's keys and exits without a window",
     async () => {
       const r = spawnSync(p.exe, ["--sk-unregister-protocols"], {
+        windowsHide: true,
         cwd: REPO,
         env: secondEnv(),
         encoding: "utf8",

@@ -8,7 +8,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodePng, iconImagesFrom } from "../cli/icon";
-import { APP_SECTIONS, INSPECTOR_SECTIONS, readImageSections } from "../cli/image-sections";
+import { APP_SECTIONS, readImageSections } from "../cli/image-sections";
 import {
   fixedFileVersion,
   loadResourceCopy,
@@ -165,7 +165,7 @@ describe.skipIf(!isWindows)("stamping a real PE", () => {
     expect(Buffer.from(manifest(out)).equals(Buffer.from(manifest(WHOAMI)))).toBe(true);
   });
 
-  test("a single file carries one page-aligned, read-execute kernel section outside the app and inspector images", () => {
+  test("a single file carries one page-aligned, read-execute kernel section outside the app image", () => {
     const path = join(dir, "Kernels.exe");
     const image = new Uint8Array(2 * PAGE);
     const header = new DataView(image.buffer);
@@ -177,10 +177,7 @@ describe.skipIf(!isWindows)("stamping a real PE", () => {
       host: WHOAMI,
       out: path,
       payload: (skew) => writeSkpk(payloadInputs("kernels"), { skew }),
-      images: [
-        { image, names: APP_SECTIONS, kernels },
-        { image, names: INSPECTOR_SECTIONS },
-      ],
+      images: [{ image, names: APP_SECTIONS, kernels }],
     });
     const bytes = readFileSync(path);
     const sections = readPe(path).sections;
@@ -195,7 +192,6 @@ describe.skipIf(!isWindows)("stamping a real PE", () => {
     const table = pe + 24 + bytes.readUInt16LE(pe + 20);
     expect(bytes.readUInt32LE(table + 40 * sections.indexOf(section) + 36)).toBe(0x60000020);
     expect(readImageSections(bytes, APP_SECTIONS)).toEqual(image);
-    expect(readImageSections(bytes, INSPECTOR_SECTIONS)).toEqual(image);
   });
 
   test("re-stamping a stamped exe replaces the payload and keeps the identity", () => {

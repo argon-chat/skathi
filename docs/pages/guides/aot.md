@@ -158,13 +158,12 @@ On Windows, `sk publish --aot` writes the exe and its companion files.
 | `app.image.dll`       | The native image, uncompressed, in a DLL with no entry point and no imports. The exe loads it at start |
 | `*.worker.image.dll`  | One for each worker the build bundled                                                                  |
 | `*.worklet.image.dll` | One for each audio worklet module the build bundled                                                    |
-| `inspector.image.dll` | The devtools inspector's image, when `"publishDevtools": true` and the workload has one                |
 | `icu.skpk`            | The ICU data, as without AOT                                                                           |
 | `*.skpk`              | The asset packs set in `"packs"`, as without AOT                                                       |
 
 Keep these files together: the exe looks for them in its own folder, so the folder can be moved or installed anywhere as a whole. A missing or changed `app.image.dll` stops the app with a message that names the file. A missing or changed worker or worklet image does not: that script runs from its source, in the interpreter, and the host log says why. Sign the image DLLs with the exe; each is a valid PE file, and signing it does not change the image. A container is rebuilt from the same template on each build, so an unchanged image gives a byte-identical DLL and its signature can be reused.
 
-Each part of the image lands in its own section, protected as the engine needs it: `.skapp` (header, read-only), `.skappx` (code, read and execute) and `.skappd` (data, read-only); the inspector's are `.skins`, `.skinsx` and `.skinsd`. `dumpbin /headers app.image.dll` lists them. The container also has an exception table over the code, so debuggers and crash dumps walk the stack through the image; its frames show as `app.image.dll+offset`.
+Each part of the image lands in its own section, protected as the engine needs it: `.skapp` (header, read-only), `.skappx` (code, read and execute) and `.skappd` (data, read-only). `dumpbin /headers app.image.dll` lists them. The container also has an exception table over the code, so debuggers and crash dumps walk the stack through the image; its frames show as `app.image.dll+offset`.
 
 #### macOS bundle
 
@@ -176,7 +175,6 @@ Ship the entire `.app` from `sk publish --aot`.
 | `Contents/Resources/app.skpk`               | The JavaScript bundle, image manifest and app resources |
 | `Contents/Resources/*.skpk`                 | Asset packs, when configured                            |
 | `Contents/Frameworks/app.image.dylib`       | The application image                                   |
-| `Contents/Frameworks/inspector.image.dylib` | The image for the inspector, when shipped               |
 | `Contents/Frameworks/*.worker.image.dylib`  | The image of each worker                                |
 | `Contents/Frameworks/*.worklet.image.dylib` | The image of each audio worklet module                  |
 
@@ -198,7 +196,7 @@ For distribution outside the Mac App Store, pass your `Developer ID Application`
 }
 ```
 
-With `"publishSingleFile": true`, `sk publish` writes the exe alone. The image's sections, and the inspector's when there is one, are added to the exe, and the ICU data and the packs go into its payload. Windows maps the image as part of the exe, and the engine runs the code where it lies. One signature then covers everything. `sk build` ignores the option. Only the app is compiled in such a build: its workers and audio worklet modules run from their source, in the interpreter.
+With `"publishSingleFile": true`, `sk publish` writes the exe alone. The image's sections are added to the exe, and the ICU data and the packs go into its payload. Windows maps the image as part of the exe, and the engine runs the code where it lies. One signature then covers everything. `sk build` ignores the option. Only the app is compiled in such a build: its workers and audio worklet modules run from their source, in the interpreter.
 
 Remove `"publishSingleFile": true` when publishing for macOS. `sk publish` requires the `.app` layout there so `codesign` can sign the image libraries as nested code and seal the resources with the bundle.
 
@@ -603,7 +601,7 @@ A process that runs an image has the JIT disabled. To also leave it out of the e
 | `aot-nojit`          | `false`      | `false`           |
 | `aot-nojit-devtools` | `false`      | `true`            |
 
-The `aot-nojit-devtools` workload keeps the interpreter for console expressions. Set `"publishDevtools": true` to ship and enable its inspector. On Windows it runs from `inspector.image.dll` beside the exe, so leave `"publishSingleFile"` off. On macOS it runs from `Contents/Frameworks/inspector.image.dylib`. With the same Windows x64 release profile, devtools adds 1.82 MiB to the exe before the separate inspector image.
+The `aot-nojit-devtools` workload keeps the interpreter for console expressions. Set `"publishDevtools": true` to enable the native inspector. It runs from the app's own executable on Windows and macOS, including a Windows build with `"publishSingleFile": true`.
 
 ### What it costs
 
@@ -648,13 +646,12 @@ The no-JIT Showcase bundle used 13.6 MiB less disk space than JIT. At five secon
 
 ## Environment variables
 
-| Variable                | Used by             | Effect                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ----------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `SK_APP_ENGINE`         | the app             | `auto` (default) runs the image; `jit` runs `app.prod.js`. The `aot-nojit` workload refuses `jit`.                                                                                                                                                                                                                                                                                                                 |
-| `SK_AOT_CACHE_DIR`      | the app, `sk prune` | Where images are expanded instead of `%LOCALAPPDATA%\skathi\native-aot\v1`. Must be absolute. Only hosts that embed a compressed inspector image expand one; published apps expand nothing.                                                                                                                                                                                                                        |
-| `SK_AOT_MEMORY_PROFILE` | the app             | `compact` (default) or `default`. `compact` sets the structure heap capacity to 256 MiB and requests a 1 GiB range for JavaScript objects. `default` keeps the engine's own sizes, which commit about 325 MB more on Windows without touching the pages; choose it when an app runs out of either capacity. Windows images need a range for objects of either size. macOS arm64 images can use objects outside it. |
-| `SK_AOT_COMPILER`       | `sk`                | The `sk-aot.exe` to compile with, as `--aot-compiler` does.                                                                                                                                                                                                                                                                                                                                                        |
-| `SK_HOST_OFFLINE`       | `sk`                | `1` forbids downloading `sk-aot` and workloads.                                                                                                                                                                                                                                                                                                                                                                    |
+| Variable                | Used by | Effect                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SK_APP_ENGINE`         | the app | `auto` (default) runs the image; `jit` runs `app.prod.js`. The `aot-nojit` workload refuses `jit`.                                                                                                                                                                                                                                                                                                                 |
+| `SK_AOT_MEMORY_PROFILE` | the app | `compact` (default) or `default`. `compact` sets the structure heap capacity to 256 MiB and requests a 1 GiB range for JavaScript objects. `default` keeps the engine's own sizes, which commit about 325 MB more on Windows without touching the pages; choose it when an app runs out of either capacity. Windows images need a range for objects of either size. macOS arm64 images can use objects outside it. |
+| `SK_AOT_COMPILER`       | `sk`    | The `sk-aot.exe` to compile with, as `--aot-compiler` does.                                                                                                                                                                                                                                                                                                                                                        |
+| `SK_HOST_OFFLINE`       | `sk`    | `1` forbids downloading `sk-aot` and workloads.                                                                                                                                                                                                                                                                                                                                                                    |
 
 ### Commit charge on Windows
 

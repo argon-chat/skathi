@@ -41,6 +41,7 @@ describe("an app whose entry throws", () => {
       expect(ms).toBeLessThan(FAST);
 
       const run = spawnSync(p.exe, [], {
+        windowsHide: true,
         cwd: REPO,
         encoding: "utf8",
         timeout: FAST,

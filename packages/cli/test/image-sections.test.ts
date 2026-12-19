@@ -11,12 +11,12 @@ import {
   APP_SECTIONS,
   appendImageSections,
   imageLayout,
-  INSPECTOR_SECTIONS,
   PAGE,
   readImageSections,
   withUnwindTable,
 } from "../cli/image-sections";
 
+const SECOND_SECTIONS = { header: ".second", code: ".secondx", data: ".secondd" };
 const WHOAMI = "C:\\Windows\\System32\\whoami.exe";
 /** crates/sk-image's skimage.dll as built for x64: FileAlignment 0x200, room in its headers for few sections. */
 const TEMPLATE =
@@ -60,14 +60,14 @@ describe.skipIf(!isWindows)("image sections", () => {
 
   test("two images land page-aligned, each part protected as the engine maps it, in a file Windows checks and maps", () => {
     const app = image(4, 2, 1);
-    const inspector = image(3, 2, 9);
+    const second = image(3, 2, 9);
     const original = new Uint8Array(readFileSync(WHOAMI));
-    const bytes = appendImageSections(appendImageSections(original, app, APP_SECTIONS), inspector, INSPECTOR_SECTIONS);
+    const bytes = appendImageSections(appendImageSections(original, app, APP_SECTIONS), second, SECOND_SECTIONS);
     const path = join(dir, "whoami-images.exe");
     writeFileSync(path, bytes);
 
     expect(readImageSections(bytes, APP_SECTIONS)).toEqual(app);
-    expect(readImageSections(bytes, INSPECTOR_SECTIONS)).toEqual(inspector);
+    expect(readImageSections(bytes, SECOND_SECTIONS)).toEqual(second);
     expect(readImageSections(original, APP_SECTIONS)).toBeNull();
 
     const header = new Uint32Array(1);
@@ -99,7 +99,7 @@ describe.skipIf(!isWindows)("image sections", () => {
       };
       for (const [names, bytesOf] of [
         [APP_SECTIONS, app],
-        [INSPECTOR_SECTIONS, inspector],
+        [SECOND_SECTIONS, second],
       ] as const) {
         const first = find(names.header);
         expect(first.raw % PAGE).toBe(0);
@@ -213,7 +213,7 @@ describe.skipIf(!isWindows)("image sections", () => {
     const original = new Uint8Array(readFileSync(WHOAMI));
     const images: [typeof APP_SECTIONS, Uint8Array][] = [
       [APP_SECTIONS, image(4, 2, 5)],
-      [INSPECTOR_SECTIONS, image(3, 1, 6)],
+      [SECOND_SECTIONS, image(3, 1, 6)],
     ];
     let bytes: Uint8Array = original;
     for (const [names, bytesOf] of images) bytes = appendImageSections(bytes, bytesOf, names);

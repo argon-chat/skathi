@@ -118,10 +118,12 @@ async function run(names: string[], options: string[] = []) {
   if (!names.length) return;
   const files = names.map((name) => `./specs/${name}.spec.ts`);
   const child = spawn(process.execPath, [...defaults, ...rest, ...options, ...files], {
+    windowsHide: true,
     cwd: import.meta.dir,
-    stdio: ["inherit", "inherit", summary ? "pipe" : "inherit"],
+    stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, SK_TEST_ARTIFACTS_READY: "1" },
   });
+  child.stdout.pipe(process.stdout, { end: false });
   // Fast-fail exceptions bypass the host's unhandled exception filter.
   const dumps = process.env.SK_TEST_WER_DIR;
   const key =
@@ -130,7 +132,9 @@ async function run(names: string[], options: string[] = []) {
       : null;
   if (key && dumps) {
     mkdirSync(dumps, { recursive: true });
-    execFileSync("reg.exe", ["add", key, "/v", "DumpFolder", "/t", "REG_EXPAND_SZ", "/d", dumps, "/f"]);
+    execFileSync("reg.exe", ["add", key, "/v", "DumpFolder", "/t", "REG_EXPAND_SZ", "/d", dumps, "/f"], {
+      windowsHide: true,
+    });
   }
   const failures = new Map<string, string>();
   if (child.stderr) {
@@ -145,7 +149,7 @@ async function run(names: string[], options: string[] = []) {
     });
   }
   await once(child, "close");
-  if (key) execFileSync("reg.exe", ["delete", key, "/f"]);
+  if (key) execFileSync("reg.exe", ["delete", key, "/f"], { windowsHide: true });
   if (child.exitCode !== 0) {
     process.exitCode = child.exitCode ?? 1;
     const phase = options.length ? "Parallel" : "Serial";

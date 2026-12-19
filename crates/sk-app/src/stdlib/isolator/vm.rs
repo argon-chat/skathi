@@ -490,7 +490,7 @@ mod tests {
     fn exit_reports_a_lingering_native_callback_without_releasing_its_slot() {
         // The partition roots and JS bindings are process-wide.
         if std::env::var_os("SKATHI_NATIVE_WAIT").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let status = crate::stdlib::test_command(std::env::current_exe().unwrap())
                 .args([
                     std::thread::current().name().unwrap(),
                     "--exact",

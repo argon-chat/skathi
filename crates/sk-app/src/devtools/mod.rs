@@ -2,8 +2,8 @@
 
 mod allocations;
 mod connection;
+pub(crate) use connection::broadcast_frame;
 mod diff;
-pub(crate) mod discovery;
 mod effects;
 mod eval;
 mod shaders;
@@ -34,14 +34,11 @@ mod screenshot;
 #[cfg(feature = "storages")]
 mod storage;
 pub(crate) mod trace;
-pub mod ws;
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Mutex;
 
 use connection::Destination;
 use gpui::{App, Window};
@@ -203,7 +200,7 @@ fn start_listener() {
         ("port", Json::n(f64::from(port))),
         ("pid", Json::n(std::process::id() as f64)),
         ("token", Json::s(&token)),
-        ("role", Json::s(discovery::role())),
+        ("role", Json::s("app")),
     ]);
     if let Err(e) = std::fs::write(&path, format!("{}\n", doc.to_json())) {
         eprintln!(
@@ -213,7 +210,6 @@ fn start_listener() {
         return;
     }
     PORT.store(port, Ordering::SeqCst);
-    discovery::publish();
     let generation = ACCEPT_GEN.load(Ordering::SeqCst);
     eprintln!(
         "[devtools] listening on 127.0.0.1:{port} — {} (pid {})",
@@ -238,10 +234,9 @@ fn stop_listener() {
     trace::cancel_recording();
     allocations::cancel_recording();
     let port = PORT.swap(0, Ordering::SeqCst);
-    // A blank token never matches (`handle_request` refuses an empty one).
+    // A blank token never matches (`authenticate` refuses an empty one).
     TOKEN.lock().unwrap().clear();
-    ws::close_all();
-    discovery::remove();
+    connection::close_all();
     let path = crate::slot::path("devtools.json");
     let _ = std::fs::remove_file(&path);
     for job in QUEUE.lock().unwrap().drain(..) {
@@ -374,12 +369,6 @@ sk_runtime::host_fn!(fn sk_devtools_console(g, args) {
     sk_runtime::redjs::api::Value::undefined().0
 });
 
-// Includes each target's token; the calling JS already has eval-level trust over its own process.
-sk_runtime::host_fn!(fn sk_devtools_targets(_g, _args) {
-    let payload = targets_json();
-    JsRuntime::with(|rt| rt.ctx().string(&payload).0)
-});
-
 struct AppDevtools;
 
 impl sk_runtime::app_devtools::DevtoolsHost for AppDevtools {
@@ -415,76 +404,15 @@ impl sk_runtime::app_devtools::DevtoolsHost for AppDevtools {
         let current =
             sk_runtime::with_commit(|window, _| window.window_handle().window_id().as_u64());
         sk_runtime::with_app(|cx| {
-            let window = if crate::inspector::native() {
-                cx.active_window()
-                    .map(|w| w.window_id().as_u64())
-                    .filter(|id| window_ids().contains(id))
-                    .or(current)
-            } else {
-                None
-            };
+            let window = cx
+                .active_window()
+                .map(|w| w.window_id().as_u64())
+                .filter(|id| window_ids().contains(id))
+                .or(current);
             crate::inspector::open_for_window(window.or_else(crate::main_window_id), open_ns, cx)
         })
         .map(|()| true)
         .ok_or_else(|| "appDevtools.open(): called outside a published phase".into())
-    }
-}
-
-#[derive(Default)]
-struct TargetScan {
-    running: bool,
-    ready: Option<String>,
-}
-
-/// Discovery probes stale loopback ports. On Windows each refused connection
-/// can consume its whole timeout; none of that may run on the JS/UI thread.
-#[derive(Clone, Default)]
-struct TargetDiscovery(Arc<Mutex<TargetScan>>);
-
-impl TargetDiscovery {
-    fn poll(
-        &self,
-        collect: impl FnOnce() -> String + Send + 'static,
-    ) -> std::io::Result<Option<String>> {
-        let mut scan = self.0.lock().unwrap();
-        if let Some(result) = scan.ready.take() {
-            return Ok(Some(result));
-        }
-        if scan.running {
-            return Ok(None);
-        }
-        scan.running = true;
-        drop(scan);
-        let shared = self.0.clone();
-        let worker = std::thread::Builder::new()
-            .name("sk-devtools-discovery".into())
-            .spawn(move || {
-                let result = collect();
-                let mut scan = shared.lock().unwrap();
-                scan.ready = Some(result);
-                scan.running = false;
-            });
-        if let Err(error) = worker {
-            self.0.lock().unwrap().running = false;
-            return Err(error);
-        }
-        Ok(None)
-    }
-}
-
-fn targets_json() -> String {
-    static DISCOVERY: OnceLock<TargetDiscovery> = OnceLock::new();
-    match DISCOVERY
-        .get_or_init(TargetDiscovery::default)
-        .poll(discovery::collect_targets_json)
-    {
-        Ok(Some(result)) => result,
-        Ok(None) => "{\"pending\":true}".into(),
-        Err(error) => Json::obj(vec![(
-            "error",
-            Json::s(format!("target discovery: {error}")),
-        )])
-        .to_json(),
     }
 }
 
@@ -526,7 +454,6 @@ pub fn install(rt: &JsRuntime) {
     );
     rt.register("__sk_idb_result", 2, indexeddb::result as *const _);
     rt.register("__sk_devtools_console", 4, sk_devtools_console as *const _);
-    rt.register("__sk_devtools_targets", 0, sk_devtools_targets as *const _);
     unsafe { sk_runtime::app_devtools::install(rt.raw(), Some(Box::new(AppDevtools))) };
     net::install(rt);
     if enabled() {
@@ -647,7 +574,7 @@ fn accept_loop(listener: TcpListener, generation: u64) {
             Ok((s, _)) => {
                 std::thread::Builder::new()
                     .name("sk-devtools-conn".into())
-                    .spawn(move || serve(s))
+                    .spawn(move || connection::serve(s))
                     .ok();
             }
             Err(e) => {
@@ -656,25 +583,6 @@ fn accept_loop(listener: TcpListener, generation: u64) {
             }
         }
     }
-}
-
-/// Newline-delimited JSON (pipelining allowed) or HTTP/1.1 (one `POST /` per connection), told
-/// apart by the first line: JSON starts with `{`, an HTTP request line ends with ` HTTP/1.x`.
-fn serve(stream: TcpStream) {
-    let Ok(write_half) = stream.try_clone() else {
-        return;
-    };
-    let out = write_half;
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-        return;
-    }
-    if http_request_line(&line).is_some() {
-        serve_http(&line, reader, out);
-        return;
-    }
-    connection::serve(reader, out, line);
 }
 
 fn parse_request(req: &Json) -> Result<Request, String> {
@@ -703,34 +611,6 @@ fn authenticate(req: Option<Json>) -> Result<Json, &'static str> {
         return Err("bad or missing token — read it from <dist>/devtools.json");
     }
     Ok(req)
-}
-
-fn handle_request(line: &str) -> String {
-    let generation = ACCEPT_GEN.load(Ordering::SeqCst);
-    let req = match authenticate(json::parse(line)) {
-        Err(msg) => return err(msg),
-        Ok(req) => req,
-    };
-    let (tx, rx) = mpsc::channel();
-    let connection = Arc::new(());
-    dispatch(
-        req,
-        generation,
-        Arc::downgrade(&connection),
-        Destination::Http(tx),
-    );
-    let result = rx.recv_timeout(REPLY_TIMEOUT);
-    drop(connection);
-    signal_reads();
-    match result {
-        Ok(reply) => reply,
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            err("the app disabled its devtools while this command was queued")
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            err("the app did not run a queued command within 60s")
-        }
-    }
 }
 
 fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: Destination) {
@@ -777,116 +657,6 @@ fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: 
         }
     };
     reply.send(text);
-}
-
-const MAX_HTTP_BODY: usize = 4 << 20;
-
-fn http_request_line(line: &str) -> Option<(String, String)> {
-    let line = line.trim_end();
-    let rest = line
-        .strip_suffix(" HTTP/1.1")
-        .or_else(|| line.strip_suffix(" HTTP/1.0"))?;
-    let (method, target) = rest.split_once(' ')?;
-    if !method.chars().all(|c| c.is_ascii_uppercase()) || method.is_empty() {
-        return None;
-    }
-    Some((method.to_string(), target.to_string()))
-}
-
-fn serve_http(request_line: &str, mut reader: BufReader<TcpStream>, mut out: TcpStream) {
-    let Some((method, target)) = http_request_line(request_line) else {
-        return;
-    };
-    // `Transfer-Encoding: chunked` is refused by name rather than mis-framed. The header count
-    // is bounded so a client that never sends the blank line cannot hold this thread.
-    let mut headers: Vec<(String, String)> = Vec::new();
-    for _ in 0..200 {
-        let mut header = String::new();
-        match reader.read_line(&mut header) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-        let header = header.trim_end();
-        if header.is_empty() {
-            break;
-        }
-        let Some((name, value)) = header.split_once(':') else {
-            continue;
-        };
-        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
-    }
-    let head = |name: &str| {
-        headers
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("")
-    };
-    let length: Option<usize> = head("content-length").parse::<usize>().ok();
-    let chunked = head("transfer-encoding").eq_ignore_ascii_case("chunked");
-
-    if method == "GET"
-        && head("upgrade").eq_ignore_ascii_case("websocket")
-        && head("connection").to_ascii_lowercase().contains("upgrade")
-    {
-        ws::serve(&target, &headers, out, reader);
-        return;
-    }
-
-    let mut reply = |status: &str, body: String| http_reply(&mut out, status, &body);
-    match method.as_str() {
-        "OPTIONS" => reply("204 No Content", String::new()),
-        "POST" => {
-            if chunked {
-                return reply(
-                    "411 Length Required",
-                    err("chunked request bodies are not read — send a Content-Length"),
-                );
-            }
-            let Some(n) = length else {
-                return reply("411 Length Required", err("POST needs a Content-Length"));
-            };
-            if n > MAX_HTTP_BODY {
-                return reply(
-                    "413 Payload Too Large",
-                    err(format!("request body is {n} bytes — the cap is {MAX_HTTP_BODY}")),
-                );
-            }
-            let mut body = vec![0u8; n];
-            if std::io::Read::read_exact(&mut reader, &mut body).is_err() {
-                return reply("400 Bad Request", err("the request body arrived short"));
-            }
-            match String::from_utf8(body) {
-                Err(_) => reply("400 Bad Request", err("the request body is not UTF-8")),
-                Ok(text) => reply("200 OK", handle_request(&text)),
-            }
-        }
-        _ => reply(
-            "405 Method Not Allowed",
-            err(format!(
-                "{method} {target} — this port speaks two things over HTTP: POST / with the                  command object as the body, and GET / with `Upgrade: websocket` for the push                  channel"
-            )),
-        ),
-    }
-}
-
-/// Writes one HTTP response; the caller drops the socket. CORS is open because the token, not
-/// the origin, guards the port.
-fn http_reply(out: &mut TcpStream, status: &str, body: &str) {
-    let head = format!(
-        "HTTP/1.1 {status}\r\n\
-         Content-Type: application/json; charset=utf-8\r\n\
-         Content-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Headers: content-type\r\n\
-         Access-Control-Allow-Methods: POST, OPTIONS\r\n\
-         Cache-Control: no-store\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = out.write_all(head.as_bytes());
-    let _ = out.write_all(body.as_bytes());
-    let _ = out.flush();
 }
 
 fn err(msg: impl Into<String>) -> String {
@@ -1031,8 +801,8 @@ fn read_next(window: &mut Window, cx: &mut App) -> bool {
         }
         execute(&mut host, job);
     }
-    ws::windows(&mut host);
-    ws::broadcast_frame();
+    connection::windows(&mut host);
+    connection::broadcast_frame();
     !QUEUE.lock().unwrap().is_empty()
 }
 
@@ -1064,7 +834,7 @@ pub fn pump(window: &mut Window, cx: &mut App) {
         target: None,
     };
     clear_expired(&mut host);
-    ws::windows(&mut host);
+    connection::windows(&mut host);
     if let Some(p) = PENDING.with(|p| p.borrow_mut().take()) {
         let pending = resume_pending(&mut host, p);
         PENDING.with(|p| *p.borrow_mut() = pending);
@@ -3195,7 +2965,6 @@ fn windows_data(host: &mut Host<'_>, native: bool) -> wire::Windows {
         windows: out,
         pid: std::process::id(),
         inspectors: crate::inspector::children()
-            .into_iter()
             .map(|(window, pid)| wire::Inspector { window, pid })
             .collect(),
     }
@@ -3308,12 +3077,12 @@ fn perf_data() -> wire::Perf {
 pub(crate) fn perf_json() -> String {
     #[derive(serde::Serialize)]
     struct Push {
-        t: &'static str,
+        event: &'static str,
         #[serde(flatten)]
         data: wire::Perf,
     }
     proto::to_wire(&Push {
-        t: "perf",
+        event: "perf",
         data: perf_data(),
     })
 }
@@ -3583,7 +3352,6 @@ fn cmd_screenshot(host: &mut Host<'_>, path: Option<&str>, backend: Option<&str>
 
 #[cfg(test)]
 mod tests {
-    use super::http_request_line;
 
     #[test]
     fn only_a_persistent_highlight_depends_on_its_owner() {
@@ -3680,68 +3448,5 @@ mod tests {
             unreachable!()
         };
         assert_eq!(drag.pressed_button, Some(MouseButton::Left));
-    }
-
-    #[test]
-    fn target_discovery_does_not_block_or_duplicate_a_running_scan() {
-        let discovery = super::TargetDiscovery::default();
-        let owner = std::thread::current().id();
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        assert!(discovery
-            .poll(move || {
-                assert_ne!(std::thread::current().id(), owner);
-                started_tx.send(()).unwrap();
-                release_rx
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .unwrap();
-                "snapshot".into()
-            })
-            .unwrap()
-            .is_none());
-        started_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .unwrap();
-        assert!(discovery
-            .poll(|| panic!("a running scan must be shared"))
-            .unwrap()
-            .is_none());
-        release_tx.send(()).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            if let Some(result) = discovery
-                .poll(|| panic!("consume the finished scan first"))
-                .unwrap()
-            {
-                assert_eq!(result, "snapshot");
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-
-    #[test]
-    fn http_and_json_framings_are_told_apart_by_the_first_line() {
-        assert_eq!(
-            http_request_line("POST / HTTP/1.1\r\n"),
-            Some(("POST".into(), "/".into()))
-        );
-        assert_eq!(
-            http_request_line("OPTIONS /any/path HTTP/1.0\r\n"),
-            Some(("OPTIONS".into(), "/any/path".into()))
-        );
-        assert_eq!(
-            http_request_line("{\"token\":\"x\",\"cmd\":\"ping\"}"),
-            None
-        );
-        assert_eq!(
-            http_request_line("{\"cmd\":\"eval\",\"js\":\"'GET / HTTP/1.1'\"}"),
-            None
-        );
-        assert_eq!(http_request_line(""), None);
-        assert_eq!(http_request_line("POST /"), None);
-        assert_eq!(http_request_line("post / HTTP/1.1"), None);
-        assert_eq!(http_request_line("HTTP/1.1"), None);
     }
 }

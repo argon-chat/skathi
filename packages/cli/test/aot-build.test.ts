@@ -304,7 +304,7 @@ describe("the host decides what an image is compiled against", () => {
       diagnostics: "",
       uses: null,
     };
-    const manifest = nativeManifest("application", pinnedCompilerInfo(pin), native, {
+    const manifest = nativeManifest(pinnedCompilerInfo(pin), native, {
       image: "sk/app.image",
       preludeSha256: aot.preludeSha256,
     });

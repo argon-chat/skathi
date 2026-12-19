@@ -69,7 +69,7 @@ function cliBuild(app: string, host: string, variant: string, label: string) {
   const r = spawnSync(
     process.execPath,
     [CLI, "build", join(REPO, "apps", app), "--host", host, "--variant", variant, "--out", out, "--json"],
-    { cwd: REPO, encoding: "utf8", env: noRustEnv() },
+    { windowsHide: true, cwd: REPO, encoding: "utf8", env: noRustEnv() },
   );
   const ms = Math.round(performance.now() - t0);
   if (r.status !== 0) throw new Error(`sk build ${app} failed (${r.status})\n${r.stdout}\n${r.stderr}`);
@@ -364,7 +364,7 @@ describe.skipIf(!DESKTOP)("the no-devtools host", () => {
       await withFirstFrame(exe, env, (pid) => {
         const slot = packagedSlot("hello", pid);
         bunExpect(existsSync(join(slot, "devtools.json"))).toBe(false);
-        const net = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8" }).stdout ?? "";
+        const net = spawnSync("netstat", ["-ano", "-p", "TCP"], { windowsHide: true, encoding: "utf8" }).stdout ?? "";
         const listening = net
           .split(/\r?\n/)
           .filter((l) => /LISTENING/.test(l) && l.trim().split(/\s+/).pop() === String(pid));

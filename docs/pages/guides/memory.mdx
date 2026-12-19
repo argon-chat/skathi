@@ -128,7 +128,7 @@ The settings above trim what is held in reserve. What is live is the app's own:
   visible rows have elements.
 - **Images.** A decoded image is width × height × 4 bytes whatever the file weighs. Ship images at
   the size they are shown.
-- **Native memory that grows.** The **Allocations** view of the
-  [Performance tab](/devtools/performance/#allocations-what-is-holding-native-memory) groups the
-  host's native allocations by site. Set a baseline, repeat an interaction and take a snapshot: a
-  site that grows every time is the leak.
+- **Native memory that grows.** The
+  [Memory panel](/devtools/performance/#allocations-what-is-holding-native-memory) groups the
+  host's allocations by site. Start recording, repeat an interaction and compare snapshots. A
+  site that grows every time is worth investigating.

@@ -52,11 +52,6 @@ One commit, `chore: <v>`:
 Before tagging, inside `tools/sk-aot`: `cargo fmt --check` and `cargo metadata --locked --offline`.
 Its release build starts with both, and neither runs in CI.
 
-The devtools inspector is AOT-compiled only by the Release workflow (`scripts/aot/build-devtools.ts`),
-so a break there first shows on the tag. To reproduce one locally: bundle with
-`bun packages/cli/prod.ts apps/devtools/src/main.ts out.js`, wrap it with `nativeInput()` from
-`packages/cli/aot/transform.ts`, and evaluate with `new Function("__SK_AOT_HOST__", code)`.
-
 ## 4. Tag
 
 Annotated tag `v<v>`, message `Skathi <v>`, push it. The workflow builds sk-aot and the hosts, then

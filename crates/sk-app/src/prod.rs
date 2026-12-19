@@ -82,10 +82,10 @@ pub fn boot(rt: &JsRuntime) {
         return;
     }
     #[cfg(feature = "native-aot")]
-    if crate::native_aot::selected(crate::native_aot::Kind::Application) {
+    if crate::native_aot::selected() {
         let ran = crate::perf::boot_eval("app native image (+mount)", || {
             crate::stdlib::set_app_native(true);
-            crate::native_aot::boot(rt, crate::native_aot::Kind::Application)
+            crate::native_aot::boot(rt)
         });
         if !matches!(ran, Ok(true)) {
             crate::stdlib::set_app_native(false);
@@ -117,7 +117,7 @@ pub fn reboot(rt: &JsRuntime) {
     };
     // A native entry is a module: it evaluates once per process, so a reload runs the source.
     #[cfg(feature = "native-aot")]
-    if crate::native_aot::selected(crate::native_aot::Kind::Application) {
+    if crate::native_aot::selected() {
         eprintln!(
             "[native-aot] reload: running app.prod.js; the native entry runs once per process"
         );
@@ -157,9 +157,8 @@ fn wants_no_devtools(meta: &payload::Meta) -> bool {
 }
 
 #[cfg(all(sk_devtools, feature = "no-jit"))]
-pub fn devtools_allowed(inspecting: bool) -> bool {
-    (inspecting || payload::get().is_some_and(|l| l.meta.publish_devtools == Some(true)))
-        && crate::native_aot::inspector_sidecar().is_some_and(|file| file.is_file())
+pub fn devtools_allowed() -> bool {
+    payload::get().is_some_and(|l| l.meta.publish_devtools == Some(true))
 }
 
 #[cfg(test)]

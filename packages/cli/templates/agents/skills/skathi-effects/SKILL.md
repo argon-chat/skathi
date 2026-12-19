@@ -186,7 +186,7 @@ bunx sk ctl screenshot shot.png
 - https://skathi.land/shaders.md: every module, attribute and built-in effect.
 - https://skathi.land/guides/shader-library.md: writing effects with the library.
 - https://skathi.land/guides/adaptive-effects.md: the quality slot and the power media features.
-- https://skathi.land/devtools/effects.md: tuning an effect with sliders in the inspector.
+- https://skathi.land/devtools/effects.md: trying a --shading value under Application > Effects.
 
 A shader for `window.gpu` (a render or compute pipeline of your own, imported from TypeScript) is a
 different thing with different modules: https://skathi.land/guides/gpu-shaders.md.

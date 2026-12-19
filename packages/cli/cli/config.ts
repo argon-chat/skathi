@@ -97,7 +97,7 @@ const CARGO_FEATURES: Record<Variant, string> = {
   standard: "prod,icu-root",
   "no-devtools": "prod,no-devtools,icu-root",
   [NO_JIT_VARIANT]: "prod,no-devtools,icu-root,native-aot,no-jit,no-wasm",
-  [NO_JIT_DEVTOOLS_VARIANT]: "prod,icu-root,native-inspector,no-jit,no-wasm",
+  [NO_JIT_DEVTOOLS_VARIANT]: "prod,icu-root,native-aot,no-jit,no-wasm",
 };
 
 /** A published host links only the root ICU locale; `sk build` ships the rest beside the app (`"intl"`). */

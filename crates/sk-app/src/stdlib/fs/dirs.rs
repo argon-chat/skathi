@@ -305,8 +305,6 @@ pub(crate) fn host_roots() -> Vec<PathBuf> {
     roots.extend(crate::bytecode::cache_folder());
     #[cfg(all(feature = "notifications", any(target_os = "macos", windows)))]
     roots.extend(crate::notifications::image::cache::cache_root().ok());
-    #[cfg(feature = "native-aot")]
-    roots.extend(crate::native_aot::cache::root().ok());
     roots.retain(|p| p.is_absolute());
     roots
 }

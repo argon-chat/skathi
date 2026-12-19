@@ -18,7 +18,13 @@ create(dir, { name: "rv32-template", template: "rv32", platforms: ["windows"] })
 const wad = join(dir, "assets", "doom1.wad");
 const kept = join(WORK_DIR, "doom1.wad");
 if (existsSync(kept)) copyFileSync(kept, wad);
-Bun.spawnSync(["bun", "scripts/fetch-wad.mjs"], { cwd: dir, stdout: "inherit", stderr: "inherit" });
+Bun.spawnSync(["bun", "scripts/fetch-wad.mjs"], {
+  windowsHide: true,
+  stdin: "ignore",
+  cwd: dir,
+  stdout: "pipe",
+  stderr: "pipe",
+});
 const fetched = existsSync(wad);
 if (fetched) copyFileSync(wad, kept);
 else console.warn("[rv32-template.spec] skipped: doom1.wad could not be fetched");

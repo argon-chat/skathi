@@ -12,8 +12,7 @@
 // copy of the host ELF (elf.ts). `PACKAGERS` holds the three. With `--aot` (Windows x64), aot-build.ts compiles
 // the app's native image: its manifest goes in the payload, the image into `app.image.dll` beside the payload (a copy
 // of the workload's empty skimage.dll, image-sections.ts), and each worker's and worklet module's image into a
-// container of its own (`<name>.worker.image.dll`, `<name>.worklet.image.dll`, listed in sk/scripts.native.json); a
-// workload whose inspector is a container of its own puts `inspector.image.dll` there too. With `--aot` on macOS arm64
+// container of its own (listed in sk/scripts.native.json). With `--aot` on macOS arm64
 // the containers are dylibs (image-macho.ts) in the bundle's Contents/Frameworks. The app's effect shaders go in
 // as `sk/effects/*` (effects.ts). A host that links only the root ICU locale gets the rest as `icu.skpk`
 // beside the payload, unless sk.config.json says "intl": "invariant". `sk publish` with "publishSingleFile"
@@ -79,7 +78,6 @@ import {
   hostEdition,
   icuDataPath,
   imageTemplatePath,
-  inspectorContainerPath,
   installCommand,
   PKG_DIR,
   resolveEmbedderHost,
@@ -89,15 +87,7 @@ import {
 import { resolveOrFetchHost } from "./host-fetch";
 import { runtimeStamp } from "./protocol";
 import { iconImagesFrom } from "./icon";
-import {
-  APP_SECTIONS,
-  appendImageSections,
-  containerName,
-  INSPECTOR_SECTIONS,
-  readImageSections,
-  SCRIPT_CONTAINER,
-  withUnwindTable,
-} from "./image-sections";
+import { APP_SECTIONS, appendImageSections, containerName, SCRIPT_CONTAINER, withUnwindTable } from "./image-sections";
 import { appendMachOImage } from "./image-macho";
 import {
   AD_HOC,
@@ -740,17 +730,8 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const format = payloadFormat(host);
   const hostNative = aot && host ? hostAot(host) : null;
   const noJit = host?.info.features.includes("no-jit") ?? false;
-  if (noJit && config.publishDevtools) {
-    if (!host?.info.devtools || !inspectorContainerPath(host)) {
-      throw new HostError(
-        'this no-JIT host has no native inspector — use a devtools workload or set "publishDevtools": false',
-      );
-    }
-    if (singleFile) {
-      throw new ConfigError(
-        'devtools on a no-JIT host need an inspector DLL beside the exe — set "publishSingleFile": false',
-      );
-    }
+  if (noJit && config.publishDevtools && !host?.info.devtools) {
+    throw new HostError('this no-JIT host has no devtools — use a devtools workload or set "publishDevtools": false');
   }
 
   const effects: BuiltEffects | null = await buildAppEffects({
@@ -803,6 +784,8 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   ];
   progress.step("bundle");
   const child = Bun.spawn([process.execPath, PROD_TS, config.entry, jsOut, ...pathArgs, ...defineArgs], {
+    windowsHide: true,
+    stdin: "ignore",
     cwd: PKG_DIR,
     stdout: "pipe",
     stderr: "pipe",
@@ -934,14 +917,8 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   }
   progress.detail(`${collected.files.length} files · ${kib(collected.totalBytes)}`);
 
-  const appContainer = containerName("app", platform);
-  const inspector = host ? inspectorContainerPath(host) : null;
-  const inspectorContainer =
-    options.payloadOnly && inspector ? basename(inspector) : containerName("inspector", platform);
-  const containers = new Map<string, Uint8Array | null>([
-    [appContainer, null],
-    [inspectorContainer, null],
-  ]);
+  const appContainer = containerName(platform);
+  const containers = new Map<string, Uint8Array | null>([[appContainer, null]]);
   for (const dir of [outDir, work]) {
     for (const file of existsSync(dir) ? readdirSync(dir) : [])
       if (SCRIPT_CONTAINER.test(file)) containers.set(file, null);
@@ -1017,19 +994,6 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
         );
       }
     }
-  }
-  if (inspector && host?.info.devtools && (!noJit || config.publishDevtools)) {
-    if (!existsSync(inspector)) {
-      throw new HostError(
-        `the ${variant} workload runs its inspector from ${inspector}, which is missing — reinstall the workload (${installCommand(variant, config.edition)})`,
-      );
-    }
-    const bytes = new Uint8Array(readFileSync(inspector));
-    if (singleFile) {
-      const image = readImageSections(bytes, INSPECTOR_SECTIONS);
-      if (!image) throw new HostError(`${inspector} holds no native inspector image — reinstall the workload`);
-      images.push({ image, names: INSPECTOR_SECTIONS });
-    } else containers.set(inspectorContainer, bytes);
   }
   const msNative = performance.now() - tn;
   const sidecars: Sidecars = { packs, icu, containers };

@@ -75,12 +75,12 @@ if (localStorage.getItem("developerMode") !== "1") appDevtools.disable();`,
     slug: "devtools-open",
     name: "appDevtools.open()",
     kind: "method",
-    summary: "Opens the inspector on the main window, as F12 does.",
+    summary: "Opens the native inspector on the active app window, falling back to the main window.",
     platforms: PLATFORMS,
     syntax: "appDevtools.open(): boolean",
     returns: "`true` when an inspector was opened or brought to the front.",
     notes: [
-      "It goes through the same path as F12: a second call brings the open inspector to the front instead of opening another.",
+      "One inspector serves the app. A second call selects the active window in the open inspector and brings it forward.",
       "It works when the F12 key is turned off with `SK_DEVTOOLS_KEY=off`.",
     ],
     examples: [
@@ -108,7 +108,7 @@ import { appDevtools } from "skathi:app";
     name: "appDevtools.info()",
     kind: "method",
     summary:
-      "Describes the devtools of this process: on or off, held on, the port, the F12 gate and the attached inspectors.",
+      "Describes the devtools of this process: on or off, held on, the port, the F12 gate and whether it has opened an inspector.",
     platforms: PLATFORMS,
     syntax: `appDevtools.info(): DevtoolsInfo
 
@@ -118,7 +118,7 @@ interface DevtoolsInfo {
   port: number | null;
   pid: number;
   key: boolean; // F12 opens the inspector
-  inspectors: number;
+  inspectors: number; // 0 or 1
   slot: string; // the build folder whose devtools.json this process publishes
 }`,
     returns: "A fresh object on each call.",

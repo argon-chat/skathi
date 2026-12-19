@@ -25,7 +25,7 @@ const browserProcesses = (): number => {
       "-Command",
       `(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match 'sk-test-iframe' } | Measure-Object).Count`,
     ],
-    { encoding: "utf8" },
+    { windowsHide: true, encoding: "utf8" },
   );
   return Number(out.stdout.trim());
 };

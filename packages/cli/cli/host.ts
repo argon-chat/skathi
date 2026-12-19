@@ -139,15 +139,7 @@ export function icuDataPath(host: { exe: string; info: HostInfo }): string | nul
 export const imageTemplatePath = (host: { exe: string }, platform = currentPlatform()): string =>
   join(dirname(host.exe), platform === "macos" ? MACHO_TEMPLATE_NAME : TEMPLATE_NAME);
 
-/** The native inspector container a host with devtools expects beside itself and beside the apps it runs; null for a host that embeds its inspector image. */
-export function inspectorContainerPath(host: { exe: string; info: HostInfo }): string | null {
-  const name = host.info.aot?.inspectorContainer;
-  return name ? join(dirname(host.exe), name) : null;
-}
-
 export interface HostAot extends CompilerInfo {
-  /** The file name of the native inspector container beside the host. */
-  inspectorContainer?: string;
   closedTransform?: string;
   transform: string;
   preludeSha256: string;
@@ -511,10 +503,7 @@ export function addHost(exe: string, log: (line: string) => void = () => {}): { 
   renameSync(tmp, dest);
   const icu = icuDataPath({ exe: src, info });
   if (icu && existsSync(icu)) copyFileSync(icu, icuDataPath({ exe: dest, info })!);
-  for (const [from, to] of [
-    [imageTemplatePath({ exe: src }), imageTemplatePath({ exe: dest })],
-    [inspectorContainerPath({ exe: src, info }), inspectorContainerPath({ exe: dest, info })],
-  ] as const) {
+  for (const [from, to] of [[imageTemplatePath({ exe: src }), imageTemplatePath({ exe: dest })]] as const) {
     if (from && to && existsSync(from)) copyFileSync(from, to);
   }
   writeFileSync(join(dirname(dest), "host.json"), JSON.stringify(info, null, 2) + "\n");
@@ -531,7 +520,7 @@ function cargo(): string {
   throw new HostError("cargo is not on PATH — building a workload needs the Rust toolchain (sk build does not)");
 }
 
-/** The cargo command line for `variant` of `edition`, plus `extra` features (`native-inspector` for a release host). */
+/** The cargo command line for `variant` of `edition`, plus `extra` features (`native-aot` for a release host). */
 export function hostCargoArgs(variant: Variant, extra: string[] = [], edition: Edition = DESKTOP): string[] {
   if (edition !== DESKTOP && variant.startsWith("aot-nojit")) {
     throw new HostError(`the ${edition} host has no ${variant} variant: build standard, no-devtools or dev instead`);

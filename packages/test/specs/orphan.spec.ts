@@ -12,7 +12,10 @@ type Run = { child: ChildProcess; runner: number; host: number; slot: string };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function alive(pid: number): boolean {
-  const r = spawnSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8" });
+  const r = spawnSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], {
+    windowsHide: true,
+    encoding: "utf8",
+  });
   return new RegExp(`^"[^"]*","${pid}"`, "m").test(r.stdout ?? "");
 }
 
@@ -47,6 +50,7 @@ afterAll(() => {
 
 async function startRunner(keep: boolean): Promise<Run> {
   const child = spawn(process.execPath, [RUNNER, ...(keep ? ["keep"] : [])], {
+    windowsHide: true,
     cwd: REPO,
     stdio: ["ignore", "pipe", "pipe"],
   });

@@ -998,7 +998,9 @@ describe.concurrent("skathi:* modules", () => {
                   windowsHide: true,
                 }).trim(),
               )
-            : Number(execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim()) * 1024;
+            : Number(
+                execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { windowsHide: true, encoding: "utf8" }).trim(),
+              ) * 1024;
         const initial = rss();
         let peak = initial;
         await app.eval(
