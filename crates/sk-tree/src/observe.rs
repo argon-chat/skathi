@@ -66,6 +66,10 @@ pub(crate) fn install(rt: &JsRuntime) {
     );
 }
 
+pub(crate) fn watching() -> bool {
+    OBSERVING.get()
+}
+
 pub fn update_layout_observers(window: &mut Window, cx: &mut App) {
     let f = HOOK.with(Cell::get);
     if f == 0 || !OBSERVING.with(Cell::get) {

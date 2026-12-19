@@ -207,3 +207,40 @@ requires(missing ?? (await webgpu({ timestamps: true })))(
   },
   T,
 );
+
+if (process.platform === "win32" && process.env.SK_GPU_SHARED !== "0" && process.env.SK_GPU_PRESENT !== "readback") {
+  requires(missing ?? (await webgpu({ features: ["float32-filterable"] })))(
+    "a separate validation context shares the renderer's native D3D12 canvas path",
+    async () => {
+      interface Stats {
+        webgpuPresentation: { atlasGpuCopies: number; readbackDisplayFrames: number; atlasCpuFallbacks: number };
+      }
+      const stats = async () => ((await app.send("mem", {})) as Stats).webgpuPresentation;
+      const before = await stats();
+      const result = await inPage(`
+      const adapter = await navigator.gpu.requestAdapter();
+      const d = await adapter.requestDevice({ requiredFeatures: ["float32-filterable"] });
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 32;
+      canvas.style.cssText = "position:absolute; left:10px; top:10px; width:32px; height:32px";
+      document.body.appendChild(canvas);
+      try {
+        const ctx = canvas.getContext("webgpu");
+        ctx.configure({device:d, format:navigator.gpu.getPreferredCanvasFormat(), alphaMode:"opaque"});
+        const enc = d.createCommandEncoder();
+        const pass = enc.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),
+          clearValue:[1,0,0,1], loadOp:"clear",storeOp:"store"}]});
+        pass.end(); d.queue.submit([enc.finish()]);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return true;
+      } finally { canvas.remove(); d.destroy(); }
+    `);
+      expect(result).toEqual({ ok: true });
+      const after = await stats();
+      expect(after.atlasGpuCopies).toBeGreaterThan(before.atlasGpuCopies);
+      expect(after.readbackDisplayFrames).toBe(before.readbackDisplayFrames);
+      expect(after.atlasCpuFallbacks).toBe(before.atlasCpuFallbacks);
+    },
+    T,
+  );
+}

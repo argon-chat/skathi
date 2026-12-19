@@ -168,6 +168,8 @@ pub(crate) fn frame_start() {
         let Some(tr) = t.as_mut() else { return };
         if let Some((opened, mut f)) = tr.cur.take() {
             f.dur_ms = (now - opened).as_secs_f32() * 1000.0;
+            // Replay runs in the pump but is reported as paint.
+            f.pump_ms = (f.pump_ms - phases.replay_ms).max(0.);
             f.phases = phases;
             f.lookups = lines.0.saturating_sub(tr.lines.0);
             f.shapes = lines.1.saturating_sub(tr.lines.1);

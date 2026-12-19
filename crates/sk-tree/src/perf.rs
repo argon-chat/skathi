@@ -75,6 +75,8 @@ pub struct Phases {
     pub prepaint_ms: f32,
     pub paint_ms: f32,
     pub draw_passes: u32,
+    pub replays: u32,
+    pub replay_ms: f32,
 
     /// Time inside `dispatch_event`: the JS half of an input event, including the microtask drain.
     pub js_passes: u32,
@@ -215,6 +217,8 @@ const ZERO: Phases = Phases {
     prepaint_ms: 0.0,
     paint_ms: 0.0,
     draw_passes: 0,
+    replays: 0,
+    replay_ms: 0.,
     js_passes: 0,
     js_ms: 0.0,
     js_max_ms: 0.0,
@@ -399,6 +403,18 @@ pub fn note_prepaint(ms: f32) {
         return;
     }
     with(|p| p.prepaint_ms += ms);
+}
+
+pub(crate) fn note_replay(ms: f32) {
+    sk_runtime::redjs::profiling::counter("paintReplays", 1);
+    if enabled() {
+        with(|p| {
+            p.draw_passes += 1;
+            p.replays += 1;
+            p.replay_ms += ms;
+            p.paint_ms += ms;
+        });
+    }
 }
 
 pub fn note_paint(ms: f32) {

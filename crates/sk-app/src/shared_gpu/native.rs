@@ -107,7 +107,16 @@ impl HostState {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let shared = current.context.upgrade()?;
-        Arc::ptr_eq(&shared, context).then_some(current.number)
+        if !Arc::ptr_eq(&shared, context) {
+            // Extra WebGPU features or limits require a separate validation
+            // context and queue. Import only on the same physical COM device.
+            let native = unsafe { context.device.as_hal::<wgpu::hal::api::Dx12>() }?;
+            let physical = unsafe { ID3D12Device::from_raw_borrowed(&renderer.device) }?;
+            if native.raw_device().cast::<IUnknown>().ok()? != physical.cast::<IUnknown>().ok()? {
+                return None;
+            }
+        }
+        Some(current.number)
     }
 
     fn request_adapter(&self, options: AdapterOptions) -> Result<Option<Adapter>> {

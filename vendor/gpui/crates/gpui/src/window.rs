@@ -1,3 +1,4 @@
+mod replay;
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -30,6 +31,7 @@ use crate::{
     WindowTextSystem, WindowVisibility, blur_glyph_coverage, point, prelude::*, px, rems, size,
     transparent_black,
 };
+pub use replay::VnPaintPatch;
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;

@@ -59,6 +59,8 @@ mod popup;
 pub mod predict;
 mod range;
 mod render;
+mod replay;
+pub use replay::try_replay;
 mod resample;
 mod scheme;
 mod scroll;
@@ -941,7 +943,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     let restored = img::residency_tick(window, cx);
     let selecting = selection::tick(window, cx);
     let transition = view_transition::tick(window) | view_transition_js::deliver(window, cx);
-    let draw = anim
+    let other = anim
         | transition
         | scripted
         | lottie_moved
@@ -950,12 +952,14 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
         | canvas_moved
         | surfaces_moved
         | light_moved
-        | scrolled
         | fonts_moved
         | resampled
         | restored
         | selecting;
-    match live::take() {
+    let draw = other | scrolled;
+    let shown = live::take();
+    replay::scroll_only(scrolled && !other && shown != live::Shown::Draw);
+    match shown {
         live::Shown::Draw => true,
         live::Shown::Present if !draw => {
             live::present(window);

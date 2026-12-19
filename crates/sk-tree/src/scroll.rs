@@ -860,6 +860,7 @@ fn key_scroll(id: u32, step: KeyStep) -> bool {
 
 pub(crate) fn dispatch_pending(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     let pending: Vec<u32> = PENDING.with(|p| p.borrow_mut().drain().collect());
+    crate::replay::pending_scroll(&pending);
     if pending.is_empty() {
         return false;
     }

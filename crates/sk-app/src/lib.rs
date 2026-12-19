@@ -744,7 +744,9 @@ pub(crate) fn after_wave(window: &mut Window, cx: &mut App) {
         // A forced layout already drew this tree; with no newer work the notify below is skipped.
         sk_tree::perf::note_sync_tail(!moving);
     }
-    if flush == sk_tree::Flush::Changed || moving {
+    let replayed =
+        moving && flush == sk_tree::Flush::Unchanged && sk_tree::try_replay(window, media_moved);
+    if flush == sk_tree::Flush::Changed || (moving && !replayed) {
         notify_shell(cx);
     }
     if tree_moved || moving {

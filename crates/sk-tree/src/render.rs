@@ -157,7 +157,7 @@ pub(crate) fn rect_of(bounds: gpui::Bounds<gpui::Pixels>) -> Rect {
 
 /// `matrix` is the node's whole CSS `transform` (ancestors' composed with its own): where the
 /// picture of the box is, which is what `getBoundingClientRect()` reports.
-fn record_bounds(
+pub(crate) fn record_bounds(
     id: u32,
     bounds: gpui::Bounds<gpui::Pixels>,
     matrix: gpui::TransformationMatrix,
@@ -388,7 +388,9 @@ impl gpui::Element for BoundsProbe {
     ) {
         let tag = window.set_hitbox_tag(self.id);
         if !self.root {
+            let start = window.vn_paint_position();
             self.inner.paint(window, cx);
+            crate::replay::capture(self.id, _bounds, start, window);
             window.set_hitbox_tag(tag);
             return;
         }
@@ -1946,6 +1948,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
     begin_light(window);
     crate::cache::begin_frame(window, now);
     crate::cull::begin_frame(window, now);
+    crate::replay::begin(window, now);
     crate::live_state::begin_draw(focused_node(window, cx), window);
     reset_stacking();
     let el = tree::read_tree(|t| {
@@ -2646,6 +2649,7 @@ fn build_node<V: 'static>(
                     // Where this container stood at build, so `getBoundingClientRect()` after a scroll
                     // and before the next paint can correct for the difference (`crate::scroll`).
                     crate::scroll::note_built(id, h);
+                    crate::replay::scroller(t, id, node, h);
                     crate::snap::note_built(id, snaps(node));
                 }
 
