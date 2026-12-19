@@ -25,24 +25,50 @@ export type EncodableImageType =
 /** What `ImageDecoder` reads: everything `ImageEncoder` writes, plus SVG and DDS. */
 export type ImageType = EncodableImageType | "image/svg+xml" | "image/vnd-ms.dds" | "image/vnd.ms-dds";
 
-/** Decoded pixels: straight RGBA8 in native memory, `width × height × 4` bytes. */
+export interface ImageLayout {
+  width: number;
+  height: number;
+  bytesPerRow?: number;
+  format?: "rgba8" | "bgra8";
+}
+
+export interface ImageBlit {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  dx: number;
+  dy: number;
+}
+
+/** Writable, straight-alpha pixels in native memory. */
 export interface Image {
   /** 0 once closed. */
   readonly width: number;
   /** 0 once closed. */
   readonly height: number;
-  /** A view of the native memory, not a copy. Throws `InvalidStateError` while a resize or an encode reads it. */
+  /** A view of the native memory, not a copy. Throws `InvalidStateError` while a crop, resize or encode reads it. */
   readonly pixels: Uint8Array;
-  /** A smaller copy, filtered on a worker. Neither side may be larger than the image's own. */
-  resize(width: number, height: number): Promise<Image>;
+  readonly bytesPerRow: number;
+  readonly format: "rgba8" | "bgra8";
+  /** Filtered on a worker, with Lanczos3 by default. */
+  resize(width: number, height: number, options?: { filter?: "nearest" | "linear" | "lanczos3" }): Promise<Image>;
+  blit(source: Image, rect: ImageBlit): void;
+  crop(x: number, y: number, width: number, height: number): Promise<Image>;
+  /** Transfers the original storage, including row padding, and closes the image. */
+  toNativeBuffer(): NativeBuffer;
   /** Hands off the pixels and closes the image. Throws `NotSupportedError` inside isolates. */
   toImageBitmap(): ImageBitmap;
-  /** Frees the pixels and detaches `pixels`. A second call does nothing. */
+  /** Detaches `pixels` and returns wrapped native storage once all readers finish. */
   close(): void;
 }
 
 export interface ImageStatics {
   readonly prototype: Image;
+  new (width: number, height: number): Image;
+  fromPixels(width: number, height: number, pixels: BufferSource | NativeBuffer): Image;
+  /** Transfers an ArrayBuffer or borrows a NativeBuffer until close. Existing views detach. */
+  wrap(source: BufferSource | NativeBuffer, layout: ImageLayout): Image;
 }
 
 export interface ImageDecoderInit {

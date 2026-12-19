@@ -54,6 +54,8 @@ export interface SkWindowOptions {
   trafficLightPosition?: { x: number; y: number } | undefined;
   /** Default true. Creation-time only. */
   resizable?: boolean | undefined;
+  /** Open maximized if resizable. Creation-time only. */
+  maximized?: boolean | undefined;
   /** Minimum client width, CSS px. Live. */
   minWidth?: number | undefined;
   /** Minimum client height, CSS px. Live. */
@@ -90,6 +92,10 @@ export interface SkWindowEvents {
   close(): void;
   focus(): void;
   blur(): void;
+  maximize(): void;
+  unmaximize(): void;
+  minimize(): void;
+  restore(): void;
   resize(metrics: SkWindowMetrics): void;
   move(bounds: SkWindowRect): void;
   /** The window is on screen with its first frame drawn: once after it opens, and again after each hide. */
@@ -100,6 +106,8 @@ export interface SkWindowEvents {
 /** A pop-out's window id and its own viewport in CSS px; `appWindow`, `innerWidth` and `matchMedia` keep meaning the main window. */
 export interface SkWindowState extends SkWindowMetrics {
   windowId: number;
+  maximized: boolean;
+  minimized: boolean;
 }
 
 export interface SkWindowFocusOptions {
@@ -120,11 +128,30 @@ export interface SkWindowPopout {
   /** Where an element of the MAIN window is, in this window's CSS px relative to its root; null if either is unpainted. */
   mapFromMain(target: SkWindowTarget | null | undefined): SkWindowRect | null;
   focus(options?: SkWindowFocusOptions): void;
+  minimize(): void;
+  maximize(): void;
+  unmaximize(): void;
+  toggleMaximize(): void;
+  restore(): void;
   getBounds(): SkWindowRect | null;
 }
 
+/** The public ref of a Vue SkWindow. */
+export interface SkWindowRef
+  extends Readonly<SkWindowState>, Omit<SkWindowPopout, "options" | "open" | "sync" | "close"> {
+  readonly el: SkWindowTarget | null;
+}
+
 /** Props fixed at window creation; changing one on a live window advises and does nothing (close and re-open via `v-if` or a `:key`). */
-const CREATION_TIME_ONLY = ["chrome", "resizable", "cover", "taskbar", "focusable", "lowLatencySurface"] as const;
+const CREATION_TIME_ONLY = [
+  "chrome",
+  "resizable",
+  "maximized",
+  "cover",
+  "taskbar",
+  "focusable",
+  "lowLatencySurface",
+] as const;
 
 /** Symbol prop marking a window's painted root: Vue's `for…in` skips symbols so it never reaches the host, yet `createElement` registers the element before its children mount. */
 export const WINDOW_ROOT: unique symbol = Symbol("sk-window-root");
@@ -163,6 +190,7 @@ interface OpenOptions extends SkWindowBounds {
   shadow?: boolean;
   alwaysOnTop: boolean;
   resizable: boolean;
+  maximized: boolean;
   maxWidth?: number;
   maxHeight?: number;
   aspectRatio?: number;
@@ -202,6 +230,7 @@ export function createSkWindowPopout(
       chrome: p.chrome ?? DEFAULTS.chrome,
       alwaysOnTop: p.alwaysOnTop ?? DEFAULTS.alwaysOnTop,
       resizable: p.resizable ?? DEFAULTS.resizable,
+      maximized: p.maximized ?? false,
       activate: p.activate ?? DEFAULTS.activate,
       titleBarHeight: p.titleBarHeight ?? DEFAULTS.titleBarHeight,
       visible: p.visible ?? DEFAULTS.visible,
@@ -241,10 +270,15 @@ export function createSkWindowPopout(
     if (node) for (const listener of windowInputLoss) listener(node, reason);
   };
 
+  const control = (action: string) => {
+    if (!closed && node && windowId) __sk_window_control(node.__skId, action);
+  };
+
   const onEvent = (kind: string, detailJson: string) => {
-    let detail: Record<string, number> = {};
+    if (closed) return;
+    let detail: Partial<SkWindowRect & SkWindowShown & SkWindowState> = {};
     try {
-      detail = JSON.parse(detailJson) as Record<string, number>;
+      detail = JSON.parse(detailJson) as typeof detail;
     } catch {
       /* the host always sends an object; an unparsable one is not worth throwing over */
     }
@@ -252,8 +286,18 @@ export function createSkWindowPopout(
       case "open":
         windowId = detail.windowId ?? 0;
         state.windowId = windowId;
+        state.maximized = !!detail.maximized;
+        state.minimized = !!detail.minimized;
         sync();
         on.open(windowId);
+        break;
+      case "maximize":
+      case "unmaximize":
+      case "minimize":
+      case "restore":
+        state.maximized = !!detail.maximized;
+        state.minimized = !!detail.minimized;
+        on[kind]();
         break;
       case "show":
         if (detail.width) state.width = detail.width;
@@ -306,6 +350,7 @@ export function createSkWindowPopout(
           closed = true;
           windowId = 0;
           state.windowId = 0;
+          state.maximized = state.minimized = false;
           if (!already) {
             releaseInput("close");
             on.close();
@@ -318,12 +363,18 @@ export function createSkWindowPopout(
       if (closed || !node) return;
       closed = true;
       releaseInput("close");
+      state.maximized = state.minimized = false;
       __sk_window_close(node.__skId);
       if (windowId) on.close();
     },
     focus(options) {
       if (!closed && node && windowId) __sk_window_focus(node.__skId, options?.keyboard !== false);
     },
+    minimize: () => control("minimize"),
+    maximize: () => control("maximize"),
+    unmaximize: () => control("unmaximize"),
+    toggleMaximize: () => control("toggleMaximize"),
+    restore: () => control("restore"),
     getBounds() {
       if (closed || !node || !windowId) return null;
       const raw = __sk_window_bounds(node.__skId);

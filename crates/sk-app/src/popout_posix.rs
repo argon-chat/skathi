@@ -58,6 +58,7 @@ pub(super) fn show(
     handle: WindowHandle<PopoutShell>,
     cover: bool,
     first_position: Option<(f32, f32)>,
+    maximized: bool,
     activate: bool,
     on_top: bool,
     after: impl FnOnce() + 'static,
@@ -68,6 +69,9 @@ pub(super) fn show(
             if let Some((x, y)) = first_position {
                 set_client_bounds(window, [Some(x), Some(y), None, None]);
             }
+        }
+        if cfg!(target_os = "macos") && maximized {
+            window.vn_set_maximized(true);
         }
         if cover {
             if let Some(display) = window.display(cx) {

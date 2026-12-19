@@ -242,10 +242,19 @@ export interface SkWindowProps
   height?: number | undefined;
   /** `bind:scale`: the pop-out's device pixel ratio. */
   scale?: number | undefined;
+  minimized?: boolean | undefined;
 }
 
 /** What `bind:this` on a `<SkWindow>` gives. */
 export interface SkWindowExports {
+  readonly maximized: boolean;
+  readonly minimized: boolean;
+  minimize(): void;
+  maximize(): void;
+  unmaximize(): void;
+  toggleMaximize(): void;
+  restore(): void;
+
   focus(options?: SkWindowFocusOptions): void;
   getBounds(): SkWindowRect | null;
   /** Where an element of the MAIN window is, in this window's CSS px relative to its root; null if either is unpainted. */
@@ -255,7 +264,7 @@ export interface SkWindowExports {
 export type SkWindowComponent = Component<
   SkWindowProps,
   SkWindowExports,
-  "el" | "windowId" | "width" | "height" | "scale"
+  "el" | "windowId" | "width" | "height" | "scale" | "minimized"
 >;
 
 // `appWindow`'s state reads (`isMaximized()`, `title`, `chrome`, …) re-run the Svelte effect, `$derived` or template

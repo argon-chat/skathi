@@ -830,7 +830,28 @@ describe.concurrent("skathi:* modules", () => {
         const i = JSON.parse(raw);
         expect(i.failed).toBeUndefined();
         const closed = [255, 0, 0, 255, 0, 0, 0, 0];
+        const red = [255, 0, 0, 255];
+        const blue = [0, 0, 255, 255];
+        const clear = [0, 0, 0, 0];
         expect(i.result).toEqual({
+          pixelOps: {
+            transfer: [0, 1, 0, 0, 0],
+            initial: Array(16).fill(0),
+            clipped: [...clear, ...red, ...clear, ...blue],
+            copied: [...red, ...blue],
+            tile: [1, 2],
+            enlarged: [2, 2, ...red, ...red, ...red, ...red],
+            smooth: [128, 0, 128, 255],
+            lanczos: [128, 0, 128, 255],
+            shifted: [1, 1, 2],
+            crop: [0, "InvalidStateError", 16],
+            loan: [true, false, 4, 1, 42],
+            handoff: [0, false, 0, 0, 12],
+            decoded: [...red, ...blue],
+            bitmap: [...red, ...blue],
+            busy: Array(3).fill("InvalidStateError"),
+            invalid: Array(3).fill("RangeError"),
+          },
           info: { width: 4, height: 2, orientation: 1 },
           externalReads: {
             decoder: closed,
@@ -855,7 +876,7 @@ describe.concurrent("skathi:* modules", () => {
             truncated: "EncodingError",
             wrongType: "EncodingError",
             noFrame: "RangeError",
-            enlarge: "RangeError",
+            oversized: "RangeError",
             unwritable: "NotSupportedError",
             closed: "InvalidStateError",
             aborted: "AbortError",

@@ -1117,7 +1117,20 @@ test("isolate replies run between frames and in a hidden window", async () => {
 }, 60000);
 
 const imagePlugin = `
-import {ImageDecoder, ImageEncoder} from "skathi:image";
+import {Image, ImageDecoder, ImageEncoder} from "skathi:image";
+export async function pixels(){
+  const raw=new ArrayBuffer(4);
+  new Uint8Array(raw).set([7,3,1,255]);
+  const source=Image.wrap(raw,{width:1,height:1});
+  const dst=new Image(1,1);
+  dst.blit(source,{sx:0,sy:0,sw:1,sh:1,dx:0,dy:0});
+  const big=await dst.resize(2,1,{filter:"nearest"});
+  const tile=await big.crop(1,0,1,1);
+  const buffer=tile.toNativeBuffer();
+  const result=[raw.byteLength,...new Uint8Array(buffer.buffer),tile.width];
+  buffer.free();big.close();dst.close();source.close();
+  return [...result,buffer.freed,await outcome(Promise.resolve().then(()=>new Image(4097,1)))];
+}
 function svg(width,height,body="") {
   return new ImageDecoder({type:"image/svg+xml", data:new TextEncoder().encode(
     '<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="'+height+'">'+body+'</svg>')});
@@ -1170,13 +1183,14 @@ for (const level of LEVELS) {
       try{
         i.define("images",${JSON.stringify(imagePlugin)});
         const m=await i.import("images");
-        return [await m.call("limits"),await m.call("jobs")];
+        return [await m.call("limits"),await m.call("jobs"),await m.call("pixels")];
       }finally{await i.terminate()}
     `,
       ),
     ).toEqual([
       ["RangeError", "QuotaExceededError", "ok", "ok", 4, 255, true],
       [true, true, "ok"],
+      [0, 7, 3, 1, 255, 0, true, "RangeError"],
     ]);
   });
 

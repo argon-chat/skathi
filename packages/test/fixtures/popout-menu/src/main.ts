@@ -1,8 +1,11 @@
-import { createApp, h, reactive, SkWindow, type SkWindowTarget } from "@skathi-native/runtime";
+import { createApp, h, reactive, SkWindow, type SkWindowRef, type SkWindowTarget } from "@skathi-native/runtime";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Mapper = { mapFromMain(target: SkWindowTarget | null): Rect | null };
-type Control = { focus(): void; getBounds(): Rect | null };
+const events: string[] = [];
+function record(kind: string) {
+  events.push([kind, control?.minimized, control?.maximized].join(","));
+}
 
 const S = reactive({
   menuOpen: true,
@@ -14,13 +17,15 @@ const S = reactive({
   blurs: 0,
   control: false,
   controlVisible: true,
+  resizable: true,
+  maximized: false,
   controlOnTop: false,
   controlShadow: true,
   controlBounds: { x: 420, y: 160, width: 160, height: 100 },
   moved: null as Rect | null,
 });
 let menu: Mapper | null = null;
-let control: Control | null = null;
+let control: SkWindowRef | null = null;
 let anchor: SkWindowTarget | null = null;
 
 window.addEventListener("blur", () => S.blurs++);
@@ -85,12 +90,18 @@ createApp({
               SkWindow,
               {
                 title: "Control",
+                resizable: S.resizable,
+                maximized: S.maximized,
+                onMinimize: () => record("minimize"),
+                onRestore: () => record("restore"),
+                onMaximize: () => record("maximize"),
+                onUnmaximize: () => record("unmaximize"),
                 taskbar: false,
                 visible: S.controlVisible,
                 bounds: S.controlBounds,
                 alwaysOnTop: S.controlOnTop,
                 shadow: S.controlShadow,
-                ref: (value: unknown) => (control = value as Control | null),
+                ref: (value: unknown) => (control = value as SkWindowRef | null),
                 onMove: (rect: Rect) => (S.moved = rect),
               },
               () => h("div", { class: "ctl", style: { width: "100%", height: "100%" } }, "control"),
@@ -104,6 +115,10 @@ createApp({
   S,
   placeBelow,
   map: () => menu?.mapFromMain(anchor) ?? null,
+  events,
+  get control() {
+    return control;
+  },
   focusControl: () => control?.focus(),
   controlBounds: () => control?.getBounds() ?? null,
 };

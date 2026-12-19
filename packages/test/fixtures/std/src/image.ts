@@ -1,4 +1,4 @@
-import { type EncodableImageType, ImageDecoder, ImageEncoder } from "skathi:image";
+import { type EncodableImageType, Image, ImageDecoder, ImageEncoder } from "skathi:image";
 import { NativeBuffer } from "skathi:memory";
 import { dirs, fs, Path } from "skathi:fs";
 import { h, nextTick, ref } from "@skathi-native/runtime";
@@ -108,6 +108,81 @@ const rejection = (promise: Promise<unknown>): Promise<string> =>
     (e: unknown) => (e instanceof Error || e instanceof DOMException ? e.name : String(e)),
   );
 
+async function pixelOps() {
+  const raw = new ArrayBuffer(16);
+  const bytes = new Uint8Array(raw, 4, 12);
+  bytes.set([0, 0, 255, 255, 99, 99, 99, 99, 255, 0, 0, 255]);
+  const source = Image.wrap(new DataView(raw, 4, 12), { width: 1, height: 2, bytesPerRow: 8, format: "bgra8" });
+  const atlas = new Image(2, 2);
+  const initial = [...atlas.pixels];
+  const rect = { sx: 0, sy: -1, sw: 2, sh: 3, dx: 1, dy: -1 };
+  atlas.blit(source, rect);
+  const clipped = [...atlas.pixels];
+  const beforeCrop = atlas.pixels;
+  const cropping = atlas.crop(1, -1, 4, 3);
+  const cropBusy = rejection(Promise.resolve().then(() => atlas.pixels));
+  const tile = await cropping;
+  const rows = new Image(1, 3);
+  rows.pixels.set([1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255]);
+  rows.blit(rows, { sx: 0, sy: 0, sw: 1, sh: 2, dx: 0, dy: 1 });
+  const shifted = [rows.pixels[0], rows.pixels[4], rows.pixels[8]];
+  const lender = NativeBuffer.alloc(4);
+  const loan = Image.wrap(lender, { width: 1, height: 1 });
+  loan.pixels.set([1, 2, 3, 255]);
+  const pending = loan.crop(0, 0, 1, 1);
+  loan.close();
+  const during = lender.freed;
+  const cropped = await pending;
+  new Uint8Array(lender.buffer)[0] = 42;
+  const empty = await atlas.crop(7, 7, 1, 1);
+  const rgba = new ArrayBuffer(4);
+  new Uint8Array(rgba).set([1, 2, 3, 255]);
+  const transferred = Image.wrap(rgba.transfer(), { width: 1, height: 1 });
+  const old = transferred.pixels;
+  const first = old[0];
+  transferred.close();
+  const big = await source.resize(2, 2, { filter: "nearest" });
+  const smooth = await tile.resize(1, 3, { filter: "linear" });
+  const lanczos = await tile.resize(1, 3, { filter: "lanczos3" });
+  const png = ImageEncoder.encode(source, { type: "image/png" });
+  const busy = [
+    rejection(Promise.resolve().then(() => atlas.blit(source, rect))),
+    rejection(Promise.resolve().then(() => source.blit(atlas, rect))),
+    rejection(source.crop(0, 0, 1, 1)),
+  ];
+  const decoded = (await new ImageDecoder({ data: await png, type: "image/png" }).decode()).image;
+  const native = source.toNativeBuffer();
+  const wrapped = Image.wrap(native, { width: 1, height: 2, bytesPerRow: 8, format: "bgra8" });
+  const bitmap = wrapped.toImageBitmap();
+  const context = new OffscreenCanvas(1, 2).getContext("2d");
+  context?.drawImage(bitmap, 0, 0);
+  const copy = Image.fromPixels(1, 2, tile.pixels);
+  tile.pixels.fill(0);
+  big.blit(big, { sx: 0, sy: 0, sw: 2, sh: 1, dx: 0, dy: 1 });
+  return {
+    transfer: [rgba.byteLength, first, old.length, empty.width, empty.pixels.length],
+    initial,
+    clipped,
+    copied: [...copy.pixels],
+    tile: [tile.width, tile.height],
+    enlarged: [big.width, big.height, ...big.pixels],
+    smooth: [...smooth.pixels.slice(4, 8)],
+    lanczos: [...lanczos.pixels.slice(4, 8)],
+    shifted,
+    crop: [beforeCrop.length, await cropBusy, atlas.pixels.length],
+    loan: [during, lender.freed, lender.byteLength, cropped.pixels[0], new Uint8Array(lender.buffer)[0]],
+    handoff: [bytes.length, native.freed, source.width, wrapped.width, native.byteLength],
+    decoded: [...decoded.pixels],
+    bitmap: context && [...context.getImageData(0, 0, 1, 2).data],
+    busy: await Promise.all(busy),
+    invalid: await Promise.all([
+      rejection(copy.crop(0, 0, -1, 2)),
+      rejection(Promise.resolve().then(() => atlas.blit(copy, { ...rect, sw: 0 }))),
+      rejection(Promise.resolve().then(() => Image.wrap(new ArrayBuffer(11), { width: 1, height: 2, bytesPerRow: 8 }))),
+    ]),
+  };
+}
+
 export async function image() {
   const painted = new OffscreenCanvas(4, 2);
   const paint = painted.getContext("2d");
@@ -156,6 +231,7 @@ export async function image() {
 
   return {
     info,
+    pixelOps: await pixelOps(),
     externalReads,
     streamed: [completeBefore, streamed.complete, streamed.type, streamed.tracks.frameCount, streamed.tracks.animated],
     decoded: [decoded.width === 0, complete, pixels.length, pixels.join() === CHECKER.join()],
@@ -178,7 +254,7 @@ export async function image() {
       truncated: await rejection(new ImageDecoder({ data: png.slice(0, 40), type: "image/png" }).decode()),
       wrongType: await rejection(new ImageDecoder({ data: png, type: "image/jpeg" }).decode()),
       noFrame: await rejection(new ImageDecoder({ data: png, type: "image/png" }).decode({ frameIndex: 1 })),
-      enlarge: await rejection(small.resize(3, 1)),
+      oversized: await rejection(small.resize(16385, 1)),
       unwritable: await rejection(ImageEncoder.encode(small, { type: String("image/svg+xml") as EncodableImageType })),
       closed: await rejection(decoded.resize(1, 1)),
       aborted: await waiting,

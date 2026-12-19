@@ -16,12 +16,13 @@ mod imp {
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClientRect, GetForegroundWindow, GetPropW, GetWindowDisplayAffinity, GetWindowLongPtrW,
-        GetWindowRect, IsWindowVisible, RemovePropW, SendMessageW, SetForegroundWindow,
-        SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, HWND_TOP, LWA_ALPHA, MA_NOACTIVATE,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-        SW_HIDE, SW_SHOW, SW_SHOWNA, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WDA_NONE,
-        WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PAINT, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
+        GetWindowPlacement, GetWindowRect, IsWindowVisible, RemovePropW, SendMessageW,
+        SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE,
+        HWND_TOP, LWA_ALPHA, MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA,
+        WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WDA_NONE, WINDOWPLACEMENT, WM_MOUSEACTIVATE,
+        WM_NCDESTROY, WM_PAINT, WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
         WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
@@ -139,14 +140,92 @@ mod imp {
         window_rect(raw)
     }
 
+    fn placement(hwnd: HWND) -> Option<WINDOWPLACEMENT> {
+        let mut placement = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the placement is initialized with its size and writable for this call.
+        unsafe { GetWindowPlacement(hwnd, &mut placement) }.ok()?;
+        Some(placement)
+    }
+
+    fn maximized(zoomed: bool, minimized: bool, placement: Option<WINDOWPLACEMENT>) -> bool {
+        if minimized {
+            placement.is_some_and(|p| p.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0)
+        } else {
+            zoomed
+        }
+    }
+
+    pub fn state(raw: isize, zoomed: bool) -> (bool, bool) {
+        use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+        // SAFETY: the HWND belongs to the live pop-out being sampled.
+        let minimized = unsafe { IsIconic(h(raw)).as_bool() };
+        let saved = if minimized { placement(h(raw)) } else { None };
+        (maximized(zoomed, minimized, saved), minimized)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn minimized_windows_report_their_restore_target() {
+        use windows::Win32::UI::WindowsAndMessaging::WPF_SETMINPOSITION;
+        let saved = WINDOWPLACEMENT {
+            flags: WPF_RESTORETOMAXIMIZED | WPF_SETMINPOSITION,
+            ..Default::default()
+        };
+        assert!(maximized(false, true, Some(saved)));
+        assert!(!maximized(false, true, Some(WINDOWPLACEMENT::default())));
+        assert!(!maximized(false, false, Some(saved)));
+        assert!(maximized(true, false, None));
+    }
+
+    pub fn minimize(raw: isize, on: bool) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            ShowWindowAsync, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+        };
+        let command = if on {
+            SW_SHOWMINNOACTIVE
+        } else if crate::quiet::never_focus() {
+            SW_SHOWNOACTIVATE
+        } else {
+            SW_RESTORE
+        };
+        // SAFETY: the HWND is live. Post the operation so WM_SIZE runs outside the app update.
+        unsafe {
+            let _ = ShowWindowAsync(h(raw), command);
+        }
+    }
+
     /// `activate` also takes the foreground, which Windows allows when this process owns it already.
     pub fn show(raw: isize, activate: bool) {
+        show_initial(raw, activate, false);
+    }
+
+    pub fn show_initial(raw: isize, activate: bool, maximized: bool) {
+        use windows::Win32::UI::WindowsAndMessaging::SetWindowPlacement;
+        let hwnd = h(raw);
+        let maximized = maximized && !crate::quiet::never_focus();
+        // SAFETY: the show request still belongs to this live HWND. The saved placement
+        // belongs to the same window and Win32 validates the previous foreground handle.
         unsafe {
             if activate {
-                let _ = ShowWindow(h(raw), SW_SHOW);
-                let _ = SetForegroundWindow(h(raw));
+                let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+                let _ = SetForegroundWindow(hwnd);
             } else {
-                let _ = ShowWindow(h(raw), SW_SHOWNA);
+                let previous = GetForegroundWindow();
+                if maximized && let Some(mut saved) = placement(hwnd) {
+                    saved.showCmd = SW_SHOWMAXIMIZED.0 as u32;
+                    let _ = SetWindowPlacement(hwnd, &saved);
+                }
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+                if maximized
+                    && !previous.is_invalid()
+                    && previous != hwnd
+                    && GetForegroundWindow() == hwnd
+                {
+                    let _ = SetForegroundWindow(previous);
+                }
             }
         }
     }
@@ -380,6 +459,7 @@ mod imp {
         None
     }
     pub fn show(_raw: isize, _activate: bool) {}
+    pub fn show_initial(_raw: isize, _activate: bool, _maximized: bool) {}
     pub fn raise(_raw: isize) {}
     pub fn hide(_raw: isize, _return_to: Option<isize>) {}
     pub fn is_visible(_raw: isize) -> bool {

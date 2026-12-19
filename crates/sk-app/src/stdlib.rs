@@ -222,7 +222,10 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
                     "binary" => binary::install(g, std),
                     "collections" => collections::install(g, std),
                     "encoding" => encoding::install(g, std),
-                    "image" => image::install(g, std),
+                    "image" => {
+                        support::slot_set(g, std, "skathi.NativeBuffer", memory::install_buffer(g));
+                        image::install(g, std);
+                    }
                     "power" => power::install(g, std, profile),
                     "text" => text::install(g, std),
                     "toml" => toml::install(g, std),

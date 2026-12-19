@@ -3,6 +3,14 @@
 //! `image::imageops::resize` is generic, so it is compiled in whichever crate calls it, and from
 //! `sk-tree` it ran unoptimised in debug builds.
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Filter {
+    Nearest,
+    Linear,
+    #[default]
+    Lanczos3,
+}
+
 fn box_size(w: u32, h: u32, tw: u32, th: u32) -> u32 {
     let mut k = 1u32;
     while w / (k * 2) >= tw * 2 && h / (k * 2) >= th * 2 && k < 128 {
@@ -13,6 +21,13 @@ fn box_size(w: u32, h: u32, tw: u32, th: u32) -> u32 {
 
 /// Peak pixel storage of downscale, including its output but excluding the source.
 pub fn downscale_bytes(w: u32, h: u32, tw: u32, th: u32) -> usize {
+    resize_bytes(w, h, tw, th, Filter::default())
+}
+
+pub fn resize_bytes(w: u32, h: u32, tw: u32, th: u32, filter: Filter) -> usize {
+    if filter == Filter::Nearest {
+        return tw as usize * th as usize * 4;
+    }
     let k = box_size(w, h, tw, th);
     let (bw, bh) = ((w / k) as usize, (h / k) as usize);
     let (tw, th) = (tw as usize, th as usize);
@@ -30,8 +45,41 @@ pub fn downscale_bytes(w: u32, h: u32, tw: u32, th: u32) -> usize {
 /// matter here), filtered down to `tw` × `th`. Straight alpha unless
 /// `premultiplied`; the result keeps the input's convention.
 pub fn downscale(bytes: &[u8], w: u32, h: u32, tw: u32, th: u32, premultiplied: bool) -> Vec<u8> {
+    resize(
+        bytes,
+        w,
+        h,
+        tw.clamp(1, w.max(1)),
+        th.clamp(1, h.max(1)),
+        premultiplied,
+        Filter::default(),
+    )
+}
+
+pub fn resize(
+    bytes: &[u8],
+    w: u32,
+    h: u32,
+    tw: u32,
+    th: u32,
+    premultiplied: bool,
+    filter: Filter,
+) -> Vec<u8> {
     use image::{imageops, ImageBuffer, Rgba};
-    let (tw, th) = (tw.clamp(1, w.max(1)), th.clamp(1, h.max(1)));
+    if filter == Filter::Nearest {
+        let sample = |i: u32, n: u32, target: u32| {
+            ((2 * i as u64 + 1) * n as u64 / (2 * target as u64)) as usize
+        };
+        let mut out = Vec::with_capacity(tw as usize * th as usize * 4);
+        for y in 0..th {
+            let row = sample(y, h, th) * w as usize;
+            for x in 0..tw {
+                let i = (row + sample(x, w, tw)) * 4;
+                out.extend_from_slice(&bytes[i..i + 4]);
+            }
+        }
+        return out;
+    }
     // First a k×k box average, k the largest power of two that leaves the image at least twice the
     // target, so Lanczos has a ratio under 4 left. In integers off the bytes, premultiplied so the
     // filter weighs colour by coverage; this pass reads every source pixel and is most of the cost.
@@ -70,7 +118,12 @@ pub fn downscale(bytes: &[u8], w: u32, h: u32, tw: u32, th: u32, premultiplied: 
     let small = if (w, h) == (tw, th) {
         buffer
     } else {
-        imageops::resize(&buffer, tw, th, imageops::FilterType::Lanczos3)
+        let kernel = match filter {
+            Filter::Linear => imageops::FilterType::Triangle,
+            Filter::Lanczos3 => imageops::FilterType::Lanczos3,
+            Filter::Nearest => unreachable!(),
+        };
+        imageops::resize(&buffer, tw, th, kernel)
     };
     let mut out = Vec::with_capacity((tw * th * 4) as usize);
     for p in small.pixels() {
@@ -111,6 +164,22 @@ fn box_row<const PREMULTIPLIED: bool>(row: &[u8], k: u32, acc: &mut [[u32; 4]]) 
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn enlarging_preserves_pixel_art_or_filters_by_coverage() {
+        let p = [255, 0, 0, 255, 0, 255, 0, 0];
+        let nearest = resize(&p, 2, 1, 4, 1, false, Filter::Nearest);
+        assert_eq!(
+            nearest,
+            [255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0]
+        );
+        for filter in [Filter::Linear, Filter::Lanczos3] {
+            let out = resize(&p, 2, 1, 3, 2, false, filter);
+            assert_eq!(out.len(), 24);
+            assert_eq!(&out[4..7], &[255, 0, 0]);
+            assert!(out[7].abs_diff(128) <= 1);
+        }
+    }
 
     fn checker(w: u32, h: u32) -> Vec<u8> {
         let mut v = Vec::with_capacity((w * h * 4) as usize);

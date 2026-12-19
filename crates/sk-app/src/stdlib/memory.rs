@@ -28,12 +28,14 @@ const CHUNK_ALIGNMENT: usize = 64;
 const DEFAULT_CHUNK: usize = 64 * 1024;
 
 const BUFFER: &str = "skathi.buffer";
+const OWNER: &str = "skathi.nativeOwner";
 const ISSUED: &str = "skathi.issued";
 
 struct Chunk {
     charge: Option<super::image::Charge>,
     ptr: NonNull<u8>,
     layout: Layout,
+    contents: Option<NonNull<c_void>>,
     /// The `skathi::NativeBuffer`s of Rust code over this chunk.
     rust: AtomicUsize,
 }
@@ -57,6 +59,7 @@ impl Chunk {
             ptr,
             charge: None,
             layout,
+            contents: None,
             rust: AtomicUsize::new(0),
         })
     }
@@ -70,6 +73,7 @@ impl Chunk {
             Chunk {
                 ptr: NonNull::new_unchecked(v.as_mut_ptr()),
                 charge: None,
+                contents: None,
                 layout: Layout::from_size_align_unchecked(v.capacity(), 1),
                 rust: AtomicUsize::new(0),
             }
@@ -83,7 +87,10 @@ impl Chunk {
 
 impl Drop for Chunk {
     fn drop(&mut self) {
-        if self.layout.size() != 0 {
+        if let Some(contents) = self.contents {
+            // SAFETY: the last chunk owner releases the contents taken from JSC exactly once.
+            unsafe { glue::rjs_arraybuffer_contents_free(contents.as_ptr()) }
+        } else if self.layout.size() != 0 {
             // SAFETY: allocated by the global allocator with this layout.
             unsafe { alloc::dealloc(self.ptr.as_ptr(), self.layout) }
         }
@@ -142,10 +149,75 @@ impl Region {
         Region::fresh(bytes.len(), Some(bytes))
     }
 
+    pub(super) unsafe fn take_buffer(
+        g: *mut c_void,
+        buffer: u64,
+        offset: usize,
+        len: usize,
+        charge: impl FnOnce(usize) -> Js<Option<super::image::Charge>>,
+    ) -> Js<(Self, bool)> {
+        // SAFETY: the caller holds the VM lock and has finished evaluating script arguments.
+        unsafe {
+            let mut info = glue::RjsBrandInfo::default();
+            if glue::rjs_brand(g, buffer, &mut info) != glue::brand::ARRAY_BUFFER
+                || info.flags
+                    & (glue::brand::F_DETACHED
+                        | glue::brand::F_RESIZABLE
+                        | glue::brand::F_NOT_DETACHABLE)
+                    != 0
+                || offset.saturating_add(len) > info.byte_length as usize
+            {
+                return invalid(g, "Image.wrap needs a fixed, detachable ArrayBuffer");
+            }
+            if info.flags & glue::brand::F_MOVABLE != 0 {
+                let charge = charge(info.byte_length as usize)?;
+                let mut data = std::ptr::null_mut();
+                let mut size = 0;
+                let Some(contents) =
+                    NonNull::new(glue::rjs_arraybuffer_take(g, buffer, &mut data, &mut size))
+                else {
+                    return invalid(g, "Image.wrap could not transfer the ArrayBuffer");
+                };
+                let chunk = Chunk {
+                    ptr: NonNull::new(data.cast()).expect("transferred contents have data"),
+                    layout: Layout::array::<u8>(size as usize).expect("ArrayBuffer size"),
+                    contents: Some(contents),
+                    charge,
+                    rust: AtomicUsize::new(0),
+                };
+                return Ok((
+                    Self {
+                        chunk: Arc::new(chunk),
+                        offset,
+                        len,
+                    },
+                    true,
+                ));
+            }
+            let ptr = info.data.cast::<u8>().add(offset);
+            if let Some(mut region) = holder_of(ptr) {
+                if region.rust_holders() > 0 {
+                    return invalid(g, "Image.wrap: Rust still holds this buffer");
+                }
+                region.offset = ptr as usize - region.ptr() as usize;
+                if region.offset.saturating_add(len) <= region.len
+                    && glue::rjs_arraybuffer_detach(g, buffer) == 0
+                {
+                    region.len = len;
+                    return Ok((region, false));
+                }
+            }
+            invalid(
+                g,
+                "Image.wrap cannot transfer this external buffer. Use Image.fromPixels to copy it.",
+            )
+        }
+    }
+
     /// The bytes as a `Vec` without a copy, when this region is the whole of a chunk nothing else
     /// holds and the chunk was allocated as a `Vec` would be; the region back otherwise.
     pub(crate) fn into_vec(self) -> Result<Vec<u8>, Region> {
-        if self.offset != 0 || self.chunk.layout.align() != 1 {
+        if self.offset != 0 || self.chunk.contents.is_some() || self.chunk.layout.align() != 1 {
             return Err(self);
         }
         let len = self.len;
@@ -345,8 +417,71 @@ unsafe fn wrap(g: *mut c_void, region: Region) -> Option<u64> {
                 away: false,
             },
         );
-        slot_set(g, object, BUFFER, buffer);
+        attach(g, object, buffer);
         Some(object)
+    }
+}
+
+unsafe fn attach(g: *mut c_void, owner: u64, buffer: u64) {
+    // SAFETY: both objects are live in this VM. The private reverse link identifies native views.
+    unsafe {
+        slot_set(g, owner, BUFFER, buffer);
+        slot_set(g, buffer, OWNER, owner);
+    }
+}
+
+pub(super) unsafe fn buffer_owner(g: *mut c_void, buffer: u64) -> Option<u64> {
+    // SAFETY: the caller has verified that buffer is a live ArrayBuffer.
+    unsafe {
+        let owner = slot_get(g, buffer, OWNER);
+        (owner != UNDEF && slot_get(g, owner, BUFFER) == buffer).then_some(owner)
+    }
+}
+
+pub(super) unsafe fn lend_to_image(
+    g: *mut c_void,
+    owner: u64,
+    offset: usize,
+    len: usize,
+) -> Js<(Region, Region)> {
+    // SAFETY: the VM lock excludes script between validation and detachment.
+    unsafe {
+        let native = this_buffer(g, owner)?;
+        let Some(region) = native.region.as_ref() else {
+            return invalid(g, "Image.wrap: the NativeBuffer is freed");
+        };
+        if native.away || region.rust_holders() > 0 {
+            return invalid(g, "Image.wrap: the NativeBuffer is still in use");
+        }
+        if offset.saturating_add(len) > region.len {
+            return range_error(g, "Image.wrap: the view is out of bounds");
+        }
+        if glue::rjs_arraybuffer_detach(g, slot_get(g, owner, BUFFER)) != 0 {
+            return invalid(g, "Image.wrap: the buffer is pinned");
+        }
+        native.away = true;
+        let original = native.region.take().unwrap();
+        let pixels = Region {
+            chunk: original.chunk.clone(),
+            offset: original.offset + offset,
+            len,
+        };
+        Ok((original, pixels))
+    }
+}
+
+pub(super) unsafe fn return_from_image(g: *mut c_void, owner: u64, original: Region) -> bool {
+    // SAFETY: the image roots its lender. A free or arena reset cancels the return.
+    unsafe {
+        let Some(native) = state(g, owner) else {
+            return false;
+        };
+        if !native.away || native.region.is_some() {
+            return false;
+        }
+        native.region = Some(original);
+        come_back(g, owner);
+        true
     }
 }
 
@@ -522,7 +657,7 @@ pub(crate) unsafe fn rehome(g: *mut c_void, v: u64) {
         let old = slot_get(g, v, BUFFER);
         match external(g, &copy) {
             Some(buffer) => {
-                slot_set(g, v, BUFFER, buffer);
+                attach(g, v, buffer);
                 native.region = Some(copy);
             }
             None => native.region = None,
@@ -542,7 +677,7 @@ pub(crate) unsafe fn come_back(g: *mut c_void, v: u64) {
             return;
         };
         match external(g, &region) {
-            Some(buffer) => slot_set(g, v, BUFFER, buffer),
+            Some(buffer) => attach(g, v, buffer),
             None => native.region = None,
         }
     }
@@ -608,6 +743,7 @@ std_fn!(fn native_free(g, args) {
         glue::rjs_arraybuffer_detach(g, slot_get(g, this, BUFFER));
     }
     native.region = None;
+    native.away = false;
     Ok(UNDEF)
 });
 
@@ -726,6 +862,7 @@ std_fn!(fn arena_reset(g, args) {
                 glue::rjs_arraybuffer_detach(g, slot_get(g, object, BUFFER));
             }
             native.region = None;
+            native.away = false;
         }
     }
     slot_set(g, this, ISSUED, new_array(g));
@@ -826,7 +963,8 @@ std_fn!(fn copy_into(g, args) {
     Ok(UNDEF)
 });
 
-pub(super) unsafe fn install(g: *mut c_void, std: u64) {
+pub(super) unsafe fn install_buffer(g: *mut c_void) -> u64 {
+    // SAFETY: called during class registration on the owning VM thread.
     unsafe {
         let native = support::class(
             g,
@@ -844,7 +982,15 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
                 accessors: &[],
             },
         );
-        static_fn(g, native.ctor, "alloc", 1, native_alloc);
+        native.ctor
+    }
+}
+
+pub(super) unsafe fn install(g: *mut c_void, std: u64) {
+    // SAFETY: called during module registration on the owning VM thread.
+    unsafe {
+        let native = install_buffer(g);
+        static_fn(g, native, "alloc", 1, native_alloc);
         let arena = support::class(
             g,
             &ClassSpec {
@@ -859,7 +1005,7 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
         );
 
         let module = new_object(g, UNDEF);
-        define(g, module, "NativeBuffer", native.ctor, 0);
+        define(g, module, "NativeBuffer", native, 0);
         define(g, module, "Arena", arena.ctor, 0);
         static_fn(g, module, "copyInto", 6, copy_into);
         define(g, std, "memory", module, 0);

@@ -37,6 +37,7 @@ const ANIMATION_BUDGET: u64 = 1 << 32;
 
 const BUFFER: &str = "skathi.buffer";
 const VIEW: &str = "skathi.view";
+const LENDER: &str = "skathi.imageLender";
 const READER: &str = "skathi.reader";
 const ON_CHUNK: &str = "skathi.onChunk";
 const ON_FAIL: &str = "skathi.onFail";
@@ -614,30 +615,45 @@ unsafe fn bytes_out(g: *mut c_void, region: &Region, fresh: bool) -> Js<u64> {
     }
 }
 
+mod pixels;
+use pixels::*;
+
 struct ImageState {
-    width: u32,
-    height: u32,
-    /// `None` once closed.
+    layout: PixelLayout,
+    /// None once closed.
     region: Option<Region>,
-    /// Resizes and encodes reading the pixels on a worker; `pixels` is detached meanwhile.
+    /// Full native allocation, even when the image wraps a subview.
+    original: Option<Region>,
     busy: u32,
 }
 
 host_state!(image_state, image_create, ImageState, IMAGE, "Image");
 
 unsafe fn make_image(g: *mut c_void, (pixels, charge): Held<Pixels>) -> Js<u64> {
+    // SAFETY: the caller holds the VM lock, and the region owns the decoded bytes.
     unsafe {
-        let region = Region::charged(pixels.rgba, charge);
-        let Some(buffer) = memory::array_buffer(g, &region, true) else {
-            return range_error(g, "the decoded pixels are more than an ArrayBuffer holds");
+        from_region(
+            g,
+            PixelLayout::tight(pixels.width, pixels.height),
+            Region::charged(pixels.rgba, charge),
+            true,
+        )
+    }
+}
+
+unsafe fn from_region(g: *mut c_void, layout: PixelLayout, region: Region, fresh: bool) -> Js<u64> {
+    // SAFETY: invoked on the owning VM thread with an exclusively owned region.
+    unsafe {
+        let Some(buffer) = memory::array_buffer(g, &region, fresh) else {
+            return range_error(g, "the pixels are more than an ArrayBuffer holds");
         };
         let view = uint8_array(g, buffer)?;
         let object = image_create(
             g,
             ImageState {
-                width: pixels.width,
-                height: pixels.height,
+                layout,
                 region: Some(region),
+                original: None,
                 busy: 0,
             },
         );
@@ -647,19 +663,38 @@ unsafe fn make_image(g: *mut c_void, (pixels, charge): Held<Pixels>) -> Js<u64> 
     }
 }
 
+unsafe fn release_lender(g: *mut c_void, this: u64, handoff: Option<&Region>) -> Option<u64> {
+    // SAFETY: all JS views have detached and the last worker has finished reading.
+    unsafe {
+        let original = image_state(g, this).ok()?.original.take()?;
+        let owner = slot_get(g, this, LENDER);
+        slot_set(g, this, LENDER, UNDEF);
+        if handoff.is_some_and(|region| !original.same(region)) {
+            // A subview handoff moves that range to a new owner. The full buffer must stay detached.
+            memory::keep(g, owner);
+            return None;
+        }
+        memory::return_from_image(g, owner, original).then_some(owner)
+    }
+}
+
 /// The image's state, closed if JS transferred the `ArrayBuffer` of its pixels away.
 unsafe fn current<'a>(g: *mut c_void, this: u64) -> Js<&'a mut ImageState> {
     unsafe {
         let state = image_state(g, this)?;
         if state.region.is_some() && state.busy == 0 && detached(g, slot_get(g, this, BUFFER)) {
             state.region = None;
+            if state.original.take().is_some() {
+                memory::keep(g, slot_get(g, this, LENDER));
+                slot_set(g, this, LENDER, UNDEF);
+            }
         }
         Ok(state)
     }
 }
 
 /// The pixels for a worker to read; `pixels` is detached until the last such reader gives them back.
-unsafe fn lend(g: *mut c_void, this: u64, what: &str) -> Js<(Region, u32, u32)> {
+unsafe fn lend(g: *mut c_void, this: u64, what: &str) -> Js<(Region, PixelLayout)> {
     unsafe {
         let state = current(g, this)?;
         let Some(region) = state.region.clone() else {
@@ -669,11 +704,15 @@ unsafe fn lend(g: *mut c_void, this: u64, what: &str) -> Js<(Region, u32, u32)> 
                 &format!("{what}: the image is closed"),
             );
         };
-        if state.busy == 0 {
-            glue::rjs_arraybuffer_detach(g, slot_get(g, this, BUFFER));
+        if state.busy == 0 && glue::rjs_arraybuffer_detach(g, slot_get(g, this, BUFFER)) != 0 {
+            return dom(
+                g,
+                "InvalidStateError",
+                "The pixels are pinned. Finish using the buffer first.",
+            );
         }
         state.busy += 1;
-        Ok((region, state.width, state.height))
+        Ok((region, state.layout))
     }
 }
 
@@ -687,6 +726,7 @@ unsafe fn give_back(g: *mut c_void, this: u64) {
             return;
         }
         let Some(region) = state.region.clone() else {
+            release_lender(g, this, None);
             return;
         };
         let fresh = memory::array_buffer(g, &region, false)
@@ -707,18 +747,18 @@ unsafe fn give_back(g: *mut c_void, this: u64) {
 
 std_fn!(fn image_width(g, args) {
     let state = current(g, args.this().0)?;
-    Ok(enc_f64(if state.region.is_some() { state.width as f64 } else { 0.0 }))
+    Ok(enc_f64(if state.region.is_some() { state.layout.width as f64 } else { 0.0 }))
 });
 
 std_fn!(fn image_height(g, args) {
     let state = current(g, args.this().0)?;
-    Ok(enc_f64(if state.region.is_some() { state.height as f64 } else { 0.0 }))
+    Ok(enc_f64(if state.region.is_some() { state.layout.height as f64 } else { 0.0 }))
 });
 
 std_fn!(fn image_pixels(g, args) {
     let this = args.this().0;
     if current(g, this)?.busy != 0 {
-        return dom(g, "InvalidStateError", "Image.pixels: a resize or an encode is reading the pixels; await it first");
+        return dom(g, "InvalidStateError", "Image.pixels: a crop, resize or encode is reading the pixels; await it first");
     }
     Ok(slot_get(g, this, VIEW))
 });
@@ -726,82 +766,118 @@ std_fn!(fn image_pixels(g, args) {
 std_fn!(fn image_close(g, args) {
     let this = args.this().0;
     let state = current(g, this)?;
-    if state.region.take().is_some() && state.busy == 0 {
-        glue::rjs_arraybuffer_detach(g, slot_get(g, this, BUFFER));
+    if state.region.is_some()
+        && state.busy == 0
+        && glue::rjs_arraybuffer_detach(g, slot_get(g, this, BUFFER)) != 0
+    {
+        return dom(g, "InvalidStateError", "Image.close: the pixels are pinned");
+    }
+    state.region = None;
+    if state.busy == 0 {
+        release_lender(g, this, None);
     }
     Ok(UNDEF)
 });
 
 std_fn!(fn image_to_bitmap(g, args) {
-    let this = args.this().0;
-    let what = "Image.toImageBitmap";
     if scoped::scope(g).is_some() {
-        return dom(g, "NotSupportedError", "ImageBitmap is unavailable in isolates");
+        return dom(
+            g,
+            "NotSupportedError",
+            "ImageBitmap is unavailable in isolates",
+        );
     }
-    let state = current(g, this)?;
-    if state.busy != 0 {
-        return dom(g, "InvalidStateError", &format!("{what}: a resize or an encode is reading the pixels; await it first"));
-    }
-    let Some(region) = state.region.take() else {
-        return dom(g, "InvalidStateError", &format!("{what}: the image is closed"));
+    let (layout, region) = take_pixels(g, args.this().0)?;
+    let rgba = if layout.packed() && region.len() == layout.size() {
+        region
+            .into_vec()
+            .unwrap_or_else(|region| region.bytes().to_vec())
+    } else {
+        layout.rgba(region.bytes()).into_owned()
     };
-    let (width, height) = (state.width, state.height);
-    // Detaching lets go of the ArrayBuffer's count, so the image is the chunk's only holder.
-    glue::rjs_arraybuffer_detach(g, slot_get(g, this, BUFFER));
-    let rgba = region.into_vec().unwrap_or_else(|region| region.bytes().to_vec());
-    Ok(web_image::create_bitmap(g, web_image::BitmapData::new(width, height, rgba)))
+    release_lender(g, args.this().0, None);
+    Ok(web_image::create_bitmap(
+        g,
+        web_image::BitmapData::new(layout.width, layout.height, rgba),
+    ))
 });
-
-/// A side of a resize: an integer from 1 to the image's own.
-unsafe fn side(g: *mut c_void, v: u64, most: u32, what: &str) -> Js<u32> {
-    unsafe {
-        let n = count(g, v, what)?;
-        if n == 0 || n > most as usize {
-            return range_error(
-                g,
-                &format!("{what} must be from 1 to {most}; an image is only made smaller"),
-            );
-        }
-        Ok(n as u32)
-    }
-}
 
 std_fn!(fn image_resize(g, args) {
     let this = args.this().0;
-    let (w, h) = (args.arg(0).0, args.arg(1).0);
     Ok(promise_of(g, || {
-        let state = current(g, this)?;
-        if state.region.is_none() {
-            return dom(g, "InvalidStateError", "Image.resize: the image is closed");
-        }
-        let (from_w, from_h) = (state.width, state.height);
-        let width = side(g, w, from_w, "Image.resize: the width")?;
-        let height = side(g, h, from_h, "Image.resize: the height")?;
-        let ticket = admitted(g, Ticket::take(g))?;
-        let (region, from_w, from_h) = lend(g, this, "Image.resize")?;
-        redjs_protect(g, this);
-        let (promise, settler) = host::deferred(g);
-        on_worker(
-            g, ticket,
-            move |scope| {
-                // SAFETY: `region` holds the bytes, and JS cannot reach them while they are lent.
-                let bytes = unsafe { region.bytes() };
-                scoped::resize(scope, bytes, from_w, from_h, width, height)
+        let (width, height) = dimensions(g, args.arg(0).0, args.arg(1).0)?;
+        let filter = match try_option(g, args.arg(2).0, "filter")? {
+            UNDEF => sk_resample::Filter::default(),
+            v => match string(g, v, "Image.resize: filter")?.as_str() {
+                "nearest" => sk_resample::Filter::Nearest,
+                "linear" => sk_resample::Filter::Linear,
+                "lanczos3" => sk_resample::Filter::Lanczos3,
+                _ => return type_error(g, "Image.resize: use nearest, linear or lanczos3"),
             },
-            move |g, result| unsafe {
-                give_back(g, this);
-                redjs_unprotect(g, this);
-                let made = result.map(|pixels| make_image(g, pixels));
-                match made {
-                    Ok(Ok(image)) => settler.resolve(g, image),
-                    Ok(Err(Thrown)) => settler.reject(g, pending_exception(g)),
-                    Err(f) => settler.reject(g, failure(g, &f)),
-                }
-            },
-        );
-        Ok(promise)
+        };
+        transform(g, this, "Image.resize", move |scope, layout, bytes| {
+            let _scratch = layout.scratch(scope)?;
+            scoped::resize(
+                scope,
+                &layout.rgba(bytes),
+                layout.width,
+                layout.height,
+                width,
+                height,
+                filter,
+            )
+        })
     }))
 });
+
+unsafe fn transform(
+    g: *mut c_void,
+    this: u64,
+    what: &'static str,
+    work: impl FnOnce(
+            Option<&Arc<crate::permissions::Scope>>,
+            PixelLayout,
+            &[u8],
+        ) -> Result<Held<Pixels>, Failure>
+        + Send
+        + 'static,
+) -> Js<u64> {
+    // SAFETY: the owner VM roots the image until the completion returns its detached pixels.
+    let (ticket, region, layout, promise, settler) = unsafe {
+        let ticket = admitted(g, Ticket::take(g))?;
+        let (region, layout) = lend(g, this, what)?;
+        redjs_protect(g, this);
+        let (promise, settler) = host::deferred(g);
+        (ticket, region, layout, promise, settler)
+    };
+    on_worker(
+        g,
+        ticket,
+        move |scope| {
+            // SAFETY: the region owns the storage and script cannot access it during the loan.
+            work(scope, layout, unsafe { region.bytes() })
+        },
+        // SAFETY: this runs on the owner VM with the image protected until give_back.
+        move |g, result| unsafe {
+            give_back(g, this);
+            redjs_unprotect(g, this);
+            let made = result.map(|pixels| {
+                let empty = pixels.0.width == 0;
+                let image = make_image(g, pixels)?;
+                if empty {
+                    take_pixels(g, image)?;
+                }
+                Ok(image)
+            });
+            match made {
+                Ok(Ok(image)) => settler.resolve(g, image),
+                Ok(Err(Thrown)) => settler.reject(g, pending_exception(g)),
+                Err(f) => settler.reject(g, failure(g, &f)),
+            }
+        },
+    );
+    Ok(promise)
+}
 
 enum Data {
     Streaming(Input),
@@ -1202,14 +1278,16 @@ std_fn!(fn encoder_encode(g, args) {
         };
         let ticket = admitted(g, Ticket::take(g))?;
         if host_data::<ImageState>(g, host_class::<ImageState>(&IMAGE, "Image"), source).is_some() {
-            let (region, width, height) = lend(g, source, what)?;
+            let (region, layout) = lend(g, source, what)?;
             let (promise, settler) = host::deferred(g);
             redjs_protect(g, source);
             on_worker(
                 g, ticket,
                 move |scope| {
                     // SAFETY: `region` holds the bytes, and JS cannot reach them while they are lent.
-                    scoped::encoded(scope, unsafe { region.bytes() }, width, height, mime, quality)
+                    let bytes = unsafe { region.bytes() };
+                    let _scratch = layout.scratch(scope)?;
+                    scoped::encoded(scope, &layout.rgba(bytes), layout.width, layout.height, mime, quality)
                 },
                 move |g, result| unsafe {
                     give_back(g, source);
@@ -1259,11 +1337,14 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
             g,
             &ClassSpec {
                 name: "Image",
-                arity: 0,
-                construct: None,
+                arity: 2,
+                construct: Some(image_new),
                 parent_proto: 0,
                 methods: &[
                     ("resize", 2, image_resize),
+                    ("crop", 4, image_crop),
+                    ("blit", 2, image_blit),
+                    ("toNativeBuffer", 0, image_to_native),
                     ("toImageBitmap", 0, image_to_bitmap),
                     ("close", 0, image_close),
                 ],
@@ -1271,10 +1352,14 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
                     ("width", image_width),
                     ("height", image_height),
                     ("pixels", image_pixels),
+                    ("bytesPerRow", image_stride),
+                    ("format", image_format),
                 ],
                 accessors: &[],
             },
         );
+        static_fn(g, image.ctor, "fromPixels", 3, image_copy);
+        static_fn(g, image.ctor, "wrap", 2, image_wrap);
         if html_image != UNDEF {
             define(g, global, "Image", html_image, 2);
         }

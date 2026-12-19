@@ -29,7 +29,7 @@ test("SkWindow applies live and pre-open bounds without remounting or activating
   set("__sk_window_set_options", (_id: number, options: string) => changed.push(JSON.parse(options)));
   set("__sk_window_close", (id: number) => closed.push(id));
   let id = 0;
-  const renderer = createRenderer<any, any>({
+  const renderer = createRenderer<object, { children: object[] }>({
     createElement: () => ({ __skId: ++id, children: [] }),
     createText: () => ({}),
     createComment: () => ({}),
@@ -42,7 +42,11 @@ test("SkWindow applies live and pre-open bounds without remounting or activating
     nextSibling: () => null,
   });
   const bounds = ref({ x: 10, y: 20, width: 300, height: 180 });
-  const component = ref<{ focus(): void; getBounds(): SkWindowRect | null } | null>(null);
+  const component = ref<InstanceType<typeof SkWindow> | null>(null);
+  const verbs: string[] = [];
+  const snapshots: boolean[][] = [];
+  const snapshot = () => snapshots.push([component.value!.maximized, component.value!.minimized]);
+  set("__sk_window_control", (_id: number, verb: string) => verbs.push(verb));
   const moves: SkWindowRect[] = [];
   const focuses: number[] = [];
   set("__sk_window_focus", (node: number) => focuses.push(node));
@@ -53,6 +57,11 @@ test("SkWindow applies live and pre-open bounds without remounting or activating
         ref: component,
         bounds: bounds.value,
         activate: false,
+        maximized: true,
+        onMaximize: snapshot,
+        onUnmaximize: snapshot,
+        onMinimize: snapshot,
+        onRestore: snapshot,
         contentProtection: true,
         lowLatencySurface: true,
         corner: "small",
@@ -64,11 +73,13 @@ test("SkWindow applies live and pre-open bounds without remounting or activating
   expect(opened).toHaveLength(1);
   expect(opened[0]).toEqual([
     expect.any(Number),
-    expect.objectContaining({ lowLatencySurface: true, corner: "small", shadow: false }),
+    expect.objectContaining({ maximized: true, lowLatencySurface: true, corner: "small", shadow: false }),
   ]);
   const handle = component.value!;
   expect(handle.getBounds()).toBeNull();
   handle.focus();
+  handle.maximize();
+  expect(verbs).toEqual([]);
   expect(focuses).toHaveLength(0);
   bounds.value.x = 30;
   await nextTick();
@@ -76,6 +87,21 @@ test("SkWindow applies live and pre-open bounds without remounting or activating
   event("open", '{"windowId":7}');
   handle.focus();
   expect(focuses).toHaveLength(1);
+  handle.maximize();
+  handle.toggleMaximize();
+  handle.minimize();
+  handle.restore();
+  handle.unmaximize();
+  event("maximize", '{"maximized":true,"minimized":false}');
+  event("minimize", '{"maximized":true,"minimized":true}');
+  event("restore", '{"maximized":true,"minimized":false}');
+  event("unmaximize", '{"maximized":false,"minimized":false}');
+  expect(snapshots).toEqual([
+    [true, false],
+    [true, true],
+    [true, false],
+    [false, false],
+  ]);
   expect(handle.getBounds()).toEqual(bounds.value);
   event("move", JSON.stringify(bounds.value));
   expect(moves).toEqual([bounds.value]);
@@ -93,6 +119,8 @@ test("SkWindow applies live and pre-open bounds without remounting or activating
   expect(opened).toHaveLength(1);
   expect(closed).toHaveLength(0);
   app.unmount();
+  handle.minimize();
+  expect(verbs).toEqual(["maximize", "toggleMaximize", "minimize", "restore", "unmaximize"]);
   handle.focus();
   expect(handle.getBounds()).toBeNull();
   expect(focuses).toHaveLength(1);

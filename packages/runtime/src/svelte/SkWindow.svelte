@@ -41,6 +41,10 @@
     onclose,
     onfocus,
     onblur,
+    onmaximize,
+    onunmaximize,
+    onminimize,
+    onrestore,
     onresize,
     onmove,
     onshow,
@@ -50,11 +54,15 @@
     width = $bindable(0),
     height = $bindable(0),
     scale = $bindable(1),
+    maximized: initiallyMaximized = false,
+    minimized = $bindable(false),
     class: className,
     children,
     ...rest
   }: SkWindowProps = $props();
 
+  let maximized = $state(false);
+  export { maximized, minimized };
   const popout = createSkWindowPopout(
     () => ({
       title,
@@ -71,6 +79,7 @@
       visibleOnAllWorkspaces,
       trafficLightPosition,
       resizable,
+      maximized: initiallyMaximized,
       minWidth,
       minHeight,
       titleBarHeight,
@@ -90,12 +99,28 @@
       close: () => onclose?.(),
       focus: () => onfocus?.(),
       blur: () => onblur?.(),
+      maximize: () => onmaximize?.(),
+      unmaximize: () => onunmaximize?.(),
+      minimize: () => onminimize?.(),
+      restore: () => onrestore?.(),
       resize: (metrics) => onresize?.(metrics),
       move: (bounds) => onmove?.(bounds),
       show: (shown) => onshow?.(shown),
       hide: () => onhide?.(),
     },
     {
+      get maximized() {
+        return maximized;
+      },
+      set maximized(v) {
+        maximized = v;
+      },
+      get minimized() {
+        return minimized ?? false;
+      },
+      set minimized(v) {
+        minimized = v;
+      },
       get windowId() {
         return windowId ?? 0;
       },
@@ -129,6 +154,26 @@
 
   export function focus(options?: SkWindowFocusOptions) {
     popout.focus(options);
+  }
+
+  export function minimize() {
+    popout.minimize();
+  }
+
+  export function maximize() {
+    popout.maximize();
+  }
+
+  export function unmaximize() {
+    popout.unmaximize();
+  }
+
+  export function toggleMaximize() {
+    popout.toggleMaximize();
+  }
+
+  export function restore() {
+    popout.restore();
   }
 
   export function getBounds() {

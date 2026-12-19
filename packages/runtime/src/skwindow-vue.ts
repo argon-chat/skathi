@@ -30,12 +30,13 @@ import {
   type SkWindowBounds,
   type SkWindowMetrics,
   type SkWindowRect,
+  type SkWindowRef,
   type SkWindowShown,
   type SkWindowState,
   type SkWindowTarget,
 } from "./skwindow";
 
-export const SkWindow = /*@__PURE__*/ defineComponent({
+const component = /*@__PURE__*/ defineComponent({
   name: "SkWindow",
   inheritAttrs: false,
   props: {
@@ -57,6 +58,8 @@ export const SkWindow = /*@__PURE__*/ defineComponent({
     opacity: { type: Number, default: undefined },
     visibleOnAllWorkspaces: { type: Boolean, default: undefined },
     trafficLightPosition: { type: Object as PropType<{ x: number; y: number }>, default: undefined },
+    /** Open maximized if resizable. Creation-time only. */
+    maximized: { type: Boolean, default: undefined },
     /** Default true. Creation-time only. */
     resizable: { type: Boolean, default: undefined },
     /** Minimum client width, CSS px. Live. */
@@ -93,6 +96,10 @@ export const SkWindow = /*@__PURE__*/ defineComponent({
     close: () => true,
     focus: () => true,
     blur: () => true,
+    maximize: () => true,
+    unmaximize: () => true,
+    minimize: () => true,
+    restore: () => true,
     resize: (_metrics: SkWindowMetrics) => true,
     move: (_bounds: SkWindowRect) => true,
     /** The window is on screen with its first frame drawn: once after it opens, and again after each hide. */
@@ -101,7 +108,14 @@ export const SkWindow = /*@__PURE__*/ defineComponent({
   },
   setup(props, { slots, emit, expose, attrs }) {
     const el = ref<SkWindowTarget | null>(null);
-    const state = reactive<SkWindowState>({ windowId: 0, width: 0, height: 0, scale: 1 });
+    const state = reactive<SkWindowState>({
+      windowId: 0,
+      maximized: false,
+      minimized: false,
+      width: 0,
+      height: 0,
+      scale: 1,
+    });
     const popout = createSkWindowPopout(
       () => props,
       {
@@ -109,6 +123,10 @@ export const SkWindow = /*@__PURE__*/ defineComponent({
         close: () => emit("close"),
         focus: () => emit("focus"),
         blur: () => emit("blur"),
+        maximize: () => emit("maximize"),
+        unmaximize: () => emit("unmaximize"),
+        minimize: () => emit("minimize"),
+        restore: () => emit("restore"),
         resize: (metrics) => emit("resize", metrics),
         move: (bounds) => emit("move", bounds),
         show: (shown) => emit("show", shown),
@@ -117,7 +135,18 @@ export const SkWindow = /*@__PURE__*/ defineComponent({
       state,
     );
 
-    expose({ el, ...toRefs(state), mapFromMain: popout.mapFromMain, focus: popout.focus, getBounds: popout.getBounds });
+    expose({
+      el,
+      ...toRefs(state),
+      mapFromMain: popout.mapFromMain,
+      focus: popout.focus,
+      getBounds: popout.getBounds,
+      minimize: popout.minimize,
+      maximize: popout.maximize,
+      unmaximize: popout.unmaximize,
+      toggleMaximize: popout.toggleMaximize,
+      restore: popout.restore,
+    });
 
     onMounted(() => {
       if (el.value) popout.open(el.value);
@@ -145,3 +174,7 @@ export const SkWindow = /*@__PURE__*/ defineComponent({
     };
   },
 });
+
+export const SkWindow = component as typeof component & {
+  new (): InstanceType<typeof component> & SkWindowRef;
+};

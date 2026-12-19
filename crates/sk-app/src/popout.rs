@@ -40,7 +40,8 @@ impl Render for PopoutShell {
         publish_env(id, self.node, window, cx);
         let node = self.node;
         // The painted root gets its new bounds during layout, after this render returns.
-        window.defer(cx, move |window, _| {
+        window.defer(cx, move |window, cx| {
+            report_state(window, cx);
             report_metrics(id, node, window);
             crate::power::note_popout(window);
         });
@@ -163,6 +164,8 @@ struct Popout {
     last_metrics: (f32, f32),
     /// Physical screen pixels on Windows, desktop logical units on macOS.
     native_client_bounds: Option<[f32; 4]>,
+    state: WindowState,
+    initially_maximized: bool,
     last_focused: bool,
     fullscreen: bool,
     /// 0 = none.
@@ -458,6 +461,7 @@ struct Options {
     backdrop: Option<Backdrop>,
     always_on_top: bool,
     resizable: bool,
+    maximized: bool,
     title_bar_height: f32,
     /// Defaults to false, unlike gpui's `focus: true`: a palette that grabs focus costs the user
     /// their caret. False maps to `SW_SHOWNOACTIVATE`.
@@ -550,6 +554,7 @@ fn parse_options(raw: &str) -> Options {
         always_on_top: flag("alwaysOnTop").unwrap_or(false),
         low_latency_surface: flag("lowLatencySurface").unwrap_or(false),
         resizable: flag("resizable").unwrap_or(true),
+        maximized: flag("maximized").unwrap_or(false),
         title_bar_height: num("titleBarHeight").unwrap_or(32.0) as f32,
         activate: flag("activate").unwrap_or(false),
         visible: flag("visible").unwrap_or(true),
@@ -752,6 +757,9 @@ host_fn!(fn sk_window_set_options(g, args) {
     if opts.low_latency_surface != old_low_latency_surface {
         crate::window::advise("Reopen the SkWindow to change lowLatencySurface.");
     }
+    if opts.maximized != POPOUTS.with(|p|p.borrow()[i].initially_maximized) {
+        crate::window::advise("Reopen the SkWindow to change its initial maximized state or call maximize() or unmaximize().");
+    }
     if opts.resizable != old_resizable {
         crate::window::advise(
             "<SkWindow resizable>: whether a window can be resized is decided when it is created \
@@ -903,7 +911,153 @@ host_fn!(fn sk_window_set_options(g, args) {
     UNDEF
 });
 
-/// A `--window-control` caption button's action on pop-out `key`, as its real press performs it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WindowState {
+    maximized: bool,
+    minimized: bool,
+}
+
+impl WindowState {
+    fn read(window: &Window) -> Self {
+        let zoomed = window.vn_is_zoomed();
+        #[cfg(target_os = "windows")]
+        let (maximized, minimized) = crate::window::capture_hwnd(window)
+            .map_or((zoomed, false), |hwnd| popout_win::state(hwnd, zoomed));
+        #[cfg(not(target_os = "windows"))]
+        let (maximized, minimized) = (zoomed, window.vn_is_minimized());
+        Self {
+            maximized,
+            minimized,
+        }
+    }
+
+    fn changes(self, old: Self) -> [Option<&'static str>; 2] {
+        [
+            (self.maximized != old.maximized).then_some(if self.maximized {
+                "maximize"
+            } else {
+                "unmaximize"
+            }),
+            (self.minimized != old.minimized).then_some(if self.minimized {
+                "minimize"
+            } else {
+                "restore"
+            }),
+        ]
+    }
+}
+
+fn report_state(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let state = WindowState::read(window);
+    let Some(old) = POPOUTS.with(|p| {
+        let mut p = p.borrow_mut();
+        let w = p.iter_mut().find(|w| w.id == id)?;
+        Some(std::mem::replace(&mut w.state, state))
+    }) else {
+        return;
+    };
+    for kind in state.changes(old).into_iter().flatten() {
+        cx.defer(move |cx| {
+            let cb = POPOUTS.with(|p| p.borrow().iter().find(|w| w.id == id).map(|w| w.on_event));
+            if let Some(cb) = cb {
+                emit_in(
+                    cx,
+                    cb,
+                    kind,
+                    Json::obj(vec![
+                        ("maximized", Json::Bool(state.maximized)),
+                        ("minimized", Json::Bool(state.minimized)),
+                    ]),
+                );
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Minimize,
+    Maximize(bool),
+    Toggle,
+    Restore,
+    Close,
+}
+
+fn control(handle: WindowHandle<PopoutShell>, action: Action) {
+    with_app(|cx| {
+        cx.defer(move |cx| {
+            if matches!(action, Action::Close) {
+                crate::dialogs::remove_window(handle.into(), cx);
+                return;
+            }
+            let _ = gpui::AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
+                let state = WindowState::read(window);
+                match action {
+                    Action::Minimize if !state.minimized && window.is_minimizable() => {
+                        #[cfg(target_os = "windows")]
+                        if let Some(hwnd) = crate::window::capture_hwnd(window) {
+                            popout_win::minimize(hwnd, true);
+                        }
+                        #[cfg(target_os = "macos")]
+                        sk_tree::context_menu::minimize_owner(window, cx);
+                        #[cfg(target_os = "linux")]
+                        window.minimize_window();
+                    }
+                    Action::Restore | Action::Maximize(false) if state.minimized => {
+                        #[cfg(target_os = "windows")]
+                        if let Some(hwnd) = crate::window::capture_hwnd(window) {
+                            popout_win::minimize(hwnd, false);
+                            // The first queued restore returns to maximized, the second to normal.
+                            if state.maximized && matches!(action, Action::Maximize(false)) {
+                                popout_win::minimize(hwnd, false);
+                            }
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        window.vn_unminimize();
+                    }
+                    Action::Maximize(_) | Action::Toggle | Action::Restore
+                        if window.is_resizable() =>
+                    {
+                        let maximize = match action {
+                            Action::Toggle => !state.maximized,
+                            Action::Maximize(on) => on,
+                            _ => false,
+                        };
+                        if state.maximized != maximize
+                            && !(cfg!(windows) && crate::quiet::never_focus())
+                        {
+                            window.vn_set_maximized(maximize);
+                        }
+                    }
+                    _ => {}
+                }
+                report_state(window, cx);
+            });
+        })
+    });
+}
+
+host_fn!(fn sk_window_control(g, args) {
+    let node = args.arg(0).as_number().unwrap_or(0.0) as u32;
+    // SAFETY: the argument is rooted by this host call.
+    let verb = unsafe { read_string(g, args.arg(1).0) }.unwrap_or_default();
+    let action = match verb.as_str() {
+        "minimize" => Action::Minimize,
+        "maximize" => Action::Maximize(true),
+        "unmaximize" => Action::Maximize(false),
+        "toggleMaximize" => Action::Toggle,
+        "restore" => Action::Restore,
+        _ => return UNDEF,
+    };
+    if let Some(handle) =
+        POPOUTS.with(|p| p.borrow().iter().find(|w| w.node == node).map(|w| w.handle))
+    {
+        control(handle, action);
+    }
+    UNDEF
+});
+
 pub(crate) fn window_control(key: sk_tree::WinKey, area: gpui::WindowControlArea) -> bool {
     let Some(handle) = POPOUTS.with(|p| {
         p.borrow()
@@ -913,30 +1067,14 @@ pub(crate) fn window_control(key: sk_tree::WinKey, area: gpui::WindowControlArea
     }) else {
         return false;
     };
-    let acts = matches!(
-        area,
-        gpui::WindowControlArea::Min
-            | gpui::WindowControlArea::Max
-            | gpui::WindowControlArea::Close
-    );
-    if acts {
-        with_app(|cx| {
-            cx.defer(move |cx| {
-                if area == gpui::WindowControlArea::Close {
-                    crate::dialogs::remove_window(handle.into(), cx);
-                    return;
-                }
-                let _ = gpui::AnyWindowHandle::from(handle).update(cx, |_, window, _| {
-                    if area == gpui::WindowControlArea::Min {
-                        window.minimize_window();
-                    } else if window.is_resizable() {
-                        window.vn_set_maximized(!window.vn_is_zoomed());
-                    }
-                });
-            });
-        });
-    }
-    acts
+    let action = match area {
+        gpui::WindowControlArea::Min => Action::Minimize,
+        gpui::WindowControlArea::Max => Action::Toggle,
+        gpui::WindowControlArea::Close => Action::Close,
+        _ => return false,
+    };
+    control(handle, action);
+    true
 }
 
 /// gpui has no per-window API, so this goes through the cached HWND.
@@ -1310,6 +1448,7 @@ fn native_client_bounds(window: &Window, _cx: &App) -> Option<[f32; 4]> {
 }
 
 fn bounds_changed(node: u32, window: &mut Window, cx: &mut App) {
+    report_state(window, cx);
     #[cfg(target_os = "windows")]
     sync_native_limits(node, window);
     let Some(rect) = native_client_bounds(window, cx) else {
@@ -1586,10 +1725,16 @@ fn open_now(
     let activate = opts.activate && opts.focusable;
     // Created hidden: its styles change before the first show, and the shell reads them then.
     let placed_mac = cfg!(target_os = "macos") && opts.x.is_some() && opts.y.is_some();
-    let hidden_first = opts.cover || !opts.focusable || placed_mac;
+    let maximize = opts.maximized && opts.resizable && !opts.cover;
+    let hidden_first =
+        opts.cover || !opts.focusable || placed_mac || (maximize && !cfg!(target_os = "linux"));
     let opened = cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(if cfg!(target_os = "linux") && maximize {
+                WindowBounds::Maximized(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            }),
             window_background: opts
                 .backdrop
                 .unwrap_or_else(|| crate::window::config().backdrop)
@@ -1697,7 +1842,13 @@ fn open_now(
                     crate::dialogs::may_close_now(window.window_handle(), cx)
                 });
                 window
-                    .observe_window_visibility(|_, window, _| crate::power::note_popout(window))
+                    .observe_window_activation(|window, cx| report_state(window, cx))
+                    .detach();
+                window
+                    .observe_window_visibility(|_, window, cx| {
+                        crate::power::note_popout(window);
+                        report_state(window, cx);
+                    })
                     .detach();
             });
             // While still hidden: the taskbar reads styles on show, and a cover window's first frame must already be monitor-sized.
@@ -1753,6 +1904,8 @@ fn open_now(
                     applied_limits,
                     last_metrics: (0.0, 0.0),
                     native_client_bounds: first_bounds,
+                    state: WindowState::default(),
+                    initially_maximized: opts.maximized,
                     last_focused: false,
                     fullscreen: false,
                     hwnd,
@@ -1801,6 +1954,7 @@ fn open_now(
                     ("node", Json::n(node as f64)),
                 ]),
             );
+            let _ = handle.update(cx, |_, window, cx| report_state(window, cx));
             // Nothing in the tree changed, but the primary window must redraw without the subtree.
             crate::notify_shell(cx);
             // Created hidden (see `hidden_first`); this is its first show.
@@ -1886,21 +2040,24 @@ const TIDY_AFTER: Duration = Duration::from_millis(500);
 /// show its previous picture until the next vsync. A cover window is placed on its monitor first so
 /// that frame is already monitor-sized.
 fn show_now(id: WindowId, cx: &mut App) {
-    let Some((handle, hwnd, cover, activate, first, monitor, on_top, epoch)) = POPOUTS.with(|p| {
-        let mut p = p.borrow_mut();
-        let w = p.iter_mut().find(|w| w.id == id)?;
-        w.show.request(true);
-        Some((
-            w.handle,
-            w.hwnd,
-            w.cover,
-            w.activate,
-            w.show.first_place,
-            w.monitor,
-            w.always_on_top,
-            w.show.epoch,
-        ))
-    }) else {
+    let Some((handle, hwnd, cover, activate, first, maximize, monitor, on_top, epoch)) = POPOUTS
+        .with(|p| {
+            let mut p = p.borrow_mut();
+            let w = p.iter_mut().find(|w| w.id == id)?;
+            w.show.request(true);
+            Some((
+                w.handle,
+                w.hwnd,
+                w.cover,
+                w.activate,
+                w.show.first_place,
+                w.show.first_place.is_some() && w.initially_maximized && w.resizable,
+                w.monitor,
+                w.always_on_top,
+                w.show.epoch,
+            ))
+        })
+    else {
         return;
     };
     if hwnd == 0 {
@@ -1911,6 +2068,7 @@ fn show_now(id: WindowId, cx: &mut App) {
             handle,
             cover,
             first.and_then(|(x, y, _, _)| x.zip(y)),
+            maximize,
             activate && !crate::quiet::never_focus(),
             on_top,
             move || {
@@ -1953,7 +2111,8 @@ fn show_now(id: WindowId, cx: &mut App) {
         if !show_current(id, epoch) {
             return;
         }
-        popout_win::show(hwnd, activate);
+        popout_win::show_initial(hwnd, activate, maximize);
+        crate::quiet::send_hwnd_to_back(hwnd);
         // Whatever became topmost while it was hidden would stay above it.
         if on_top {
             crate::window::set_always_on_top_hwnd(hwnd, true);
@@ -2277,6 +2436,7 @@ pub fn install(rt: &JsRuntime) {
     );
     rt.register("__sk_window_map_rect", 2, sk_window_map_rect as *const _);
     rt.register("__sk_window_focus", 1, sk_window_focus as *const _);
+    rt.register("__sk_window_control", 2, sk_window_control as *const _);
     rt.register("__sk_window_bounds", 1, sk_window_bounds as *const _);
 }
 
@@ -2380,6 +2540,26 @@ mod tests {
             native.fit(size(px(100.0), px(80.0)), true),
             size(px(300.0), px(150.0))
         );
+    }
+
+    #[test]
+    fn state_events_are_edges_and_carry_both_transitions() {
+        let normal = WindowState::default();
+        let max = WindowState {
+            maximized: true,
+            minimized: false,
+        };
+        let min = WindowState {
+            maximized: true,
+            minimized: true,
+        };
+        assert_eq!(max.changes(normal), [Some("maximize"), None]);
+        assert_eq!(max.changes(max), [None, None]);
+        assert_eq!(min.changes(max), [None, Some("minimize")]);
+        assert_eq!(max.changes(min), [None, Some("restore")]);
+        assert_eq!(normal.changes(max), [Some("unmaximize"), None]);
+        assert!(parse_options(r#"{"maximized":true}"#).maximized);
+        assert!(!parse_options("{}").maximized);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::*;
 use crate::permissions::{self, Scope};
 use std::sync::{atomic::AtomicUsize, mpsc, Mutex};
 
-const SIDE: u32 = 4096;
+pub(super) const SIDE: u32 = 4096;
 const PER_ISOLATE: usize = 4;
 static JOBS: AtomicUsize = AtomicUsize::new(0);
 
@@ -147,15 +147,16 @@ pub(super) fn resize(
     h: u32,
     width: u32,
     height: u32,
+    filter: sk_resample::Filter,
 ) -> Result<Held<Pixels>, Failure> {
     let mut held = scope
         .map(|s| {
             pixels(w, h)?;
             pixels(width, height)?;
-            Charge::new(s, sk_resample::downscale_bytes(w, h, width, height))
+            Charge::new(s, sk_resample::resize_bytes(w, h, width, height, filter))
         })
         .transpose()?;
-    let rgba = sk_resample::downscale(bytes, w, h, width, height, false);
+    let rgba = sk_resample::resize(bytes, w, h, width, height, false, filter);
     if let Some(charge) = &mut held {
         charge.keep(rgba.capacity())?;
     }
@@ -393,7 +394,15 @@ pub(super) fn frame(
     if let Some(side) = side {
         let (w, h) = fitted(p.width, p.height, side);
         if (w, h) != (p.width, p.height) {
-            return resize(Some(scope), &p.rgba, p.width, p.height, w, h);
+            return resize(
+                Some(scope),
+                &p.rgba,
+                p.width,
+                p.height,
+                w,
+                h,
+                Default::default(),
+            );
         }
     }
     Ok((p, held))
@@ -727,7 +736,7 @@ mod tests {
         drop(region);
         assert_eq!(p.bytes.load(Ordering::Acquire), retained);
         assert!(matches!(
-            resize(Some(&scope), &[], 512, 512, 256, 256),
+            resize(Some(&scope), &[], 512, 512, 256, 256, Default::default()),
             Err(Failure::Quota)
         ));
         assert_eq!(p.bytes.load(Ordering::Acquire), retained);

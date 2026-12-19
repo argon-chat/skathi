@@ -105,6 +105,7 @@ export type {
   SkWindowOptions,
   SkWindowPopout,
   SkWindowRect,
+  SkWindowRef,
   SkWindowShown,
   SkWindowState,
   SkWindowTarget,
