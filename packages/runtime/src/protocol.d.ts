@@ -222,7 +222,8 @@ type SkEventCode =
   | 69 // touchcancel
   | 70 // transitionrun
   | 71 // transitionstart
-  | 72; // transitioncancel
+  | 72 // transitioncancel
+  | 73; // showpicker
 
 /** The document selection: `"anchor,anchorOffset,anchorOwn,focus,focusOffset,focusOwn"` (UTF-16 offsets), `""` for none. `own` 1 is an offset into an element's OWN text, which the runtime turns into a Text child. */
 declare function __sk_selection_get(): string;
@@ -250,6 +251,9 @@ type SkQueryMode = 0 | 1 | 2 | 3;
 declare function __sk_query(selector: string, root: SkNodeId, mode: SkQueryMode): SkIdList;
 
 /** The node's rectangle at the LAST PAINTED FRAME, in client-area space. Lays out first if the tree changed, except inside an input listener, where it answers `"stale"`. */
+declare function __sk_date_value(id: SkNodeId, value: string | number): string;
+declare function __sk_date_number(id: SkNodeId, value: string): number;
+declare function __sk_date_picker(id: SkNodeId): void;
 declare function __sk_number_step(id: SkNodeId, value: string, count: number): string | undefined;
 declare function __sk_resize_box(id: SkNodeId, scale: number): readonly number[];
 declare function __sk_bounds(id: SkNodeId): SkRect;

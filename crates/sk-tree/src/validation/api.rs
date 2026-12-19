@@ -241,6 +241,7 @@ host_fn!(fn on_proto(g, args) {
             method(g, target, "checkValidity", 0, check);
             method(g, target, "reportValidity", 0, report);
         }
+        crate::datetime::install(g, args.arg(2).0);
         accessor(g, form, "noValidate", bypass, Some(set_bypass));
         for target in [args.arg(2).0, args.arg(3).0] {
             accessor(g, target, "formNoValidate", bypass, Some(set_bypass));

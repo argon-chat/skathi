@@ -26,6 +26,10 @@ export function isToggleInput(n: unknown): boolean {
 export function isRangeInput(el: MirrorElement): boolean {
   return el.kind === 1 && el.tag === "input" && String(el.attrs?.type ?? "").toLowerCase() === "range";
 }
+const DATE_TYPES = new Set(["date", "month", "week", "time", "datetime-local"]);
+export function isDateInput(el: MirrorElement): boolean {
+  return el.tag === "input" && DATE_TYPES.has(String(el.attrs.type ?? "").toLowerCase());
+}
 export function isNumberInput(el: MirrorElement): boolean {
   return el.tag === "input" && String(el.attrs.type ?? "").toLowerCase() === "number";
 }
@@ -70,8 +74,9 @@ const VALUE_TAGS = new Set(["input", "textarea", "select"]);
 /** `el.value = v` on a form control: updates mirror and host on EVERY assignment (the host's write counter re-forces a field the user typed over); fires no `input` / `change`. */
 export function writeControlValue(el: MirrorElement, v: unknown, dirty = true): void {
   if (dirty && isRangeInput(el)) el._rangeDirty = true;
-  const s =
-    isNumberInput(el) && rangeNumber(v) === undefined
+  const s = isDateInput(el)
+    ? __sk_date_value(el.__skId, String(v ?? ""))
+    : isNumberInput(el) && rangeNumber(v) === undefined
       ? ""
       : isRangeInput(el)
         ? rangeValue(el, v)
@@ -113,6 +118,7 @@ defineDomGet(
   "valueAsNumber",
   function (this: MirrorElement) {
     if (!isMirrorEl(this) || this.tag !== "input") return NaN;
+    if (isDateInput(this)) return __sk_date_number(this.__skId, this._value);
     return isRangeInput(this)
       ? Number(rangeValue(this, this._value))
       : String(this.attrs.type ?? "").toLowerCase() === "number"
@@ -123,14 +129,15 @@ defineDomGet(
     if (!isMirrorEl(this) || this.tag !== "input") return;
     const value = Number(raw);
     if (!Number.isFinite(value) && !Number.isNaN(value)) throw new TypeError("The provided value is non-finite.");
-    if (isRangeInput(this)) writeControlValue(this, Number.isNaN(value) ? "" : String(value));
+    if (isDateInput(this)) writeControlValue(this, __sk_date_value(this.__skId, value));
+    else if (isRangeInput(this)) writeControlValue(this, Number.isNaN(value) ? "" : String(value));
     else if (String(this.attrs.type ?? "").toLowerCase() === "number")
       writeControlValue(this, Number.isNaN(value) ? "" : String(value));
     else throw new DOMException("This input element does not support Number values.", "InvalidStateError");
   } as (value: never) => void,
 );
 function stepRange(el: MirrorElement, count: unknown, direction: number): void {
-  if (isNumberInput(el)) {
+  if (isNumberInput(el) || isDateInput(el)) {
     const value = __sk_number_step(el.__skId, el._value, direction * toLong(count === undefined ? 1 : count));
     if (value === undefined)
       throw new DOMException("This input element does not support stepping.", "InvalidStateError");

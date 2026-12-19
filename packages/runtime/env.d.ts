@@ -721,6 +721,8 @@ declare global {
 
   interface HTMLInputElement extends HTMLElement {
     value: string;
+    valueAsDate: Date | null;
+    valueAsNumber: number;
     defaultValue: string;
     checked: boolean;
     defaultChecked: boolean;

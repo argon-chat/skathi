@@ -15,6 +15,7 @@
 //! let element = text_input(&state, options, handlers, cx);
 //! ```
 
+pub mod datetime;
 pub mod editor;
 pub mod scrollbar;
 pub mod tab_nav;

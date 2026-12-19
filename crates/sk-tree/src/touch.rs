@@ -707,7 +707,9 @@ fn contact_starts(id: TouchId, first: bool, window: &mut Window, cx: &mut App) {
     let k = windows::key(window);
     let caught = crate::scroll::stop_touch_glides(|s| windows::window_of_node(s) == k);
     // A finger on a scrollbar drags it, and one in an open color picker picks, as the mouse does.
-    let owned = sk_elements::scrollbar::grabbed() || crate::color_picker::covers(window, at);
+    let owned = sk_elements::scrollbar::grabbed()
+        || crate::date_picker::covers(window, at)
+        || crate::color_picker::covers(window, at);
     let list = crate::select::list_scroll_at(window, at).filter(|_| !owned);
     let now = event_now();
     let due = Instant::now() + window.vn_gesture_tuning().long_press_duration;

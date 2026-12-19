@@ -34,6 +34,7 @@ pub(crate) use plat::set_window_shadow;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slot {
     Picker,
+    Date,
     Select,
     Menu(u32),
 }
@@ -49,6 +50,7 @@ pub(crate) enum Placement {
 #[derive(Clone)]
 pub(crate) enum Widget {
     Picker(Rc<crate::color_picker::PopupView>),
+    Date(Rc<crate::date_picker::View>),
     Select(Rc<crate::select::PopupView>),
 }
 
@@ -56,6 +58,7 @@ impl Widget {
     fn build(&self, measure: bool) -> AnyElement {
         match self {
             Self::Picker(v) => v.build(),
+            Self::Date(v) => v.build(None),
             Self::Select(v) => v.build(measure),
         }
     }
@@ -63,6 +66,7 @@ impl Widget {
     fn changed(&self, previous: &Self) -> bool {
         match (self, previous) {
             (Self::Picker(v), Self::Picker(old)) => v != old,
+            (Self::Date(v), Self::Date(old)) => v != old,
             (Self::Select(v), Self::Select(old)) => v.changed(old),
             _ => true,
         }
@@ -647,6 +651,7 @@ fn set_wanted(slot: Slot, anchor: Option<u32>) {
 }
 
 struct Root {
+    date_focus: Option<gpui::FocusHandle>,
     content: Rc<RefCell<Content>>,
     owner: WinKey,
     applied: Option<crate::context_menu::MenuStyle>,
@@ -681,6 +686,7 @@ impl Render for Root {
         match &c.body {
             #[cfg(any(windows, target_os = "macos"))]
             Body::Hidden => root,
+            Body::Widget(Widget::Date(v)) => root.child(v.build(self.date_focus.as_ref())),
             Body::Widget(widget) => root.child(widget.build(false)),
             Body::Menu(menu, _) => {
                 #[cfg(not(windows))]
@@ -1010,7 +1016,13 @@ fn apply(
                 cx.on_release(move |_, _| crate::forget_window(window_id))
                     .detach();
             }
+            let date_focus = (slot == Slot::Date).then(|| {
+                let handle = cx.focus_handle();
+                window.focus(&handle, cx);
+                handle
+            });
             Root {
+                date_focus,
                 content: root,
                 owner,
                 applied: None,

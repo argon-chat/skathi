@@ -5,7 +5,7 @@ import { activate, activateWindowControl } from "./links";
 import { firstInTree } from "./labels";
 import { forEachDeep } from "./nodes";
 import { warnCompat } from "../compat";
-import { isRangeInput, syncRangeValue } from "./controls";
+import { isDateInput, writeControlValue, isRangeInput, syncRangeValue } from "./controls";
 import { propagate, propagateClick, withProps } from "./events";
 
 // el.click(): a MouseEvent through the host-click walk, then activation unless cancelled.
@@ -188,12 +188,17 @@ function resetForm(form: MirrorElement): void {
     const controls = formControls(form);
     for (const control of controls) {
       __sk_reset_validation(control);
+      if (isDateInput(control)) writeControlValue(control, control.attrs.value, false);
       if (!isRangeInput(control)) continue;
       control._rangeDirty = false;
       control._value = control.attrs.value ?? "";
       syncRangeValue(control);
     }
-    if (!controls.some((c) => !isRangeInput(c) && (c.tag === "input" || c.tag === "textarea" || c.tag === "select")))
+    if (
+      !controls.some(
+        (c) => !isRangeInput(c) && !isDateInput(c) && (c.tag === "input" || c.tag === "textarea" || c.tag === "select"),
+      )
+    )
       return;
     warnCompat(
       "form:reset",

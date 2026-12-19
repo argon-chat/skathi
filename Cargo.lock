@@ -6850,6 +6850,7 @@ dependencies = [
  "dispatch2",
  "futures",
  "image",
+ "jiff",
  "keycode",
  "lightningcss",
  "log",

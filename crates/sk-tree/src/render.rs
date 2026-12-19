@@ -1328,7 +1328,13 @@ fn set_focus_slot(k: windows::WinKey, id: u32) {
     let old = windows::focused_node(k);
     windows::set_focused_node(k, id);
     if old != id {
+        let tab = (id != 0)
+            .then(|| windows::of(k, |w| w.date_tab.take()))
+            .flatten();
         tree::with_tree(|t| {
+            if let Some(forward) = tab {
+                crate::datetime::enter(t, id, forward);
+            }
             crate::validation::blur(t, old);
             t.touch_focus_watchers(old, id);
         });
@@ -2670,6 +2676,7 @@ fn build_node<V: 'static>(
                 // not: it keeps the ordinary wrapper's focus handle so Enter and Space reach it as
                 // keydown/keyup.
                 let is_file_input = crate::aria::is_file_input(t, id);
+                let date = crate::datetime::spec(t, id);
                 let is_range = crate::range::is_range(t, id);
                 let is_color = t.name(node.tag) == "input"
                     && t.prop(id, "type")
@@ -2679,6 +2686,7 @@ fn build_node<V: 'static>(
                 let button_label = input_button_label(t, id);
                 let is_input =
                     matches!(t.name(node.tag), "input" | "textarea" | crate::editor::TAG)
+                        && date.is_none()
                         && !is_file_input
                         && !is_range
                         && !is_color
@@ -2694,10 +2702,13 @@ fn build_node<V: 'static>(
                 // container's `@keydown` hears descendants by bubbling).
                 let disabled = !is_input && actually_disabled(t, id);
                 let tab_index = tab_index_of(t, id)
-                    .or(
-                        (is_input || file_tab || is_range || is_color || toggle.is_some())
-                            .then_some(0),
-                    )
+                    .or((is_input
+                        || file_tab
+                        || date.is_some()
+                        || is_range
+                        || is_color
+                        || toggle.is_some())
+                    .then_some(0))
                     .or_else(|| default_tab_index(t, id))
                     .filter(|_| !disabled);
 
@@ -2760,6 +2771,8 @@ fn build_node<V: 'static>(
                     // A `<select>`'s keys: its popup's before the page's, a closed one's after them.
                     d = crate::select::bind_root(d);
                     d = crate::color_picker::bind_root(d);
+                    d = crate::datetime::bind_root(d);
+                    d = crate::date_picker::bind_root(d);
                     d = crate::range::bind_root(d);
                     d = crate::toggle::bind_root(d);
                     d = bind_root_key_clicks(d);
@@ -2780,6 +2793,15 @@ fn build_node<V: 'static>(
                     d.style().size.height.get_or_insert(gpui::px(16.).into());
                     d.child(crate::range::children(t, id, window))
                         .into_any_element()
+                } else if let Some(spec) = date {
+                    crate::datetime::field(
+                        d,
+                        t,
+                        id,
+                        spec,
+                        window,
+                        disabled || extras.pointer_events_none == Some(true),
+                    )
                 } else if is_color {
                     crate::color::defaults(
                         d.style(),
@@ -3077,6 +3099,7 @@ fn build_node<V: 'static>(
                     }
                     if id == root {
                         kids.extend(crate::color_picker::layer(t, window, cx));
+                        kids.extend(crate::date_picker::layer(t, window, cx));
                         kids.extend(crate::validation::bubble::layer(t, window));
                         kids.extend(crate::context_menu::layer(
                             t,
@@ -5386,7 +5409,13 @@ pub(crate) fn input_value(id: u32, cx: &App) -> Option<String> {
     INPUT_STATES
         .with(|m| m.borrow().get(&id).map(|s| s.read(cx).text().to_string()))
         .or_else(|| {
-            tree::read_tree(|t| crate::range::is_range(t, id).then(|| crate::range::value(t, id)))
+            tree::read_tree(|t| {
+                if crate::datetime::spec(t, id).is_some() {
+                    Some(t.prop(id, "value").unwrap_or_default().to_owned())
+                } else {
+                    crate::range::is_range(t, id).then(|| crate::range::value(t, id))
+                }
+            })
         })
 }
 
@@ -6537,7 +6566,7 @@ fn file_input_children(
         .into_any_element()
 }
 
-fn commit_input(id: u32, window: &mut Window, cx: &mut App) {
+pub(crate) fn commit_input(id: u32, window: &mut Window, cx: &mut App) {
     if crate::text_control::take_change(id) {
         js_dispatch_app(
             id,

@@ -409,6 +409,7 @@ const dispatchHostEvent: SkDispatcher = (nodeId, evCode, a, b, c, d, key, data, 
   const retarget = name === "mousemove" || name === "mouseup" || name === "pointercancel";
   const target = (retarget && pointerCaptures.get(src.id)) || nodeById(nodeId);
   if (!target) return true;
+  if (name === "showpicker") return propagate(target, name, new Event(name, { bubbles: true, cancelable: true }));
   if (name === "keydown" && key === "Escape" && globalThis.__SK_WINDOW__?.escapeFullscreen?.()) return false;
   if (
     (name === "wheel" || name === "gesturestart" || name === "gesturechange" || name === "gestureend") &&

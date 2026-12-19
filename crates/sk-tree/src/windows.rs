@@ -42,6 +42,7 @@ pub struct WindowState {
     pub painted_root: u32,
 
     pub focused_node: u32,
+    pub(crate) date_tab: Option<bool>,
     /// Queued by `gc_node_state` (which has no `Window`), applied by the next frame tick that does.
     pub pending_blur: u32,
     pub focus_subs: HashMap<u32, Subscription>,

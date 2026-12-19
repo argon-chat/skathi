@@ -109,6 +109,7 @@ pub const EV_TOUCHCANCEL: u32 = 69;
 pub const EV_TRANSITIONRUN: u32 = 70;
 pub const EV_TRANSITIONSTART: u32 = 71;
 pub const EV_TRANSITIONCANCEL: u32 = 72;
+pub const EV_SHOWPICKER: u32 = 73;
 
 /// A node's listener bits, one per event code.
 pub type Listeners = u128;
@@ -185,6 +186,7 @@ pub const EVENT_NAMES: &[(u32, &str)] = &[
     (EV_TRANSITIONRUN, "transitionrun"),
     (EV_TRANSITIONSTART, "transitionstart"),
     (EV_TRANSITIONCANCEL, "transitioncancel"),
+    (EV_SHOWPICKER, "showpicker"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,6 +394,7 @@ pub struct Tree {
     nodes: Vec<Option<Node>>,
     pub(crate) details: crate::details::Details,
     pub(crate) validation: crate::validation::Observed,
+    pub(crate) date_edits: HashMap<u32, crate::datetime::Edit>,
     pub(crate) edit_starts: HashMap<u32, String>,
     free: Vec<u32>,
     freed: Vec<u32>,
@@ -1108,6 +1111,7 @@ impl Tree {
         }
         self.disabled.remove(&id);
         self.edit_starts.remove(&id);
+        self.date_edits.remove(&id);
         self.freed.push(id);
     }
 

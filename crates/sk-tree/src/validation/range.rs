@@ -10,90 +10,12 @@ fn number(s: &str) -> Option<f64> {
     .then_some(v)
 }
 
-fn digits(s: &str, count: usize) -> Option<i64> {
-    (s.len() == count && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
-}
-
-fn year(s: &str) -> Option<i64> {
-    (s.len() >= 4).then_some(())?;
-    digits(s, s.len()).filter(|y| (1..=275760).contains(y))
-}
-
-fn month(s: &str) -> Option<(i64, i64)> {
-    let (y, m) = s.split_once('-')?;
-    Some((year(y)?, digits(m, 2).filter(|m| (1..=12).contains(m))?))
-}
-
-fn jan1(year: i64) -> i64 {
-    let y = year - 1;
-    365 * y + y / 4 - y / 100 + y / 400
-}
-
-fn day(s: &str) -> Option<i64> {
-    let (ym, d) = s.rsplit_once('-')?;
-    let (y, m) = month(ym)?;
-    let days = [
-        31,
-        jan1(y + 1) - jan1(y) - 337,
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let i = (m - 1) as usize;
-    let d = digits(d, 2).filter(|d| (1..=days[i]).contains(d))?;
-    Some(jan1(y) - jan1(1970) + days[..i].iter().sum::<i64>() + d - 1)
-}
-
-fn week(s: &str) -> Option<i64> {
-    let (y, w) = s.split_once("-W")?;
-    let y = year(y)?;
-    // Week one contains January 4. Day zero (0001-01-01) was a Monday.
-    let first = |y| (jan1(y) + 3) / 7;
-    let w = digits(w, 2).filter(|w| (1..=first(y + 1) - first(y)).contains(w))?;
-    Some(first(y) - first(1970) + w - 1)
-}
-
-fn time(s: &str) -> Option<i64> {
-    let (h, rest) = s.split_once(':')?;
-    let (m, sec) = rest.split_once(':').unwrap_or((rest, "00"));
-    let (sec, ms) = match sec.split_once('.') {
-        None => (sec, 0),
-        Some((sec, frac)) if (1..=3).contains(&frac.len()) => (
-            sec,
-            digits(frac, frac.len())? * 10_i64.pow(3 - frac.len() as u32),
-        ),
-        _ => return None,
-    };
-    let h = digits(h, 2).filter(|&v| v < 24)?;
-    let m = digits(m, 2).filter(|&v| v < 60)?;
-    let sec = digits(sec, 2).filter(|&v| v < 60)?;
-    Some(((h * 60 + m) * 60 + sec) * 1000 + ms)
-}
-
-// Express dates and weeks relative to their own step base, in units of one step.
 pub(super) fn parse(ty: &str, s: &str) -> Option<f64> {
-    Some(match ty {
-        "time" => time(s)? as f64 / 1000.,
-        "datetime-local" => {
-            let (d, t) = s.split_once(['T', ' '])?;
-            (day(d)? * 86_400_000 + time(t)?) as f64 / 1000.
-        }
-        "month" => {
-            let (y, m) = month(s)?;
-            ((y - 1970) * 12 + m - 1) as f64
-        }
-        "date" => day(s)? as f64,
-        "week" => week(s)? as f64,
-        "range" | "number" => number(s)?,
-        _ => return None,
-    })
+    if matches!(ty, "range" | "number") {
+        return number(s);
+    }
+    let kind = sk_elements::datetime::Kind::of(ty)?;
+    Some((kind.parse(s)? - kind.origin()) as f64 / kind.scale() as f64)
 }
 
 pub(super) fn check(
@@ -105,6 +27,21 @@ pub(super) fn check(
     step: Option<&str>,
     initial: Option<&str>,
 ) {
+    if let Some(kind) = sk_elements::datetime::Kind::of(ty) {
+        let spec = sk_elements::datetime::Spec::new(kind, min, max, step, initial);
+        v.ranged =
+            min.and_then(|s| kind.parse(s)).is_some() || max.and_then(|s| kind.parse(s)).is_some();
+        if let Some(n) = kind.parse(value) {
+            v.under = n < spec.min;
+            v.over = n > spec.max;
+            if ty == "time" && spec.min > spec.max {
+                v.under &= v.over;
+                v.over = v.under;
+            }
+            v.step = spec.step.is_some_and(|step| (n - spec.base) % step != 0);
+        }
+        return;
+    }
     let bound = |s: &str| parse(ty, s);
     let min = min.and_then(bound);
     let max = max.and_then(bound);
@@ -112,20 +49,10 @@ pub(super) fn check(
     let Some(x) = bound(value) else { return };
     v.under = min.is_some_and(|min| x < min);
     v.over = max.is_some_and(|max| x > max);
-    if ty == "time" && min.zip(max).is_some_and(|(lo, hi)| lo > hi) {
-        v.under &= v.over;
-        v.over = v.under;
-    }
     if step.is_some_and(|s| s.eq_ignore_ascii_case("any")) {
         return;
     }
-    let step = step.and_then(number).filter(|&x| x > 0.).unwrap_or(
-        if matches!(ty, "time" | "datetime-local") {
-            60.
-        } else {
-            1.
-        },
-    );
+    let step = step.and_then(number).filter(|&x| x > 0.).unwrap_or(1.);
     let base = min.or_else(|| initial.and_then(bound)).unwrap_or(0.);
     let delta = x - base;
     let residual = (delta - (delta / step).round() * step).abs();

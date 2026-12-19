@@ -330,7 +330,7 @@ fn step_to(id: u32, window: &mut Window, cx: &mut App) {
 
 /// The nearest `accent-color` up the tree (it inherits); `auto` or none is Chromium's blue, lighter
 /// under a dark `color-scheme`.
-fn accent(t: &Tree, id: u32, dark: bool) -> Hsla {
+pub(crate) fn accent(t: &Tree, id: u32, dark: bool) -> Hsla {
     let mut cur = id;
     for _ in 0..4096 {
         let Some(n) = t.node(cur) else { break };

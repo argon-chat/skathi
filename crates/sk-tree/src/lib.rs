@@ -18,6 +18,8 @@ mod containers;
 pub mod context_menu;
 mod css_namespace;
 mod cull;
+mod date_picker;
+mod datetime;
 mod dom;
 mod editor;
 mod effect_texture;
@@ -274,6 +276,18 @@ host_fn!(fn sk_set_prop(g, args) {
         let details = matches!(t.name(key), "open" | "name")
             && t.node(id).is_some_and(|n| t.name(n.tag) == "details");
         let was_open = details && t.prop(id, "open").is_some();
+        let reset_date = match t.name(key) {
+            "type" => true,
+            "value" => t.date_edits.get(&id).is_some_and(|edit| {
+                edit.incomplete() || value.as_deref() != t.prop(id, ":edit-value")
+            }),
+            _ => false,
+        };
+        if reset_date && t.date_edits.remove(&id).is_some() {
+            t.edit_starts.remove(&id);
+            t.validation.invalidate(false);
+            t.touch_repaint(id);
+        }
         if t.name(key) == "value" {
             text_control::assigned(t, id, value.as_deref());
             validation::assigned(t, id);
@@ -393,10 +407,14 @@ host_fn!(fn sk_perf_visible(_g, args) {
 });
 
 host_fn!(fn sk_number_step(g, args) {
-    let field = tree::read_tree(|t| text_control::number_field(t, arg_id(args.arg(0))));
+    let id = arg_id(args.arg(0));
     let value = unsafe { read_string(g, args.arg(1).0) }.unwrap_or_default();
     let count = args.arg(2).as_number().unwrap_or(1.) as i32;
-    match field.step(&value, count) {
+    let next = tree::read_tree(|t| match datetime::spec(t, id) {
+        Some(spec) => spec.stepped(&value, count),
+        None => text_control::number_field(t, id).step(&value, count),
+    });
+    match next {
         Some(next) => ret_string(&next),
         None => Value::undefined().0,
     }
@@ -593,6 +611,9 @@ pub fn install(rt: &JsRuntime) {
         ),
         ("__sk_set_dispatcher", 1, sk_set_dispatcher as *const _),
         ("__sk_query", 3, sk_query as *const _),
+        ("__sk_date_value", 2, datetime::sanitize as *const _),
+        ("__sk_date_number", 2, datetime::number as *const _),
+        ("__sk_date_picker", 1, date_picker::show as *const _),
         ("__sk_number_step", 3, sk_number_step as *const _),
         ("__sk_resize_box", 2, sk_resize_box as *const _),
         ("__sk_bounds", 1, sk_bounds as *const _),

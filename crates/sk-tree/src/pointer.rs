@@ -304,6 +304,7 @@ fn refine(kind: VnHitKind, p: Point<Pixels>, window: &mut Window, cx: &mut App) 
     });
     if capture.is_none()
         && (crate::select::refine(kind, p, window, cx)
+            || crate::date_picker::refine(kind, p, window, cx)
             || crate::color_picker::refine(kind, p, window, cx))
     {
         return;
@@ -636,7 +637,10 @@ const STILL_POINTER_INTERVAL: std::time::Duration = std::time::Duration::from_mi
 
 pub(crate) fn resolve_hover(window: &mut Window, cx: &mut App) {
     let pos = window.mouse_position();
-    if crate::select::covers(window, pos) || crate::color_picker::covers(window, pos) {
+    if crate::select::covers(window, pos)
+        || crate::date_picker::covers(window, pos)
+        || crate::color_picker::covers(window, pos)
+    {
         return;
     }
     let inside = window.vn_pointer_inside();

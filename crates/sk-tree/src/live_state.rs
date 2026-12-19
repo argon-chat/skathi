@@ -176,7 +176,6 @@ pub(crate) fn is_text_field(t: &Tree, id: u32) -> bool {
                 .unwrap_or("text")
                 .trim()
                 .to_ascii_lowercase();
-            // An unknown type is text in HTML; dates and times are typed here, with no picker.
             !matches!(
                 kind.as_str(),
                 "hidden"

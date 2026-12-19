@@ -336,6 +336,7 @@ pub struct ComputedStates {
     pub range_thumb: Option<Rc<ControlPseudo>>,
     pub color_swatch: Option<Rc<ControlPseudo>>,
     pub color_swatch_wrapper: Option<Rc<ControlPseudo>>,
+    pub date_parts: Option<Rc<[Option<Rc<ControlPseudo>>; DatePart::COUNT]>>,
     pub inner_spin_button: Option<Rc<ControlPseudo>>,
     /// Children read this one, so the restyle pass must walk in document order.
     pub vars: Rc<Vars>,
@@ -426,6 +427,26 @@ impl GroupFocus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatePart {
+    Indicator,
+    Edit,
+    Fields,
+    Text,
+    Year,
+    Month,
+    Week,
+    Day,
+    Hour,
+    Minute,
+    Second,
+    AmPm,
+    Millisecond,
+}
+impl DatePart {
+    const COUNT: usize = Self::Millisecond as usize + 1;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PseudoElement {
     Before,
     After,
@@ -441,6 +462,7 @@ pub enum PseudoElement {
     ColorSwatch,
     ColorSwatchWrapper,
     InnerSpinButton,
+    Date(DatePart),
     /// `<sk-editor>`'s `::mark(name)`, `::line(name)`, `::decoration(name)`, `::gutter`,
     /// `::gutter(name)` and `::line-number`: styles for the runs, lines and gutter the editor
     /// paints, keyed by name (empty for the bare forms).
@@ -489,6 +511,7 @@ impl PseudoElement {
             Self::ColorSwatch => Some(2),
             Self::ColorSwatchWrapper => Some(3),
             Self::InnerSpinButton => Some(4),
+            Self::Date(part) => Some(5 + part as usize),
             _ => None,
         }
     }
@@ -834,6 +857,11 @@ impl ComputedStates {
         ]
         .into_iter()
         .flatten()
+        .chain(
+            self.date_parts
+                .iter()
+                .flat_map(|parts| parts.iter().flatten()),
+        )
         .any(|part| part.states[rung].is_some())
     }
 
@@ -3380,7 +3408,7 @@ impl Engine {
         let mut selection: Option<(StyleRefinement, Extras)> = None;
         let mut parts: [Option<Box<(StyleRefinement, Extras)>>; 2] = Default::default();
         let mut file_button: Option<(StyleRefinement, Extras)> = None;
-        let mut controls: [Option<ControlFold>; 5] = Default::default();
+        let mut controls: [Option<ControlFold>; 5 + DatePart::COUNT] = Default::default();
         let mut editor_parts: Vec<(EditorPartKind, &'static str, (StyleRefinement, Extras))> =
             Vec::new();
         let mut rung_outline = [mapper::OutlinePatch::default(); STATE_RUNGS];
@@ -4163,6 +4191,11 @@ impl Engine {
             range_thumb: controls[1].take().map(ControlFold::finish),
             color_swatch: controls[2].take().map(ControlFold::finish),
             color_swatch_wrapper: controls[3].take().map(ControlFold::finish),
+            date_parts: controls[5..].iter().any(Option::is_some).then(|| {
+                Rc::new(std::array::from_fn(|i| {
+                    controls[i + 5].take().map(ControlFold::finish)
+                }))
+            }),
             inner_spin_button: controls[4].take().map(ControlFold::finish),
             vars,
             custom_animation: None,
@@ -4732,6 +4765,21 @@ fn pseudo_box(
         }
         PE::Custom { name } => match name.as_ref() {
             "-webkit-slider-runnable-track" | "-moz-range-track" => Some(PseudoElement::RangeTrack),
+            "-webkit-calendar-picker-indicator" => Some(PseudoElement::Date(DatePart::Indicator)),
+            "-webkit-datetime-edit" => Some(PseudoElement::Date(DatePart::Edit)),
+            "-webkit-datetime-edit-fields-wrapper" => Some(PseudoElement::Date(DatePart::Fields)),
+            "-webkit-datetime-edit-text" => Some(PseudoElement::Date(DatePart::Text)),
+            "-webkit-datetime-edit-year-field" => Some(PseudoElement::Date(DatePart::Year)),
+            "-webkit-datetime-edit-month-field" => Some(PseudoElement::Date(DatePart::Month)),
+            "-webkit-datetime-edit-week-field" => Some(PseudoElement::Date(DatePart::Week)),
+            "-webkit-datetime-edit-day-field" => Some(PseudoElement::Date(DatePart::Day)),
+            "-webkit-datetime-edit-hour-field" => Some(PseudoElement::Date(DatePart::Hour)),
+            "-webkit-datetime-edit-minute-field" => Some(PseudoElement::Date(DatePart::Minute)),
+            "-webkit-datetime-edit-second-field" => Some(PseudoElement::Date(DatePart::Second)),
+            "-webkit-datetime-edit-ampm-field" => Some(PseudoElement::Date(DatePart::AmPm)),
+            "-webkit-datetime-edit-millisecond-field" => {
+                Some(PseudoElement::Date(DatePart::Millisecond))
+            }
             "-webkit-inner-spin-button" => Some(PseudoElement::InnerSpinButton),
             "-webkit-slider-thumb" | "-moz-range-thumb" => Some(PseudoElement::RangeThumb),
             "-webkit-color-swatch" | "-moz-color-swatch" => Some(PseudoElement::ColorSwatch),
@@ -5192,6 +5240,25 @@ impl Engine {
                     PseudoElement::FileSelectorButton => "::file-selector-button",
                     PseudoElement::RangeTrack => "::-webkit-slider-runnable-track",
                     PseudoElement::RangeThumb => "::-webkit-slider-thumb",
+                    PseudoElement::Date(DatePart::Indicator) => {
+                        "::-webkit-calendar-picker-indicator"
+                    }
+                    PseudoElement::Date(DatePart::Edit) => "::-webkit-datetime-edit",
+                    PseudoElement::Date(DatePart::Fields) => {
+                        "::-webkit-datetime-edit-fields-wrapper"
+                    }
+                    PseudoElement::Date(DatePart::Text) => "::-webkit-datetime-edit-text",
+                    PseudoElement::Date(DatePart::Year) => "::-webkit-datetime-edit-year-field",
+                    PseudoElement::Date(DatePart::Month) => "::-webkit-datetime-edit-month-field",
+                    PseudoElement::Date(DatePart::Week) => "::-webkit-datetime-edit-week-field",
+                    PseudoElement::Date(DatePart::Day) => "::-webkit-datetime-edit-day-field",
+                    PseudoElement::Date(DatePart::Hour) => "::-webkit-datetime-edit-hour-field",
+                    PseudoElement::Date(DatePart::Minute) => "::-webkit-datetime-edit-minute-field",
+                    PseudoElement::Date(DatePart::Second) => "::-webkit-datetime-edit-second-field",
+                    PseudoElement::Date(DatePart::AmPm) => "::-webkit-datetime-edit-ampm-field",
+                    PseudoElement::Date(DatePart::Millisecond) => {
+                        "::-webkit-datetime-edit-millisecond-field"
+                    }
                     PseudoElement::InnerSpinButton => "::-webkit-inner-spin-button",
                     PseudoElement::ColorSwatch => "::-webkit-color-swatch",
                     PseudoElement::ColorSwatchWrapper => "::-webkit-color-swatch-wrapper",
@@ -8260,6 +8327,34 @@ mod tests {
         assert_eq!(hover.style.size.width, Some(gpui::px(7.).into()));
         assert_eq!(&*after(&[1], true).unwrap().content, "focus");
         assert_eq!(&*after(&[], true).unwrap().content, "focus");
+    }
+
+    #[test]
+    fn date_parts_have_independent_styles() {
+        let engine = Engine::compile(
+            r#"input::-webkit-calendar-picker-indicator { display:none }
+            input::-webkit-datetime-edit { padding:3px }
+            input::-webkit-datetime-edit-year-field { color:red }
+            input::-webkit-datetime-edit-ampm-field { color:green }"#,
+        );
+        let d = doc();
+        let states = cascade(&engine, &d, &Env::default());
+        let parts = states[3].date_parts.as_ref().unwrap();
+        let style = |p: DatePart| &parts[p as usize].as_ref().unwrap().base;
+        assert_eq!(
+            style(DatePart::Indicator).display,
+            Some(gpui::Display::None)
+        );
+        assert_eq!(
+            style(DatePart::Edit).padding.left,
+            Some(gpui::px(3.).into())
+        );
+        assert!(style(DatePart::Year).text.color.is_some());
+        assert_ne!(
+            style(DatePart::AmPm).text.color,
+            style(DatePart::Year).text.color
+        );
+        assert!(parts[DatePart::Day as usize].is_none());
     }
 
     #[test]

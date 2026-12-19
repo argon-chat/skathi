@@ -6,7 +6,7 @@ import { SkEditorProto, TextControlProto } from "./protos";
 import { I } from "./event-names";
 import { patchProp } from "./patch-prop";
 import { activation, fsHost } from "./activation";
-import { isMirrorEl, isRangeInput, writeControlValue } from "./controls";
+import { isDateInput, isMirrorEl, isRangeInput, writeControlValue } from "./controls";
 import { propagate, synthesize } from "./events";
 import { activeElement } from "./focus";
 import { isDisabledControl } from "./forms";
@@ -85,13 +85,14 @@ export function showColorPicker(el: MirrorElement, via: "showPicker" | null): vo
     .finally(() => colorPickers.delete(el));
 }
 
-/** Is this one of the host's text widgets? An `<input>` other than file/range/color, or a `<textarea>` (`sk-tree` `build_node`). */
+/** Is this one of the host's text widgets? An `<input>` other than file/range/color and dates or times, or a `<textarea>` (`sk-tree` `build_node`). */
 export function isTextWidget(n: unknown): boolean {
   const e = n as MirrorElement | null | undefined;
   return (
     !!e &&
     e.kind === 1 &&
-    (e.tag === "textarea" || (e.tag === "input" && !isFileInput(e) && !isRangeInput(e) && !isColorInput(e)))
+    (e.tag === "textarea" ||
+      (e.tag === "input" && !isFileInput(e) && !isRangeInput(e) && !isColorInput(e) && !isDateInput(e)))
   );
 }
 

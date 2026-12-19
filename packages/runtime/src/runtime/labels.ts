@@ -6,7 +6,8 @@ import { isMirrorNode } from "./listeners";
 import { activation } from "./activation";
 import { isSelectEl } from "./select";
 import { isDisabledControl } from "./forms";
-import { isToggleInput } from "./controls";
+import { propagate } from "./events";
+import { isDateInput, isToggleInput } from "./controls";
 
 const LABELABLE = new Set(["button", "meter", "output", "progress", "select", "textarea"]);
 const isLabelable = (n: MirrorNode): n is MirrorElement =>
@@ -67,12 +68,13 @@ export function adviseJsSourced(el: MirrorElement, name: string, via: string): v
         el,
         (n) =>
           isFileInput(n) ||
-          (name === "showpicker" && isColorInput(n)) ||
+          (name === "showpicker" && (isColorInput(n) || isDateInput(n))) ||
           (name === "change" &&
             (isSelectEl(n) ||
               n.tag === "sk-editor" ||
               isToggleInput(n) ||
               isColorInput(n) ||
+              isDateInput(n) ||
               (n.tag === "input" && String(n.attrs.type).toLowerCase() === "range"))),
       )
     )
@@ -101,10 +103,17 @@ defineDom("showPicker", function (this: MirrorElement) {
   }
   if (!activation.isActive()) throw fail("NotAllowedError", "HTMLInputElement::showPicker() requires a user gesture.");
   if (type === "color") return showColorPicker(this, "showPicker");
+  if (isDateInput(this)) {
+    if (propagate(this, "showpicker", new Event("showpicker", { bubbles: true, cancelable: true }))) {
+      activation.consume();
+      __sk_date_picker(this.__skId);
+    }
+    return;
+  }
   if (type !== "file") {
     warnCompat(
       `showPicker:${type}`,
-      `showPicker() on <input type=${type}> is a no-op: only file and color pickers exist here`,
+      `showPicker() on <input type=${type}> is a no-op: use a file, color, date or time control`,
     );
     return;
   }

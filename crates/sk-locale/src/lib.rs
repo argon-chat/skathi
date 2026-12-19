@@ -12,6 +12,9 @@ use sk_runtime::{host_fn, JsRuntime};
 
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 
+mod calendar;
+pub use calendar::{calendar, Calendar};
+
 pub mod keys {
     pub const THIS_APP: &str = "sk.app.this_app";
     pub const CONSENT_MICROPHONE_TITLE: &str = "sk.consent.microphone.title";

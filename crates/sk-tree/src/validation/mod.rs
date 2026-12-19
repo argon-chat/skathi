@@ -316,6 +316,7 @@ fn evaluate(t: &Tree, id: u32) -> Validity {
         };
     }
     if numeric {
+        v.bad = t.date_edits.get(&id).is_some_and(|e| e.incomplete());
         if !value.is_empty() && range::parse(ty, value).is_none() {
             v.bad = t.prop(id, ":edit-value").is_some();
             v.missing = required && ty != "range";
