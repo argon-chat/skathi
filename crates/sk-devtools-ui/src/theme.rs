@@ -16,6 +16,8 @@ pub struct Theme {
     pub tag: Hsla,
     pub value: Hsla,
     pub ui: &'static str,
+    #[cfg(windows)]
+    pub icons: &'static str,
     pub mono: &'static str,
     pub row: Pixels,
 }
@@ -55,6 +57,17 @@ impl Theme {
             dark,
             ui,
             mono,
+            #[cfg(windows)]
+            icons: if cx
+                .text_system()
+                .all_font_names()
+                .iter()
+                .any(|n| n == "Segoe Fluent Icons")
+            {
+                "Segoe Fluent Icons"
+            } else {
+                "Segoe MDL2 Assets"
+            },
             row: px((f32::from(line).ceil() + 4.).max(22.)),
             surface: color(0xffffff, 0x191c22),
             bar: color(0xf4f6f9, 0x22262e),

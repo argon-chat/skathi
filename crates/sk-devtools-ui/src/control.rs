@@ -133,6 +133,25 @@ impl Inspector {
             "ui-action" => {
                 let action = req["action"].as_str().unwrap_or_default();
                 match action {
+                    "section" => {
+                        self.act(Action::Section(index(SECTIONS, &req["section"])?), w, cx)
+                    }
+                    "source" => self.act(
+                        Action::Source(req["source"].as_str().ok_or("Pass a source")?.into()),
+                        w,
+                        cx,
+                    ),
+                    "sort" => self.act(Action::Sort(index(COLUMNS, &req["column"])?), w, cx),
+                    "filter" => self.act(Action::Filter(text(&req["filter"])), w, cx),
+                    "network-tab" => self.act(Action::NetTab(index(NET_TABS, &req["tab"])?), w, cx),
+                    "object" => self.act(Action::Object(text(&req["path"])), w, cx),
+                    "tool" => {
+                        let command = &req["request"];
+                        if tools::owner(command).is_none() {
+                            return Err("Use a panel command".into());
+                        }
+                        self.act(Action::Send(command.clone()), w, cx)
+                    }
                     "panel" => self.act(Action::Panel(index(PANELS, &req["panel"])?), w, cx),
                     "select-node" => self.act(
                         Action::Select(

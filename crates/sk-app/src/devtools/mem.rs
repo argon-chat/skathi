@@ -749,6 +749,20 @@ struct Gpu {
 }
 
 /// Per adapter: usage in the local (VRAM) and non-local (shared) segments.
+pub(super) fn gpu_bytes() -> Option<u64> {
+    thread_local! {static SAMPLE:std::cell::Cell<Option<(std::time::Instant,Option<u64>)>>=const{std::cell::Cell::new(None)};}
+    SAMPLE.with(|last| {
+        if let Some((at, value)) = last.get()
+            && at.elapsed().as_secs() < 1
+        {
+            return value;
+        }
+        let usage = gpu();
+        let value = (!usage.json.is_empty()).then_some((usage.shared + usage.dedicated) as u64);
+        last.set(Some((std::time::Instant::now(), value)));
+        value
+    })
+}
 fn gpu() -> Gpu {
     use windows::Win32::Graphics::Dxgi::{
         DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,

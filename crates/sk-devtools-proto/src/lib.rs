@@ -24,6 +24,7 @@ pub const FEATURES: &[&str] = &[
     "style-toggle",
     "complete",
     "$0",
+    "sources",
 ];
 
 #[derive(Debug, Serialize, Deserialize)]

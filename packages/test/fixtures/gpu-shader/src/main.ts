@@ -200,6 +200,7 @@ async function pass(device: GPUDevice) {
     device.queue.submit([encoder.finish()]);
     return [...(await readTexture(device, target)).data];
   };
+  (globalThis as Record<string, unknown>).__SK_GRADE__ = { params, draw };
   const graded = await draw();
   // A later write reaches the bound buffer through upload(), and the writer keeps one buffer per device.
   params.set("gain", 0.5).upload(device);

@@ -20,6 +20,8 @@ static NEXT_THREAD: AtomicU64 = AtomicU64::new(1);
 static FOREIGN_WAITING: AtomicBool = AtomicBool::new(false);
 
 struct Foreign {
+    objects: Option<Vec<usize>>,
+    source: String,
     at: Instant,
     kind: &'static str,
     text: String,
@@ -30,6 +32,8 @@ static FOREIGN: Mutex<VecDeque<Foreign>> = Mutex::new(VecDeque::new());
 
 #[derive(Clone, Debug)]
 pub struct Entry {
+    pub objects: Option<Vec<usize>>,
+    pub source: String,
     pub seq: u64,
     pub at_ms: u64,
     /// `log`, `warn`, `error`, `advisory`, `css`, `dev` or `js`: a coarse channel, not a severity.
@@ -121,6 +125,10 @@ pub fn mem_stats() -> (usize, usize) {
             .iter()
             .map(|e| {
                 std::mem::size_of::<Entry>()
+                    + e.objects
+                        .as_ref()
+                        .map_or(0, |v| v.capacity() * size_of::<usize>())
+                    + e.source.capacity()
                     + e.text.capacity()
                     + e.styles.as_ref().map_or(0, String::capacity)
             })
@@ -137,8 +145,23 @@ pub fn record_styled(kind: &'static str, text: impl Into<String>, styles: Option
     if !is_enabled() {
         return;
     }
+    record_from("main", kind, text, styles, None)
+}
+
+pub fn record_from(
+    source: &str,
+    kind: &'static str,
+    text: impl Into<String>,
+    styles: Option<String>,
+    objects: Option<Vec<usize>>,
+) {
+    if !is_enabled() {
+        return;
+    }
     if !owns_ring() {
         let line = Foreign {
+            source: source.into(),
+            objects,
             at: Instant::now(),
             kind,
             text: text.into(),
@@ -153,10 +176,24 @@ pub fn record_styled(kind: &'static str, text: impl Into<String>, styles: Option
         return;
     }
     take_foreign();
-    push(Instant::now(), kind, text.into(), styles);
+    push(
+        Instant::now(),
+        source.into(),
+        kind,
+        text.into(),
+        styles,
+        objects,
+    );
 }
 
-fn push(at: Instant, kind: &'static str, text: String, styles: Option<String>) {
+fn push(
+    at: Instant,
+    source: String,
+    kind: &'static str,
+    text: String,
+    styles: Option<String>,
+    objects: Option<Vec<usize>>,
+) {
     // The seq is given here, on the ring's thread, so a reader past it never misses a line queued earlier.
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let at_ms = START
@@ -164,6 +201,8 @@ fn push(at: Instant, kind: &'static str, text: String, styles: Option<String>) {
         .map(|t| at.saturating_duration_since(t).as_millis() as u64)
         .unwrap_or(0);
     let entry = Entry {
+        source,
+        objects,
         seq,
         at_ms,
         kind,
@@ -194,7 +233,14 @@ fn take_foreign() {
     let waiting = std::mem::take(&mut *queue);
     drop(queue);
     for line in waiting {
-        push(line.at, line.kind, line.text, line.styles);
+        push(
+            line.at,
+            line.source,
+            line.kind,
+            line.text,
+            line.styles,
+            line.objects,
+        );
     }
 }
 

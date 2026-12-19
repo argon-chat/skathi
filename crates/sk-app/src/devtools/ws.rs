@@ -576,6 +576,18 @@ pub fn broadcast_frame() {
                                     Json::obj(vec![
                                         ("seq", Json::n(e.seq as f64)),
                                         ("at", Json::n(e.at_ms as f64)),
+                                        ("source", Json::s(&e.source)),
+                                        (
+                                            "objects",
+                                            e.objects.as_ref().map_or(Json::Null, |items| {
+                                                Json::arr(
+                                                    items
+                                                        .iter()
+                                                        .map(|n| Json::n(*n as f64))
+                                                        .collect(),
+                                                )
+                                            }),
+                                        ),
                                         ("kind", Json::s(e.kind)),
                                         ("text", Json::s(e.text.clone())),
                                         (

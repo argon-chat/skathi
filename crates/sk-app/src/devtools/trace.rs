@@ -796,6 +796,24 @@ fn recording_status_json(status: &sk_runtime::redjs::profiling::Status) -> wire:
 }
 fn recording_frame_json(frame: &sk_runtime::redjs::profiling::FrameSummary) -> wire::RecordedFrame {
     wire::RecordedFrame {
+        marks: if frame.categories.iter().any(|c| c.category == "user") {
+            let mut labels = Vec::new();
+            let mut offset = Some(0);
+            while let Some(at) = offset
+                && let Some(page) = sk_runtime::redjs::profiling::frame_detail(frame.id, at, 1000)
+            {
+                labels.extend(
+                    page.spans
+                        .into_iter()
+                        .filter(|s| s.category == "user")
+                        .map(|s| s.name),
+                );
+                offset = page.next_offset;
+            }
+            labels
+        } else {
+            vec![]
+        },
         id: frame.id as f64,
         start_ms: milliseconds(frame.start_ms),
         duration_ms: milliseconds(frame.duration_ms),

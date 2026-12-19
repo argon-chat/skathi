@@ -1,10 +1,15 @@
 mod actions;
+mod application;
 mod control;
 mod model;
+mod network;
 mod panels;
+mod performance;
 #[cfg(all(test, windows))]
 mod tests;
 mod theme;
+mod tools;
+use tools::*;
 mod widgets;
 
 use accesskit::Role;
@@ -202,6 +207,7 @@ enum Menu {
     Sources,
     Completion,
     Declaration,
+    Value,
 }
 
 struct Inspector {
@@ -215,7 +221,8 @@ struct Inspector {
     window: Option<u64>,
     offline: Option<String>,
     disabled: bool,
-    errors: [Option<String>; 2],
+    errors: [Option<String>; 6],
+    tools: Tools,
     panel: usize,
     side: usize,
     drawer: bool,
@@ -239,7 +246,8 @@ struct Inspector {
     source: String,
     filter: String,
     selection: Selection,
-    objects: HashSet<u64>,
+    folds: HashSet<u32>,
+    objects: HashSet<String>,
     local_seq: u64,
     tree_scroll: ScrollHandle,
     log_scroll: ScrollHandle,
@@ -264,6 +272,9 @@ impl Inspector {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(windows)]
+        cx.observe_window_activation(w, |_, _, cx| cx.notify())
+            .detach();
         cx.observe_window_appearance(w, |_, _, cx| cx.notify())
             .detach();
         let focus = cx.focus_handle();
@@ -283,6 +294,7 @@ impl Inspector {
             offline: None,
             disabled: false,
             errors: Default::default(),
+            tools: Tools::default(),
             panel: 0,
             side: 0,
             drawer: false,
@@ -306,6 +318,7 @@ impl Inspector {
             source: String::new(),
             filter: String::new(),
             selection: Selection::default(),
+            folds: HashSet::new(),
             objects: HashSet::new(),
             local_seq: u64::MAX,
             tree_scroll: ScrollHandle::new(),

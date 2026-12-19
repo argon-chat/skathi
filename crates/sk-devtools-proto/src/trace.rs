@@ -253,6 +253,8 @@ pub struct Coverage {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordedFrame {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<String>,
     pub id: f64,
     pub start_ms: f64,
     pub duration_ms: f64,

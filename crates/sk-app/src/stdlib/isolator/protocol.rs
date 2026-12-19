@@ -609,6 +609,21 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
                 );
             }
             Frame::Settled(id, answer) => {
+                #[cfg(sk_devtools)]
+                {
+                    let inspection = e.inspections.borrow_mut().remove(&id);
+                    if let Some((call, _charge)) = inspection {
+                        match answer {
+                            Answer::Value(packet) => call.settled(
+                                &c,
+                                unpack(g, e, packet).map(|a| a.first().copied().unwrap_or(UNDEF)),
+                            ),
+                            Answer::Error(err) => call.settled(&c, Err(error_clone(g, err))),
+                            _ => {}
+                        }
+                        return;
+                    }
+                }
                 let Some((s, _pending_charge)) = e.pending.borrow_mut().remove(&id) else {
                     e.backend.terminate(Exit::Crashed);
                     return;
@@ -653,7 +668,23 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
             | Frame::SlotDecline(..)
             | Frame::SlotLease(..)
             | Frame::PoolClose(_)) => shared::deliver(g, e, frame),
+            Frame::Network(_line) => {
+                #[cfg(sk_devtools)]
+                crate::devtools::isolate_event(e.id, &_line);
+            }
             Frame::Console(level, line) => {
+                #[cfg(sk_devtools)]
+                sk_tree::log::record_from(
+                    &format!("isolate:{}", e.id),
+                    match level {
+                        2 => "warn",
+                        3 => "error",
+                        _ => "log",
+                    },
+                    &line,
+                    None,
+                    None,
+                );
                 let name = e.name.escape_debug();
                 let line = line.escape_debug();
                 let line = format!("[isolate {name}] {line}");
@@ -676,6 +707,14 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
         }
     }
 }
+
+#[cfg(sk_devtools)]
+std_fn!(pub(super) fn network(g,args){
+    if let Some(e)=current(g) && let Some(line)=crate::devtools::network_packet(g,&args) && let Some(charge)=e.charge(line.len()){
+        e.send(Frame::Network(line),charge);
+    }
+    Ok(UNDEF)
+});
 
 std_fn!(pub(super) fn print(g, args) {
     let Some(e) = current(g) else {

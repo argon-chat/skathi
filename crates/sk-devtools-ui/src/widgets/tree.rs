@@ -83,14 +83,37 @@ impl Inspector {
                     } else {
                         div().w(px(17.)).into_any_element()
                     })
-                    .child(div().text_color(t.tag).child(label(n)))
+                    .child(div().text_color(t.tag).child(if n.tag.is_empty() {
+                        n.kind.clone()
+                    } else {
+                        format!("<{}", n.tag)
+                    }))
+                    .children(
+                        n.props
+                            .iter()
+                            .filter(|(k, _)| k.as_str() != "class" || n.classes.is_empty())
+                            .map(|(k, v)| (k.as_str(), v.clone()))
+                            .chain((!n.classes.is_empty()).then(|| ("class", n.classes.join(" "))))
+                            .map(|(name, value)| {
+                                row()
+                                    .ml_1()
+                                    .child(div().text_color(t.accent).child(format!("{name}=")))
+                                    .child(
+                                        div()
+                                            .text_color(t.value)
+                                            .child(format!("\"{}\"", value.replace('"', "&quot;"))),
+                                    )
+                            }),
+                    )
+                    .when(!n.tag.is_empty(), |r| {
+                        r.child(div().text_color(t.tag).child(">"))
+                    })
                     .when(!text.is_empty(), |r| {
                         r.child(div().ml_2().text_color(t.value).child(format!("“{text}”")))
                     })
                     .when_some(n.truncated, |r, count| {
                         r.child(div().ml_2().text_color(t.muted).child(format!("… {count}")))
                     })
-                    .child(div().ml_2().text_color(t.muted).child(format!("#{id}")))
             }));
         let crumbs = row()
             .h(t.row + px(4.))
@@ -101,7 +124,7 @@ impl Inspector {
             .overflow_x_scroll()
             .children(self.path().into_iter().filter_map(|id| {
                 Some(self.button(
-                    format!("› {}", label(find(self.root()?, id)?)),
+                    format!("› {}  #{id}", label(find(self.root()?, id)?)),
                     Action::Select(id),
                     cx,
                 ))

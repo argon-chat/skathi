@@ -6,6 +6,14 @@ mod diff;
 pub(crate) mod discovery;
 mod effects;
 mod eval;
+mod shaders;
+mod sources;
+pub(crate) use net::{
+    isolate_event, packet as network_packet, ISOLATE_BRIDGE, TEE_JS as NETWORK_TEE,
+};
+#[cfg(feature = "webgpu")]
+pub(crate) use shaders::loaded;
+pub(crate) use sources::{worker_ended, worker_started, Evaluation};
 mod indexeddb;
 mod leases;
 #[cfg(windows)]
@@ -225,6 +233,7 @@ fn start_listener() {
 fn stop_listener() {
     gpui::PointerControl::revoke_all();
     leases::clear();
+    indexeddb::cancel();
     picker::stop();
     trace::cancel_recording();
     allocations::cancel_recording();
@@ -287,48 +296,46 @@ const CONSOLE_TEE_JS: &str = r#"
   // WHATWG Console formatter: %s %d %i %f %o %O %j, %% for a literal percent, and %c, which
   // consumes its argument as CSS and prints nothing. Leftover arguments are appended.
   var SPEC = /%([sdifoOjc%])/g;
-  var format = function (args) {
+  var format = function (args, objects) {
+    var append = function (out, arg) {
+      var printed = show(arg);
+      if (arg && typeof arg === "object" && /^[{\[]/.test(printed)) objects.push(out.length);
+      return out + printed;
+    };
     if (typeof args[0] !== "string" || args.length < 2 || !/%[sdifoOjc%]/.test(args[0])) {
-      return { text: args.map(show).join(" "), runs: null };
+      var text = "";
+      for (var j = 0; j < args.length; j++) text = append(text + (j ? " " : ""), args[j]);
+      return { text: text, runs: null };
     }
     var next = 1;
     var runs = [];
-    var out = args[0].replace(SPEC, function (whole, kind) {
-      if (kind === "%") return "%";
-      if (next >= args.length) return whole;
+    var out = "", start = 0;
+    args[0].replace(SPEC, function (whole, kind, offset) {
+      out += args[0].slice(start, offset);
+      start = offset + whole.length;
+      if (kind === "%") { out += "%"; return; }
+      if (next >= args.length) { out += whole; return; }
       var arg = args[next++];
       switch (kind) {
         case "c":
-          // NUL placeholder, resolved in a second pass: `replace` cannot know the output offset.
-          runs.push({ at: -1, css: String(arg == null ? "" : arg) });
-          return "\u0000";
+          runs.push({ at: out.length, css: String(arg == null ? "" : arg) });
+          break;
         case "d":
         case "i":
-          return typeof arg === "symbol" || typeof arg === "bigint"
-            ? String(arg)
-            : String(parseInt(arg, 10));
+          out += typeof arg === "symbol" || typeof arg === "bigint" ? String(arg) : String(parseInt(arg, 10));
+          break;
         case "f":
-          return typeof arg === "symbol" ? String(arg) : String(parseFloat(arg));
+          out += typeof arg === "symbol" ? String(arg) : String(parseFloat(arg));
+          break;
         case "s":
-          return typeof arg === "string" ? arg : show(arg);
+          out += typeof arg === "string" ? arg : show(arg);
+          break;
         default:
-          return show(arg);
+          out = append(out, arg);
       }
     });
-    if (runs.length) {
-      var placed = "";
-      var i = 0;
-      var r = 0;
-      for (; i < out.length; i++) {
-        if (out.charCodeAt(i) === 0) {
-          if (r < runs.length) runs[r++].at = placed.length;
-          continue;
-        }
-        placed += out[i];
-      }
-      out = placed;
-    }
-    for (; next < args.length; next++) out += " " + show(args[next]);
+    out += args[0].slice(start);
+    for (; next < args.length; next++) out = append(out + " ", args[next]);
     return { text: out, runs: runs.length ? runs : null };
   };
 
@@ -338,8 +345,8 @@ const CONSOLE_TEE_JS: &str = r#"
     console[name] = function () {
       var args = Array.prototype.slice.call(arguments);
       try {
-        var f = format(args);
-        __sk_devtools_console(name, f.text, f.runs ? JSON.stringify(f.runs) : "");
+        var objects = [], f = format(args, objects);
+        __sk_devtools_console(name, f.text, f.runs ? JSON.stringify(f.runs) : "", JSON.stringify(objects));
       } catch (e) {}
       return orig.apply(console, args);
     };
@@ -362,7 +369,8 @@ sk_runtime::host_fn!(fn sk_devtools_console(g, args) {
     // Third argument: style runs as JSON, present only when the call carried `%c`.
     let styles = unsafe { sk_runtime::redjs::webapi::util::read_string(g, args.arg(2).0) }
         .filter(|s| !s.is_empty() && s != "undefined");
-    sk_tree::log::record_styled(kind, text, styles);
+    let offsets=unsafe{sk_runtime::redjs::webapi::util::read_string(g,args.arg(3).0)}.and_then(|s|serde_json::from_str(&s).ok());
+    sk_tree::log::record_from(&sources::name(g),kind, text, styles,offsets);
     sk_runtime::redjs::api::Value::undefined().0
 });
 
@@ -516,7 +524,8 @@ pub fn install(rt: &JsRuntime) {
         1,
         sk_trace_callback_end as *const _,
     );
-    rt.register("__sk_devtools_console", 3, sk_devtools_console as *const _);
+    rt.register("__sk_idb_result", 2, indexeddb::result as *const _);
+    rt.register("__sk_devtools_console", 4, sk_devtools_console as *const _);
     rt.register("__sk_devtools_targets", 0, sk_devtools_targets as *const _);
     unsafe { sk_runtime::app_devtools::install(rt.raw(), Some(Box::new(AppDevtools))) };
     net::install(rt);
@@ -1346,7 +1355,21 @@ fn run(
         Command::StyleSet(a) => style_set(a).map_or_else(err, ok),
         Command::StyleToggle(a) => style_toggle(a).map_or_else(err, ok),
         Command::Complete(a) => eval::complete(a).map_or_else(err, ok),
+        Command::IndexedEdit(args) => {
+            indexeddb::edit(args, reply.clone(), generation);
+            return Outcome::Background;
+        }
+        Command::Shaders(a) => shaders::command(a).map_or_else(err, ok),
+        Command::Sources(_) => ok(sources::list()),
         Command::Eval(a) => match a.js {
+            Some(js)
+                if a.source
+                    .as_deref()
+                    .is_some_and(|s| s != "main" && !s.is_empty()) =>
+            {
+                sources::evaluate(a.source.unwrap(), js, reply.clone(), generation);
+                return Outcome::Background;
+            }
             None => err("eval needs `js`"),
             Some(js) => cmd_eval(host, &eval::bind(&js, a.node)),
         },
@@ -2798,6 +2821,8 @@ fn cmd_logs(since: Option<f64>) -> String {
             .into_iter()
             .map(|e| wire::LogEntry {
                 seq: e.seq,
+                source: e.source,
+                objects: e.objects,
                 at: e.at_ms,
                 kind: e.kind.into(),
                 text: e.text,
@@ -3231,6 +3256,11 @@ fn perf_data() -> wire::Perf {
     let (builds, presents) = sk_tree::devtools::frame_counts();
     let (container_relayouts, containers_moved) = sk_tree::devtools::container_query_counts();
     wire::Perf {
+        resident_bytes: crate::gc::resident(),
+        #[cfg(windows)]
+        gpu_bytes: mem::gpu_bytes(),
+        #[cfg(not(windows))]
+        gpu_bytes: None,
         frames: snap.frames,
         process_replies: snap.process.count,
         process_reply_frames: snap.process.frames,

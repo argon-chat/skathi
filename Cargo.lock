@@ -6596,6 +6596,7 @@ version = "0.13.0"
 dependencies = [
  "accesskit",
  "async-channel",
+ "base64 0.22.1",
  "getrandom 0.3.4",
  "image",
  "serde_json",

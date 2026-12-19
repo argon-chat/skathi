@@ -115,6 +115,7 @@ type Print = ((String, String, String), u64);
 
 #[derive(Default)]
 struct Record {
+    isolate: Option<(u64, u64)>,
     rid: u64,
     seqs: Vec<u64>,
     meta: Vec<(String, Json)>,
@@ -866,7 +867,8 @@ host_fn!(fn sk_devtools_net(g, args) {
     if raw.is_empty() {
         return Value::undefined().0;
     }
-    let seq = with_ring(|ring| ring.record(&raw));
+    let source=super::sources::name(g);
+    let seq = record_source(&source,&raw);
     Value::number(seq as f64).0
 });
 
@@ -966,6 +968,154 @@ host_fn!(fn sk_devtools_net_conn(g, args) {
     Value::undefined().0
 });
 
+pub(crate) const ISOLATE_BRIDGE: &str = r#"
+(() => {
+  const post=globalThis.__sk_devtools_net;
+  let next=1;
+  globalThis.__sk_devtools_net_begin=raw=>{
+    const id=next++;
+    post("begin",id,raw);
+    return id;
+  };
+  globalThis.__sk_devtools_net_meta=(id,raw)=>post("meta",id,raw);
+  globalThis.__sk_devtools_net_body=(id,side,data,raw)=>post(side,id,raw,data);
+  globalThis.__sk_devtools_net=raw=>post("row",0,raw);
+})()
+"#;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Packet {
+    op: String,
+    local: u64,
+    raw: String,
+    body: Option<String>,
+    text: bool,
+    cut: bool,
+}
+pub(crate) unsafe fn packet(
+    g: *mut std::ffi::c_void,
+    args: &sk_runtime::redjs::api::HostArgs,
+) -> Option<String> {
+    // SAFETY: the isolate hook runs under its context lock and copies views before returning to JS.
+    unsafe {
+        let op = read_string(g, args.arg(0).0)?;
+        let local = args.arg(1).as_number()? as u64;
+        let raw = read_string(g, args.arg(2).0)?;
+        if raw.len() > META_CAP {
+            return None;
+        }
+        let mut msg = Packet {
+            op,
+            local,
+            raw,
+            body: None,
+            text: false,
+            cut: false,
+        };
+        if matches!(msg.op.as_str(), "req" | "res") {
+            let value = args.arg(3);
+            if let Some(view) = bufferish(g, value.0) {
+                msg.cut = view.len() > BODY_CAP;
+                msg.body = Some(sk_runtime::redjs::webapi::fsutil::b64_encode(
+                    &view[..view.len().min(BODY_CAP)],
+                ));
+            } else if !value.is_null() && !value.is_undefined() {
+                let (bytes, cut) = cap_string(read_string(g, value.0)?);
+                msg.text = true;
+                msg.cut = cut;
+                msg.body = Some(sk_runtime::redjs::webapi::fsutil::b64_encode(&bytes));
+            }
+        }
+        serde_json::to_string(&msg).ok()
+    }
+}
+pub(crate) fn isolate_event(id: u64, message: &str) {
+    if !super::enabled() || message.len() > BODY_CAP * 2 {
+        return;
+    }
+    let Ok(msg) = serde_json::from_str::<Packet>(message) else {
+        return;
+    };
+    if msg.raw.len() > META_CAP {
+        return;
+    }
+    let Some(mut meta) = json::parse(&msg.raw) else {
+        return;
+    };
+    let resolve = |ring: &Ring, local| {
+        ring.records
+            .iter()
+            .rev()
+            .find(|r| r.isolate == Some((id, local)))
+            .map(|r| r.rid)
+    };
+    match msg.op.as_str() {
+        "row" => {
+            let Json::Obj(ref mut values) = meta else {
+                return;
+            };
+            let rid = rid_of(&msg.raw).and_then(|local| with_ring(|r| resolve(r, local)));
+            values.retain(|(k, _)| !matches!(k.as_str(), "source" | "rid" | "seq"));
+            if let Some(rid) = rid {
+                values.push(("rid".into(), Json::n(rid as f64)))
+            }
+            record_source(&format!("isolate:{id}"), &meta.to_json());
+        }
+        "begin" => with_ring(|ring| {
+            take_flag(&mut meta, "jar");
+            let rid = ring.begin(meta, msg.raw.len(), None);
+            if let Some(i) = ring.index_of(rid) {
+                ring.records[i].isolate = Some((id, msg.local))
+            }
+        }),
+        "meta" => with_ring(|ring| {
+            take_flag(&mut meta, "jarAfter");
+            if let Some(rid) = resolve(ring, msg.local) {
+                ring.merge_meta(rid, meta, msg.raw.len())
+            }
+        }),
+        "req" | "res" => {
+            let Json::Obj(meta) = meta else { return };
+            let bytes = msg
+                .body
+                .as_deref()
+                .and_then(sk_runtime::redjs::webapi::fsutil::b64_decode)
+                .unwrap_or_default();
+            if bytes.len() > BODY_CAP {
+                return;
+            }
+            let which = if msg.op == "req" {
+                Which::Req
+            } else {
+                Which::Res
+            };
+            with_ring(|ring| {
+                if let Some(rid) = resolve(ring, msg.local) {
+                    ring.attach_body(
+                        rid,
+                        which,
+                        Body {
+                            bytes,
+                            text: msg.text,
+                            cut: msg.cut,
+                            meta,
+                            evicted: false,
+                        },
+                    )
+                }
+            })
+        }
+        _ => {}
+    }
+}
+pub(super) fn record_source(source: &str, raw: &str) -> u64 {
+    let Some(rest) = raw.strip_prefix('{') else {
+        return 0;
+    };
+    let raw = format!("{{\"source\":{},{}", json::quote(source), rest);
+    with_ring(|ring| ring.record(&raw))
+}
+
 /// A summary-only row for a load the host made. Called on the network thread.
 pub fn record_loader(
     method: &str,
@@ -1055,24 +1205,33 @@ pub fn pool_json() -> wire::Pool {
 
 /// Registers the host fns the tee calls.
 pub fn install(rt: &JsRuntime) {
-    rt.register("__sk_devtools_net", 1, sk_devtools_net as *const _);
-    rt.register(
+    register(rt.ctx());
+}
+pub(super) fn register(c: &sk_runtime::redjs::api::Context) {
+    let register = |name: &str, arity, f| {
+        // SAFETY: all entries below use host_fn's calling convention.
+        if let Ok(v) = unsafe { c.function_sysv(name, arity, f) } {
+            let _ = c.global_set(name, v);
+        }
+    };
+    register("__sk_devtools_net", 1, sk_devtools_net as *const _);
+    register(
         "__sk_devtools_net_begin",
         1,
         sk_devtools_net_begin as *const _,
     );
-    rt.register(
+    register(
         "__sk_devtools_net_meta",
         2,
         sk_devtools_net_meta as *const _,
     );
-    rt.register(
+    register(
         "__sk_devtools_net_body",
         4,
         sk_devtools_net_body as *const _,
     );
-    rt.register("__sk_devtools_net_ws", 3, sk_devtools_net_ws as *const _);
-    rt.register(
+    register("__sk_devtools_net_ws", 3, sk_devtools_net_ws as *const _);
+    register(
         "__sk_devtools_net_conn",
         2,
         sk_devtools_net_conn as *const _,
@@ -1138,7 +1297,7 @@ pub fn detail(seq: u64) -> Result<wire::Detail, String> {
 ///   applies). Request `Blob`s are read up to 64 KB, a `FormData` is shown as fields, a `Request`
 ///   object's body is not read.
 /// * `XMLHttpRequest` is teed only where the engine has one: three prototype methods and `loadend`.
-const TEE_JS: &str = r#"
+pub(crate) const TEE_JS: &str = r#"
 (function () {
   var G = globalThis;
   var emit = G.__sk_devtools_net;
@@ -1406,6 +1565,7 @@ const TEE_JS: &str = r#"
           if (rid && res && typeof hConn === "function") { try { hConn(rid, res); } catch (e) {} }
           record({ kind: "fetch", url: url, method: M, at: t0,
                    ms: now() - t0, status: res && res.status, ok: !!(res && res.ok),
+                   received: Number(res && res.headers && res.headers.get("content-length")) || undefined,
                    type: (res && res.headers && res.headers.get && res.headers.get("content-type")) || undefined,
                    rid: rid || undefined });
           if (rid && res) { try { onResponse(rid, res, t0, M, url); } catch (e) {} }

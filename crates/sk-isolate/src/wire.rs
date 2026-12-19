@@ -295,6 +295,10 @@ pub fn encode_with_capacity<C>(
             w.byte(13);
             w.packet(p, &data)?;
         }
+        Frame::Network(s) => {
+            w.byte(26);
+            w.text(s)?;
+        }
         Frame::Console(n, s) => {
             w.byte(14);
             w.byte(*n);
@@ -609,6 +613,7 @@ pub fn decode_from<'a, C>(
                 _ => return Err(Invalid),
             },
         ),
+        26 => Frame::Network(r.text()?),
         25 => Frame::PoolClose(r.count()? as u32),
         _ => return Err(Invalid),
     };

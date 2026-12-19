@@ -12,6 +12,11 @@ impl Inspector {
                             .text_color(t.accent),
                     ),
                 );
+                let winners = self
+                    .rules
+                    .as_ref()
+                    .map(|r| model::winners(r, self.styles.as_ref()))
+                    .unwrap_or_default();
                 if let Some(styles) = &self.styles
                     && !styles.inline.is_empty()
                 {
@@ -21,63 +26,141 @@ impl Inspector {
                         .border_b_1()
                         .border_color(t.border)
                         .child(div().text_color(t.tag).child("element.style {"));
-                    for d in &styles.inline {
-                        let value = format!("{}: {}", d.property, d.value);
+                    for (i, d) in styles.inline.iter().enumerate() {
+                        let lost = self.rules.is_some() && !winners.contains(&(u32::MAX, i));
+                        let value = format!(
+                            "{}: {}{}",
+                            d.property,
+                            d.value,
+                            if d.important { " !important" } else { "" }
+                        );
                         group = group.child(
                             row().child(
-                                self.button(
-                                    format!(
-                                        "{}{};",
-                                        value,
-                                        if d.important { " !important" } else { "" }
-                                    ),
-                                    Action::Edit(value),
-                                    cx,
-                                )
-                                .text_color(t.value),
+                                self.button(format!("{value};"), Action::Edit(value), cx)
+                                    .text_color(t.value)
+                                    .when(lost, |b| b.text_color(t.muted).line_through()),
                             ),
                         );
                     }
                     content = content.child(group.child("}"));
                 }
                 if let Some(rules) = &self.rules {
+                    let custom_only = |rule: &sk_devtools_proto::reply::Rule| {
+                        !rule.declarations.is_empty()
+                            && rule
+                                .declarations
+                                .iter()
+                                .all(|d| d.property.starts_with("--"))
+                    };
+                    let names = rules
+                        .rules
+                        .iter()
+                        .filter(|r| custom_only(r))
+                        .flat_map(|r| r.declarations.iter().map(|d| &d.property))
+                        .collect::<HashSet<_>>();
+                    let mut folded = false;
                     for rule in rules.rules.iter().rev() {
+                        let custom = custom_only(rule);
+                        let open = self.selected.is_some_and(|id| self.folds.contains(&id));
                         let mut group = div()
                             .id(("rule", rule.order))
                             .py_1()
                             .px_2()
                             .border_b_1()
-                            .border_color(t.border)
-                            .child(
+                            .border_color(t.border);
+                        let mut sources = vec![];
+                        if rule.selector.contains("[data-v-") {
+                            sources.push("Scoped SFC".to_owned())
+                        }
+                        if let Some(layer) = &rule.layer {
+                            sources.push(format!("@layer {layer}"))
+                        }
+                        if let Some(media) = &rule.media {
+                            sources.push(format!("@media {media}"))
+                        }
+                        if custom {
+                            if !folded {
+                                content = content.child(
+                                    row().border_b_1().border_color(t.border).py_1().child(
+                                        self.button(
+                                            format!(
+                                                "{} {} custom properties",
+                                                if open { "▾" } else { "▸" },
+                                                names.len()
+                                            ),
+                                            Action::Fold(rules.id),
+                                            cx,
+                                        )
+                                        .text_color(t.muted),
+                                    ),
+                                );
+                                folded = true;
+                            }
+                            if !open || rule.declarations.iter().all(|d| d.value.trim().is_empty())
+                            {
+                                continue;
+                            }
+                        }
+                        if !sources.is_empty() {
+                            group = group.child(
                                 div()
-                                    .text_color(t.tag)
-                                    .child(format!("{} {{", rule.selector)),
-                            );
+                                    .font_family(t.ui)
+                                    .text_size(px(12.))
+                                    .text_color(t.muted)
+                                    .child(sources.join("  ·  ")),
+                            )
+                        }
+                        group = group.child(
+                            div()
+                                .text_color(t.tag)
+                                .child(format!("{} {{", rule.selector)),
+                        );
                         for (i, d) in rule.declarations.iter().enumerate() {
-                            let value = format!("{}: {}", d.property, d.value);
+                            if custom && d.value.trim().is_empty() {
+                                continue;
+                            }
+                            let value = format!(
+                                "{}: {}{}",
+                                d.property,
+                                d.value,
+                                if d.important { " !important" } else { "" }
+                            );
+                            let lost = d.disabled
+                                || (model::active(rule, self.styles.as_ref())
+                                    && !winners.contains(&(rule.order, i)));
                             group = group.child(
                                 row()
+                                    .group("decl")
                                     .id(("declaration", i))
+                                    .gap_1()
                                     .child(
-                                        self.toggle(
-                                            if d.disabled { "□" } else { "✓" },
-                                            !d.disabled,
+                                        self.button(
+                                            if d.disabled { "" } else { "✓" },
                                             Action::Toggle(rule.order, i),
                                             cx,
                                         )
-                                        .aria_label(format!("Toggle {}", d.property)),
+                                        .role(Role::CheckBox)
+                                        .aria_toggled((!d.disabled).into())
+                                        .aria_label(format!("Toggle {}", d.property))
+                                        .px_0()
+                                        .size(px(13.))
+                                        .border_1()
+                                        .rounded_sm()
+                                        .border_color(t.muted)
+                                        .text_color(t.muted)
+                                        .text_size(px(10.))
+                                        .when(
+                                            !d.disabled,
+                                            |b| {
+                                                b.opacity(0.).group_hover("decl", |s| s.opacity(1.))
+                                            },
+                                        ),
                                     )
                                     .child(
-                                        self.button(
-                                            format!(
-                                                "{}{};",
-                                                value,
-                                                if d.important { " !important" } else { "" }
-                                            ),
-                                            Action::Edit(value),
-                                            cx,
-                                        )
-                                        .text_color(if d.disabled { t.muted } else { t.value }),
+                                        self.button(format!("{value};"), Action::Edit(value), cx)
+                                            .px_1()
+                                            .text_color(t.value)
+                                            .when(lost, |b| b.text_color(t.muted).line_through()),
                                     ),
                             );
                         }
@@ -173,7 +256,7 @@ impl Inspector {
             })
             .child(self.scroll("styles", &self.style_scroll, content.id("styles")))
     }
-    fn titlebar(&self, cx: &Context<Self>) -> Div {
+    fn titlebar(&self, _w: &Window, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let window = self
             .model
@@ -183,13 +266,12 @@ impl Inspector {
             .find(|win| Some(win.id) == self.window)
             .map(|win| {
                 format!(
-                    "{}  ·  {}  ▾",
+                    "{}  ▾",
                     if win.title.is_empty() {
                         &win.kind
                     } else {
                         &win.title
-                    },
-                    win.id
+                    }
                 )
             })
             .unwrap_or_else(|| "Connecting…".into());
@@ -214,14 +296,61 @@ impl Inspector {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(TITLE)),
             )
             .child(
-                self.button(window, Action::Menu(Menu::Windows), cx)
-                    .max_w(px(240.))
-                    .overflow_hidden(),
+                self.tip(
+                    self.button(window, Action::Menu(Menu::Windows), cx),
+                    format!("Window {}", self.window.unwrap_or_default()),
+                )
+                .max_w(px(240.))
+                .overflow_hidden(),
             )
             .child(self.tip(
                 self.button("•••", Action::Menu(Menu::Palette), cx),
                 "Command palette",
             ));
+        #[cfg(windows)]
+        {
+            let zoom = _w.is_maximized();
+            let active = _w.is_window_active();
+            let mut controls = row().h_full();
+            for (name, glyph, area, action) in [
+                ("Minimize", "\u{e921}", WindowControlArea::Min, Action::Min),
+                if zoom {
+                    ("Restore", "\u{e923}", WindowControlArea::Max, Action::Max)
+                } else {
+                    ("Maximize", "\u{e922}", WindowControlArea::Max, Action::Max)
+                },
+                ("Close", "\u{e8bb}", WindowControlArea::Close, Action::Close),
+            ] {
+                let close = name == "Close";
+                controls = controls.child(
+                    self.button(glyph, action, cx)
+                        .aria_label(name)
+                        .w(px(46.))
+                        .h_full()
+                        .font_family(t.icons)
+                        .text_size(px(10.))
+                        .line_height(px(10.))
+                        .text_color(if active { t.text } else { t.text.opacity(0.48) })
+                        .hover(move |s| {
+                            if close {
+                                s.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff))
+                            } else {
+                                s.bg(t.text.opacity(0.07))
+                            }
+                        })
+                        .active(move |s| {
+                            if close {
+                                s.bg(rgb(0xa52216)).text_color(rgb(0xffffff))
+                            } else {
+                                s.bg(t.text.opacity(0.14))
+                            }
+                        })
+                        .window_control_area(area),
+                );
+            }
+            bar = bar.child(controls);
+        }
+        #[cfg(not(windows))]
         if !cfg!(target_os = "macos") {
             for (name, label, area, action) in [
                 ("Minimize", "−", WindowControlArea::Min, Action::Min),
@@ -279,6 +408,14 @@ impl Render for Inspector {
                 }
             }))
             .on_mouse_move(cx.listener(|v, event: &MouseMoveEvent, w, cx| {
+                if let Some(slider) = &v.tools.slider {
+                    v.send_tool(slider.update(f32::from(event.position.x)));
+                }
+                if let Some((i, start, width)) = v.tools.resize {
+                    v.tools.widths[i] =
+                        (width + f32::from(event.position.x) - start).clamp(54., 720.);
+                    cx.notify();
+                }
                 if v.drag {
                     v.split = (1.
                         - f32::from(event.position.x) / f32::from(w.viewport_size().width))
@@ -289,11 +426,13 @@ impl Render for Inspector {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|v, _, _, _| {
+                    v.tools.resize = None;
+                    v.tools.slider = None;
                     v.drag = false;
                     v.selection.dragging = false
                 }),
             )
-            .child(self.titlebar(cx));
+            .child(self.titlebar(w, cx));
         if self.disabled {
             return shell.child(
                 fill()
@@ -322,7 +461,9 @@ impl Render for Inspector {
                         .overflow_x_scroll()
                         .child(self.tabs(false, cx)),
                 )
-                .child(self.tip(self.button("Find", Action::Search, cx), "Find in panel"))
+                .when(self.panel < 3, |r| {
+                    r.child(self.tip(self.button("Find", Action::Search, cx), "Find in panel"))
+                })
                 .child(
                     self.toggle("›_", self.drawer, Action::Drawer, cx)
                         .aria_label("Toggle console"),
@@ -341,7 +482,12 @@ impl Render for Inspector {
                     .child(self.button("Reconnect", Action::Reconnect, cx)),
             )
         }
-        if self.search && !matches!(self.menu, Some(Menu::Palette | Menu::Declaration)) {
+        if self.search
+            && !matches!(
+                self.menu,
+                Some(Menu::Palette | Menu::Declaration | Menu::Value)
+            )
+        {
             main = main.child(
                 row()
                     .px_2()
@@ -350,6 +496,8 @@ impl Render for Inspector {
                     .child(self.input(
                         if self.panel == 1 {
                             "Filter console"
+                        } else if self.panel == 2 {
+                            "Filter URLs"
                         } else {
                             "Find text, selector or node id"
                         },
@@ -359,11 +507,25 @@ impl Render for Inspector {
                         "{} matches",
                         if self.panel == 1 {
                             self.lines().len()
+                        } else if self.panel == 2 {
+                            self.network_rows().len()
                         } else {
                             self.matches.len()
                         }
                     ))
                     .child(self.button("×", Action::Escape, cx)),
+            )
+        }
+        if self.panel > 1
+            && let Some(message) = &self.errors[self.panel]
+        {
+            main = main.child(
+                row()
+                    .px_2()
+                    .text_color(t.error)
+                    .bg(t.error.opacity(0.08))
+                    .child(div().flex_1().child(message.clone()))
+                    .child(self.button("Retry", Action::Refresh, cx)),
             )
         }
         main = main.child(match self.panel {
@@ -375,11 +537,10 @@ impl Render for Inspector {
                 .child(self.splitter(cx))
                 .child(self.details_pane(cx)),
             1 => self.console(cx),
-            i => fill()
-                .items_center()
-                .justify_center()
-                .text_color(t.muted)
-                .child(format!("{} is not available yet", PANELS[i])),
+            2 => self.network(cx),
+            3 => self.performance(cx),
+            4 => self.memory(cx),
+            _ => self.application(cx),
         });
         if self.drawer && self.panel != 1 {
             main = main.child(

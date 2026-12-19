@@ -73,6 +73,7 @@ pub enum Frame<C> {
     Settled(u64, Answer<C>),
     Message(Packet<C>),
     Console(u8, String),
+    Network(String),
     Uncaught(Thrown),
     Memory(u64),
     Exit(Exit),

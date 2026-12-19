@@ -395,6 +395,8 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
             _ => return Err(error_value(g, 1, "wasm must be a boolean")),
         };
         let grants = Grants {
+            #[cfg(sk_devtools)]
+            inspect_network:crate::devtools::enabled(),
             #[cfg(feature = "storages")]
             storage,
             fs: FsGrant {

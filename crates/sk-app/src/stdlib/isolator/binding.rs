@@ -413,6 +413,8 @@ unsafe fn end(g: G, e: &Endpoint, why: Exit, code: &str, startup: Option<String>
         }
         let code = why.code();
         let msg = format!("The isolate ended with reason {code}");
+        #[cfg(sk_devtools)]
+        e.inspections.borrow_mut().clear();
         let pending = e.pending.take();
         for (s, _charge) in pending.into_values() {
             s.reject(g, error(g, e.id, &e.name, code, &msg));

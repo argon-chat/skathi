@@ -2,6 +2,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+fn is_main_source(s: &str) -> bool {
+    s == "main"
+}
+fn main_source() -> String {
+    "main".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Completion {
@@ -285,6 +292,10 @@ pub struct LogStyle {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objects: Option<Vec<usize>>,
+    #[serde(default = "main_source", skip_serializing_if = "is_main_source")]
+    pub source: String,
     pub seq: u64,
     pub at: u64,
     pub kind: String,
@@ -441,6 +452,10 @@ pub struct Idle {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Perf {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resident_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_bytes: Option<u64>,
     pub frames: u64,
     pub process_replies: u64,
     pub process_reply_frames: u64,

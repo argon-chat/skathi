@@ -174,10 +174,14 @@ pub(crate) fn install(rt: &JsRuntime) {
     worker::set_worker_init(|info, g| unsafe {
         power::set_worker(info.id);
         install_profile(g, Profile::Worker, &[]);
+        #[cfg(sk_devtools)]
+        crate::devtools::worker_started(info.id, g);
     });
     // No JS runs here: the context's VM is destroyed right after, and the finalizers of its host
     // objects then close what a JS object owns.
     worker::set_worker_exit(|_, id| {
+        #[cfg(sk_devtools)]
+        crate::devtools::worker_ended(id);
         support::tasks::forget(id);
         power::worker_exit();
         runtime::gc::forget(id);

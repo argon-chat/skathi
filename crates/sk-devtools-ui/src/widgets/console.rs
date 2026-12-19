@@ -58,15 +58,98 @@ fn styled(line: &LogEntry) -> StyledText {
     StyledText::new(line.text.clone()).with_highlights(runs)
 }
 
-fn object(text: &str) -> Option<Value> {
-    let start = text.find(['{', '['])?;
-    serde_json::Deserializer::from_str(&text[start..])
-        .into_iter::<Value>()
-        .next()?
-        .ok()
-}
-
 impl Inspector {
+    pub fn object(&self, path: String, key: &str, v: &Value, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let mut content = column().font_family(t.mono);
+        let mut line = row().items_start();
+        if !key.is_empty() {
+            line = line.child(div().text_color(t.tag).child(format!("{key}: ")))
+        }
+        let label = match v {
+            Value::Array(a) => format!("Array({})", a.len()),
+            Value::Object(o) => format!(
+                "{{ {}{} }}",
+                o.keys()
+                    .take(2)
+                    .map(|key| key.chars().take(16).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if o.len() > 2 { " …" } else { "" }
+            ),
+            _ => return content.child(line.child(div().text_color(t.value).child(v.to_string()))),
+        };
+        let open = self.objects.contains(&path);
+        content = content.child(
+            line.child(
+                self.button(
+                    format!("{} {label}", if open { "▾" } else { "▸" }),
+                    Action::Object(path.clone()),
+                    cx,
+                )
+                .px_1()
+                .text_color(t.accent),
+            ),
+        );
+        if open {
+            let children = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, x)| (i.to_string(), x))
+                .chain(
+                    v.as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(k, x)| (k.clone(), x)),
+                );
+            for (i, (k, x)) in children.take(512).enumerate() {
+                content = content.child(self.object(format!("{path}/{i}"), &k, x, cx).pl_4())
+            }
+            if v.as_array().is_some_and(|a| a.len() > 512)
+                || v.as_object().is_some_and(|a| a.len() > 512)
+            {
+                content = content.child("… Showing the first 512 entries")
+            }
+        }
+        content
+    }
+    fn preview(&self, line: &LogEntry, cx: &Context<Self>) -> Div {
+        let mut content = row().flex_wrap().min_w_0().flex_1().items_start();
+        let mut at = 0;
+        let previews = match &line.objects {
+            None => sk_devtools_client::previews(&line.text),
+            Some(offsets) => offsets
+                .iter()
+                .take(64)
+                .filter_map(|offset| {
+                    let start = byte_at(&line.text, *offset);
+                    let mut stream = serde_json::Deserializer::from_str(&line.text[start..])
+                        .into_iter::<Value>();
+                    let value = stream.next()?.ok()?;
+                    Some((start..start + stream.byte_offset(), value))
+                })
+                .collect(),
+        };
+        for (i, (range, obj)) in previews.into_iter().enumerate() {
+            if range.start < at {
+                continue;
+            }
+            if range.start > at {
+                let mut prefix = line.clone();
+                prefix.text = line.text[at..range.start].into();
+                content = content.child(styled(&prefix));
+            }
+            content = content.child(self.object(format!("log/{}/{i}", line.seq), "", &obj, cx));
+            at = range.end;
+        }
+        if at == 0 {
+            content.child(styled(line))
+        } else {
+            content.child(line.text[at..].to_string())
+        }
+    }
     pub fn copy(&self, cx: &App) {
         let text = self
             .lines()
@@ -106,8 +189,6 @@ impl Inspector {
             .font_family(t.mono)
             .children(self.lines().into_iter().enumerate().map(|(i, line)| {
                 let seq = line.seq;
-                let open = self.objects.contains(&seq);
-                let preview = object(&line.text);
                 let color = match line.kind.as_str() {
                     "error" | "exception" => t.error,
                     "warn" => t.warn,
@@ -122,6 +203,16 @@ impl Inspector {
                     .border_b_1()
                     .border_color(t.border)
                     .text_color(color)
+                    .border_l_2()
+                    .border_color(if color == t.text {
+                        t.border
+                    } else {
+                        color.opacity(0.65)
+                    })
+                    .when(
+                        matches!(line.kind.as_str(), "warn" | "error" | "exception"),
+                        |r| r.bg(color.opacity(0.08)),
+                    )
                     .when(self.selection.contains(i), |r| r.bg(t.selection))
                     .focus_visible(move |s| s.bg(t.selection))
                     .on_mouse_down(
@@ -149,33 +240,19 @@ impl Inspector {
                         row()
                             .min_h(t.row)
                             .items_start()
-                            .child(
-                                div()
-                                    .w(px(86.))
-                                    .flex_shrink_0()
-                                    .pl_2()
-                                    .text_color(if color == t.text { t.muted } else { color })
-                                    .child(line.kind.clone()),
-                            )
-                            .child(if preview.is_some() {
-                                self.button(if open { "▾" } else { "▸" }, Action::Object(seq), cx)
-                                    .aria_label("Inspect object")
-                                    .w(px(18.))
-                                    .px_0()
-                                    .into_any_element()
-                            } else {
-                                div().w(px(18.)).into_any_element()
+                            .px_2()
+                            .gap_2()
+                            .when(self.source.is_empty(), |r| {
+                                r.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .font_family(t.ui)
+                                        .text_color(t.muted)
+                                        .child(line.source.clone()),
+                                )
                             })
-                            .child(div().flex_1().min_w_0().child(styled(line))),
+                            .child(self.preview(line, cx)),
                     )
-                    .when_some(preview.filter(|_| open), |r, obj| {
-                        r.child(
-                            div()
-                                .pl(px(105.))
-                                .text_color(t.value)
-                                .child(serde_json::to_string_pretty(&obj).unwrap_or_default()),
-                        )
-                    })
             }));
         let options = EditorOptions {
             placeholder: "Evaluate JavaScript   ·   Tab to complete".into(),
@@ -219,5 +296,8 @@ impl Inspector {
 #[test]
 fn utf16_runs_and_previews() {
     assert_eq!(byte_at("😃abc", 3), 5);
-    assert_eq!(object("value {\"a\":2} tail").unwrap()["a"], 2);
+    assert_eq!(
+        sk_devtools_client::previews("value {\"a\":2} tail")[0].1["a"],
+        2
+    );
 }

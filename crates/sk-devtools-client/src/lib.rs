@@ -1,5 +1,7 @@
 mod model;
+mod panels;
 pub use model::*;
+pub use panels::*;
 
 use async_channel::{Receiver, Sender};
 use serde_json::{json, Value};

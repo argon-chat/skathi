@@ -20,7 +20,10 @@ impl Account for Frame {
         let err_len = |e: &Thrown| e.name.len() + e.message.len() + e.stack.len();
         match self {
             Self::Define(key, src) => key.len() + src_len(src),
-            Self::Import(_, key) | Self::Console(_, key) | Self::Failed(key) => key.len(),
+            Self::Import(_, key)
+            | Self::Network(key)
+            | Self::Console(_, key)
+            | Self::Failed(key) => key.len(),
             Self::Evaluate(_, src) | Self::Resolved(_, Ok(src)) => src_len(src),
             Self::HostCall(_, a, b, _)
             | Self::Call(_, a, b, _)

@@ -382,9 +382,11 @@ commands! {
         node: f64 => "node", NODE, false;
     }
     Eval("eval", Pump, true) -> reply::Eval {
+        source: String => "source", "main, worker:<id> or isolate:<id>", false;
         js: String => "js", "JavaScript source", true;
         node: f64 => "node", NODE, false;
     }
+    Sources("sources", Read, false) -> Vec<String> {}
     Logs("logs", Read, true) -> reply::Logs {
         since: f64 => "since", SINCE, false;
     }
@@ -428,6 +430,13 @@ commands! {
         key: String => "key", "the entry to set or remove, using the spelling from list", false;
         value: String => "value", "the value, for op=set. Use \\ud800 for a lone surrogate and \\\\ud800 for literal text", false;
     }
+    IndexedEdit("idb-edit", Pump, false) -> bool {
+        op: String => "op";
+        database: String => "database";
+        store: String => "store";
+        key: String => "key";
+        value: String => "value";
+    }
     IndexedDb("indexeddb", Listener, true) -> indexeddb::Reply {
         op: String => "op", "\"list\" (default), \"schema\" or \"records\"", false;
         database: String => "database", "database name", false;
@@ -467,6 +476,12 @@ commands! {
     Media("media", Pump, true) -> reply::Media {
         feature: String => "feature", "Media feature name", false;
         value: String => "value", "Feature keyword or system", false;
+    }
+    Shaders("shaders", Pump, false) -> serde_json::Value {
+        op: String => "op";
+        binding: f64 => "binding";
+        field: String => "field";
+        value: String => "value";
     }
     Effects("effects", Read, true) -> effects::Effects {
         op: String => "op", "\"list\" (default), \"painted\", \"node\", \"set\" or \"reset\"", false;

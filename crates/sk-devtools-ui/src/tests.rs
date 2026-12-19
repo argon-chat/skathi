@@ -129,7 +129,7 @@ fn control_actions_use_focused_fields_and_current_selection() {
             assert_eq!(v.state(w, cx)["items"], json!(["__skId"]));
             let win = |id: u64, owner: Option<u64>| {
                 json!({
-                    "id":id, "kind":"test", "title":"", "root":1, "owner":owner,
+                    "id":id, "kind":"test", "title":format!("Window {id}"), "root":1, "owner":owner,
                     "focused":false,"hovered":false,"scale":1,
                     "viewport":{"w":10,"h":10},"screen":{"x":0,"y":0,"w":10,"h":10},
                 })
@@ -141,8 +141,25 @@ fn control_actions_use_focused_fields_and_current_selection() {
                 })),
                 cx,
             );
+            v.act(Action::Panel(2), w, cx);
+            v.act(Action::Search, w, cx);
+            v.tools.net.search = "/probe".into();
+            v.key("escape", w, cx);
+            assert!(v.tools.net.search.is_empty());
+            v.tools.data.insert("trace".into(), json!({"sessionId":2}));
+            v.tools.frame = Some(7);
+            let request = json!({"cmd":"trace","op":"frame","frameId":7});
+            v.tool_reply(
+                &request,
+                &Ok(json!({"sessionId":2,"offset":0.0,"nextOffset":1,"spans":[1]})),
+            );
+            v.tool_reply(
+                &request,
+                &Ok(json!({"sessionId":2,"offset":1.0,"spans":[2]})),
+            );
+            assert_eq!(v.tools.get("frame")["spans"], json!([1, 2]));
             v.act(Action::Menu(Menu::Windows), w, cx);
-            assert!(v.choices(cx)[2].ends_with("#4"));
+            assert!(v.choices(cx)[2].ends_with("Window 4"));
             v.act(Action::Choose(2), w, cx);
             assert_eq!(v.window, Some(4));
             v.event(
@@ -155,4 +172,30 @@ fn control_actions_use_focused_fields_and_current_selection() {
             assert_eq!(v.state(w, cx)["disabled"], true);
         })
         .unwrap();
+}
+
+#[test]
+fn important_layer_reversal_and_inline_styles() {
+    let rule = |order, layer| {
+        json!({"order":order,"selector":"div","specificity":1,"state":"base","layer":layer,
+        "declarations":[{"property":"color","value":"red","important":true},{"property":"margin-left","value":"4px"}]})
+    };
+    let rules: Rules = serde_json::from_value(
+        json!({"id":1,"count":3,"rules":[rule(1,"a"),rule(2,"a"),rule(3,"b")]}),
+    )
+    .unwrap();
+    let mut styles: Styles = serde_json::from_value(
+        json!({"id":1,"hovered":false,"paintedTextLines":[],"computed":{},
+        "inline":[{"property":"margin","value":"2px"},{"property":"color","value":"blue"}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        model::winners(&rules, Some(&styles)),
+        HashSet::from([(2, 0), (u32::MAX, 0)])
+    );
+    styles.inline[1].important = true;
+    assert_eq!(
+        model::winners(&rules, Some(&styles)),
+        HashSet::from([(u32::MAX, 1), (u32::MAX, 0)])
+    );
 }

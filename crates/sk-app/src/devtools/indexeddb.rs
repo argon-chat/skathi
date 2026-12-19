@@ -194,3 +194,66 @@ pub(super) fn command(request: &IndexedDb) -> Result<wire::Reply, String> {
         })
     }
 }
+
+thread_local! {
+    static EDITS:std::cell::RefCell<std::collections::BTreeMap<u64,(u64,super::Destination)>>=const{std::cell::RefCell::new(std::collections::BTreeMap::new())};
+}
+
+sk_runtime::host_fn!(pub(super) fn result(g,args){
+    let id=args.arg(0).as_number().unwrap_or_default() as u64;
+    let message=unsafe{sk_runtime::redjs::webapi::util::read_string(g,args.arg(1).0)}.unwrap_or_default();
+    if let Some((generation,reply))=EDITS.with(|q|q.borrow_mut().remove(&id)){
+        reply.send(if generation!=super::ACCEPT_GEN.load(super::Ordering::SeqCst){super::err("Session ended")}else if message.is_empty(){super::ok(true)}else{super::err(message)});
+    }
+    sk_runtime::redjs::api::Value::undefined().0
+});
+
+pub(super) fn cancel() {
+    for (_, reply) in EDITS.with(|q| q.take()).into_values() {
+        reply.send(super::err("Session ended"))
+    }
+}
+
+pub(super) fn edit(args: super::request::IndexedEdit, reply: super::Destination, generation: u64) {
+    static NEXT: super::AtomicU64 = super::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, super::Ordering::Relaxed);
+    let script = format!(
+        r#"((id,{{op,database,store,key,value}})=>{{
+      const done = message=>__sk_idb_result(id,String(message||""));
+      try {{
+        if (!["set","remove"].includes(op)) throw Error("Use set or remove.");
+        const primary=JSON.parse(key), replacement=op==="set"?JSON.parse(value):null;
+        let expired=false;
+        const timer=setTimeout(()=>{{expired=true;done("Open timed out. Close blocking transactions and retry.")}},10000);
+        const open=indexedDB.open(database);
+        open.onupgradeneeded=()=>open.transaction.abort();
+        open.onerror=()=>{{clearTimeout(timer);done(open.error)}};
+        open.onsuccess=()=>{{
+          clearTimeout(timer);
+          const db=open.result;
+          if(expired){{db.close();return}}
+          try {{
+            const tx=db.transaction(store,"readwrite"), cursor=tx.objectStore(store).openCursor(IDBKeyRange.only(primary));
+            let why;
+            tx.onabort=()=>done(why||tx.error||"Transaction aborted. Refresh the store.");
+            tx.oncomplete=()=>done("");
+            cursor.onsuccess=()=>{{
+              try {{
+                if (!cursor.result) throw Error("Record disappeared. Refresh the store.");
+                if(op==="set") cursor.result.update(replacement);
+                else cursor.result.delete();
+              }} catch(e) {{why=e;tx.abort()}}
+            }};
+          }}catch(e){{done(e)}}finally{{db.close()}}
+        }};
+      }}catch(e){{done(e)}}
+    }})({id},{})"#,
+        super::proto::to_wire(&args)
+    );
+    EDITS.with(|q| q.borrow_mut().insert(id, (generation, reply)));
+    if let Err(e) = super::JsRuntime::with(|rt| rt.eval(&script, "sk://devtools-idb.js"))
+        && let Some((_, reply)) = EDITS.with(|q| q.borrow_mut().remove(&id))
+    {
+        reply.send(super::err(e.header))
+    }
+}

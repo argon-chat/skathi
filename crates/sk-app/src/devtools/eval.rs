@@ -95,16 +95,23 @@ fn formatter(context: &Context) -> Result<Value, String> {
 }
 
 pub(super) fn evaluate(context: &Context, source: &str) -> Result<String, String> {
-    let formatter = formatter(context)?;
     let (value, thrown) = match context.eval_named(source, "sk://devtools-eval.js") {
         Ok(value) => (value, false),
         Err(Error::Exception(value)) => (value, true),
         Err(error) => return Err(error_text(context, error)),
     };
+    format_value(context, value, thrown)
+}
+pub(super) fn format_value(
+    context: &Context,
+    value: Value,
+    thrown: bool,
+) -> Result<String, String> {
     // Both successful completion values and thrown objects are initially raw
     // JS values. Keep them rooted across call-site profiling, helper invocation
     // and any toJSON/getter that runs (and may itself trigger a collection).
     let value = Rooted::new(context, value);
+    let formatter = formatter(context)?;
     let formatted = context
         .call(
             formatter,

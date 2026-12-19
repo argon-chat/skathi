@@ -130,6 +130,7 @@ impl Peer {
                 None
             }
             Frame::Message(_)
+            | Frame::Network(_)
             | Frame::Console(..)
             | Frame::Uncaught(_)
             | Frame::Exit(crate::Exit::Closed | crate::Exit::Memory | crate::Exit::Crashed) => None,

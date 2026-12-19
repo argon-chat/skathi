@@ -1,0 +1,167 @@
+import { afterAll, expect, test } from "bun:test";
+import { launch } from "../src/index";
+import { controls } from "./_native-inspector";
+
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(req) {
+    return Response.json({ path: new URL(req.url).pathname, items: [1, 2] });
+  },
+});
+const url = "http://127.0.0.1:" + server.port;
+const target = await launch({ app: "hello", label: "native-panels" });
+const inspector = await launch({ app: "devtools", inspector: target });
+const ui = controls(inspector);
+const panel = (panel: string) => ui.action("panel", { panel });
+const section = (section: string) => ui.action("section", { section });
+const tool = (request: Record<string, unknown>) => ui.action("tool", { request });
+afterAll(async () => {
+  server.stop(true);
+  await inspector.close();
+  await target.close();
+});
+
+test("Network streams, sorts and opens a captured exchange", async () => {
+  await panel("Network");
+  await target.eval('fetch("' + url + '/probe").then(r=>r.text());0');
+  await ui.action("filter", { filter: "Fetch/XHR" });
+  await ui.key("ctrl+f");
+  await ui.type("/probe");
+  const s = await ui.wait((s) => s.network.length === 1);
+  await ui.action("sort", { column: "Status" });
+  await ui.key("escape");
+  await tool({ cmd: "net_detail", seq: s.network[0] });
+  await ui.wait((s) => s.tools.data.net_detail?.entry.url === url + "/probe");
+  expect((await ui.action("network-tab", { tab: "Response" })).tools.tab).toBe("Response");
+  expect((await ui.key("escape")).tools.detail).toBeNull();
+}, 40000);
+
+test("Performance records a marker and opens a frame", async () => {
+  await panel("Performance");
+  await ui.wait((s) => s.samples > 0);
+  await tool({ cmd: "trace", op: "recording-start" });
+  await ui.wait((s) => s.tools.data.trace?.recording === true);
+  await tool({ cmd: "trace", op: "mark", label: "Probe" });
+  await target.eval('document.querySelector(".mark").classList.toggle("trace-probe");0');
+  await Bun.sleep(250);
+  await tool({ cmd: "trace", op: "recording-stop" });
+  const result = await ui.wait((s) => s.tools.data.trace?.recording === false && !!s.tools.data.frames?.frames.length);
+  const frame = result.tools.data.frames!.frames.find((f) => f.marks?.includes("Probe"));
+  expect(frame).toBeDefined();
+  await tool({ cmd: "trace", op: "frame", frameId: frame!.id });
+  await ui.wait((s) => !!s.tools.data.frame?.spans.length);
+  expect((await ui.key("escape")).tools.data.frame).toBeUndefined();
+}, 40000);
+
+test("Memory keeps allocation snapshots available independently of region support", async () => {
+  await panel("Memory");
+  const s = await ui.wait((s) => !!s.tools.data.mem && !!s.tools.data.allocations);
+  if (s.tools.data.mem?.supported !== false) {
+    await tool({ cmd: "mem", gc: true, regions: true });
+    await ui.wait((s) => !!s.tools.data.mem?.gc);
+  }
+  if (s.tools.data.allocations?.available) {
+    await tool({ cmd: "allocations", op: "start" });
+    await ui.wait((s) => s.tools.data.allocations?.recording === true);
+    await tool({ cmd: "allocations", op: "snapshot" });
+    await tool({ cmd: "allocations", op: "stop" });
+    await ui.wait((s) => s.tools.data.allocations?.recording === false);
+  }
+}, 40000);
+
+test("Application edits storage and loads runtime sections", async () => {
+  await panel("Application");
+  for (const area of ["local", "session"] as const) {
+    await section(area === "local" ? "Local storage" : "Session storage");
+    await tool({ cmd: "storage", area, op: "set", key: "panel-test", value: "42" });
+    await ui.wait((s) => !!s.tools.data[area]?.entries.some((e) => e.key === "panel-test" && e.value === "42"));
+    await tool({ cmd: "storage", area, op: "remove", key: "panel-test" });
+    await ui.wait((s) => !s.tools.data[area]?.entries.some((e) => e.key === "panel-test"));
+  }
+  await section("Windows");
+  const { window } = await ui.state();
+  await tool({ cmd: "screenshot", window });
+  await ui.wait((s) => !!s.tools.data.screenshot?.path);
+  await ui.key("escape");
+  await section("Power holds");
+  await ui.wait((s) => !!s.tools.data.power?.holds);
+  await section("Permissions");
+  await ui.wait((s) => !!s.tools.data.permissions?.states);
+  await section("Dialogs");
+  await ui.wait((s) => !!s.tools.data.dialog);
+  await section("Media");
+  for (const value of ["portrait", "system"]) {
+    await tool({ cmd: "media", feature: "orientation", value });
+    await ui.wait((s) => s.tools.media.orientation === value);
+  }
+  await section("Effects");
+  await ui.wait((s) => !!s.tools.data.effects?.nodes);
+  const node = (await target.query(".mark")).nodes[0]!.id;
+  await tool({ cmd: "effects", op: "node", node });
+  await ui.wait((s) => s.tools.data.node?.id === node);
+  await tool({ cmd: "effects", op: "set", node, value: "none" });
+  await ui.wait((s) => s.tools.data.node?.overridden === true);
+  await tool({ cmd: "effects", op: "reset", node });
+  await ui.wait((s) => s.tools.data.node?.overridden === false);
+  await section("GPU shaders");
+  await ui.wait((s) => !!s.tools.data.shaders);
+}, 40000);
+
+test("IndexedDB schema, cursor edit and delete", async () => {
+  await target.eval(
+    `(()=>{const r=indexedDB.open("native-panel",1);r.onupgradeneeded=()=>r.result.createObjectStore("sample");r.onsuccess=()=>{const tx=r.result.transaction("sample","readwrite");tx.objectStore("sample").put("before",1);tx.oncomplete=()=>{r.result.close();console.log("idb-ready")}}})();0`,
+  );
+  await ui.wait((s) => s.lines.some((l) => l.text === "idb-ready"));
+  await panel("Application");
+  await section("IndexedDB");
+  const database = "native-panel",
+    store = "sample";
+  await ui.wait((s) => !!s.tools.data.indexeddb?.databases.some((d) => d.name === database));
+  await tool({ cmd: "indexeddb", op: "schema", database });
+  await ui.wait((s) => !!s.tools.data.schema?.stores.some((d) => d.name === store));
+  await tool({ cmd: "indexeddb", op: "records", database, store });
+  await ui.wait((s) => s.tools.data.records?.records[0]?.value.preview === "before");
+  await tool({ cmd: "idb-edit", op: "set", database, store, key: "1", value: '"after"' });
+  await ui.wait((s) => s.tools.data.records?.records[0]?.value.preview === "after");
+  await tool({ cmd: "idb-edit", op: "remove", database, store, key: "1" });
+  await ui.wait((s) => s.tools.data.records?.records.length === 0);
+}, 50000);
+
+test("Console and Network share a worker or isolate target", async () => {
+  await panel("Console");
+  await target.eval(
+    `globalThis.__inspected=new Worker(URL.createObjectURL(new Blob(['globalThis.answer=41;console.log("worker-start",{values:[1,2]});'],{type:"text/javascript"})));0`,
+  );
+  const mixed = await ui.wait((s) => s.lines.some((l) => l.text.includes("worker-start")));
+  const worker = mixed.lines.find((l) => l.text.includes("worker-start"))!;
+  expect(worker.source).toStartWith("worker:");
+  const path = "log/" + worker.seq + "/0";
+  expect((await ui.action("object", { path })).objects).toContain(path);
+  await ui.action("source", { source: worker.source });
+  await ui.type('fetch("' + url + '/worker").catch(()=>{});answer+1');
+  await ui.key("enter");
+  const filtered = await ui.wait((s) => s.lines.some((l) => l.kind === "result" && l.text === "42"));
+  expect(filtered.lines.every((l) => l.source === worker.source)).toBe(true);
+  await panel("Network");
+  await ui.wait((s) => s.network.length > 0);
+  await ui.action("source", { source: "" });
+  await panel("Console");
+  await target.eval(
+    `__inspected.terminate();__sk_std.isolator.isolator.create({level:"vm",net:{fetch:["${url}/*"]}}).then(i=>{globalThis.__iso=i;return i.evaluate('globalThis.answer=72;console.log("isolate-start")')});0`,
+  );
+  const ready = await ui.wait((s) => s.lines.some((l) => l.text.includes("isolate-start")));
+  const source = ready.lines.find((l) => l.text.includes("isolate-start"))!.source;
+  expect(source).toStartWith("isolate:");
+  await ui.action("source", { source });
+  await ui.type("answer+1");
+  await ui.key("enter");
+  await ui.wait((s) => s.lines.some((l) => l.kind === "result" && l.text === "73" && l.source === source));
+  await ui.type('fetch("' + url + '/isolate").then(r=>r.status)');
+  await ui.key("enter");
+  await panel("Network");
+  const isolateNet = await ui.wait((s) => s.network.length > 0);
+  await tool({ cmd: "net_detail", seq: isolateNet.network[0] });
+  await ui.wait((s) => !!s.tools.data.net_detail?.response?.body?.data?.includes("/isolate"));
+  await target.eval("__iso.terminate();0");
+}, 60000);

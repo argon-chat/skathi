@@ -40,6 +40,8 @@ impl Inspector {
         let label = label.into();
         let id = SharedString::from(format!("{action:?}-{label}"));
         let key_action = action.clone();
+        let caption = cfg!(windows) && matches!(action, Action::Min | Action::Max | Action::Close);
+
         row()
             .id(id)
             .role(Role::Button)
@@ -49,8 +51,8 @@ impl Inspector {
             .h(t.row)
             .px_2()
             .justify_center()
-            .hover(move |s| s.bg(t.selection))
-            .focus_visible(move |s| s.bg(t.selection).text_color(t.focus))
+            .when(!caption, |b| b.hover(move |s| s.bg(t.selection)))
+            .focus_visible(move |s| s.bg(t.selection).text_color(t.focus).opacity(1.))
             .on_key_down(cx.listener(move |v, k: &KeyDownEvent, w, cx| {
                 if matches!(k.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
@@ -63,11 +65,10 @@ impl Inspector {
             }))
             .child(label)
     }
-    pub fn tip(&self, button: Stateful<Div>, text: &'static str) -> Stateful<Div> {
+    pub fn tip(&self, button: Stateful<Div>, text: impl Into<String>) -> Stateful<Div> {
         let t = self.theme;
-        button
-            .aria_label(text)
-            .tooltip(move |_, cx| cx.new(|_| Tip(text.into(), t)).into())
+        let text = text.into();
+        button.tooltip(move |_, cx| cx.new(|_| Tip(text.clone(), t)).into())
     }
     pub fn toggle(
         &self,
@@ -207,6 +208,25 @@ impl Inspector {
             .when(completion, |b| b.bottom(px(48.)))
             .when(!completion, |b| b.top(px(38.)))
             .on_mouse_down_out(cx.listener(|v, _, w, cx| v.act(Action::Escape, w, cx)));
+        if menu == Menu::Value {
+            return menu_box
+                .p_3()
+                .gap_2()
+                .child(
+                    self.tools
+                        .prompt
+                        .as_ref()
+                        .map(|(title, _)| *title)
+                        .unwrap_or_default(),
+                )
+                .child(row().h(px(32.)).child(self.input("Enter value", cx)))
+                .child(
+                    row()
+                        .justify_end()
+                        .child(self.button("Cancel", Action::Escape, cx))
+                        .child(self.button("Apply", Action::Submit, cx).bg(t.selection)),
+                );
+        }
         if matches!(menu, Menu::Palette | Menu::Declaration) {
             menu_box = menu_box.child(row().h(px(30.)).child(self.input(
                 if menu == Menu::Palette {

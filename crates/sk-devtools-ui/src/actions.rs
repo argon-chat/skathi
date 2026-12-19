@@ -4,6 +4,17 @@ use sk_editor::{EditorValue, Selection as Caret};
 #[derive(Clone, Debug)]
 pub enum Action {
     Panel(usize),
+    Section(usize),
+    Send(Value),
+    Prompt(&'static str, Value, String),
+    Submit,
+    Filter(String),
+    Sort(usize),
+    NetTab(usize),
+    Format(usize),
+    Source(String),
+    CopyText(String),
+    CopyCurl,
     Side(usize),
     Pin(Option<bool>),
     Pick,
@@ -18,7 +29,8 @@ pub enum Action {
     Expand(u32),
     Toggle(u32, usize),
     Edit(String),
-    Object(u64),
+    Fold(u32),
+    Object(String),
     Copy,
     Run,
     Close,
@@ -48,10 +60,7 @@ impl Inspector {
                 }
                 let indent = "  ".repeat(depth);
                 let arrow = if depth > 0 { "↳ " } else { "" };
-                rows.push((
-                    w.id,
-                    format!("{indent}{arrow}{}  {}  #{}", w.kind, w.title, w.id),
-                ));
+                rows.push((w.id, format!("{indent}{arrow}{}  {}", w.kind, w.title)));
                 pending.extend(
                     ws.windows
                         .iter()
@@ -84,9 +93,7 @@ impl Inspector {
             Some(Menu::Levels) => ["All levels", "log", "info", "warn", "error", "debug"]
                 .map(String::from)
                 .to_vec(),
-            Some(Menu::Sources) => ["All sources", "Console", "Host", "Evaluation"]
-                .map(String::from)
-                .to_vec(),
+            Some(Menu::Sources) => self.sources(),
             Some(Menu::Context) => ["Copy path", "Add declaration", "Refresh"]
                 .map(String::from)
                 .to_vec(),
@@ -120,7 +127,7 @@ impl Inspector {
                 if menu == Some(Menu::Levels) {
                     self.level = value
                 } else {
-                    self.source = value
+                    self.act(Action::Source(value), w, cx)
                 }
                 self.selection = Selection::default();
             }
@@ -210,7 +217,9 @@ impl Inspector {
     pub fn changed(&mut self, text: &str) {
         self.cursor = 0;
         if self.search && self.menu.is_none() {
-            if self.panel == 1 {
+            if self.panel == 2 {
+                self.tools.net.search = text.to_lowercase();
+            } else if self.panel == 1 {
                 self.filter = text.to_lowercase();
                 self.selection = Selection::default()
             } else {
@@ -250,15 +259,75 @@ impl Inspector {
         self.errors[1] = None;
         self.log("input", code.clone());
         self.client
-            .request(json!({"cmd":"eval","js":code,"node":self.selected}));
+            .request(json!({"cmd":"eval","js":code,"node":self.selected,"source":self.source}));
         self.history.push(code);
         self.history_at = self.history.len();
         self.set_code("", w, cx)
     }
     pub fn act(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         match action {
+            Action::Send(req) => self.send_tool(req),
+            Action::Section(i) => {
+                self.tools.section = i;
+                self.load_panel()
+            }
+            Action::Source(s) => {
+                self.source = s;
+                self.tools.detail = None;
+                self.selection = Selection::default();
+                if self.panel == 5 {
+                    self.act(Action::Panel(1), w, cx)
+                }
+            }
+            Action::Prompt(title, req, value) => {
+                self.menu = Some(Menu::Value);
+                self.tools.prompt = Some((title, req));
+                self.field(&value, w, cx);
+                self.field.update(cx, |f, cx| f.select_all_text(cx));
+            }
+            Action::Submit => {
+                if let Some((_, mut req)) = self.tools.prompt.take() {
+                    let key = if req["cmd"] == "dialog" {
+                        "paths"
+                    } else if req["cmd"] == "trace" {
+                        "label"
+                    } else {
+                        "value"
+                    };
+                    req[key] = self.field.read(cx).text().to_string().into();
+                    self.menu = None;
+                    self.focus.focus(w, cx);
+                    if req["cmd"] == "new-key" {
+                        let key = text(&req["value"]);
+                        self.act(
+                            Action::Prompt(
+                                "New value",
+                                sk_devtools_client::storage(&text(&req["area"]), &key, Some("")),
+                                String::new(),
+                            ),
+                            w,
+                            cx,
+                        );
+                    } else {
+                        self.send_tool(req);
+                    }
+                }
+            }
+            Action::Filter(kind) => self.tools.net.kind = kind,
+            Action::Sort(i) => self.tools.net.sort(i),
+            Action::NetTab(i) => {
+                self.tools.tab = i;
+                self.tools.format = 0
+            }
+            Action::Format(i) => self.tools.format = i,
+            Action::CopyCurl => cx.write_to_clipboard(ClipboardItem::new_string(network::curl(
+                self.tools.get("net_detail"),
+            ))),
+            Action::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Action::Panel(i) => {
                 self.panel = i;
+                self.tools.net.search.clear();
+                self.load_panel();
                 self.search = false;
                 self.menu = None;
                 self.filter.clear();
@@ -292,21 +361,26 @@ impl Inspector {
                 if self.drawer && self.editor.focus_handle(cx).is_focused(w) {
                     self.panel = 1;
                 }
+                if self.panel > 2 {
+                    return;
+                }
                 self.search = true;
                 self.menu = None;
-                let s = if self.panel == 1 {
-                    self.filter.clone()
-                } else {
-                    self.needle.clone()
-                };
+                let s = self.search_text();
                 self.field(&s, w, cx);
                 self.field.update(cx, |f, cx| f.select_all_text(cx))
             }
-            Action::Refresh => self.refresh(),
+            Action::Refresh => {
+                self.refresh();
+                self.load_panel()
+            }
             Action::Reconnect => self.client.reconnect(),
             Action::Menu(menu) => {
                 self.cursor = 0;
                 self.menu = Some(menu);
+                if menu == Menu::Sources {
+                    self.client.request(json!({"cmd":"sources"}));
+                }
                 if menu == Menu::Palette {
                     self.field("", w, cx)
                 }
@@ -345,6 +419,11 @@ impl Inspector {
                     });
                 }
             }
+            Action::Fold(id) => {
+                if !self.folds.remove(&id) {
+                    self.folds.insert(id);
+                }
+            }
             Action::Object(seq) => {
                 if !self.objects.remove(&seq) {
                     self.objects.insert(seq);
@@ -368,6 +447,13 @@ impl Inspector {
         }
         cx.notify();
     }
+    fn search_text(&self) -> String {
+        match self.panel {
+            1 => self.filter.clone(),
+            2 => self.tools.net.search.clone(),
+            _ => self.needle.clone(),
+        }
+    }
     pub fn key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let editor = self.editor.focus_handle(cx).is_focused(w);
         let field = self.field.read(cx).is_focused(w);
@@ -377,11 +463,7 @@ impl Inspector {
                 if let Some(menu) = self.menu.take() {
                     if menu != Menu::Completion {
                         if self.search {
-                            let s = if self.panel == 1 {
-                                self.filter.clone()
-                            } else {
-                                self.needle.clone()
-                            };
+                            let s = self.search_text();
                             self.field(&s, w, cx)
                         } else {
                             self.focus.focus(w, cx)
@@ -392,7 +474,13 @@ impl Inspector {
                     self.needle.clear();
                     self.matches.clear();
                     self.filter.clear();
+                    self.tools.net.search.clear();
                     self.focus.focus(w, cx)
+                } else if self.panel == 2 && self.tools.detail.take().is_some() {
+                    self.tools.data.remove("net_detail");
+                } else if self.panel == 3 && self.tools.data.remove("frame").is_some() {
+                    self.tools.frame = None;
+                } else if self.panel == 5 && self.tools.back() {
                 } else if self.picking {
                     self.pick()
                 } else {
@@ -410,6 +498,7 @@ impl Inspector {
             "ctrl+1" | "ctrl+2" | "ctrl+3" | "ctrl+4" | "ctrl+5" | "ctrl+6" => {
                 Action::Panel((key.as_bytes()[5] - b'1') as usize)
             }
+            "enter" if self.menu == Some(Menu::Value) => Action::Submit,
             "enter" if self.menu == Some(Menu::Declaration) => {
                 let text = self.field.read(cx).text();
                 let Some((property, value)) = text.split_once(':') else {
@@ -449,6 +538,7 @@ impl Inspector {
             "enter" if editor => Action::Run,
             "tab" | "ctrl+space"
                 if editor
+                    && (self.source.is_empty() || self.source == "main")
                     && self.version >= 2
                     && !self.shared.core.borrow().doc().text().is_empty()
                     && (key == "ctrl+space" || self.completion.is_none()) =>

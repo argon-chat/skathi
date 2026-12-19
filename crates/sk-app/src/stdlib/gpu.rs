@@ -694,7 +694,12 @@ std_fn!(fn load_shader(g, args) {
     } else {
         None
     };
-    Ok(shader_set::load(g, device, shader_set::SetSource { label: key, wgsl, groups, blobs, pass, features }))
+    let loaded=shader_set::load(g, device, shader_set::SetSource { label: key, wgsl, groups, blobs, pass, features });
+    #[cfg(sk_devtools)]
+    if crate::devtools::enabled() && kind(g,loaded)>=8{
+        crate::devtools::loaded(g,device,shader,loaded);
+    }
+    Ok(loaded)
 });
 
 #[cfg(not(feature = "webgpu"))]

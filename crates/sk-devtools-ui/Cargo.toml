@@ -10,6 +10,7 @@ homepage.workspace = true
 [dependencies]
 sk-devtools-proto = { path = "../sk-devtools-proto", version = "0.13.0" }
 serde_json = "1"
+base64 = "0.22"
 async-channel = "2"
 accesskit = "0.24"
 sk-devtools-client = { path = "../sk-devtools-client", version = "0.13.0" }

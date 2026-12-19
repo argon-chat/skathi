@@ -56,6 +56,9 @@ impl Drop for Root {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Grants {
+    #[cfg(sk_devtools)]
+    #[serde(default)]
+    inspect_network: bool,
     name: String,
     #[cfg(feature = "storages")]
     storage: StorageGrants,
@@ -212,6 +215,8 @@ struct Endpoint {
     budget: Arc<Budget>,
     next: Cell<u64>,
     local: RefCell<Local>,
+    #[cfg(sk_devtools)]
+    inspections: RefCell<HashMap<u64, (crate::devtools::Evaluation, Arc<Allocation>)>>,
     pending: RefCell<HashMap<u64, (host::Settler, Option<Arc<Allocation>>)>>,
     responses: RefCell<HashMap<u64, (protocol::Response, Charge)>>,
     callbacks: RefCell<HashMap<u64, (Root, usize)>>,
@@ -228,6 +233,35 @@ thread_local! {
     /// The isolate each of this thread's isolate contexts is, by context.
     static CURRENT: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
     static VM: RefCell<Option<Arc<dyn Backend>>> = const { RefCell::new(None) };
+}
+
+#[cfg(sk_devtools)]
+pub(crate) fn sources() -> Vec<String> {
+    LIVE.with(|live| {
+        live.borrow()
+            .keys()
+            .map(|id| format!("isolate:{id}"))
+            .collect()
+    })
+}
+#[cfg(sk_devtools)]
+pub(crate) fn inspect(id: u64, text: String, call: crate::devtools::Evaluation) {
+    let Some(e) = endpoint(id) else { return };
+    if e.backend.exit().is_some()
+        || e.inspections.borrow().len() + e.pending_count() >= PENDING_LIMIT
+    {
+        return;
+    }
+    let url = "sk://devtools-eval.js".to_string();
+    let Some(charge) = e.charge(text.len() + url.len()) else {
+        return;
+    };
+    let token = e.token();
+    let held = charge.retain();
+    e.inspections.borrow_mut().insert(token, (call, held));
+    if !e.send(Frame::Evaluate(token, Source { text, url }), charge) {
+        e.inspections.borrow_mut().remove(&token);
+    }
 }
 
 fn endpoint(id: u64) -> Option<Rc<Endpoint>> {
@@ -310,6 +344,8 @@ impl Endpoint {
             budget,
             next: Cell::new(1),
             local: RefCell::new(local),
+            #[cfg(sk_devtools)]
+            inspections: RefCell::default(),
             pending: RefCell::new(HashMap::new()),
             responses: RefCell::new(HashMap::new()),
             callbacks: RefCell::new(HashMap::new()),
@@ -438,6 +474,18 @@ impl Endpoint {
                 g,
                 super::install_profile(g, super::Profile::Isolate, &grants.modules),
             );
+            #[cfg(sk_devtools)]
+            if grants.inspect_network && network.is_some() {
+                let key = "__sk_devtools_net";
+                if let Ok(f) = c.function_sysv(key, 4, protocol::network as *const _) {
+                    let _ = c.global_set(key, f);
+                    let _ = c.eval_named(
+                        crate::devtools::ISOLATE_BRIDGE,
+                        "sk://devtools-network-bridge.js",
+                    );
+                    let _ = c.eval_named(crate::devtools::NETWORK_TEE, "sk://devtools-net.js");
+                }
+            }
             let prelude = c
                 .eval_named(
                     include_str!("../../isolate.prelude.js"),

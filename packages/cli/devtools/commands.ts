@@ -220,6 +220,7 @@ export const COMMANDS: CommandSpec[] = [
   },
   { cmd: "eval", ...cli["eval"],
     args: {
+      source: { type: "string", description: "main, worker:<id> or isolate:<id>" },
       js: { type: "string", description: "JavaScript source", required: true },
       node: { type: "number", description: "a node id from sk_tree/sk_query, when you already have one" },
     },

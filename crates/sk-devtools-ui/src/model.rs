@@ -30,11 +30,12 @@ pub fn label(n: &Tree) -> String {
     }
     s
 }
-pub fn source(kind: &str) -> &'static str {
-    match kind {
-        "log" | "info" | "warn" | "error" | "debug" | "trace" => "Console",
-        "input" | "result" | "exception" => "Evaluation",
-        _ => "Host",
+fn stream_panel(cmd: &str) -> usize {
+    match cmd {
+        "eval" | "complete" | "logs" => 1,
+        "net" => 2,
+        "perf" => 3,
+        _ => 0,
     }
 }
 impl Inspector {
@@ -65,7 +66,7 @@ impl Inspector {
                 (self.level.is_empty()
                     || l.kind == self.level
                     || (self.level == "error" && l.kind == "exception"))
-                    && (self.source.is_empty() || source(&l.kind) == self.source)
+                    && (self.source.is_empty() || l.source == self.source)
                     && (self.filter.is_empty() || l.text.to_lowercase().contains(&self.filter))
             })
             .collect()
@@ -84,6 +85,9 @@ impl Inspector {
             .collect();
         let popovers: Vec<_> = self.menu.iter().map(|m| format!("{m:?}")).collect();
         json!({
+            "tools":self.tools.state(), "source":self.source, "objects":self.objects,
+            "network":self.network_rows().iter().map(|r|r.seq).collect::<Vec<_>>(),
+            "samples":self.model.perf.len(),
             "panel": PANELS[self.panel], "drawer": self.drawer, "side": SIDES[self.side],
             "window": self.window, "pid": self.model.windows.as_ref().map(|ws|ws.pid),
             "windows": self.model.windows.as_ref().map(|ws|&ws.windows),
@@ -231,6 +235,9 @@ impl Inspector {
                 self.offline = None;
                 self.disabled = false;
                 self.model = Model::default();
+                self.tools = Tools::default();
+                self.source.clear();
+                self.load_panel();
                 self.expanded.clear();
                 self.selected = None;
                 self.query_hits.clear();
@@ -271,18 +278,39 @@ impl Inspector {
                 } else {
                     self.ingest(&stream, data)
                 }
-                if matches!(stream.as_str(), "net" | "perf") {
+                if stream == "perf" {
+                    if let Some(start) = self.tools.lease
+                        && start.elapsed().as_secs() >= 4
+                    {
+                        self.client.request(json!({"cmd":"capture-heartbeat"}));
+                        self.tools.lease = Some(std::time::Instant::now())
+                    }
+                    if self.panel != 3 {
+                        return;
+                    }
+                    if self.tools.get("trace")["recording"] == true && !self.tools.waiting {
+                        self.trace_frames();
+                    }
+                }
+                if stream == "net" && self.panel != 2 {
                     return;
                 }
             }
             Event::Reply { request, result } => {
                 let cmd = request["cmd"].as_str().unwrap_or_default();
-                if request["window"].is_number() && request["window"].as_u64() != self.window {
+                if cmd != "screenshot"
+                    && request["window"].is_number()
+                    && request["window"].as_u64() != self.window
+                {
                     return;
                 }
                 if matches!(cmd, "rules" | "styles" | "complete")
                     && request["node"].as_u64() != self.selected.map(u64::from)
                 {
+                    return;
+                }
+                if self.tool_reply(&request, &result) {
+                    cx.notify();
                     return;
                 }
                 match result {
@@ -291,7 +319,8 @@ impl Inspector {
                             self.picking = false
                         }
                         if !matches!(cmd, "query" | "highlight") {
-                            self.errors[usize::from(matches!(cmd, "eval" | "complete"))] = Some(e)
+                            self.errors[stream_panel(cmd)] =
+                                Some(format!("{e}  Check the target and retry."))
                         }
                     }
                     Ok(data) => match cmd {
@@ -317,6 +346,10 @@ impl Inspector {
                             self.match_nodes(true)
                         }
                         "eval" => {
+                            let selected = std::mem::replace(
+                                &mut self.source,
+                                request["source"].as_str().unwrap_or("main").to_owned(),
+                            );
                             if let Some(e) = data["exception"].as_str() {
                                 self.log(
                                     "exception",
@@ -332,6 +365,7 @@ impl Inspector {
                                     },
                                 )
                             }
+                            self.source = selected;
                         }
                         "complete"
                             if request["text"] == self.shared.core.borrow().doc().text()
@@ -365,7 +399,9 @@ impl Inspector {
         let update = match self.model.ingest(stream, data) {
             Ok(update) => update,
             Err(e) => {
-                self.errors[0] = Some(e.to_string());
+                self.errors[stream_panel(stream)] = Some(format!(
+                    "{e}  Refresh the panel and check the target version."
+                ));
                 return;
             }
         };
@@ -420,6 +456,12 @@ impl Inspector {
     pub fn log(&mut self, kind: &str, text: String) {
         self.model.log(LogEntry {
             seq: self.local_seq,
+            objects: if kind == "result" { None } else { Some(vec![]) },
+            source: if self.source.is_empty() {
+                "main".into()
+            } else {
+                self.source.clone()
+            },
             kind: kind.into(),
             at: 0,
             styles: None,
@@ -428,4 +470,56 @@ impl Inspector {
         self.local_seq -= 1;
         self.log_scroll.scroll_to_bottom();
     }
+}
+
+pub fn active(rule: &sk_devtools_proto::reply::Rule, styles: Option<&Styles>) -> bool {
+    rule.state == "base"
+        || (rule.state == "hover" && !rule.ancestor_state && styles.is_some_and(|s| s.hovered))
+}
+
+pub fn winners(rules: &Rules, styles: Option<&Styles>) -> HashSet<(u32, usize)> {
+    let mut slots = BTreeMap::new();
+    for (order, pseudo, layer, decls) in rules
+        .rules
+        .iter()
+        .filter(|r| active(r, styles))
+        .map(|r| {
+            (
+                r.order,
+                r.pseudo.as_deref(),
+                r.layer.as_deref(),
+                &r.declarations,
+            )
+        })
+        .chain(styles.map(|s| (u32::MAX, None, None, &s.inline)))
+    {
+        for (i, d) in decls.iter().enumerate().filter(|(_, d)| !d.disabled) {
+            let mut names = vec![d.property.clone()];
+            match d.property.as_str() {
+                "padding" | "margin" | "border-width" | "border-color" | "border-style"
+                | "inset" => {
+                    names = ["top", "right", "bottom", "left"]
+                        .map(|edge| match d.property.split_once('-') {
+                            Some((name, suffix)) => format!("{name}-{edge}-{suffix}"),
+                            None if d.property == "inset" => edge.into(),
+                            None => format!("{}-{edge}", d.property),
+                        })
+                        .to_vec()
+                }
+                "background" => names.push("background-color".into()),
+                "gap" => names = vec!["row-gap".into(), "column-gap".into()],
+                _ => {}
+            }
+            for name in names {
+                let slot = slots
+                    .entry((pseudo, name))
+                    .or_insert((false, layer, (order, i)));
+                // For important declarations the first layer wins, then inline important.
+                if !slot.0 || (d.important && (order == u32::MAX || slot.1 == layer)) {
+                    *slot = (d.important, layer, (order, i))
+                }
+            }
+        }
+    }
+    slots.into_values().map(|(_, _, key)| key).collect()
 }
