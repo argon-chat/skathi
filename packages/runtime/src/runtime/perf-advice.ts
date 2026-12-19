@@ -11,21 +11,11 @@ const LIST_MIN_ITEMS = 50;
 const LIST_MAX_IN_VIEW = 0.25;
 const WRITES_PER_FRAME = 1000;
 
-interface DevtoolsHookLike {
-  enabled: boolean;
-  appRecords: never[];
-  on(): void;
-  once(): void;
-  off(): void;
-  emit(event: string, ...payload: unknown[]): void;
-}
-
 /** What the render watcher uses of Vue, handed in by the Vue renderer: the DOM surface imports this module too. */
 export interface VueInternals {
   Fragment: unknown;
   isRef(v: unknown): v is { value: unknown };
   toRaw<T>(v: T): T;
-  setDevtoolsHook(hook: DevtoolsHookLike, target: object): void;
 }
 
 interface DebuggerEvent {
@@ -127,15 +117,12 @@ export function watchDomWrites(): void {
   if (hostReady()) start();
 }
 
-/** Measures every Vue component update. Call after the renderer exists: creating one resets Vue's hook. */
-export function watchVueRenders(internals: VueInternals): void {
-  if (!hostReady()) return;
+/** Measures every Vue component update: the listener for Vue's devtools hook, or null without the host's perf surface. */
+export function watchVueRenders(internals: VueInternals): VueListener | null {
+  if (!hostReady()) return null;
   vue = internals;
   start().vue = true;
-  internals.setDevtoolsHook(
-    { enabled: true, appRecords: [], on() {}, once() {}, off() {}, emit: onVueEvent },
-    globalThis,
-  );
+  return onVueEvent;
 }
 
 /** The host event being dispatched while `dispatch` runs, so a state change can name what caused it. */

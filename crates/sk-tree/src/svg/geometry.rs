@@ -133,6 +133,7 @@ fn collect(
 pub(super) fn warn_skipped(id: u32, tag: &str, label: &str, attr: &str) {
     crate::render::warn_compat_at(
         &format!("svg-shape-{id}-{attr}"),
+        Some(id),
         || format!("<{tag}> {label} (node {id}): "),
         &format!("resvg skips this shape because `{attr}` is missing or invalid"),
     );

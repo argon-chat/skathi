@@ -1,0 +1,27 @@
+---
+title: Issues
+description: See every CSS declaration the renderer ignores, every host advisory and deprecation in one list, and jump to the element or rule each one is about.
+section: Devtools
+order: 7
+---
+
+A `float: left` does nothing and the console has scrolled past the warning. **Issues** (Ctrl+8) keeps every such finding in one list, once each, while the app runs. The tab shows how many there are.
+
+## What it lists
+
+| Kind               | What it is                                                                             |
+| ------------------ | -------------------------------------------------------------------------------------- |
+| Unsupported CSS    | A property, value or selector the renderer does not apply                              |
+| Framework features | A Vue or Svelte feature the compiler found that works differently here                 |
+| Host advisories    | What the host warned about while the app ran, such as a web API it handles its own way |
+| Deprecations       | An API that still works and will go away                                               |
+
+Each issue shows the property it is about, how many elements it hits and the file and line of the rule. The same finding on fifty elements is one issue with **50 elements**, not fifty lines.
+
+**Group by** switches between grouping by kind and by file. By file is the quicker way to clean up one stylesheet.
+
+## Go to the cause
+
+Expand an issue to see the elements it hits. Click one to select it in **Elements**, with **Styles** filtered to the property the issue is about. An issue with a code links to its page in [sk check codes](/sk-check/), which explains the finding and the fix.
+
+The compiler's findings are the ones `bunx sk check` prints for the same files. The host adds what it meets while the app runs, and names the elements each rule landed on.

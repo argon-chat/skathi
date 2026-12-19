@@ -1,6 +1,6 @@
 ---
 title: Elements and styles
-description: Pick an element, inspect its matched rules and computed styles, and try a CSS change in the running app.
+description: Pick an element, inspect its matched rules and computed styles, force a hover or focus state, and try a CSS or markup change in the running app.
 section: Devtools
 order: 1
 ---
@@ -20,6 +20,25 @@ Toggle a declaration to see what happens without it. To try a different value, s
 **Computed** lists the element's computed properties in name order, including CSS variables. If `background` uses `var(--accent)`, look up `--accent` here. **Box model** shows the dimensions and spacing of the selected element.
 
 To check the element from JavaScript, open the [console drawer](/devtools/console/) and enter `$0.textContent`. On the main thread, `$0` refers to the current selection.
+
+## Style a hover without hovering
+
+A `:hover` rule is hard to inspect: the moment the pointer moves to the inspector, the state is gone. Click **:hov** next to the Styles filter and choose a state to hold it on the selected element. **:hover**, **:active**, **:focus**, **:focus-visible** and **:focus-within** apply as if the user caused them, and the rules, the computed values and the layout follow. **:checked** and **:disabled** hold on form controls the same way. A dot in the tree marks an element with a forced state. Click the state again to let it go.
+
+**:visited** is greyed out: Skathi keeps no history of visited links, so a `:visited` rule never matches.
+
+Click **.cls** to see the element's classes. Click a class to switch it off and on, or **+** to add one.
+
+## Change the tree while the app runs
+
+Double-click an attribute name or value in the tree to edit it, or the text of a text node. Right-click an element for more:
+
+- **Add attribute** takes `name="value"`.
+- **Edit as HTML** replaces the element with the markup you type.
+- **Duplicate element** and **Delete element**.
+- **Copy selector** copies a selector that matches only this element, and **Copy outerHTML** its markup.
+
+Press **Ctrl+Z** to undo the last edit. Edits change the running app only: the component that rendered the element may put its own values back when it next renders, and nothing reaches your source.
 
 ## Find an element without clicking it
 

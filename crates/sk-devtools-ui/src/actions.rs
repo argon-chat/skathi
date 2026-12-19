@@ -43,6 +43,11 @@ pub enum Action {
     RowMenu(Vec<(String, Action)>),
     Settings(bool),
     Setting(Setting),
+    Comp(crate::components::CompOp),
+    Issue(crate::issues::IssueOp),
+    Editing(crate::editing::EditOp),
+    CopyPath,
+    ScrollIntoView,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Setting {
@@ -105,14 +110,7 @@ impl Inspector {
                 .to_vec(),
             Some(Menu::Sources) => self.sources(),
             Some(Menu::Actions) => self.menu_items.iter().map(|(l, _)| l.clone()).collect(),
-            Some(Menu::Context) => [
-                "Copy path",
-                "Scroll into view",
-                "Add declaration",
-                "Refresh",
-            ]
-            .map(String::from)
-            .to_vec(),
+            Some(Menu::Context) => self.context_items().into_iter().map(|(l, _)| l).collect(),
             Some(Menu::Completion) => self
                 .completion
                 .as_ref()
@@ -152,23 +150,11 @@ impl Inspector {
                     self.act(action, w, cx)
                 }
             }
-            Some(Menu::Context) => match i {
-                0 => {
-                    let text = self
-                        .path()
-                        .into_iter()
-                        .filter_map(|id| find(self.root()?, id).map(model::label))
-                        .collect::<Vec<_>>()
-                        .join(" > ");
-                    cx.write_to_clipboard(ClipboardItem::new_string(text))
+            Some(Menu::Context) => {
+                if let Some((_, action)) = self.context_items().into_iter().nth(i) {
+                    self.act(action, w, cx)
                 }
-                1 => self.client.request(json!({
-                    "cmd": "eval", "source": "main", "node": self.style_node(), "silent": true,
-                    "js": "$0.scrollIntoView({block:\"center\",inline:\"nearest\"})",
-                })),
-                2 => self.act(Action::Edit(String::new()), w, cx),
-                _ => self.refresh(),
-            },
+            }
             Some(Menu::Completion) => {
                 if let Some(c) = self.completion.take() {
                     let mut text: Vec<_> = self
@@ -318,7 +304,18 @@ impl Inspector {
                 self.field.update(cx, |f, cx| f.select_all_text(cx));
             }
             Action::Submit => {
-                if let Some((_, mut req)) = self.tools.prompt.take() {
+                if let Some((_, req)) = self.tools.prompt.clone()
+                    && matches!(
+                        req["cmd"].as_str(),
+                        Some("dom-edit" | "components" | "emulate")
+                    )
+                {
+                    self.tools.prompt = None;
+                    self.menu = None;
+                    self.focus.focus(w, cx);
+                    let text = self.field.read(cx).text().to_string();
+                    self.submit_special(req, text);
+                } else if let Some((_, mut req)) = self.tools.prompt.take() {
                     let key = if req["cmd"] == "dialog" {
                         "paths"
                     } else if req["cmd"] == "trace" {
@@ -385,7 +382,8 @@ impl Inspector {
                 self.menu = None;
                 self.search = false;
                 if open && self.version >= 2 {
-                    self.client.request(json!({"cmd":"awake"}))
+                    self.client.request(json!({"cmd":"awake"}));
+                    self.send_tool(json!({"cmd":"emulate"}))
                 }
             }
             Action::Setting(Setting::Internal) => {
@@ -509,8 +507,50 @@ impl Inspector {
                 self.cursor = 0;
                 self.menu = Some(Menu::Actions);
             }
+            Action::Comp(op) => self.comp_op(op),
+            Action::Issue(op) => self.issue_op(op, cx),
+            Action::Editing(op) => self.edit_op(op, w, cx),
+            Action::CopyPath => {
+                let text = self
+                    .path()
+                    .into_iter()
+                    .filter_map(|id| find(self.root()?, id).map(model::label))
+                    .collect::<Vec<_>>()
+                    .join(" > ");
+                cx.write_to_clipboard(ClipboardItem::new_string(text))
+            }
+            Action::ScrollIntoView => self.client.request(json!({
+                "cmd": "eval", "source": "main", "node": self.style_node(), "silent": true,
+                "js": "$0.scrollIntoView({block:\"center\",inline:\"nearest\"})",
+            })),
         }
         cx.notify();
+    }
+    fn submit_special(&mut self, req: Value, text: String) {
+        match req["cmd"].as_str() {
+            Some("components") => self.comp_op(crate::components::CompOp::Edit {
+                section: crate::tools::text(&req["section"]),
+                path: serde_json::from_value(req["path"].clone()).unwrap_or_default(),
+                value: text,
+            }),
+            Some("emulate") => {
+                let size: Vec<f64> = text
+                    .split(['x', 'X', '×', ' ', ','])
+                    .filter_map(|n| n.trim().parse().ok())
+                    .collect();
+                if let [width, height] = size[..] {
+                    self.send_tool(json!({"cmd":"emulate","width":width,"height":height}))
+                } else {
+                    self.errors[5] =
+                        Some("Enter the size as width×height, for example 1024×768.".into())
+                }
+            }
+            _ => {
+                if let Some(req) = self.edit_submit(req, text) {
+                    self.send_tool(req)
+                }
+            }
+        }
     }
     fn search_text(&self) -> String {
         match self.panel {
@@ -566,8 +606,10 @@ impl Inspector {
             "ctrl+l" => Action::Clear,
             "ctrl+f" => Action::Search,
             "ctrl+c" if !editor && !field => Action::Copy,
-            "ctrl+1" | "ctrl+2" | "ctrl+3" | "ctrl+4" | "ctrl+5" | "ctrl+6" => {
-                Action::Panel((key.as_bytes()[5] - b'1') as usize)
+            "ctrl+1" | "ctrl+2" | "ctrl+3" | "ctrl+4" | "ctrl+5" | "ctrl+6" | "ctrl+7"
+            | "ctrl+8" => Action::Panel((key.as_bytes()[5] - b'1') as usize),
+            "ctrl+z" if !editor && !field && self.menu.is_none() => {
+                Action::Editing(crate::editing::EditOp::Undo)
             }
             "enter" if self.menu == Some(Menu::Value) => Action::Submit,
             "enter" if self.menu == Some(Menu::Declaration) => {

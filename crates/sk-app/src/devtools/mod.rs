@@ -1,11 +1,15 @@
 //! Local DevTools commands and subscriptions.
 
 mod allocations;
+mod components;
 mod connection;
 pub(crate) use connection::broadcast_frame;
 mod diff;
+mod edit;
 mod effects;
+pub(crate) mod emulation;
 mod eval;
+mod issues;
 mod shaders;
 mod sources;
 pub(crate) use net::{
@@ -93,6 +97,7 @@ pub fn boot(config_enabled: bool, published: bool) {
     LOCKED.store(locked, Ordering::SeqCst);
     ENABLED.store(on, Ordering::SeqCst);
     if on {
+        sk_runtime::issues::enable();
         start_listener();
     } else {
         let why = if !published {
@@ -162,6 +167,7 @@ pub fn set_enabled(on: bool) -> Result<bool, String> {
     }
     ENABLED.store(on, Ordering::SeqCst);
     if on {
+        sk_runtime::issues::enable();
         start_listener();
     } else {
         stop_listener();
@@ -787,6 +793,8 @@ fn read_next(window: &mut Window, cx: &mut App) -> bool {
         target: None,
     };
     clear_expired(&mut host);
+    emulation::sweep(&mut host);
+    components::watch(connection::wants_components());
     if NEXT_WAVE.get() {
         return false;
     }
@@ -1332,6 +1340,20 @@ fn run(
         Command::Effects(a) => {
             effects::command(host, a.op.as_deref(), a.node, a.value.as_deref()).map_or_else(err, ok)
         }
+        Command::Components(a) => components::command(a).map_or_else(err, ok),
+        Command::Issues(_) => ok(issues::snapshot()),
+        Command::DomEdit(a) => {
+            let reply = edit::command(a);
+            let _ = host.target(|window, _| window.refresh());
+            reply.map_or_else(err, ok)
+        }
+        Command::ForceState(a) => {
+            emulation::note_forced(&connection);
+            let reply = edit::force(a);
+            let _ = host.target(|window, _| window.refresh());
+            reply.map_or_else(err, ok)
+        }
+        Command::Emulate(a) => emulation::command(host, a, &connection).map_or_else(err, ok),
         Command::Media(a) => crate::media_preferences::command(
             &a.feature.unwrap_or_default(),
             &a.value.unwrap_or_default(),

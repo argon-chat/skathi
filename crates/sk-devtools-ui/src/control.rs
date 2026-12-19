@@ -180,6 +180,10 @@ impl Inspector {
                         self.act(Action::Send(command.clone()), w, cx)
                     }
                     "panel" => self.act(Action::Panel(index(PANELS, &req["panel"])?), w, cx),
+                    "settings-end" => {
+                        self.settings_scroll.scroll_to_bottom();
+                        cx.notify();
+                    }
                     "select-node" => self.act(
                         Action::Select(
                             req["node"]
@@ -220,6 +224,91 @@ impl Inspector {
                             });
                         }
                     }
+                    "component" => self.act(
+                        Action::Comp(crate::components::CompOp::Select(
+                            req["id"].as_u64().ok_or("Pass a component id")?,
+                        )),
+                        w,
+                        cx,
+                    ),
+                    "component-view" => match req["store"].as_str() {
+                        Some(store) => self.act(
+                            Action::Comp(crate::components::CompOp::Store(store.into())),
+                            w,
+                            cx,
+                        ),
+                        None => self.act(
+                            Action::Comp(crate::components::CompOp::View(req["pinia"] == true)),
+                            w,
+                            cx,
+                        ),
+                    },
+                    "component-edit" => self.act(
+                        Action::Comp(crate::components::CompOp::Edit {
+                            section: text(&req["section"]),
+                            path: serde_json::from_value(req["path"].clone())
+                                .map_err(|_| "Pass the path as a list of keys")?,
+                            value: req["value"]
+                                .as_str()
+                                .ok_or("Pass the value as a JSON literal")?
+                                .into(),
+                        }),
+                        w,
+                        cx,
+                    ),
+                    "value-open" => self.act(
+                        Action::Comp(crate::components::CompOp::Open(text(&req["path"]))),
+                        w,
+                        cx,
+                    ),
+                    "force" => {
+                        let state = crate::editing::FORCEABLE
+                            .into_iter()
+                            .find(|s| req["state"] == *s)
+                            .ok_or("Pass a state to force")?;
+                        self.act(Action::Editing(crate::editing::EditOp::Force(state)), w, cx)
+                    }
+                    "bar" => self.act(
+                        Action::Editing(crate::editing::EditOp::Bar(req["cls"] == true)),
+                        w,
+                        cx,
+                    ),
+                    "class" => self.act(
+                        Action::Editing(crate::editing::EditOp::Class(text(&req["class"]))),
+                        w,
+                        cx,
+                    ),
+                    "context" => {
+                        let label = req["item"].as_str().ok_or("Pass a context menu item")?;
+                        let i = self
+                            .context_items()
+                            .iter()
+                            .position(|(l, _)| l == label)
+                            .ok_or_else(|| format!("No context menu item {label}"))?;
+                        self.act(Action::Menu(Menu::Context), w, cx);
+                        self.act(Action::Choose(i), w, cx)
+                    }
+                    "issues-group" => self.act(
+                        Action::Issue(crate::issues::IssueOp::Group(req["byFile"] == true)),
+                        w,
+                        cx,
+                    ),
+                    "issue" => self.act(
+                        Action::Issue(crate::issues::IssueOp::Open(text(&req["id"]))),
+                        w,
+                        cx,
+                    ),
+                    "issue-reveal" => self.act(
+                        Action::Issue(crate::issues::IssueOp::Reveal(
+                            req["node"]
+                                .as_u64()
+                                .and_then(|n| n.try_into().ok())
+                                .ok_or("Pass a node id")?,
+                            req["property"].as_str().map(str::to_owned),
+                        )),
+                        w,
+                        cx,
+                    ),
                     "palette" => self.act(
                         command(req["name"].as_str().unwrap_or_default())
                             .ok_or("Unknown palette action")?,

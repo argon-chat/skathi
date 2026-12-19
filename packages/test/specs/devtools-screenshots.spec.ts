@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import { join } from "node:path";
 import { ARTIFACTS_DIR, launch, WINDOWS } from "../src/index";
-import { controls } from "./_native-inspector";
+import { controls, type InspectorState } from "./_native-inspector";
 
 // A frame's worth of layout, style and script work, so the recording and the live charts have
 // something to show. `globalThis.__busy = false` stops it.
@@ -161,4 +161,72 @@ test.skipIf(!WINDOWS || !process.env.CI)(
     }
   },
   150000,
+);
+
+test.skipIf(!WINDOWS || !process.env.CI)(
+  "native inspector components, issues, editing and emulation images",
+  async () => {
+    const app = await launch({
+      app: "packages/test/fixtures/devtools-components/src/main.ts",
+      label: "dt-review-features",
+    });
+    const inspector = await launch({ app: "devtools", inspector: app });
+    const shot = (name: string) => inspector.screenshot(join(ARTIFACTS_DIR, "native-inspector", `${name}.png`));
+    try {
+      const ui = controls(inspector);
+      const named = (s: InspectorState, name: string) => s.components.names.find(([, n]) => n === name)?.[0];
+      const probe = (await app.query(".probe")).nodes[0]!.id;
+      await ui.wait((s) => s.rows.length > 0);
+      await ui.action("panel", { panel: "Components" });
+      await ui.wait((s) => named(s, "Counter") !== undefined);
+      await app.send("click", { selector: ".counter" });
+      await app.send("click", { selector: ".counter" });
+      for (const theme of ["light", "dark"]) {
+        await ui.palette(`${theme} theme`);
+        const tree = await ui.action("panel", { panel: "Components" });
+        await ui.action("component", { id: named(tree, "Counter") });
+        await ui.wait((s) => s.theme === theme && (s.components.detail?.events.length ?? 0) > 0);
+        await Bun.sleep(150);
+        await shot(`Components-${theme}`);
+        await ui.action("component-view", { store: "cart" });
+        await ui.wait((s) => s.components.stores?.cart !== undefined);
+        await Bun.sleep(150);
+        await shot(`Components-pinia-${theme}`);
+
+        await ui.action("panel", { panel: "Issues" });
+        await ui.wait((s) => (s.issues?.length ?? 0) > 0);
+        await Bun.sleep(150);
+        await shot(`Issues-${theme}`);
+
+        await ui.action("panel", { panel: "Elements" });
+        await ui.action("select-node", { node: probe });
+        await ui.wait((s) => s.rules?.id === probe);
+        await ui.action("bar", { cls: false });
+        await ui.action("force", { state: "hover" });
+        await ui.wait((s) => s.edit.forced[probe]?.includes("hover") === true && s.styles?.id === probe);
+        await Bun.sleep(200);
+        await shot(`Elements-hov-${theme}`);
+        await ui.action("force", { state: "hover" });
+        await ui.action("bar", { cls: true });
+        await ui.wait((s) => s.edit.cls && s.edit.forced[probe] === undefined);
+        await Bun.sleep(150);
+        await shot(`Elements-cls-${theme}`);
+        await ui.action("bar", { cls: true });
+
+        await ui.action("tool", { request: { cmd: "emulate", feature: "prefers-color-scheme", value: "dark" } });
+        await ui.action("tool", { request: { cmd: "emulate", cpu: 4 } });
+        await ui.palette("Settings");
+        await ui.wait((s) => s.settings.open && s.emulation?.cpu === 4);
+        await ui.action("settings-end", {});
+        await Bun.sleep(150);
+        await shot(`Settings-emulation-${theme}`);
+        await ui.key("escape");
+        await ui.action("tool", { request: { cmd: "emulate", reset: true } });
+      }
+    } finally {
+      await inspector.close();
+      await app.close();
+    }
+  },
+  120000,
 );

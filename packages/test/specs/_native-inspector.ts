@@ -60,6 +60,39 @@ export interface InspectorState {
     id: number;
     rules: { selector: string; order: number; declarations: { property: string; disabled?: boolean }[] }[];
   } | null;
+  components: {
+    framework: string | null;
+    /** `[id, name, root element ids]` in tree order. */
+    names: [number, string, number[]][];
+    selected: number | null;
+    pinia: boolean;
+    store: string | null;
+    detail: {
+      id: number;
+      name: string;
+      framework: string;
+      file: string | null;
+      stores: string[];
+      notes: number;
+      events: string[];
+      sections: { id: string; values: Record<string, string> }[];
+    } | null;
+    /** Store id to `section.key` previews. */
+    stores: Record<string, Record<string, string>> | null;
+  };
+  issues:
+    | {
+        id: string;
+        kind: string;
+        code: string | null;
+        property: string | null;
+        file: string | null;
+        line: number | null;
+        nodes: number[];
+      }[]
+    | null;
+  edit: { undo: number; forced: Record<string, string[]>; hov: boolean; cls: boolean; context: string[] };
+  emulation: { width: number; height: number; cpu: number; media: Record<string, string> } | null;
 }
 
 export function controls(app: SkApp) {

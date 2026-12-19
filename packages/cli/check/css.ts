@@ -8,6 +8,7 @@ import postcss, { type ChildNode, type Root } from "postcss";
 import { inspectCss, type CssNode } from "./css-engine";
 import { diagnosticsOf, ZERO_RANGE, type Finding, type FindingRelated } from "./finding";
 import { Packages } from "./packages";
+import { CurrentFindings } from "./dev-current";
 import type { Diagnostic, Range } from "./schema";
 
 interface Block {
@@ -351,9 +352,16 @@ export class CssWarnings {
   private readonly texts = new Map<string, string>();
   private readonly shown = new Set<string>();
   private readonly packages: Packages;
+  private readonly current: CurrentFindings;
 
   constructor(private readonly options: CssPassOptions) {
     this.packages = new Packages(resolve(options.root));
+    this.current = new CurrentFindings(options.root);
+  }
+
+  /** Every file's findings as of its last pass, repeats included. */
+  get all(): Diagnostic[] {
+    return this.current.all;
   }
 
   update(files: Iterable<string>): Diagnostic[] {
@@ -362,7 +370,12 @@ export class CssWarnings {
     for (const s of sources) this.texts.set(s.file, s.text);
     // Keyed by place in order rather than line, so an edit above a warning does not repeat it.
     const nth = new Map<string, number>();
-    return cssDiagnostics({ ...this.options, sources, packages: this.packages }).filter((d) => {
+    const found = cssDiagnostics({ ...this.options, sources, packages: this.packages });
+    this.current.update(
+      sources.map((s) => s.file),
+      found,
+    );
+    return found.filter((d) => {
       const what = `${d.file}\0${d.code}\0${d.message}`;
       const n = (nth.get(what) ?? 0) + 1;
       nth.set(what, n);

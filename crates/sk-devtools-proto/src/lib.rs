@@ -1,8 +1,10 @@
 //! Skathi DevTools protocol shared by the host and inspector.
 
 pub mod allocations;
+pub mod components;
 pub mod effects;
 pub mod indexeddb;
+pub mod issues;
 pub mod memory;
 pub mod network;
 pub mod reply;
@@ -25,6 +27,11 @@ pub const FEATURES: &[&str] = &[
     "complete",
     "$0",
     "sources",
+    "components",
+    "issues",
+    "dom-edit",
+    "force-state",
+    "emulate",
 ];
 
 #[derive(Debug, Serialize, Deserialize)]

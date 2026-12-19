@@ -191,12 +191,12 @@ fn important_layer_reversal_and_inline_styles() {
     )
     .unwrap();
     assert_eq!(
-        model::winners(&rules, Some(&styles)),
+        model::winners(&rules, Some(&styles), &[]),
         HashSet::from([(2, 0), (u32::MAX, 0)])
     );
     styles.inline[1].important = true;
     assert_eq!(
-        model::winners(&rules, Some(&styles)),
+        model::winners(&rules, Some(&styles), &[]),
         HashSet::from([(u32::MAX, 1), (u32::MAX, 0)])
     );
 }

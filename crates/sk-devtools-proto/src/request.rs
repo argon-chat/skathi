@@ -1,4 +1,4 @@
-use crate::{allocations, effects, indexeddb, memory, network, reply, trace};
+use crate::{allocations, components, effects, indexeddb, issues, memory, network, reply, trace};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -178,6 +178,9 @@ impl Command {
                 Schedule::Pump
             }
             Self::NetCache(args) if args.op.as_deref() == Some("clear") => Schedule::Pump,
+            Self::Components(args) if matches!(args.op.as_deref(), Some("edit" | "store-edit")) => {
+                Schedule::Pump
+            }
             Self::Trace(args)
                 if matches!(
                     args.op.as_deref(),
@@ -475,6 +478,39 @@ commands! {
     Power("power", Read, true) -> reply::Power {
         scheme: String => "scheme", "\"balanced\", \"saving\", \"performance\" or \"system\"", false;
         pressure: String => "pressure", "\"nominal\", \"fair\", \"serious\", \"critical\" or \"system\"", false;
+    }
+    Components("components", Read, true) -> components::Reply {
+        op: String => "op", "\"tree\" (default), \"detail\", \"edit\", \"stores\", \"store-edit\" or \"owner\"", false;
+        component: f64 => "component", "a component id from the tree", false;
+        store: String => "store", "a Pinia store id, for op=store-edit", false;
+        section: String => "section", "the section of the value to edit: props, setup, data or state", false;
+        path: String => "path", "for an edit: the keys from the section down to the value, joined by dots", false;
+        value: String => "value", "for an edit: the new value as a JSON literal", false;
+        node: f64 => "node", "for op=owner: the element whose component to find", false;
+    }
+    Issues("issues", Read, true) -> issues::Issues {
+    }
+    DomEdit("dom-edit", Pump, true) -> reply::DomEdit {
+        op: String => "op", "attr, remove-attr, rename-attr, text, class, delete, duplicate, html, restore, outer-html or selector", true;
+        node: f64 => "node", NODE, true;
+        name: String => "name", "the attribute", false;
+        to: String => "to", "for rename-attr: the new attribute name", false;
+        value: String => "value", "the attribute value, text, class list or HTML", false;
+        parent: f64 => "parent", "for restore: where the node goes back", false;
+        anchor: f64 => "anchor", "for restore: the sibling it goes back before (0: last)", false;
+        drop: String => "drop", "for restore: comma-separated node ids to take out", false;
+    }
+    ForceState("force-state", Pump, true) -> reply::Forced {
+        node: f64 => "node", NODE, true;
+        states: String => "states", "comma-separated: hover, active, focus, focus-visible, focus-within, checked, disabled; empty clears", true;
+    }
+    Emulate("emulate", Pump, true) -> reply::Emulation {
+        width: f64 => "width", "resize the window's content to this width, CSS px", false;
+        height: f64 => "height", "and height", false;
+        cpu: f64 => "cpu", "slow the app's main-thread work by this factor: 1 (off), 2, 4 or 6", false;
+        feature: String => "feature", "a media feature to override until the connection closes: prefers-color-scheme, prefers-reduced-motion or any `media` takes", false;
+        value: String => "value", "its keyword, or system", false;
+        reset: bool => "reset", "undo every emulation", false;
     }
     Media("media", Pump, true) -> reply::Media {
         feature: String => "feature", "Media feature name", false;

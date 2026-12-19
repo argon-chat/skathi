@@ -1090,6 +1090,7 @@ fn warn(msg: String) {
         static SEEN: RefCell<std::collections::HashSet<String>> =
             RefCell::new(std::collections::HashSet::new());
     }
+    sk_runtime::issues::report(sk_runtime::issues::Kind::Compat, &msg, || msg.clone(), None);
     SEEN.with(|s| {
         if s.borrow_mut().insert(msg.clone()) {
             eprintln!("[skathi compat] {msg}");

@@ -89,6 +89,31 @@ impl Inspector {
         );
         line.child(edit)
     }
+    fn bar_toggle(
+        &self,
+        label: &'static str,
+        on: bool,
+        cls: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        self.clickable(
+            SharedString::from(format!("bar-{label}")),
+            Action::Editing(editing::EditOp::Bar(cls)),
+            cx,
+        )
+        .role(Role::CheckBox)
+        .aria_toggled(on.into())
+        .aria_label(label)
+        .h(px(24.))
+        .px(px(6.))
+        .font_family(t.mono)
+        .text_size(px(11.))
+        .text_color(if on { t.accent } else { t.muted })
+        .when(on, |b| b.bg(t.selection))
+        .when(!on, |b| b.hover(move |s| s.bg(t.hover).text_color(t.text)))
+        .child(label)
+    }
     fn rule_card(&self, header: Div, body: Vec<Stateful<Div>>) -> Div {
         let t = self.theme;
         column()
@@ -111,7 +136,7 @@ impl Inspector {
         let winners = self
             .rules
             .as_ref()
-            .map(|r| model::winners(r, self.styles.as_ref()))
+            .map(|r| model::winners(r, self.styles.as_ref(), self.forced_here()))
             .unwrap_or_default();
         let inline: Vec<_> = self
             .styles
@@ -217,7 +242,7 @@ impl Inspector {
                 .filter(|(_, d)| selector_hit || self.matches_filter(d))
                 .map(|(i, d)| {
                     let lost = d.disabled
-                        || (model::active(rule, self.styles.as_ref())
+                        || (model::active(rule, self.styles.as_ref(), self.forced_here())
                             && !winners.contains(&(rule.order, i)));
                     self.declaration((rule.order, i), d, lost, true, cx)
                 })
@@ -532,8 +557,21 @@ impl Inspector {
                                     )),
                                     cx,
                                 ))),
-                        ),
+                        )
+                        .when(self.side == 0, |r| {
+                            r.child(self.tip(
+                                self.bar_toggle(":hov", self.edit.hov, false, cx),
+                                "Force element state",
+                            ))
+                            .child(self.tip(
+                                self.bar_toggle(".cls", self.edit.cls, true, cx),
+                                "Element classes",
+                            ))
+                        }),
                 )
+            })
+            .when(self.side == 0, |c| {
+                c.when_some(self.edit_bars(cx), |c, bars| c.child(bars))
             })
             .when_some(self.borrowed_styles(), |r, note| {
                 r.child(
@@ -969,7 +1007,9 @@ impl Render for Inspector {
             2 => self.network(cx),
             3 => self.performance(cx),
             4 => self.memory(cx),
-            _ => self.application(cx),
+            5 => self.application(cx),
+            components::COMPONENTS => self.components_panel(cx),
+            _ => self.issues_panel(cx),
         });
         if self.drawer && self.panel != 1 {
             main = main.child(

@@ -94,10 +94,11 @@ pub fn popped_out(id: u32) -> bool {
 }
 
 pub(crate) fn warn_compat(key: &str, msg: &str) {
-    warn_compat_at(key, String::new, msg)
+    warn_compat_at(key, None, String::new, msg)
 }
 
-pub(crate) fn warn_compat_at(key: &str, at: impl FnOnce() -> String, msg: &str) {
+pub(crate) fn warn_compat_at(key: &str, node: Option<u32>, at: impl FnOnce() -> String, msg: &str) {
+    sk_runtime::issues::report(sk_runtime::issues::Kind::Compat, key, || msg.into(), node);
     WARNED.with(|w| {
         let mut warned = w.borrow_mut();
         if !warned.contains(key) && warned.insert(key.to_string()) {
@@ -2573,6 +2574,7 @@ fn build_node<V: 'static>(
                     d.style(),
                     &extras,
                     node.computed.as_ref().and_then(|cs| cs.color),
+                    id,
                     || node_prefix(t, id),
                 );
                 apply_mask_ring(
@@ -2580,6 +2582,7 @@ fn build_node<V: 'static>(
                     &extras,
                     bg_stack.is_some(),
                     paints_children(t, node),
+                    id,
                     || node_prefix(t, id),
                 );
                 let pseudo = node
@@ -3603,6 +3606,7 @@ fn apply_self_blur(
         }
         _ => warn_compat_at(
             "filter-blur-shape",
+            Some(node_id),
             || node_prefix(t, node_id),
             "`filter: blur()` is honoured only on a LEAF box with a solid background colour \
              (v1) — gpui has no post-processing pass over an element's own painted output, so \
@@ -3621,13 +3625,14 @@ fn apply_drop_shadow(
     style: &mut gpui::StyleRefinement,
     extras: &sk_css::Extras,
     inherited_color: Option<gpui::Hsla>,
+    id: u32,
     at: impl Fn() -> String,
 ) {
     let Some(shadow) = extras.drop_shadow else {
         return;
     };
     if !sk_css::diagnostics::opaque_background(style) {
-        advise_drop_shadow_shape(at);
+        advise_drop_shadow_shape(id, at);
         return;
     }
     let color = shadow
@@ -3654,6 +3659,7 @@ fn apply_mask_ring(
     extras: &sk_css::Extras,
     painted_by_child: bool,
     has_children: bool,
+    id: u32,
     at: impl Fn() -> String,
 ) {
     if !extras.mask_ring() {
@@ -3662,6 +3668,7 @@ fn apply_mask_ring(
     if painted_by_child {
         warn_compat_at(
             "mask-ring-url",
+            Some(id),
             &at,
             "a gradient-border `mask` over a `url()` background is not applied (v1). The \
              image stack paints from a child box the ring does not reach, so the whole box \
@@ -3673,6 +3680,7 @@ fn apply_mask_ring(
     if has_children {
         warn_compat_at(
             "mask-ring-children",
+            Some(id),
             &at,
             "the children of an element with a gradient-border `mask` are not masked (v1). \
              Its background paints only in the padding and border ring, as in a browser, but \
@@ -3693,9 +3701,10 @@ fn paints_children(t: &Tree, node: &crate::tree::Node) -> bool {
     node.children.iter().any(|&c| paints(t, c))
 }
 
-fn advise_drop_shadow_shape(at: impl FnOnce() -> String) {
+fn advise_drop_shadow_shape(id: u32, at: impl FnOnce() -> String) {
     warn_compat_at(
         "filter-drop-shadow-shape",
+        Some(id),
         at,
         sk_css::diagnostics::DROP_SHADOW,
     );
@@ -4049,6 +4058,7 @@ fn advise_inline_level(
     }
     warn_compat_at(
         "display-inline-level-stretches",
+        Some(id),
         || node_prefix(t, id),
         sk_css::diagnostics::INLINE_LEVEL,
     );
@@ -4075,6 +4085,7 @@ fn advise_out_of_flow(
     if extras.fixed == Some(true) && settled(id, !fixed_lands_on_the_viewport(t, node, win)) {
         warn_compat_at(
             "position-fixed-not-portalled",
+            Some(id),
             || node_prefix(t, id),
             "`position: fixed` is laid out against a box that is NOT the viewport (v1)              — gpui/taffy have no viewport-relative position, so the element resolves              against its PARENT, and this element's parent is a different size from the              window. It is still painted in a deferred layer, so it stacks above its              siblings; portal it to the app root (Vue's `<Teleport to=\"body\">`, which              is what every overlay library already does) and the two agree exactly",
         );
@@ -4267,7 +4278,12 @@ where
     if cs.extras.pointer_events_none != Some(true) {
         if let Some(a) = cs.active.clone() {
             let zoom = cs.effective_zoom;
-            e = e.active(move |_| crate::zoom::state(&a, zoom));
+            if tree::forced(id, sk_css::Interaction::Active) {
+                use gpui::Refineable as _;
+                e.style().refine(&crate::zoom::state(&a, zoom));
+            } else {
+                e = e.active(move |_| crate::zoom::state(&a, zoom));
+            }
         }
         if let Some((anchor, style)) = cs.group_active.clone() {
             let zoom = cs.effective_zoom;
@@ -4319,6 +4335,17 @@ fn refine_drawn_states(
     if let Some(rung) = &cs.hover {
         if tree::is_hovered(id) {
             hover(rung);
+        }
+    }
+    for (state, rung) in [
+        (sk_css::Interaction::Focus, cs.focus.as_deref()),
+        (
+            sk_css::Interaction::FocusVisible,
+            cs.focus_visible.as_deref(),
+        ),
+    ] {
+        if let Some(rung) = rung.filter(|_| tree::forced(id, state)) {
+            style.refine(rung);
         }
     }
     if let Some(group) = &cs.group_focus {
@@ -5641,6 +5668,7 @@ fn build_svg<V: 'static>(
     if shadow.is_some() && paints_own_box(node) {
         warn_compat_at(
             "filter-drop-shadow-svg-box",
+            Some(id),
             || node_prefix(t, id),
             "`filter: drop-shadow()` on an inline <svg> follows its shapes, as in a browser, but \
              the svg's own CSS background and border cast no shadow (v1): they are painted by \

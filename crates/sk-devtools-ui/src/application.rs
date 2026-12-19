@@ -1072,6 +1072,8 @@ impl Inspector {
     pub fn media_rows(&self, cx: &Context<Self>) -> Vec<Div> {
         let t = self.theme;
         [
+            ("prefers-color-scheme", "light dark"),
+            ("prefers-reduced-motion", "reduce no-preference"),
             ("orientation", "landscape portrait"),
             ("prefers-contrast", "more less custom no-preference"),
             ("forced-colors", "active none"),
@@ -1102,7 +1104,7 @@ impl Inspector {
                             self.chip(
                                 v,
                                 v == selected,
-                                Action::Send(json!({"cmd":"media","feature":key,"value":v})),
+                                Action::Send(json!({"cmd":"emulate","feature":key,"value":v})),
                                 cx,
                             )
                         }),

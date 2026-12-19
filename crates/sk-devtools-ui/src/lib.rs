@@ -1,7 +1,10 @@
 mod actions;
 mod application;
+mod components;
 mod control;
+mod editing;
 mod icons;
+mod issues;
 mod memory;
 mod model;
 mod network;
@@ -50,6 +53,8 @@ const PANELS: &[&str] = &[
     "Performance",
     "Memory",
     "Application",
+    "Components",
+    "Issues",
 ];
 const SIDES: &[&str] = &["Styles", "Computed", "Box model", "Listeners"];
 const COMMANDS: &[(&str, Action)] = &[
@@ -67,6 +72,16 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Settings", Action::Settings(true)),
     ("Show internal nodes", Action::Setting(Setting::Internal)),
     ("Keep the app awake", Action::Setting(Setting::Awake)),
+    ("Undo edit", Action::Editing(editing::EditOp::Undo)),
+    (
+        "Force element state",
+        Action::Editing(editing::EditOp::Bar(false)),
+    ),
+    (
+        "Toggle classes",
+        Action::Editing(editing::EditOp::Bar(true)),
+    ),
+    ("Pinia stores", Action::Comp(components::CompOp::View(true))),
 ];
 
 fn command(name: &str) -> Option<Action> {
@@ -230,7 +245,7 @@ struct Inspector {
     window: Option<u64>,
     offline: Option<String>,
     disabled: bool,
-    errors: [Option<String>; 6],
+    errors: [Option<String>; 8],
     tools: Tools,
     panel: usize,
     side: usize,
@@ -241,6 +256,7 @@ struct Inspector {
     pin: Option<bool>,
     settings: settings::Settings,
     settings_open: bool,
+    settings_scroll: ScrollHandle,
     contrast: bool,
     focus: FocusHandle,
     menu: Option<Menu>,
@@ -248,7 +264,11 @@ struct Inspector {
     search: bool,
     field: Entity<TextInputState>,
     style_field: Entity<TextInputState>,
+    comp_field: Entity<TextInputState>,
     style_needle: String,
+    comps: components::ComponentsView,
+    issues: issues::IssuesView,
+    edit: editing::EditState,
     mouse: (f32, f32),
     anchor: (f32, f32),
     editor_focused: bool,
@@ -358,13 +378,18 @@ impl Inspector {
             pin: settings.dark,
             settings,
             settings_open: false,
+            settings_scroll: ScrollHandle::new(),
             focus,
             menu: None,
             cursor: 0,
             search: false,
             field: cx.new(|cx| TextInputState::new(w, cx)),
             style_field: cx.new(|cx| TextInputState::new(w, cx)),
+            comp_field: cx.new(|cx| TextInputState::new(w, cx)),
             style_needle: String::new(),
+            comps: Default::default(),
+            issues: Default::default(),
+            edit: Default::default(),
             mouse: (0., 0.),
             anchor: (8., 72.),
             editor_focused: false,

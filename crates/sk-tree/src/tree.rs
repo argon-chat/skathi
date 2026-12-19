@@ -461,11 +461,26 @@ pub fn read_tree<R>(f: impl FnOnce(&Tree) -> R) -> R {
 fn warn_css(msg: &str) {
     // Normalised before the dedupe, so two spellings of one message are one line.
     let msg = crate::log::one_line(msg);
+    report_css(&msg, None);
     let fresh = CSS_WARNED.with(|w| w.borrow_mut().insert(msg.clone()));
     if fresh {
         eprintln!("{msg}");
         crate::log::record("css", msg);
     }
+}
+
+/// The key drops the `[css]` tag, so a rule's advisory is one finding wherever it was said.
+fn report_css(msg: &str, node: Option<u32>) {
+    let text = msg
+        .strip_prefix("[css] ")
+        .or_else(|| msg.strip_prefix("[css transition] "))
+        .unwrap_or(msg);
+    sk_runtime::issues::report(
+        sk_runtime::issues::Kind::Css,
+        text,
+        || text.to_owned(),
+        node,
+    );
 }
 
 pub(crate) fn set_dispatcher(f: u64) {
@@ -933,6 +948,32 @@ impl Tree {
         }
     }
 
+    /// Takes `id` out of the document without freeing it, answering where it was as
+    /// `(parent, next sibling or 0)`: the inspector's delete, which its undo puts back.
+    pub(crate) fn unlink(&mut self, id: u32) -> Option<(u32, u32)> {
+        let parent = self.node(id)?.parent;
+        if parent == 0 || id == self.root {
+            return None;
+        }
+        let anchor = {
+            let siblings = &self.node(parent)?.children;
+            let at = siblings.iter().position(|&c| c == id)?;
+            siblings.get(at + 1).copied().unwrap_or(0)
+        };
+        crate::validation::subtree_changed(self, id, parent);
+        let element = self.node(id).is_some_and(|node| node.kind == Kind::Element);
+        let was_bare = self.bare_if_asked(parent);
+        let at = self.detach(id);
+        self.record(Change::Removed { id, parent });
+        self.child_list_changed(parent, at, false, was_bare);
+        if element {
+            self.sibling_values_changed(parent);
+        }
+        self.dirty = true;
+        self.touch_mutated(parent, true);
+        Some((parent, anchor))
+    }
+
     fn element_children(&self, parent: u32) -> impl Iterator<Item = u32> + '_ {
         self.node(parent)
             .into_iter()
@@ -1227,6 +1268,34 @@ impl Tree {
             self.mark_own_inputs(id, reach);
             self.touch_mutated(id, false);
         }
+    }
+
+    /// The inspector forced or released the states in `moved` (bits of `Interaction`) on `id`.
+    pub(crate) fn forced_changed(&mut self, id: u32, moved: u8) {
+        use sk_css::Interaction as I;
+        let has = |state: I| moved & (1 << state as u8) != 0;
+        if has(I::Hover) {
+            self.touch_hover_styled(id);
+        }
+        if has(I::Focus) || has(I::FocusVisible) || has(I::FocusWithin) {
+            self.touch_focus_watchers(id, id);
+        }
+        if has(I::Active) {
+            self.mark_custom_path(id, 0, I::Active);
+        }
+        for (state, name) in [(I::Checked, ":checked"), (I::Disabled, "disabled")] {
+            if has(state) {
+                self.mark_custom_watchers(id, state);
+                let reach = reach_of([(name, NameKind::Attr), ("checked", NameKind::Attr)]);
+                self.mark_own_inputs(id, reach);
+                if state == I::Disabled {
+                    self.mark_restyle_subtree(id);
+                }
+            }
+        }
+        self.dirty = true;
+        self.touch(id);
+        self.touch_mutated(id, false);
     }
 
     pub fn prop<'a>(&'a self, id: u32, name: &str) -> Option<&'a str> {
@@ -1909,6 +1978,7 @@ impl Tree {
         diagnostics: &mut Vec<String>,
     ) -> (sk_css::ComputedStates, sk_css::InheritedRadii) {
         let n = self.node(id).expect("cascade_one on a live node");
+        let reported = diagnostics.len();
         CASCADE_SUBJECT.with(|c| c.set(id));
         let (mut states, reads_viewport) = sk_css::container::noting_viewport_fallback(|| {
             sk_css::container::with_chain(chain, || {
@@ -1926,6 +1996,11 @@ impl Tree {
             })
         });
         CASCADE_SUBJECT.with(|c| c.set(0));
+        if sk_runtime::issues::enabled() {
+            for d in &diagnostics[reported..] {
+                report_css(&crate::log::one_line(d), Some(id));
+            }
+        }
         crate::containers::note_percentage_style(self, id, states.percentage_sizing);
         crate::containers::note_viewport_reader(id, reads_viewport);
         // `None` = nothing declared, so inherit; an explicit `pointer-events: auto` opts a
@@ -2828,6 +2903,64 @@ thread_local! {
     /// stationary pointer re-fold the target: an edge cannot answer "what state am I in now?".
     static HOVERED: RefCell<std::collections::HashSet<u32>> =
         RefCell::new(std::collections::HashSet::new());
+    /// States the inspector forces on, by node, as `1 << Interaction`.
+    static FORCED: RefCell<HashMap<u32, u8>> = RefCell::new(HashMap::new());
+    static ANY_FORCED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The inspector holds `state` on for `id`, as if the pointer, focus or control put it there.
+pub(crate) fn forced(id: u32, state: sk_css::Interaction) -> bool {
+    ANY_FORCED.with(Cell::get) && forced_bits(id) & (1 << state as u8) != 0
+}
+
+pub(crate) fn forced_bits(id: u32) -> u8 {
+    FORCED.with(|f| f.borrow().get(&id).copied().unwrap_or(0))
+}
+
+/// Replaces the forced states of `id`; returns the bits that moved.
+pub(crate) fn set_forced(id: u32, bits: u8) -> u8 {
+    let old = FORCED.with(|f| {
+        let mut f = f.borrow_mut();
+        let old = if bits == 0 {
+            f.remove(&id)
+        } else {
+            f.insert(id, bits)
+        };
+        ANY_FORCED.with(|a| a.set(!f.is_empty()));
+        old.unwrap_or(0)
+    });
+    old ^ bits
+}
+
+pub(crate) fn forced_nodes() -> Vec<u32> {
+    FORCED.with(|f| f.borrow().keys().copied().collect())
+}
+
+/// The states with the forced rungs folded into the base, for what the inspector reads back.
+pub(crate) fn with_forced_rungs(
+    id: u32,
+    cs: &sk_css::ComputedStates,
+) -> Option<sk_css::ComputedStates> {
+    use gpui::Refineable as _;
+    use sk_css::Interaction as I;
+    if !ANY_FORCED.with(Cell::get) || forced_bits(id) == 0 {
+        return None;
+    }
+    let mut base = (*cs.base).clone();
+    for (state, rung) in [
+        (I::FocusWithin, cs.focus_within.as_deref()),
+        (I::Hover, cs.hover.as_deref()),
+        (I::Focus, cs.focus.as_deref()),
+        (I::FocusVisible, cs.focus_visible.as_deref()),
+        (I::Active, cs.active.as_deref()),
+    ] {
+        if let Some(rung) = rung.filter(|_| forced(id, state)) {
+            base.refine(rung);
+        }
+    }
+    let mut out = cs.clone();
+    out.base = base.into();
+    Some(out)
 }
 
 /// `id` joined (`true`) or left the hover path (topmost element under the pointer and its
@@ -2856,7 +2989,7 @@ pub fn note_hover(id: u32, hovered: bool) {
 
 /// `:hover` as of the last frame's resolution ([`note_hover`]).
 pub fn is_hovered(id: u32) -> bool {
-    HOVERED.with(|h| h.borrow().contains(&id))
+    HOVERED.with(|h| h.borrow().contains(&id)) || forced(id, sk_css::Interaction::Hover)
 }
 
 /// The style in effect for `id` this frame (`getComputedStyle`). A pressed element reports its
@@ -2894,17 +3027,28 @@ pub(crate) fn layout_style(
             None => live.to_mut().refine(&rung),
         }
     }
+    for (state, rung) in [
+        (sk_css::Interaction::Focus, cs.focus.as_deref()),
+        (
+            sk_css::Interaction::FocusVisible,
+            cs.focus_visible.as_deref(),
+        ),
+        (sk_css::Interaction::Active, cs.active.as_deref()),
+    ] {
+        if let Some(rung) = rung.filter(|_| forced(id, state)) {
+            live.to_mut().refine(rung);
+        }
+    }
     live
 }
 
 fn fold_hover_target(id: u32, cs: &sk_css::ComputedStates) -> Option<gpui::StyleRefinement> {
     HOVERED.with(|h| {
         let h = h.borrow();
-        let own = h.contains(&id);
-        let group = cs
-            .group_hover
-            .as_ref()
-            .is_some_and(|(key, _)| h.contains(&(*key as u32)));
+        let own = h.contains(&id) || forced(id, sk_css::Interaction::Hover);
+        let group = cs.group_hover.as_ref().is_some_and(|(key, _)| {
+            h.contains(&(*key as u32)) || forced(*key as u32, sk_css::Interaction::Hover)
+        });
         cs.hovered(own, group)
     })
 }
@@ -3844,9 +3988,13 @@ impl<'t> sk_css::MatchDom for NodeRef<'t> {
         if !watched {
             self.note_read("disabled", NameKind::Attr);
         }
-        crate::render::actually_disabled(self.tree, self.id)
+        forced(self.id, sk_css::Interaction::Disabled)
+            || crate::render::actually_disabled(self.tree, self.id)
     }
     fn watched_attr(&self, name: &str) -> Option<&str> {
+        if matches!(name, ":checked" | "checked") && forced(self.id, sk_css::Interaction::Checked) {
+            return Some("");
+        }
         self.tree.prop(self.id, name)
     }
     fn generated_interaction(&self, state: sk_css::Interaction) -> bool {
@@ -3977,6 +4125,9 @@ impl<'t> sk_css::MatchDom for NodeRef<'t> {
             .then_some("");
         }
         self.note_read(name, NameKind::Attr);
+        if matches!(name, ":checked" | "checked") && forced(self.id, sk_css::Interaction::Checked) {
+            return Some("");
+        }
         // `class` rides its own channel (`set_class`), not the property map.
         if name == "class" {
             let raw = self.node().class_attr.as_str();

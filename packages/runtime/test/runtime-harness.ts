@@ -739,6 +739,7 @@ export function createRuntime(
     "__sk_perf_advise",
     "__sk_perf_frame",
     "__sk_perf_visible",
+    "__sk_vue_hook",
     "__sk_toggle_begin",
     "__sk_toggle_end",
     "__sk_color_picker",
@@ -953,6 +954,14 @@ export function createRuntime(
           return host.perf.visible(id);
         }
       : undefined,
+    (listener: ((event: string, ...payload: unknown[]) => void) | null) => ({
+      enabled: true,
+      appRecords: [],
+      on() {},
+      once() {},
+      off() {},
+      emit: (event: string, ...payload: unknown[]) => listener?.(event, ...payload),
+    }),
     () => -1,
     () => false,
     (id: number) => {

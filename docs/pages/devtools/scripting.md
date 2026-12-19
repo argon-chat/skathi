@@ -3,7 +3,7 @@ title: Scripting the app from outside
 label: Scripting and agents
 description: Drive a running app from the command line with sk ctl, the protocol the inspector itself uses. Read the tree, click, type, evaluate, record frames and take screenshots from scripts, tests and coding agents.
 section: Devtools
-order: 6
+order: 8
 ---
 
 Everything the inspector shows, it gets over a small local protocol, and the CLI speaks it too. `sk ctl` sends one command to a running app and prints the reply as JSON. That makes the inspector's whole view of your app available to a shell script, a CI job, or a coding agent that cannot see the screen.
@@ -52,18 +52,20 @@ bunx sk ctl net                            # the requests, as in the Network tab
 
 ## What it can do
 
-| Area        | Commands                                                                                         |
-| ----------- | ------------------------------------------------------------------------------------------------ |
-| Elements    | `tree`, `query`, `text`, `styles`, `rules`, `highlight`, `pick`                                  |
-| Input       | `click`, `focus`, `type`, `ime`, `key`, `mouse`, `pen`, `touch`, `scroll`, `wheel`               |
-| JavaScript  | `eval`, `logs`                                                                                   |
-| Network     | `net`, `net_detail`, `net_cache`                                                                 |
-| Storage     | `storage`, `indexeddb`                                                                           |
-| Performance | `perf`, `trace` (record and inspect frames)                                                      |
-| Memory      | `mem`, `allocations`                                                                             |
-| Windows     | `windows`, `screenshot`, `raise`                                                                 |
-| Effects     | `effects` (list, read, set and reset an element's effect)                                        |
-| Other       | `ping`, `dialog` (answer file dialogs and prompts in tests), `permissions` (read and reset them) |
+| Area        | Commands                                                                                             |
+| ----------- | ---------------------------------------------------------------------------------------------------- |
+| Elements    | `tree`, `query`, `text`, `styles`, `rules`, `highlight`, `pick`, `dom-edit`, `force-state`, `issues` |
+| Components  | `components` (the Vue or Svelte tree, values, Pinia stores and edits)                                |
+| Input       | `click`, `focus`, `type`, `ime`, `key`, `mouse`, `pen`, `touch`, `scroll`, `wheel`                   |
+| JavaScript  | `eval`, `logs`                                                                                       |
+| Network     | `net`, `net_detail`, `net_cache`                                                                     |
+| Storage     | `storage`, `indexeddb`                                                                               |
+| Performance | `perf`, `trace` (record and inspect frames)                                                          |
+| Memory      | `mem`, `allocations`                                                                                 |
+| Windows     | `windows`, `screenshot`, `raise`                                                                     |
+| Effects     | `effects` (list, read, set and reset an element's effect)                                            |
+| Emulation   | `emulate` (window size, CPU throttling, media features), `media`                                     |
+| Other       | `ping`, `dialog` (answer file dialogs and prompts in tests), `permissions` (read and reset them)     |
 
 Run the script with `--help` for every command and its options.
 

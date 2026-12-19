@@ -183,6 +183,8 @@ struct Overrides {
     inverted: Option<bool>,
     landscape: Option<bool>,
     scripting: Option<bool>,
+    dark: Option<bool>,
+    reduce_motion: Option<bool>,
 }
 #[cfg(sk_devtools)]
 thread_local! {
@@ -211,6 +213,8 @@ pub fn command(
         "forced-colors" => settings.forced = binary("active", "none")?,
         "inverted-colors" => settings.inverted = binary("inverted", "none")?,
         "scripting" => settings.scripting = binary("enabled", "none")?,
+        "prefers-color-scheme" => settings.dark = binary("dark", "light")?,
+        "prefers-reduced-motion" => settings.reduce_motion = binary("reduce", "no-preference")?,
         "prefers-contrast" => {
             settings.contrast = if value == "system" {
                 None
@@ -226,6 +230,46 @@ pub fn command(
     OVERRIDE.set(settings);
     sk_runtime::frames::wake();
     Ok(true)
+}
+
+/// `prefers-color-scheme` and `prefers-reduced-motion` as the window reports them, overridden.
+pub fn scheme(dark: bool, reduce_motion: bool) -> (bool, bool) {
+    #[cfg(sk_devtools)]
+    {
+        let values = OVERRIDE.get();
+        (
+            values.dark.unwrap_or(dark),
+            values.reduce_motion.unwrap_or(reduce_motion),
+        )
+    }
+    #[cfg(not(sk_devtools))]
+    (dark, reduce_motion)
+}
+
+/// The overridden features with their keywords.
+#[cfg(sk_devtools)]
+pub fn overrides() -> Vec<(&'static str, String)> {
+    let v = OVERRIDE.get();
+    let pick =
+        |on: Option<bool>, yes: &str, no: &str| on.map(|on| if on { yes } else { no }.to_owned());
+    [
+        ("orientation", pick(v.landscape, "landscape", "portrait")),
+        ("forced-colors", pick(v.forced, "active", "none")),
+        ("inverted-colors", pick(v.inverted, "inverted", "none")),
+        ("scripting", pick(v.scripting, "enabled", "none")),
+        ("prefers-color-scheme", pick(v.dark, "dark", "light")),
+        (
+            "prefers-reduced-motion",
+            pick(v.reduce_motion, "reduce", "no-preference"),
+        ),
+        (
+            "prefers-contrast",
+            v.contrast.map(|c| c.as_str().to_owned()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name, value?)))
+    .collect()
 }
 
 #[cfg(test)]

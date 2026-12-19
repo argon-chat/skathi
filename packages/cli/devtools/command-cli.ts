@@ -827,6 +827,88 @@ export const cli = {
     ],
     cli: (rest) => compact({ on: rest[0] === "on" ? true : rest[0] === "off" ? false : undefined }),
   },
+  components: {
+    description:
+      "The Vue or Svelte component tree with each component's root elements. `detail` reads one " +
+      "component's props, state, computed values, Pinia stores and emitted events; `edit` sets a " +
+      "value in its props, setup state or data; `stores` lists the Pinia stores with state and " +
+      "getters; `store-edit` sets a store's state; `owner` names the component rendering an element.",
+    usage: [
+      "  components [tree]                   the component tree",
+      "  components detail --component N     one component's values",
+      "  components edit --component N --section props --path label --value '\"Pears\"'",
+      "  components stores                   the Pinia stores",
+      "  components store-edit --store cart --path items --value 7",
+      "  components owner --node N           the component rendering an element",
+    ],
+    cli: (rest, flags) =>
+      compact({
+        op: rest[0] || "tree",
+        component: num(flags.component),
+        store: stringFlag(flags.store),
+        section: stringFlag(flags.section),
+        path: stringFlag(flags.path),
+        value: stringFlag(flags.value),
+        node: num(flags.node),
+      }),
+  },
+  issues: {
+    description:
+      "Unsupported or ignored CSS (from the compiler and the host), host advisories and " +
+      "deprecations, each once, with its file:line, the elements it hits and its sk-check page.",
+    usage: ["  issues                             the app's findings"],
+    cli: () => ({}),
+  },
+  "dom-edit": {
+    description:
+      "Edit the live tree, not the source: set, remove or rename an attribute, set text or the class " +
+      "list, delete, duplicate or replace an element's HTML; or read its outerHTML or a unique " +
+      "selector. Each edit answers the request that undoes it.",
+    usage: [
+      "  dom-edit attr --node N --name data-x --value on",
+      "  dom-edit remove-attr --node N --name data-x",
+      "  dom-edit html --node N --value '<b>hi</b>'",
+      "  dom-edit outer-html --node N",
+    ],
+    cli: (rest, flags) => {
+      if (!rest[0]) die("dom-edit needs an op, e.g. attr or outer-html");
+      return compact({
+        op: rest[0],
+        node: num(flags.node),
+        name: stringFlag(flags.name),
+        to: stringFlag(flags.to),
+        value: stringFlag(flags.value),
+      });
+    },
+  },
+  "force-state": {
+    description:
+      "Hold :hover, :active, :focus, :focus-visible, :focus-within, :checked or :disabled on an " +
+      "element as if the user caused it, until cleared or the connection closes.",
+    usage: ["  force-state --node N hover,active   force states", "  force-state --node N                clear them"],
+    cli: (rest, flags) => compact({ node: num(flags.node), states: rest[0] ?? "" }),
+  },
+  emulate: {
+    description:
+      "While this connection lasts: a window size, a slower main thread (CPU throttling) and media " +
+      "features such as prefers-color-scheme and prefers-reduced-motion. All of it is undone when " +
+      "the connection closes, or with --reset.",
+    usage: [
+      "  emulate --width 390 --height 844    resize the content",
+      "  emulate --cpu 4                     main-thread work 4x slower",
+      "  emulate --feature prefers-color-scheme --value dark",
+      "  emulate --reset                     undo all of it",
+    ],
+    cli: (_rest, flags) =>
+      compact({
+        width: num(flags.width),
+        height: num(flags.height),
+        cpu: num(flags.cpu),
+        feature: stringFlag(flags.feature),
+        value: stringFlag(flags.value),
+        reset: flags.reset === true ? true : undefined,
+      }),
+  },
 } satisfies Record<string, Cli>;
 
 export interface McpTool {

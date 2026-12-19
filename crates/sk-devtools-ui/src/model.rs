@@ -119,6 +119,8 @@ impl Inspector {
             "theme": if self.theme.dark{"dark"}else{"light"}, "timing": (self.hooks.timing)(),
             "frame": self.frames, "offline": self.offline, "disabled": self.disabled,
             "errors": self.errors, "rules": self.rules, "styles": self.styles,
+            "components": self.components_state(), "issues": self.issues_state(),
+            "edit": self.edit_state(), "emulation": self.tools.get("emulate"),
             "settings": {
                 "open": self.settings_open, "internal": self.settings.internal,
                 "awake": self.settings.awake, "awakeHolds": self.tools.get("awake")["holds"],
@@ -188,7 +190,7 @@ impl Inspector {
             self.tree_scroll.scroll_to_item(i)
         }
     }
-    fn details(&self) {
+    pub fn details(&self) {
         if let Some(node) = self.style_node() {
             for cmd in ["styles", "rules"] {
                 self.client
@@ -283,6 +285,11 @@ impl Inspector {
                     if self.window.is_some() {
                         self.client.request(json!({"cmd":"windows","window":self.window,"inspectorPid":std::process::id()}))
                     }
+                    self.comps = Default::default();
+                    self.issues = Default::default();
+                    self.edit.forced.clear();
+                    self.edit.undo.clear();
+                    self.issues_refresh();
                 }
             }
             Event::Offline { disabled, reason } => {
@@ -293,6 +300,17 @@ impl Inspector {
             }
             Event::Push(data) => {
                 let stream = data["event"].as_str().unwrap_or_default().to_owned();
+                if stream == "components" {
+                    if self.panel == crate::components::COMPONENTS {
+                        self.components_refresh();
+                    }
+                    return;
+                }
+                if stream == "issues" {
+                    self.issues_refresh();
+                    cx.notify();
+                    return;
+                }
                 if stream == "pick" {
                     if data["selected"] == true {
                         if let Some(window) = data["window"].as_u64() {
@@ -339,6 +357,17 @@ impl Inspector {
                     return;
                 }
                 if cmd == "complete" && request["node"].as_u64() != self.selected.map(u64::from) {
+                    return;
+                }
+                if cmd == "dom-edit" {
+                    match &result {
+                        Ok(data) => {
+                            self.errors[0] = None;
+                            self.dom_edit_reply(&request, data, cx)
+                        }
+                        Err(e) => self.errors[0] = Some(sentence(&e.message)),
+                    }
+                    cx.notify();
                     return;
                 }
                 if self.tool_reply(&request, &result) {
@@ -514,17 +543,22 @@ impl Inspector {
     }
 }
 
-pub fn active(rule: &sk_devtools_proto::reply::Rule, styles: Option<&Styles>) -> bool {
+pub fn active(
+    rule: &sk_devtools_proto::reply::Rule,
+    styles: Option<&Styles>,
+    forced: &[String],
+) -> bool {
     rule.state == "base"
         || (rule.state == "hover" && !rule.ancestor_state && styles.is_some_and(|s| s.hovered))
+        || (!rule.ancestor_state && forced.contains(&rule.state))
 }
 
-pub fn winners(rules: &Rules, styles: Option<&Styles>) -> HashSet<(u32, usize)> {
+pub fn winners(rules: &Rules, styles: Option<&Styles>, forced: &[String]) -> HashSet<(u32, usize)> {
     let mut slots = BTreeMap::new();
     for (order, pseudo, layer, decls) in rules
         .rules
         .iter()
-        .filter(|r| active(r, styles))
+        .filter(|r| active(r, styles, forced))
         .map(|r| {
             (
                 r.order,

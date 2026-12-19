@@ -34,15 +34,16 @@ export function openDevtools(): void {
 
 The inspector attaches to the app that opened it. Press **Ctrl+Shift+P** to open the command palette. Type part of a command or panel name and press Enter. Try `theme` to choose **Light theme**, **Dark theme** or **System theme**. The last follows the operating system.
 
-| Key              | Action                                                                                  |
-| ---------------- | --------------------------------------------------------------------------------------- |
-| Ctrl+Shift+C     | Pick an element in the app                                                              |
-| Ctrl+&#96;       | Toggle the console drawer                                                               |
-| Ctrl+Shift+P     | Open the command palette                                                                |
-| Ctrl+1 to Ctrl+6 | Switch to Elements, Console, Network, Performance, Memory or Application, in that order |
-| Ctrl+L           | Clear the console                                                                       |
-| Ctrl+F           | Find in Elements, Console or Network                                                    |
-| Esc              | Close the innermost open menu, completion list, search or detail view, or cancel a pick |
+| Key              | Action                                                                                                      |
+| ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| Ctrl+Shift+C     | Pick an element in the app                                                                                  |
+| Ctrl+&#96;       | Toggle the console drawer                                                                                   |
+| Ctrl+Shift+P     | Open the command palette                                                                                    |
+| Ctrl+1 to Ctrl+8 | Switch to Elements, Console, Network, Performance, Memory, Application, Components or Issues, in that order |
+| Ctrl+Z           | Undo the last change to the tree in Elements                                                                |
+| Ctrl+L           | Clear the console                                                                                           |
+| Ctrl+F           | Find in Elements, Console or Network                                                                        |
+| Esc              | Close the innermost open menu, completion list, search or detail view, or cancel a pick                     |
 
 On macOS, Cmd works wherever Ctrl is listed.
 
@@ -53,7 +54,19 @@ On macOS, Cmd works wherever Ctrl is listed.
 - [Network and storage](/devtools/network-and-storage/) follows a request from **Network** to the data the app saved under **Application**.
 - [Performance and memory](/devtools/performance/) walks through a frame recording and a snapshot of live allocations.
 - [Effects](/devtools/effects/) shows how to try a different `--shading` value on an element.
+- [Components](/devtools/components/) reads and changes a Vue or Svelte component's props, state and Pinia stores.
+- [Issues](/devtools/issues/) lists the CSS the renderer ignores and the host's advisories, and leads to the element each one is about.
 - [Scripting the app](/devtools/scripting/) covers the same local connection from a script or test.
+
+## Emulate a device or a preference
+
+Open **Settings** (the gear in the title bar) and scroll to **Emulation** to see the app the way another machine would:
+
+- `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-contrast` and the other media features reach the app's stylesheets and `matchMedia`, with its `change` events.
+- **Window size** resizes the app's content to a phone, tablet or desktop size, or one you type.
+- **CPU throttling** makes the app's script and frame work take 2, 4 or 6 times as long, to find what drops frames on a slower machine.
+
+The device pixel ratio follows the display the window is on; Skathi cannot draw at another one. Every emulation ends when the inspector closes, and the app goes back to its own window size and media features.
 
 ## More than one app or window
 

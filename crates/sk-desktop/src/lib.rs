@@ -333,11 +333,23 @@ fn log_now(kind: &'static str, text: String) {
 }
 
 pub fn advise(msg: &str) {
+    sk_runtime::issues::report(
+        sk_runtime::issues::Kind::Compat,
+        msg,
+        || msg.to_owned(),
+        None,
+    );
     eprintln!("[skathi compat] {msg}");
     log_now("advisory", format!("[skathi compat] {msg}"));
 }
 
 pub(crate) fn advise_later(msg: &str) {
+    sk_runtime::issues::report(
+        sk_runtime::issues::Kind::Compat,
+        msg,
+        || msg.to_owned(),
+        None,
+    );
     eprintln!("[skathi compat] {msg}");
     log_later("advisory", format!("[skathi compat] {msg}"));
 }

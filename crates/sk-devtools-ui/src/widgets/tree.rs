@@ -139,17 +139,59 @@ fn tree_view(v: &Inspector, cx: &Context<Inspector>) -> Div {
                 r.child(div().ml_1().truncate().text_color(t.subtle).child(c))
             })
             .when_some(quoted, |r, q| {
+                let text = n.text.clone();
                 r.child(
                     row()
                         .ml_1()
                         .min_w_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                                if e.click_count == 2 {
+                                    v.select(id);
+                                    v.act(
+                                        Action::Prompt(
+                                            "Edit text",
+                                            editing::dom_edit("text", id),
+                                            text.clone(),
+                                        ),
+                                        w,
+                                        cx,
+                                    )
+                                }
+                            }),
+                        )
                         .child(div().text_color(t.subtle).child("\""))
                         .child(div().truncate().text_color(t.text).child(q))
                         .child(div().text_color(t.subtle).child("\"")),
                 )
             })
+            .when(v.edit.forced.contains_key(&id), |r| {
+                r.child(
+                    div()
+                        .absolute()
+                        .left(px(1.))
+                        .size(px(5.))
+                        .rounded(px(3.))
+                        .bg(t.accent),
+                )
+            })
             .when(n.kind == "element", |r| {
-                r.child(div().ml_1().text_color(t.tag).child(format!("<{}", n.tag)))
+                r.child(
+                    div()
+                        .ml_1()
+                        .text_color(t.tag)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                                if e.click_count == 2 {
+                                    v.select(id);
+                                    v.act(Action::Editing(editing::EditOp::Html(id)), w, cx)
+                                }
+                            }),
+                        )
+                        .child(format!("<{}", n.tag)),
+                )
             })
             .children(
                 n.props
@@ -158,13 +200,57 @@ fn tree_view(v: &Inspector, cx: &Context<Inspector>) -> Div {
                     .map(|(k, v)| (k.as_str(), v.clone()))
                     .chain((!n.classes.is_empty()).then(|| ("class", n.classes.join(" "))))
                     .map(|(name, value)| {
+                        let (rename, edit) = (name.to_owned(), name.to_owned());
+                        let current = value.clone();
                         row()
                             .ml(px(7.))
-                            .child(div().text_color(t.attr).child(name.to_owned()))
+                            .child(
+                                div()
+                                    .text_color(t.attr)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                                            if e.click_count == 2 {
+                                                let mut req = editing::dom_edit("rename-attr", id);
+                                                req["name"] = rename.clone().into();
+                                                v.select(id);
+                                                v.act(
+                                                    Action::Prompt(
+                                                        "Rename attribute · empty removes it",
+                                                        req,
+                                                        rename.clone(),
+                                                    ),
+                                                    w,
+                                                    cx,
+                                                )
+                                            }
+                                        }),
+                                    )
+                                    .child(name.to_owned()),
+                            )
                             .child(div().text_color(t.subtle).child("=\""))
                             .child(
                                 div()
                                     .text_color(t.value)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                                            if e.click_count == 2 {
+                                                let mut req = editing::dom_edit("attr", id);
+                                                req["name"] = edit.clone().into();
+                                                v.select(id);
+                                                v.act(
+                                                    Action::Prompt(
+                                                        "Edit attribute value",
+                                                        req,
+                                                        current.clone(),
+                                                    ),
+                                                    w,
+                                                    cx,
+                                                )
+                                            }
+                                        }),
+                                    )
                                     .child(value.replace('"', "&quot;")),
                             )
                             .child(div().text_color(t.subtle).child("\""))
@@ -174,13 +260,40 @@ fn tree_view(v: &Inspector, cx: &Context<Inspector>) -> Div {
                 r.child(div().text_color(t.tag).child(">"))
             })
             .when_some(inline, |r, text| {
-                r.child(div().truncate().text_color(t.text).child(text))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(t.tag)
-                            .child(format!("</{}>", n.tag)),
-                    )
+                let child = if n.text.is_empty() {
+                    shown(n, all).next().map_or(id, |c| c.id)
+                } else {
+                    id
+                };
+                let current = text.clone();
+                r.child(
+                    div()
+                        .truncate()
+                        .text_color(t.text)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                                if e.click_count == 2 {
+                                    v.act(
+                                        Action::Prompt(
+                                            "Edit text",
+                                            editing::dom_edit("text", child),
+                                            current.clone(),
+                                        ),
+                                        w,
+                                        cx,
+                                    )
+                                }
+                            }),
+                        )
+                        .child(text),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(t.tag)
+                        .child(format!("</{}>", n.tag)),
+                )
             })
             .when_some(n.truncated, |r, count| {
                 r.child(

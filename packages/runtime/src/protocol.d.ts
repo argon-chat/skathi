@@ -397,6 +397,17 @@ declare function __sk_perf_advise(code: string, key: string, message: string): b
 declare function __sk_perf_frame(): number;
 /** `"<elements>,<in view>"`: the element descendants of `id` and how many of them the last frame painted inside the nearest scroll container; `""` outside one or before a paint. */
 declare function __sk_perf_visible(id: SkNodeId): string;
+/** A listener for the events Vue's dev build reports to its devtools hook. */
+type VueListener = (event: string, ...payload: unknown[]) => void;
+/** Vue's devtools hook: the host keeps the mounted apps for the inspector and passes every event to `listener`. */
+declare function __sk_vue_hook(listener: VueListener | null): {
+  enabled: boolean;
+  appRecords: never[];
+  on(): void;
+  once(): void;
+  off(): void;
+  emit(event: string, ...payload: unknown[]): void;
+};
 
 /** Optional recording controls, absent without devtools. A nonzero token must be ended in finally. */
 declare var __sk_trace_callback_begin: ((callback: unknown) => number) | undefined;

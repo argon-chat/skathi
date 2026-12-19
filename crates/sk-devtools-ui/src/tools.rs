@@ -197,6 +197,8 @@ impl Inspector {
                     self.send_tool(json!({"cmd":cmd,"op":"list"}))
                 }
             }
+            crate::components::COMPONENTS => self.components_refresh(),
+            crate::issues::ISSUES => self.issues_refresh(),
             _ => {}
         }
     }
@@ -284,11 +286,38 @@ impl Inspector {
                 return true;
             }
             Err(e) => {
+                if cmd == "components" && matches!(op, "tree" | "") {
+                    self.comps.waiting = false;
+                }
+                if cmd == "issues" {
+                    self.issues.waiting = false;
+                }
                 self.errors[panel] = Some(sentence(&e.message));
                 return true;
             }
             Ok(v) => v.clone(),
         };
+        match cmd {
+            "components" => {
+                self.components_reply(req, data);
+                return true;
+            }
+            "issues" => {
+                self.issues_reply(data);
+                return true;
+            }
+            "force-state" => {
+                self.forced_reply(&data);
+                return true;
+            }
+            "emulate" => {
+                self.tools.media =
+                    serde_json::from_value(data["media"].clone()).unwrap_or_default();
+                self.tools.data.insert("emulate".into(), data);
+                return true;
+            }
+            _ => {}
+        }
         let mut key = cmd;
         match (cmd, op) {
             ("storage", "set" | "remove" | "clear") => {
@@ -464,7 +493,10 @@ pub fn owner(req: &Value) -> Option<usize> {
         "trace" => 3,
         "mem" | "allocations" => 4,
         "storage" | "indexeddb" | "screenshot" | "permissions" | "power" | "dialog"
-        | "isolates" | "media" | "effects" | "shaders" | "idb-edit" => 5,
+        | "isolates" | "media" | "effects" | "shaders" | "idb-edit" | "emulate" => 5,
+        "dom-edit" | "force-state" => 0,
+        "components" => crate::components::COMPONENTS,
+        "issues" => crate::issues::ISSUES,
         _ => return None,
     })
 }

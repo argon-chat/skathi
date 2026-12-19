@@ -8,6 +8,9 @@ pub use crate::dom::computed_entries;
 pub use crate::drag_source::{arm_document_drag, document_drag_offer, finish_document_drag};
 pub use crate::touch::stamp_touch;
 
+#[path = "devtools_edit.rs"]
+pub mod edit;
+
 use gpui::{App, Window};
 
 use crate::tree::{self, Kind, NodeRef, Tree};
@@ -694,6 +697,15 @@ pub fn disabled(id: u32, order: u32, index: usize) -> bool {
             .get(&id)
             .is_some_and(|items| items.contains(&(order, index)))
     })
+}
+
+/// The JS object of node `id`, or `null`.
+///
+/// # Safety
+/// `g` is the live context of this thread's runtime.
+pub unsafe fn mirror(g: *mut std::ffi::c_void, id: u32) -> u64 {
+    // SAFETY: the caller's contract; the lookup checks its owning context.
+    unsafe { crate::native_dom::node_by_id(g, id) }
 }
 
 pub fn install_lookup(rt: &sk_runtime::JsRuntime) {

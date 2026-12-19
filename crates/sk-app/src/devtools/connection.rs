@@ -231,6 +231,8 @@ const WANT_NET: u32 = 8;
 const WANT_STATUS: u32 = 16;
 const WANT_PICK: u32 = 32;
 const WANT_WINDOWS: u32 = 64;
+const WANT_ISSUES: u32 = 128;
+const WANT_COMPONENTS: u32 = 256;
 
 struct Sub {
     id: u64,
@@ -238,6 +240,7 @@ struct Sub {
     tree: super::diff::Subscription,
     windows: String,
     status: Option<String>,
+    issues: Option<u64>,
     /// The log sequence this socket has been sent up to.
     cursor: u64,
     want: u32,
@@ -266,6 +269,8 @@ fn subscribe(
             Some("windows") => WANT_WINDOWS,
             Some("status") => WANT_STATUS,
             Some("tree") => WANT_TREE,
+            Some("issues") => WANT_ISSUES,
+            Some("components") => WANT_COMPONENTS,
             _ => return Err(format!("unknown stream {}", name.to_json())),
         };
     }
@@ -289,6 +294,7 @@ fn subscribe(
             tree: super::diff::Subscription::new(req.get("depth").and_then(Json::as_f64)),
             windows: String::new(),
             status: None,
+            issues: None,
         });
     }
     drop(subs);
@@ -334,6 +340,11 @@ pub(super) fn windows(host: &mut super::Host<'_>) {
 }
 
 static SUBS: Mutex<Vec<Sub>> = Mutex::new(Vec::new());
+
+pub(super) fn wants_components() -> bool {
+    SUBS.lock()
+        .is_ok_and(|subs| subs.iter().any(|s| s.want & WANT_COMPONENTS != 0))
+}
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn session_matches(enabled: bool, requested: u64, current: u64) -> bool {
@@ -360,6 +371,7 @@ pub fn close_all() {
 thread_local! {
     static LAST_PERF: std::cell::Cell<Option<std::time::Instant>> =
         const { std::cell::Cell::new(None) };
+    static TREE_SEEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Publishes committed changes on the foreground thread.
@@ -368,8 +380,25 @@ pub fn broadcast_frame() {
     let rev = sk_tree::tree_revision();
     let subscribed = subs.iter().any(|s| s.want & WANT_TREE != 0);
     let changes = sk_tree::devtools::changes(subscribed, rev);
+    let watching = subs.iter().any(|s| s.want & WANT_COMPONENTS != 0);
     if subs.is_empty() {
         return;
+    }
+    if watching {
+        let moved = TREE_SEEN.with(|seen| seen.replace(rev) != rev);
+        if super::components::take_changed() || moved {
+            broadcast(&mut subs, WANT_COMPONENTS, r#"{"event":"components"}"#);
+        }
+    }
+    if subs.iter().any(|s| s.want & WANT_ISSUES != 0) {
+        let revision = super::issues::revision();
+        for sub in subs.iter_mut().filter(|s| s.want & WANT_ISSUES != 0) {
+            if sub.issues != Some(revision) {
+                sub.issues = Some(revision);
+                sub.output
+                    .event(format!("{{\"event\":\"issues\",\"revision\":{revision}}}"));
+            }
+        }
     }
     for sub in subs.iter_mut().filter(|s| s.want & WANT_TREE != 0) {
         sub.tree.publish(&sub.output, rev, changes.as_deref());

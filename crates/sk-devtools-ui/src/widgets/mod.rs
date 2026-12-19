@@ -312,9 +312,14 @@ impl Inspector {
                     .h_full()
                     .px_3()
                     .rounded(px(0.))
+                    .gap_1p5()
                     .text_color(if selected { t.text } else { t.muted })
                     .hover(move |s| s.bg(t.hover).text_color(t.text))
                     .child(*name)
+                    .when(
+                        !side && i == issues::ISSUES && self.issue_count() > 0,
+                        |b| b.child(self.badge(self.issue_count().to_string(), t.warn)),
+                    )
                     .child(
                         div()
                             .absolute()
@@ -490,6 +495,9 @@ impl Inspector {
                 "Performance" => "Ctrl+4",
                 "Memory" => "Ctrl+5",
                 "Application" => "Ctrl+6",
+                "Components" => "Ctrl+7",
+                "Issues" => "Ctrl+8",
+                "Undo edit" => "Ctrl+Z",
                 "Pick element" => "Ctrl+Shift+C",
                 "Toggle console" => "Ctrl+`",
                 "Clear console" => "Ctrl+L",

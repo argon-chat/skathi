@@ -224,6 +224,7 @@ thread_local! {
 
 /// `console.warn` once per `key` for this thread; false when `key` was already said.
 pub unsafe fn warn_compat(g: *mut c_void, key: &str, msg: &str) -> bool {
+    crate::issues::report(crate::issues::Kind::Compat, key, || msg.to_owned(), None);
     unsafe { warn_once(g, key.to_string(), &format!("[skathi compat] {msg}")) }
 }
 

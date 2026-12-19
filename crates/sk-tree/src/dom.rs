@@ -454,6 +454,8 @@ pub(crate) fn current_color_in(
 fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     let default = sk_css::ComputedStates::default();
     let cs = t.node(id)?.computed.as_ref().unwrap_or(&default);
+    let forced = tree::with_forced_rungs(id, cs);
+    let cs = forced.as_ref().unwrap_or(cs);
     computed_with(t, id, name, cs, false)
 }
 

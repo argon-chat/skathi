@@ -16,10 +16,12 @@ pub mod bridge;
 pub mod frames;
 mod history;
 pub mod host;
+pub mod issues;
 pub mod runtime;
 pub mod standins;
 pub mod testing;
 mod unsupported;
+pub mod vue_hook;
 
 pub use bridge::{with_app, with_commit, with_published, with_published_app, Phase};
 pub use runtime::{JsError, JsRuntime};

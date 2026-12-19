@@ -66,7 +66,105 @@ impl Settings {
     }
 }
 
+const SIZES: [(&str, f64, f64); 3] = [
+    ("Phone 390×844", 390., 844.),
+    ("Tablet 820×1180", 820., 1180.),
+    ("Desktop 1280×800", 1280., 800.),
+];
+
 impl Inspector {
+    fn emulation_line(&self, label: &'static str) -> Div {
+        let t = self.theme;
+        row()
+            .px_3()
+            .min_h(px(36.))
+            .gap_1()
+            .border_b_1()
+            .border_color(t.border.opacity(0.6))
+            .child(
+                div()
+                    .w(px(172.))
+                    .flex_none()
+                    .font_family(t.mono)
+                    .text_size(px(11.))
+                    .child(label),
+            )
+    }
+    fn size_row(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let state = self.tools.get("emulate");
+        let resized = state["resizedFrom"].is_object();
+        let (w, h) = (
+            state["width"].as_f64().unwrap_or(0.),
+            state["height"].as_f64().unwrap_or(0.),
+        );
+        let mut line = self
+            .emulation_line("window size")
+            .flex_wrap()
+            .child(self.chip(
+                "Original",
+                !resized,
+                Action::Send(json!({"cmd":"emulate","width":0,"height":0})),
+                cx,
+            ));
+        for (label, width, height) in SIZES {
+            let on = resized && (w - width).abs() < 1. && (h - height).abs() < 1.;
+            line = line.child(self.chip(
+                label,
+                on,
+                Action::Send(json!({"cmd":"emulate","width":width,"height":height})),
+                cx,
+            ));
+        }
+        let custom = resized
+            && !SIZES
+                .iter()
+                .any(|(_, a, b)| (w - a).abs() < 1. && (h - b).abs() < 1.);
+        line.child(self.chip(
+            if custom { "Custom ✓" } else { "Custom…" },
+            custom,
+            Action::Prompt(
+                "Window size · width×height in CSS px",
+                json!({"cmd":"emulate"}),
+                format!("{w:.0}×{h:.0}"),
+            ),
+            cx,
+        ))
+        .when(resized, |r| {
+            r.child(
+                div()
+                    .ml_2()
+                    .text_color(t.muted)
+                    .child(format!("{w:.0} × {h:.0}")),
+            )
+        })
+    }
+    fn cpu_row(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let cpu = self.tools.get("emulate")["cpu"].as_f64().unwrap_or(1.);
+        let mut line = self.emulation_line("CPU throttling");
+        for (label, factor) in [
+            ("Off", 1.),
+            ("2× slower", 2.),
+            ("4× slower", 4.),
+            ("6× slower", 6.),
+        ] {
+            line = line.child(self.chip(
+                label,
+                (cpu - factor).abs() < 0.01,
+                Action::Send(json!({"cmd":"emulate","cpu":factor})),
+                cx,
+            ));
+        }
+        line.when(cpu > 1., |r| {
+            r.child(
+                div()
+                    .ml_2()
+                    .text_color(t.muted)
+                    .child("Script and frame work take this much longer."),
+            )
+        })
+    }
     fn toggle_switch(&self, on: bool) -> Div {
         let t = self.theme;
         row()
@@ -202,9 +300,32 @@ impl Inspector {
             ))
             .child(self.settings_group(
                 "Emulation",
-                Some("Override the CSS media features the app's stylesheets match."),
+                Some("Override the media features the app's stylesheets and matchMedia see, its window size and its CPU speed. All of it ends when DevTools disconnects."),
             ))
-            .children(self.media_rows(cx));
+            .when_some(self.errors[5].clone(), |c, e| {
+                c.child(
+                    row()
+                        .px_3()
+                        .py_1()
+                        .gap_2()
+                        .bg(t.error.opacity(0.08))
+                        .text_color(t.error)
+                        .child(icon(Icon::Error).size(px(14.)))
+                        .child(e),
+                )
+            })
+            .children(self.media_rows(cx))
+            .child(self.size_row(cx))
+            .child(self.cpu_row(cx))
+            .child(
+                row()
+                    .px_3()
+                    .min_h(px(36.))
+                    .gap_1()
+                    .text_color(t.muted)
+                    .child(div().w(px(172.)).flex_none().font_family(t.mono).text_size(px(11.)).child("device pixel ratio"))
+                    .child("Follows the display the window is on; Skathi cannot draw at another ratio."),
+            );
         fill()
             .child(
                 self.toolbar()
@@ -238,6 +359,7 @@ impl Inspector {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.settings_scroll)
                     .px_4()
                     .child(content),
             )

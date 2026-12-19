@@ -536,6 +536,12 @@ thread_local! {
 
 /// One per message, ever.
 pub fn advise(msg: &str) {
+    sk_runtime::issues::report(
+        sk_runtime::issues::Kind::Compat,
+        msg,
+        || msg.to_owned(),
+        None,
+    );
     ADVISED.with(|s| {
         if s.borrow_mut().insert(msg.to_string()) {
             eprintln!("[skathi compat] {msg}");
@@ -1705,6 +1711,7 @@ fn window_buttons_rect(s: &Snapshot) -> Option<[f32; 4]> {
 }
 
 fn css_env(s: &Snapshot, dark: bool, reduce_motion: bool) -> sk_css::Env {
+    let (dark, reduce_motion) = crate::media_preferences::scheme(dark, reduce_motion);
     let (visible, t) = titlebar_rect(s);
     let power = crate::power::state();
     let (fine_pointer, coarse_pointer) = pointing_devices();
@@ -1820,7 +1827,8 @@ pub fn popout_env(
     title_bar_height: f32,
 ) -> sk_css::Env {
     keep_theme(window);
-    let dark = effective_dark(window);
+    let (dark, reduce_motion) =
+        crate::media_preferences::scheme(effective_dark(window), cx.reduce_motion());
     let display_mode = if os_chrome {
         sk_css::DisplayMode::Standalone
     } else {
@@ -1835,7 +1843,7 @@ pub fn popout_env(
         viewport_height: viewport.1,
         dark,
         // An OS preference; a second pushed value would stomp the one animator.
-        reduce_motion: cx.reduce_motion(),
+        reduce_motion,
         scale_factor: window.scale_factor(),
         display_mode,
         titlebar_area,

@@ -684,6 +684,8 @@ pub(crate) fn js_wave(window: &mut Window, cx: &mut App, wave: Wave) {
             }
             #[cfg(sk_devtools)]
             devtools::trace::note_js(elapsed.as_secs_f32() * 1000.0);
+            #[cfg(sk_devtools)]
+            devtools::emulation::stretch(elapsed);
             for err in rt.drain_errors() {
                 eprintln!("[js uncaught] {}\n{}", err.header, err.stack);
                 sk_tree::log::record(
@@ -772,7 +774,11 @@ impl Render for Shell {
         #[cfg(sk_devtools)]
         let _allocation_scope = crate::heapcount::recording::scope("render", "frame/build");
         perf::render_begin();
+        #[cfg(sk_devtools)]
+        let started = std::time::Instant::now();
         let el = self.render_body(window, cx);
+        #[cfg(sk_devtools)]
+        devtools::emulation::stretch(started.elapsed());
         window.defer(cx, |window, _| power::note_primary(window));
         #[cfg(target_os = "macos")]
         popout::attach_pending(cx);

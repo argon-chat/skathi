@@ -45,6 +45,7 @@ impl LiveStates {
     fn answer(&self, id: u32, state: Interaction) -> bool {
         match state {
             Interaction::Hover => tree::is_hovered(id),
+            _ if tree::forced(id, state) => true,
             Interaction::Active => self.active.contains(&id),
             Interaction::Focus => self.focused.iter().any(|&(f, _)| f == id),
             Interaction::FocusVisible => {
@@ -57,7 +58,7 @@ impl LiveStates {
 }
 
 pub(crate) fn active_holds(t: &Tree, anchor: u32) -> bool {
-    let mut holds = false;
+    let mut holds = tree::forced(anchor, Interaction::Active);
     windows::each(|_, w| {
         let mut at = w.active.unwrap_or(0);
         while at != 0 {
@@ -99,12 +100,18 @@ pub(crate) fn begin_draw(focused: Option<u32>, window: &Window) {
 
 /// Whether `anchor` is in a focus state in the frame being drawn, for ancestor-focus rules.
 pub(crate) fn drawn_focus_holds(t: &Tree, anchor: u32, state: Interaction) -> bool {
+    if tree::forced(anchor, state) {
+        return true;
+    }
     let (focused, keyboard) = DRAWN_FOCUS.with(Cell::get);
     focus_state(t, focused, keyboard, anchor, state)
 }
 
 /// [`drawn_focus_holds`] between frames, from the windows' slots.
 pub(crate) fn focus_holds(t: &Tree, anchor: u32, state: Interaction) -> bool {
+    if tree::forced(anchor, state) {
+        return true;
+    }
     let mut focused: Vec<(u32, bool)> = Vec::new();
     windows::each(|_, w| {
         if w.focused_node != 0 {

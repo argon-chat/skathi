@@ -710,6 +710,40 @@ pub enum PermissionReply {
     Reset(Reset),
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomEdit {
+    pub node: u32,
+    /// The request that reverses this edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<Value>,
+    /// What `outer-html` and `selector` produce.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Forced {
+    pub node: u32,
+    pub states: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Emulation {
+    /// The window's content size now, CSS px.
+    pub width: f32,
+    pub height: f32,
+    /// The size to go back to, while one is emulated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resized_from: Option<Viewport>,
+    pub cpu: f64,
+    /// Media features the inspector overrides, by feature name.
+    #[serde(default)]
+    pub media: BTreeMap<String, String>,
+}
+
 pub type MousePressure = bool;
 pub type Media = bool;
 pub type Isolates = Vec<Isolate>;

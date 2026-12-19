@@ -6,6 +6,7 @@ import { sfcCompiler } from "../runtime-path";
 import { diagnosticLine, diagnosticsOf, ZERO_RANGE, type Finding, type FindingRelated } from "./finding";
 import type { BuildStyles } from "./graph";
 import { Packages } from "./packages";
+import { CurrentFindings } from "./dev-current";
 import { svelteScripts, vueScripts, type TypeScript } from "./program";
 import type { Diagnostic, Range } from "./schema";
 
@@ -462,9 +463,16 @@ export class FrameworkWarnings {
   private readonly texts = new Map<string, string>();
   private readonly shown = new Set<string>();
   private readonly packages: Packages;
+  private readonly current: CurrentFindings;
 
   constructor(private readonly options: FrameworkPassOptions) {
     this.packages = new Packages(resolve(options.root));
+    this.current = new CurrentFindings(options.root);
+  }
+
+  /** Every file's findings as of its last pass, repeats included. */
+  get all(): Diagnostic[] {
+    return this.current.all;
   }
 
   update(files: Iterable<string>): Diagnostic[] {
@@ -472,7 +480,12 @@ export class FrameworkWarnings {
     if (!sources.length) return [];
     for (const s of sources) this.texts.set(s.file, s.text);
     const nth = new Map<string, number>();
-    return frameworkDiagnostics({ ...this.options, sources, packages: this.packages }).filter((d) => {
+    const found = frameworkDiagnostics({ ...this.options, sources, packages: this.packages });
+    this.current.update(
+      sources.map((s) => s.file),
+      found,
+    );
+    return found.filter((d) => {
       const what = `${d.file}\0${d.code}\0${d.message}`;
       const n = (nth.get(what) ?? 0) + 1;
       nth.set(what, n);

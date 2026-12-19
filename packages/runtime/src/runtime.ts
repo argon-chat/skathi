@@ -109,7 +109,8 @@ function vueRenderer(): ReturnType<typeof makeRenderer> {
   if (!renderer) {
     patchTeleport(Teleport);
     renderer = makeRenderer();
-    if (__DEV__) watchVueRenders({ Fragment, isRef, setDevtoolsHook, toRaw });
+    // After the renderer exists: creating one resets Vue's hook.
+    if (__DEV__) setDevtoolsHook(__sk_vue_hook(watchVueRenders({ Fragment, isRef, toRaw })), globalThis);
   }
   return renderer;
 }

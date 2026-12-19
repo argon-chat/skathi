@@ -1572,6 +1572,25 @@ function reportCss() {
   const components = [...prevBlocks.keys()].filter((f) => /\.(vue|svelte)$/i.test(f));
   for (const d of cssWarnings.update([...components, ...styleSheets])) warn(`${stamp()} ${diagnosticLine(d)}`);
   for (const d of frameworkWarnings.update(prevBlocks.keys())) warn(`${stamp()} ${diagnosticLine(d)}`);
+  writeDevDiagnostics();
+}
+
+/** The current CSS and framework findings, for the inspector's Issues panel. */
+function writeDevDiagnostics() {
+  const root = appRootArg ? APP_ROOT : SK_CONFIG_DIR;
+  const diagnostics = [...cssWarnings.all, ...frameworkWarnings.all].map((d) => ({
+    code: d.code,
+    severity: d.severity,
+    message: d.message,
+    help: d.help,
+    file: join(root, d.file),
+    line: d.range.start.line + 1,
+    column: d.range.start.character + 1,
+  }));
+  writeAtomic(
+    join(DIST, "diagnostics.json"),
+    JSON.stringify({ schema: "skathi.dev-diagnostics", version: 1, diagnostics }) + "\n",
+  );
 }
 
 await fullBuild("startup").then(reportCss, (e) => {

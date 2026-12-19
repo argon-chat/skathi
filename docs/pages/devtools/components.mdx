@@ -1,0 +1,48 @@
+---
+title: Components
+description: Walk a Vue or Svelte app's component tree, read and change props, state and Pinia stores while the app runs, and watch the events a component emits.
+section: Devtools
+order: 6
+---
+
+A counter shows the wrong total. Open **Components** (Ctrl+7) to see which component renders it, the props it received and the state it holds.
+
+## Find the component
+
+The tree lists every mounted component under the name of its single-file component. Type in **Filter components** to narrow it down by name. Hover a row to highlight the component's elements in the app.
+
+Two buttons move between the panels. **Reveal in Elements** selects the component's first root element in **Elements**. On an element, choose **Reveal component** from the context menu to go the other way.
+
+## Read its props and state
+
+Select a component to see its values, grouped the way Vue holds them:
+
+| Section           | What it holds                                                  |
+| ----------------- | -------------------------------------------------------------- |
+| Props             | The props the parent passed                                    |
+| Setup             | Refs and reactive objects `<script setup>` returns             |
+| Data              | `data()` of an Options API component                           |
+| Computed          | Computed refs and `computed` options, read-only                |
+| Template refs     | Elements and components `ref="…"` points at                    |
+| Fallthrough attrs | Attributes the component did not declare as props              |
+| Emitted events    | The last events it emitted, newest first, with their arguments |
+
+Expand an object, array, Map or Set to see what is inside. A large value shows its first entries and says how many there are. The file name in the header is the component's source; hover it for the full path.
+
+## Change a value while the app runs
+
+Click a string, number or `null` to edit it. Type a JSON literal, such as `"Pears"`, `3` or `null`, and press Enter. Click a boolean to flip it. The app re-renders as if your code had made the change.
+
+Props, setup state and data can be edited. A prop you change is overwritten the next time the parent renders, so use the edit to try a value, then change the parent.
+
+## Pinia stores
+
+When the app installs Pinia, **Pinia** next to **Components** lists its stores. Select one to see its state and getters. Edit the state the same way as a component's values: the getters and every component that reads the store update. A component's detail lists the stores its setup uses; click one to open it.
+
+## Svelte
+
+For a Svelte app the tree shows each component with its file, and **Props** shows the props it received. Svelte compiles `$state` and `$derived` into the component's code, so the inspector cannot read them, and Svelte components call callback props instead of emitting events, so there is no event log. Both are noted in the panel.
+
+## In a published build
+
+The panel reads the app through the hook Vue's development build reports to. A production bundle leaves it out, so a published app carries none of it, even with devtools kept.

@@ -601,6 +601,12 @@ pub fn advise_once(key: &str, msg: &str) {
     use std::collections::HashSet;
     use std::sync::Mutex;
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    sk_runtime::issues::report(
+        sk_runtime::issues::Kind::Compat,
+        key,
+        || msg.to_owned(),
+        None,
+    );
     let Ok(mut seen) = SEEN.lock() else { return };
     let seen = seen.get_or_insert_with(HashSet::new);
     if seen.len() >= 64 || !seen.insert(key.to_string()) {

@@ -84,7 +84,7 @@ impl Client {
         let _ = self.tx.try_send(None);
     }
     pub fn subscribe(&self, depth: usize, since: u64) {
-        self.request(json!({"sub":["tree","logs","net","perf","pick","windows","status"],"depth":depth,"since":since}));
+        self.request(json!({"sub":["tree","logs","net","perf","pick","windows","status","issues","components"],"depth":depth,"since":since}));
     }
     pub fn snapshot(&self, depth: usize, window: Option<u64>) {
         for cmd in ["windows", "logs", "tree", "net", "perf"] {

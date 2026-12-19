@@ -1,0 +1,13 @@
+{
+  "$comment": "A Vue app with a Pinia store, an unsupported CSS property and state rules, for the inspector's Components, Issues, Elements editing and Emulation specs.",
+
+  "name": "sk-test-devtools-components",
+
+  "window": {
+    "title": "Skathi — devtools components (fixture)",
+    "width": 520,
+    "height": 420,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}
