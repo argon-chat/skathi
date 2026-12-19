@@ -23,7 +23,16 @@ use gpui::{px, Pixels, Point, ScrollHandle};
 
 use crate::render;
 use crate::tree;
-use crate::windows::painted_parent;
+
+pub(crate) fn scroll_parent(t: &tree::Tree, id: u32) -> u32 {
+    if t.node(id)
+        .and_then(|n| n.computed.as_ref())
+        .is_some_and(|c| c.extras.fixed == Some(true))
+    {
+        return 0;
+    }
+    crate::windows::painted_parent(t, id)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Align {
@@ -153,17 +162,22 @@ pub(crate) fn note_built(id: u32, handle: &ScrollHandle) {
 }
 
 pub(crate) fn unpainted_shift(id: u32) -> (f32, f32) {
+    shift_with(id, &[])
+}
+
+fn shift_with(id: u32, planned: &[(u32, Point<Pixels>)]) -> (f32, f32) {
     if AT_BUILD.with(|m| m.borrow().is_empty()) {
         return (0.0, 0.0);
     }
-    let (dx, dy) = scrolled_since_build(id);
-    let (sx, sy) = crate::sticky::unpainted(id, scrolled_since_build);
+    let moved = |node| scrolled_since_build(node, planned);
+    let (dx, dy) = moved(id);
+    let (sx, sy) = crate::sticky::unpainted(id, moved);
     (dx + sx, dy + sy)
 }
 
-fn scrolled_since_build(id: u32) -> (f32, f32) {
+fn scrolled_since_build(id: u32, planned: &[(u32, Point<Pixels>)]) -> (f32, f32) {
     let (mut dx, mut dy) = (0.0f32, 0.0f32);
-    let mut cur = tree::read_tree(|t| painted_parent(t, id));
+    let mut cur = tree::read_tree(|t| scroll_parent(t, id));
     for _ in 0..4096 {
         if cur == 0 {
             break;
@@ -172,11 +186,14 @@ fn scrolled_since_build(id: u32) -> (f32, f32) {
             let at_build = AT_BUILD
                 .with(|m| m.borrow().get(&cur).copied())
                 .unwrap_or((0.0, 0.0));
-            let now = handle.offset();
+            let now = planned
+                .iter()
+                .find(|(node, _)| *node == cur)
+                .map_or_else(|| handle.offset(), |(_, offset)| *offset);
             dx -= (-f32::from(now.x)) - at_build.0;
             dy -= (-f32::from(now.y)) - at_build.1;
         }
-        cur = tree::read_tree(|t| painted_parent(t, cur));
+        cur = tree::read_tree(|t| scroll_parent(t, cur));
     }
     (dx, dy)
 }
@@ -540,7 +557,12 @@ pub(crate) fn into_view(
     inline: Align,
     behavior: Behavior,
 ) -> Result<bool, String> {
-    into_view_within(id, block, inline, behavior, None)
+    into_view_within(id, block, inline, behavior, None).map(|(stale, _)| stale)
+}
+
+pub(crate) fn reveal(id: u32) -> Result<bool, String> {
+    into_view_within(id, Align::Nearest, Align::Nearest, Behavior::Instant, None)
+        .map(|(_, moved)| moved)
 }
 
 /// [`into_view`] into the part of each scroller above window `y` = `limit`: what a virtual
@@ -552,7 +574,7 @@ pub(crate) fn into_view_above(
     behavior: Behavior,
     limit: f32,
 ) -> Result<bool, String> {
-    into_view_within(id, block, inline, behavior, Some(limit))
+    into_view_within(id, block, inline, behavior, Some(limit)).map(|(stale, _)| stale)
 }
 
 fn into_view_within(
@@ -561,13 +583,13 @@ fn into_view_within(
     inline: Align,
     behavior: Behavior,
     limit: Option<f32>,
-) -> Result<bool, String> {
-    // `true`: the rectangles and clamps are from the last painted frame ([`Info::stale`]); the JS
+) -> Result<(bool, bool), String> {
+    // `stale`: the rectangles and clamps are from the last painted frame ([`Info::stale`]); the JS
     // side turns it into the one advisory.
     let stale = crate::dom::layout_if_stale(id);
     // The same correction `dom::bounds` applies, for the same reason: two `scrollIntoView()` calls
     // in one JS wave must not both aim at the position the first one moved away from.
-    let shift = unpainted_shift(id);
+    let mut shift = unpainted_shift(id);
     let Some((mut x, mut y, w, h)) =
         render::bounds_of(id).map(|(x, y, w, h)| (x + shift.0, y + shift.1, w, h))
     else {
@@ -579,7 +601,7 @@ fn into_view_within(
     };
     let (chain, margin) = tree::read_tree(|t| {
         let mut out = Vec::new();
-        let mut cur = painted_parent(t, id);
+        let mut cur = scroll_parent(t, id);
         // A depth cap for the same reason `Tree::touch` has one: a corrupt parent link must not
         // hang the pump.
         for _ in 0..4096 {
@@ -592,7 +614,7 @@ fn into_view_within(
                 .map(|cs| cs.extras.snap.clone())
                 .unwrap_or_default();
             out.push((cur, padding));
-            cur = painted_parent(t, cur);
+            cur = scroll_parent(t, cur);
         }
         let margin = t
             .node(id)
@@ -603,8 +625,9 @@ fn into_view_within(
     // `scroll-margin` grows the target: top, right, bottom, left.
     x -= margin[3];
     y -= margin[0];
-    let (w, h) = (w + margin[3] + margin[1], h + margin[0] + margin[2]);
+    let (mut w, mut h) = (w + margin[3] + margin[1], h + margin[0] + margin[2]);
     let mut scrolled = false;
+    let mut planned = Vec::new();
     for (ancestor, snap) in chain {
         let Some(handle) = render::scroll_handle_of(ancestor) else {
             continue;
@@ -637,12 +660,28 @@ fn into_view_within(
         let want = snapped(ancestor, &handle, want, before, false, Some(id));
         let smooth = behavior.smooth_for(ancestor);
         let (_, after) = apply(ancestor, &handle, want, stale, smooth);
-        x -= f32::from(before.x - after.x);
-        y -= f32::from(before.y - after.y);
-        scrolled |= before != after;
+        if before != after {
+            scrolled = true;
+            if smooth {
+                planned.push((ancestor, after));
+            }
+            // A sticky box can stay pinned through part or all of the scroll.
+            let next = shift_with(id, &planned);
+            x += next.0 - shift.0;
+            y += next.1 - shift.1;
+            shift = next;
+        }
+        // An outer scroller can reveal only the part inside the inner scrollport.
+        if inline == Align::Nearest {
+            w = ((x + w).min(vx + vw) - x.max(vx)).max(0.);
+            x = x.max(vx);
+        }
+        if block == Align::Nearest {
+            h = ((y + h).min(vy + vh) - y.max(vy)).max(0.);
+            y = y.max(vy);
+        }
     }
-    let _ = scrolled;
-    Ok(stale)
+    Ok((stale, scrolled))
 }
 
 fn align_delta(
@@ -659,17 +698,14 @@ fn align_delta(
         Align::End => target_end - view_end,
         Align::Center => (target_start + target_len / 2.0) - (view_start + view_len / 2.0),
         Align::Nearest => {
-            // CSSOM-View: already fully inside → do nothing; covering the whole viewport on both
-            // edges → do nothing (scrolling either way would only take some of it off screen);
-            // otherwise bring in the edge that is out, and no further.
-            if target_start >= view_start && target_end <= view_end {
-                0.0
-            } else if target_start < view_start && target_end > view_end {
-                0.0
-            } else if target_start < view_start {
-                target_start - view_start
+            let start = target_start - view_start;
+            let end = target_end - view_end;
+            if start < 0. && end < 0. {
+                start.max(end)
+            } else if start > 0. && end > 0. {
+                start.min(end)
             } else {
-                target_end - view_end
+                0.
             }
         }
     }
@@ -922,6 +958,8 @@ mod tests {
         assert_eq!(align_delta(Align::Nearest, 40.0, 30.0, v0, vl), -60.0);
         assert_eq!(align_delta(Align::Nearest, 400.0, 30.0, v0, vl), 130.0);
         assert_eq!(align_delta(Align::Nearest, 0.0, 1000.0, v0, vl), 0.0);
+        assert_eq!(align_delta(Align::Nearest, 150., 400., v0, vl), 50.);
+        assert_eq!(align_delta(Align::Nearest, -150., 400., v0, vl), -50.);
     }
 
     /// An element exactly flush with an edge is inside: otherwise `scrollIntoView` on an aligned row jitters.

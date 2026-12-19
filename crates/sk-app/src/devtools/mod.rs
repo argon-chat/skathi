@@ -1850,22 +1850,10 @@ fn cmd_click(
         Ok(id) => id,
         Err(e) => return err(e),
     };
-    let Some(info) = sk_tree::devtools::node_info(id) else {
-        return err(format!(
-            "node {id} vanished between the query and the click"
-        ));
+    let (cx_, cy) = match aim_node(host, id) {
+        Ok(point) => point,
+        Err(e) => return err(e),
     };
-    let Some((x, y, w, h)) = info.bounds else {
-        return err(format!(
-            "node {id} has no bounds — it was not painted in the last frame (detached, or parked \
-             in a <KeepAlive> cache), so there is no point to click"
-        ));
-    };
-    // Must match what `mouse` would aim at; the raw centre is the fallback for a node gpui would not hit.
-    let (cx_, cy) = host
-        .node(id, |window, _| sk_tree::devtools::aim_point(id, window))
-        .flatten()
-        .unwrap_or((x + w / 2.0, y + h / 2.0));
     // The listener chain belongs to the window that paints the node.
     let proceed = host.node(id, |window, app| {
         sk_tree::devtools::click(id, cx_, cy, button.unwrap_or(0.0), window, app)
@@ -2007,6 +1995,19 @@ fn in_window<R>(
     }
 }
 
+fn aim_node(host: &mut Host<'_>, id: u32) -> Result<(f32, f32), String> {
+    host.node(id, |window, cx| {
+        if sk_tree::devtools::reveal(id, window)? {
+            // Hit testing reads the painted frame, including every ancestor's content mask.
+            sk_tree::flush_changes();
+            window.refresh();
+            sk_runtime::bridge::with_draw(|| window.draw(cx).clear(cx));
+        }
+        sk_tree::devtools::aim_point(id, window)
+    })
+    .ok_or_else(|| "the target window is unavailable".to_string())?
+}
+
 /// The node a gesture is aimed at, if a selector named one, and the window point it lands on.
 fn aim(
     host: &mut Host<'_>,
@@ -2018,25 +2019,7 @@ fn aim(
 ) -> Result<(Option<u32>, (f32, f32)), String> {
     let node = selector.map(|sel| resolve_one(sel, index)).transpose()?;
     let point = match (node, x, y) {
-        (Some(id), _, _) => {
-            // Not the centre of `bounds` (untransformed): gpui's matrix maps it, and gpui's hit
-            // test then confirms the point lands on the node, so an unreachable control is reported.
-            match in_window(host, Some(id), |window, _| {
-                sk_tree::devtools::aim_point(id, window)
-            }) {
-                None => return Err("the target window is unavailable".into()),
-                Some(Some(p)) => p,
-                Some(None) => {
-                    return Err(format!(
-                        "node {id} is not reachable at its own centre — either it was not painted \
-                         in the last frame (detached, or parked in a <KeepAlive> cache), or gpui's \
-                         hit test says something else is there: an overlay above it, a clipping \
-                         scroll container it has scrolled out of, `scale(0)`. Aim with x/y to send \
-                         the gesture at a window coordinate anyway"
-                    ))
-                }
-            }
-        }
+        (Some(id), _, _) => aim_node(host, id)?,
         (None, Some(x), Some(y)) => (x as f32, y as f32),
         _ => {
             return Err(format!(

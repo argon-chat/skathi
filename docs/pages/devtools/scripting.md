@@ -30,7 +30,9 @@ By default the CLI prints the reply’s `data`. Pass `--json` to include the ful
 
 ## A loop an agent can run
 
-The input commands go through the app's real hit test, so a click lands on what is on top at that point, `pointer-events` and all, and the app's own handlers run. Act, then check:
+With a selector, `click` and `mouse` scroll each enclosing scroller just far enough to reveal the element, then target the centre of its visible box. Hidden, zero-size or covered targets return an error. Pass `--x` and `--y` to `mouse` instead to act at a window coordinate without scrolling.
+
+`click` sends `mousedown`, `mouseup` and `click` to the selected element. It uses pointer focus, so a button loses its `:focus-visible` ring and a text field keeps it. The `focus` and `key` commands use keyboard focus. To exercise hover and the full pointer dispatch, use `mouse` with `--kind move` or `--kind click`.
 
 ```bash
 bunx sk ctl click "button.primary"

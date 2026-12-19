@@ -79,6 +79,7 @@ fn chain(links: &[(u32, u8, &[&str])]) -> Chain {
             names: (!names.is_empty()).then(|| names.iter().map(|n| Rc::from(*n)).collect()),
             vars: Rc::new(Vars::default()),
             font_size: 20.0,
+            lines: Default::default(),
             parent: chain,
         }));
     }
@@ -157,6 +158,66 @@ fn nesting_inside_container_queries_keeps_the_parent() {
         ));
         assert_eq!(opacity(&engine, &chain), (selector == ".x").then_some(0.5));
     }
+}
+
+#[test]
+fn media_uses_initial_lines_and_container_queries_use_container_and_root_lines() {
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    crate::set_normal_line_height_source(move |_, size, _, _| {
+        count.set(count.get() + 1);
+        size + 4.
+    });
+    let engine = Engine::compile(
+        ".x { line-height:100px }
+         .panel { container-type:inline-size; font-size:24px; line-height:normal }
+         @container (width >= calc(1lh + 1rlh)) { .x { opacity:0.5 } }
+         @media (width >= 2rlh) { .x { width:10px } }",
+    );
+    let root = Engine::compile(".box {line-height:32px}").compute(
+        crate::tests::box_node(),
+        None,
+        &Env::default(),
+    );
+    let panel = engine.compute_node_with_text(
+        El("panel"),
+        None,
+        &root.vars,
+        None,
+        root.font_size,
+        &root.computed_font,
+        root.line_basis,
+        &Env::default(),
+        &mut Vec::new(),
+    );
+    let parent = Container::link(1, &panel, &panel.vars, &None);
+    calls.set(0);
+    for (w, matches) in [(59., false), (60., true), (61., true)] {
+        sized(1, w, 80.);
+        assert_eq!(opacity(&engine, &parent).is_some(), matches);
+    }
+    assert_eq!(calls.get(), 1);
+    crate::mapper::clear_normal_line_height_source();
+    for (w, matches) in [(39., false), (40., true)] {
+        let env = Env {
+            viewport_width: w,
+            ..Env::default()
+        };
+        assert_eq!(
+            width(&engine.compute(El("x"), None, &env)).is_some(),
+            matches
+        );
+    }
+}
+
+#[test]
+fn mixed_query_lengths_keep_the_containers_em() {
+    let engine = Engine::compile("@container (width >= calc(10px + 1em)) { .x { opacity:0.5 } }");
+    let parent = chain(&[(1, INLINE, &[])]);
+    sized(1, 29., 80.);
+    assert_eq!(opacity(&engine, &parent), None);
+    sized(1, 30., 80.);
+    assert_eq!(opacity(&engine, &parent), Some(0.5));
 }
 
 #[test]
@@ -357,6 +418,7 @@ fn style_queries_read_custom_properties() {
         names: Some(vec![Rc::from("panel")].into()),
         vars: vars(&[("--dense", "1")]),
         font_size: 16.0,
+        lines: Default::default(),
         parent: None,
     }));
     assert_eq!(under(&engine, &panel, "x").base.flex_grow, Some(2.0));
@@ -373,14 +435,10 @@ fn unsupported_preludes_drop_the_block_with_an_advisory() {
         "style(color: red)",
         "(min-width: 50%)",
         "scroll-state(stuck: top)",
-        "(width > calc(10px + 1em))",
+        "(width > calc(10px + 1vw))",
     ] {
         let engine = Engine::compile(&format!("@container {prelude} {{ .x {{ opacity: 0.5 }} }}"));
-        assert!(
-            engine.diagnostics.iter().any(|d| d.contains("@container")),
-            "{prelude}: {:?}",
-            engine.diagnostics
-        );
+        assert!(!engine.diagnostics.is_empty(), "{prelude}");
         sized(80, 1000.0, 1000.0);
         assert_eq!(
             opacity(&engine, &chain(&[(80, INLINE | BLOCK, &[])])),

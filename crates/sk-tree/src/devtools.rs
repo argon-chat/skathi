@@ -443,26 +443,48 @@ pub fn hit_test_in(root: u32, x: f32, y: f32, window: &Window) -> Vec<u32> {
     })
 }
 
-pub fn aim_point(id: u32, window: &Window) -> Option<(f32, f32)> {
-    let (x, y, w, h) = crate::render::bounds_here(window, id)?;
-    let centre = gpui::Point::new(gpui::px(x + w / 2.0), gpui::px(y + h / 2.0));
-    let hitbox = crate::render::pick_hitbox(window, id)?;
-    let scale = window.scale_factor();
-    let point = if hitbox.transformation.is_unit() {
-        centre
-    } else {
-        let d = hitbox.transformation.apply(gpui::Point::new(
-            gpui::px(f32::from(centre.x) * scale),
-            gpui::px(f32::from(centre.y) * scale),
-        ));
-        gpui::Point::new(
-            gpui::px(f32::from(d.x) / scale),
-            gpui::px(f32::from(d.y) / scale),
-        )
+pub fn reveal(id: u32, window: &Window) -> Result<bool, String> {
+    tree::flush_pending_style();
+    tree::read_tree(|t| {
+        if crate::render::in_display_none(t, id) {
+            Err(format!("node {id} is hidden by display: none"))
+        } else if !crate::render::css_visible(t, id) {
+            Err(format!("node {id} is hidden by visibility: hidden"))
+        } else {
+            Ok(())
+        }
+    })?;
+    let Some((_, _, w, h)) = crate::render::bounds_here(window, id) else {
+        return Err(format!("node {id} has no painted box in this window"));
     };
-    hitbox
-        .is_hovered_at(point, window)
-        .then(|| (f32::from(point.x), f32::from(point.y)))
+    if w <= 0. || h <= 0. {
+        return Err(format!("node {id} has zero size ({w} × {h})"));
+    }
+    crate::scroll::reveal(id)
+}
+
+pub fn aim_point(id: u32, window: &Window) -> Result<(f32, f32), String> {
+    let hitbox = crate::render::pick_hitbox(window, id)
+        .ok_or_else(|| format!("node {id} has no hitbox in this window"))?;
+    let visible = window
+        .transformed_bounds(hitbox.transformation, hitbox.bounds)
+        .intersect(&hitbox.content_mask.bounds);
+    if visible.size.width <= gpui::px(0.) || visible.size.height <= gpui::px(0.) {
+        return Err(format!("node {id} is clipped outside the visible area"));
+    }
+    let point = visible.center();
+    let path = crate::pointer::path_at(window, point);
+    if let Some(cover) = path.first().filter(|_| !path.contains(&id)) {
+        return Err(format!(
+            "node {id} is covered at its visible centre by node {cover}"
+        ));
+    }
+    if path.is_empty() || !hitbox.is_hovered_at(point, window) {
+        return Err(format!(
+            "node {id} cannot receive pointer events at its visible centre"
+        ));
+    }
+    Ok((point.x.into(), point.y.into()))
 }
 
 fn prune(dump: &str) -> String {
@@ -492,7 +514,10 @@ fn prune(dump: &str) -> String {
 }
 
 pub fn focus(id: u32, window: &mut Window, cx: &mut App) -> Result<(), String> {
-    crate::render::focus_node(id, window, cx)
+    crate::render::focus_node(id, window, cx)?;
+    window.vn_set_keyboard_input(true);
+    crate::live_state::note_modality(window);
+    Ok(())
 }
 
 pub fn is_focused(id: u32, window: &Window, cx: &App) -> bool {
@@ -520,7 +545,10 @@ pub fn click(id: u32, x: f32, y: f32, button: f64, window: &mut Window, cx: &mut
         c: b,
         ..Default::default()
     };
-    crate::render::synth_event(id, tree::EV_MOUSEDOWN, &payload(button), window, cx);
+    window.vn_set_keyboard_input(false);
+    if crate::render::synth_event(id, tree::EV_MOUSEDOWN, &payload(button), window, cx) {
+        crate::render::focus_synthetic_press(id, window, cx);
+    }
     crate::render::synth_event(id, tree::EV_MOUSEUP, &payload(button), window, cx);
     // A browser's `click` carries button 0 whatever `MouseEvent.button` the press had (a right
     // press produces `contextmenu`, never `click`).

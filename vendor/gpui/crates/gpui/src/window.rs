@@ -5865,6 +5865,22 @@ impl Window {
         self.last_input_modality == InputModality::Keyboard
     }
 
+    /// Sets the focus and hover modality for input dispatched directly by the embedder.
+    pub fn vn_set_keyboard_input(&mut self, keyboard: bool) {
+        self.set_input_modality(if keyboard {
+            InputModality::Keyboard
+        } else {
+            InputModality::Mouse
+        });
+    }
+
+    fn set_input_modality(&mut self, modality: InputModality) {
+        if self.last_input_modality != modality {
+            self.last_input_modality = modality;
+            self.refresh();
+        }
+    }
+
     /// Returns whether the last input event came from a touch screen.
     pub fn last_input_was_touch(&self) -> bool {
         self.last_input_modality == InputModality::Touch
@@ -11437,16 +11453,12 @@ impl Window {
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
         // Focus-visible and hover suppression follow the last active input modality.
-        let old_modality = self.last_input_modality;
-        self.last_input_modality = match &event {
+        self.set_input_modality(match &event {
             PlatformInput::KeyDown(_) => InputModality::Keyboard,
             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
-        };
-        if self.last_input_modality != old_modality {
-            self.refresh();
-        }
+        });
         let was_inside = self.pointer_inside;
         let pointer_moved = matches!(event, PlatformInput::MouseMove(_));
         // vue-native fork: [`Window::pointer_inside`]. Exhaustive on purpose,

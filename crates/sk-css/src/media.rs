@@ -312,7 +312,7 @@ impl Cond {
 pub(crate) type Unsupported = &'static str;
 
 pub(crate) const SUPPORTED: &str = "supported: `screen`/`all`/`print` media types, \
-     `width`/`min-width`/`max-width`, `height`/`min-height`/`max-height` (px, rem and em lengths, \
+     `width`/`min-width`/`max-width`, `height`/`min-height`/`max-height` (px, rem, em, lh and rlh lengths, \
      range and interval syntax), `device-width`/`device-height` (and their `min-`/`max-` forms), \
      `orientation`, `prefers-contrast`, `forced-colors`, `inverted-colors`, `scripting`, `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-reduced-transparency`, \
      `resolution`/`min-resolution`/`max-resolution` (dppx/dpi/dpcm), `display-mode`, \
@@ -481,14 +481,18 @@ fn standard(name: &MediaFeatureName<'_, MediaFeatureId>) -> Result<MediaFeatureI
 }
 
 fn length_px(value: &MediaFeatureValue<'_>) -> Result<f32, Unsupported> {
-    use lightningcss::values::length::{Length, LengthValue};
     match value {
-        MediaFeatureValue::Length(Length::Value(LengthValue::Em(n) | LengthValue::Rem(n))) => {
-            Ok(n * 16.)
+        MediaFeatureValue::Length(l) => {
+            crate::mapper::query_length_px(l, crate::mapper::INITIAL_REM_BASIS, &|unit| {
+                use lightningcss::values::length::LengthValue::*;
+                match unit {
+                    Em(n) => Some(n * crate::mapper::INITIAL_REM_BASIS),
+                    Lh(n) | Rlh(n) => Some(n * crate::mapper::initial_line_height()),
+                    _ => None,
+                }
+            })
+            .ok_or("a media length that is not convertible to px")
         }
-        MediaFeatureValue::Length(l) => l
-            .to_px()
-            .ok_or("a media length that is not convertible to px (`%`/`calc()`/`env()`)"),
         _ => Err("a media feature value of the wrong type"),
     }
 }

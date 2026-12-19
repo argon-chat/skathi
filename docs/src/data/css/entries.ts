@@ -3020,7 +3020,7 @@ const selectors = section("Selectors", [
 const atRules = section("At-rules", [
   at("@media", OK, "Applies styles only when a media query matches, such as a minimum window width.", {
     notes: [
-      "Media lengths use 16px for both `em` and `rem`. Unknown features stay unknown under `not`. A true branch of `or` can still match.",
+      "Media lengths use 16px for both `em` and `rem`, and the initial font’s normal line height for `lh` and `rlh`. Unknown features stay unknown under `not`. A true branch of `or` can still match.",
     ],
     related: ["media-width", "media-prefers-color-scheme", "media-types"],
   }),
@@ -3033,14 +3033,14 @@ const atRules = section("At-rules", [
   at("@container", OK, "Applies styles based on the size of an ancestor query container.", {
     since: "0.4.0",
     notes: [
-      "Size queries accept `width`, `height`, `inline-size`, `block-size`, `aspect-ratio` and `orientation`. Combine conditions with `and`, `or` and `not`. Lengths and ratios also support range comparisons. Lengths can use CSS pixels, physical units, `rem` or the container's `em`. Use `container-type: size` to query an ancestor's ratio or orientation.",
+      "Size queries accept `width`, `height`, `inline-size`, `block-size`, `aspect-ratio` and `orientation`. Combine conditions with `and`, `or` and `not`. Lengths and ratios also support range comparisons. Lengths can use CSS pixels, physical units, `rem` or the container's `em`. The `lh` unit uses the query container’s computed line height and `rlh` uses the root’s. Use `container-type: size` to query an ancestor's ratio or orientation.",
       "An optional name picks the nearest ancestor with that `container-name`; otherwise the nearest container that can answer every feature in the query.",
       "Style queries on custom properties: `style(--theme: dark)` and `style(--dense)`.",
       "Nests inside `@media`, `@supports` and another `@container`, and holds `@media` blocks.",
       "The query sees the container's content box as the frame lays it out, including while a transition or animation resizes it; `getBoundingClientRect()` and `ResizeObserver` see the restyled layout.",
     ],
     limitations: [
-      "A query that uses an unsupported feature (scroll-state queries, style queries on standard properties, `%`, viewport units or `calc()` lengths) drops its whole block, with an advisory.",
+      "A query that uses an unsupported feature (scroll-state queries, style queries on standard properties, `%` or viewport units) drops its whole block, with an advisory.",
       "A query container in a pop-out window settles a frame late after that window's own layout moves it.",
     ],
     aliases: ["container queries", "@container aspect-ratio", "@container orientation"],
@@ -3338,12 +3338,15 @@ const valuesAndUnits = section("Values and units", [
       ["Q", "An absolute length unit: a quarter of a millimeter."],
     ] as const
   ).map(([name, summary]) => unit(name, PART, summary, ABSOLUTE_UNIT)),
-  unit("lh", PART, "A length equal to the element's computed line height.", {
-    limitations: ["Use a single length on width, height, inline-size, block-size or their min/max bounds."],
+  unit("lh", OK, "A length equal to the element's computed line height.", {
+    notes: [
+      "On `font-size` and `line-height`, `lh` uses the parent’s line height. With `line-height: normal`, it uses the font metrics used for text layout.",
+      "For example, `height: calc(2lh + 4px)` reserves two lines and four extra pixels.",
+    ],
     related: ["unit-rlh"],
   }),
-  unit("rlh", NO, "A length equal to the root element's computed line height.", {
-    limitations: ["Ignored without an advisory."],
+  unit("rlh", OK, "A length equal to the root element's computed line height.", {
+    notes: ["On the root’s own `font-size` and `line-height`, `rlh` uses the initial line height."],
     related: ["unit-lh"],
   }),
   unit("Container query units", OK, "Lengths relative to the size of a query container, such as `cqw` and `cqh`.", {

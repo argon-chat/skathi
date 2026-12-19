@@ -2058,13 +2058,7 @@ impl Tree {
         let mut chain = None;
         for &a in above.iter().rev() {
             if let Some(cs) = self.node(a).and_then(|n| n.computed.as_ref()) {
-                chain = sk_css::container::Container::link(
-                    a,
-                    &cs.extras,
-                    &cs.vars,
-                    cs.font_size,
-                    &chain,
-                );
+                chain = sk_css::container::Container::link(a, cs, &cs.vars, &chain);
             }
         }
         chain
@@ -2399,13 +2393,7 @@ impl Tree {
                             line: states.line_basis,
                         };
                         let child_chain = if containers {
-                            sk_css::container::Container::link(
-                                id,
-                                &states.extras,
-                                &vars,
-                                states.font_size,
-                                &chain,
-                            )
+                            sk_css::container::Container::link(id, states, &vars, &chain)
                         } else {
                             None
                         };
@@ -2420,6 +2408,8 @@ impl Tree {
                                 && (old.extras.container_type != states.extras.container_type
                                     || old.extras.container_name != states.extras.container_name
                                     || old.font_size != states.font_size
+                                    || old.line_basis != states.line_basis
+                                    || old.computed_font != states.computed_font
                                     || engine.container_reads_changed_vars(&changes))
                             {
                                 container_matches_changed = true;
@@ -3227,7 +3217,13 @@ pub(crate) fn script_anim_set(
     });
     let vars = vars.unwrap_or_default();
     let (keyframes, notes) = with_engine(|engine| {
-        let compile = || sk_css::script_keyframes(frames, &vars, &env());
+        let compile = || {
+            let build = || sk_css::script_keyframes(frames, &vars, &env());
+            read_tree(|t| match t.node(node).and_then(|n| n.computed.as_ref()) {
+                Some(cs) => cs.with_text_basis(build),
+                None => build(),
+            })
+        };
         match engine {
             Some(engine) => engine.with_functions(compile),
             None => compile(),
@@ -6517,6 +6513,38 @@ mod tests {
         with_tree(|tree| tree.set_class(first, "length"));
         restyle_all();
         assert_eq!(heights(), [Some(gpui::px(15.).into()); 2]);
+    }
+
+    #[test]
+    fn line_units_use_parent_leading_for_font_properties_and_track_root_changes() {
+        set_stylesheet(
+            ":root {line-height:22px} :root.large {line-height:34px}
+             .parent {font-size:10px;line-height:2}
+             .child {font-size:0.5lh;line-height:calc(1lh + 3px);width:2rlh;height:2lh}"
+                .into(),
+        );
+        let (root, child) = with_tree(|tree| {
+            let root = tree.create_root();
+            let div = tree.intern("div");
+            let parent = tree.create_element(div);
+            tree.set_class(parent, "parent");
+            tree.insert(parent, root, 0);
+            let child = tree.create_element(div);
+            tree.set_class(child, "child");
+            tree.insert(child, parent, 0);
+            (root, child)
+        });
+        for (class, width) in [("", 44.), ("large", 68.), ("", 44.)] {
+            with_tree(|tree| tree.set_class(root, class));
+            restyle_all();
+            read_tree(|tree| {
+                let cs = tree.node(child).unwrap().computed.as_ref().unwrap();
+                assert_eq!(cs.font_size, 10.);
+                assert_eq!(cs.base.text.line_height, Some(gpui::px(23.).into()));
+                assert_eq!(cs.base.size.height, Some(gpui::px(46.).into()));
+                assert_eq!(cs.base.size.width, Some(gpui::px(width).into()));
+            });
+        }
     }
 
     #[test]

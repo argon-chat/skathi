@@ -342,6 +342,7 @@ pub struct CustomAnimationContext {
     font_size: f32,
     line: crate::LineBasis,
     parent_font_size: f32,
+    parent_line: crate::LineBasis,
     font: gpui::Font,
     parent_font: gpui::Font,
 }
@@ -373,6 +374,7 @@ impl CustomAnimationContext {
         inline: Option<&crate::InlineStyle>,
         env: Env,
         parent_font_size: f32,
+        parent_line: crate::LineBasis,
         parent_font: &gpui::Font,
     ) -> Self {
         #[cfg(test)]
@@ -435,6 +437,7 @@ impl CustomAnimationContext {
             font_size: states.font_size,
             line: states.line_basis,
             parent_font_size,
+            parent_line,
             font: states.computed_font.clone(),
             parent_font: parent_font.clone(),
         }
@@ -460,6 +463,7 @@ impl CustomAnimationContext {
             samples,
             &mut Vec::new(),
         );
+        let _line = mapper::LineScope::enter(self.parent_line, self.parent_font_size);
         let mut style = (*self.base).clone();
         let mut extras = self.extras.clone();
         for half in &self.cascade {
@@ -502,6 +506,7 @@ impl CustomAnimationContext {
         } else {
             &raw
         };
+        let _line = mapper::LineScope::enter(self.line, self.font_size);
         crate::container::with_chain(&self.chain, || {
             mapper::with_own_font_size(self.font_size, || {
                 mapper::with_font_face(&self.font, || {

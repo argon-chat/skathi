@@ -2,7 +2,7 @@
 //! query containers above the element being cascaded and the content-box sizes the host's last
 //! layout gave them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use lightningcss::media_query::{
@@ -34,7 +34,16 @@ pub struct Container {
     pub names: Option<Rc<[Rc<str>]>>,
     pub vars: Rc<Vars>,
     pub font_size: f32,
+    pub(crate) lines: QueryLines,
     pub parent: Chain,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct QueryLines {
+    basis: crate::LineBasis,
+    font: gpui::Font,
+    local: OnceCell<f32>,
+    root: OnceCell<f32>,
 }
 
 pub type Chain = Option<Rc<Container>>;
@@ -42,13 +51,8 @@ pub type Chain = Option<Rc<Container>>;
 impl Container {
     /// The chain an element's children see: `chain` with the element in front when it is a query
     /// container.
-    pub fn link(
-        id: u32,
-        extras: &crate::Extras,
-        vars: &Rc<Vars>,
-        font_size: f32,
-        chain: &Chain,
-    ) -> Chain {
+    pub fn link(id: u32, style: &crate::ComputedStates, vars: &Rc<Vars>, chain: &Chain) -> Chain {
+        let extras = &style.extras;
         let axes = extras.container_type.unwrap_or(0);
         let names = extras.container_name.clone().flatten();
         if axes == 0 && names.is_none() {
@@ -59,7 +63,13 @@ impl Container {
             axes,
             names,
             vars: vars.clone(),
-            font_size,
+            font_size: style.font_size,
+            lines: QueryLines {
+                basis: style.line_basis,
+                font: style.computed_font.clone(),
+                local: OnceCell::new(),
+                root: OnceCell::new(),
+            },
             parent: chain.clone(),
         }))
     }
@@ -274,11 +284,10 @@ impl Cmp {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Len {
     Px(f32),
-    /// Of the query container's own `font-size`.
-    Em(f32),
+    Relative(Box<Length>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -317,7 +326,7 @@ pub(crate) struct Query {
 }
 
 pub(crate) const SUPPORTED: &str = "supported: an optional container name, then `width`, \
-     `height`, `inline-size`, `block-size`, `aspect-ratio` and `orientation` (px, rem and em \
+     `height`, `inline-size`, `block-size`, `aspect-ratio` and `orientation` (px, rem, em, lh and rlh \
      lengths, range and interval syntax) and `style(--custom-property: value)`, combined with \
      `and`/`or`/`not`";
 
@@ -370,14 +379,14 @@ impl Part {
             Some(c) => At {
                 size: (self.axes != 0).then(|| size_of(c.id, self.axes)).flatten(),
                 vars: &c.vars,
-                font_size: c.font_size,
+                container: Some(c),
             },
             // Every element is a style container: with no name, a pure style query asks the
             // parent.
             None if self.axes == 0 && self.name.is_none() => At {
                 size: None,
                 vars: parent_vars,
-                font_size: crate::mapper::rem_basis(),
+                container: None,
             },
             None => return None,
         };
@@ -388,7 +397,7 @@ impl Part {
 struct At<'a> {
     size: Option<(f32, f32)>,
     vars: &'a Rc<Vars>,
-    font_size: f32,
+    container: Option<&'a Container>,
 }
 
 impl At<'_> {
@@ -427,18 +436,33 @@ impl At<'_> {
         }
     }
 
-    fn px(&self, len: Len) -> f32 {
+    fn px(&self, len: &Len) -> Option<f32> {
         match len {
-            Len::Px(px) => px,
-            Len::Em(em) => em * self.font_size,
+            Len::Px(px) => Some(*px),
+            Len::Relative(l) => {
+                let c = self.container?;
+                let lines = &c.lines;
+                crate::mapper::query_length_px(l, crate::mapper::rem_basis(), &|unit| match unit {
+                    LengthValue::Em(n) => Some(n * c.font_size),
+                    LengthValue::Lh(n) => Some(
+                        n * lines
+                            .local
+                            .get_or_init(|| lines.basis.pixels(c.font_size, Some(&lines.font))),
+                    ),
+                    LengthValue::Rlh(n) => {
+                        Some(n * lines.root.get_or_init(|| lines.basis.root_pixels()))
+                    }
+                    _ => None,
+                })
+            }
         }
     }
 
     fn feature(&self, f: &Feature) -> Option<bool> {
         let (w, h) = self.size?;
         Some(match *f {
-            Feature::Width(cmp, len) => cmp.eval(w, self.px(len)),
-            Feature::Height(cmp, len) => cmp.eval(h, self.px(len)),
+            Feature::Width(cmp, ref len) => cmp.eval(w, self.px(len)?),
+            Feature::Height(cmp, ref len) => cmp.eval(h, self.px(len)?),
             Feature::AspectRatio(cmp, ratio) => h > 0.0 && cmp.eval(w / h, ratio),
             Feature::Portrait(portrait) => (h >= w) == portrait,
             Feature::NonZero(axes) => {
@@ -525,15 +549,17 @@ fn style(q: &StyleQuery<'_>) -> Result<Cond, Unsupported> {
 }
 
 fn length(value: &MediaFeatureValue<'_>) -> Result<Len, Unsupported> {
-    const NOT_A_LENGTH: &str =
-        "a container length that is not px, rem or em (`%`, `calc()`, viewport units)";
     match value {
-        MediaFeatureValue::Length(Length::Value(v)) => match v {
-            LengthValue::Em(em) => Ok(Len::Em(*em)),
-            LengthValue::Rem(rem) => Ok(Len::Px(rem * crate::mapper::rem_basis())),
-            other => other.to_px().map(Len::Px).ok_or(NOT_A_LENGTH),
-        },
-        MediaFeatureValue::Length(_) => Err(NOT_A_LENGTH),
+        MediaFeatureValue::Length(l) => {
+            let rem = crate::mapper::rem_basis();
+            if let Some(px) = crate::mapper::query_length_px(l, rem, &|_| None) {
+                Ok(Len::Px(px))
+            } else if crate::mapper::query_length_px(l, rem, &|_| Some(1.)).is_some() {
+                Ok(Len::Relative(Box::new(l.clone())))
+            } else {
+                Err("a container length that is not convertible to px")
+            }
+        }
         MediaFeatureValue::Integer(0) => Ok(Len::Px(0.0)),
         MediaFeatureValue::Number(n) if *n == 0.0 => Ok(Len::Px(0.0)),
         _ => Err("a container feature value of the wrong type"),

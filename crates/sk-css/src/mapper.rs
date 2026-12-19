@@ -2916,6 +2916,8 @@ fn length_value_px(v: &LengthValue) -> Option<f32> {
         LengthValue::Px(v) => Some(*v),
         LengthValue::Rem(v) => Some(v * rem_basis()),
         LengthValue::Em(v) => Some(v * em_basis()),
+        LengthValue::Lh(v) => Some(v * line_unit(false)),
+        LengthValue::Rlh(v) => Some(v * line_unit(true)),
         LengthValue::Ch(v) => Some(v * character_basis(false)),
         LengthValue::Ex(v) => Some(v * character_basis(true)),
         LengthValue::Rch(v) | LengthValue::Rex(v) => Some(v * HALF_EM * rem_basis()),
@@ -2927,43 +2929,108 @@ fn length_value_px(v: &LengthValue) -> Option<f32> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LineBasis {
     height: Option<DefiniteLength>,
+    root: Option<f32>,
     metrics: gpui::LineMetrics,
     adjust: gpui::FontSizeAdjust,
+}
+
+pub(crate) struct RootLine {
+    line: LineBasis,
+    pixels: f32,
+    font: gpui::Font,
+    size: f32,
+    generation: u32,
 }
 
 impl LineBasis {
     pub(crate) fn refine(self, text: &gpui::TextStyleRefinement) -> Self {
         Self {
             height: text.line_height.or(self.height),
+            root: self.root,
             metrics: text.line_metrics.unwrap_or(self.metrics),
             adjust: text.font_size_adjust.unwrap_or(self.adjust),
         }
     }
 
-    fn pixels(self) -> f32 {
-        let size = em_basis();
+    pub(crate) fn at_root(
+        mut self,
+        size: f32,
+        font: &gpui::Font,
+        cache: &std::cell::RefCell<Option<RootLine>>,
+    ) -> Self {
+        // The rem probe may fold the root on every restyle, including inline styles that bypass sharing.
+        let generation = font_metric_generation();
+        let cached = cache
+            .borrow()
+            .as_ref()
+            .filter(|last| {
+                last.generation == generation
+                    && last.size == size
+                    && last.line == self
+                    && last.font == *font
+            })
+            .map(|last| last.pixels);
+        self.root = Some(cached.unwrap_or_else(|| {
+            let pixels = self.pixels(size, Some(font));
+            if self.root.is_none() {
+                cache.replace(Some(RootLine {
+                    line: self,
+                    pixels,
+                    font: font.clone(),
+                    size,
+                    generation,
+                }));
+            }
+            pixels
+        }));
+        self
+    }
+
+    pub(crate) fn root_pixels(self) -> f32 {
+        self.root.unwrap_or_else(initial_line_height)
+    }
+
+    pub(crate) fn pixels(self, size: f32, font: Option<&gpui::Font>) -> f32 {
         if let Some(height) = self.height.filter(|h| *h != gpui::line_height_normal()) {
             return height.to_pixels(px(size).into(), px(rem_basis())).into();
         }
-        FONT_FACE
-            .with(|face| {
-                let face = face.borrow();
-                let font = face.as_ref()?;
-                NORMAL_LINE_HEIGHT.with(|source| {
-                    source
-                        .borrow()
-                        .as_ref()
-                        .map(|f| f(font, size, self.metrics, self.adjust))
-                })
+        NORMAL_LINE_HEIGHT
+            .with(|source| {
+                let source = source.borrow();
+                Some(source.as_ref()?(font?, size, self.metrics, self.adjust))
             })
             .unwrap_or(1.2 * size)
     }
 }
 
+pub(crate) fn initial_line_height() -> f32 {
+    LineBasis::default().pixels(INITIAL_REM_BASIS, Some(&gpui::Font::default()))
+}
+
+fn line_unit(root: bool) -> f32 {
+    note_font_relative();
+    LINE_UNITS_SEEN.set(true);
+    let (line, size) = LINE_BASIS.get();
+    if root {
+        line.root_pixels()
+    } else {
+        FONT_FACE.with(|face| line.pixels(size, face.borrow().as_ref()))
+    }
+}
+
+pub(crate) fn noting_line_units<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let before = LINE_UNITS_SEEN.replace(false);
+    let result = f();
+    let seen = LINE_UNITS_SEEN.get();
+    LINE_UNITS_SEEN.set(before || seen);
+    (result, seen)
+}
+
 type NormalLineHeight = dyn Fn(&gpui::Font, f32, gpui::LineMetrics, gpui::FontSizeAdjust) -> f32;
 thread_local! {
     static NORMAL_LINE_HEIGHT: std::cell::RefCell<Option<Box<NormalLineHeight>>> = const { std::cell::RefCell::new(None) };
-    static LINE_BASIS: std::cell::Cell<LineBasis> = std::cell::Cell::default();
+    static LINE_BASIS: std::cell::Cell<(LineBasis, f32)> = std::cell::Cell::new((LineBasis::default(), INITIAL_REM_BASIS));
+    static LINE_UNITS_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Installs the host's line-height measurement for CSS normal.
@@ -2980,11 +3047,11 @@ pub(crate) fn clear_normal_line_height_source() {
     FONT_METRIC_GENERATION.with(|generation| generation.set(generation.get().wrapping_add(1)));
 }
 
-pub(crate) struct LineScope(LineBasis);
+pub(crate) struct LineScope((LineBasis, f32));
 
 impl LineScope {
-    pub(crate) fn enter(line: LineBasis) -> Self {
-        Self(LINE_BASIS.replace(line))
+    pub(crate) fn enter(line: LineBasis, size: f32) -> Self {
+        Self(LINE_BASIS.replace((line, size)))
     }
 }
 impl Drop for LineScope {
@@ -3091,6 +3158,8 @@ fn font_unit_px(unit: &str, value: f32) -> Option<f32> {
     match unit {
         "rem" => Some(value * rem_basis()),
         "em" => Some(value * em_basis()),
+        "lh" => Some(value * line_unit(false)),
+        "rlh" => Some(value * line_unit(true)),
         "ch" => Some(value * character_basis(false)),
         "ex" => Some(value * character_basis(true)),
         "rch" | "rex" => Some(value * HALF_EM * rem_basis()),
@@ -3250,6 +3319,21 @@ fn spacing_px(spacing: &lightningcss::properties::text::Spacing) -> Option<f32> 
     }
 }
 
+pub(crate) fn query_length_px(
+    l: &CssLength,
+    rem: f32,
+    relative: &dyn Fn(&LengthValue) -> Option<f32>,
+) -> Option<f32> {
+    match l {
+        CssLength::Value(v @ (LengthValue::Lh(_) | LengthValue::Rlh(_) | LengthValue::Em(_))) => {
+            relative(v)
+        }
+        CssLength::Value(LengthValue::Rem(n)) => Some(n * rem),
+        CssLength::Value(v) => v.to_px(),
+        CssLength::Calc(c) => calc_px(c, &|v| query_length_px(v, rem, relative)),
+    }
+}
+
 pub(crate) fn css_length_px(l: &CssLength) -> Option<f32> {
     match l {
         CssLength::Value(v) => length_value_px(v),
@@ -3366,9 +3450,6 @@ pub(crate) fn lp_definite(lp: &LengthPercentage) -> Option<DefiniteLength> {
 
 fn lp_definite_on(lp: &LengthPercentage, axis: Option<u8>) -> Option<DefiniteLength> {
     match lp {
-        DimensionPercentage::Dimension(LengthValue::Lh(n)) if axis.is_some() => {
-            Some(px(n * LINE_BASIS.get().pixels()).into())
-        }
         DimensionPercentage::Dimension(v) => length_value_px(v).map(|p| px(p).into()),
         DimensionPercentage::Percentage(p) => Some(relative(p.0)),
         DimensionPercentage::Calc(c) => match calc_px(c, &lp_leaf_px) {

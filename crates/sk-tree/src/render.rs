@@ -4446,6 +4446,23 @@ fn apply_press_focus(window: &mut Window, cx: &mut App) {
     crate::range::press_settled(press.cancelled, window, cx);
 }
 
+pub(crate) fn focus_synthetic_press(id: u32, window: &mut Window, cx: &mut App) {
+    let root = window_root(windows::key(window));
+    let target = tree::read_tree(|t| {
+        std::iter::successors(Some(id), |&at| t.node(at).map(|n| n.parent))
+            .take(4096)
+            .take_while(|&at| at != 0 && at != root)
+            .find(|&at| could_take_focus(t, at))
+    });
+    let handle = target
+        .and_then(|at| focus_target_of(at, cx))
+        .or_else(|| focus_target_of(root, cx));
+    if let Some(handle) = handle {
+        window.focus(&handle, cx);
+    }
+    sync_focus_events(window, cx);
+}
+
 pub(crate) fn sync_focus_events(window: &mut Window, cx: &mut App) {
     let k = windows::key(window);
     let now = match focused_node(window, cx) {
@@ -5037,7 +5054,7 @@ pub(crate) fn css_visible(t: &Tree, id: u32) -> bool {
     true
 }
 
-fn in_display_none(t: &Tree, id: u32) -> bool {
+pub(crate) fn in_display_none(t: &Tree, id: u32) -> bool {
     let mut cur = id;
     for _ in 0..4096 {
         let Some(n) = t.node(cur) else { return false };

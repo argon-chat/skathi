@@ -190,6 +190,7 @@ impl Animator {
                     None,
                     Default::default(),
                     new.font_size,
+                    new.line_basis,
                     &new.computed_font,
                 ))
             });

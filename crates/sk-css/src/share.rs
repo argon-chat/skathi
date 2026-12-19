@@ -26,6 +26,7 @@ impl<'a> Key<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         generation: u64,
+        root: bool,
         rules: Box<[u32]>,
         parent_vars: &'a Rc<Vars>,
         parent_color: Option<gpui::Hsla>,
@@ -34,7 +35,7 @@ impl<'a> Key<'a> {
         parent_line: crate::LineBasis,
         env: &'a Env,
     ) -> Self {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(root);
         for &r in rules.iter() {
             for b in r.to_le_bytes() {
                 hash ^= u64::from(b);

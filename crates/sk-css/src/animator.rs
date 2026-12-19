@@ -3373,7 +3373,7 @@ impl Animator {
             // only then: changing the duration or the easing retargets a RUNNING animation rather
             // than replaying it.
             let existing = previous.iter().position(|r| r.spec.name == spec.name);
-            let Some(frames) = resolve(&spec.name) else {
+            let Some(frames) = new.with_text_basis(|| resolve(&spec.name)) else {
                 self.warn_once(format!(
                     "`animation-name: {}` names no @keyframes block in the stylesheet — \
                      nothing animates (a browser behaves the same way)",

@@ -265,6 +265,10 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "transition-delay",
     "width",
     "height",
+    "min-width",
+    "min-height",
+    "max-width",
+    "max-height",
     "padding-top",
     "padding-right",
     "padding-bottom",
@@ -451,6 +455,21 @@ pub(crate) fn current_color_in(
     .unwrap_or_else(gpui::black)
 }
 
+fn computed_length(value: gpui::DefiniteLength) -> String {
+    match value {
+        gpui::DefiniteLength::Absolute(v) => format!(
+            "{}px",
+            f32::from(v.to_pixels(gpui::px(sk_css::rem_basis())))
+        ),
+        gpui::DefiniteLength::Fraction(f) => format!("{}%", f * 100.),
+        gpui::DefiniteLength::Calc { fraction, pixels } => {
+            let px = f32::from(pixels);
+            let op = if px < 0. { "-" } else { "+" };
+            format!("calc({}% {op} {}px)", fraction * 100., px.abs())
+        }
+    }
+}
+
 fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     let default = sk_css::ComputedStates::default();
     let cs = t.node(id)?.computed.as_ref().unwrap_or(&default);
@@ -489,6 +508,10 @@ fn computed_with(
             "display"
                 | "content-visibility"
                 | "opacity"
+                | "min-width"
+                | "min-height"
+                | "max-width"
+                | "max-height"
                 | "backdrop-filter"
                 | "color"
                 | "background-color"
@@ -709,6 +732,30 @@ fn computed_with(
             }
             result.join(" ")
         }),
+        "min-inline-size" => read("min-width")?,
+        "min-block-size" => read("min-height")?,
+        "max-inline-size" => read("max-width")?,
+        "max-block-size" => read("max-height")?,
+        "min-width" | "min-height" | "max-width" | "max-height" => {
+            let minimum = name.starts_with("min-");
+            let bound = |style: &gpui::StyleRefinement| {
+                let size = if minimum {
+                    &style.min_size
+                } else {
+                    &style.max_size
+                };
+                if name.ends_with("width") {
+                    size.width
+                } else {
+                    size.height
+                }
+            };
+            match overlay.as_ref().and_then(bound).or_else(|| bound(&cs.base)) {
+                Some(gpui::Length::Definite(v)) => computed_length(v),
+                Some(gpui::Length::VnCalcSize(v)) if v.is_basis() => v.basis.as_str().into(),
+                _ => if minimum { "auto" } else { "none" }.into(),
+            }
+        }
         "width" | "height" if pseudo => match if name == "width" {
             cs.base.size.width
         } else {
@@ -726,18 +773,7 @@ fn computed_with(
         "fit-tolerance" => match cs.base.vn_fit_tolerance.unwrap_or_default() {
             gpui::FitTolerance::Normal => "normal".into(),
             gpui::FitTolerance::Infinite => "infinite".into(),
-            gpui::FitTolerance::Length(value) => match value {
-                gpui::DefiniteLength::Absolute(v) => format!(
-                    "{}px",
-                    f32::from(v.to_pixels(gpui::px(sk_css::rem_basis())))
-                ),
-                gpui::DefiniteLength::Fraction(f) => format!("{}%", f * 100.),
-                gpui::DefiniteLength::Calc { fraction, pixels } => {
-                    let px = f32::from(pixels);
-                    let op = if px < 0. { "-" } else { "+" };
-                    format!("calc({}% {op} {}px)", fraction * 100., px.abs())
-                }
-            },
+            gpui::FitTolerance::Length(value) => computed_length(value),
         },
         "grid-auto-flow" => match cs.base.vn_grid_auto_flow.unwrap_or_default() {
             gpui::GridAutoFlow::Row => "row",

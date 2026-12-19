@@ -346,6 +346,36 @@ pub struct ComputedStates {
     pub font_size: f32,
     pub computed_font: gpui::Font,
     pub line_basis: LineBasis,
+    #[doc(hidden)]
+    pub keyframe_parent: Option<Rc<KeyframeParent>>,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyframeParent {
+    size: f32,
+    line: LineBasis,
+    font: gpui::Font,
+}
+
+thread_local! {
+    static KEYFRAME_PARENT: std::cell::RefCell<Option<Rc<KeyframeParent>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn parent_relative_property(name: &str) -> bool {
+    matches!(name, "font-size" | "line-height" | "font")
+}
+
+fn with_keyframe_basis<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    if parent_relative_property(name) {
+        if let Some(parent) = KEYFRAME_PARENT.with(|slot| slot.borrow().clone()) {
+            let _line = mapper::LineScope::enter(parent.line, parent.size);
+            return mapper::with_font_face(&parent.font, || {
+                mapper::with_font_basis(parent.size, f)
+            });
+        }
+    }
+    f()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -772,6 +802,21 @@ pub fn resolve_inherited_radii(
 }
 
 impl ComputedStates {
+    /// Resolves animation lengths against the target's computed text style.
+    pub fn with_text_basis<R>(&self, f: impl FnOnce() -> R) -> R {
+        struct Restore(Option<Rc<KeyframeParent>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                KEYFRAME_PARENT.set(self.0.take());
+            }
+        }
+        let _parent = Restore(KEYFRAME_PARENT.replace(self.keyframe_parent.clone()));
+        let _line = mapper::LineScope::enter(self.line_basis, self.font_size);
+        mapper::with_font_face(&self.computed_font, || {
+            mapper::with_font_basis(self.font_size, f)
+        })
+    }
+
     /// True when the renderer has to give this node a focus handle for gpui to have anything to
     /// hang the focus rungs on.
     pub fn needs_focus_handle(&self) -> bool {
@@ -1078,19 +1123,14 @@ impl<'a> Half<'a> {
         self.extras
             .outline
             .merge_over(outline, &mut bucket.vn_outline);
-        let _line = self.font_relative().then(|| mapper::LineScope::enter(line));
         if let Some(list) = self.font {
             for p in list.iter() {
-                let at = if mapper::sets_font_size(p) {
-                    parent
-                } else {
-                    basis
-                };
-                let face = if mapper::sets_font_size(p) {
-                    parent_font
-                } else {
-                    font
-                };
+                let sizes = mapper::sets_font_size(p);
+                let at = if sizes { parent } else { basis };
+                let parent_relative =
+                    sizes || matches!(p, lightningcss::properties::Property::LineHeight(_));
+                let _line = (!parent_relative).then(|| mapper::LineScope::enter(line, basis));
+                let face = if parent_relative { parent_font } else { font };
                 mapper::with_own_font_size(basis, || {
                     mapper::with_font_face(face, || {
                         mapper::apply_at(p, at, bucket, extras, diagnostics)
@@ -1102,7 +1142,9 @@ impl<'a> Half<'a> {
             for (name, raw) in list {
                 let sizes = matches!(name.as_str(), "font-size" | "font");
                 let at = if sizes { parent } else { basis };
-                let face = if sizes { parent_font } else { font };
+                let parent_relative = parent_relative_property(name);
+                let _line = (!parent_relative).then(|| mapper::LineScope::enter(line, basis));
+                let face = if parent_relative { parent_font } else { font };
                 mapper::with_own_font_size(basis, || {
                     mapper::with_font_face(face, || {
                         mapper::with_font_basis(at, || {
@@ -1281,6 +1323,7 @@ pub struct Engine {
     /// Compile and viewport rebase counter: the matched-properties cache keys on it, since rule
     /// indices mean nothing across sheets and a rebase rewrites declarations in place.
     generation: u64,
+    root_line: std::cell::RefCell<Option<mapper::RootLine>>,
     share: bool,
     rollback: Option<Box<layers::Rollback>>,
     layers: layers::Layers,
@@ -1702,6 +1745,7 @@ impl Engine {
             viewport_unkept: false,
             functions: Rc::default(),
             generation: next_generation(),
+            root_line: Default::default(),
             share: share::enabled(),
             rollback: None,
             layers: Default::default(),
@@ -2025,15 +2069,17 @@ impl Engine {
                 };
                 if let Some(list) = &step.dynamic {
                     for (property, raw) in list.iter() {
-                        mapper::apply_dynamic(
-                            property,
-                            raw,
-                            vars,
-                            env,
-                            &mut style,
-                            &mut extras,
-                            diagnostics,
-                        );
+                        with_keyframe_basis(property, || {
+                            mapper::apply_dynamic(
+                                property,
+                                raw,
+                                vars,
+                                env,
+                                &mut style,
+                                &mut extras,
+                                diagnostics,
+                            );
+                        });
                     }
                 }
                 keyframes::Keyframe {
@@ -3045,6 +3091,7 @@ impl Engine {
             let (index, count) = node.sibling_values();
             siblings::Scope::enter(index, count)
         });
+        let root = node.is_root();
         let share_key = (self.share
             && edits.is_empty()
             && !uses_siblings
@@ -3059,6 +3106,7 @@ impl Engine {
             let rules = matched.iter().map(|r| index_of(r)).collect();
             share::Key::new(
                 self.generation,
+                root,
                 rules,
                 parent_vars,
                 parent_color,
@@ -3128,6 +3176,7 @@ impl Engine {
                 }
             }
         }
+        let _parent_line = mapper::LineScope::enter(parent_line, parent_font_size);
         let registrations = self.registry(env);
         let mut dependent = Vec::new();
         let resolve_vars = |decls: &[_],
@@ -3150,27 +3199,37 @@ impl Engine {
                 )
             }
         };
-        let (mut vars, schemed) = if registrations.is_some() {
-            mapper::noting_light_dark(|| {
-                resolve_vars(&own_custom, parent_font_size, diagnostics, &mut dependent)
+        let ((mut vars, schemed), line_vars) = if registrations.is_some() {
+            mapper::noting_line_units(|| {
+                mapper::noting_light_dark(|| {
+                    resolve_vars(&own_custom, parent_font_size, diagnostics, &mut dependent)
+                })
             })
         } else {
             (
-                resolve_vars(&own_custom, parent_font_size, diagnostics, &mut dependent),
+                (
+                    resolve_vars(&own_custom, parent_font_size, diagnostics, &mut dependent),
+                    false,
+                ),
                 false,
             )
         };
         let _color_scheme = mapper::ColorSchemeScope::enter(used_dark(&vars, env));
         let resolve_state = |rung: usize, size, diagnostics: &mut Vec<String>| {
-            if state_custom[rung].is_empty() {
-                return None;
-            }
             let mut combined = own_custom.clone();
             combined.extend(state_custom[rung].iter().copied());
             Some(resolve_vars(&combined, size, diagnostics, &mut Vec::new()))
         };
-        let mut state_vars: [Option<Rc<Vars>>; STATE_RUNGS] =
-            std::array::from_fn(|i| resolve_state(i, parent_font_size, diagnostics));
+        let mut state_lines = [false; STATE_RUNGS];
+        let mut state_vars: [Option<Rc<Vars>>; STATE_RUNGS] = std::array::from_fn(|i| {
+            if state_custom[i].is_empty() {
+                return None;
+            }
+            let (values, used) =
+                mapper::noting_line_units(|| resolve_state(i, parent_font_size, diagnostics));
+            state_lines[i] = used;
+            values
+        });
 
         let mut font_size: Option<f32> = None;
         let mut rung_font: [Option<f32>; STATE_RUNGS] = [None; STATE_RUNGS];
@@ -3245,12 +3304,49 @@ impl Engine {
                 fold_descriptor(half, None);
             }
         }
-        let line_basis = parent_line.refine(&descriptor);
-        let rung_lines: [LineBasis; STATE_RUNGS] =
-            std::array::from_fn(|i| line_basis.refine(&rung_descriptors[i]));
         let computed_font = refine_font(parent_font, &descriptor);
         let rung_faces: [gpui::Font; STATE_RUNGS] =
             std::array::from_fn(|index| refine_font(&computed_font, &rung_descriptors[index]));
+        let mut line_basis = parent_line.refine(&descriptor);
+        if root {
+            line_basis = line_basis.at_root(font_size, &computed_font, &self.root_line);
+        }
+        let rung_lines: [LineBasis; STATE_RUNGS] = std::array::from_fn(|i| {
+            let line = line_basis.refine(&rung_descriptors[i]);
+            if root
+                && (line != line_basis || rung_font[i].is_some() || rung_faces[i] != computed_font)
+            {
+                line.at_root(
+                    rung_font[i].unwrap_or(font_size),
+                    &rung_faces[i],
+                    &self.root_line,
+                )
+            } else {
+                line
+            }
+        });
+        if line_vars {
+            let _line = mapper::LineScope::enter(line_basis, font_size);
+            vars = mapper::with_font_face(&computed_font, || {
+                resolve_vars(&own_custom, font_size, diagnostics, &mut dependent)
+            });
+        }
+        if line_vars || state_lines.contains(&true) {
+            for (i, state) in state_vars.iter_mut().enumerate() {
+                if state_lines[i]
+                    || (line_vars
+                        && (rung_lines[i] != line_basis
+                            || rung_font[i].is_some()
+                            || rung_faces[i] != computed_font))
+                {
+                    let size = rung_font[i].unwrap_or(font_size);
+                    let _line = mapper::LineScope::enter(rung_lines[i], size);
+                    *state = mapper::with_font_face(&rung_faces[i], || {
+                        resolve_state(i, size, diagnostics)
+                    });
+                }
+            }
+        }
         let t2 = probe.then(std::time::Instant::now);
 
         for r in &matched {
@@ -4075,6 +4171,7 @@ impl Engine {
             font_size,
             computed_font,
             line_basis,
+            keyframe_parent: None,
         };
         if has_starting
             && !states.transitions.is_empty()
@@ -4119,6 +4216,21 @@ impl Engine {
         let mut animated = Vec::new();
         for animation in states.animations.iter() {
             if let Some(frames) = self.keyframes(&animation.name, env) {
+                if frames.dynamic
+                    && states.keyframe_parent.is_none()
+                    && frames
+                        .steps
+                        .iter()
+                        .filter_map(|s| s.dynamic.as_deref())
+                        .flatten()
+                        .any(|(name, _)| parent_relative_property(name))
+                {
+                    states.keyframe_parent = Some(Rc::new(KeyframeParent {
+                        size: parent_font_size,
+                        line: parent_line,
+                        font: parent_font.clone(),
+                    }));
+                }
                 for (name, _) in frames
                     .steps
                     .iter()
@@ -4183,6 +4295,7 @@ impl Engine {
                 inline,
                 *env,
                 parent_font_size,
+                parent_line,
                 parent_font,
             )));
         }
@@ -4241,17 +4354,21 @@ impl Engine {
                 .normal_animation_patch
                 .or(converted.important_animation_patch)
                 .and_then(|p| p.easing);
-            // A declaration whose value referenced `var()` or `env()` cannot be mapped HERE: a
-            // `@keyframes` block is document-scoped and a custom property belongs to an element.
-            let dynamic = match (converted.normal_dynamic, converted.important_dynamic) {
-                (None, None) => None,
-                (Some(only), None) | (None, Some(only)) => Some(only),
-                (Some(normal), Some(important)) => {
-                    let mut all = (*normal).clone();
-                    all.extend(important.iter().cloned());
-                    Some(Rc::new(all))
+            let mut deferred = Vec::new();
+            for (relative, dynamic) in [
+                (converted.normal_font, converted.normal_dynamic),
+                (converted.important_font, converted.important_dynamic),
+            ] {
+                if let Some(properties) = relative {
+                    deferred.extend(properties.iter().filter_map(|p| {
+                        Some((p.property_id().name().to_owned(), mapper::value_text(p)?))
+                    }));
                 }
-            };
+                if let Some(list) = dynamic {
+                    deferred.extend(list.iter().cloned());
+                }
+            }
+            let dynamic = (!deferred.is_empty()).then(|| Rc::new(deferred));
             let mut outline = converted.normal_extras.outline;
             outline.refine(&converted.important_extras.outline);
             let custom = converted.normal_custom;
@@ -11332,6 +11449,83 @@ mod tests {
     }
 
     #[test]
+    fn line_units_resolve_in_math_registered_lengths_and_spacing() {
+        let cs = animated(
+            r#"
+            @property --step { syntax:"<length>"; inherits:true; initial-value:0px }
+            .box { font-size:12px; line-height:1.5; --step:calc(2lh + 4px);
+                   width:var(--step); height:clamp(1lh, 100px, 3rlh);
+                   margin-top:max(3px,1rlh); padding-left:min(10px,0.5lh) }
+        "#,
+        );
+        assert_eq!(cs.vars.get("--step"), Some("40px"));
+        assert_eq!(cs.base.size.width, Some(gpui::px(40.).into()));
+        assert_eq!(cs.base.size.height, Some(gpui::px(54.).into()));
+        assert_eq!(cs.base.margin.top, Some(gpui::px(18.).into()));
+        assert_eq!(cs.base.padding.left, Some(gpui::px(9.).into()));
+    }
+
+    #[test]
+    fn keyframe_font_properties_use_the_parent_and_other_lengths_use_the_target() {
+        let engine = Engine::compile(
+            "@keyframes grow {
+                from {font-size:2em;line-height:1lh;width:1em;height:1lh}
+                to {font:1lh/2lh serif}
+            }
+            .box { font-size:20px;line-height:32px;animation:grow 1s linear }",
+        );
+        let env = Env::default();
+        let parent = animated(".box {font-size:10px;line-height:1.5}");
+        let cs = engine.compute_node_with_text(
+            box_node(),
+            None,
+            &parent.vars,
+            None,
+            parent.font_size,
+            &parent.computed_font,
+            parent.line_basis,
+            &env,
+            &mut Vec::new(),
+        );
+        let mut animator = Animator::new();
+        animator.on_computed_animations(1, &cs, Instant::now(), &|name| {
+            let frames = engine.keyframes_for(name, &cs.vars, &env, &mut Vec::new())?;
+            let from = &frames.steps[0].style;
+            let to = &frames.steps[1].style;
+            assert_eq!(from.text.font_size, Some(gpui::px(20.).into()));
+            assert_eq!(from.text.line_height, Some(gpui::px(15.).into()));
+            assert_eq!(from.size.width, Some(gpui::px(20.).into()));
+            assert_eq!(from.size.height, Some(gpui::px(32.).into()));
+            assert_eq!(to.text.font_size, Some(gpui::px(15.).into()));
+            assert_eq!(to.text.line_height, Some(gpui::px(30.).into()));
+            Some(frames)
+        });
+        assert!(animator.has_animations(1));
+    }
+
+    #[test]
+    fn line_units_resolve_before_interpolation() {
+        let engine = Engine::compile(
+            "@keyframes grow { from { width:1lh } to { width:calc(3rlh + 4px) } }
+             .box { line-height:24px; animation:grow 1s linear; height:2lh; transition:height 1s linear }",
+        );
+        let env = Env::default();
+        let cs = engine.compute(box_node(), None, &env);
+        let old = animated(".box {line-height:12px; height:2lh}");
+        let mut a = Animator::new();
+        let now = Instant::now();
+        a.on_computed(1, Some(&old), &cs, now);
+        a.on_computed_animations(1, &cs, now, &|name| {
+            engine.keyframes_for(name, &cs.vars, &env, &mut Vec::new())
+        });
+        let mid = a
+            .overlay(1, &cs.base, now + Duration::from_millis(500))
+            .unwrap();
+        assert_eq!(mid.size.width, Some(gpui::px(50.).into()));
+        assert_eq!(mid.size.height, Some(gpui::px(36.).into()));
+    }
+
+    #[test]
     fn line_units_use_the_final_line_height_in_each_state() {
         let state = animated(
             ".box {height:2lh;min-block-size:1lh;max-height:var(--bound); \
@@ -11671,7 +11865,7 @@ mod tests {
 
     #[test]
     fn registered_initials_are_independent_and_shared() {
-        for unit in ["em", "rem", "ex", "ch", "lh", "cqw", "cqi"] {
+        for unit in ["em", "rem", "ex", "ch", "lh", "rlh", "cqw", "cqi"] {
             let value = format!("2{unit}");
             assert!(Registration::new("--w", "<length>", false, Some(&value)).is_none());
             let engine = Engine::compile(&format!(

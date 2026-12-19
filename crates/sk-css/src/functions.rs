@@ -859,6 +859,7 @@ mod tests {
             names: Some(Rc::from([Rc::from("card")])),
             vars: Rc::new(Vars::default()),
             font_size: 16.0,
+            lines: Default::default(),
             parent: None,
         }));
         let width = |chain: &container::Chain, parent_vars: Rc<Vars>| {
