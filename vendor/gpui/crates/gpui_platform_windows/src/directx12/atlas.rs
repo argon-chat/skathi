@@ -82,12 +82,31 @@ impl Atlas {
         Self::with_textures(Textures::new(None))
     }
 
-    pub(super) fn get_texture(&self, id: AtlasTextureId) -> Result<Option<AtlasTexture>> {
+    pub(super) fn snapshot(
+        &self,
+        ids: impl Iterator<Item = AtlasTextureId>,
+    ) -> Result<std::collections::HashMap<AtlasTextureId, AtlasTexture>> {
         let mut state = self.state.lock();
-        // Every renderer/readback consumer snapshots through here, before taking
-        // the shared submission lock. Publish all accepted CPU copies first.
         state.backend.flush_uploads()?;
-        Ok(state.backend.texture(id).map(|page| page.texture.clone()))
+        let mut textures = std::collections::HashMap::new();
+        let mut previous = None;
+        for id in ids {
+            if previous.replace(id) == Some(id) {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = textures.entry(id) {
+                let page = state.backend.texture(id).with_context(|| {
+                    format!("D3D12 scene references missing atlas texture {id:?}")
+                })?;
+                entry.insert(page.texture.clone());
+            }
+        }
+        Ok(textures)
+    }
+
+    #[cfg(test)]
+    fn get_texture(&self, id: AtlasTextureId) -> Result<Option<AtlasTexture>> {
+        Ok(self.snapshot(std::iter::once(id))?.remove(&id))
     }
 
     pub(super) fn handle_device_lost(&self, device: Arc<Device>) {
@@ -140,9 +159,6 @@ impl Atlas {
         if let Err(error) = device.validate_resource_device(resource) {
             return Err(error.context("the texture is not on the renderer's D3D12 device"));
         }
-        // An immediate GPU/video writer must follow every earlier CPU write,
-        // including a pending cached tile that occupies the same atlas page.
-        state.backend.flush_uploads()?;
         let existing = state.tile(key);
         let (tile, fresh) = state.backend.tile_for_write(existing, size, kind)?;
         let page = state
@@ -165,6 +181,9 @@ impl Atlas {
             }
             return Err(error);
         }
+        // A successful full-tile write supersedes its pending copy. Other
+        // allocations are disjoint, even on the same page.
+        state.backend.uploads.cancel(tile);
         if fresh {
             state.remove(key);
             state.insert_tile(key.clone(), tile);
@@ -363,6 +382,9 @@ impl Atlas {
             }
             return Err(error);
         }
+        // A successful full-tile write supersedes its pending copy. Other
+        // allocations are disjoint, even on the same page.
+        state.backend.uploads.cancel(tile);
         if fresh {
             state.remove(key);
             state.insert_tile(key.clone(), tile);
@@ -582,7 +604,6 @@ impl Textures {
     }
 
     fn upload(&mut self, tile: AtlasTile, bytes: &[u8]) -> Result<()> {
-        self.flush_uploads()?;
         let _profile = gpui::native_profiling::current_span("native", "D3D12 upload atlas tile");
         let page = self
             .texture(tile.texture_id)

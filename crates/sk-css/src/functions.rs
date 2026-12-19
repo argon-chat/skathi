@@ -85,6 +85,23 @@ impl Table {
         self.containers
     }
 
+    pub(crate) fn media_changed(&self, before: &crate::Env, after: &crate::Env) -> bool {
+        fn changed(items: &[Item], before: &crate::Env, after: &crate::Env) -> bool {
+            items.iter().any(|item| match item {
+                Item::Decl(..) => false,
+                Item::When(When::Media(cond), inner) => {
+                    let active = cond.eval(before);
+                    active != cond.eval(after) || (active && changed(inner, before, after))
+                }
+                Item::When(_, inner) => changed(inner, before, after),
+            })
+        }
+        self.defs.iter().any(|def| {
+            let active = |env| def.condition.as_ref().is_none_or(|c| c.eval(env));
+            active(before) != active(after) || (active(after) && changed(&def.body, before, after))
+        })
+    }
+
     pub(crate) fn uses_compute_pressure(&self) -> bool {
         self.pressure
     }

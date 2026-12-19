@@ -669,6 +669,7 @@ thread_local! {
     /// [`render::build_count`] at the last flush that took changes; while equal, nothing has laid it out.
     static FLUSHED_AT_BUILD: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     static VIEWPORT_LAYOUT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SHELL_REDRAW_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FLUSHED_BY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -800,6 +801,7 @@ pub fn tree_revision() -> u64 {
 pub fn flush_changes_kind() -> Flush {
     let dirty = tree::with_tree(|t| t.take_dirty());
     let resized = VIEWPORT_LAYOUT_PENDING.replace(false);
+    let redraw = SHELL_REDRAW_PENDING.replace(false);
     if dirty {
         tree::restyle_all();
         render::gc_node_state();
@@ -822,7 +824,7 @@ pub fn flush_changes_kind() -> Flush {
         FLUSHED_AT_BUILD.with(|c| c.set(Some(render::build_count())));
     }
     let forced = !IN_SYNC_LAYOUT.with(|c| c.get()) && FLUSHED_BY_SYNC.with(|c| c.replace(false));
-    if dirty || resized {
+    if dirty || resized || redraw {
         Flush::Changed
     } else if !forced {
         Flush::Unchanged
@@ -1027,9 +1029,13 @@ pub fn set_env(env: sk_css::Env) -> bool {
         return false;
     }
     let current = tree::env();
+    // The shell paints its own chrome even when no CSS reads the scheme.
+    if previous.dark != current.dark {
+        SHELL_REDRAW_PENDING.set(true);
+    }
     if tree::rebase_for_resize(&previous, &current) {
         VIEWPORT_LAYOUT_PENDING.set(true);
-    } else {
+    } else if !tree::restyle_media(windows::primary(), &previous, &current) {
         perf::note_full(perf::FullReason::Env);
         tree::with_tree(|t| t.mark_dirty());
     }
@@ -1104,6 +1110,109 @@ mod tests {
         devtools::set_inline_style(a, "opacity", Some(("0.4", true)));
         flush_changes();
         assert_eq!(opacity_of(a), Some(0.4));
+    }
+
+    #[test]
+    fn media_changes_only_cascade_matching_subjects() {
+        let (a, b) = tree::with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("div");
+            let a = t.create_element(tag);
+            let b = t.create_element(tag);
+            t.set_class(a, "target");
+            t.insert(a, root, 0);
+            t.insert(b, root, 0);
+            (a, b)
+        });
+        tree::set_stylesheet(
+            "@function --size() { result: 3px; @media (min-width: 600px) { result: 4px; } } \
+             .target { width: --size() } @media (prefers-reduced-motion: reduce) { .target { opacity: .4 } }".into(),
+        );
+        set_env(env(800., 600., false, false));
+        flush_changes();
+        let count = || tree::read_tree(|t| t.cascade_count.get());
+        let before = count();
+        assert!(set_env(env(800., 600., true, false)));
+        assert_eq!(flush_changes_kind(), Flush::Changed);
+        assert_eq!(flush_changes_kind(), Flush::Unchanged);
+        assert_eq!(count(), before);
+        assert!(match_media("(prefers-color-scheme: dark)").unwrap());
+        set_env(env(800., 600., true, true));
+        flush_changes();
+        assert_eq!(count(), before + 1);
+        assert_eq!(opacity_of(a), Some(0.4));
+        assert_eq!(opacity_of(b), None);
+        set_env(env(800., 600., true, false));
+        flush_changes();
+        assert_eq!(opacity_of(a), None);
+    }
+
+    #[test]
+    fn dark_media_replaces_a_root_variable_in_descendant_backgrounds() {
+        let leaf = tree::with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("div");
+            let parent = t.create_element(tag);
+            let leaf = t.create_element(tag);
+            t.set_class(leaf, "card");
+            t.insert(parent, root, 0);
+            t.insert(leaf, parent, 0);
+            leaf
+        });
+        tree::set_stylesheet(
+            ":root { --bg: white } @media (prefers-color-scheme: dark) { :root { --bg: black } }
+             .card { background-color: var(--bg) }"
+                .into(),
+        );
+        for dark in [false, true, false] {
+            set_env(env(800., 600., dark, false));
+            flush_changes();
+            let background = tree::read_tree(|t| {
+                t.node(leaf)?
+                    .computed
+                    .as_ref()?
+                    .base
+                    .background
+                    .as_ref()?
+                    .color()?
+                    .as_solid()
+            });
+            assert_eq!(
+                background,
+                Some(if dark { gpui::black() } else { gpui::white() })
+            );
+        }
+    }
+
+    #[test]
+    fn environment_dependent_values_refresh_without_a_media_selector() {
+        let id = tree::with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("div");
+            let id = t.create_element(tag);
+            t.insert(id, root, 0);
+            id
+        });
+        tree::set_stylesheet(
+            "div { color-scheme: light dark; color: light-dark(red, blue) }".into(),
+        );
+        set_env(env(800., 600., false, false));
+        flush_changes();
+        let color = || tree::read_tree(|t| t.node(id).unwrap().computed.as_ref().unwrap().color);
+        let light = color();
+        set_env(env(800., 600., true, false));
+        flush_changes();
+        assert_ne!(color(), light);
+        tree::set_stylesheet(
+            "@function --alpha() { result: .2; @media (prefers-color-scheme: dark) { result: .8; } } \
+             div { opacity: --alpha() }".into(),
+        );
+        tree::with_tree(|t| t.mark_dirty());
+        flush_changes();
+        assert_eq!(opacity_of(id), Some(0.8));
+        set_env(env(800., 600., false, false));
+        flush_changes();
+        assert_eq!(opacity_of(id), Some(0.2));
     }
 
     #[test]

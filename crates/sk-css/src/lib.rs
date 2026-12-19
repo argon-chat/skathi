@@ -1323,6 +1323,15 @@ pub fn used_dark(vars: &Vars, env: &Env) -> bool {
     color_scheme(vars, env).unwrap_or(false)
 }
 
+pub fn follows_color_preference(vars: &Vars) -> bool {
+    let Some(value) = vars.get(mapper::COLOR_SCHEME) else {
+        return false;
+    };
+    let mut words = value.split_ascii_whitespace();
+    words.clone().any(|w| w.eq_ignore_ascii_case("light"))
+        && words.any(|w| w.eq_ignore_ascii_case("dark"))
+}
+
 thread_local! {
     /// The element's own `color`, handed to a second cascade pass by a first one in which a
     /// colour function read `currentColor` before `color` was known.
@@ -1702,7 +1711,96 @@ fn parse_author_sheet(src: &str) -> ParsedSheet<'_> {
     ParsedSheet { sheet, diagnostics }
 }
 
+pub struct MediaChange<'a> {
+    engine: &'a Engine,
+    flipped: Vec<bool>,
+    pub keyframes: bool,
+}
+
+impl MediaChange<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.flipped.is_empty()
+    }
+
+    pub fn affects<D: MatchDom>(&self, node: D) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let mut hit = false;
+        self.engine.candidates(&node, &mut |i, _| {
+            let rule = &self.engine.rules[i as usize];
+            if hit || !rule.condition.is_some_and(|c| self.flipped[c as usize]) {
+                return;
+            }
+            // A live selector needs its dependency watchers installed even
+            // when the state it observes does not currently match.
+            if rule.live {
+                hit = true;
+                return;
+            }
+            let mode = if rule.pseudo.is_some() && rule.control_origin.is_none() {
+                MatchingMode::ForStatelessPseudoElement
+            } else {
+                MatchingMode::Normal
+            };
+            let mut ctx = MatchingContext::new(mode, None, None, QuirksMode::NoQuirks);
+            hit = matches_selector(
+                rule.control_origin.as_deref().unwrap_or(&rule.selector),
+                0,
+                None,
+                &element::El(node, false),
+                &mut ctx,
+                &mut |_, _| {},
+            );
+        });
+        hit
+    }
+}
+
 impl Engine {
+    /// Returns None when the environment can change the cascade outside individual rules.
+    pub fn media_change(&self, before: &Env, after: &Env) -> Option<MediaChange<'_>> {
+        if before.viewport_width != after.viewport_width
+            || before.viewport_height != after.viewport_height
+            || vars::titlebar_values_changed(before, after)
+            || before.safe_area_insets != after.safe_area_insets
+            || self.functions.media_changed(before, after)
+        {
+            return None;
+        }
+        let mut changed: Vec<_> = self
+            .conditions
+            .iter()
+            .map(|c| c.eval(before) != c.eval(after))
+            .collect();
+        if !changed.contains(&true) {
+            changed.clear();
+            return Some(MediaChange {
+                engine: self,
+                flipped: changed,
+                keyframes: false,
+            });
+        }
+        let flipped = |c: Option<u32>| c.is_some_and(|i| changed[i as usize]);
+        if self.layers.conditional.as_ref().is_some_and(|order| {
+            let previous = order.ranks(before).to_vec();
+            previous != &*order.ranks(after)
+        }) || self.properties.iter().any(|(c, _)| flipped(*c))
+        {
+            return None;
+        }
+        let keyframes = self
+            .keyframes
+            .values()
+            .flatten()
+            .any(|b| flipped(b.condition));
+        Some(MediaChange {
+            engine: self,
+            flipped: changed,
+            keyframes,
+        })
+    }
+
     /// Whether a window resize leaves the computed sheet and its active media conditions unchanged.
     /// Container queries are left to the host: it restyles what a moved container answered, and
     /// the styles [`container::noting_viewport_fallback`] saw read the viewport.

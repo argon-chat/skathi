@@ -28,10 +28,7 @@ pub(crate) fn layer(t: &Tree, window: &Window) -> Option<AnyElement> {
         return None;
     }
     let (x, y, _, h) = windows::peek(windows::key(window), |w| {
-        w.prev_transformed
-            .get(&id)
-            .or_else(|| w.prev_bounds.get(&id))
-            .copied()
+        w.prev_transformed_rect(id).or_else(|| w.prev_rect(id))
     })??;
     let viewport = window.viewport_size();
     let w = f32::from(viewport.width).min(300.);

@@ -150,11 +150,11 @@ pub fn visible_share(id: u32) -> Option<(usize, usize)> {
         .find(|&a| crate::render::scroll_handle_of(a).is_some())?;
     let window = crate::windows::window_of_node(scroller);
     crate::windows::peek(window, |w| {
-        let &(vx, vy, vw, vh) = w.bounds.get(&scroller)?;
+        let (vx, vy, vw, vh) = w.rect(scroller)?;
         let seen = ids
             .iter()
             .filter(|&id| {
-                w.bounds.get(id).is_some_and(|&(x, y, width, height)| {
+                w.rect(*id).is_some_and(|(x, y, width, height)| {
                     x < vx + vw && x + width > vx && y < vy + vh && y + height > vy
                 })
             })

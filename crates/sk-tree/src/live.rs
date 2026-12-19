@@ -81,11 +81,7 @@ pub(crate) fn present_count() -> u64 {
 pub(crate) fn visible(id: u32, win: WinKey) -> bool {
     let Some(Some((rect, viewport))) = windows::peek(win, |w| {
         let env = w.env.as_ref()?;
-        let rect = w
-            .transformed
-            .get(&id)
-            .or_else(|| w.bounds.get(&id))
-            .copied();
+        let rect = w.transformed_rect(id).or_else(|| w.rect(id));
         Some((rect, (0.0, 0.0, env.viewport_width, env.viewport_height)))
     }) else {
         return true;
@@ -115,13 +111,9 @@ pub(crate) fn visible(id: u32, win: WinKey) -> bool {
             if !cx && !cy {
                 continue;
             }
-            let Some(prect) = windows::peek(win, |w| {
-                w.transformed
-                    .get(&cur)
-                    .or_else(|| w.bounds.get(&cur))
-                    .copied()
-            })
-            .flatten() else {
+            let Some(prect) =
+                windows::peek(win, |w| w.transformed_rect(cur).or_else(|| w.rect(cur))).flatten()
+            else {
                 continue;
             };
             cut = cut.and_then(|c| clip_rect(c, prect, cx, cy));
@@ -301,8 +293,8 @@ mod tests {
             };
             let (vw, vh) = (env.viewport_width, env.viewport_height);
             let meets =
-                |&(x, y, bw, bh): &windows::Rect| x + bw > 0.0 && y + bh > 0.0 && x < vw && y < vh;
-            w.bounds.get(&id).is_some_and(meets) || w.transformed.get(&id).is_some_and(meets)
+                |(x, y, bw, bh): windows::Rect| x + bw > 0.0 && y + bh > 0.0 && x < vw && y < vh;
+            w.rect(id).is_some_and(meets) || w.transformed_rect(id).is_some_and(meets)
         })
         .unwrap_or(true)
     }

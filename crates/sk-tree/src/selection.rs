@@ -703,7 +703,7 @@ pub(crate) fn text_element(
     case: Option<TextTransform>,
     fragment: Option<(&mut gpui::Interactivity, bool)>,
 ) -> AnyElement {
-    let display = crate::render::transformed_text(shown, case);
+    let display = t.node(holder).unwrap().display_text(shown, ws, lead, case);
     let range = if PAINTING.with(|c| c.get()) {
         STATE.with(|s| s.borrow().painted.get(&holder).copied())
     } else {
@@ -920,7 +920,7 @@ fn deepest_at(t: &Tree, k: WinKey, from: u32, p: Point<Pixels>) -> u32 {
             if kid.kind != Kind::Element || skipped(t, kid) {
                 continue;
             }
-            if windows::peek(k, |w| w.bounds.get(&c).copied())
+            if windows::peek(k, |w| w.rect(c))
                 .flatten()
                 .is_some_and(|r| contains(r, p))
             {
@@ -1557,7 +1557,7 @@ fn autoscroll(k: WinKey, last: Point<Pixels>) -> bool {
         None
     });
     let Some(id) = scroller else { return false };
-    let Some(r) = windows::peek(k, |w| w.bounds.get(&id).copied()).flatten() else {
+    let Some(r) = windows::peek(k, |w| w.rect(id)).flatten() else {
         return false;
     };
     let y = f32::from(last.y);

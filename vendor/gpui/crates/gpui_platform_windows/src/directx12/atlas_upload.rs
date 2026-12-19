@@ -1,4 +1,4 @@
-//! Bounded uploads for newly cached CPU atlas tiles. Mutable media writes stay immediate.
+//! Frame-local atlas copies backed by fence-retired upload pages.
 
 use std::sync::Arc;
 
@@ -14,12 +14,21 @@ use super::{
     device::{Device, KeepAlive, TextureLocation, transitions},
 };
 
-const MAX_BATCH_BYTES: usize = 1024 * 1024;
-const MAX_BATCH_COPIES: usize = 256;
+const PAGE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_IDLE_PAGES: usize = 2;
+const IDLE_FLUSHES: u8 = 4;
 const COPY_ALIGNMENT: usize = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as usize;
 const ROW_ALIGNMENT: usize = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT as usize;
 
+struct Upload {
+    resource: ID3D12Resource,
+    used: usize,
+    capacity: usize,
+    idle_flushes: u8,
+}
+
 struct Copy {
+    upload: usize,
     tile: AtlasTile,
     destination: ID3D12Resource,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
@@ -27,7 +36,10 @@ struct Copy {
 
 #[derive(Default)]
 pub(super) struct UploadBatch {
-    bytes: Vec<u8>,
+    active: Vec<Upload>,
+    pool: Vec<(u64, Upload)>,
+    #[cfg(test)]
+    allocations: usize,
     copies: Vec<Copy>,
 }
 
@@ -77,40 +89,75 @@ impl UploadBatch {
         let length = row_pitch
             .checked_mul(size.1 as usize)
             .context("Atlas upload staging size overflow")?;
-        if length > MAX_BATCH_BYTES {
-            self.flush(gpu)?;
-            gpu.upload_texture(
-                destination,
-                origin,
-                size,
-                bytes_per_pixel,
-                pixels,
-                ATLAS_STATE,
-            )?;
-            return Ok(());
-        }
-        let mut offset = align(self.bytes.len(), COPY_ALIGNMENT)?;
-        if self.copies.len() == MAX_BATCH_COPIES || offset + length > MAX_BATCH_BYTES {
-            self.flush(gpu)?;
+        let mut offset = align(self.active.last().map_or(0, |p| p.used), COPY_ALIGNMENT)?;
+        if self
+            .active
+            .last()
+            .is_none_or(|p| length > p.capacity.saturating_sub(offset))
+        {
+            let completed = gpu.completed_value();
+            let page = if let Some(i) = self
+                .pool
+                .iter()
+                .position(|(fence, p)| *fence <= completed && length <= p.capacity)
+            {
+                self.pool.swap_remove(i).1
+            } else {
+                let capacity = length.max(PAGE_BYTES);
+                let resource = gpu.create_buffer(
+                    capacity as u64,
+                    D3D12_HEAP_TYPE_UPLOAD,
+                    D3D12_RESOURCE_STATE_GENERIC_READ,
+                )?;
+                #[cfg(test)]
+                {
+                    self.allocations += 1;
+                }
+                Upload {
+                    resource,
+                    capacity,
+                    used: 0,
+                    idle_flushes: 0,
+                }
+            };
+            self.active.push(page);
             offset = 0;
         }
-        let end = offset + length;
-        // Grow geometrically without ever reserving past the batch's hard bound.
-        if end > self.bytes.capacity() {
-            let capacity = end.next_power_of_two().min(MAX_BATCH_BYTES);
-            self.bytes
-                .try_reserve_exact(capacity - self.bytes.len())
-                .context("Allocating atlas CPU staging")?;
+        let upload = self.active.len() - 1;
+        let page = &mut self.active[upload];
+        let mut mapped = std::ptr::null_mut();
+        let empty = D3D12_RANGE { Begin: 0, End: 0 };
+        unsafe { page.resource.Map(0, Some(&empty), Some(&mut mapped))? };
+        if mapped.is_null() {
+            unsafe { page.resource.Unmap(0, Some(&empty)) };
+            anyhow::bail!("Atlas staging buffer mapping returned a null pointer");
         }
-        self.copies
-            .try_reserve(1)
-            .context("Allocating atlas copy records")?;
-        self.bytes.resize(end, 0);
-        for row in 0..size.1 as usize {
-            self.bytes[offset + row * row_pitch..offset + row * row_pitch + row_bytes]
-                .copy_from_slice(&pixels[row * row_bytes..(row + 1) * row_bytes]);
+        // SAFETY: the aligned region fits this page and no submitted list can
+        // still read it. Both row lengths were checked against the source.
+        unsafe {
+            let dst = mapped.cast::<u8>().add(offset);
+            if row_pitch == row_bytes {
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), dst, packed_bytes);
+            } else {
+                for row in 0..size.1 as usize {
+                    std::ptr::copy_nonoverlapping(
+                        pixels.as_ptr().add(row * row_bytes),
+                        dst.add(row * row_pitch),
+                        row_bytes,
+                    );
+                }
+            }
+            page.resource.Unmap(
+                0,
+                Some(&D3D12_RANGE {
+                    Begin: offset,
+                    End: offset + length,
+                }),
+            );
         }
+        page.used = offset + length;
         self.copies.push(Copy {
+            upload,
             tile,
             // This clone remains valid across page removal and texture-id reuse.
             destination: destination.clone(),
@@ -133,48 +180,26 @@ impl UploadBatch {
             copy.tile.texture_id != tile.texture_id || copy.tile.tile_id != tile.tile_id
         });
         if self.copies.is_empty() {
-            self.bytes = Vec::new();
-            self.copies = Vec::new();
+            self.active.clear();
         }
     }
 
     pub(super) fn flush(&mut self, gpu: &Device) -> Result<()> {
+        // The submission retains its own references until the fence completes.
+        self.pool.retain_mut(|(_, page)| {
+            page.idle_flushes += 1;
+            page.idle_flushes < IDLE_FLUSHES
+        });
         if self.copies.is_empty() {
             return Ok(());
         }
         let _profile = gpui::native_profiling::current_span("native", "D3D12 flush atlas uploads");
-        let upload = gpu.create_buffer(
-            self.bytes.len() as u64,
-            D3D12_HEAP_TYPE_UPLOAD,
-            D3D12_RESOURCE_STATE_GENERIC_READ,
-        )?;
-        let mut mapped = std::ptr::null_mut();
-        let empty = D3D12_RANGE { Begin: 0, End: 0 };
-        unsafe { upload.Map(0, Some(&empty), Some(&mut mapped))? };
-        if mapped.is_null() {
-            unsafe { upload.Unmap(0, Some(&empty)) };
-            anyhow::bail!("Atlas staging buffer mapping returned a null pointer");
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.bytes.as_ptr(), mapped.cast(), self.bytes.len());
-            upload.Unmap(
-                0,
-                Some(&D3D12_RANGE {
-                    Begin: 0,
-                    End: self.bytes.len(),
-                }),
-            );
-        }
-        let mut owners: Vec<KeepAlive> = Vec::with_capacity(self.copies.len() + 1);
-        owners.push(Arc::new(upload.clone()));
+        let mut owners: Vec<KeepAlive> = Vec::with_capacity(self.active.len() + self.copies.len());
         owners.extend(
-            self.copies
+            self.active
                 .iter()
-                .map(|copy| Arc::new(copy.destination.clone()) as KeepAlive),
+                .map(|p| Arc::new(p.resource.clone()) as KeepAlive),
         );
-        // Keep the pending CPU bytes on every failure. Allocation/Map failures may
-        // retry; an Execute/Signal failure is gated by Device's existing failure
-        // state, which also retains resources that the GPU may already consume.
         // Batched tiles are distinct live allocations (`cancel` drops a freed
         // tile's copy before its space can be reused), so the copies never
         // overlap: transition each page once around all of them.
@@ -187,7 +212,8 @@ impl UploadBatch {
                 pages.push(&copy.destination);
             }
         }
-        gpu.submit(owners, |commands| {
+        owners.extend(pages.iter().map(|p| Arc::new((*p).clone()) as KeepAlive));
+        let fence = gpu.submit(owners, |commands| {
             transitions(
                 commands,
                 &pages,
@@ -196,7 +222,8 @@ impl UploadBatch {
             );
             for copy in &self.copies {
                 let target = TextureLocation::subresource(&copy.destination, 0);
-                let source = TextureLocation::placed(&upload, copy.footprint);
+                let source =
+                    TextureLocation::placed(&self.active[copy.upload].resource, copy.footprint);
                 unsafe {
                     commands.CopyTextureRegion(
                         target.raw(),
@@ -216,15 +243,30 @@ impl UploadBatch {
             );
             Ok(())
         })?;
-        // Neither CPU staging nor a new GPU upload pool remains on idle atlases.
-        self.bytes = Vec::new();
-        self.copies = Vec::new();
+        self.copies.clear();
+        for mut page in self.active.drain(..) {
+            if page.capacity == PAGE_BYTES && self.pool.len() < MAX_IDLE_PAGES {
+                page.used = 0;
+                page.idle_flushes = 0;
+                self.pool.push((fence, page));
+            }
+        }
         Ok(())
     }
 
     #[cfg(test)]
     pub(super) fn pending(&self) -> (usize, usize) {
-        (self.copies.len(), self.bytes.capacity())
+        (self.copies.len(), self.active.len())
+    }
+
+    #[cfg(test)]
+    pub(super) fn pooled_pages(&self) -> usize {
+        self.pool.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn allocations(&self) -> usize {
+        self.allocations
     }
 }
 

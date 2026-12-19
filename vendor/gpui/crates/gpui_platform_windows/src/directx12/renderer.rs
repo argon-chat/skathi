@@ -1381,43 +1381,31 @@ impl Renderer {
             .collect();
         // Atlas insertion takes the atlas lock before submitting uploads. Snapshot it
         // before submit takes the queue lock so rendering cannot reverse that order.
-        let mut textures = HashMap::new();
-        // Sprites arrive in runs that share a page; look up each run once.
-        let mut previous = None;
-        for texture_id in scene
-            .monochrome_sprites
-            .iter()
-            .map(|sprite| sprite.tile.texture_id)
-            .chain(
-                scene
-                    .subpixel_sprites
-                    .iter()
-                    .map(|sprite| sprite.tile.texture_id),
-            )
-            .chain(
-                scene
-                    .polychrome_sprites
-                    .iter()
-                    .map(|sprite| sprite.tile.texture_id),
-            )
-            .chain(
-                scene
-                    .vn_underlays
-                    .iter()
-                    .filter(|underlay| needs_backdrop && underlay.has_picture())
-                    .map(|underlay| underlay.tile.texture_id),
-            )
-        {
-            if previous.replace(texture_id) == Some(texture_id) {
-                continue;
-            }
-            if let std::collections::hash_map::Entry::Vacant(entry) = textures.entry(texture_id) {
-                let texture = self.atlas.get_texture(texture_id)?.with_context(|| {
-                    format!("D3D12 scene references missing atlas texture {texture_id:?}")
-                })?;
-                entry.insert(texture);
-            }
-        }
+        let textures = self.atlas.snapshot(
+            scene
+                .monochrome_sprites
+                .iter()
+                .map(|sprite| sprite.tile.texture_id)
+                .chain(
+                    scene
+                        .subpixel_sprites
+                        .iter()
+                        .map(|sprite| sprite.tile.texture_id),
+                )
+                .chain(
+                    scene
+                        .polychrome_sprites
+                        .iter()
+                        .map(|sprite| sprite.tile.texture_id),
+                )
+                .chain(
+                    scene
+                        .vn_underlays
+                        .iter()
+                        .filter(|underlay| needs_backdrop && underlay.has_picture())
+                        .map(|underlay| underlay.tile.texture_id),
+                ),
+        )?;
         let atlas_time = atlas_started
             .map(|started| started.elapsed())
             .unwrap_or_default();

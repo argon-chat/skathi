@@ -134,7 +134,7 @@ fn native_cold_atlas_batches_mixed_glyphs_with_aligned_rows_and_releases_staging
 
 #[test]
 #[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
-fn native_cold_atlas_flushes_before_cpu_gpu_writers_and_shared_device_readbacks() -> Result<()> {
+fn native_cold_atlas_full_writers_supersede_pending_copies() -> Result<()> {
     let device = Device::new()?;
     let atlas = Atlas::new(device.clone());
     let tile = cached(&atlas, &image(1), size(5, 3), &[17; 60])?;
@@ -145,8 +145,8 @@ fn native_cold_atlas_flushes_before_cpu_gpu_writers_and_shared_device_readbacks(
     assert_eq!(tile.bounds, rewritten.bounds);
     assert_eq!(
         submissions(&device),
-        before_write + 2,
-        "pending cache upload precedes immediate writer"
+        before_write + 1,
+        "immediate writer replaces the staged tile"
     );
     assert_eq!(read_tile(&device, &atlas, tile, 4)?, vec![99; 60]);
 
@@ -175,8 +175,8 @@ fn native_cold_atlas_flushes_before_cpu_gpu_writers_and_shared_device_readbacks(
     assert_eq!(copied.bounds, gpu_tile.bounds);
     assert_eq!(
         submissions(&device),
-        before_gpu + 2,
-        "pending cache upload precedes GPU copy"
+        before_gpu + 1,
+        "GPU writer replaces the staged tile"
     );
     assert_eq!(read_tile(&device, &other, other_tile, 4)?, vec![61; 60]);
     assert_eq!(read_tile(&device, &atlas, gpu_tile, 4)?, vec![193; 60]);
@@ -185,7 +185,7 @@ fn native_cold_atlas_flushes_before_cpu_gpu_writers_and_shared_device_readbacks(
 
 #[test]
 #[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
-fn native_cold_atlas_bounds_batches_cancels_evictions_and_orders_oversized_tiles() -> Result<()> {
+fn native_cold_atlas_cancels_evictions_and_batches_oversized_tiles() -> Result<()> {
     let device = Device::new()?;
     let atlas = Atlas::new(device.clone());
     assert!(cached(&atlas, &image(99), size(5, 3), &[0; 4]).is_err());
@@ -203,11 +203,9 @@ fn native_cold_atlas_bounds_batches_cancels_evictions_and_orders_oversized_tiles
             size(1, 1),
             &[index as u8],
         )?);
-        let (copies, capacity) = atlas.state.lock().backend.uploads.pending();
-        assert!(copies <= 256 && capacity <= 1024 * 1024);
     }
-    assert_eq!(submissions(&device), before + 1);
-    assert_eq!(atlas.state.lock().backend.uploads.pending().0, 44);
+    assert_eq!(submissions(&device), before);
+    assert_eq!(atlas.state.lock().backend.uploads.pending().0, 300);
     for index in 0..300 {
         atlas.remove(&glyph(index, false));
     }
@@ -226,11 +224,64 @@ fn native_cold_atlas_bounds_batches_cancels_evictions_and_orders_oversized_tiles
     let large = cached(&atlas, &image(100), size(513, 513), &large_bytes)?;
     assert_eq!(
         submissions(&device),
-        before_large + 2,
-        "oversized tile follows flush via existing immediate upload"
+        before_large,
+        "oversized tiles stay in the frame batch"
     );
-    assert_eq!(atlas.state.lock().backend.uploads.pending(), (0, 0));
     assert_eq!(read_tile(&device, &atlas, replacement, 1)?, vec![52; 35]);
     assert_eq!(read_tile(&device, &atlas, large, 4)?, large_bytes);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
+fn native_cold_atlas_one_submit_per_photo_frame_and_reuses_retired_pages() -> Result<()> {
+    let device = Device::new()?;
+    let atlas = Atlas::new(device.clone());
+    let mut allocations = 0;
+    for frame in 0..2 {
+        let before = submissions(&device);
+        let mut tiles = Vec::new();
+        for index in 0..40 {
+            let bytes = vec![(index + frame) as u8; 512 * 512 * 4];
+            tiles.push(cached(&atlas, &image(index), size(512, 512), &bytes)?);
+        }
+        assert_eq!(submissions(&device), before);
+        atlas.snapshot(tiles.iter().map(|t| t.texture_id))?;
+        assert_eq!(submissions(&device), before + 1);
+        let count = atlas.state.lock().backend.uploads.allocations();
+        assert_eq!(atlas.state.lock().backend.uploads.pooled_pages(), 2);
+        if frame == 0 {
+            allocations = count;
+        } else {
+            assert_eq!(count - allocations, allocations - 2);
+        }
+        for i in [0, 21, 39] {
+            assert_eq!(
+                read_tile(&device, &atlas, tiles[i], 4)?,
+                vec![(i + frame) as u8; 512 * 512 * 4]
+            );
+        }
+        for index in 0..40 {
+            atlas.remove(&image(index));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
+fn native_cold_atlas_releases_pages_after_idle_flushes() -> Result<()> {
+    let device = Device::new()?;
+    let atlas = Atlas::new(device.clone());
+    let tile = cached(&atlas, &image(1), size(5, 3), &[73; 60])?;
+    atlas.snapshot(std::iter::once(tile.texture_id))?;
+    assert_eq!(atlas.state.lock().backend.uploads.pooled_pages(), 1);
+    let before = submissions(&device);
+    for _ in 0..4 {
+        atlas.snapshot(std::iter::empty())?;
+    }
+    assert_eq!(submissions(&device), before);
+    assert_eq!(atlas.state.lock().backend.uploads.pooled_pages(), 0);
+    assert_eq!(read_tile(&device, &atlas, tile, 4)?, vec![73; 60]);
     Ok(())
 }

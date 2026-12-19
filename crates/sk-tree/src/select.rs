@@ -286,7 +286,7 @@ fn open_in(k: WinKey) -> Option<u32> {
 fn still_open(k: WinKey, cx: &mut App) -> Option<u32> {
     let select = open_in(k)?;
     let painted = windows::peek(k, |w| {
-        w.bounds.contains_key(&select) || w.prev_bounds.contains_key(&select)
+        w.rect(select).is_some() || w.prev_rect(select).is_some()
     })
     .unwrap_or(false);
     let ok =
@@ -691,13 +691,7 @@ pub(crate) fn popup_child(
         .and_then(gpui::Fill::color)
         .and_then(|b| b.as_solid())
         .map_or(pal.background, |color| pal.background.blend(color));
-    let rect = windows::peek(k, |w| {
-        w.bounds
-            .get(&id)
-            .or_else(|| w.prev_bounds.get(&id))
-            .copied()
-    })
-    .flatten();
+    let rect = windows::peek(k, |w| w.rect(id).or_else(|| w.prev_rect(id))).flatten();
     let (width, room) = match rect {
         Some(r) if crate::popup::native() => (r.2, crate::popup::room(window, r, 0.0)),
         Some((_, y, w, h)) => {

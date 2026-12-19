@@ -735,7 +735,7 @@ pub(crate) fn window_tick(window: &mut Window) {
 }
 
 fn want_of(id: u32, e: &Entry, info: &SourceInfo) -> Option<TargetKey> {
-    let (_, _, w, h) = windows::peek(e.win, |w| w.bounds.get(&id).copied()).flatten()?;
+    let (_, _, w, h) = windows::peek(e.win, |w| w.rect(id)).flatten()?;
     let env = windows::env_of(e.win);
     let scale = env
         .map(|e| e.scale_factor)

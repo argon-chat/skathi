@@ -30,6 +30,7 @@ struct Entry {
     /// Minted on the first offer: a subtree that never becomes stable never costs an entity.
     entity: Option<Entity<CachedSubtree>>,
     sub_rev: u64,
+    layout_rev: u64,
     /// `text-transform`, `white-space`, `text-align`, `window-drag` and the stacking context are
     /// threaded down the build, so a change at an ancestor changes this subtree's pixels untouched.
     ctx: Inherited,
@@ -522,6 +523,7 @@ pub(crate) fn boundary<V: 'static>(
         let e = m.entry(id).or_insert_with(|| Entry {
             entity: None,
             sub_rev,
+            layout_rev: node.layout_rev,
             ctx: ctx.clone(),
             parent_rect,
             // NOT `Some(size)`: see [`Entry::size`].
@@ -553,13 +555,18 @@ pub(crate) fn boundary<V: 'static>(
             crate::perf::note_cache_offer(true);
             return None;
         }
-        let fresh = e.sub_rev == sub_rev
+        // Keep a valid size pin, but never replay the old colors.
+        if e.sub_rev != sub_rev {
+            e.offered = false;
+            e.sub_rev = sub_rev;
+        }
+        let fresh = e.layout_rev == node.layout_rev
             && e.ctx == ctx
             && e.parent_rect == parent_rect
             && e.size == Some(size)
             && e.rect == Some(rect);
         if !fresh {
-            e.sub_rev = sub_rev;
+            e.layout_rev = node.layout_rev;
             e.ctx = ctx.clone();
             e.parent_rect = parent_rect;
             e.size = Some(size);
@@ -696,13 +703,13 @@ fn carry_bounds(id: u32, win: WinKey) {
         windows::of(win, |w| {
             restore_controls(w, &entry.controls);
             for id in &entry.ids {
-                if let Some(r) = w.prev_bounds.get(id).copied() {
+                if let Some(r) = w.prev_rect(*id) {
                     w.bounds.insert(*id, r);
                 }
-                if let Some(r) = w.prev_transformed.get(id).copied() {
+                if let Some(r) = w.prev_transformed_rect(*id) {
                     w.transformed.insert(*id, r);
                 }
-                if let Some(s) = w.prev_exact_sizes.get(id).copied() {
+                if let Some(s) = w.prev_exact(*id) {
                     w.exact_sizes.insert(*id, s);
                 }
             }
@@ -767,6 +774,7 @@ mod tests {
                 Entry {
                     entity: None,
                     sub_rev: 0,
+                    layout_rev: 0,
                     ctx: Default::default(),
                     parent_rect: None,
                     size: Some((200., 40.)),

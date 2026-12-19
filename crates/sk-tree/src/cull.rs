@@ -13,6 +13,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
@@ -31,7 +33,7 @@ const OVERSCAN_FRACTION: f32 = 0.5;
 const MIN_OVERSCAN: f32 = 256.0;
 
 struct Entry {
-    sub_rev: u64,
+    layout_rev: u64,
     ctx: Inherited,
     parent_size: (f32, f32),
     root_rev: u64,
@@ -176,7 +178,7 @@ fn blocked(t: &Tree, id: u32) -> bool {
     let Some(node) = t.node(id) else {
         return false;
     };
-    let rev = node.sub_rev;
+    let rev = node.layout_rev;
     if let Some((at, hit)) = BLOCKED.with(|m| m.borrow().get(&id).copied()) {
         if at == rev {
             return hit;
@@ -224,7 +226,7 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
                 (clips(cs.base.overflow.x), clips(cs.base.overflow.y))
             });
             if clip_x || clip_y {
-                let own = windows::peek(win, |w| w.prev_bounds.get(&parent).copied()).flatten();
+                let own = windows::peek(win, |w| w.prev_rect(parent)).flatten();
                 if let Some((x, y, w, h)) = own {
                     let (x, y) = (x + outer.shift.0, y + outer.shift.1);
                     let mut c = clip.unwrap_or([
@@ -284,7 +286,7 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
                 clip,
                 shift,
                 stable_width,
-                ancestor_style_rev: outer.ancestor_style_rev.max(node.computed_rev),
+                ancestor_style_rev: outer.ancestor_style_rev.max(node.layout_style_rev),
             }
         }
     };
@@ -373,6 +375,321 @@ fn height_independent(t: &Tree, node: &Node, cs: &sk_css::ComputedStates) -> boo
         })
 }
 
+struct Row {
+    id: u32,
+    rect: Rect,
+    end: f32,
+}
+
+struct Geometry {
+    row: usize,
+    rect: Rect,
+    transformed: Option<Rect>,
+    exact: Option<(f32, f32)>,
+}
+
+// One immutable set of measured boxes per stable column. A run only stores
+// its row range and the offset of its first box in this frame.
+struct Column {
+    rows: Vec<Row>,
+    geometry: IdMap<Geometry>,
+    width: f32,
+}
+
+pub(crate) struct ColumnCache {
+    key: (u64, u64, Rect, Inherited),
+    column: Option<Rc<Column>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Run {
+    column: Rc<Column>,
+    range: Range<usize>,
+    shift: (f32, f32),
+}
+
+impl Run {
+    fn geometry(&self, id: u32) -> Option<&Geometry> {
+        self.column
+            .geometry
+            .get(&id)
+            .filter(|g| self.range.contains(&g.row))
+    }
+
+    fn shifted(&self, r: Rect) -> Rect {
+        (r.0 + self.shift.0, r.1 + self.shift.1, r.2, r.3)
+    }
+}
+
+impl windows::WindowState {
+    pub(crate) fn materialize_runs(&mut self) {
+        self.columns.clear();
+        for (runs, bounds, transformed, exact) in [
+            (
+                &mut self.runs,
+                &mut self.bounds,
+                &mut self.transformed,
+                &mut self.exact_sizes,
+            ),
+            (
+                &mut self.prev_runs,
+                &mut self.prev_bounds,
+                &mut self.prev_transformed,
+                &mut self.prev_exact_sizes,
+            ),
+        ] {
+            for run in runs.drain(..) {
+                for (&id, g) in &run.column.geometry {
+                    if !run.range.contains(&g.row) {
+                        continue;
+                    }
+                    bounds.insert(id, run.shifted(g.rect));
+                    if let Some(t) = g.transformed {
+                        transformed.insert(id, run.shifted(t));
+                    }
+                    if let Some(size) = g.exact {
+                        exact.insert(id, size);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn rect(&self, id: u32) -> Option<Rect> {
+        self.bounds.get(&id).copied().or_else(|| {
+            self.runs
+                .iter()
+                .find_map(|r| Some(r.shifted(r.geometry(id)?.rect)))
+        })
+    }
+
+    pub(crate) fn prev_rect(&self, id: u32) -> Option<Rect> {
+        self.prev_bounds.get(&id).copied().or_else(|| {
+            self.prev_runs
+                .iter()
+                .find_map(|r| Some(r.shifted(r.geometry(id)?.rect)))
+        })
+    }
+
+    pub(crate) fn transformed_rect(&self, id: u32) -> Option<Rect> {
+        self.transformed.get(&id).copied().or_else(|| {
+            self.runs
+                .iter()
+                .find_map(|r| Some(r.shifted(r.geometry(id)?.transformed?)))
+        })
+    }
+
+    pub(crate) fn prev_transformed_rect(&self, id: u32) -> Option<Rect> {
+        self.prev_transformed.get(&id).copied().or_else(|| {
+            self.prev_runs
+                .iter()
+                .find_map(|r| Some(r.shifted(r.geometry(id)?.transformed?)))
+        })
+    }
+
+    pub(crate) fn prev_exact(&self, id: u32) -> Option<(f32, f32)> {
+        self.prev_exact_sizes
+            .get(&id)
+            .copied()
+            .or_else(|| self.prev_runs.iter().find_map(|r| r.geometry(id)?.exact))
+    }
+}
+
+impl Column {
+    fn measure(t: &Tree, parent: &Node, w: &windows::WindowState) -> Option<Self> {
+        let mut rows = Vec::new();
+        let mut geometry = IdMap::default();
+        let mut ids = Vec::new();
+        let mut height = 0.;
+        let mut width = None;
+        let mut previous = None;
+        for &id in &parent.children {
+            let n = t.node(id)?;
+            if n.kind == Kind::Anchor || (n.kind == Kind::Text && n.text.is_empty()) {
+                continue;
+            }
+            let cs = n.computed.as_ref()?;
+            if n.kind != Kind::Element
+                || n.menu_popup
+                || blocked(t, id)
+                || cs.base.vn_transform.is_some()
+                || cs.base.vn_translate.is_some()
+                || cs.base.vn_scale.is_some()
+                || cs.base.vn_rotate.is_some()
+                || cs.extras.sticky == Some(true)
+                || cs.base.margin != Default::default()
+                || cs.base.vn_order.unwrap_or_default() != 0
+                || cs.base.flex_grow.unwrap_or(0.) != 0.
+                || !matches!(cs.base.align_self, None | Some(gpui::AlignItems::Stretch))
+                || !height_independent(t, n, cs)
+            {
+                return None;
+            }
+            let rect = w.prev_rect(id)?;
+            let exact = w.prev_exact(id)?;
+            if exact.1 <= 0.
+                || rect.3 <= 0.
+                || width.is_some_and(|x| x != exact.0)
+                || previous
+                    .is_some_and(|(x, y): (f32, f32)| x != rect.0 || (y - rect.1).abs() > 0.01)
+            {
+                return None;
+            }
+            previous = Some((rect.0, rect.1 + rect.3));
+            width = Some(exact.0);
+            ids.clear();
+            crate::cache::subtree_ids(t, id, &mut ids);
+            for &child in &ids {
+                if let Some(rect) = w.prev_rect(child) {
+                    geometry.insert(
+                        child,
+                        Geometry {
+                            row: rows.len(),
+                            rect,
+                            transformed: w.prev_transformed_rect(child),
+                            exact: w.prev_exact(child),
+                        },
+                    );
+                }
+            }
+            height += exact.1;
+            rows.push(Row {
+                id,
+                rect,
+                end: height,
+            });
+        }
+        Some(Self {
+            rows,
+            geometry,
+            width: width?,
+        })
+    }
+}
+
+pub(crate) struct Slice {
+    column: Rc<Column>,
+    visible: Range<usize>,
+}
+
+impl Slice {
+    pub fn children(&self) -> impl Iterator<Item = u32> + '_ {
+        self.column.rows[self.visible.clone()].iter().map(|r| r.id)
+    }
+
+    pub fn spacer(&self, before: bool) -> Option<AnyElement> {
+        let rows = &self.column.rows;
+        let range = if before {
+            0..self.visible.start
+        } else {
+            self.visible.end..rows.len()
+        };
+        if range.is_empty() {
+            return None;
+        }
+        let start = if range.start == 0 {
+            0.
+        } else {
+            rows[range.start - 1].end
+        };
+        let height = rows[range.end - 1].end - start;
+        let mut inner = gpui::div();
+        let style = inner.style();
+        style.flex_grow = Some(0.);
+        style.flex_shrink = Some(0.);
+        style.size.width = Some(gpui::Length::Definite(gpui::px(self.column.width).into()));
+        style.size.height = Some(gpui::Length::Definite(gpui::px(height).into()));
+        style.vn_exact_size = Some(gpui::size(gpui::px(self.column.width), gpui::px(height)));
+        Some(
+            Placeholder {
+                id: rows[range.start].id,
+                run: Some(Run {
+                    column: self.column.clone(),
+                    range,
+                    shift: (0., 0.),
+                }),
+                inner: inner.into_any_element(),
+            }
+            .into_any_element(),
+        )
+    }
+}
+
+pub(crate) fn column(
+    t: &Tree,
+    id: u32,
+    node: &Node,
+    root: u32,
+    ctx: Inherited,
+    win: WinKey,
+) -> Option<Slice> {
+    if node.children.len() < 32
+        || !ACTIVE.get()
+        || HEIGHT_CHANGED.get()
+        || HOT.with(|h| h.borrow().contains(&id))
+        || PINNED.with(|p| p.borrow().contains(&id))
+    {
+        return None;
+    }
+    let cs = node.computed.as_ref()?;
+    let base = &cs.base;
+    if !nowrap_column(base)
+        || base.flex_direction != Some(gpui::FlexDirection::Column)
+        || base.gap.height.is_some()
+        || base.justify_content.is_some()
+        || !matches!(base.align_items, None | Some(gpui::AlignItems::Stretch))
+        || cs.before.is_some()
+        || cs.after.is_some()
+        || t.name(node.tag) == "details"
+        || base.overflow.y != Some(gpui::Overflow::Scroll)
+    {
+        return None;
+    }
+    let view = view_of(t, id, root, win);
+    let clip = view.clip?;
+    if view.ancestor_state_geometry || !view.stable_width {
+        return None;
+    }
+    let (column, top) = windows::of(win, |w| {
+        let key = (
+            node.layout_rev,
+            view.ancestor_style_rev,
+            w.prev_rect(id)?,
+            ctx,
+        );
+        if w.columns.get(&id).is_none_or(|entry| entry.key != key) {
+            w.columns.insert(id, ColumnCache { key, column: None });
+            return None;
+        }
+        let column = match w.columns.get(&id)?.column.as_ref() {
+            Some(column) => column.clone(),
+            None => {
+                let column = Rc::new(Column::measure(t, node, w)?);
+                w.columns.get_mut(&id)?.column = Some(column.clone());
+                column
+            }
+        };
+        let first = column.rows.first()?;
+        let top = w.prev_rect(first.id)?.1 - first.rect.1 + view.shift.1;
+        Some((column, top))
+    })?;
+    let overscan =
+        ((clip[2] - clip[0]).max(clip[3] - clip[1]) * OVERSCAN_FRACTION).max(MIN_OVERSCAN);
+    let start = column
+        .rows
+        .partition_point(|r| r.rect.1 + r.rect.3 + top < clip[1] - overscan);
+    let end = column
+        .rows
+        .partition_point(|r| r.rect.1 + top <= clip[3] + overscan);
+    if start >= end {
+        return None;
+    }
+    Some(Slice {
+        column,
+        visible: start..end,
+    })
+}
+
 pub(crate) fn placeholder(
     t: &Tree,
     id: u32,
@@ -391,12 +708,7 @@ pub(crate) fn placeholder(
         return None;
     }
     let clip = view.clip?;
-    let (rect, parent) = windows::peek(win, |w| {
-        (
-            w.prev_bounds.get(&id).copied(),
-            w.prev_bounds.get(&node.parent).copied(),
-        )
-    })?;
+    let (rect, parent) = windows::peek(win, |w| (w.prev_rect(id), w.prev_rect(node.parent)))?;
     let (x, y, width, height) = rect?;
     let (_, _, parent_width, parent_height) = parent?;
     if width <= 0.0 || height <= 0.0 {
@@ -435,15 +747,15 @@ pub(crate) fn placeholder(
     }
     let size = crate::render::prev_exact_size_of(id).unwrap_or((width, height));
     let parent_size = (parent_width, parent_height);
-    let sub_rev = node.sub_rev;
+    let layout_rev = node.layout_rev;
     let parent = t.node(node.parent)?;
-    let root_rev = t.node(root)?.sub_rev;
+    let root_rev = t.node(root)?.layout_rev;
     let ctx = ctx();
     let fresh = ENTRIES.with(|m| {
         let mut m = m.borrow_mut();
         match m.get_mut(&id) {
             Some(e)
-                if e.sub_rev == sub_rev
+                if e.layout_rev == layout_rev
                     && e.ctx == ctx
                     // A descendant's old stretched size cannot supply its intrinsic size
                     // when an ancestor switches to content sizing in this frame.
@@ -460,18 +772,18 @@ pub(crate) fn placeholder(
                     && e.size == size =>
             {
                 e.parent_size = parent_size;
-                if e.ids_rev != sub_rev || e.ids.is_empty() {
+                if e.ids_rev != layout_rev || e.ids.is_empty() {
                     e.ids.clear();
                     crate::cache::subtree_ids(t, id, &mut e.ids);
-                    e.ids_rev = sub_rev;
+                    e.ids_rev = layout_rev;
                 }
                 true
             }
             Some(e) => {
-                if e.sub_rev != sub_rev {
+                if e.layout_rev != layout_rev {
                     e.height_independent = height_independent(t, node, cs);
                 }
-                e.sub_rev = sub_rev;
+                e.layout_rev = layout_rev;
                 e.ctx = ctx;
                 e.parent_size = parent_size;
                 e.root_rev = root_rev;
@@ -483,7 +795,7 @@ pub(crate) fn placeholder(
                 m.insert(
                     id,
                     Entry {
-                        sub_rev,
+                        layout_rev,
                         ctx,
                         parent_size,
                         root_rev,
@@ -506,6 +818,7 @@ pub(crate) fn placeholder(
     Some(
         Placeholder {
             id,
+            run: None,
             inner: crate::render::probe(id, boxed.into_any_element()),
         }
         .into_any_element(),
@@ -514,6 +827,7 @@ pub(crate) fn placeholder(
 
 struct Placeholder {
     id: u32,
+    run: Option<Run>,
     inner: AnyElement,
 }
 
@@ -543,17 +857,24 @@ impl Element for Placeholder {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
         self.inner.prepaint(window, cx);
         let id = self.id;
+        if let Some(mut run) = self.run.clone() {
+            let first = run.column.rows[run.range.start].rect;
+            run.shift = (
+                f32::from(bounds.origin.x) - first.0,
+                f32::from(bounds.origin.y) - first.1,
+            );
+            windows::here(window, |w| w.runs.push(run));
+            return;
+        }
         windows::here(window, |w| {
-            let (Some(now), Some(before)) =
-                (w.bounds.get(&id).copied(), w.prev_bounds.get(&id).copied())
-            else {
+            let (Some(now), Some(before)) = (w.rect(id), w.prev_rect(id)) else {
                 return;
             };
             let (dx, dy) = (now.0 - before.0, now.1 - before.1);
@@ -562,13 +883,13 @@ impl Element for Placeholder {
                 let m = m.borrow();
                 let Some(entry) = m.get(&id) else { return };
                 for &node in entry.ids.iter().filter(|&&node| node != id) {
-                    if let Some(r) = w.prev_bounds.get(&node).copied() {
+                    if let Some(r) = w.prev_rect(node) {
                         w.bounds.insert(node, shifted(r));
                     }
-                    if let Some(r) = w.prev_transformed.get(&node).copied() {
+                    if let Some(r) = w.prev_transformed_rect(node) {
                         w.transformed.insert(node, shifted(r));
                     }
-                    if let Some(s) = w.prev_exact_sizes.get(&node).copied() {
+                    if let Some(s) = w.prev_exact(node) {
                         w.exact_sizes.insert(node, s);
                     }
                 }

@@ -543,7 +543,7 @@ pub(crate) fn tick() -> bool {
 
 fn note_moved(id: u32) {
     PENDING.with(|p| p.borrow_mut().insert(id));
-    tree::with_tree(|t| t.touch(id));
+    tree::with_tree(|t| t.touch_subtree(id, false));
 }
 
 fn layout_then_handle(id: u32) -> Option<(ScrollHandle, bool)> {

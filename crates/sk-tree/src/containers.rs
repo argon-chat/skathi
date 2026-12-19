@@ -89,7 +89,7 @@ fn content_box(id: u32) -> Option<(f32, f32)> {
 fn content_box_in(keys: &[windows::WinKey], id: u32) -> Option<(f32, f32)> {
     let bounds = |id: u32| {
         keys.iter()
-            .find_map(|&k| windows::peek(k, |w| w.bounds.get(&id).copied()).flatten())
+            .find_map(|&k| windows::peek(k, |w| w.rect(id)).flatten())
     };
     let (_, _, w, h) = bounds(id)?;
     let insets = INSETS

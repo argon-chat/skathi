@@ -49,6 +49,9 @@ pub struct WindowState {
     /// Registered per window (`cx.on_focus_lost`), so a pop-out needs its own or focus leaving it is invisible.
     pub focus_lost: Option<Subscription>,
 
+    pub(crate) columns: IdMap<crate::cull::ColumnCache>,
+    pub(crate) runs: Vec<crate::cull::Run>,
+    pub(crate) prev_runs: Vec<crate::cull::Run>,
     pub bounds: IdMap<Rect>,
     /// The previous frame's [`Self::bounds`]: the element tree for frame N is built before N's
     /// prepaint, so a builder can only read last frame's (`<lottie>`, `<video>` size relatively).

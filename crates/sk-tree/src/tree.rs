@@ -196,6 +196,40 @@ pub enum Kind {
     Anchor,
 }
 
+struct DisplayText {
+    key: (
+        Option<sk_css::WhiteSpaceMode>,
+        usize,
+        usize,
+        Option<sk_css::TextTransform>,
+    ),
+    value: gpui::SharedString,
+}
+
+impl Node {
+    pub(crate) fn display_text(
+        &self,
+        shown: &str,
+        ws: Option<sk_css::WhiteSpaceMode>,
+        lead: usize,
+        case: Option<sk_css::TextTransform>,
+    ) -> gpui::SharedString {
+        let key = (ws, lead, shown.len(), case);
+        let mut cache = self.display_text.borrow_mut();
+        if let Some(hit) = cache.as_ref().filter(|hit| hit.key == key) {
+            return hit.value.clone();
+        }
+        #[cfg(test)]
+        self.text_allocations.set(self.text_allocations.get() + 1);
+        let value = crate::render::transformed_text(shown, case);
+        *cache = Some(Box::new(DisplayText {
+            key,
+            value: value.clone(),
+        }));
+        value
+    }
+}
+
 pub struct Node {
     pub kind: Kind,
     pub tag: u32,
@@ -203,6 +237,9 @@ pub struct Node {
     pub children: Vec<u32>,
     /// Node text, or inline text (exclusive with children) for an element via `setElementText`.
     pub text: String,
+    display_text: RefCell<Option<Box<DisplayText>>>,
+    #[cfg(test)]
+    text_allocations: Cell<usize>,
     /// (interned property, raw value), last write wins; parsed lazily into `inline_cache`.
     pub style: Vec<(u32, String)>,
     pub classes: Vec<String>,
@@ -225,6 +262,8 @@ pub struct Node {
     /// Bumped on the node and every ancestor by [`Tree::touch`]. Upwards only: a mutation cannot
     /// reach outside its subtree except through the cascade, which touches changed nodes itself.
     pub(crate) sub_rev: u64,
+    pub(crate) layout_rev: u64,
+    pub(crate) layout_style_rev: u64,
     /// Tree-wide revision at which this node's computed style last changed.
     pub(crate) computed_rev: u64,
     /// Restyle generation in which this node's own cascade inputs changed; see
@@ -421,6 +460,9 @@ pub struct Tree {
     inline_container_units: bool,
     viewport_inline: std::collections::BTreeSet<u32>,
     viewport_styles: std::collections::BTreeSet<u32>,
+    scheme_readers: std::collections::BTreeSet<u32>,
+    #[cfg(test)]
+    pub(crate) cascade_count: Cell<usize>,
     /// A set because `sync_runtime_sheets` runs on every dirtying flush and a slab scan is too
     /// costly.
     style_nodes: std::collections::BTreeSet<u32>,
@@ -611,7 +653,11 @@ impl Tree {
             .and_then(|n| n.computed.as_ref())
             .is_some_and(|cs| cs.hover.is_some() || cs.control_state(1));
         if own {
-            self.touch(id);
+            let layout = self
+                .node(id)
+                .and_then(|n| n.computed.as_ref())
+                .is_none_or(|cs| cs.state_may_change_geometry || cs.control_state(1));
+            self.touch_subtree(id, layout);
         }
         let deps = self.group_hover_deps.get(&id).cloned().unwrap_or_default();
         for &dep in &deps {
@@ -728,6 +774,9 @@ impl Tree {
             parent: 0,
             children: Vec::new(),
             text: String::new(),
+            display_text: RefCell::default(),
+            #[cfg(test)]
+            text_allocations: Cell::new(0),
             style: Vec::new(),
             classes: Vec::new(),
             class_attr: String::new(),
@@ -739,6 +788,8 @@ impl Tree {
             style_present: false,
             style_raw: None,
             sub_rev: 0,
+            layout_rev: 0,
+            layout_style_rev: 0,
             computed_rev: 0,
             mark_gen: 0,
             desc_gen: 0,
@@ -796,7 +847,10 @@ impl Tree {
             // losing its last character restyles its element, looking through anchors.
             let flips = n.kind == Kind::Text && n.text.is_empty() != text.is_empty();
             let mut parent = n.parent;
-            n.text = text;
+            if n.text != text {
+                n.display_text.take();
+                n.text = text;
+            }
             self.record(Change::Text(id));
             self.dirty = true;
             self.mark_restyle(id);
@@ -831,7 +885,10 @@ impl Tree {
         }
         self.record(Change::Text(id));
         if let Some(n) = self.node_mut(id) {
-            n.text = text;
+            if n.text != text {
+                n.display_text.take();
+                n.text = text;
+            }
         }
         self.dirty = true;
         if self
@@ -869,6 +926,7 @@ impl Tree {
             let Some(p) = self.node_mut(parent) else {
                 return;
             };
+            p.display_text.take();
             p.text.clear();
             match p.children.iter().position(|&c| c == anchor) {
                 Some(i) => i,
@@ -1092,6 +1150,7 @@ impl Tree {
         self.style_nodes.remove(&id);
         self.viewport_inline.remove(&id);
         self.viewport_styles.remove(&id);
+        self.scheme_readers.remove(&id);
         self.custom_marks.remove(&id);
         self.anchor_labels.remove(&id);
         self.sampled_vars.remove(&id);
@@ -1130,6 +1189,10 @@ impl Tree {
             cur = n.parent;
         }
         false
+    }
+
+    pub(crate) fn has_freed_nodes(&self) -> bool {
+        !self.freed.is_empty()
     }
 
     /// Hands freed ids back to [`Tree::alloc`]. Not reused until the side tables keyed by node id
@@ -1176,7 +1239,8 @@ impl Tree {
             self.dirty = true;
             self.inline_dirty_nodes.push(id);
             self.mark_self(id);
-            self.touch(id);
+            // The cascade will invalidate geometry if the computed style changes.
+            self.touch_subtree(id, false);
         }
     }
 
@@ -1556,11 +1620,18 @@ impl Tree {
     /// Bumps [`Node::sub_rev`] on `id` and every ancestor. Not change-gated: a mutator that stored
     /// the same string still moved the DOM for `MutationObserver`.
     pub(crate) fn touch(&mut self, id: u32) {
+        self.touch_subtree(id, true);
+    }
+
+    pub(crate) fn touch_subtree(&mut self, id: u32, layout: bool) {
         let mut cur = id;
         // A cycle cannot happen (`insert` detaches first), but a corrupt id must not hang the pump.
         for _ in 0..4096 {
             let Some(n) = self.node_mut(cur) else { return };
             n.sub_rev = n.sub_rev.wrapping_add(1);
+            if layout {
+                n.layout_rev = n.layout_rev.wrapping_add(1);
+            }
             match n.parent {
                 0 => return,
                 p => cur = p,
@@ -1590,6 +1661,7 @@ impl Tree {
         for _ in 0..4096 {
             let Some(n) = self.node_mut(cur) else { break };
             n.sub_rev = n.sub_rev.wrapping_add(1);
+            n.layout_rev = n.layout_rev.wrapping_add(1);
             let flags = n.sel_flags.get();
             let parent = n.parent;
             if include_self || !first {
@@ -1982,6 +2054,8 @@ impl Tree {
         diagnostics: &mut Vec<String>,
     ) -> (sk_css::ComputedStates, sk_css::InheritedRadii) {
         let n = self.node(id).expect("cascade_one on a live node");
+        #[cfg(test)]
+        self.cascade_count.set(self.cascade_count.get() + 1);
         let reported = diagnostics.len();
         CASCADE_SUBJECT.with(|c| c.set(id));
         let (mut states, reads_viewport) = sk_css::container::noting_viewport_fallback(|| {
@@ -2501,7 +2575,7 @@ impl Tree {
         // `@keyframes` with `var()` resolve against the animating element, so their advisories
         // belong to it too; drained with the animator's own.
         let keyframe_diagnostics = std::cell::RefCell::new(Vec::<String>::new());
-        let mut restyled: Vec<u32> = Vec::new();
+        let mut restyled = Vec::new();
         // The cascade switches environments at a painted root and this loop does not walk the tree,
         // so ask for the window again, only for a node about to start an animation and only when a
         // pop-out exists.
@@ -2523,6 +2597,11 @@ impl Tree {
                 }
             }
             for (id, states) in computed {
+                if sk_css::follows_color_preference(&states.vars) {
+                    self.scheme_readers.insert(id);
+                } else {
+                    self.scheme_readers.remove(&id);
+                }
                 if states.viewport_units {
                     self.viewport_styles.insert(id);
                 } else {
@@ -2648,8 +2727,15 @@ impl Tree {
                                 animator.on_state(id, &states, target.as_ref(), now);
                             }
                         }
+                        let layout = newly_attached
+                            || n.computed
+                                .as_ref()
+                                .is_none_or(|old| !same_geometry(old, &states));
+                        if layout {
+                            n.layout_style_rev = computed_rev;
+                        }
                         n.computed = Some(states);
-                        restyled.push(id);
+                        restyled.push((id, layout));
                     } else if attached && rebind && !hidden {
                         animator.on_computed_animations(id, &states, now, &|name| {
                             engine.keyframes_for_siblings(
@@ -2725,8 +2811,8 @@ impl Tree {
             warn_css(&format!("[css] {d}"));
         }
         crate::perf::note_restyle_shape(full, restyled.len() as u64);
-        for id in restyled {
-            self.touch(id);
+        for (id, layout) in restyled {
+            self.touch_subtree(id, layout);
         }
         if !cascaded_anything || (selective && !container_matches_changed) {
             crate::perf::note_restyle(pass.ms(), inline_ms, cascade_ms, phase.ms(), cascaded);
@@ -2831,16 +2917,60 @@ pub fn set_env(env: sk_css::Env) -> bool {
     })
 }
 
+pub(crate) fn restyle_media(
+    k: crate::windows::WinKey,
+    before: &sk_css::Env,
+    after: &sk_css::Env,
+) -> bool {
+    with_sheet(|engine| {
+        let Some(change) = engine.media_change(before, after) else {
+            return false;
+        };
+        with_tree(|t| {
+            let mut ids = Vec::new();
+            if before.dark != after.dark {
+                ids.extend(t.scheme_readers.iter().copied());
+            }
+            if !change.is_empty() {
+                for (i, slot) in t.nodes.iter().enumerate() {
+                    let Some(cs) = slot.as_ref().and_then(|n| n.computed.as_ref()) else {
+                        continue;
+                    };
+                    let id = i as u32;
+                    if (change.keyframes && !cs.animations.is_empty())
+                        || change.affects(NodeRef { tree: t, id })
+                    {
+                        ids.push(id);
+                    }
+                }
+            }
+            if crate::windows::any_secondary() {
+                ids.retain(|&id| crate::windows::window_of_node_in(t, id) == k);
+            }
+            if !ids.is_empty() {
+                if change.keyframes {
+                    REBIND_ANIMATIONS.set(true);
+                }
+                t.record(Change::Restyled);
+                t.dirty = true;
+                t.self_marks.extend(ids);
+            }
+        });
+        true
+    })
+}
+
 pub fn set_window_env(k: crate::windows::WinKey, env: sk_css::Env) -> bool {
     let env = sk_css::Env {
         dynamic_range_high: crate::surface::dynamic_range_high(k),
         ..env
     };
+    let previous = crate::windows::env_of(k);
     if !crate::windows::set_env(k, env) {
         return false;
     }
     let root = crate::windows::root_of(k);
-    if root != 0 {
+    if root != 0 && !previous.is_some_and(|old| restyle_media(k, &old, &env)) {
         with_tree(|t| t.mark_restyle_subtree(root));
     }
     true
@@ -3772,6 +3902,18 @@ const REM_BASIS_PASSES: usize = 3;
 
 const ROOT_PARENT_FONT_SIZE: f32 = 16.0;
 
+fn same_geometry(old: &sk_css::ComputedStates, next: &sk_css::ComputedStates) -> bool {
+    // Variables have already been substituted into each reader's computed style.
+    // Default to invalidation for every new field.
+    let mut normalized = old.clone();
+    normalized.vars = next.vars.clone();
+    normalized.color = next.color;
+    if normalized.base.text.color != next.base.text.color {
+        std::rc::Rc::make_mut(&mut normalized.base).text.color = next.base.text.color;
+    }
+    normalized == *next
+}
+
 fn same_box_colors(old: &sk_css::ComputedStates, next: &sk_css::ComputedStates) -> bool {
     if old.extras.zoom != next.extras.zoom
         || old.hover != next.hover
@@ -4156,6 +4298,27 @@ impl<'t> sk_css::MatchDom for NodeRef<'t> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchanged_text_shares_its_display_allocation() {
+        let mut t = Tree::new();
+        let id = t.create_text();
+        t.set_text(id, "old".into());
+        let n = t.node(id).unwrap();
+        for _ in 0..5 {
+            assert_eq!(n.display_text(&n.text, None, 0, None).as_ref(), "old");
+        }
+        assert_eq!(n.text_allocations.get(), 1);
+        t.set_text(id, "new".into());
+        let n = t.node(id).unwrap();
+        assert_eq!(n.display_text(&n.text, None, 0, None).as_ref(), "new");
+        assert_eq!(
+            n.display_text(&n.text, None, 0, Some(sk_css::TextTransform::Uppercase))
+                .as_ref(),
+            "NEW"
+        );
+        assert_eq!(n.text_allocations.get(), 3);
+    }
 
     #[test]
     fn a_mutation_bumps_the_subtree_revision_of_every_ancestor_and_of_nothing_else() {

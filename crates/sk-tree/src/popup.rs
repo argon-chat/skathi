@@ -209,14 +209,9 @@ fn beside((x, y, w, h): Rect, panel: Option<Rect>, inset: f32) -> Rect {
 }
 
 fn anchor_box(k: WinKey, anchor: u32, fallback: Rect) -> Rect {
-    windows::peek(k, |w| {
-        w.bounds
-            .get(&anchor)
-            .or_else(|| w.prev_bounds.get(&anchor))
-            .copied()
-    })
-    .flatten()
-    .unwrap_or(fallback)
+    windows::peek(k, |w| w.rect(anchor).or_else(|| w.prev_rect(anchor)))
+        .flatten()
+        .unwrap_or(fallback)
 }
 
 impl gpui::Element for Placed {

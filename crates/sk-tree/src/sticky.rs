@@ -286,12 +286,7 @@ impl Sticky {
     fn measure(&self, bounds: Bounds<Pixels>, window: &Window) -> Option<Stuck> {
         let s = &self.spec;
         let rem = window.rem_size();
-        let (port, parent) = windows::here(window, |w| {
-            (
-                w.bounds.get(&s.scroller).copied(),
-                w.bounds.get(&s.parent).copied(),
-            )
-        });
+        let (port, parent) = windows::here(window, |w| (w.rect(s.scroller), w.rect(s.parent)));
         let port = Area::of(port?).deflate(widths(&s.port_border, rem));
         let cb = if s.parent == s.scroller {
             // The scroll container's own children are held to its scrolled content, not its box.

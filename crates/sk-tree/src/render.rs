@@ -127,6 +127,8 @@ fn node_prefix(t: &Tree, id: u32) -> String {
 /// rectangles on every frame only the primary drew.
 fn reset_bounds(win: WinKey) {
     windows::of(win, |w| {
+        std::mem::swap(&mut w.runs, &mut w.prev_runs);
+        w.runs.clear();
         // Reuse both generations' allocation so a rebuild does not regrow every bounds map.
         std::mem::swap(&mut w.bounds, &mut w.prev_bounds);
         w.bounds.clear();
@@ -178,8 +180,8 @@ fn record_bounds(
 pub fn transformed_of(id: u32) -> Option<Rect> {
     let k = windows::keys()
         .into_iter()
-        .find(|&k| windows::peek(k, |w| w.bounds.contains_key(&id)) == Some(true))?;
-    windows::peek(k, |w| w.transformed.get(&id).copied()).flatten()
+        .find(|&k| windows::peek(k, |w| w.rect(id).is_some()) == Some(true))?;
+    windows::peek(k, |w| w.transformed_rect(id)).flatten()
 }
 
 /// `(x, y, width, height)` in CSS px relative to the window that painted it, from the last frame it
@@ -187,29 +189,23 @@ pub fn transformed_of(id: u32) -> Option<Rect> {
 pub fn bounds_of(id: u32) -> Option<Rect> {
     windows::keys()
         .into_iter()
-        .find_map(|k| windows::peek(k, |w| w.bounds.get(&id).copied()).flatten())
+        .find_map(|k| windows::peek(k, |w| w.rect(id)).flatten())
 }
 
 /// The rectangle one window painted this node at; a rectangle is meaningful only in its window's
 /// client space, so a point query must name the window.
 pub fn bounds_in(root: u32, id: u32) -> Option<Rect> {
     let k = windows::window_of_root(root)?;
-    windows::peek(k, |w| w.bounds.get(&id).copied()).flatten()
+    windows::peek(k, |w| w.rect(id)).flatten()
 }
 
 pub fn bounds_here(window: &Window, id: u32) -> Option<Rect> {
-    windows::peek(windows::key(window), |w| w.bounds.get(&id).copied()).flatten()
+    windows::peek(windows::key(window), |w| w.rect(id)).flatten()
 }
 
 pub fn painted_bounds_in(root: u32, id: u32) -> Option<Rect> {
     let k = windows::window_of_root(root)?;
-    windows::peek(k, |w| {
-        w.bounds
-            .get(&id)
-            .copied()
-            .or_else(|| w.prev_bounds.get(&id).copied())
-    })
-    .flatten()
+    windows::peek(k, |w| w.rect(id).or_else(|| w.prev_rect(id))).flatten()
 }
 
 /// Where the app root was painted in the window's client area, CSS px; `None` before the first
@@ -225,33 +221,21 @@ pub fn root_bounds_in(k: WinKey) -> Option<Rect> {
         0 => crate::tree::read_tree(|t| t.root),
         popped => popped,
     };
-    windows::peek(k, |w| {
-        w.bounds
-            .get(&root)
-            .copied()
-            .or_else(|| w.prev_bounds.get(&root).copied())
-    })
-    .flatten()
+    windows::peek(k, |w| w.rect(root).or_else(|| w.prev_rect(root))).flatten()
 }
 
 /// Where the node is, asked from inside a build: the window's live map is cleared first, so only
 /// the previous frame's rectangles exist.
 pub fn painted_bounds(id: u32) -> Option<Rect> {
-    windows::keys().into_iter().find_map(|k| {
-        windows::peek(k, |w| {
-            w.bounds
-                .get(&id)
-                .copied()
-                .or_else(|| w.prev_bounds.get(&id).copied())
-        })
-        .flatten()
-    })
+    windows::keys()
+        .into_iter()
+        .find_map(|k| windows::peek(k, |w| w.rect(id).or_else(|| w.prev_rect(id))).flatten())
 }
 
 #[cfg(any(feature = "lottie", feature = "video"))]
 pub(crate) fn prev_size_of(id: u32) -> Option<(f32, f32)> {
     let k = windows::window_of_node(id);
-    windows::peek(k, |w| w.prev_bounds.get(&id).copied())
+    windows::peek(k, |w| w.prev_rect(id))
         .flatten()
         .filter(|(_, _, w, h)| *w > 0.0 && *h > 0.0)
         .map(|(_, _, w, h)| (w, h))
@@ -291,13 +275,13 @@ pub(crate) fn scroll_handle_of(id: u32) -> Option<ScrollHandle> {
 /// parent reflow?" check compares.
 pub(crate) fn prev_rect_of(id: u32) -> Option<Rect> {
     let k = windows::window_of_node(id);
-    windows::peek(k, |w| w.prev_bounds.get(&id).copied()).flatten()
+    windows::peek(k, |w| w.prev_rect(id)).flatten()
 }
 
 /// The previous frame's border-box size before snapping (see [`windows::WindowState::exact_sizes`]).
 pub(crate) fn prev_exact_size_of(id: u32) -> Option<(f32, f32)> {
     let k = windows::window_of_node(id);
-    windows::peek(k, |w| w.prev_exact_sizes.get(&id).copied()).flatten()
+    windows::peek(k, |w| w.prev_exact(id)).flatten()
 }
 
 /// Transparent wrapper recording the bounds gpui laid its inner element out at; adds no layout.
@@ -465,6 +449,9 @@ pub(crate) fn gc_node_state() {
     tree::with_tree(crate::selection::gc);
     // This runs off a JS wave, not a frame, so there is no `Window` to ask which one it is in.
     windows::each(|_, w| {
+        if tree::read_tree(Tree::has_freed_nodes) {
+            w.materialize_runs();
+        }
         w.bounds.retain(|&id, _| live(id));
         w.prev_bounds.retain(|&id, _| live(id));
         w.transformed.retain(|&id, _| live(id));
@@ -1058,7 +1045,7 @@ fn fire_keyboard_menu(root: u32, window: &mut Window, cx: &mut App) {
     } else {
         root
     };
-    let (x, y) = windows::of(k, |w| w.bounds.get(&target).copied())
+    let (x, y) = windows::of(k, |w| w.rect(target))
         .filter(|_| target != root || focused == root)
         .map(|(x, y, w, h)| (x + w / 2.0, y + h / 2.0))
         .unwrap_or((1.0, 1.0));
@@ -2971,6 +2958,40 @@ fn build_node<V: 'static>(
                                 crate::fonts::want_for_text(t, id, label, cx.text_system());
                                 kids.push(transformed_text(label, case).into_any_element());
                             }
+                        } else if let Some(slice) = scroll_handle.as_ref().and_then(|_| {
+                            crate::cull::column(
+                                t,
+                                id,
+                                node,
+                                root,
+                                Inherited {
+                                    drag,
+                                    case,
+                                    ws,
+                                    align,
+                                    stack: stacking.clone(),
+                                },
+                                win,
+                            )
+                        }) {
+                            kids.extend(slice.spacer(true));
+                            for child in slice.children() {
+                                kids.push(build_node(
+                                    t,
+                                    child,
+                                    root,
+                                    window,
+                                    cx,
+                                    now,
+                                    drag,
+                                    case,
+                                    ws,
+                                    align,
+                                    stacking.clone(),
+                                    None,
+                                ));
+                            }
+                            kids.extend(slice.spacer(false));
                         } else {
                             let mut children = laid_out_children(t, node);
                             let details = t.name(node.tag) == "details";
@@ -4820,11 +4841,10 @@ where
                 }
                 match k.key.as_str() {
                     "enter" if keyboard_activates(id, false) => {
-                        let at =
-                            windows::peek(windows::key(window), |w| w.bounds.get(&id).copied())
-                                .flatten()
-                                .map(|(x, y, _, h)| gpui::point(gpui::px(x), gpui::px(y + h)))
-                                .unwrap_or_default();
+                        let at = windows::peek(windows::key(window), |w| w.rect(id))
+                            .flatten()
+                            .map(|(x, y, _, h)| gpui::point(gpui::px(x), gpui::px(y + h)))
+                            .unwrap_or_default();
                         let step = KeyClick::Click {
                             id,
                             at,
