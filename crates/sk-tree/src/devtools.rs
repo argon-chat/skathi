@@ -4,6 +4,7 @@
 //! It lives here because the node slab and side maps are private to this crate; sk-app owns the
 //! transport. Nothing is dev-gated here: sk-app compiles its callers out under `--features prod`.
 
+pub use crate::dom::computed_entries;
 pub use crate::drag_source::{arm_document_drag, document_drag_offer, finish_document_drag};
 pub use crate::touch::stamp_touch;
 
@@ -339,6 +340,10 @@ pub fn shading_nodes() -> Vec<u32> {
             })
             .collect()
     })
+}
+
+pub fn inline_declarations(id: u32) -> Vec<(String, String, bool)> {
+    tree::read_tree(|tree| tree.style_entries(id))
 }
 
 /// One inline declaration as `(value, important)`.

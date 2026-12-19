@@ -1,0 +1,31 @@
+[package]
+name = "sk-devtools-ui"
+description = "Native gpui inspector for Skathi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+sk-devtools-proto = { path = "../sk-devtools-proto", version = "0.13.0" }
+serde_json = "1"
+async-channel = "2"
+accesskit = "0.24"
+sk-devtools-client = { path = "../sk-devtools-client", version = "0.13.0" }
+sk-css = { path = "../sk-css", version = "0.13.0" }
+sk-elements = { path = "../sk-elements", version = "0.13.0" }
+sk-editor = { path = "../sk-editor", version = "0.13.0" }
+gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", version = "0.13.0", default-features = false }
+gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.13.0", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+getrandom = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.13.0", default-features = false, features = ["font-kit"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { package = "skathi-gpui-platform", path = "../../vendor/gpui/crates/gpui_platform", version = "0.13.0", default-features = false, features = ["wayland"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+gpui_windows = { package = "skathi-gpui-windows", path = "../../vendor/gpui/crates/gpui_platform_windows", version = "0.13.0", default-features = false, features = ["test-support"] }

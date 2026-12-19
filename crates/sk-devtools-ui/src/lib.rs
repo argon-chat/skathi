@@ -1,0 +1,333 @@
+mod actions;
+mod control;
+mod model;
+mod panels;
+#[cfg(all(test, windows))]
+mod tests;
+mod theme;
+mod widgets;
+
+use accesskit::Role;
+use actions::Action;
+#[cfg(windows)]
+use gpui::WindowBackgroundAppearance;
+use gpui::{
+    div, font, point, prelude::*, px, relative, rgb, size, App, Bounds, ClipboardItem, Context,
+    CursorStyle, Div, Entity, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, QuitMode, Rgba,
+    ScrollHandle, SharedString, Stateful, StyledText, TitlebarOptions, Window, WindowAppearance,
+    WindowBounds, WindowControlArea, WindowOptions,
+};
+use serde_json::{json, Value};
+use sk_devtools_client::{find, Client, Event, Model, Update, INITIAL_DEPTH, MAX_DEPTH};
+use sk_devtools_proto::reply::{Completion, LogEntry, Rules, Styles, Tree};
+use sk_elements::{
+    editor::{EditorShared, EditorState},
+    TextInputState,
+};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+};
+use theme::Theme;
+use widgets::*;
+
+const TITLE: &str = "Skathi devtools";
+const PANELS: &[&str] = &[
+    "Elements",
+    "Console",
+    "Network",
+    "Performance",
+    "Memory",
+    "Application",
+];
+const SIDES: &[&str] = &["Styles", "Computed", "Box model"];
+const COMMANDS: &[(&str, Action)] = &[
+    ("Light theme", Action::Pin(Some(false))),
+    ("Dark theme", Action::Pin(Some(true))),
+    ("System theme", Action::Pin(None)),
+    ("Pick element", Action::Pick),
+    ("Toggle console", Action::Drawer),
+    ("Clear console", Action::Clear),
+    ("Search", Action::Search),
+    ("Refresh", Action::Refresh),
+    ("Add declaration", Action::Edit(String::new())),
+    ("Reconnect", Action::Reconnect),
+    ("Switch window", Action::Menu(Menu::Windows)),
+];
+
+fn command(name: &str) -> Option<Action> {
+    PANELS
+        .iter()
+        .position(|p| p.eq_ignore_ascii_case(name))
+        .map(Action::Panel)
+        .or_else(|| {
+            COMMANDS
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, a)| a.clone())
+        })
+}
+
+#[derive(Clone, Copy)]
+pub struct Hooks {
+    pub mark: fn(&'static str),
+    pub timing: fn() -> Option<BTreeMap<String, f64>>,
+    pub contrast: fn() -> bool,
+    pub prepare: fn(&mut Window) -> isize,
+    pub paint: fn(isize),
+    pub shown: fn(isize),
+}
+impl Default for Hooks {
+    fn default() -> Self {
+        Self {
+            mark: |_| {},
+            timing: || None,
+            contrast: || false,
+            prepare: |_| 0,
+            paint: |_| {},
+            shown: |_| {},
+        }
+    }
+}
+
+pub fn run(target: PathBuf, slot: PathBuf, window: Option<u64>, hooks: Hooks) {
+    let (client, events) = Client::connect(target);
+    let calls = control::listen(slot.clone())
+        .map_err(|e| eprintln!("Cannot start inspector controls: {e}"))
+        .ok();
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            sk_elements::init(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1080.), px(720.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(480.), px(320.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(TITLE.into()),
+                    appears_transparent: true,
+                    traffic_light_position: cfg!(target_os = "macos")
+                        .then_some(point(px(13.), px(11.))),
+                    ..Default::default()
+                }),
+                #[cfg(windows)]
+                window_background: WindowBackgroundAppearance::MicaBackdrop,
+                #[cfg(target_os = "linux")]
+                window_decorations: Some(gpui::WindowDecorations::Client),
+                #[cfg(target_os = "linux")]
+                app_id: Some("land.skathi.devtools".into()),
+                app_owns_titlebar_drag: true,
+                show: cfg!(target_os = "linux"),
+                focus: false,
+                ..Default::default()
+            };
+            let open = cx.open_window(options, move |w, cx| {
+                (hooks.mark)("windowCreated");
+                let entity = cx.new(|cx| Inspector::new(client, window, slot, hooks, w, cx));
+                let view = entity.downgrade();
+                w.spawn(cx, async move |cx| {
+                    while let Ok(event) = events.recv().await {
+                        if view
+                            .update_in(cx, |v, _, cx| {
+                                v.event(event, cx);
+                                for event in std::iter::from_fn(|| events.try_recv().ok()).take(63)
+                                {
+                                    v.event(event, cx)
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                if let Some(rx) = calls {
+                    let view = entity.downgrade();
+                    w.spawn(cx, async move |cx| {
+                        while let Ok(call) = rx.recv().await {
+                            let Ok(result) =
+                                view.update_in(cx, |v, w, cx| v.control(call.request, w, cx))
+                            else {
+                                break;
+                            };
+                            let _ = call.reply.send(result);
+                        }
+                    })
+                    .detach();
+                }
+                (hooks.mark)("codeReady");
+                entity
+            });
+            cx.spawn(async move |cx| {
+                let handle = match open.await {
+                    Ok(handle) => handle,
+                    Err(e) => {
+                        eprintln!("Cannot open inspector: {e}");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                };
+                if let Ok(raw) = cx.update(|cx| handle.update(cx, |_, w, _| (hooks.prepare)(w))) {
+                    (hooks.paint)(raw);
+                    let _ = cx.update(|cx| {
+                        handle.update(cx, |_, w, _| {
+                            w.show_window(
+                                false,
+                                || true,
+                                move |ok| {
+                                    if ok {
+                                        (hooks.shown)(raw)
+                                    }
+                                },
+                            )
+                        })
+                    });
+                }
+            })
+            .detach();
+        });
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Menu {
+    Palette,
+    Windows,
+    Context,
+    Levels,
+    Sources,
+    Completion,
+    Declaration,
+}
+
+struct Inspector {
+    client: Client,
+    model: Model,
+    version: u64,
+    slot: PathBuf,
+    hooks: Hooks,
+    frames: u64,
+    painted: bool,
+    window: Option<u64>,
+    offline: Option<String>,
+    disabled: bool,
+    errors: [Option<String>; 2],
+    panel: usize,
+    side: usize,
+    drawer: bool,
+    split: f32,
+    drag: bool,
+    theme: Theme,
+    pin: Option<bool>,
+    contrast: bool,
+    focus: FocusHandle,
+    menu: Option<Menu>,
+    cursor: usize,
+    search: bool,
+    field: Entity<TextInputState>,
+    writes: u32,
+    editor: Entity<EditorState>,
+    shared: std::rc::Rc<EditorShared>,
+    history: Vec<String>,
+    history_at: usize,
+    completion: Option<Completion>,
+    level: String,
+    source: String,
+    filter: String,
+    selection: Selection,
+    objects: HashSet<u64>,
+    local_seq: u64,
+    tree_scroll: ScrollHandle,
+    log_scroll: ScrollHandle,
+    style_scroll: ScrollHandle,
+    expanded: HashSet<u32>,
+    depth: usize,
+    selected: Option<u32>,
+    pending: Option<u32>,
+    picking: bool,
+    styles: Option<Styles>,
+    rules: Option<Rules>,
+    matches: Vec<u32>,
+    needle: String,
+    query_hits: Vec<u32>,
+}
+impl Inspector {
+    fn new(
+        client: Client,
+        window: Option<u64>,
+        slot: PathBuf,
+        hooks: Hooks,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe_window_appearance(w, |_, _, cx| cx.notify())
+            .detach();
+        let focus = cx.focus_handle();
+        focus.focus(w, cx);
+        let shared = EditorShared::new();
+        let contrast = (hooks.contrast)();
+        let dark = system_dark(w);
+        Self {
+            client,
+            model: Model::default(),
+            version: 0,
+            slot,
+            hooks,
+            frames: 0,
+            painted: false,
+            window,
+            offline: None,
+            disabled: false,
+            errors: Default::default(),
+            panel: 0,
+            side: 0,
+            drawer: false,
+            split: 0.36,
+            drag: false,
+            theme: Theme::new(dark, contrast, cx),
+            contrast,
+            pin: None,
+            focus,
+            menu: None,
+            cursor: 0,
+            search: false,
+            field: cx.new(|cx| TextInputState::new(w, cx)),
+            writes: 0,
+            editor: cx.new(|cx| EditorState::new(shared.clone(), w, cx)),
+            shared,
+            history: vec![],
+            history_at: 0,
+            completion: None,
+            level: String::new(),
+            source: String::new(),
+            filter: String::new(),
+            selection: Selection::default(),
+            objects: HashSet::new(),
+            local_seq: u64::MAX,
+            tree_scroll: ScrollHandle::new(),
+            log_scroll: ScrollHandle::new(),
+            style_scroll: ScrollHandle::new(),
+            expanded: HashSet::new(),
+            depth: INITIAL_DEPTH,
+            selected: None,
+            pending: None,
+            picking: false,
+            styles: None,
+            rules: None,
+            matches: vec![],
+            needle: String::new(),
+            query_hits: vec![],
+        }
+    }
+}
+
+fn system_dark(w: &Window) -> bool {
+    matches!(
+        w.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}

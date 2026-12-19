@@ -77,6 +77,12 @@ fn try_to_recover_from_device_lost<T>(
 }
 
 pub use platform::WindowsPlatform;
+
+/// DirectWrite for TestAppContext without a platform window or GPU device.
+#[cfg(feature = "test-support")]
+pub fn test_text_system() -> anyhow::Result<std::sync::Arc<dyn gpui::PlatformTextSystem>> {
+    Ok(std::sync::Arc::new(DirectWriteTextSystem::new()?))
+}
 pub use profiling::{FrameProfilerCallbacks, set_frame_profiler};
 pub use touch::{max_touch_points, pointer_kinds_present};
 

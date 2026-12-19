@@ -2164,6 +2164,26 @@ impl PlatformWindow for WaylandWindow {
     }
 
     #[cfg(target_os = "linux")]
+    fn request_activation_token(&self, callback: Box<dyn FnOnce(Option<String>) + Send>) {
+        let state = self.borrow();
+        let Some(activation) = &state.globals.activation else {
+            callback(None);
+            return;
+        };
+        let token = activation.get_activation_token(
+            &state.globals.qh,
+            PendingActivation::External(std::sync::Mutex::new(Some(callback))),
+        );
+        if let Some(context) = state.client.activation_context() {
+            token.set_serial(context.serial.as_raw(), &state.globals.seat);
+            token.set_surface(&context.requesting_surface);
+        } else {
+            token.set_surface(&state.surface);
+        }
+        token.commit();
+    }
+
+    #[cfg(target_os = "linux")]
     fn activate_with_token(&self, token: &str) {
         let state = self.borrow();
         if let Some(activation) = &state.globals.activation {

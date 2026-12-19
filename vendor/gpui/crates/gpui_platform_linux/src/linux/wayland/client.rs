@@ -741,7 +741,12 @@ pub(crate) struct KeyRepeat {
     current_keycode: Option<xkb::Keycode>,
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) type ActivationCallback = Box<dyn FnOnce(Option<String>) + Send>;
+
 pub(crate) enum PendingActivation {
+    #[cfg(target_os = "linux")]
+    External(std::sync::Mutex<Option<ActivationCallback>>),
     /// URI to open in the web browser.
     Uri(String),
     /// Path to open in the file explorer.
@@ -2335,6 +2340,12 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
                 }
                 PendingActivation::Path(path) => {
                     reveal_path_internal(executor, path.clone(), Some(token), environment)
+                }
+                #[cfg(target_os = "linux")]
+                PendingActivation::External(callback) => {
+                    if let Some(callback) = callback.lock().unwrap().take() {
+                        callback(Some(token));
+                    }
                 }
                 PendingActivation::Window(window) => {
                     let activation = state.globals.activation.clone();

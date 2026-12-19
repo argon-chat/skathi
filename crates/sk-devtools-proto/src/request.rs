@@ -219,6 +219,7 @@ commands! {
         depth: f64 => "depth", "levels to descend (default 6)", false;
     }
     Styles("styles", Read, true) -> reply::Styles {
+        css: bool => "css";
         selector: String => "selector", SELECTOR, false;
         index: f64 => "index", INDEX, false;
         node: f64 => "node", NODE, false;
@@ -392,6 +393,7 @@ commands! {
         backend: String => "backend", "\"auto\" (default), \"render_to_image\" or \"print_window\"", false;
     }
     Windows("windows", Read, true) -> reply::Windows {
+        inspector_pid: f64 => "inspectorPid";
         native: bool => "native", "include native window diagnostics", false;
     }
     Perf("perf", Read, true) -> reply::Perf {

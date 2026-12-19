@@ -12,6 +12,9 @@
 //! pump. A test host has no state worth flushing, and an inspector it opened with F12 inherits the
 //! variable (`inspector::spawn` passes the environment through) and goes the same way.
 
+#[cfg(sk_devtools)]
+pub(crate) use imp::watch as watch_pid;
+
 pub fn watch() {
     let Ok(raw) = std::env::var("SK_OWNER_PID") else {
         return;

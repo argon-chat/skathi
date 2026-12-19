@@ -11,7 +11,12 @@ public sealed partial class SkathiBuilder
 
     private readonly IServiceCollection services;
 
-    internal SkathiBuilder(IServiceCollection services) => this.services = services;
+    internal SkathiBuilder(IServiceCollection services)
+    {
+        if (Environment.GetCommandLineArgs() is [_, "--devtools", ..])
+            Engine.RunIsolateHelper();
+        this.services = services;
+    }
 
     internal string? PayloadPath { get; private set; }
     internal ReadOnlyMemory<byte> Payload { get; private set; }
@@ -105,7 +110,7 @@ public sealed partial class SkathiBuilder
         return this;
     }
 
-    /// <summary>Sets the executable used to open the inspector.</summary>
+    /// <summary>Overrides the application executable used to open the inspector.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="path"/> is null.</exception>
     /// <exception cref="ArgumentException">The path is empty, invalid or cannot be resolved.</exception>
     /// <exception cref="PathTooLongException">The resolved path exceeds the system limit.</exception>

@@ -1463,6 +1463,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         answers: &[PromptButton],
     ) -> Option<oneshot::Receiver<usize>>;
     fn activate(&self);
+    #[cfg(target_os = "linux")]
+    fn request_activation_token(&self, callback: Box<dyn FnOnce(Option<String>) + Send>) {
+        callback(None);
+    }
     /// Activate using the one-shot token supplied by a desktop notification or launcher.
     #[cfg(target_os = "linux")]
     fn activate_with_token(&self, _token: &str) {

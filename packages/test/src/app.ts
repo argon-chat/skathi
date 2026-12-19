@@ -2,7 +2,17 @@
 // handlers — and all three are idempotent.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  closeSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Locator, type LocatorOptions } from "./locator";
@@ -28,6 +38,8 @@ export interface LaunchOptions {
    * name under `apps/` (`"hello"`). Paths are relative to the directory `bun test` runs in, or the checkout's root.
    */
   app: string;
+  /** Start this executable as a native inspector on the running app's slot. */
+  inspector?: SkApp;
   /** `[width, height]` in CSS px — becomes `SK_WINDOW`. */
   window?: [number, number];
   /** The window's scale factor in place of the monitor's (Windows only), e.g. `1.25`. */
@@ -557,7 +569,10 @@ export async function launch(options: LaunchOptions): Promise<SkApp> {
   // A packaged app's slot is per process, so it is only known once the pid is; a dev host's is
   // allocated (and its handshake deleted) up front.
   let slotDir = "";
-  if (options.packaged === undefined) {
+  if (options.inspector) {
+    if (options.packaged !== undefined) throw new Error("Inspector mode needs its own control slot");
+    slotDir = mkdtempSync(join(WORK_DIR, "inspector-"));
+  } else if (options.packaged === undefined) {
     const entry = options.dist ? "" : resolveEntry(options.app);
     const cache = options.dist ?? (options.noBuild ? cacheDistFor(entry) : await ensureBuild(entry, log));
     if (!existsSync(join(cache, "manifest.json"))) {
@@ -606,7 +621,9 @@ export async function launch(options: LaunchOptions): Promise<SkApp> {
 
   log(`[sk-test] ${label}: launching ${exe} on ${slotDir || "its own %TEMP% slot"}`);
   const startedAt = Date.now();
-  const child = spawn(exe, options.args ?? [], {
+  const args = options.args ?? [];
+  if (options.inspector) env.SK_DEVTOOLS_UI = "native";
+  const child = spawn(exe, options.inspector ? ["--devtools", "--target", options.inspector.slotDir, ...args] : args, {
     cwd: REPO,
     detached: true,
     stdio: ["ignore", logFd, logFd],

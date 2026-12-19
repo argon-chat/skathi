@@ -1071,6 +1071,10 @@ fn run_host(standalone: bool) {
     #[cfg(sk_devtools)]
     if args.host.devtools {
         inspector::start_timing(process_ns, args.host.devtools_open_ns);
+        if inspector::native() {
+            inspector::run_native();
+            return;
+        }
     }
     // `sk build`'s host check: a bare host prints one JSON line and exits. A packaged exe's argv belongs to its app.
     if args.host.host_info && !payload::embedded_present() {

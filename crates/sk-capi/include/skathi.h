@@ -235,6 +235,9 @@ typedef struct skathi_module {
    Granted native module calls are routed to the original host process. */
 SKATHI_API void SKATHI_CALL skathi_run_isolate_helper_if_requested(void);
 
+/* Route a leading --devtools launch on the process main thread. */
+SKATHI_API void SKATHI_CALL skathi_run_inspector(void);
+
 enum {
     SKATHI_INSTANCE_ID = 1, SKATHI_DESKTOP_ID, SKATHI_BACKDROP, SKATHI_TEXT_RENDERING,
     SKATHI_EXACT_FEEDBACK, SKATHI_APP_MENU, SKATHI_METAL_SOURCE, SKATHI_REQUIRE_FEATURE,

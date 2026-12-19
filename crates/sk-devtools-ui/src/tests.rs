@@ -1,0 +1,158 @@
+use super::*;
+use gpui::{TestAppContext, TestDispatcher};
+
+#[test]
+fn keyboard_search_drawer_selection_and_copy() {
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(42),
+        None,
+        gpui_windows::test_text_system().unwrap(),
+    );
+    cx.update(sk_elements::init);
+    let handle = cx.add_window(|w, cx| {
+        let (client, _) = Client::connect(std::env::temp_dir().join("sk-missing-test-slot"));
+        let mut v = Inspector::new(client, None, PathBuf::new(), Hooks::default(), w, cx);
+        let span = json!({"id":3,"tag":"span","kind":"element"});
+        let main = json!({"id":2,"kind":"element","tag":"main","children":[span]});
+        let root = json!({"id":1,"kind":"root","tag":"root","children":[main]});
+        v.event(
+            Event::Push(json!({"event":"tree","seq":10,"root":root})),
+            cx,
+        );
+        v.log("log", "first".into());
+        v.log("warn", "second".into());
+        v
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "tab enter");
+    handle
+        .read_with(&cx, |v, _| assert_eq!(v.menu, Some(Menu::Windows)))
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "escape down");
+    handle
+        .read_with(&cx, |v, _| assert_eq!(v.path(), vec![1, 2, 3]))
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-f");
+    cx.simulate_input(handle.into(), "main");
+    handle
+        .read_with(&cx, |v, _| assert_eq!(v.selected, Some(2)))
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-shift-p escape");
+    handle
+        .read_with(&cx, |v, _| {
+            assert!(v.search);
+            assert!(v.menu.is_none())
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "escape ctrl-2");
+    cx.simulate_input(handle.into(), "1+2");
+    handle
+        .update(&mut cx, |v, w, cx| {
+            assert_eq!(v.panel, 1);
+            assert_eq!(v.shared.core.borrow().doc().text(), "1+2");
+            v.focus.focus(w, cx);
+            v.selection.select(1, false);
+            v.selection.select(0, true);
+            cx.notify();
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-c");
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().unwrap(),
+        "first\nsecond"
+    );
+    cx.simulate_keystrokes(handle.into(), "ctrl-l ctrl-1 ctrl-`");
+    handle
+        .read_with(&cx, |v, _| {
+            assert!(v.drawer);
+            assert!(v.lines().is_empty())
+        })
+        .unwrap();
+}
+#[test]
+fn control_actions_use_focused_fields_and_current_selection() {
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(73),
+        None,
+        gpui_windows::test_text_system().unwrap(),
+    );
+    cx.update(sk_elements::init);
+    let handle = cx.open_window(size(px(480.), px(360.)), |w, cx| {
+        let (client, _) = Client::connect(std::env::temp_dir().join("sk-missing-test-slot"));
+        let mut v = Inspector::new(client, None, PathBuf::new(), Hooks::default(), w, cx);
+        v.version = 2;
+        let main = json!({"id":2,"kind":"element","tag":"main","classes":["mark"]});
+        let root = json!({"id":1,"kind":"root","tag":"root","children":[main]});
+        v.event(Event::Push(json!({"event":"tree","seq":5,"root":root})), cx);
+        v
+    });
+    let mut send = |req: Value| {
+        let data = handle
+            .update(&mut cx, |v, w, cx| v.control(req, w, cx).unwrap())
+            .unwrap();
+        cx.run_until_parked();
+        data
+    };
+    send(json!({"cmd":"ui-action","action":"key","key":"ctrl+f"}));
+    assert_eq!(
+        send(json!({"cmd":"ui-action","action":"type","text":".mark"}))["matches"],
+        json!([2])
+    );
+    send(json!({"cmd":"ui-action","action":"key","key":"escape"}));
+    send(json!({"cmd":"ui-action","action":"palette","name":"Add declaration"}));
+    assert_eq!(
+        send(json!({"cmd":"ui-action","action":"type","text":"margin-left: 41px"}))["field"],
+        "margin-left: 41px"
+    );
+    send(json!({"cmd":"ui-action","action":"key","key":"enter"}));
+    send(json!({"cmd":"ui-action","action":"panel","panel":"Console"}));
+    assert_eq!(
+        send(json!({"cmd":"ui-action","action":"type","text":"$0.__skId"}))["input"],
+        "$0.__skId"
+    );
+    send(json!({"cmd":"ui-action","action":"key","key":"enter"}));
+    assert_eq!(
+        send(json!({"cmd":"ui-action","action":"key","key":"up"}))["input"],
+        "$0.__skId"
+    );
+    send(json!({"cmd":"ui-action","action":"palette","name":"Dark theme"}));
+    assert_eq!(send(json!({"cmd":"ui-state"}))["theme"], "dark");
+    handle
+        .update(&mut cx, |v, w, cx| {
+            v.event(
+                Event::Reply {
+                    request: json!({"cmd":"complete","node":2,"text":"$0.__skId","cursor":9}),
+                    result: Ok(json!({"from":3,"items":["__skId"]})),
+                },
+                cx,
+            );
+            assert_eq!(v.state(w, cx)["items"], json!(["__skId"]));
+            let win = |id: u64, owner: Option<u64>| {
+                json!({
+                    "id":id, "kind":"test", "title":"", "root":1, "owner":owner,
+                    "focused":false,"hovered":false,"scale":1,
+                    "viewport":{"w":10,"h":10},"screen":{"x":0,"y":0,"w":10,"h":10},
+                })
+            };
+            v.event(
+                Event::Push(json!({
+                    "event":"windows","pid":88,"inspectors":[],
+                    "windows":[win(1,None), win(2,Some(1)), win(3,Some(1)), win(4,Some(2))]
+                })),
+                cx,
+            );
+            v.act(Action::Menu(Menu::Windows), w, cx);
+            assert!(v.choices(cx)[2].ends_with("#4"));
+            v.act(Action::Choose(2), w, cx);
+            assert_eq!(v.window, Some(4));
+            v.event(
+                Event::Offline {
+                    disabled: true,
+                    reason: "Disconnected".into(),
+                },
+                cx,
+            );
+            assert_eq!(v.state(w, cx)["disabled"], true);
+        })
+        .unwrap();
+}

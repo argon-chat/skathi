@@ -146,19 +146,6 @@ async function resolveWorkload(options: DevHostOptions): Promise<DevWorkload> {
   return { exe: cached };
 }
 
-function inspectorForManagedHost(): string | undefined {
-  const candidates = [repoEditionExe(DESKTOP, "debug"), cachedHost(CLI_VERSION, DEV_HOST)];
-  for (const exe of candidates) {
-    if (!exe || !existsSync(exe)) continue;
-    try {
-      if (!checkHost(exe, hostInfo(exe), DEV_HOST, false)) return exe;
-    } catch {
-      // The embedder can also supply its own inspector executable.
-    }
-  }
-  return undefined;
-}
-
 /** The host inside a dev `.app`, so TCC finds the app's usage descriptions; the bare host when that cannot be written. */
 function macDevApp(config: AppConfig, exe: string, managed: boolean): string {
   let inspector: string | null = null;
@@ -290,7 +277,6 @@ export async function dev(
     await Bun.sleep(100);
   }
   const run = process.platform === "darwin" ? macDevApp(config, exe, !!managed) : exe;
-  const inspector = managed && inspectorForManagedHost();
   console.log(`${c.green("▶")} ${c.bold(config.name)} ${c.dim(`dist ${dist}, workload ${exe}`)}`);
   let dxcArrived = false;
   const start = (): ChildProcess => {
@@ -303,7 +289,6 @@ export async function dev(
         ...process.env,
         SK_DIST: dist,
         ...(managed ? { SK_DOTNET_DEV: "1" } : {}),
-        ...(inspector ? { SK_DOTNET_INSPECTOR: inspector } : {}),
         SK_APP_ROOT: config.appRoot,
         SK_OWNER_PID: String(process.pid),
         ...(dxcompiler ? { SK_DXCOMPILER: dxcompiler } : {}),

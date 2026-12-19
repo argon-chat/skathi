@@ -10,7 +10,7 @@
 //! freezes the UI: slow work is a [`Module::task`], which runs on a worker and returns a promise.
 //!
 //! The exe keeps the host command-line flags, `singleInstance`, protocol handling and ending the
-//! process. F12 opens the inspector only when [`Builder::inspector_exe`] names a sk-app.exe.
+//! process. Use [`Builder::inspector_exe`] to specify the inspector launcher.
 //!
 //! **`skathi:gpu` shader sets run their precompiled blobs** only on a wgpu device with
 //! `Features::PASSTHROUGH_SHADERS`, which Skathi requests where the adapter has it, and from their
@@ -803,8 +803,8 @@ impl Builder {
         self
     }
 
-    /// A sk-app.exe of this Skathi version, started as the inspector on F12 and
-    /// `appDevtools.open()`. Without it they say why nothing opened; the devtools protocol works either way.
+    /// Executable for F12 and `appDevtools.open()`. Use this app if it routes `--devtools` to
+    /// [crate::run_exe] (.NET does this by default), or a matching sk-app executable.
     pub fn inspector_exe(mut self, path: impl Into<PathBuf>) -> Self {
         self.inspector_exe = Some(path.into());
         self

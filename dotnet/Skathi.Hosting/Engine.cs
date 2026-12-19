@@ -163,7 +163,20 @@ internal sealed unsafe partial class Engine(ModuleSet? modules) : SafeHandleZero
     private static partial Report HostInfoNative();
 
     [LibraryImport(Library, EntryPoint = "skathi_run_isolate_helper_if_requested")]
-    internal static partial void RunIsolateHelper();
+    private static partial void RunIsolateHelperNative();
+
+    [LibraryImport(Library, EntryPoint = "skathi_run_inspector")]
+    private static partial void RunInspectorNative();
+
+    internal static void RunIsolateHelper()
+    {
+        RunIsolateHelperNative();
+        if (Environment.GetCommandLineArgs() is [_, "--devtools", ..])
+        {
+            RunInspectorNative();
+            Environment.Exit(0);
+        }
+    }
 
     [LibraryImport(Library, EntryPoint = "skathi_result_free")]
     private static partial void FreeResult(Report result);

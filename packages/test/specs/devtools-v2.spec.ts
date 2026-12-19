@@ -12,7 +12,7 @@ const app = await launch({
   app: "hello",
   window: [820, 600],
   label: "dt2",
-  env: { SK_DEVTOOLS_RAISE: "off" },
+  env: { SK_DEVTOOLS_RAISE: "off", SK_DEVTOOLS_UI: "native" },
 });
 
 const strays: ChildProcess[] = [];
@@ -163,17 +163,18 @@ describe("F12", () => {
     async () => {
       const windows = await app.send("windows");
       const pid = windows.inspectors[0].pid;
-      const slot = join(tmpdir(), "skathi", "devtools", `${windows.pid}-w${windows.windows[0].id}`);
+      const slot = join(tmpdir(), "skathi", "devtools", String(windows.pid));
       const shake = await until("the child's handshake", async () =>
         existsSync(join(slot, "devtools.json")) ? handshake(slot) : null,
       );
       bunExpect(shake.pid).toBe(pid);
 
-      const chip = await until("the inspector to report the target", async () => {
-        const q = await command(shake.port, shake.token, "query", { selector: ".what .pid" });
-        return q.count === 1 && q.nodes[0].text ? q.nodes[0].text : null;
+      const state = await until("the inspector to report the target", async () => {
+        const ui = await command(shake.port, shake.token, "ui-state");
+        return ui.pid && ui.rows.length ? ui : null;
       });
-      bunExpect(chip).toBe(`pid ${windows.pid}`);
+      bunExpect(state.pid).toBe(windows.pid);
+      bunExpect(state.window).toBe(windows.windows[0].id);
     },
     T,
   );
@@ -271,7 +272,7 @@ describe("per-window addressing", () => {
         app: "popout",
         window: [620, 460],
         label: "dt2-popout",
-        env: { SK_DEVTOOLS_RAISE: "off" },
+        env: { SK_DEVTOOLS_RAISE: "off", SK_DEVTOOLS_UI: "native" },
       });
       try {
         const before = await two.send("windows");
@@ -285,6 +286,21 @@ describe("per-window addressing", () => {
 
         const main = listed.windows.find((w: any) => w.kind === "main");
         const pop = listed.windows.find((w: any) => w.kind === "popout");
+        bunExpect(pop.owner).toBe(main.id);
+        await two.send("key", { key: "F12", window: main.id });
+        const inspector = await until("one inspector", async () => (await two.send("windows")).inspectors[0]);
+        await two.send("key", { key: "F12", window: pop.id });
+        const switched = await until("the same inspector on the popout", async () => {
+          const { inspectors } = await two.send("windows");
+          return inspectors[0]?.window === pop.id ? inspectors : null;
+        });
+        bunExpect(switched).toEqual([{ pid: inspector.pid, window: pop.id }]);
+        const control = handshake(join(tmpdir(), "skathi", "devtools", String(two.pid)));
+        await command(control.port, control.token, "select-window", { window: main.id });
+        await until("the switcher to update the registry", async () => {
+          const { inspectors } = await two.send("windows");
+          return inspectors.length === 1 && inspectors[0].window === main.id && inspectors[0].pid === inspector.pid;
+        });
         bunExpect(pop.root).toBeGreaterThan(0);
         bunExpect(pop.viewport.w).toBeGreaterThan(0);
         bunExpect(pop.viewport.w).not.toBe(main.viewport.w);

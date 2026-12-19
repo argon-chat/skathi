@@ -558,6 +558,14 @@ jobs:
           SK_LOG: gpui_platform_windows::directx12::renderer=info
           SK_TEST_WER_DIR: ${{ runner.environment == 'github-hosted' && format('{0}\packages\test\.sk-test\crashdumps', github.workspace) || '' }}
         run: bun ci.ts --skip-once
+      - if: always()
+        name: Native inspector screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-inspector-windows
+          path: .sk-test-artifacts/native-inspector/*.png
+          include-hidden-files: true
+          if-no-files-found: warn
       - if: failure()
         name: Windows application faults
         run: |

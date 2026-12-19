@@ -111,6 +111,12 @@ pub struct Styles {
     pub id: u32,
     pub hovered: bool,
     pub painted_text_lines: Vec<Bounds>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub css: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline: Vec<Declaration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<Bounds>,
     pub computed: BTreeMap<String, Vec<String>>,
 }
 

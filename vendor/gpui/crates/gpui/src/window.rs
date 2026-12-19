@@ -12613,6 +12613,12 @@ impl Window {
         self.platform_window.activate();
     }
 
+    /// Request a one-shot XDG activation token for another process.
+    #[cfg(target_os = "linux")]
+    pub fn request_activation_token(&self, callback: Box<dyn FnOnce(Option<String>) + Send>) {
+        self.platform_window.request_activation_token(callback);
+    }
+
     /// Activate the window with a desktop-provided XDG activation token.
     #[cfg(target_os = "linux")]
     pub fn activate_window_with_token(&self, token: &str) {

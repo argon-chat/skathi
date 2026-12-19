@@ -49,8 +49,7 @@ internal sealed unsafe partial class Engine
                 PayloadFile = SkathiApplication.IsDev ? default : writer.Write(builder.PayloadPath),
                 PayloadBytes = new Slice(bytes, (nuint)payload.Length),
                 DataDir = writer.Write(builder.DataDirectory),
-                InspectorExe = writer.Write(builder.InspectorPath ?? (SkathiApplication.IsDev
-                    ? Environment.GetEnvironmentVariable("SK_DOTNET_INSPECTOR") : null)),
+                InspectorExe = writer.Write(builder.InspectorPath ?? Environment.ProcessPath),
                 Args = argv,
                 ArgCount = (nuint)args.Length,
                 Flags = GetFlags(builder)

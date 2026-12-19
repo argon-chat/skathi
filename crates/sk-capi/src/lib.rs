@@ -156,6 +156,13 @@ extern "C" fn skathi_run_isolate_helper_if_requested() {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn skathi_run_inspector() {
+    if catch_unwind(sk_app::run_exe).is_err() {
+        std::process::exit(1);
+    }
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn skathi_host_info() -> Report {
     boundary(|| Ok(Report::new(OK, 0, embed::host_info_json())))
 }

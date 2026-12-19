@@ -124,6 +124,65 @@ pub fn mode() -> Option<&'static Mode> {
     .as_ref()
 }
 
+pub fn native() -> bool {
+    std::env::var_os("SK_DEVTOOLS_UI").as_deref() == Some(OsStr::new("native"))
+}
+
+pub fn run_native() {
+    let mode = mode().unwrap();
+    if let Some(pid) = mode.parent {
+        crate::owner::watch_pid(pid)
+    }
+    let Some(target) = mode
+        .target
+        .as_ref()
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("SK_DEVTOOLS_TARGET").map(PathBuf::from))
+    else {
+        eprintln!("Pass --target <app slot> to inspect a running app.");
+        return;
+    };
+    let slot = sk_desktop::args::process()
+        .host
+        .sk_dist
+        .as_ref()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("SK_DIST")
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+        })
+        .filter(|path| {
+            path != &target
+                && !path
+                    .canonicalize()
+                    .is_ok_and(|p| Some(p) == target.canonicalize().ok())
+        })
+        .unwrap_or_else(|| child_slot(std::process::id(), None));
+    sk_devtools_ui::run(
+        target,
+        slot,
+        mode.window,
+        sk_devtools_ui::Hooks {
+            mark,
+            timing,
+            contrast: || {
+                !matches!(
+                    crate::media_preferences::environment().contrast,
+                    sk_css::Contrast::None
+                )
+            },
+            prepare: |window| {
+                crate::quiet::send_to_back(window);
+                crate::window::capture_hwnd(window).unwrap_or_default()
+            },
+            paint: crate::popout_win::paint_now,
+            shown: crate::quiet::send_hwnd_to_back,
+        },
+    );
+}
+
 pub fn is_devtools_host() -> bool {
     mode().is_some()
 }
@@ -265,7 +324,11 @@ pub fn install_hotkey(cx: &mut App) {
         }
         let open_ns = monotonic_ns();
         let id = window.window_handle().window_id().as_u64();
-        open_for_window(Some(id), open_ns, cx);
+        if crate::window::devtools_key_enabled() || !native() {
+            open_for_window(Some(id), open_ns, cx);
+        } else {
+            key_off();
+        }
     });
     std::mem::forget(sub);
 }
@@ -303,17 +366,11 @@ pub fn open_for_window(window: Option<u64>, open_ns: u64, cx: &mut App) {
         }
         return;
     }
-    if !crate::window::devtools_key_enabled() {
-        if !KEY_OFF_SAID.swap(true, Ordering::Relaxed) {
-            let msg = "F12: SK_DEVTOOLS_KEY=off, so the inspector is not opened. (The devtools \
-                       protocol itself is unaffected — the port is still there for ctl.ts and \
-                       sk-test, and `appDevtools.open()` still works.)";
-            eprintln!("[devtools] {msg}");
-            sk_tree::log::record("dev", format!("[devtools] {msg}"));
-        }
+    if !native() && !crate::window::devtools_key_enabled() {
+        key_off();
         return;
     }
-    if let Some(existing) = raise_existing(window) {
+    if let Some(existing) = raise_existing(window, cx) {
         let msg = format!(
             "F12: raising the inspector already open on window {window:?} (pid {existing})"
         );
@@ -321,6 +378,19 @@ pub fn open_for_window(window: Option<u64>, open_ns: u64, cx: &mut App) {
         sk_tree::log::record("dev", format!("[devtools] {msg}"));
         return;
     }
+    open_child(window, open_ns);
+}
+
+fn key_off() {
+    if !KEY_OFF_SAID.swap(true, Ordering::Relaxed) {
+        let msg = "F12: SK_DEVTOOLS_KEY=off, so the inspector is not opened. (The devtools \
+                       protocol itself is unaffected — the port is still there for ctl.ts and \
+                       sk-test, and `appDevtools.open()` still works.)";
+        eprintln!("[devtools] {msg}");
+        sk_tree::log::record("dev", format!("[devtools] {msg}"));
+    }
+}
+fn open_child(window: Option<u64>, open_ns: u64) {
     match spawn(window, open_ns) {
         Ok(pid) => {
             let msg = format!(
@@ -336,7 +406,16 @@ pub fn open_for_window(window: Option<u64>, open_ns: u64, cx: &mut App) {
             sk_tree::log::record("error", format!("[devtools] {msg}"));
         }
     }
-    let _ = cx;
+}
+
+pub fn selected(pid: u32, window: Option<u64>) {
+    if native() {
+        CHILDREN.with(|c| {
+            if let Some(child) = c.borrow_mut().iter_mut().find(|c| c.pid == pid) {
+                child.window = window
+            }
+        });
+    }
 }
 
 fn reap() {
@@ -349,35 +428,70 @@ fn reap() {
     });
 }
 
-fn raise_existing(window: Option<u64>) -> Option<u32> {
+fn raise_existing(window: Option<u64>, _cx: &mut App) -> Option<u32> {
     reap();
     let (pid, slot) = CHILDREN.with(|c| {
         c.borrow()
             .iter()
-            .find(|child| child.window == window)
+            .find(|child| native() || child.window == window)
             .map(|child| (child.pid, child.slot.clone()))
     })?;
     // We are the foreground process, so we may hand the foreground to the child; otherwise its
     // `SetForegroundWindow` is refused and its taskbar button flashes.
     allow_foreground(pid);
+    #[cfg(target_os = "linux")]
+    if native() {
+        if let Some(handle) = _cx
+            .windows()
+            .into_iter()
+            .find(|h| Some(h.window_id().as_u64()) == window)
+        {
+            _cx.defer(move |cx| {
+                let _ = handle.update(cx, move |_, w, _| {
+                    w.request_activation_token(Box::new(move |token| {
+                        forward(slot, window, pid, token)
+                    }))
+                });
+            });
+            return Some(pid);
+        }
+    }
+    forward(slot, window, pid, None);
+    Some(pid)
+}
+
+fn forward(slot: PathBuf, window: Option<u64>, pid: u32, activation: Option<String>) {
     // Off-thread: a TCP round trip on the frame pump's thread would hitch the app being debugged.
     std::thread::Builder::new()
         .name("sk-devtools-raise".into())
         .spawn(move || {
-            if let Err(e) = send_raise(&slot) {
-                eprintln!("[devtools] could not raise the inspector: {e}");
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let Err(e) = send_raise(&slot, window, pid, activation.as_deref()) else {
+                    break;
+                };
+                if !native() || std::time::Instant::now() >= until {
+                    eprintln!("[devtools] could not raise the inspector: {e}");
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
         })
         .ok();
-    Some(pid)
 }
 
-fn send_raise(slot: &Path) -> Result<(), String> {
+fn send_raise(
+    slot: &Path,
+    window: Option<u64>,
+    pid: u32,
+    activation: Option<&str>,
+) -> Result<(), String> {
     use std::io::{BufRead, BufReader, Write};
 
     // `SK_DEVTOOLS_RAISE=off`, for automated runs on a machine somebody is using: everything but
     // the window coming forward still happens.
-    if std::env::var("SK_DEVTOOLS_RAISE").is_ok_and(|v| v == "off") {
+    let raise = !std::env::var("SK_DEVTOOLS_RAISE").is_ok_and(|v| v == "off");
+    if !raise && !native() {
         return Ok(());
     }
     let text = std::fs::read_to_string(slot.join("devtools.json"))
@@ -397,11 +511,20 @@ fn send_raise(slot: &Path) -> Result<(), String> {
             .map_err(|e| format!("connect {port}: {e}"))?;
     sock.set_read_timeout(Some(std::time::Duration::from_secs(5)))
         .ok();
-    let req = crate::json::Json::obj(vec![
-        ("token", crate::json::Json::s(token)),
-        ("cmd", crate::json::Json::s("raise")),
-    ])
-    .to_json();
+    if doc.get("pid").and_then(crate::json::Json::as_f64) != Some(f64::from(pid)) {
+        return Err("Inspector is starting".into());
+    }
+    let req = if native() {
+        serde_json::json!({
+            "cmd": if raise { "raise" } else { "select-window" },
+            "token": token,
+            "window": window,
+            "activationToken": activation,
+        })
+    } else {
+        serde_json::json!({"cmd": "raise", "token": token})
+    }
+    .to_string();
     sock.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     sock.write_all(b"\n").map_err(|e| e.to_string())?;
     sock.flush().ok();
@@ -409,6 +532,10 @@ fn send_raise(slot: &Path) -> Result<(), String> {
     BufReader::new(&sock)
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
+    let reply: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    if reply["ok"] != true {
+        return Err(reply["error"].to_string());
+    }
     Ok(())
 }
 
@@ -422,8 +549,6 @@ fn allow_foreground(pid: u32) {
 }
 
 fn spawn(window: Option<u64>, open_ns: u64) -> Result<u32, String> {
-    // The inspector is this host exe started again in `--devtools` mode; an embedded Skathi uses
-    // the sk-app.exe the embedder named.
     let exe = if crate::embed::active() {
         crate::embed::inspector_exe().ok_or(
             "Skathi is embedded, so there is no host exe to start as the inspector; \
@@ -433,7 +558,7 @@ fn spawn(window: Option<u64>, open_ns: u64) -> Result<u32, String> {
         std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?
     };
     let target = crate::slot::dir();
-    let slot = child_slot(std::process::id(), window);
+    let slot = child_slot(std::process::id(), if native() { None } else { window });
     std::fs::create_dir_all(&slot).map_err(|e| format!("{}: {e}", slot.display()))?;
     crate::slot::prune_dead_slots(&slot);
 

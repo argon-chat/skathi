@@ -404,10 +404,21 @@ impl sk_runtime::app_devtools::DevtoolsHost for AppDevtools {
                     .into(),
             );
         }
-        let window = crate::main_window_id();
-        sk_runtime::with_app(|cx| crate::inspector::open_for_window(window, open_ns, cx))
-            .map(|()| true)
-            .ok_or_else(|| "appDevtools.open(): called outside a published phase".into())
+        let current =
+            sk_runtime::with_commit(|window, _| window.window_handle().window_id().as_u64());
+        sk_runtime::with_app(|cx| {
+            let window = if crate::inspector::native() {
+                cx.active_window()
+                    .map(|w| w.window_id().as_u64())
+                    .filter(|id| window_ids().contains(id))
+                    .or(current)
+            } else {
+                None
+            };
+            crate::inspector::open_for_window(window.or_else(crate::main_window_id), open_ns, cx)
+        })
+        .map(|()| true)
+        .ok_or_else(|| "appDevtools.open(): called outside a published phase".into())
     }
 }
 
@@ -1192,7 +1203,13 @@ fn run(
                     .filter(|r| *r > 0.0)
             }),
         ),
-        Command::Styles(a) => cmd_styles(host, a.selector.as_deref(), a.index, a.node),
+        Command::Styles(a) => cmd_styles(
+            host,
+            a.selector.as_deref(),
+            a.index,
+            a.node,
+            a.css == Some(true),
+        ),
         Command::Rules(a) => cmd_rules(a.selector.as_deref(), a.index, a.node),
         Command::Highlight(a) => cmd_highlight(
             host,
@@ -1427,7 +1444,12 @@ fn run(
             a.label.as_deref(),
             a.cap,
         ),
-        Command::Windows(a) => ok(windows_data(host, a.native == Some(true))),
+        Command::Windows(a) => {
+            if let Some(pid) = a.inspector_pid {
+                crate::inspector::selected(pid as u32, window_arg)
+            }
+            ok(windows_data(host, a.native == Some(true)))
+        }
         Command::Raise(_) => cmd_raise(host),
         #[cfg(not(feature = "storages"))]
         Command::Storage(_) => {
@@ -1567,7 +1589,7 @@ fn window_root(id: u64) -> u32 {
     crate::popout::list()
         .into_iter()
         .find(|(w, _, _)| *w == id)
-        .map_or(0, |(_, node, _)| node)
+        .map_or_else(|| sk_tree::windows::root_of(id), |(_, node, _)| node)
 }
 
 fn window_ids() -> Vec<u64> {
@@ -1752,6 +1774,7 @@ fn cmd_styles(
     selector: Option<&str>,
     index: Option<f64>,
     node: Option<f64>,
+    css: bool,
 ) -> String {
     match resolve_target(selector, index, node) {
         Err(e) => err(e),
@@ -1764,6 +1787,30 @@ fn cmd_styles(
                 id,
                 hovered: sk_tree::devtools::is_hovered(id),
                 painted_text_lines: painted_text_lines(host, id),
+                css: if css {
+                    sk_tree::devtools::computed_entries(id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect()
+                } else {
+                    Default::default()
+                },
+                inline: if css {
+                    sk_tree::devtools::inline_declarations(id)
+                        .into_iter()
+                        .map(|(property, value, important)| wire::Declaration {
+                            property,
+                            value,
+                            important,
+                            disabled: false,
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                bounds: css
+                    .then(|| sk_tree::devtools::node_info(id)?.bounds.map(bounds))
+                    .flatten(),
                 computed: buckets
                     .into_iter()
                     .map(|(k, v)| (k.to_owned(), v.lines().map(str::to_owned).collect()))
@@ -3094,7 +3141,14 @@ fn windows_data(host: &mut Host<'_>, native: bool) -> wire::Windows {
             },
             native: None,
             appearance: None,
-            owner: popup.map(|p| p.1),
+            owner: match kind {
+                "popup" => popup.map(|p| p.1),
+                "popout" => sk_tree::devtools::node_info(root)
+                    .map(|n| sk_tree::windows::window_of_node(n.parent))
+                    .filter(|&owner| owner != id && owner != 0)
+                    .or(main),
+                _ => None,
+            },
             margin: popup.map(|p| p.2),
         };
         if native {
