@@ -1160,7 +1160,7 @@ function onVideoChange(video: { hdr: boolean } | null): void {
     name: "appWindow.setFinalColorParams()",
     kind: "method",
     summary: "Copies 64 bytes into the parameter block that a window's finalColor shader reads.",
-    since: "Unreleased",
+    since: "0.14.0",
     platforms: all(OK),
     syntax: "appWindow.setFinalColorParams(values: Float32Array, windowId?: number): void",
     params: [

@@ -4362,11 +4362,11 @@ checksum = "56199f7ddabf13fe5074ce809e7d3f42b42ae711800501b5b16ea82ad029c39d"
 
 [[package]]
 name = "sk-render-shaders"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "skathi-gpui"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -4446,7 +4446,7 @@ dependencies = [
 
 [[package]]
 name = "skathi-gpui-apple"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "async-task",
@@ -4482,7 +4482,7 @@ dependencies = [
 
 [[package]]
 name = "skathi-gpui-ios"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -4504,7 +4504,7 @@ dependencies = [
 
 [[package]]
 name = "skathi-gpui-linux"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -4542,7 +4542,7 @@ dependencies = [
 
 [[package]]
 name = "skathi-gpui-macos"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -4581,7 +4581,7 @@ dependencies = [
 
 [[package]]
 name = "skathi-gpui-macros"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -4592,7 +4592,7 @@ dependencies = [
 
 [[package]]
 name = "skathi-gpui-platform"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "skathi-gpui",
@@ -4605,7 +4605,7 @@ dependencies = [
 
 [[package]]
 name = "skathi-gpui-wgpu"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4631,7 +4631,7 @@ dependencies = [
 
 [[package]]
 name = "skathi-gpui-windows"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",

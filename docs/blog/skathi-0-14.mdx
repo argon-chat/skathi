@@ -1,10 +1,9 @@
 ---
 title: Skathi 0.14
 metaTitle: "Skathi 0.14"
-description: A lot more CSS (cascade layers, nesting, animated custom properties, new selectors, borders and lines), enough for Tailwind CSS 4 to just work. Plus forms that check themselves, wake locks, Web Crypto, a finalColor hook and shaders compiled before launch.
-date: 2026-12-15
-draft: true
-tags: [release, css, tailwind, forms, power, crypto, shaders, rendering]
+description: A lot more CSS (cascade layers, nesting, animated custom properties, new selectors, borders and lines), enough for Tailwind CSS 4 to just work. Plus a native inspector, SQLite, date and time inputs, forms that check themselves, wake locks, Web Crypto, a finalColor hook and faster frames.
+date: 2026-12-19
+tags: [release, css, tailwind, devtools, sqlite, forms, power, crypto, shaders, rendering, performance]
 release:
   version: "0.14.0"
   platforms: Windows, macOS and Linux
@@ -24,14 +23,22 @@ import Feature from "../src/components/blog/Feature.astro";
 import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
 import Point from "../src/components/blog/Point.astro";
 import Points from "../src/components/blog/Points.astro";
+import Shot from "../src/components/Shot.astro";
+import inspectorShot from "../src/assets/devtools/app-and-inspector.png";
 
 0.14 is a big one for CSS. Cascade layers, nesting, registered properties that animate, new selectors, new borders and lines. So much of it landed that Tailwind CSS 4 now simply works.
 
-Around it: forms that check their own fields, a way to keep the machine awake, real Web Crypto, and a hook that lets you tint the whole window. Under the hood, every shader now arrives compiled.
+Around it: a new inspector, SQLite, date and time pickers, forms that check their own fields, a way to keep the machine awake, real Web Crypto, and a hook that lets you tint the whole window. Under the hood, shaders arrive compiled and big pages scroll a lot faster.
 
 <FeatureGrid label="What is new in 0.14">
   <Feature icon="wand" title="A lot more CSS" href="#css-grew-up" tone="pink">
     Layers, nesting, `@property` transitions, `:is()`, new media features, borders and lines.
+  </Feature>
+  <Feature icon="search" title="A native inspector" href="#f12-opens-something-new" tone="lilac">
+    Elements, Components, Network, Performance and more, drawn by Skathi itself.
+  </Feature>
+  <Feature icon="layers" title="SQLite" href="#a-database-in-the-box" tone="yellow">
+    `skathi:sqlite`, with the API of `bun:sqlite` and the `sql` tagged template.
   </Feature>
   <Feature icon="check-circle" title="Forms that check" href="#a-red-border-when-it-helps" tone="blue">
     Constraint validation on submit, and `:user-invalid` for errors at the right moment.
@@ -86,7 +93,7 @@ What else is new:
 - **Selectors.** `:is()` and `:where()` forgive what they can't match. `:not()` and sibling states let one element react to another's `:checked` or `:hover`.
 - **Media features.** `prefers-contrast`, `forced-colors`, `inverted-colors`, `orientation` and `scripting`.
 - **Borders and lines.** Dotted and double borders, each side its own. Text decorations in all five styles, with `overline` and `line-through` together. `text-align: justify` spreads words, and Chinese and Japanese characters, evenly.
-- **Sizing by the line.** `height: 1lh` is exactly one line tall, for skeletons and icons that sit on the baseline.
+- **Sizing by the line.** `lh` and `rlh` work wherever a length does. `height: 1lh` is exactly one line tall, for skeletons and icons that sit on the baseline.
 - **Paint.** Masks combine with `mask-composite`. Translucent gradient stops fade out without a grey band. `box-decoration-break: clone` gives each line of a wrapped highlight its own rounded ends.
 - **Layout bits.** `scrollbar-gutter: stable`, `zoom`, the individual `scale` property, logical borders and corners, `place-content`, `text-wrap: balance` and `text-indent`.
 - **`display: grid-lanes`**, still experimental, [stacks a gallery](/guides/best-practices/#pack-a-gallery-into-columns) of different heights into the shortest column.
@@ -105,6 +112,65 @@ All of the above is what Tailwind CSS 4 is built on. [Install it](/quick-start/)
 ```
 
 We check it against all 23,286 classes of Tailwind 4.3. At the start of this release, 119 groups of properties they set did nothing in Skathi. Now it's 36, and the bigger gaps are listed near the end of this post. Apps on Tailwind 3 can keep their config.
+
+## F12 opens something new
+
+The inspector is now a native window, drawn by Skathi like your app. It opens without stealing focus, and it runs no JavaScript of its own inside your app.
+
+<Shot
+  src={inspectorShot}
+  alt="Showcase highlights the Count up button. Elements shows its hover rule and the console drawer reads the button’s label."
+  caption="Pick an element in the app, then use $0 in the console."
+/>
+
+What's in it:
+
+- **Elements.** Edit attributes and text in place, toggle classes, and force `:hover` or `:focus` so layout follows.
+- **[Components](/devtools/components/).** Your Vue or Svelte tree, with props and state you can edit, and Pinia stores.
+- **[Issues](/devtools/issues/).** Every CSS property Skathi doesn't draw yet, pointing at its element and rule.
+- **Network, Performance, Memory and Application**, all native.
+- **Emulation.** Try dark mode, reduced motion, a phone-sized window or a slower CPU without touching the system.
+
+Scripting it from a terminal got better too. `sk ctl click "#save"` now scrolls the button into view, refuses a hidden or covered one, and moves focus the way a real click does.
+
+## A database in the box
+
+[`skathi:sqlite`](/std/sqlite/) follows `bun:sqlite`, so code you wrote for Bun mostly just runs.
+
+```ts
+import { Database, SQL } from "skathi:sqlite";
+
+const db = new Database("notes.db");
+db.run("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT)");
+db.query("INSERT INTO notes (text) VALUES (?)").run("Buy milk");
+
+const sql = new SQL("notes.db");
+const recent = await sql`SELECT * FROM notes ORDER BY id DESC LIMIT ${10}`;
+```
+
+The sync API is for quick reads. The `sql` tagged template, as in Bun 1.5, runs on its own threads and never blocks a frame. There are transactions with savepoints, functions written in JavaScript, encryption, and backups. Relative paths land in the app's data folder.
+
+It's the same SQLite that already backs IndexedDB, so it adds no second copy.
+
+## Dates without a library
+
+`<input type="date">` and its siblings `time`, `datetime-local`, `month` and `week` are [real fields now](/elements/form-controls/#dates-and-times). Each part of the date is its own segment, in the order your locale writes it. Type, use the arrows, or press Alt+Down for a calendar.
+
+```vue
+<input type="date" v-model="day" min="2026-01-01" />
+```
+
+The value is always ISO, whatever the field shows. Locales with a 12-hour clock get AM and PM.
+
+## Faster frames
+
+Long lists got a lot cheaper. On a list of 5,000 rows:
+
+- **Scrolling** takes about 4 ms a frame, down from 25.
+- **Switching to dark mode** takes under 1 ms. Only what reads the theme is restyled.
+- **Changing a colour on the root** takes 59 ms instead of 253. Rows off screen stay unbuilt.
+
+Animations of `transform`, `opacity` and scroll on simple elements now replay the last frame with new positions, skipping layout entirely. A WebGPU canvas reaches the window without a trip through the CPU.
 
 ## A red border when it helps
 
@@ -189,6 +255,13 @@ Lottie got a seatbelt too. An expression stuck in a loop could freeze the app. N
 
 ## Small things that add up
 
+- **Images from pixels.** `skathi:image` builds an image from a typed array, and can blit, crop and resize it.
+- **Window states.** `minimize()`, `maximize()` and `restore()`, with events to match.
+- **Vite plugins' files ship.** Files a Vite plugin emits go into the app, and package `exports` resolve the way Node does.
+- **SVG sizing.** An `<svg>` with a `viewBox` keeps its aspect ratio and fills the width like in a browser.
+- **ResizeObserver** reports the content and border boxes it was asked for.
+- **Dashed borders** draw whole corners.
+- **Errors in listeners and timers** reach `window.onerror`.
 - **Grid placement from `calc()`.** Computed grid lines, `order` and `z-index` apply.
 - **Stored text survives a restart.** A string with an unpaired UTF-16 surrogate comes back exactly as written.
 - **Screenshots of a busy GPU on macOS** wait while the GPU is still making progress, instead of giving up.

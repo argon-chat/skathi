@@ -5,7 +5,7 @@ export const power = section("skathi:power", { worker: true }, [
     slug: "power",
     name: "power",
     kind: "object",
-    unreleased: true,
+    since: "0.14.0",
     summary:
       "Keep the system awake while a task runs, then release the hold before the caller gets the result or error.",
     declaration: [

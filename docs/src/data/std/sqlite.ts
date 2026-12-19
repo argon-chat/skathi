@@ -12,7 +12,7 @@ export const sqlite = section(
       slug: "sqlite",
       name: "skathi:sqlite",
       kind: "namespace",
-      unreleased: true,
+      since: "0.14.0",
       summary:
         "Keep local data in a SQLite file or a private memory database. Query rows, group writes in transactions and make encrypted copies.",
       syntax: importLine("skathi:sqlite", "Database", "Statement", "SQLiteError", "SQL"),
@@ -40,7 +40,7 @@ const rows = db.query("SELECT id, title FROM notes WHERE title LIKE ?").all("Rea
       slug: "sqlite-database",
       name: "Database",
       kind: "class",
-      unreleased: true,
+      since: "0.14.0",
       summary:
         "Open a connection, run SQL, or copy a database. Dispose it to finalize its statements and roll back unfinished writes.",
       declaration: ["DatabaseConstructor", "DatabaseOptions", "Database", "BackupOptions", "Changes"],
@@ -72,7 +72,7 @@ await db.backup("notes-copy.db", {
       slug: "sqlite-statement",
       name: "Statement",
       kind: "class",
-      unreleased: true,
+      since: "0.14.0",
       summary: "Bind parameters and read one row, all rows, arrays of values or a synchronous iterator.",
       declaration: ["Statement", "SQLValue", "Binding", "NamedBindings", "Bindings", "Row", "ColumnType"],
       notes: [
@@ -98,7 +98,7 @@ const row = find.get({ id: 5 });`,
       slug: "sqlite-transaction",
       name: "Database.transaction",
       kind: "function",
-      unreleased: true,
+      since: "0.14.0",
       summary: "Commit synchronous work together or roll it back when a callback throws.",
       declaration: ["TransactionMode", "Transaction", "TransactionScope"],
       notes: [
@@ -124,7 +124,7 @@ add.immediate(["Read later", "Archive"]);`,
       slug: "sqlite-functions",
       name: "Database.function",
       kind: "function",
-      unreleased: true,
+      since: "0.14.0",
       summary: "Register scalar, aggregate and window functions or observe changes to rows.",
       declaration: ["FunctionOptions", "AggregateOptions", "UpdateHook"],
       notes: [
@@ -150,7 +150,7 @@ const row = db.query("SELECT slug(?) AS slug").get("Read later");`,
       slug: "sqlite-sql",
       name: "SQL",
       kind: "class",
-      unreleased: true,
+      since: "0.14.0",
       summary:
         "Run tagged SQL queries on a SQLite thread. Await rows, stream batches or group writes in an async transaction.",
       declaration: [
@@ -195,7 +195,7 @@ for await (const batch of query.cursor(100)) {
       slug: "sqlite-errors",
       name: "SQLiteError",
       kind: "class",
-      unreleased: true,
+      since: "0.14.0",
       summary: "Inspect the primary and extended SQLite result codes and the byte offset of a SQL error.",
       declaration: ["SQLiteError"],
       notes: [
