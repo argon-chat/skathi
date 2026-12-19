@@ -206,6 +206,8 @@ pub use sk_app::embed::{
     HidRule, NetworkRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule,
 };
 pub use sk_app::embed::{MetalDevice, MetalEvent, MetalFrameSource, SurfaceDisplay, SurfaceFormat};
+#[cfg(all(windows, feature = "webgpu"))]
+pub use sk_app::embed::{WgpuContext, WgpuTarget};
 #[cfg(feature = "hotkeys")]
 pub use sk_app::hotkeys;
 pub use sk_app::isolator;

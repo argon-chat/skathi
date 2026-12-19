@@ -116,6 +116,7 @@ On Windows and macOS the frame can stay on the GPU. Pick the path by what the pr
 
 | Producer                                                         | Path                                                       |
 | ---------------------------------------------------------------- | ---------------------------------------------------------- |
+| wgpu on Windows, using Skathi's device                           | [`WgpuContext` and `WgpuTarget`](#shared-wgpu-on-windows)  |
 | D3D11, can use Skathi's device                                   | `present_d3d11_texture` on `d3d11_device()`                |
 | D3D12, can use Skathi's device                                   | `present_d3d12` on `d3d12_device()`, with a fence          |
 | D3D11 or D3D12 on its own device, or in another process          | `SharedTexture` with a keyed mutex or a fence              |
@@ -125,11 +126,55 @@ On Windows and macOS the frame can stay on the GPU. Pick the path by what the pr
 | VideoToolbox, AVFoundation, ScreenCaptureKit                     | `present_cv_pixel_buffer`                                  |
 | CPU, or anything else                                            | `present_bgra`, `present_bgrx`                             |
 
-[GPU frames on Windows](/embedding/gpu-frames/) and [GPU frames on macOS](/embedding/gpu-frames-macos/) walk through each, with code. Every GPU present copies the frame into a texture the surface owns, so the producer gets its texture back as soon as that copy has run.
+[GPU frames on Windows](/embedding/gpu-frames/) and [GPU frames on macOS](/embedding/gpu-frames-macos/) cover the platform APIs. Those paths copy the frame into a texture the surface owns, so the producer gets its texture back as soon as that copy has run. The shared wgpu path below lets the window copy straight from your target.
 
 Metal and D3D12 keep up to five copy slots during a burst and trim back to at most two in steady use. They retire slots of the previous size or format once the GPU and compositor release them. After `clear()`, the surface releases all its copy slots once it has stayed clear for 50 ms (three refreshes at 60 Hz) and any outstanding copies and reads have finished. A GPU present during that grace period can reuse the slots.
 
 On macOS, `footprint -v` lists the window's presentation buffers as `CAMetalLayer Display Drawable`. Core Animation can supply more distinct IOSurfaces over a window's lifetime than the layer's `maximumDrawableCount`. On a macOS 26.7.2 virtual 60 Hz display, one unchanged BGRA8 layer had three resident drawables with `nextDrawable`, four with `CAMetalDisplayLink`, and four or five when alternating the two paths. The display link still supplied four with the maximum set to two or preferred latency set to one. On an Apple Silicon Mac mini with macOS 26.4, a 1600 × 1000 window kept three with `nextDrawable` and four with the display link, idle and repainting, at a maximum of two as at three; buffers of a size the window had left stayed resident until new ones replaced them. An embedder's screen-sized player window on an M3 Max (3456 × 1994) kept five, 133 MiB, at a maximum of two as at three, playing, paused and at 1080p, with no change in frame pacing. The maximum caps drawables in flight, not this count. [`metal_frame_source`](/embedding/desktop/#the-frame-source-on-macos) keeps a window on one path; its measurements are on that page. Clearing a surface releases its copy slots independently of these window buffers.
+
+### Shared wgpu on Windows
+
+With the `webgpu` feature, Rust code can draw into a `<sk-surface>` on the same wgpu device and queue as Skathi's WebGPU clients. Use wgpu 31. The window copies the finished image into its atlas once, with no CPU readback or shared handles.
+
+Request a `WgpuContext` on a worker after the first window has drawn. The first request creates the context if a canvas hasn't already done so. Keep it across frames. The context and targets can move between threads. Submit and present each target in order on one producer thread.
+
+This draws one blue frame. The surface keeps it alive after the function returns.
+
+```rust
+use skathi::{SurfaceError, SurfaceHandle, WgpuContext};
+
+fn blue(surface: &SurfaceHandle, gpu: &WgpuContext) -> Result<Option<u64>, SurfaceError> {
+    let info = surface.info();
+    if !info.visible || info.width == 0 || info.height == 0 {
+        return Ok(None);
+    }
+    let mut target = gpu.create_target(info.width, info.height)?;
+    let mut encoder = gpu.device().create_command_encoder(&Default::default());
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target.acquire()?,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    gpu.queue().submit([encoder.finish()]);
+    // SAFETY: the last use is a render pass on this queue and no aliases escape.
+    unsafe { target.present(surface).map(Some) }
+}
+```
+
+For animation, call `WgpuContext::request()?` once and rotate two or three targets. They take straight-alpha, sRGB-encoded BGRA8. If `acquire()` returns `Busy`, try the next target or skip this frame. `rendered()` only tells you the producer has finished. The surface can still hold the image for another paint or a pop-out window.
+
+`present` is unsafe because you can keep a copy of the view or its texture. Leave the texture in render attachment state. Don't destroy it or use any alias until you acquire the target again. The returned ID matches [`on_frame`](#knowing-when-a-frame-is-on-screen). A hidden surface reports the frame as dropped and keeps the latest image for when it becomes visible. Call `clear()` to release that image.
+
+Use the physical dimensions in `surface.info()`. Replace your targets when those change, including after a DPI change or a move to another window. Keep the same surface name. On `SurfaceEvent::DeviceLost`, `DeviceChanged` or `gpu.is_lost()`, drop the old targets, pipelines and context. Request the new generation when the renderer is ready. A request can return `NoDevice` during recovery.
+
+Don't destroy the shared device or replace its callbacks. A device removal caused by your work resets the UI too. If you already render on a separate device or in another process, use [shared textures and fences](/embedding/gpu-frames/#with-a-fence) to keep that separation.
 
 ## Half-float frames
 
@@ -491,10 +536,10 @@ Skathi keeps trying for about a minute. If no device can be made by then, the ap
 
 ## Platform support
 
-| Platform | `<sk-surface>` | CPU frames | GPU textures on Skathi's device       | Shared textures                           | Video frames                     | Half-float frames                |
-| -------- | -------------- | ---------- | ------------------------------------- | ----------------------------------------- | -------------------------------- | -------------------------------- |
-| Windows  | yes            | yes        | D3D11; D3D12 under the D3D12 renderer | NT handles, with a keyed mutex or a fence | no                               | CPU, every GPU path              |
-| macOS    | yes            | yes        | Metal, with an `MTLSharedEvent`       | IOSurfaces, with an `MTLSharedEvent`      | CVPixelBuffer: BGRA, 4:2:0, RGhA | CPU, every GPU path except 4:2:0 |
-| Linux    | yes            | yes        | no                                    | no                                        | no                               | CPU                              |
+| Platform | `<sk-surface>` | CPU frames | GPU textures on Skathi's device         | Shared textures                           | Video frames                     | Half-float frames                |
+| -------- | -------------- | ---------- | --------------------------------------- | ----------------------------------------- | -------------------------------- | -------------------------------- |
+| Windows  | yes            | yes        | D3D11, D3D12, shared wgpu with `webgpu` | NT handles, with a keyed mutex or a fence | no                               | CPU, GPU except shared wgpu      |
+| macOS    | yes            | yes        | Metal, with an `MTLSharedEvent`         | IOSurfaces, with an `MTLSharedEvent`      | CVPixelBuffer: BGRA, 4:2:0, RGhA | CPU, every GPU path except 4:2:0 |
+| Linux    | yes            | yes        | no                                      | no                                        | no                               | CPU                              |
 
 Next: [GPU frames on Windows](/embedding/gpu-frames/), [GPU frames on macOS](/embedding/gpu-frames-macos/).

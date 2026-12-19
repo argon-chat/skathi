@@ -249,6 +249,29 @@ fn generation_changed(number: u64) {
     }
 }
 
+pub(crate) fn shared_context() -> Result<(u64, Arc<Context>), sk_tree::surface::SurfaceError> {
+    use sk_tree::surface::SurfaceError;
+    if !super::shared_device_enabled(std::env::var("SK_GPU_SHARED").ok().as_deref()) {
+        return Err(SurfaceError::NotSupported(
+            "shared WebGPU is disabled, unset SK_GPU_SHARED=0 before starting the host",
+        ));
+    }
+    let state = STATE.get().ok_or_else(|| {
+        SurfaceError::NoDevice("request the shared context after the first window has drawn".into())
+    })?;
+    let context = state
+        .request_adapter(AdapterOptions::default())
+        .map_err(|e| SurfaceError::NoDevice(format!("{e}. Retry when the renderer is ready")))?
+        .and_then(|adapter| adapter.shared)
+        .ok_or(SurfaceError::NotSupported(
+            "no WebGPU adapter matches the renderer, use present_bgra",
+        ))?;
+    let generation = state
+        .current_generation(&context)
+        .ok_or(SurfaceError::DeviceChanged)?;
+    Ok((generation, context))
+}
+
 pub(crate) fn device_removed() {
     generation_changed(u64::MAX);
 }

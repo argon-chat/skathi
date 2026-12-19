@@ -9,6 +9,7 @@ mod implementation;
 
 pub(crate) use implementation::device_removed;
 pub use implementation::install;
+pub(crate) use implementation::shared_context;
 
 pub(crate) struct Stats {
     pub generation: u64,

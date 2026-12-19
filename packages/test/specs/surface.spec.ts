@@ -268,6 +268,38 @@ requires(missingVideo, test.skipIf(!SCREENSHOTS))(
   T,
 );
 
+test.skipIf(!WINDOWS)(
+  "a hidden wgpu surface retains the latest target after the producer drops it",
+  async () => {
+    await app.eval(`
+      const el = document.createElement("sk-surface");
+      el.id = "wgpu-target";
+      el.setAttribute("name", "wgpu-target");
+      el.style.cssText = "position:absolute;left:8px;top:8px;width:32px;height:32px;display:none;z-index:100";
+      document.body.appendChild(el);
+    `);
+    try {
+      await call("present", "wgpu-target", "wgpu", [0, 0, 255, 255], 8, 8);
+      await call("present", "wgpu-target", "wgpu", [255, 128, 0, 255], 16, 16);
+      expect(await stats("wgpu-target")).toMatchObject({ presented: 2, shown: 0, visible: false });
+      await app.eval('document.getElementById("wgpu-target").style.display = "flex"');
+      const shown = await until(
+        () => stats("wgpu-target"),
+        (s) => s.shown === 1,
+      );
+      expect(shown).toMatchObject({ presented: 2, shown: 1, visible: true });
+      if (SCREENSHOTS) {
+        const b = await box("#wgpu-target");
+        expect(near((await shoot())(b.x + b.w / 2, b.y + b.h / 2), [0, 128, 255])).toBe(true);
+      }
+    } finally {
+      await app.eval('document.getElementById("wgpu-target").remove()');
+      await call("clear", "wgpu-target");
+    }
+  },
+  T,
+);
+
 test(
   "a hidden element takes no frames and shows the latest once it is shown",
   async () => {

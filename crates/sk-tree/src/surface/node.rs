@@ -688,6 +688,16 @@ fn write_node(
     (shown, None)
 }
 
+fn frame_tile(node: &mut Node, here: WinKey, size: (u32, u32), fits: bool) -> &mut LiveTile {
+    if !fits {
+        if let Some(old) = node.tile.take() {
+            old.retire();
+        }
+        node.tile = Some(LiveTile::new(here, size.0, size.1));
+    }
+    node.tile.as_mut().expect("just made")
+}
+
 fn write(
     window: &mut Window,
     here: WinKey,
@@ -803,13 +813,6 @@ fn write(
         .tile
         .as_ref()
         .is_some_and(|t| t.window() == here && t.size() == size);
-    if !fits {
-        if let Some(old) = node.tile.take() {
-            old.retire();
-        }
-        node.tile = Some(LiveTile::new(here, size.0, size.1));
-    }
-    let tile = node.tile.as_mut().expect("just made");
     #[cfg(not(any(windows, target_os = "macos")))]
     let () = texture;
     let wrote = match frame {
@@ -817,12 +820,55 @@ fn write(
             bgra,
             halves: Some(halves),
             ..
-        } if hdr => tile
-            .write_rgba16f(window, &halves, true)
-            .unwrap_or_else(|| tile.write_bgra(window, bgra.to_vec(), true)),
-        Frame::Cpu { bgra, .. } => tile.write_bgra(window, bgra.to_vec(), true),
+        } if hdr => {
+            let tile = frame_tile(node, here, size, fits);
+            tile.write_rgba16f(window, &halves, true)
+                .unwrap_or_else(|| tile.write_bgra(window, bgra.to_vec(), true))
+        }
+        Frame::Cpu { bgra, .. } => {
+            frame_tile(node, here, size, fits).write_bgra(window, bgra.to_vec(), true)
+        }
+        #[cfg(all(windows, feature = "webgpu"))]
+        Frame::Native { frame, .. } => {
+            let mut write = None;
+            let result = frame.copy_d3d12(&mut |resource, ready_fence, ready_value| {
+                let handle = gpui::D3D12TextureHandle {
+                    resource,
+                    ready_fence,
+                    ready_value,
+                };
+                // A resized target must not retire the old tile before its fence is ready.
+                let tile = frame_tile(node, here, size, fits);
+                write = Some(tile.write_d3d12(window, handle, Arc::new(frame.clone()), true));
+                true
+            });
+            match result.and_then(|ready| {
+                if ready {
+                    write
+                        .ok_or_else(|| "the native frame supplied no texture".to_owned())?
+                        .map(Some)
+                } else {
+                    Ok(None)
+                }
+            }) {
+                Ok(Some(shown)) => {
+                    node.refused = None;
+                    shown
+                }
+                Ok(None) => {
+                    sk_runtime::frames::wake();
+                    return (Shown::Nowhere, None);
+                }
+                Err(why) => {
+                    node.seen = seq;
+                    refused(node, why);
+                    return (Shown::Nowhere, None);
+                }
+            }
+        }
         #[cfg(any(windows, target_os = "macos"))]
         _ => {
+            let tile = frame_tile(node, here, size, fits);
             let written = match texture {
                 #[cfg(windows)]
                 Some(Gpu::D3D11(texture)) => {

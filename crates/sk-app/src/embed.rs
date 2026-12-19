@@ -40,6 +40,8 @@ mod native_buffer;
 mod partition;
 #[cfg(feature = "types")]
 mod types;
+#[cfg(all(windows, feature = "webgpu"))]
+mod wgpu_surface;
 pub use crate::permissions::{HidRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule};
 pub use bytes::Bytes;
 pub use host_context::{HostContext, HostCookie, IsolateCookies, SameSite};
@@ -60,6 +62,8 @@ pub use sk_runtime::redjs::webapi::http::tls::{
     add_certificate_pin, certificate_pins, remove_certificate_pin,
 };
 pub use sk_runtime::runtime::set_crypto_registry;
+#[cfg(all(windows, feature = "webgpu"))]
+pub use wgpu_surface::{WgpuContext, WgpuTarget};
 
 /// Install a complete platform `.skrs` before calling `spawn`, `spawn_in_process` or `run_on_main_thread`.
 /// The host selects shaders at startup. A static slice such as `include_bytes!(...).as_slice()` is used in place.

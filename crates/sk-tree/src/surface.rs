@@ -151,7 +151,7 @@ pub enum SurfaceError {
     /// The keyed mutex was not released to the acquire key, or the fence not signalled, in time;
     /// nothing was presented.
     Timeout,
-    /// Every texture of this surface is still being copied or shown; nothing was presented.
+    /// The requested target or all the surface's copy slots are in use. Try another or skip a frame.
     Busy,
     /// The platform call failed; the message carries its error.
     Platform(String),
@@ -199,8 +199,7 @@ impl fmt::Display for SurfaceError {
             Self::NotSupported(why) => f.write_str(why),
             Self::NoDevice(why) => write!(f, "the renderer has no GPU device: {why}"),
             Self::DeviceChanged => f.write_str(
-                "the renderer recreated its device; get it again (d3d11_device, d3d12_device, \
-                 metal_device) and recreate the textures",
+                "the renderer's device changed. Reacquire the device or context and recreate its targets",
             ),
             Self::WrongDevice => f.write_str(
                 "the texture is not on the renderer's device (d3d11_device, d3d12_device, \
@@ -213,8 +212,7 @@ impl fmt::Display for SurfaceError {
                  fence, in time",
             ),
             Self::Busy => f.write_str(
-                "every texture of this surface is still in use: the producer presents faster than \
-                 the window draws, or a fence it waits on is never signalled; drop this frame",
+                "the target or surface copy slots are still in use. Try another target or skip this frame",
             ),
             Self::Platform(why) => f.write_str(why),
             Self::FormatMismatch { surface, frame } => write!(
@@ -515,6 +513,11 @@ pub(crate) enum Frame {
     /// In one of the surface's D3D12 textures, once the copy into it has run.
     #[cfg(windows)]
     D3D12 { width: u32, height: u32 },
+    #[cfg(all(windows, feature = "webgpu"))]
+    Native {
+        size: (u32, u32),
+        frame: Arc<dyn sk_runtime::redjs_webgpu::canvas::NativeFrame>,
+    },
     /// In one of the surface's Metal textures, once the copy into it has run.
     #[cfg(target_os = "macos")]
     Metal { width: u32, height: u32 },
@@ -524,6 +527,8 @@ impl Frame {
     pub(crate) fn size(&self) -> (u32, u32) {
         match self {
             Frame::Cpu { width, height, .. } => (*width, *height),
+            #[cfg(all(windows, feature = "webgpu"))]
+            Frame::Native { size, .. } => *size,
             #[cfg(windows)]
             Frame::Gpu { width, height } | Frame::D3D12 { width, height } => (*width, *height),
             #[cfg(target_os = "macos")]
@@ -927,6 +932,25 @@ impl SurfaceHandle {
         }
     }
 
+    #[cfg(all(windows, feature = "webgpu"))]
+    #[doc(hidden)]
+    pub fn present_native_bgra(
+        &self,
+        size: (u32, u32),
+        generation: u64,
+        frame: Arc<dyn sk_runtime::redjs_webgpu::canvas::NativeFrame>,
+    ) -> Result<u64, SurfaceError> {
+        check_size(size.0, size.1)?;
+        let mut st = self.state();
+        st.accept_frame()?;
+        check_format(st.format, SurfaceFormat::Bgra8)?;
+        d3d12::check_generation(generation)?;
+        let id = st.put(Frame::Native { size, frame });
+        drop(st);
+        self.wake();
+        Ok(id)
+    }
+
     /// The renderer's D3D12 device and direct queue, under the D3D12 renderer.
     pub fn d3d12_device(&self) -> Result<D3D12Device, SurfaceError> {
         #[cfg(windows)]
@@ -1245,7 +1269,7 @@ impl SurfaceHandle {
         #[cfg(windows)]
         {
             let mut st = self.state();
-            if matches!(st.frame, Some(Frame::Gpu { .. } | Frame::D3D12 { .. })) {
+            if st.frame.is_some() && !matches!(st.frame, Some(Frame::Cpu { .. })) {
                 st.frame = None;
                 st.seq += 1;
                 st.lost = "device";
