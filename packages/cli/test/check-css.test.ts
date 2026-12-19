@@ -1,10 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { appendFileSync, cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCheck } from "../check";
-import { cssFindings, fileFindings } from "../check/css";
-import { Packages } from "../check/packages";
+import { fileFindings } from "../check/css";
 import type { CheckReport } from "../check/schema";
 import { buildApp } from "../cli/build-app";
 import { packageDir } from "../runtime-path";
@@ -197,39 +196,20 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
 
   test("reported patterns point to their source declaration or selector", () => {
     expect(css(report(), "src/compat.css")).toEqual([
-      "7:3:SK4007",
-      "9:1:SK4007",
-      "14:3:SK4007",
       "17:3:SK4002",
-      "20:3:SK4007",
       "23:3:SK4006",
       "26:3:SK4006",
       "29:3:SK4006",
-      "32:3:SK4007",
       "35:3:SK4008",
       "38:3:SK4009",
     ]);
   });
 
-  test("a host-version advisory is for an app whose runtime range admits an older host", () => {
-    const codes = (range: string) => {
-      const root = tempDir("sk-check-floor-");
-      writeFileSync(join(root, "package.json"), JSON.stringify({ dependencies: { "@skathi-native/runtime": range } }));
-      const sources = [{ file: join(root, "a.css"), text: ".a { position: relative } .b { float: left }" }];
-      return cssFindings({ sources, packages: new Packages(root), deps: true, tailwind: false }).map((f) => f.code);
-    };
-    expect(codes("^0.5.0")).toEqual(["SK4007", "SK4001"]);
-    expect(codes("^0.7.0")).toEqual(["SK4001"]);
-    expect(codes(">=0.6.2")).toEqual(["SK4001"]);
-    expect(codes("^1.0.0")).toEqual(["SK4001"]);
-    expect(codes("workspace:*")).toEqual(["SK4007", "SK4001"]);
-  });
-
   test("source ranges in static Svelte SVG styles count UTF-16 code units", () => {
-    const source = '<p>🌷</p><svg><stop style="stop-color: var(--tone)"/></svg>';
+    const source = '<p>🌷</p><svg><stop style="float: left"/></svg>';
     const [stop] = fileFindings("Logo.svelte", source, false);
-    expect(stop?.code).toBe("SK4007");
-    expect(stop?.range.start.character).toBe(source.indexOf("stop-color"));
+    expect(stop?.code).toBe("SK4001");
+    expect(stop?.range.start.character).toBe(source.indexOf("float"));
   });
 
   test("the conditional advisories respect explicit paint and layout", () => {

@@ -59,8 +59,6 @@ pub struct Diagnostic {
 
 const COMPAT: &str = "SK4006";
 const ABOVE_WHITE: &str = "SK4009";
-const SINCE: &str = "SK4007";
-const VERSION_HELP: &str = "Use a Skathi 0.6 or later host for this rendering behavior.";
 pub const DROP_SHADOW: &str =
     "A box needs an opaque solid background for `drop-shadow()`. Inline SVG can shadow its shapes.";
 pub const INLINE_LEVEL: &str = "An auto-width inline-level box among block siblings fills its own line. Flex and grid parents and all-inline rows have their own layout.";
@@ -147,7 +145,7 @@ fn visit(
     targets: Targets,
     out: &mut Vec<Diagnostic>,
 ) {
-    let context = if nodes.iter().any(|n| matches!(n, Node::Declaration { name, .. } if matches!(name.as_str(), "filter" | "display" | "position"))) {
+    let context = if nodes.iter().any(|n| matches!(n, Node::Declaration { name, .. } if matches!(name.as_str(), "filter" | "display"))) {
         crate::parse_inline_style(&declarations(nodes), &mut Vec::new())
     } else { InlineStyle::default() };
 
@@ -339,19 +337,6 @@ fn selectors(
                     );
                 }
             }
-            if matches!(
-                rule.pseudo,
-                Some(crate::PseudoElement::Before | crate::PseudoElement::After)
-            ) && (rule.states != 0 || rule.ancestor.is_some())
-            {
-                emit(
-                    out,
-                    at,
-                    SINCE,
-                    "An interaction state selecting a generated box requires Skathi 0.6.",
-                    VERSION_HELP,
-                );
-            }
         }
     }
     visit(
@@ -473,10 +458,7 @@ fn declaration(
         emit(out, at, "SK4001", format!("`{name}` is not supported: this declaration has no effect"), format!("Remove this declaration or guard the browser version with `@supports ({name}: {value})`."));
         return;
     }
-    let percentage_basis = crate::container::PercentBasis::enter(None);
     let verdict = mapper::verdict(name, value);
-    let compares_percentages = percentage_basis.read();
-    drop(percentage_basis);
     if matches!(verdict, Verdict::Dropped | Verdict::Invalid)
         || entry.is_some_and(|e| matches!(e.status, Status::Dropped | Status::Ignored))
     {
@@ -532,7 +514,7 @@ fn declaration(
                 )
             });
     }
-    let feature = match base {
+    match base {
         "mix-blend-mode" if lower == "plus-lighter" && !targets.snapshots => {
             emit(
                 out,
@@ -541,7 +523,6 @@ fn declaration(
                 "In an app stylesheet, `mix-blend-mode: plus-lighter` blends only the old and new view transition snapshots.",
                 "Apply the blend mode to ::view-transition-old() or ::view-transition-new().",
             );
-            return;
         }
         "filter"
             if !targets.svg
@@ -558,7 +539,6 @@ fn declaration(
                 DROP_SHADOW,
                 "Check the computed background, or use box-shadow on the box.",
             );
-            return;
         }
         "fill" | "stroke" => {
             let parsed = crate::parse_inline_style(&format!("{name}:{value}"), &mut Vec::new());
@@ -573,7 +553,6 @@ fn declaration(
                     PAINT_SERVER,
                 );
             }
-            return;
         }
         "display"
             if needs_line_box(
@@ -590,23 +569,9 @@ fn declaration(
                 INLINE_LEVEL,
                 "Check the surrounding layout, or give the inline box a width.",
             );
-            return;
         }
-        "transition" if lower.contains("var(") => "a transition list with var()",
-        "stop-color" | "stop-opacity" => "CSS gradient stop paint on inline SVG",
-        "position" if lower == "relative" && context.extras.z_index.flatten().unwrap_or(0) == 0 => {
-            "positioned paint order for relative boxes with z-index auto or zero"
-        }
-        _ if compares_percentages => "percentage comparisons in sizing properties",
-        _ => return,
-    };
-    emit(
-        out,
-        at,
-        SINCE,
-        format!("Rendering {feature} requires Skathi 0.6."),
-        VERSION_HELP,
-    );
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -805,22 +770,5 @@ mod tests {
         assert!(out
             .iter()
             .any(|d| d.code == COMPAT && d.message.contains("transition")));
-    }
-
-    #[test]
-    fn only_comparisons_that_read_the_containing_block_need_the_new_host() {
-        let out = inspect(&Block {
-            nodes: vec![
-                decl("width", "min(100%,200px)", 1),
-                decl("height", "25%", 15),
-                decl("max-width", "calc(100% - 2px)", 33),
-            ],
-            tag: None,
-            tailwind: false,
-        });
-        assert_eq!(
-            out.iter().map(|d| (d.code, d.start)).collect::<Vec<_>>(),
-            [(SINCE, 1)]
-        );
     }
 }

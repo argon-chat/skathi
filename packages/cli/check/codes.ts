@@ -361,15 +361,6 @@ const CODES: CodeInfo[] = [
     fix: "Use the alternative in the help line if the computed style meets the condition.",
   },
   {
-    code: "SK4007",
-    severity: "warning",
-    title: "this CSS needs a Skathi 0.6 host",
-    explanation:
-      "This declaration or selector relies on rendering introduced in 0.6. Earlier hosts can drop it or draw a different result.",
-    example: ".dialog { width: min(32rem, 100%); }",
-    fix: 'Distribute a 0.6 or later host. An app whose package.json asks for "@skathi-native/runtime" 0.6 or later, such as "^0.7.0", is not warned.',
-  },
-  {
     code: "SK4008",
     severity: "warning",
     title: "prefixed font-smoothing",
@@ -748,6 +739,7 @@ export const REGISTRY: ReadonlyMap<string, CodeInfo> = new Map(CODES.map((c) => 
 
 /** Codes no longer reported because the feature now works; the numbers are not reused. */
 export const RETIRED: ReadonlyMap<string, string> = new Map([
+  ["SK4007", "every supported host renders what it warned about"],
   ["SK5005", "checkbox and radio inputs work, with v-model, bind:checked and bind:group"],
   ["SK5006", "Svelte `bind:value` on a `<select>` works"],
   ["SK5007", "`<TransitionGroup>` moves and Svelte's `animate:` play"],
