@@ -6,6 +6,7 @@
 // with an advisory), .toml (`TOML.parse` of the text). Unsupported shapes fail by name.
 
 import ts from "typescript";
+import { packageMaps, packageSubpath } from "./package-maps";
 import { normalizeModuleThis, preserveDevHot } from "./esm";
 import { createHash } from "crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "fs";
@@ -222,12 +223,20 @@ export function rewriteAssetUrls(
   file: string,
   docRoot: string,
   assets: Map<string, string> | undefined,
+  viteAssets = false,
 ): { code: string; count: number } | null {
   if (!/\bnew\s+URL\s*\(/.test(code)) return null;
   let count = 0;
   const out = code.replace(
     /\bnew\s+URL\s*\(\s*(['"`])([^'"`$\n]+)\1\s*,\s*import\.meta\.url\s*\)/g,
     (whole: string, _q: string, spec: string) => {
+      if (viteAssets && !/^[a-z][\w+.-]*:|^\/\//i.test(spec)) {
+        const url = new URL(spec, "app://redjs/");
+        if (!existsSync(resolve(dirname(file), spec.replace(/[?#].*$/, "")))) {
+          count++;
+          return `new URL(${J(url.href)})`;
+        }
+      }
       if (/^[a-z][\w+.-]*:|^[/#?]|\.(?:[cm]?[jt]sx?|wasm)(?:[?#]|$)/i.test(spec)) return whole;
       const abs = resolve(dirname(file), spec.replace(/[?#].*$/, ""));
       if (!existsSync(abs) || !statSync(abs).isFile()) return whole;
@@ -897,6 +906,7 @@ async function bundleScript(
         },
       },
       viteShapesPlugin(shapes),
+      packageMaps(o.conditions ?? []),
     ],
     throw: false,
   });
@@ -992,6 +1002,8 @@ export function svgAsSfc(svg: string): string {
 }
 
 export interface ShapesOptions {
+  viteAssets?: boolean;
+  conditions?: string[];
   intrinsics?: IntrinsicsLowering | undefined;
   lowered?: (file: string, before: string, after: string, edits: Edit[]) => void;
   sourceLoaded?: ((file: string, source: string, transformed: string) => void) | undefined;
@@ -1020,7 +1032,14 @@ export interface ShapesOptions {
  * Resolves an import specifier as the bundler does (tsconfig `paths`, package `exports`, browser
  * field). build.ts calls it directly because its per-module builds leave imports external.
  */
-export function resolveImport(spec: string, fromDir: string): string | null {
+export function resolveImport(
+  spec: string,
+  fromDir: string,
+  conditions?: string[],
+  kind?: Bun.ImportKind,
+): string | null {
+  const mapped = packageSubpath(spec, fromDir, conditions, kind);
+  if (mapped) return mapped;
   try {
     return Bun.resolveSync(spec, fromDir);
   } catch {
@@ -1049,7 +1068,10 @@ export function loaderOf(path: string): "ts" | "tsx" | "js" | "jsx" {
 export function transformSource(
   code: string,
   file: string,
-  o: Pick<ShapesOptions, "docRoot" | "wsRoot" | "notes" | "dev" | "classicScript" | "intrinsics" | "lowered"> & {
+  o: Pick<
+    ShapesOptions,
+    "docRoot" | "wsRoot" | "notes" | "dev" | "viteAssets" | "classicScript" | "intrinsics" | "lowered"
+  > & {
     assets?: Map<string, string> | undefined;
   },
 ): string | null {
@@ -1106,7 +1128,7 @@ export function transformSource(
     code = code.slice(0, bang) + imports.join("\n") + "\n" + code.slice(bang);
     changed = true;
   }
-  const u = rewriteAssetUrls(code, file, o.docRoot, o.assets);
+  const u = rewriteAssetUrls(code, file, o.docRoot, o.assets, o.viteAssets);
   if (u) {
     code = u.code;
     changed = true;
@@ -1138,7 +1160,7 @@ export function viteShapesPlugin(o: ShapesOptions) {
             .map((p: string) => p.split("=")[0]),
         );
         if (![...params].some((p) => KINDS.includes(p as string))) return undefined;
-        const real = resolveImport(bare, importerDir(args, o.docRoot));
+        const real = resolveImport(bare, importerDir(args, o.docRoot), o.conditions, args.kind);
         if (real === null) return undefined; // let Bun report the unresolvable import itself
         o.inlined?.(real);
         return { path: `${real}?${args.path.slice(q + 1)}`, namespace: NS };
@@ -1254,11 +1276,12 @@ export function viteShapesPlugin(o: ShapesOptions) {
 export const LEAF_IMPORT = new RegExp(`\\.(?:json|toml|svg|wasm|slang)$|${ASSET_EXT.source}`, "i");
 
 export interface DevImportsOptions {
+  conditions?: string[];
   srcDir: string;
   preseeded: (spec: string) => boolean;
   inlined?: (absPath: string) => void;
   /** Registry id of the npm module a bare import outside the source root loads; undefined leaves the specifier as written. */
-  npmId?: (spec: string, absPath: string, fromDir: string) => string | undefined;
+  npmId?: (spec: string, absPath: string, fromDir: string, kind: Bun.ImportKind) => string | undefined;
 }
 
 /**
@@ -1270,14 +1293,14 @@ export interface DevImportsOptions {
 export function devImportsPlugin(o: DevImportsOptions) {
   const inSrc = (abs: string) => {
     const rel = relative(o.srcDir, abs);
-    return !!rel && !rel.startsWith("..") && !isAbsolute(rel);
+    return !!rel && !rel.startsWith("..") && !isAbsolute(rel) && !rel.split(sep).includes("node_modules");
   };
   return {
     name: "sk-dev-imports",
     setup(build: Bun.PluginBuilder) {
       build.onResolve({ filter: LEAF_IMPORT }, (args: Bun.OnResolveArgs) => {
         if (args.kind === "entry-point-build") return undefined;
-        const abs = resolveImport(args.path, importerDir(args, o.srcDir));
+        const abs = resolveImport(args.path, importerDir(args, o.srcDir), o.conditions, args.kind);
         if (abs === null || !isAbsolute(abs)) return undefined; // external: build.ts reports the miss
         o.inlined?.(abs);
         return { path: abs };
@@ -1287,11 +1310,11 @@ export function devImportsPlugin(o: DevImportsOptions) {
       build.onResolve({ filter: /^(?!node:)[^./\\]/ }, (args: Bun.OnResolveArgs) => {
         if (args.kind === "entry-point-build" || isAbsolute(args.path) || o.preseeded(args.path)) return undefined;
         const from = importerDir(args, o.srcDir);
-        const abs = resolveImport(args.path, from);
+        const abs = resolveImport(args.path, from, o.conditions, args.kind);
         if (abs === null || !isAbsolute(abs)) return undefined;
         if (!inSrc(abs)) {
           if (/\.css$/i.test(abs)) return undefined;
-          const id = o.npmId?.(args.path, abs, from);
+          const id = o.npmId?.(args.path, abs, from, args.kind);
           return id === undefined ? undefined : { path: id, external: true };
         }
         const rel = posix(relative(from, abs));

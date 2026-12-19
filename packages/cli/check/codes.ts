@@ -94,6 +94,15 @@ const CODES: CodeInfo[] = [
     fix: 'Fix the shader at the reported line. Entry points are marked [SkShader("vertex")], [SkShader("fragment")] or [SkShader("compute")] with [SkWorkgroup(x, y, z)]; resources and uniforms are fields of a struct declared as `ParameterBlock<T> name;`; a buffer holds a uint where a bool is meant.',
   },
   {
+    code: "SK0008",
+    severity: "warning",
+    title: "a Vite plugin hook has limited native support",
+    explanation:
+      "Skathi serves app files from a manifest and uses native hot reload. Browser HTML, preview and HMR hooks do not run. Dev middleware can supply static GET responses.",
+    example: "a plugin injects an asset into index.html in transformIndexHtml",
+    fix: "Emit files in a build hook or put static assets in public/.",
+  },
+  {
     code: "SK1001",
     severity: "error",
     title: "a built-in method or property is replaced or deleted",

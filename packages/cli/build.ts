@@ -75,7 +75,15 @@ import { CssWarnings } from "./check/css";
 import { FrameworkWarnings } from "./check/frameworks";
 import { diagnosticLine } from "./check/finding";
 import { SVELTE_SOURCE, compileSvelte } from "./svelte";
-import { assetSettings, nativeSvelteRenderer, readPermissions, SHADER_MODELS, type ShaderModel } from "./cli/config";
+import { packageMaps, packageSubpath } from "./package-maps";
+import {
+  assetSettings,
+  viteConfigFile,
+  nativeSvelteRenderer,
+  readPermissions,
+  SHADER_MODELS,
+  type ShaderModel,
+} from "./cli/config";
 import { collectAssets } from "./cli/assets";
 import { currentPlatform } from "./cli/platform";
 import { runtimeStamp } from "./cli/protocol";
@@ -277,10 +285,12 @@ const FRAMEWORK = new Map(
 );
 const APP_VUE = appVue(APP_ROOT);
 const NATIVE_SVELTE = nativeSvelteRenderer(readSkConfig()?.svelte);
-const SVELTE_CONDITIONS = NATIVE_SVELTE ? ["svelte-custom-renderer"] : [];
+const SVELTE_CONDITIONS = ["development", ...(NATIVE_SVELTE ? ["svelte-custom-renderer"] : [])];
 
 /** Resolves a bare specifier from the app root with browser/ESM conditions; createRequire cannot see ESM-only `exports` maps. */
-function resolveFromApp(spec: string): string {
+function resolveFromApp(spec: string, kind?: Bun.ImportKind): string {
+  const mapped = packageSubpath(spec, APP_ROOT, SVELTE_CONDITIONS, kind);
+  if (mapped) return mapped;
   try {
     return Bun.resolveSync(spec, APP_ROOT);
   } catch {
@@ -289,7 +299,9 @@ function resolveFromApp(spec: string): string {
 }
 
 /** Prefer the browser import condition. Keep installed package fallbacks for legacy exports maps. */
-async function entryCandidates(spec: string, from = APP_ROOT): Promise<string[]> {
+async function entryCandidates(spec: string, from = APP_ROOT, kind?: Bun.ImportKind): Promise<string[]> {
+  const mapped = packageSubpath(spec, from, SVELTE_CONDITIONS, kind);
+  if (mapped) return [mapped];
   const hit = await browserImportEntry(spec, from, SVELTE_CONDITIONS);
   const out: string[] = hit ? [hit] : [];
   try {
@@ -618,6 +630,46 @@ const noteScriptInput = (abs: string, kind: ScriptKind) =>
   void (kind === "worklet" ? inlinedNow : workerInputsNow)?.add(abs);
 
 const DEV_ASSET_FILES = new Map<string, string>();
+let viteFiles = new Map<string, string>();
+let publishedImports = new Map<string, string>();
+let refreshViteOnEdit = false;
+let assetTimer: ReturnType<typeof setTimeout> | undefined;
+let assetQueue = Promise.resolve();
+
+function refreshViteFiles(files: string[], revision?: number) {
+  if (!viteConfigFile(SK_CONFIG_DIR)) return;
+  assetQueue = assetQueue
+    .then(async () => {
+      if (revision !== undefined && revision !== rev) return;
+      const { devViteAssets } = await import("./vite/dev-assets");
+      const { assets, rebuild } = await devViteAssets(SK_CONFIG_DIR, ENTRY_ABS, DIST, files, viteFiles, devAdvise);
+      if (revision !== undefined && revision !== rev) return;
+      refreshViteOnEdit = rebuild;
+      if (viteFiles.size === assets.size && [...assets].every(([key, file]) => viteFiles.get(key) === file)) return;
+      if (revision !== undefined) {
+        // Only replace the published asset list. The next module build may already be in progress.
+        const path = join(DIST, "manifest.json");
+        const manifest = JSON.parse(readFileSync(path, "utf8")) as { projectAssets: Record<string, string> };
+        manifest.projectAssets = projectAssets(assets, publishedImports);
+        writeAtomic(path, JSON.stringify(manifest, null, 2) + "\n");
+        writeChanges([]);
+      }
+      viteFiles = assets;
+    })
+    .catch((error: unknown) => {
+      refreshViteOnEdit = true;
+      devAdvise(`Could not refresh Vite assets. Keeping the last successful files. ${String(error)}`);
+    });
+  return assetQueue;
+}
+
+function scheduleViteRefresh(files: string[]) {
+  if (!refreshViteOnEdit) return;
+  clearTimeout(assetTimer);
+  const revision = rev;
+  assetTimer = setTimeout(() => void refreshViteFiles(files, revision), 350);
+}
+
 const DEV_SCRIPTS = {
   outDir: DIST,
   minify: false,
@@ -644,6 +696,8 @@ const DEV_SHADERS = shaderImports({
   },
 });
 const shapesOptions = (dev: boolean) => ({
+  conditions: SVELTE_CONDITIONS,
+  viteAssets: !!viteConfigFile(SK_CONFIG_DIR),
   shaders: DEV_SHADERS,
   docRoot: SK_CONFIG_DIR,
   wsRoot: ID_ROOT,
@@ -659,10 +713,11 @@ const DEV_SHAPES = shapesOptions(true);
 const devShapesPlugin = viteShapesPlugin(DEV_SHAPES);
 const npmShapesPlugin = viteShapesPlugin(shapesOptions(false));
 const devImports = devImportsPlugin({
+  conditions: SVELTE_CONDITIONS,
   srcDir: APP_SRC_DIR,
   preseeded: isPreseeded,
   inlined: noteInlined,
-  npmId: (spec, abs, from) => npmIdOf(spec, abs, from),
+  npmId: npmIdOf,
 });
 
 const appModulePlugin = {
@@ -915,7 +970,7 @@ async function buildModule(absPath: string, ids: Set<string>) {
 
 const npmBuilt = new Map<string, number>();
 const npmFailed = new Set<string>();
-const npmEntries = new Map<string, { spec: string; from: string; root: string | null }>();
+const npmEntries = new Map<string, { spec: string; from: string; root: string | null; kind: Bun.ImportKind }>();
 const npmBare = new Map<string, string[]>();
 /** Package root -> its group module's id and members. */
 const npmGroups = new Map<string, string[]>();
@@ -974,20 +1029,32 @@ function npmKey(spec: string, abs: string): string {
 
 const appKeys = new Map<string, string | null>();
 
-function npmIdOf(spec: string, abs: string, from: string): string {
+function npmIdOf(spec: string, abs: string, from: string, kind: Bun.ImportKind): string {
   const key = npmKey(spec, abs);
-  let appKey = appKeys.get(spec);
+  const cjs = kind === "require-call" || kind === "require-resolve";
+  const cacheKey = cjs ? "require:" + spec : spec;
+  let appKey = appKeys.get(cacheKey);
   if (appKey === undefined) {
     let appAbs: string | null = null;
     try {
-      appAbs = resolveFromApp(spec);
+      appAbs = resolveFromApp(spec, kind);
     } catch {}
     appKey = appAbs && isAbsolute(appAbs) ? npmKey(spec, appAbs) : null;
-    appKeys.set(spec, appKey);
+    appKeys.set(cacheKey, appKey);
   }
-  const id = key === appKey ? spec : `${spec}~${Bun.hash(key).toString(16).slice(0, 8)}`;
+  const id =
+    !cjs && key === appKey
+      ? spec
+      : `${spec}~${Bun.hash(cjs ? "require:" + key : key)
+          .toString(16)
+          .slice(0, 8)}`;
   if (!npmEntries.has(id)) {
-    npmEntries.set(id, { spec, from: id === spec ? APP_ROOT : from, root: packageRootOf(abs, splitSpec(spec)[0]) });
+    npmEntries.set(id, {
+      spec,
+      kind,
+      from: id === spec ? APP_ROOT : from,
+      root: packageRootOf(abs, splitSpec(spec)[0]),
+    });
   }
   return id;
 }
@@ -1011,11 +1078,13 @@ function npmSharePlugin(selfKey: string, selfRoot: string | null, found: Set<str
           return { path: args.path, external: true };
         }
         const from = importerDir(args, APP_ROOT);
-        const abs = resolveImport(args.path, from);
+        const abs = resolveImport(args.path, from, SVELTE_CONDITIONS, args.kind);
         if (abs === null || !isAbsolute(abs) || /\.css$/i.test(abs) || LEAF_IMPORT.test(abs)) return undefined;
+        // An external require would need a synchronous loader in the ESM host.
+        if (args.kind === "require-call") return { path: abs };
         // The package's own `#imports` and self-references are part of it, as its relative imports are.
         if (npmKey(args.path, abs) === selfKey || (selfRoot && inPackage(abs, selfRoot))) return undefined;
-        const id = npmIdOf(args.path, abs, from);
+        const id = npmIdOf(args.path, abs, from, args.kind);
         found.add(id);
         return { path: id, external: true };
       });
@@ -1059,11 +1128,11 @@ function writeNpmModule(id: string, what: string, body: string): boolean {
 }
 
 async function buildNpmModule(id: string): Promise<boolean> {
-  const { spec, from } = npmEntries.get(id) ?? { spec: id, from: APP_ROOT };
+  const { spec, from, kind } = npmEntries.get(id) ?? { spec: id, from: APP_ROOT, kind: undefined };
   // vue-router and pinia: the app's own install, one copy for the app and every library, as in the production bundle.
   const framework = FRAMEWORK.get(id);
   if (framework) say(`${stamp()} ${id} ${framework.version ?? "unknown"}: the app's copy`);
-  const candidates = await entryCandidates(spec, from);
+  const candidates = await entryCandidates(spec, from, kind);
   if (!candidates.length) {
     noteUnresolved(id, spec, from);
     return false;
@@ -1085,7 +1154,12 @@ async function buildNpmModule(id: string): Promise<boolean> {
       // Pre-seeded ids plus every other package entry stay external. A dependency can ship raw .vue
       // source: without the SFC plugin Bun treats it as an asset and the import silently renders
       // nothing.
-      plugins: [npmShapesPlugin, npmSharePlugin(selfKey, selfRoot, requires), vuePlugin],
+      plugins: [
+        npmShapesPlugin,
+        npmSharePlugin(selfKey, selfRoot, requires),
+        vuePlugin,
+        packageMaps(SVELTE_CONDITIONS),
+      ],
       define: DEFINES,
     }).catch((e: unknown) => ((failure = e), null));
     if (result?.success) break;
@@ -1118,8 +1192,8 @@ async function buildNpmGroup(root: string, members: string[]): Promise<{ built: 
   const lists: string[][] = [];
   const built: string[] = [];
   for (const id of members) {
-    const { spec, from } = npmEntries.get(id)!;
-    const candidates = await entryCandidates(spec, from);
+    const { spec, from, kind } = npmEntries.get(id)!;
+    const candidates = await entryCandidates(spec, from, kind);
     if (!candidates.length) {
       noteUnresolved(id, spec, from);
       continue;
@@ -1139,7 +1213,7 @@ async function buildNpmGroup(root: string, members: string[]): Promise<{ built: 
     target: "browser",
     conditions: SVELTE_CONDITIONS,
     naming: { entry: "entry-[hash].js", chunk: "chunk-[hash].js" },
-    plugins: [npmShapesPlugin, npmSharePlugin("", root, requires), vuePlugin],
+    plugins: [npmShapesPlugin, npmSharePlugin("", root, requires), vuePlugin, packageMaps(SVELTE_CONDITIONS)],
     define: DEFINES,
   });
   if (!result.success) throw new AggregateError(result.logs, "Could not bundle " + root);
@@ -1361,12 +1435,13 @@ function scanSources(dir: string, out: string[] = []): string[] {
 let rev = 0;
 let vendorRev = 0; // content hash of vendor.js, set by buildVendor()
 
-function projectAssets(): Record<string, string> {
+function projectAssets(vite: Map<string, string>, imports: Map<string, string>): Record<string, string> {
   const { assets, assetsDeclared, publicDir } = assetSettings(readSkConfig() ?? {}, SK_CONFIG_DIR, []);
   const paths = new Map(
     collectAssets(SK_CONFIG_DIR, assets, assetsDeclared, publicDir).files.map(({ key, path }) => [key, path]),
   );
-  for (const [key, path] of DEV_ASSET_FILES) if (existsSync(path)) paths.set(key, path);
+  for (const [key, path] of vite) if (existsSync(path)) paths.set(key, path);
+  for (const [key, path] of imports) if (existsSync(path)) paths.set(key, path);
   return Object.fromEntries([...paths].map(([key, path]) => [key, realpathSync(path)]));
 }
 
@@ -1384,6 +1459,7 @@ function writeManifest(files: string[]) {
   }
   const deps: Record<string, string[]> = {};
   for (const id of ids) deps[id] = moduleDeps.get(id) ?? [];
+  publishedImports = new Map(DEV_ASSET_FILES);
   writeAtomic(
     join(DIST, "manifest.json"),
     JSON.stringify(
@@ -1402,7 +1478,7 @@ function writeManifest(files: string[]) {
         shaderModel: readShaderModel(),
         ...(devPermissions() && { permissions: devPermissions() }),
         modules: ids,
-        projectAssets: projectAssets(),
+        projectAssets: projectAssets(viteFiles, publishedImports),
         assetFiles: Object.fromEntries(
           [...DEV_ASSET_FILES]
             .filter(([key, path]) => key.startsWith("_vn/fs/") && existsSync(path))
@@ -1442,6 +1518,7 @@ async function fullBuild(reason: string) {
   const bytes = await buildVendor(); // also refreshes vendorRev
   const files = scanSources(APP_SRC_DIR);
   const ids = new Set(files.map(toId));
+  if (!rev) await refreshViteFiles(files);
   prevBlocks.clear();
   moduleDeps.clear();
   moduleBare.clear();
@@ -1471,6 +1548,7 @@ async function fullBuild(reason: string) {
   rev++;
   writeManifest(files);
   writeChanges([]);
+  if (rev > 1) scheduleViteRefresh(files);
   unpublished.clear();
   const npmBytes = Array.from(npmBuilt.values()).reduce((a, b) => a + b, 0);
   say(
@@ -1547,6 +1625,7 @@ async function incrementalBuild() {
   rev++;
   writeManifest(files);
   writeChanges(changed);
+  scheduleViteRefresh(files);
   unpublished.clear();
   say(
     `${stamp()} ${C.green(`rev ${rev}`)}: ` +

@@ -73,6 +73,7 @@ export interface ModuleGraph {
   tailwind?: boolean;
   /** The application and any independently bundled workers and worklets. */
   bundle?: BundlePart & { scripts?: BundlePart[] };
+  viteHooks?: { plugin: string; hook: string; files: string[] }[];
   errors: GraphError[];
 }
 

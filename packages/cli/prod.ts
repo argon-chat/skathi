@@ -55,6 +55,7 @@ import {
   type RawSourceMap,
 } from "./sourcemap";
 import { SVELTE_SOURCE, compileSvelte, SvelteRendererError } from "./svelte";
+import { packageMaps } from "./package-maps";
 import { nativeSvelteRenderer, viteConfigFile } from "./cli/config";
 import { signingSourceGuard } from "./cli/signing-files";
 import {
@@ -646,6 +647,7 @@ const SHAPES = {
           }
         }
       : undefined,
+  conditions: PROD_CONDITIONS,
   docRoot: SK_CONFIG_DIR,
   wsRoot: WS_ROOT,
   svgDefault: svgDefaultOf(APP_PKG),
@@ -925,7 +927,7 @@ async function writeGraph(out: string) {
     format: "esm",
     target: "browser",
     define: DEFINES,
-    plugins: [...sourceGuard, viteShapesPlugin(SHAPES), vuePlugin, entryPlugin],
+    plugins: [...sourceGuard, viteShapesPlugin(SHAPES), vuePlugin, entryPlugin, packageMaps(PROD_CONDITIONS)],
     conditions: PROD_CONDITIONS,
     minify: minify ? { whitespace: true, identifiers: true, syntax: true } : false,
     sourcemap: "external",
@@ -1033,7 +1035,14 @@ async function build() {
     metafile: true,
     target: "browser",
     define: DEFINES,
-    plugins: [...sourceGuard, numericPlugin, viteShapesPlugin(SHAPES), vuePlugin, entryPlugin],
+    plugins: [
+      ...sourceGuard,
+      numericPlugin,
+      viteShapesPlugin(SHAPES),
+      vuePlugin,
+      entryPlugin,
+      packageMaps(PROD_CONDITIONS),
+    ],
     conditions: PROD_CONDITIONS,
     minify: minify ? { whitespace: true, identifiers: true, syntax: true } : false,
     sourcemap: sourceMapOut || !aotCheck ? "external" : "none",
@@ -1186,6 +1195,7 @@ async function run(): Promise<void> {
     entry: ENTRY_ABS,
     outFile: OUT_FILE,
     configFile,
+    ...(argv.includes("--dev-assets") && { devAssets: (await Bun.stdin.json()) as string[] }),
     signingGuard,
     skConfig: SK_CONFIG,
     aliases: buildAliases(),

@@ -71,6 +71,10 @@ test.each([false, true])(
     }
     try {
       await until("watching");
+      if (vite) {
+        const assets = JSON.parse(readFileSync(join(app, "dist/vite/assets.json"), "utf8")) as { rebuild: boolean };
+        expect(assets.rebuild).toBe(false);
+      }
       expect(devCss(app)).toContain(".p-4");
       expect(devCss(app)).not.toContain(".p-7");
       writeFileSync(main, 'import "./app.css"; console.log("p-7");');
@@ -86,6 +90,7 @@ test.each([false, true])(
     const report = JSON.parse(readFileSync(join(out, ".sk/styles.json"), "utf8")) as { compiledCss: string };
     expect(report.compiledCss).toContain(".p-7");
     const checked = JSON.parse(run("check", app, "--format", "json", "--no-deps")) as CheckReport;
+    expect(checked.diagnostics.filter((d) => d.code === "SK0008")).toEqual([]);
     expect(checked.diagnostics.filter((d) => d.code === "SK4004")).toEqual([]);
     writeFileSync(join(app, "src/app.css"), ".app { color: red }");
     const noEntry = JSON.parse(run("check", app, "--format", "json", "--no-deps")) as CheckReport;

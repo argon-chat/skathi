@@ -69,6 +69,17 @@ describe("the code registry", () => {
     for (const app of ["check-badconfig", "check-unresolved"]) {
       add((await runCheck({ target: join(FIXTURES, app), toolVersion: "test" })).diagnostics);
     }
+    const vite = mkdtempSync(join(FIXTURES, "check-vite-"));
+    try {
+      writeFileSync(join(vite, "main.ts"), "console.log(1)");
+      writeFileSync(
+        join(vite, "vite.config.mjs"),
+        'export default { plugins: [{ name: "html", transformIndexHtml() {} }] }',
+      );
+      add((await runCheck({ target: vite, toolVersion: "test" })).diagnostics);
+    } finally {
+      rmSync(vite, { recursive: true, force: true });
+    }
     const native = mkdtempSync(join(FIXTURES, "check-native-"));
     try {
       mkdirSync(join(native, "src"));

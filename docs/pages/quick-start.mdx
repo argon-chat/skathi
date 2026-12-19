@@ -223,7 +223,7 @@ bun run publish
 
 Ship the release folder or the macOS `.app` bundle as a unit. It includes any `.skpk` files the app needs. Set `"publishDevtools": true` in `sk.config.json` to include devtools. See [application payloads and asset packs](/guides/packaging/#application-payloads-and-asset-packs) for file placement and single-file builds.
 
-### Vite+ and plugins in packaged builds
+### Vite+ and plugins
 
 Starting with 0.7, `sk create` includes Vite+ and a `vite.config.ts`. Skathi uses the Vite+ version declared by the application. Existing projects can also use a regular Vite config with the Vite engine included in the CLI. Place the config beside `sk.config.json` to enable the builder. Skathi recognizes the standard JS and TS config extensions. Projects without a config keep the previous builder.
 
@@ -231,7 +231,17 @@ Starting with 0.7, `sk create` includes Vite+ and a `vite.config.ts`. Skathi use
 
 For a custom Vite integration, import `nativeVitePlugins` from `@skathi-native/cli/vite`. Pass the application root and the existing plugin list to `await nativeVitePlugins({ appRoot }, plugins)`. The returned plugins resolve the native runtime, compile components and handle `native:` imports. The `sk` commands already install them.
 
-Config functions receive `command: "build"` and `mode: "production"`. To enable a plugin only for web builds, check `process.env.SKATHI_BUILD !== "1"` in the config. Application code can use `import.meta.env.SK`. The `sk dev` command still uses Skathi's native hot-reload pipeline. Test plugins that generate application code with `sk build` or `sk run`.
+Build config functions receive `command: "build"` and `mode: "production"`. To enable a plugin only for web builds, check `process.env.SKATHI_BUILD !== "1"` in the config. Application code can use `import.meta.env.SK`.
+
+Assets emitted with `this.emitFile` in `buildStart`, `generateBundle` or `writeBundle` keep their output paths. A plugin that writes files in `closeBundle` should use the resolved `build.outDir`. Skathi gives each build a fresh directory and collects the files before removing it. For example, an asset named `meta/info.json` is available through `fetch("meta/info.json")` or `new URL("./meta/info.json", import.meta.url)`. Files in `public/` still use paths relative to that directory.
+
+`sk dev` uses native hot reload. When a plugin can emit assets, Skathi runs the Vite build at startup and refreshes the files in the background after edits settle. Hot reload can therefore show a code change before the new assets arrive. A failed refresh keeps the last successful files and prints an advisory. Build hooks can run repeatedly in dev, so keep deployment actions such as uploads separate. `sk check` builds in memory and skips `writeBundle`.
+
+For literal paths in `fetch()` and `new URL()` that have no matching output, Skathi can also save a static GET response from `configureServer` middleware. This uses the serve config in development mode. Skathi reads the saved bytes on each request. Dynamic paths, request-specific headers, live endpoints and WebSockets need a separate server. Run `sk check` to identify plugins that rely on unsupported browser hooks.
+
+### Package subpaths
+
+`sk dev`, `sk build` and `sk check` resolve package `exports` and private `#` imports for installed and linked workspace packages. A matching `tsconfig.json` path that resolves to a local file takes precedence over an installed package's subpath. An exact key such as `./config` wins over `./*`. Patterns with longer prefixes win, with longer suffixes breaking ties. Put conditions in the order they should be tried and use `null` to exclude a path.
 
 ## Keep exploring
 

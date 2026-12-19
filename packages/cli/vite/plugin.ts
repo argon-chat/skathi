@@ -1,3 +1,4 @@
+import { packageSubpath } from "../package-maps";
 import { appModuleError, normalizeModuleThis } from "../esm";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -86,7 +87,7 @@ const MODULE_SPEC = /^(?:skathi|native):/;
 const SCRIPT_ENTRY = "\0skathi:script-entry:";
 const SVELTE_CSS = "?skathi-svelte.css";
 const DEFAULT_VUE = Symbol.for("@skathi-native/cli/default-vue-plugin");
-const OWN_PLUGINS = new Set(["skathi:modules", "skathi:svelte", "skathi:template-assets"]);
+const OWN_PLUGINS = new Set(["skathi:modules", "skathi:package-maps", "skathi:svelte", "skathi:template-assets"]);
 
 /** A worker or worklet bundle a Vite build emitted under `key`, and the modules in it. */
 export interface ViteBuiltScript {
@@ -113,12 +114,21 @@ async function defaultVuePlugin(): Promise<Plugin> {
   return vue();
 }
 
-async function collectPlugins(options: PluginOption[], out: Plugin[]): Promise<void> {
+export async function collectPlugins(options: PluginOption[], out: Plugin[]): Promise<void> {
   for (const option of options) {
     const plugin = await option;
     if (Array.isArray(plugin)) await collectPlugins(plugin, out);
     else if (plugin && !OWN_PLUGINS.has(plugin.name) && !(DEFAULT_VUE in plugin)) out.push(plugin);
   }
+}
+
+export function frameworkPlugin(plugin: Plugin): boolean {
+  return (
+    plugin.name === "vite:vue" ||
+    plugin.name === "vite-plugin-svelte" ||
+    plugin.name.startsWith("vite-plugin-svelte:") ||
+    plugin.name.startsWith("@tailwindcss/vite:generate:")
+  );
 }
 
 type CompilerFilter = (config: UserConfig, env: ConfigEnv) => boolean;
@@ -309,6 +319,7 @@ function nativeModules(
         root: options.appRoot,
         plugins: [
           ...(guard ? [signingSources(options.appRoot, guard)] : []),
+          packageMapPlugin(),
           scriptPlugin(module ? file : null, kind === "worker" ? file : null, worker),
           ...(worker && hostStd.intrinsics ? [foldIntrinsics(hostStd.intrinsics)] : []),
         ],
@@ -537,6 +548,25 @@ function nativeModules(
   };
 }
 
+function packageMapPlugin(): Plugin {
+  return {
+    name: "skathi:package-maps",
+    enforce: "pre",
+    async resolveId(id, importer, options) {
+      if (!importer || !isAbsolute(importer)) return;
+      const config = this.environment.config;
+      const conditions = config.resolve.conditions.map((c) =>
+        c === "development|production" ? (config.isProduction ? "production" : "development") : c,
+      );
+      const [spec] = id.split("?", 1);
+      const path = packageSubpath(spec!, dirname(importer), conditions, options.kind);
+      if (!path) return null;
+      const target = normalizePath(path) + id.slice(spec!.length);
+      return (await this.resolve(target, importer, { skipSelf: true })) ?? target;
+    },
+  };
+}
+
 function nativeSveltePlugin(options: NativeVitePluginOptions, configured?: Plugin): Plugin {
   if (configured) {
     const restoreStyles = new Map<string, (css: string) => string>();
@@ -652,6 +682,7 @@ export async function nativeVitePlugins(
     ...(guard ? [signingSources(options.appRoot, guard)] : []),
     nativeModules(options, guard, hostStd, scripts, shaders),
     ...plugins,
+    packageMapPlugin(),
     ...svelte,
     ...(hostStd?.intrinsics ? [foldIntrinsics(hostStd.intrinsics)] : []),
     {

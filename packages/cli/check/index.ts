@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { installedV4, entry as tailwindEntry, noEntry } from "../tailwind4";
 import { requireAppDependencies } from "../cli/app-deps";
-import { loadAppConfig, type Edition } from "../cli/config";
+import { loadAppConfig, viteConfigFile, type Edition } from "../cli/config";
 import { appShadersDir, compileAppEffects, EffectsError, hasAppEffects } from "../effects/compile";
 import { checkAppShaders } from "../effects/gpu-shader";
 import { resolveCompiler, ShaderCompilerError } from "../effects/redslangc";
@@ -142,6 +142,19 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
       related: [],
     });
     return analyze({ ...base, modules: [], findings });
+  }
+  for (const { plugin, hook, files } of graph.viteHooks ?? []) {
+    const limit =
+      hook === "configureServer"
+        ? "only serves static GETs for literal fetch and new URL paths in sk dev"
+        : "does not run in Skathi" + (files.length ? " (" + files.join(", ") + ")" : "");
+    findings.push({
+      code: "SK0008",
+      message: `Vite plugin ${plugin} — ${hook} ${limit}.`,
+      file: viteConfigFile(config.appRoot) ?? config.entry,
+      range: ZERO_RANGE,
+      related: [],
+    });
   }
   if (graph.errors.length) {
     for (const error of graph.errors) {

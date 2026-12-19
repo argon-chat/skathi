@@ -190,6 +190,184 @@ test("sk build uses the target app's Vite config, Vue plugin and assets in the n
   expect(readFileSync(join(app, "web-dist", "keep.txt"), "utf8")).toBe("existing web build");
 }, 120_000);
 
+test("plugin files keep their URLs in the payload and the dev manifest", async () => {
+  const app = appWith({
+    "sk.config.json": "{}",
+    "public/robots.txt": "public",
+    "vite.config.mjs": `
+      import { writeFileSync } from "node:fs";
+      import { join } from "node:path";
+      let out;
+      export default { plugins: [{
+        name: "build-info",
+        configResolved(config) { out = config.build.outDir; },
+        buildStart() { this.emitFile({ type:"asset", fileName:"start.txt", source:"start" }); },
+        generateBundle() { this.emitFile({ type:"asset", fileName:"meta/info.json", source:'{"build":true}' }); },
+        writeBundle() {
+          writeFileSync("wrote-bundle", "yes");
+          this.emitFile({ type:"asset", fileName:"late.dat", source:new Uint8Array([65,66]) });
+        },
+        closeBundle() { writeFileSync(join(out, "closed.txt"), "closed"); },
+        transformIndexHtml() {},
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            if (req.url !== "/served.json") return next();
+            res.setHeader("Content-Type", "application/json");
+            res.end('{"dev":true}');
+          });
+        },
+      }, { name:"empty", configureServer() { return () => {}; } },
+      { name:"post-only", configureServer(server) {
+        return () => server.middlewares.use("/post.txt", (_req, res) => res.end("post"));
+      } }] };`,
+    "src/main.ts": `globalThis.requests = [
+      fetch("start.txt"), fetch(new URL("./meta/info.json", import.meta.url)),
+      fetch("late.dat"), fetch("closed.txt"), fetch("/robots.txt"),
+      ...(import.meta.env.DEV ? [fetch("/served.json"), fetch("post.txt")] : []),
+    ];`,
+  });
+  const out = join(app, "dist");
+  const result = run("build", app, "--out", out, "--payload-only");
+  expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+  const payload = readPayload(readFileSync(join(out, ".sk", "app.skpk")));
+  const script = new TextDecoder().decode(payload.bytes(payload.find(KIND.SCRIPT, NAMES.SCRIPT)!));
+  const key = (url: string | URL) => new URL(url, "app://redjs/").pathname.slice(1);
+  const page: { requests: string[] } = { requests: [] };
+  new Function("globalThis", "fetch", script)(page, (url: string | URL) =>
+    new TextDecoder().decode(payload.bytes(payload.find(KIND.ASSET, key(url))!)),
+  );
+  const expected = ["start", '{"build":true}', "AB", "closed", "public"];
+  expect(page.requests).toEqual(expected);
+  expect(payload.find(KIND.ASSET, "app.js")).toBeFalsy();
+  expect(payload.find(KIND.ASSET, "app.js.map")).toBeFalsy();
+
+  const dev = join(out, "dev");
+  const built = Bun.spawnSync(
+    [process.execPath, resolve(import.meta.dir, "../build.ts"), join(app, "src/main.ts"), dev],
+    { windowsHide: true },
+  );
+  expect(built.exitCode, built.stdout.toString() + built.stderr.toString()).toBe(0);
+  const manifest = JSON.parse(readFileSync(join(dev, "manifest.json"), "utf8")) as {
+    entry: string;
+    projectAssets: Record<string, string>;
+  };
+  const module = readFileSync(join(dev, "modules", manifest.entry.replaceAll("/", "__") + ".js"), "utf8");
+  const { registration } = await import("./registration");
+  const body = registration(module)[1];
+  new Function("globalThis", "fetch", body)(page, (url: string | URL) =>
+    readFileSync(manifest.projectAssets[key(url)]!, "utf8"),
+  );
+  expect(page.requests).toEqual([...expected, '{"dev":true}', "post"]);
+  rmSync(join(app, "wrote-bundle"));
+  const { buildGraph } = await import("../check/graph");
+  const graph = await buildGraph({
+    prodTs: resolve(import.meta.dir, "../prod.ts"),
+    entry: join(app, "src/main.ts"),
+    appRoot: app,
+    configPath: null,
+  });
+  expect(graph.viteHooks).toContainEqual({ plugin: "build-info", hook: "transformIndexHtml", files: ["index.html"] });
+  expect(graph.viteHooks?.filter((entry) => entry.hook === "configureServer")).toEqual([
+    { plugin: "build-info", hook: "configureServer", files: [] },
+    { plugin: "post-only", hook: "configureServer", files: [] },
+  ]);
+  expect(existsSync(join(app, "wrote-bundle"))).toBe(false);
+}, 60000);
+
+test.each(["load", "buildEnd", "renderChunk"])(
+  "dev collects assets from a plugin with only %s",
+  async (hook) => {
+    const app = appWith({
+      "src/main.ts": "console.log(1);",
+      "vite.config.mjs": `let emitted = false;
+      export default { plugins: [{
+        name: "only-${hook}",
+        ${hook}() {
+          if (emitted) return;
+          emitted = true;
+          this.emitFile({type:"asset",fileName:"info.txt",source:"${hook}"});
+        },
+      }] };`,
+    });
+    const entry = join(app, "src/main.ts");
+    const { devViteAssets } = await import("../vite/dev-assets");
+    const { assets } = await devViteAssets(app, entry, join(app, "dist"), [entry], new Map(), () => {});
+    expect(readFileSync(assets.get("info.txt")!, "utf8")).toBe(hook);
+  },
+  30000,
+);
+
+test("the watcher publishes edits before refreshing assets and recovers from plugin failures", async () => {
+  const source = (n: number) => `console.log(${n}); fetch("/from-server"); fetch("/other");`;
+  const app = appWith({
+    "src/main.ts": source(1),
+    "vite.config.mjs": `
+      import { appendFileSync, existsSync, readFileSync } from "node:fs";
+      const version = () => readFileSync("src/main.ts","utf8").match(/log\\((\\d+)/)[1];
+      export default { plugins: [{
+        name: "asset-watch",
+        transform(code, id) {
+          if (!id.endsWith("/src/main.ts")) return;
+          const rev = existsSync("dist/manifest.json") ? JSON.parse(readFileSync("dist/manifest.json","utf8")).rev : 0;
+          appendFileSync("runs.txt", String(rev));
+          if (version() === "4") throw new Error("fixture");
+          this.emitFile({ type:"asset", fileName:"from-transform", source:version() });
+        },
+        configureServer(server) {
+          server.middlewares.use((req,res,next) => {
+            if (req.url === "/from-server" && version() === "3") return next(new Error("fixture"));
+            res.end(version());
+          });
+        },
+      }] };`,
+  });
+  const entry = join(app, "src/main.ts");
+  const dist = join(app, "dist");
+  const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../build.ts"), entry, dist, "--watch"], {
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
+    env: { ...process.env, SK_OWNER_PID: String(process.pid) },
+  });
+  let log = "";
+  for (const stream of [child.stdout, child.stderr])
+    void (async () => {
+      for await (const bytes of stream) log += new TextDecoder().decode(bytes);
+    })();
+  function manifest() {
+    return JSON.parse(readFileSync(join(dist, "manifest.json"), "utf8")) as {
+      rev: number;
+      projectAssets: Record<string, string>;
+    };
+  }
+  const asset = (key: string) => readFileSync(manifest().projectAssets[key]!, "utf8");
+  async function until(done: () => boolean) {
+    for (const end = Date.now() + 20000; !done(); await Bun.sleep(25))
+      if (Date.now() > end || child.exitCode !== null) throw new Error(log);
+  }
+  try {
+    await until(() => log.includes("watching"));
+    expect(asset("from-transform")).toBe("1");
+    writeFileSync(entry, source(2));
+    await until(() => manifest().rev === 2);
+    writeFileSync(entry, source(3));
+    await until(() => asset("other") === "3");
+    expect(readFileSync(join(app, "runs.txt"), "utf8")).toBe("03");
+    expect(asset("from-transform")).toBe("3");
+    expect(asset("from-server")).toBe("1");
+    writeFileSync(entry, source(4));
+    await until(() => readFileSync(join(app, "runs.txt"), "utf8") === "034");
+    expect(manifest().rev).toBe(4);
+    expect(asset("from-transform")).toBe("3");
+    writeFileSync(entry, source(5));
+    await until(() => asset("from-server") === "5");
+    expect(asset("from-transform")).toBe("5");
+  } finally {
+    child.kill();
+    await child.exited;
+  }
+}, 90000);
+
 test("new URL resolves an emitted Vite asset on the native page origin", () => {
   const image = "packed bytes".repeat(500);
   const app = appWith({
@@ -250,7 +428,7 @@ test("serve-only Vue and Svelte plugins leave their native build compilers activ
       const environments = new WeakSet();
       export default { plugins: [
         Object.assign(vue(), {apply:"serve"}),
-        { name:"vite-plugin-svelte:config", apply(config,env) {
+        { name:"vite-plugin-svelte:config", configureServer() {}, hotUpdate() {}, apply(config,env) {
           if (environments.has(env)) throw new Error("apply already evaluated for this environment");
           environments.add(env);
           return env.command === "serve";
@@ -265,6 +443,11 @@ test("serve-only Vue and Svelte plugins leave their native build compilers activ
   const script = new TextDecoder().decode(payload.bytes(payload.find(KIND.SCRIPT, NAMES.SCRIPT)!));
   expect(script).toContain("native-fallback-vue");
   expect(script).toContain("native-fallback-svelte");
+  const checked = run("check", app, "--format", "json", "--no-deps");
+  expect(checked.exitCode, checked.stdout.toString() + checked.stderr.toString()).toBe(0);
+  expect((JSON.parse(checked.stdout.toString()) as CheckReport).diagnostics.filter((d) => d.code === "SK0008")).toEqual(
+    [],
+  );
 }, 120_000);
 
 test("sk uses the Vite+ build API from the target app and checks CSS generated by its plugins", () => {

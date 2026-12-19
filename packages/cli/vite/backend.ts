@@ -1,10 +1,20 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { normalizePath, type BuildOptions, type Plugin, type UserConfig } from "vite";
 import type { AotInputs } from "../aot-inputs";
 import { FRAMEWORK_FILE } from "../check/frameworks";
 import type { BuildStyles, ModuleGraph } from "../check/graph";
+import { inspectMiddleware, type DevAssets } from "./dev-assets";
 import { collectAssets } from "../cli/assets";
 import { nativeSvelteRenderer } from "../cli/config";
 import type { SigningSourceGuard } from "../cli/signing-files";
@@ -21,13 +31,22 @@ import {
 } from "../tailwind";
 import { composeBundleMap, withDebugId, type Edit } from "../sourcemap";
 import { htmlPreludeModule, liftIndexHtml, readPackageJson, scriptRecords, type CssPiece } from "../vitecompat";
-import { nativeVitePlugins, sourceFile, viteBundlePart, type HostStdModules, type ViteBuiltScript } from "./plugin";
+import {
+  collectPlugins,
+  frameworkPlugin,
+  nativeVitePlugins,
+  sourceFile,
+  viteBundlePart,
+  type HostStdModules,
+  type ViteBuiltScript,
+} from "./plugin";
 
 export interface NativeViteBuildOptions {
   appRoot: string;
   entry: string;
   outFile: string;
   configFile?: string | undefined;
+  devAssets?: string[];
   skConfig: Record<string, unknown>;
   aliases: Record<string, string>;
   defines: Record<string, string>;
@@ -85,7 +104,7 @@ function nativeBuildOptions(
   return {
     ...user,
     outDir,
-    write: false,
+    write: !options.graphOut,
     copyPublicDir: false,
     emptyOutDir: false,
     watch: null,
@@ -137,18 +156,80 @@ async function viteForApp(appRoot: string): Promise<typeof import("vite")> {
 
 /** Compiles a project's Vite module graph into the script and sidecars consumed by the Skathi packager. */
 export async function buildWithVite(options: NativeViteBuildOptions): Promise<void> {
+  const dir = dirname(options.outFile);
+  mkdirSync(dir, { recursive: true });
+  const staging = mkdtempSync(join(dir, ".vite-output-"));
+  try {
+    await buildStaged(options, staging);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+async function buildStaged(options: NativeViteBuildOptions, staging: string): Promise<void> {
   const { appRoot, entry, outFile } = options;
   const outDir = dirname(outFile);
-  const { build, loadConfigFromFile } = await viteForApp(appRoot);
+  const vite = await viteForApp(appRoot);
+  const { build, loadConfigFromFile } = vite;
   const user = options.configFile
     ? (await loadConfigFromFile({ command: "build", mode: "production" }, options.configFile, appRoot))?.config
     : {};
   if (!user) throw new Error(`Could not load ${options.configFile}`);
+  const configured: Plugin[] = [];
+  await collectPlugins(user.plugins ?? [], configured);
+  const publicSetting =
+    typeof options.skConfig.publicDir === "string" || options.skConfig.publicDir === false
+      ? options.skConfig.publicDir
+      : (user.publicDir ?? "public");
+  const assetList = join(outDir, "assets.json");
+  async function middleware(snapshot?: { out: string; urls: string[]; assets: DevAssets }) {
+    if (!options.configFile) return new Set<string>();
+    const dir = mkdtempSync(join(outDir, ".serve-"));
+    const mode = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = "development";
+      return await inspectMiddleware(vite, appRoot, options.configFile, dir, snapshot);
+    } finally {
+      if (mode === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = mode;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  async function writeDevAssets(files: DevAssets["files"], rebuild: boolean) {
+    const assets: DevAssets = { files, rebuild, failures: [] };
+    const names = await middleware({ out: outDir, urls: options.devAssets!, assets });
+    assets.rebuild ||= names.size > 0;
+    atomicWrite(assetList, JSON.stringify(assets));
+  }
+  if (options.devAssets) {
+    const outputs = (user.build?.rolldownOptions ?? user.build?.rollupOptions)?.output;
+    const needsBuild =
+      !!(user.build?.rolldownOptions ?? user.build?.rollupOptions)?.plugins ||
+      (Array.isArray(outputs) ? outputs : [outputs]).some((output) => output?.plugins) ||
+      configured.some(
+        (plugin) =>
+          !frameworkPlugin(plugin) &&
+          plugin.apply !== "serve" &&
+          (plugin.buildStart ||
+            plugin.load ||
+            plugin.transform ||
+            plugin.renderChunk ||
+            plugin.buildEnd ||
+            plugin.generateBundle ||
+            plugin.writeBundle ||
+            plugin.closeBundle),
+      );
+    if (!needsBuild) {
+      const dir = publicSetting && resolve(appRoot, publicSetting);
+      const files = dir ? collectAssets(dirname(dir), [], true, basename(dir)).files : [];
+      return writeDevAssets(files, false);
+    }
+  }
   const scripts: ViteBuiltScript[] = [];
   const shaderSets = new Map<string, SetFiles>();
   const plugins = await nativeVitePlugins(
     { appRoot, aliases: options.aliases, nativeSvelte: nativeSvelteRenderer(options.skConfig.svelte) },
-    user.plugins,
+    configured,
     options.signingGuard,
     options.hostStdModules,
     scripts,
@@ -195,7 +276,7 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
   let publicDir = "";
   let finalDefines: Record<string, string> = {};
   const aliases = { ...options.aliases };
-  const settings = nativeBuildOptions(user.build, NATIVE_ENTRY, outDir, options);
+  const settings = nativeBuildOptions(user.build, NATIVE_ENTRY, staging, options);
   const defines = { ...options.defines };
   // Vite expands globs, asset URLs, and the env object itself. Bun needs extra replacements for those.
   for (const key of ["import.meta", "import.meta.glob", "import.meta.env", "import.meta.hot"]) delete defines[key];
@@ -209,7 +290,7 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
       handler(config) {
         config.root = appRoot;
         config.base = "/";
-        config.build = nativeBuildOptions(config.build, NATIVE_ENTRY, outDir, options);
+        config.build = nativeBuildOptions(config.build, NATIVE_ENTRY, staging, options);
         config.environments = { client: { ...config.environments?.client, consumer: "client", build: config.build } };
         config.define = { ...config.define, ...defines };
       },
@@ -231,12 +312,12 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     configEnvironment: {
       order: "post",
       handler(name, config) {
-        if (name === "client") config.build = nativeBuildOptions(config.build, NATIVE_ENTRY, outDir, options);
+        if (name === "client") config.build = nativeBuildOptions(config.build, NATIVE_ENTRY, staging, options);
       },
     },
     buildStart() {
-      if (this.environment.config.build.write)
-        throw new Error("A Vite plugin enabled writing the web build during Skathi packaging.");
+      if (resolve(this.environment.config.build.outDir) !== staging)
+        throw new Error("A Vite plugin changed the native output directory. Leave build.outDir unchanged.");
     },
     resolveId(id) {
       if (id === NATIVE_ENTRY || id === PRELUDE) return "\0" + id;
@@ -248,7 +329,9 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
       if (id === "\0" + PRELUDE && page) return htmlPreludeModule(page, appRoot);
       return htmlSheets.get(id)?.text ?? null;
     },
-    generateBundle() {
+    generateBundle(output) {
+      if (output.file || !output.dir || resolve(output.dir) !== staging)
+        this.error("A Vite plugin redirected the native output. Leave output.dir and output.file unchanged.");
       for (const id of this.getModuleIds()) {
         const file = sourceFile(id);
         if (file && (STYLE.test(file) || COMPONENT.test(file))) styles.add(file);
@@ -268,10 +351,7 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     ...user,
     root: appRoot,
     base: "/",
-    publicDir:
-      typeof options.skConfig.publicDir === "string" || options.skConfig.publicDir === false
-        ? options.skConfig.publicDir
-        : (user.publicDir ?? "public"),
+    publicDir: publicSetting,
     plugins: [
       ...plugins,
       ...(tailwind ? [scanCss] : []),
@@ -321,10 +401,11 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
   const modules = new Set(app);
   for (const script of scripts) for (const file of script.inputs) if (FRAMEWORK_FILE.test(file)) modules.add(file);
   const bundle = () => ({
-    ...viteBundlePart(chunk, outDir, app),
+    ...viteBundlePart(chunk, staging, app),
     scripts: scripts.flatMap((script) => script.bundle ?? []),
   });
   if (options.graphOut) {
+    const serving = await middleware();
     const graph: ModuleGraph = {
       schema: "skathi.module-graph",
       version: 1,
@@ -336,6 +417,20 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
       styles: [...styles].sort(),
       tailwind: v4 || !!tailwind,
       compiledCss: css,
+      viteHooks: [
+        ...Array.from(serving, (plugin) => ({ plugin, hook: "configureServer", files: [] })),
+        ...configured.flatMap((plugin) => {
+          if (frameworkPlugin(plugin)) return [];
+          const hooks = ["transformIndexHtml", "configurePreviewServer", "handleHotUpdate", "hotUpdate"] as const;
+          return hooks
+            .filter((hook) => plugin[hook])
+            .map((hook) => ({
+              plugin: plugin.name,
+              hook,
+              files: hook === "transformIndexHtml" ? ["index.html"] : [],
+            }));
+        }),
+      ],
       errors: [],
       bundle: bundle(),
     };
@@ -356,7 +451,7 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
       steps,
       output: code,
       file: basename(outFile),
-      sourcePath: (id) => sourceFile(resolve(outDir, dirname(chunk.fileName), id)) ?? null,
+      sourcePath: (id) => sourceFile(resolve(staging, dirname(chunk.fileName), id)) ?? null,
       sourceName: (path) => normalizePath(relative(mapDir, path)),
       readSource: (path) => (existsSync(path) ? readFileSync(path, "utf8").replace(/^\uFEFF/, "") : null),
     });
@@ -367,9 +462,7 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
     const root = dirname(publicDir);
     for (const file of collectAssets(root, [], true, basename(publicDir)).files) packed.set(file.key, file.path);
   }
-  for (const asset of assets) {
-    if (asset === sheet || asset.fileName === chunk.sourcemapFileName) continue;
-    const key = asset.fileName;
+  function pack(key: string, source: string | Uint8Array) {
     if (
       !key ||
       isAbsolute(key) ||
@@ -382,18 +475,37 @@ export async function buildWithVite(options: NativeViteBuildOptions): Promise<vo
       throw new Error(`A Vite plugin emitted an invalid asset filename: ${JSON.stringify(key)}`);
     }
     // Payload keys are case-sensitive, including on file systems where file names are not.
-    const file = join(outDir, "vite-assets", createHash("sha256").update(asset.source).digest("hex"));
-    if (!existsSync(file)) atomicWrite(file, asset.source);
+    options.signingGuard?.checkBytes(source);
+    const file = join(outDir, "vite-assets", createHash("sha256").update(source).digest("hex"));
+    if (!existsSync(file)) atomicWrite(file, source);
     packed.set(key, file);
+  }
+  const internal = new Set([chunk.fileName, chunk.sourcemapFileName, sheet?.fileName]);
+  const written = new Set<string>();
+  function collectOutput(dir: string) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) collectOutput(file);
+      if (!entry.isFile()) continue;
+      const key = normalizePath(relative(staging, file));
+      if (internal.has(key)) continue;
+      options.signingGuard?.checkSource(file);
+      pack(key, readFileSync(file));
+      written.add(key);
+    }
+  }
+  collectOutput(staging);
+  // Rolldown returns writeBundle emissions in memory even when the file write has already finished.
+  for (const asset of assets) {
+    if (!internal.has(asset.fileName) && !written.has(asset.fileName)) pack(asset.fileName, asset.source);
   }
   if (v4 && ![...styles].some((file) => existsSync(file) && tailwindEntry.test(readFileSync(file, "utf8"))))
     console.log(`[prod] advisory: ${noEntry}`);
   const styleInfo: BuildStyles = { files: [...styles].sort(), tailwind: v4 || !!tailwind, compiledCss: css };
   atomicWrite(join(outDir, "styles.json"), JSON.stringify(styleInfo) + "\n");
-  atomicWrite(
-    join(outDir, "assets.json"),
-    JSON.stringify([...packed].sort(([a], [b]) => a.localeCompare(b)).map(([key, path]) => ({ key, path }))) + "\n",
-  );
+  const files = [...packed].sort(([a], [b]) => a.localeCompare(b)).map(([key, path]) => ({ key, path }));
+  if (options.devAssets) return writeDevAssets(files, true);
+  atomicWrite(assetList, JSON.stringify(files) + "\n");
   atomicWrite(join(outDir, "scripts.json"), JSON.stringify(scriptRecords(scripts), null, 2) + "\n");
   const shaders = [...shaderSets]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
