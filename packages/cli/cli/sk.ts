@@ -730,7 +730,7 @@ export async function main(argv: string[]): Promise<number> {
     const done = Bun.spawnSync([process.execPath, client, ...args], {
       stdio: ["inherit", "inherit", "inherit"],
     });
-    return done.exitCode;
+    return done.exitCode ?? 1;
   }
   const split = argv.indexOf("--");
   const head = split < 0 ? argv : argv.slice(0, split);

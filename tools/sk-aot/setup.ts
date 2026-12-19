@@ -1,6 +1,6 @@
 // Fills tools/sk-aot/.cache for `cargo build`: Bun's sources at the frontend pin of
 // packages/cli/aot/toolchain.lock.json, the C dependencies at Bun's pins, the builtin table, and
-// Bun's codegen with the AOT schema and builtin sources. Needs bun >= 1.4, git, curl and tar.
+// Bun's codegen with the AOT schema and builtin sources. Needs bun >= 1.5, git, curl and tar.
 //   bun tools/sk-aot/setup.ts
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, copyFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -49,8 +49,8 @@ function read(command: string[], cwd?: string): string {
   return result.success ? result.stdout.toString().trim() : "";
 }
 
-if (Bun.semver.order(Bun.version.replace(/-.*/, ""), "1.4.0") < 0)
-  throw new Error(`Bun's codegen needs bun >= 1.4, this is ${Bun.version}`);
+if (Bun.semver.order(Bun.version.replace(/-.*/, ""), "1.5.0") < 0)
+  throw new Error(`Bun's codegen needs bun >= 1.5, this is ${Bun.version}`);
 
 function checkout() {
   if (existsSync(join(bun, ".git")) && read(["git", "rev-parse", "HEAD"], bun) === revision) return;

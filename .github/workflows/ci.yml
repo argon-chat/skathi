@@ -43,7 +43,7 @@ jobs:
         run: git submodule update --init --depth 1 -- vendor/redjs vendor/taffy templates
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       # vue-tsc patches tsc through Node's fs.readFileSync; run by bun it is plain tsc and .vue imports fail.
       - uses: actions/setup-node@v4
         with:
@@ -104,7 +104,7 @@ jobs:
         run: git submodule update --init --depth 1 -- vendor/redjs vendor/taffy templates
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - if: runner.os == 'Windows'
         name: Authenticode signing with Azure, a PFX and the Windows certificate store
@@ -744,7 +744,7 @@ jobs:
       - run: cargo deny check licenses bans advisories
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       - name: Nothing outside iot/ depends on it
         run: bun scripts/check-iot-deps.ts
 

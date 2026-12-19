@@ -12,6 +12,7 @@
 // survives.
 "use strict";
 (() => {
+  "use strict";
   const host = globalThis.__SK_WINDOW__;
   const appWindow = host.appWindow;
   const warn = (key, msg) => {

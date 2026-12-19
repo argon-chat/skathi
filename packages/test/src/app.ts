@@ -513,10 +513,9 @@ export function packagedSlot(name: string, pid: number): string {
   return join(tmpdir(), "skathi", "apps", cleaned || "sk-host", String(pid));
 }
 
-/** The oldest bun this harness is known to survive, and why there is a floor at all. */
-export const MIN_BUN = "1.4.0";
+export const MIN_BUN = "1.5.0";
 
-/** `1.4.0` -> `[1, 4, 0]`, ignoring any `-canary.…` suffix. */
+/** `1.5.0` -> `[1, 5, 0]`, ignoring any `-canary.…` suffix. */
 function semver(v: string): number[] {
   return v
     .split("-")[0]!
@@ -546,10 +545,6 @@ function requireBun() {
   if (olderThan(have, MIN_BUN)) {
     throw new Error(
       `sk-test needs bun >= ${MIN_BUN}; this is ${have}.\n` +
-        "  Older bun aborts the whole runner with STATUS_HEAP_CORRUPTION (exit 116) inside the\n" +
-        '  `spawnSync("taskkill")` that SkApp.killSync uses to make sure no host survives the\n' +
-        "  run. The abort takes the process, not a test, so a run on an old bun looks like a\n" +
-        "  crash rather than a failure.\n" +
         "  Upgrade with `bun upgrade` (or `npm i -g bun`), then re-run.",
     );
   }
