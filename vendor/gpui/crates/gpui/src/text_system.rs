@@ -421,6 +421,13 @@ impl TextSystem {
         self.resolve_font_uncached(font)
     }
 
+    /// Whether this face provides the character without falling back to another font.
+    pub fn has_glyph(&self, font_id: FontId, character: char) -> bool {
+        self.platform_text_system
+            .glyph_for_char(font_id, character)
+            .is_some_and(|glyph| glyph.0 != 0)
+    }
+
     /// Prewarm any system font caches needed to shape text.
     ///
     /// This may be expensive, so callers should generally invoke it on a

@@ -11,4 +11,4 @@ export function asDomRect(r: MirrorRect): MirrorRect {
 
 // getComputedStyle: a CSSStyleDeclaration over the host's cascade (`__sk_computed_object`), one property per read. Anything
 // that is not a mirror node reads the root's.
-defineGlobal("getComputedStyle", (node: unknown) => __sk_computed_object(node));
+defineGlobal("getComputedStyle", (node: unknown, pseudo?: string | null) => __sk_computed_object(node, pseudo));

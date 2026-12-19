@@ -360,7 +360,7 @@ fn apply_script_keyframes(
         for k in frames
             .steps
             .iter()
-            .filter(|k| slot_of(&k.style, &property) != Slot::Missing)
+            .filter(|k| super::declares_keyframe(k, &property))
         {
             list.push((k.offset, Some(k)));
         }
@@ -378,9 +378,7 @@ fn apply_script_keyframes(
             slot => slot,
         };
         let value = |k: Option<&Keyframe>| {
-            k.map_or_else(implicit, |k| {
-                super::keyframe_slot(&k.style, &property, base)
-            })
+            k.map_or_else(implicit, |k| super::keyframe_slot(k, &property, base))
         };
         let zeros = list.iter().filter(|(o, _)| *o == 0.0).count();
         let ones = list.iter().filter(|(o, _)| *o == 1.0).count();
@@ -509,7 +507,7 @@ pub fn script_keyframes(
         }
         let parsed = crate::mapper::parse_inline_style(&body, &mut notes.diagnostics);
         let mut style = parsed.refinement.map(|r| (*r).clone()).unwrap_or_default();
-        let mut extras = crate::Extras::default();
+        let mut extras = parsed.extras;
         for (name, raw) in &parsed.dynamic {
             crate::mapper::apply_dynamic(
                 name,
@@ -522,6 +520,7 @@ pub fn script_keyframes(
             );
         }
         steps.push(Keyframe {
+            outline: extras.outline,
             offset: frame.offset,
             easing: frame.easing,
             style: Rc::new(style),
@@ -712,6 +711,40 @@ mod tests {
             }
             .end_time(),
             0.0
+        );
+    }
+
+    #[test]
+    fn outline_color_keyframes_keep_the_base_width_and_resolve_current_color() {
+        let (mut animator, start) = animator();
+        animator.script_set(
+            1,
+            7,
+            frames(&[
+                (0., "outline-color:currentColor"),
+                (1., "outline-color:blue"),
+            ]),
+            timing(1000.),
+        );
+        animator.script_clock(1, playing(0.));
+        let mut base = StyleRefinement::default();
+        base.text.color = Some(gpui::red());
+        base.vn_outline = Some(gpui::Outline {
+            width: gpui::px(4.),
+            offset: gpui::px(-1.),
+            color: gpui::black(),
+            style: gpui::BorderStyle::Dashed,
+        });
+        let ring = animator
+            .overlay(7, &base, at(start, 500))
+            .unwrap()
+            .vn_outline
+            .unwrap();
+        assert_eq!(ring.width, gpui::px(4.));
+        assert_eq!(ring.offset, gpui::px(-1.));
+        assert_eq!(
+            ring.color,
+            super::super::lerp_color(gpui::red(), gpui::blue(), 0.5)
         );
     }
 

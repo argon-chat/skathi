@@ -183,7 +183,7 @@ float4 quad_color(Quad quad, QuadVarying input, float2 local_step) {
     if (border_sdf < antialias_threshold) {
         float4 border_color = input.border_color;
         uint style = quad.border_style;
-        if (style >= 2u) {
+        if (style != 0u) {
             bool horizontal = corner_to_point.x * border.y <= corner_to_point.y * border.x;
             uint side = 0u;
             float w = border.y;
@@ -212,8 +212,8 @@ float4 quad_color(Quad quad, QuadVarying input, float2 local_step) {
                 }
             }
             if (style >= 256u) { style = (style >> (side * 2u)) & 3u; }
-            if (style == 2u & w > 0.0) {
-                border_color.a *= dot_coverage(along, depth, span, w, r0, r1);
+            if ((style == 1u | style == 2u) & w > 0.0) {
+                border_color.a *= pattern_coverage(along, depth, span, w, r0, r1, style == 1u);
             } else if (style == 3u) {
                 if (corner_radius == 0.0) {
                     border_color.a *= saturate(0.5 + abs(depth - w * 0.5) - w / 6.0);
@@ -224,147 +224,6 @@ float4 quad_color(Quad quad, QuadVarying input, float2 local_step) {
                 }
             }
         }
-        if (style == 1u) {
-            float t = 0.0;
-
-            float max_t = 0.0;
-
-            const float dash_length_per_width = 2.0;
-            const float dash_gap_per_width = 1.0;
-            const float dash_period_per_width = dash_length_per_width + dash_gap_per_width;
-
-            float dash_velocity = 0.0;
-
-            const float dv_numerator = 1.0 / dash_period_per_width;
-
-            if (unrounded) {
-                bool is_horizontal = corner_to_point.x * border.y <= corner_to_point.y * border.x;
-                float border_width = max(is_horizontal ? border.y : border.x, 1e-5);
-                dash_velocity = dv_numerator / border_width;
-                t = is_horizontal ? the_point.x : the_point.y;
-                t *= dash_velocity;
-                max_t = is_horizontal ? size.x : size.y;
-                max_t *= dash_velocity;
-            } else {
-                float r_tr = quad.corner_radii.top_right;
-                float r_br = quad.corner_radii.bottom_right;
-                float r_bl = quad.corner_radii.bottom_left;
-                float r_tl = quad.corner_radii.top_left;
-
-                float w_t = quad.border_widths.top;
-                float w_r = quad.border_widths.right;
-                float w_b = quad.border_widths.bottom;
-                float w_l = quad.border_widths.left;
-
-                float dv_t = w_t <= 0.0 ? 0.0 : dv_numerator / w_t;
-                float dv_r = w_r <= 0.0 ? 0.0 : dv_numerator / w_r;
-                float dv_b = w_b <= 0.0 ? 0.0 : dv_numerator / w_b;
-                float dv_l = w_l <= 0.0 ? 0.0 : dv_numerator / w_l;
-
-                float s_t = (size.x - r_tl - r_tr) * dv_t;
-                float s_r = (size.y - r_tr - r_br) * dv_r;
-                float s_b = (size.x - r_br - r_bl) * dv_b;
-                float s_l = (size.y - r_bl - r_tl) * dv_l;
-
-                float corner_dash_velocity_tr = corner_dash_velocity(dv_t, dv_r);
-                float corner_dash_velocity_br = corner_dash_velocity(dv_b, dv_r);
-                float corner_dash_velocity_bl = corner_dash_velocity(dv_b, dv_l);
-                float corner_dash_velocity_tl = corner_dash_velocity(dv_t, dv_l);
-
-                float c_tr = r_tr * (M_PI_F / 2.0) * corner_dash_velocity_tr;
-                float c_br = r_br * (M_PI_F / 2.0) * corner_dash_velocity_br;
-                float c_bl = r_bl * (M_PI_F / 2.0) * corner_dash_velocity_bl;
-                float c_tl = r_tl * (M_PI_F / 2.0) * corner_dash_velocity_tl;
-                CornerShapes shapes = quad.corner_shapes;
-                if (!corner_shapes_round(shapes)) {
-                    if ((shapes.top_right & 0xfffu) != 0u) {
-                        c_tr = shaped_corner_length(r_tr, shapes.top_right) * corner_dash_velocity_tr;
-                    }
-                    if ((shapes.bottom_right & 0xfffu) != 0u) {
-                        c_br = shaped_corner_length(r_br, shapes.bottom_right) * corner_dash_velocity_br;
-                    }
-                    if ((shapes.bottom_left & 0xfffu) != 0u) {
-                        c_bl = shaped_corner_length(r_bl, shapes.bottom_left) * corner_dash_velocity_bl;
-                    }
-                    if ((shapes.top_left & 0xfffu) != 0u) {
-                        c_tl = shaped_corner_length(r_tl, shapes.top_left) * corner_dash_velocity_tl;
-                    }
-                }
-
-                float upto_tr = s_t;
-                float upto_r = upto_tr + c_tr;
-                float upto_br = upto_r + s_r;
-                float upto_b = upto_br + c_br;
-                float upto_bl = upto_b + s_b;
-                float upto_l = upto_bl + c_bl;
-                float upto_tl = upto_l + s_l;
-                max_t = upto_tl + c_tl;
-
-                if (is_near_rounded_corner) {
-                    float radians = atan2(corner_center_to_point.y, corner_center_to_point.x);
-                    float corner_t = radians * corner_radius;
-                    if (corner_shape != 0u) {
-                        corner_t = radians / (M_PI_F / 2.0) * shaped_corner_length(corner_radius, corner_shape);
-                    }
-
-                    if (center_to_point.x >= 0.0) {
-                        if (center_to_point.y < 0.0) {
-                            dash_velocity = corner_dash_velocity_tr;
-
-                            t = upto_r - corner_t * dash_velocity;
-                        } else {
-                            dash_velocity = corner_dash_velocity_br;
-
-                            t = upto_br + corner_t * dash_velocity;
-                        }
-                    } else {
-                        if (center_to_point.y >= 0.0) {
-                            dash_velocity = corner_dash_velocity_bl;
-
-                            t = upto_l - corner_t * dash_velocity;
-                        } else {
-                            dash_velocity = corner_dash_velocity_tl;
-
-                            t = upto_tl + corner_t * dash_velocity;
-                        }
-                    }
-                } else {
-                    bool is_horizontal = corner_center_to_point.x < corner_center_to_point.y;
-                    if (is_horizontal) {
-                        if (center_to_point.y < 0.0) {
-                            dash_velocity = dv_t;
-                            t = (the_point.x - r_tl) * dash_velocity;
-                        } else {
-                            dash_velocity = dv_b;
-                            t = upto_bl - (the_point.x - r_bl) * dash_velocity;
-                        }
-                    } else {
-                        if (center_to_point.x < 0.0) {
-                            dash_velocity = dv_l;
-                            t = upto_tl - (the_point.y - r_tl) * dash_velocity;
-                        } else {
-                            dash_velocity = dv_r;
-                            t = upto_r + (the_point.y - r_tr) * dash_velocity;
-                        }
-                    }
-                }
-            }
-            float dash_length = dash_length_per_width / dash_period_per_width;
-
-            max_t -= unrounded ? dash_length : 0.0;
-            if (max_t >= 1.0) {
-                float dash_count = floor(max_t);
-                float dash_period = max_t / dash_count;
-                border_color.a *= dash_alpha(t, dash_period, dash_length, dash_velocity, antialias_threshold);
-            } else if (unrounded) {
-                float dash_gap = max_t - dash_length;
-                if (dash_gap > 0.0) {
-                    float dash_period = dash_length + dash_gap;
-                    border_color.a *= dash_alpha(t, dash_period, dash_length, dash_velocity, antialias_threshold);
-                }
-            }
-        }
-
         float inner_coverage = saturate(antialias_threshold - inner_sdf);
         float4 below = background_color;
         if ((quad.background.flags & BG_RING) != 0u) {

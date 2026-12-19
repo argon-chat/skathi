@@ -1,0 +1,10 @@
+{
+  "name": "sk-test-box-regressions",
+  "window": {
+    "title": "Skathi — box regressions (fixture)",
+    "width": 640,
+    "height": 640,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

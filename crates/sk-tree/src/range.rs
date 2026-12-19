@@ -18,32 +18,7 @@ pub(crate) fn is_range(t: &Tree, id: u32) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("range"))
 }
 
-fn number(s: Option<&str>) -> Option<f64> {
-    let s = s?;
-    let unsigned = s.strip_prefix('-').unwrap_or(s);
-    let mut parts = unsigned.split(['e', 'E']);
-    let mantissa = parts.next()?;
-    if let Some(exponent) = parts.next() {
-        let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-        if digits.is_empty()
-            || !digits.bytes().all(|b| b.is_ascii_digit())
-            || parts.next().is_some()
-        {
-            return None;
-        }
-    }
-    let valid = if let Some((whole, fraction)) = mantissa.split_once('.') {
-        whole.bytes().all(|b| b.is_ascii_digit())
-            && !fraction.is_empty()
-            && fraction.bytes().all(|b| b.is_ascii_digit())
-    } else {
-        !mantissa.is_empty() && mantissa.bytes().all(|b| b.is_ascii_digit())
-    };
-    if !valid {
-        return None;
-    }
-    s.parse::<f64>().ok().filter(|v| v.is_finite())
-}
+use sk_elements::text_input::number::parse as number;
 
 #[derive(Clone, Copy, Debug)]
 struct Spec {

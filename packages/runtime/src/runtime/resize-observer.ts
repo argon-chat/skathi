@@ -1,3 +1,4 @@
+import { reportException } from "./report-exception";
 import type { MirrorElement, MirrorNode, MirrorRect } from "./types";
 import { rectOf } from "./dom-members";
 import { branded } from "./collections";
@@ -10,8 +11,6 @@ import { asDomRect } from "./computed-style";
 // out again between rounds when callbacks changed anything.
 // It has to be real: @floating-ui's `autoUpdate` waits for a ResizeObserver report before placing an element, so an
 // inert observer leaves every popover at its pre-layout 0×0 position.
-// Divergence: `contentRect`, `contentBoxSize` and `borderBoxSize` are all the BORDER box (padding and border widths
-// are not published per node); `contentRect` is at (0, 0).
 interface ResizeEntryLike {
   target: MirrorElement;
   contentRect: MirrorRect;
@@ -19,14 +18,23 @@ interface ResizeEntryLike {
   contentBoxSize: readonly { inlineSize: number; blockSize: number }[];
   devicePixelContentBoxSize: readonly { inlineSize: number; blockSize: number }[];
 }
-interface ResizeSize {
-  w: number;
-  h: number;
+type Box = "content-box" | "border-box" | "device-pixel-content-box";
+interface Observation {
+  box: Box;
+  last?: readonly number[];
 }
+
+function measure(target: MirrorElement): readonly number[] {
+  const scale = Number((globalThis as { devicePixelRatio?: number }).devicePixelRatio) || 1;
+  if (typeof __sk_resize_box === "function") return __sk_resize_box(target.__skId, scale);
+  const { width: w, height: h } = rectOf(target);
+  return [0, 0, w, h, w, h, Math.round(w * scale), Math.round(h * scale)];
+}
+
 export interface ResizeObserverLike {
   _callback: (this: ResizeObserverLike, entries: ResizeEntryLike[], ob: ResizeObserverLike) => void;
-  _targets: Map<MirrorElement, ResizeSize | null>;
-  _active: [MirrorElement, ResizeSize, number][];
+  _targets: Map<MirrorElement, Observation>;
+  _active: [MirrorElement, Observation, readonly number[], number][];
   _skipped: boolean;
 }
 
@@ -47,11 +55,13 @@ export function gatherResizes(depth: number): number {
   for (const ob of resizeObservers) {
     ob._active = [];
     ob._skipped = false;
-    for (const [target, last] of ob._targets) {
-      const r = rectOf(target);
-      if (last && last.w === r.width && last.h === r.height) continue;
+    for (const [target, observation] of ob._targets) {
+      const { box, last } = observation;
+      const r = measure(target);
+      const i = box === "content-box" ? 2 : box === "border-box" ? 4 : 6;
+      if (last && last[i] === r[i] && last[i + 1] === r[i + 1]) continue;
       const d = nodeDepth(target);
-      if (d > depth) ob._active.push([target, { w: r.width, h: r.height }, d]);
+      if (d > depth) ob._active.push([target, observation, r, d]);
       else ob._skipped = true;
     }
     if (ob._active.length) resizeDue.push(ob);
@@ -63,40 +73,36 @@ export function broadcastNextResize(): number {
   const ob = resizeDue.shift();
   if (ob && ob._active.length) {
     const entries: ResizeEntryLike[] = [];
-    for (const [target, size, d] of ob._active) {
+    for (const [target, observation, size, d] of ob._active) {
       entries.push(resizeEntry(target, size));
-      if (ob._targets.has(target)) ob._targets.set(target, size);
+      observation.last = size;
       if (d < resizeDepth) resizeDepth = d;
     }
     ob._active = [];
     try {
       ob._callback.call(ob, entries, ob);
     } catch (e) {
-      (globalThis.queueMicrotask ?? queueMicrotask)(() => {
-        throw e;
-      });
+      reportException(e);
     }
   }
   return resizeDue.length;
 }
 
-function resizeEntry(target: MirrorElement, size: ResizeSize): ResizeEntryLike {
-  const box = Object.freeze([Object.freeze(branded("ResizeObserverSize", { inlineSize: size.w, blockSize: size.h }))]);
-  const dpr = Number((globalThis as { devicePixelRatio?: number }).devicePixelRatio) || 1;
-  const device = Object.freeze([
-    Object.freeze(
-      branded("ResizeObserverSize", { inlineSize: Math.round(size.w * dpr), blockSize: Math.round(size.h * dpr) }),
-    ),
-  ]);
+function resizeEntry(target: MirrorElement, size: readonly number[]): ResizeEntryLike {
+  const [x = 0, y = 0, width = 0, height = 0] = size;
+  const box = (index: number) =>
+    Object.freeze([
+      Object.freeze(branded("ResizeObserverSize", { inlineSize: size[index]!, blockSize: size[index + 1]! })),
+    ]);
   const contentRect = asDomRect({
-    x: 0,
-    y: 0,
-    width: size.w,
-    height: size.h,
-    top: 0,
-    left: 0,
-    right: size.w,
-    bottom: size.h,
+    x,
+    y,
+    width,
+    height,
+    top: y,
+    left: x,
+    right: x + width,
+    bottom: y + height,
     toJSON() {
       return this;
     },
@@ -104,9 +110,9 @@ function resizeEntry(target: MirrorElement, size: ResizeSize): ResizeEntryLike {
   return branded("ResizeObserverEntry", {
     target,
     contentRect,
-    borderBoxSize: box,
-    contentBoxSize: box,
-    devicePixelContentBoxSize: device,
+    borderBoxSize: box(4),
+    contentBoxSize: box(2),
+    devicePixelContentBoxSize: box(6),
   });
 }
 

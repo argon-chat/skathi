@@ -184,7 +184,7 @@ thread_local! {
 
 #[derive(Clone)]
 struct Drawn {
-    families: Option<std::rc::Rc<[String]>>,
+    families: Option<std::rc::Rc<[sk_css::FontCandidate]>>,
     weight: f32,
     italic: bool,
 }
@@ -340,14 +340,33 @@ fn publish_waiting() -> bool {
     })
 }
 
-pub(crate) fn want_for_text(t: &crate::tree::Tree, parent: u32, text: &str) {
+pub(crate) fn want_for_text(
+    t: &crate::tree::Tree,
+    parent: u32,
+    text: &str,
+    system: &gpui::TextSystem,
+) {
+    request_text(t, parent, text, |font, s| uncovered(system, font, s));
+}
+
+fn request_text(
+    t: &crate::tree::Tree,
+    parent: u32,
+    text: &str,
+    missing: impl Fn(&gpui::Font, &str) -> String,
+) {
     if WAITING.with(|w| w.borrow().is_empty()) || text.trim().is_empty() {
         return;
     }
-    ask(effective(t, parent), text);
+    ask(effective(t, parent), text, missing);
 }
 
-fn ask(drawn: Drawn, text: &str) {
+fn uncovered(system: &gpui::TextSystem, font: &gpui::Font, text: &str) -> String {
+    let id = system.resolve_font(font);
+    text.chars().filter(|&c| !system.has_glyph(id, c)).collect()
+}
+
+fn ask(drawn: Drawn, text: &str, missing: impl Fn(&gpui::Font, &str) -> String) {
     let Some(families) = drawn.families else {
         return;
     };
@@ -356,12 +375,27 @@ fn ask(drawn: Drawn, text: &str) {
         if rest.is_empty() {
             break;
         }
-        rest = std::borrow::Cow::Owned(want(family, drawn.weight, drawn.italic, &rest));
+        rest = std::borrow::Cow::Owned(match family {
+            sk_css::FontCandidate::Web(name) => want(name, drawn.weight, drawn.italic, &rest),
+            sk_css::FontCandidate::Installed(name) => {
+                let mut font = gpui::font(name.clone());
+                font.weight = gpui::FontWeight(drawn.weight);
+                if drawn.italic {
+                    font.style = gpui::FontStyle::Italic;
+                }
+                missing(&font, &rest)
+            }
+        });
     }
 }
 
 /// A `::before` / `::after` box asks as text does, with its own `font-family`, weight and style.
-pub(crate) fn want_for_pseudo(t: &crate::tree::Tree, id: u32, pb: &sk_css::PseudoBox) {
+pub(crate) fn want_for_pseudo(
+    t: &crate::tree::Tree,
+    id: u32,
+    pb: &sk_css::PseudoBox,
+    system: &gpui::TextSystem,
+) {
     if WAITING.with(|w| w.borrow().is_empty()) || pb.content.trim().is_empty() {
         return;
     }
@@ -375,7 +409,7 @@ pub(crate) fn want_for_pseudo(t: &crate::tree::Tree, id: u32, pb: &sk_css::Pseud
     if let Some(s) = pb.style.text.font_style {
         drawn.italic = !matches!(s, gpui::FontStyle::Normal);
     }
-    ask(drawn, &pb.content);
+    ask(drawn, &pb.content, |font, s| uncovered(system, font, s));
 }
 
 /// Element `id`'s inherited web font, weight and style (sk-css folds no inherited property, so the
@@ -1975,6 +2009,28 @@ mod tests {
     }
 
     #[test]
+    fn only_missing_glyphs_request_a_later_web_face() {
+        note_sheet(FAMILY);
+        let fallback = Drawn {
+            families: Some(
+                vec![
+                    sk_css::FontCandidate::Installed("Arial".into()),
+                    sk_css::FontCandidate::Web("SK".into()),
+                ]
+                .into(),
+            ),
+            weight: 400.,
+            italic: false,
+        };
+        let missing = |_: &gpui::Font, text: &str| text.chars().filter(|c| !c.is_ascii()).collect();
+        ask(fallback.clone(), "Hello", missing);
+        assert_eq!(status_of("r.ttf"), (Status::Unloaded, false));
+        ask(fallback, "Hello Հայ", missing);
+        assert_eq!(status_of("r.ttf"), (Status::Unloaded, true));
+        note_sheet("");
+    }
+
+    #[test]
     fn text_asks_for_its_face_and_swaps_to_it_once_registered() {
         use crate::tree::{read_tree, recompile_for_fonts, restyle_all, set_stylesheet, with_tree};
         sk_css::set_font_source(|| vec!["Arial".into()]);
@@ -2016,6 +2072,11 @@ mod tests {
         );
         read_tree(|t| assert_eq!(t.node(text).map(|n| n.parent), Some(b)));
 
+        let want_for_text = |t: &crate::tree::Tree, id: u32, text: &str| {
+            request_text(t, id, text, |_, s| {
+                s.chars().filter(|c| !c.is_ascii()).collect()
+            });
+        };
         read_tree(|t| want_for_text(t, b, "Hello"));
         assert_eq!(status_of("i.ttf"), (Status::Unloaded, true));
         assert_eq!(status_of("b.ttf"), (Status::Unloaded, false));

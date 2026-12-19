@@ -349,6 +349,42 @@ fn commit_boot_tree(runtime: &JsRuntime) {
 
 #[cfg(test)]
 mod startup_tests {
+    #[cfg(not(feature = "prod"))]
+    #[test]
+    fn entry_module_exception_reaches_the_global_before_logging() {
+        sk_runtime::testing::on_js_thread(|| {
+            sk_runtime::JsRuntime::with(|rt| {
+                rt.register(
+                    "__sk_entry_rejected",
+                    1,
+                    super::sk_entry_rejected as *const _,
+                );
+                let ctx = rt.ctx();
+                rt.drain_errors();
+                let (promise, _) = ctx
+                    .eval_module(
+                        "const problem = new Error();
+                         globalThis.entryHandled = false;
+                         globalThis.addEventListener('error', e => {
+                             globalThis.entryHandled = e.error === problem;
+                             e.preventDefault();
+                         }, {once: true});
+                         throw problem;",
+                        "sk://entry-regression.js",
+                        None,
+                    )
+                    .unwrap();
+                super::observe_entry(rt, promise).unwrap();
+                super::crash_window::entry_booting();
+                assert_eq!(
+                    ctx.global_get("entryHandled").unwrap().as_bool(),
+                    Some(true)
+                );
+                assert!(rt.drain_errors().is_empty());
+            });
+        });
+    }
+
     #[test]
     fn boot_microtask_styles_are_computed_before_any_frame_pump() {
         sk_runtime::testing::on_js_thread(|| {
@@ -490,7 +526,15 @@ host_fn!(fn sk_entry_rejected(_g, args) {
     JsRuntime::with(|rt| {
         let error = rt.describe(args.arg(0));
         let message = format!("{}\n{}", error.header, error.stack);
-        crash_window::entry_threw(&message);
+        let ctx = rt.ctx();
+        let reported = ctx.global_get("reportError").and_then(|report| {
+            ctx.call(report, sk_runtime::redjs::api::Value::undefined(), &[args.arg(0)])
+        });
+        if reported.is_ok() {
+            crash_window::remember_entry_error(&message);
+        } else {
+            crash_window::entry_threw(&message);
+        }
         #[cfg(feature = "prod")]
         if sk_tree::devtools::document_is_empty() {
             crash_window::entry_failed(message);

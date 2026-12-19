@@ -21,7 +21,7 @@ function observingLayout(): boolean {
   return false;
 }
 
-/** The runtime's half of the step: one op per host call. A throw would lose the step's state, so callback errors are reported from a microtask. */
+/** The runtime's half of the step: one op per host call. */
 function layoutStep(op: number): number {
   switch (op) {
     case LAYOUT_START:
@@ -118,9 +118,12 @@ defineGlobal(
       this._active = [];
       this._skipped = false;
     }
-    observe(node: MirrorElement) {
+    observe(node: MirrorElement, options?: { box?: string }) {
       if (!node || typeof node.__skId !== "number") return;
-      this._targets.set(node, null);
+      const box = options?.box ?? "content-box";
+      if (box !== "content-box" && box !== "border-box" && box !== "device-pixel-content-box")
+        throw new TypeError("Invalid ResizeObserver box");
+      this._targets.set(node, { box });
       if (!resizeObservers.includes(this)) resizeObservers.push(this);
       layoutObserved();
     }

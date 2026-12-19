@@ -367,9 +367,22 @@ fn slot_box_shadow(r: &StyleRefinement) -> Slot {
     }
 }
 
-fn keyframe_slot(r: &StyleRefinement, p: &TransitionProperty, base: &StyleRefinement) -> Slot {
+fn declares_keyframe(step: &crate::Keyframe, p: &TransitionProperty) -> bool {
+    match p {
+        TransitionProperty::OutlineColor => step.outline.color.is_some(),
+        TransitionProperty::OutlineWidth => step.outline.width.is_some(),
+        TransitionProperty::OutlineOffset => step.outline.offset.is_some(),
+        _ => slot_of(&step.style, p) != Slot::Missing,
+    }
+}
+
+fn keyframe_slot(step: &crate::Keyframe, p: &TransitionProperty, base: &StyleRefinement) -> Slot {
+    let r = &step.style;
     let current = || r.text.color.or(base.text.color).unwrap_or_else(gpui::black);
     match p {
+        TransitionProperty::OutlineColor if step.outline.color == Some(None) => {
+            slot_color(Some(current()))
+        }
         TransitionProperty::BoxShadow => slot_box_shadow(r),
         TransitionProperty::TextShadow => slot_text_shadow(r, current()),
         _ => slot_of(r, p),
@@ -390,6 +403,13 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
                 None => Slot::Opaque(Opaque::NonSolidFill),
             },
         },
+        OutlineColor => slot_color(r.vn_outline.map(|ring| ring.color)),
+        OutlineWidth => r.vn_outline.map_or(Slot::Missing, |ring| {
+            Slot::Value(Animatable::Pixels(ring.width))
+        }),
+        OutlineOffset => r.vn_outline.map_or(Slot::Missing, |ring| {
+            Slot::Value(Animatable::Pixels(ring.offset))
+        }),
         BorderColor => {
             let side_colors = [
                 &r.vn_border_colors.top,
@@ -569,6 +589,17 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
         }
         Color => r.text.color = color(),
         BackgroundColor => r.background = color().map(|c| gpui::Fill::Color(c.into())),
+        OutlineColor | OutlineWidth | OutlineOffset => {
+            if let Some(mut ring) = r.vn_outline.or(base.vn_outline) {
+                match (p, v) {
+                    (OutlineColor, Animatable::Color(c)) => ring.color = c,
+                    (OutlineWidth, Animatable::Pixels(w)) => ring.width = w.max(gpui::px(0.)),
+                    (OutlineOffset, Animatable::Pixels(d)) => ring.offset = d,
+                    _ => return,
+                }
+                r.vn_outline = Some(ring);
+            }
+        }
         BorderColor => match v {
             Animatable::BorderColors(colors) => {
                 r.border_color = Some(colors[0]);
@@ -762,6 +793,7 @@ fn clear(r: &mut StyleRefinement, p: &TransitionProperty) {
         // it here would leave a hover colour painted by nobody.
         Fill | Stroke => {}
         BackgroundColor => r.background = None,
+        OutlineColor | OutlineWidth | OutlineOffset => r.vn_outline = None,
         BorderColor => {
             r.border_color = None;
             r.vn_border_colors = Default::default();
@@ -833,6 +865,7 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         }
         Fill | Stroke => {}
         BackgroundColor => dst.background = src.background.clone(),
+        OutlineColor | OutlineWidth | OutlineOffset => dst.vn_outline = src.vn_outline,
         BorderColor => {
             dst.border_color = src.border_color;
             dst.vn_border_colors = src.vn_border_colors.clone();
@@ -932,6 +965,8 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
         | BorderTopRightRadius
         | BorderBottomRightRadius
         | BorderBottomLeftRadius
+        | OutlineOffset
+        | OutlineWidth
         | BorderTopWidth
         | BorderRightWidth
         | BorderBottomWidth
@@ -1548,6 +1583,17 @@ impl Animator {
         if let Some(target) = target {
             for p in &properties {
                 let to = slot_of(target, p);
+                if matches!(
+                    p,
+                    TransitionProperty::OutlineColor
+                        | TransitionProperty::OutlineWidth
+                        | TransitionProperty::OutlineOffset
+                ) && target.vn_outline.is_some()
+                    && target.vn_outline != base.vn_outline
+                {
+                    hold.vn_outline = target.vn_outline;
+                    holds_anything = true;
+                }
                 if matches!(to, Slot::Missing) {
                     continue;
                 }
@@ -1619,6 +1665,14 @@ impl Animator {
         } else {
             self.states.remove(&node);
         }
+    }
+
+    pub fn has_overlay(&self, node: u32) -> bool {
+        self.nodes.contains_key(&node)
+            || self.anims.contains_key(&node)
+            || self.variables.contains_key(&node)
+            || self.states.contains_key(&node)
+            || self.scripts.contains_key(&node)
     }
 
     pub fn holds_state(&self, node: u32) -> bool {
@@ -3118,6 +3172,36 @@ mod tests {
     }
 
     #[test]
+    fn outline_longhands_share_a_ring_at_mid_transition() {
+        let ring = |width, offset, color| StyleRefinement {
+            vn_outline: Some(gpui::Outline {
+                width: px(width),
+                offset: px(offset),
+                color,
+                style: gpui::BorderStyle::Dashed,
+            }),
+            ..Default::default()
+        };
+        let mut a = Animator::new();
+        let now = t0();
+        let css = "transition: outline-color 1s linear, outline-width 1s linear, outline-offset 1s linear";
+        let (red, blue) = (rgb(1., 0., 0.), rgb(0., 0., 1.));
+        let old = states(ring(2., -2., red), css);
+        let new = states(ring(6., 4., blue), css);
+        a.on_computed(1, Some(&old), &new, now);
+        let half = a
+            .overlay(1, &new.base, now + Duration::from_millis(500))
+            .unwrap()
+            .vn_outline
+            .unwrap();
+        assert_eq!(
+            (half.width, half.offset, half.style),
+            (px(4.), px(1.), gpui::BorderStyle::Dashed)
+        );
+        assert_eq!(half.color, lerp_color(red, blue, 0.5));
+    }
+
+    #[test]
     fn text_decoration_color_animates_without_refining_the_line_away() {
         fn decorated(c: Hsla) -> StyleRefinement {
             let mut r = StyleRefinement::default();
@@ -3195,7 +3279,7 @@ impl AnimRun {
                 frames
                     .steps
                     .iter()
-                    .any(|step| !matches!(slot_of(&step.style, property), Slot::Missing))
+                    .any(|step| declares_keyframe(step, property))
             })
             .collect()
     }
@@ -3644,9 +3728,10 @@ fn apply_keyframes(
     keywords: bool,
 ) {
     for property in &run.properties {
-        let declares: &dyn Fn(&StyleRefinement) -> bool =
-            &|r: &StyleRefinement| slot_of(r, property) != Slot::Missing;
-        let Some(segment) = run.frames.segment(declares, progress) else {
+        let Some(segment) = run
+            .frames
+            .segment_steps(&|step| declares_keyframe(step, property), progress)
+        else {
             continue;
         };
         // Needed for Tailwind's `pulse` (`50% { opacity: .5 }` only): without the fallback both
@@ -3657,11 +3742,11 @@ fn apply_keyframes(
         };
         let from = segment
             .from
-            .map(|k| keyframe_slot(&k.style, property, base))
+            .map(|k| keyframe_slot(k, property, base))
             .unwrap_or_else(implicit);
         let to = segment
             .to
-            .map(|k| keyframe_slot(&k.style, property, base))
+            .map(|k| keyframe_slot(k, property, base))
             .unwrap_or_else(implicit);
         let (from, to) = size_pair(&from, &to, property, keywords).unwrap_or((from, to));
         let Some((a, b)) = keyframe_pair(from, to, segment.t, out, base, property) else {

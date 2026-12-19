@@ -281,6 +281,10 @@ pub(crate) fn entry_threw(error: &str) {
     let line = format!("[entry] the app could not start: {error}");
     eprintln!("{line}");
     sk_tree::log::record("error", line);
+    remember_entry_error(error);
+}
+
+pub(crate) fn remember_entry_error(error: &str) {
     *ENTRY_THREW.lock().unwrap_or_else(|p| p.into_inner()) = Some(error.to_string());
 }
 

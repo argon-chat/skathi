@@ -63,6 +63,70 @@ pub(crate) fn viewport_user_size(t: &Tree, mut id: u32) -> Option<(f32, f32)> {
     Some(size)
 }
 
+pub(crate) fn intrinsic_size(t: &Tree, id: u32, style: &mut gpui::StyleRefinement) -> Option<f32> {
+    use gpui::{px, Length};
+    let dimension = |name| {
+        let v = t.prop(id, name)?.trim();
+        if let Some(percent) = v.strip_suffix('%') {
+            let percent = percent.parse::<f32>().ok()?;
+            return (percent.is_finite() && percent >= 0.)
+                .then(|| Length::Definite(gpui::relative(percent / 100.)));
+        }
+        let value = sk_css::svg_user_length(v, 0.)?;
+        (value.is_finite() && value >= 0.).then(|| Length::Definite(px(value).into()))
+    };
+    let (width, height) = (dimension("width"), dimension("height"));
+    style.size.width = style.size.width.or(width);
+    style.size.height = style.size.height.or(height);
+    let absolute = |length| match length {
+        Some(Length::Definite(gpui::DefiniteLength::Absolute(v))) => {
+            Some(f32::from(v.to_pixels(px(sk_css::rem_basis()))))
+        }
+        _ => None,
+    };
+    let natural = absolute(width)
+        .zip(absolute(height))
+        .filter(|&(w, h)| w > 0. && h > 0.);
+    let ratio = style
+        .aspect_ratio
+        .filter(|r| *r > 0.)
+        .or_else(|| {
+            t.prop(id, "viewBox")
+                .and_then(geometry::view_box_size)
+                .map(|[w, h]| w / h)
+        })
+        .or_else(|| natural.map(|(w, h)| w / h));
+    let ratio = ratio.filter(|r| r.is_finite() && *r > 0.)?;
+    style.aspect_ratio = Some(ratio);
+    if matches!(style.size.width, Some(Length::Definite(_)))
+        || matches!(style.size.height, Some(Length::Definite(_)))
+    {
+        return None;
+    }
+    if let Some((w, h)) = natural {
+        style.size.width = Some(px(w).into());
+        style.size.height = Some(px(h).into());
+        return None;
+    }
+    Some(ratio)
+}
+
+pub(crate) fn measure_auto(
+    ratio: f32,
+    known: gpui::Size<Option<Pixels>>,
+    available: gpui::Size<gpui::AvailableSpace>,
+) -> gpui::Size<Pixels> {
+    let width = known
+        .width
+        .or_else(|| known.height.map(|h| h * ratio))
+        .unwrap_or_else(|| match available.width {
+            gpui::AvailableSpace::Definite(w) => w,
+            gpui::AvailableSpace::MinContent => gpui::px(0.),
+            gpui::AvailableSpace::MaxContent => gpui::px(300_f32.min(150. * ratio)),
+        });
+    gpui::size(width, known.height.unwrap_or(width / ratio))
+}
+
 fn used_dimension(t: &Tree, id: u32, name: &str, basis: f32, auto: f32) -> f32 {
     let css = t.node(id).and_then(|n| n.computed.as_ref()).and_then(|cs| {
         if name == "width" {
@@ -82,6 +146,59 @@ fn used_dimension(t: &Tree, id: u32, name: &str, basis: f32, auto: f32) -> f32 {
             .unwrap_or(auto),
     }
     .max(0.)
+}
+
+pub(crate) fn observed_size(t: &Tree, id: u32) -> Option<(f32, f32)> {
+    let n = t.node(id)?;
+    let viewport = enclosing_viewport(t, n.parent)?;
+    let tag = t.name(n.tag);
+    if tag == "rect" {
+        return Some((
+            rect_dimension(t, id, "width")?,
+            rect_dimension(t, id, "height")?,
+        ));
+    }
+    if !is_shape(tag) && !matches!(tag, "g" | "svg") {
+        return None;
+    }
+    let (w, h) = viewport_user_size(t, viewport)?;
+    let key = (
+        t.sub_rev(viewport),
+        t.computed_rev,
+        w.to_bits(),
+        h.to_bits(),
+    );
+    OBSERVED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((revision, size)) = cache.get(&id)
+            && *revision == key
+        {
+            return *size;
+        }
+        let size = measure_geometry(t, id, w, h);
+        cache.insert(id, (key, size));
+        size
+    })
+}
+
+type GeometryKey = (u64, u64, u32, u32);
+type GeometryCache = HashMap<u32, (GeometryKey, Option<(f32, f32)>)>;
+
+fn measure_geometry(t: &Tree, id: u32, w: f32, h: f32) -> Option<(f32, f32)> {
+    // Serialized SVG children have no layout node. Measure the same geometry in viewport user units.
+    let mut source = format!(r#"<svg xmlns="{SVG_NS}" width="{w}" height="{h}">"#);
+    let mut class = Class::default();
+    write_element(t, id, false, &Inherited::root(), &mut class, &mut source);
+    source.push_str("</svg>");
+    if !class.relative_geometry.is_empty() {
+        source = geometry::materialize(&source, &class.relative_geometry, [w, h]);
+    }
+    let mut options = usvg::Options::default();
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    options.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
+    let tree = usvg::Tree::from_str(&source, &options).ok()?;
+    let bounds = tree.root().bounding_box();
+    Some((bounds.width(), bounds.height()))
 }
 
 /// A rect has SVG geometry even when it has no gpui layout box or its other dimension is zero.
@@ -118,12 +235,14 @@ pub(crate) enum Paint {
 }
 
 thread_local! {
+    static OBSERVED: RefCell<GeometryCache> = RefCell::new(HashMap::new());
     static CACHE: RefCell<HashMap<u32, (u64, Rc<SvgDoc>)>> = RefCell::new(HashMap::new());
 }
 
 /// A dropped raster's atlas tile goes back to the window that painted it, at that window's next
 /// frame.
 pub(crate) fn gc(alive: impl Fn(u32) -> bool) {
+    OBSERVED.with(|m| m.borrow_mut().retain(|&id, _| alive(id)));
     CACHE.with(|m| m.borrow_mut().retain(|&id, _| alive(id)));
     let dead: Vec<NodeRaster> = RASTERS.with(|m| {
         let mut m = m.borrow_mut();
@@ -1305,6 +1424,39 @@ mod tests {
     }
 
     const NS: (&str, &str) = ("xmlns", SVG_NS);
+
+    #[test]
+    fn auto_measure_uses_the_intrinsic_rectangle_only_without_a_definite_width() {
+        use gpui::{
+            px, size,
+            AvailableSpace::{Definite, MaxContent},
+        };
+        let unknown = size(None, None);
+        let max = size(MaxContent, MaxContent);
+        assert_eq!(measure_auto(3., unknown, max), size(px(300.), px(100.)));
+        assert_eq!(measure_auto(1., unknown, max), size(px(150.), px(150.)));
+        assert_eq!(
+            measure_auto(3., unknown, size(Definite(px(420.)), MaxContent)),
+            size(px(420.), px(140.))
+        );
+        assert_eq!(
+            measure_auto(3., size(Some(px(90.)), None), max),
+            size(px(90.), px(30.))
+        );
+    }
+
+    #[test]
+    fn observed_shape_tracks_viewport_and_geometry_revisions() {
+        with_tree(|t| {
+            let root = t.create_root();
+            let svg = el(t, "svg", &[("viewBox", "0 0 100 100")], root);
+            let circle = el(t, "circle", &[("r", "5")], svg);
+            assert_eq!(observed_size(t, circle), Some((10., 10.)));
+            let r = t.intern("r");
+            t.set_prop(circle, r, Some("7".into()));
+            assert_eq!(observed_size(t, circle), Some((14., 14.)));
+        });
+    }
 
     #[test]
     fn svg_css_geometry_and_stop_styles_reach_resvg() {

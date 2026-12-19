@@ -3180,54 +3180,50 @@ pub enum TransformLength {
     /// `-0.5`. This is the unit `translate(-50%, -50%)` centring idiom is
     /// written in, and it cannot be resolved before layout.
     Fraction(f32),
+    /// A percentage of this axis plus a CSS pixel offset.
+    Calc {
+        /// Fraction of the reference box.
+        fraction: f32,
+        /// Absolute offset in CSS pixels.
+        pixels: f32,
+    },
 }
 
 impl TransformLength {
     /// Zero, in either unit — the identity translate.
     pub const ZERO: Self = Self::Pixels(0.0);
 
+    fn components(self) -> (f32, f32) {
+        match self {
+            Self::Pixels(v) => (0., v),
+            Self::Fraction(v) => (v, 0.),
+            Self::Calc { fraction, pixels } => (fraction, pixels),
+        }
+    }
+
     /// Resolves against the element's own size along this axis.
     pub fn resolve(self, own: f32) -> f32 {
-        match self {
-            Self::Pixels(v) => v,
-            Self::Fraction(f) => f * own,
-        }
+        let (fraction, pixels) = self.components();
+        fraction * own + pixels
     }
 
     /// Is this zero, whatever unit it is written in?
     pub fn is_zero(self) -> bool {
-        match self {
-            Self::Pixels(v) | Self::Fraction(v) => v == 0.0,
-        }
+        self.components() == (0., 0.)
     }
 
-    /// Interpolates between two authored lengths.
-    ///
-    /// Same units interpolate. Mixed units cannot without knowing the box, and
-    /// CSS would produce a `calc()` there — except when one side is zero, which
-    /// is the same length in both units and so adopts the other's. Anything
-    /// else snaps at the halfway point, which is the discrete behaviour the
-    /// rest of this animator already uses for uninterpolable pairs.
+    /// Interpolates the percentage and pixel components independently.
     pub fn interpolate(self, other: Self, t: f32) -> Self {
         let lerp = |a: f32, b: f32| a + (b - a) * t;
-        match (self, other) {
-            (Self::Pixels(a), Self::Pixels(b)) => Self::Pixels(lerp(a, b)),
-            (Self::Fraction(a), Self::Fraction(b)) => Self::Fraction(lerp(a, b)),
-            (a, b) if a.is_zero() => match b {
-                Self::Pixels(v) => Self::Pixels(lerp(0.0, v)),
-                Self::Fraction(v) => Self::Fraction(lerp(0.0, v)),
-            },
-            (a, b) if b.is_zero() => match a {
-                Self::Pixels(v) => Self::Pixels(lerp(v, 0.0)),
-                Self::Fraction(v) => Self::Fraction(lerp(v, 0.0)),
-            },
-            (a, b) => {
-                if t < 0.5 {
-                    a
-                } else {
-                    b
-                }
-            }
+        let (af, ap) = self.components();
+        let (bf, bp) = other.components();
+        let (fraction, pixels) = (lerp(af, bf), lerp(ap, bp));
+        if fraction == 0. {
+            Self::Pixels(pixels)
+        } else if pixels == 0. {
+            Self::Fraction(fraction)
+        } else {
+            Self::Calc { fraction, pixels }
         }
     }
 }
@@ -3275,10 +3271,12 @@ impl TransformSpec {
             let x = match self.translate.0 {
                 TransformLength::Pixels(v) => [v, 0.0, 0.0],
                 TransformLength::Fraction(v) => [0.0, v, 0.0],
+                TransformLength::Calc { fraction, pixels } => [pixels, fraction, 0.0],
             };
             let y = match self.translate.1 {
                 TransformLength::Pixels(v) => [v, 0.0, 0.0],
                 TransformLength::Fraction(v) => [0.0, 0.0, v],
+                TransformLength::Calc { fraction, pixels } => [pixels, 0.0, fraction],
             };
             [x, y]
         })

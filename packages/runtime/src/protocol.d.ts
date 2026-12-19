@@ -47,7 +47,7 @@ declare function __sk_style_accepts(key: SkNameId, value: string): boolean;
 /** `el.style` for a mirror element: a CSSStyleDeclaration over its inline declarations, reading `__skId` on every access. */
 declare function __sk_style_object(node: object): import("./runtime/types").MirrorStyle;
 /** `getComputedStyle(node)`: read-only, one property per read; anything that is not a mirror node reads the root's. */
-declare function __sk_computed_object(node: unknown): import("./runtime/types").MirrorStyle;
+declare function __sk_computed_object(node: unknown, pseudo?: string | null): import("./runtime/types").MirrorStyle;
 /** runtime-dom's `setStyle` for one `:style` entry: the key as written (`backgroundColor`), `""` removes, a trailing `!important` is the priority. */
 declare function __sk_style_assign(id: SkNodeId, key: string, value: string): void;
 /** `__sk_style_assign` for a whole record `:style` as one change: `key\0value\0` per entry (`""` removes; `\x02` then `\x01value` per entry is an array, whose last accepted entry wins). Only declarations that differ from the inline ones are written. */
@@ -250,6 +250,8 @@ type SkQueryMode = 0 | 1 | 2 | 3;
 declare function __sk_query(selector: string, root: SkNodeId, mode: SkQueryMode): SkIdList;
 
 /** The node's rectangle at the LAST PAINTED FRAME, in client-area space. Lays out first if the tree changed, except inside an input listener, where it answers `"stale"`. */
+declare function __sk_number_step(id: SkNodeId, value: string, count: number): string | undefined;
+declare function __sk_resize_box(id: SkNodeId, scale: number): readonly number[];
 declare function __sk_bounds(id: SkNodeId): SkRect;
 
 /**
@@ -258,6 +260,7 @@ declare function __sk_bounds(id: SkNodeId): SkRect;
  * the events) or `"refused"`. Blur answers `"blurred"` or `""`.
  */
 declare function __sk_focus(id: SkNodeId, op: 0 | 1): string;
+declare function __sk_input_commit(id: SkNodeId): boolean;
 declare function __sk_input_select(id: SkNodeId): boolean;
 declare function __sk_input_select(id: SkNodeId, start: number, end: number, backward: boolean): boolean;
 declare function __sk_validation_install(control: object, form: object, input: object, button: object): void;

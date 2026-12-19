@@ -103,35 +103,6 @@ bool corner_shapes_round(CornerShapes shapes) {
     return ((shapes.top_left | shapes.top_right | shapes.bottom_right | shapes.bottom_left) & 0xfffu) == 0u;
 }
 
-float shaped_corner_length(float r, uint word) {
-    float h = float((word & 0xfffu) - 1u) / 4094.;
-    return 2. * r * sqrt(h * h + (1. - h) * (1. - h));
-}
-
-float corner_dash_velocity(float dv1, float dv2) {
-    if (dv1 == 0.0) {
-        return dv2;
-    } else if (dv2 == 0.0) {
-        return dv1;
-    } else {
-        return min(dv1, dv2);
-    }
-}
-
-float dash_alpha(
-    float t, float period, float length, float dash_velocity,
-    float antialias_threshold
-) {
-    float half_period = period / 2.0;
-    float half_length = length / 2.0;
-
-    float centered = fmod(t + half_period - half_length, period) - half_period;
-
-    float signed_distance = abs(centered) - half_length;
-
-    return saturate(antialias_threshold - signed_distance / dash_velocity);
-}
-
 float quarter_ellipse_sdf(float2 pt, float2 radii) {
     float2 circle_vec = pt / radii;
     float unit_circle_sdf = length(circle_vec) - 1.0;
@@ -151,7 +122,7 @@ float inset_edge(float2 q, float r, uint shape, float2 inset) {
     return edge;
 }
 
-float dot_coverage(float along, float depth, float span, float w, float r0, float r1) {
+float pattern_coverage(float along, float depth, float span, float w, float r0, float r1, bool dashed) {
     float radius = 0.5 * w;
     float start = max(radius, r0);
     float end_pos = max(start, span - max(radius, r1));
@@ -165,6 +136,19 @@ float dot_coverage(float along, float depth, float span, float w, float r0, floa
         s = arc0 - a * atan2(start - along, max(0.0, r0 - depth));
     } else if (along > end_pos & b > 0.0) {
         s = total - arc1 + b * atan2(along - end_pos, max(0.0, r1 - depth));
+    }
+    if (dashed) {
+        // Fit complete end dashes between the two corner bisectors.
+        float dash = 3.0 * w;
+        if (total <= 2.0 * dash) { return 1.0; }
+        float intervals = max(1.0, floor((total - dash) / (2.0 * dash) + 0.5));
+        float period = (total - dash) / intervals;
+        float x = s - dash * 0.5;
+        float k = clamp(floor(x / period + 0.5), 0.0, intervals);
+        x -= k * period;
+        float d = abs(x);
+        if ((k == 0.0 && x < 0.0) || (k == intervals && x > 0.0)) { d = 0.0; }
+        return saturate(0.5 + dash * 0.5 - d);
     }
     if (total <= w & a == 0.0 & b == 0.0) {
         return saturate(radius + 0.5 - distance(float2(along, depth), float2(span * 0.5, radius)));

@@ -23,6 +23,7 @@ use crate::{dom, perf, tree};
 
 struct Decl {
     computed: bool,
+    pseudo: String,
 }
 
 #[derive(Default)]
@@ -100,36 +101,41 @@ unsafe fn node_id(g: *mut c_void, this: u64, computed: bool) -> Option<u32> {
     }
 }
 
-unsafe fn create(g: *mut c_void, node: u64, computed: bool) -> u64 {
+unsafe fn create(g: *mut c_void, node: u64, computed: bool, pseudo: String) -> u64 {
     unsafe {
         let (cls, proto, slot) = C.with(|c| {
             let c = c.borrow();
             (c.cls, c.proto, c.node)
         });
-        let obj = host_create(g, cls as JSClassRef, proto, Decl { computed });
+        let obj = host_create(g, cls as JSClassRef, proto, Decl { computed, pseudo });
         named_slot_define(g, obj, slot as *mut c_void, node);
         obj
     }
 }
 
-unsafe fn computed_read(g: *mut c_void, id: Option<u32>, css: &str, shown: &str) -> String {
+unsafe fn computed_read(
+    g: *mut c_void,
+    id: Option<u32>,
+    css: &str,
+    shown: &str,
+    pseudo: &str,
+) -> String {
     unsafe {
         let Some(id) = id else { return String::new() };
         perf::note_read(perf::Read::Style);
-        if let Some(v) = dom::computed_value(id, css) {
+        if let Some(v) = if pseudo.is_empty() {
+            dom::computed_value(id, css)
+        } else {
+            dom::computed_for(id, css, pseudo)
+        } {
             return v;
         }
         if !css.starts_with("--") && tree::read_tree(|t| t.node(id).is_some()) {
             sk_runtime::host::warn_compat(
-            g,
-            &format!("getComputedStyle:{css}"),
-            &format!(
-                "getComputedStyle().{shown} reads \"\" — Skathi's computed style publishes the properties a reused \
-                 component actually reads (transition-*, animation-*, transform, display, position, overflow-*, \
-                 width/height, padding-*, margin-*, border-*-width, direction, font-size, color) plus every custom \
-                 property, not all 340 longhands"
-            ),
-        );
+                g,
+                &format!("getComputedStyle:{css}"),
+                &format!("Skathi cannot resolve getComputedStyle().{shown}. Provide a fallback for an empty value."),
+            );
         }
         String::new()
     }
@@ -233,7 +239,7 @@ impl NamedProps for Decl {
             }
             let css = css_name(name);
             let value = if self.computed {
-                computed_read(g, id, &css, name)
+                computed_read(g, id, &css, name, &self.pseudo)
             } else {
                 inline_read(id, &css).0
             };
@@ -312,11 +318,18 @@ macro_rules! this_decl {
 }
 
 host_fn!(fn get_property_value(g, args) {
-    let (this, computed) = unsafe { this_decl!(g, args) };
+    let this = args.this().0;
+    let Some(style) = (unsafe { decl(g, this) }) else {
+        return unsafe { throw_type_error(g, "Illegal invocation") };
+    };
     let name = unsafe { string_of(g, args.arg(0).0) };
     let css = cssom_name(&name);
-    let id = unsafe { node_id(g, this, computed) };
-    let value = if computed { unsafe { computed_read(g, id, &css, &name) } } else { inline_read(id, &css).0 };
+    let id = unsafe { node_id(g, this, style.computed) };
+    let value = if style.computed {
+        unsafe { computed_read(g, id, &css, &name, &style.pseudo) }
+    } else {
+        inline_read(id, &css).0
+    };
     unsafe { js_string(g, &value) }
 });
 
@@ -455,11 +468,17 @@ fn arg_id(v: u64) -> u32 {
 }
 
 host_fn!(fn style_object(g, args) {
-    unsafe { create(g, args.arg(0).0, false) }
+    unsafe { create(g, args.arg(0).0, false, String::new()) }
 });
 
 host_fn!(fn computed_object(g, args) {
-    unsafe { create(g, args.arg(0).0, true) }
+    unsafe {
+        let pseudo = match args.arg(1).0 {
+            UNDEF | NULL => String::new(),
+            value => read_string(g, value).unwrap_or_default(),
+        };
+        create(g, args.arg(0).0, true, pseudo.trim_start_matches(':').to_ascii_lowercase())
+    }
 });
 
 enum Op {
@@ -612,7 +631,7 @@ host_fn!(fn style_observe(_g, args) {
 pub(crate) fn install(rt: &JsRuntime) {
     for (name, arity, f) in [
         ("__sk_style_object", 1, style_object as *const c_void),
-        ("__sk_computed_object", 1, computed_object as *const c_void),
+        ("__sk_computed_object", 2, computed_object as *const c_void),
         ("__sk_style_assign", 3, style_assign as *const c_void),
         ("__sk_style_patch", 2, style_patch as *const c_void),
         ("__sk_style_get", 2, style_get as *const c_void),

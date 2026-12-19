@@ -54,6 +54,53 @@ fn text_control(t: &Tree, id: u32) -> Option<bool> {
     }
 }
 
+fn value(t: &Tree, id: u32) -> &str {
+    t.prop(id, ":edit-value")
+        .or_else(|| t.prop(id, "value"))
+        .or_else(|| {
+            t.node(id)
+                .filter(|n| t.name(n.tag) == "textarea")
+                .map(|n| n.text.as_str())
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn begin_edit(id: u32) {
+    tree::with_tree(|t| {
+        if !t.edit_starts.contains_key(&id) && t.node(id).is_some() {
+            t.edit_starts.insert(id, value(t, id).to_owned());
+        }
+    });
+}
+
+pub(crate) fn assigned(t: &mut Tree, id: u32, next: Option<&str>) {
+    // A framework may echo the edit while dispatching input.
+    if next != t.prop(id, ":edit-value") {
+        t.edit_starts.remove(&id);
+    }
+}
+
+pub(crate) fn take_change(id: u32) -> bool {
+    tree::with_tree(|t| {
+        let Some(start) = t.edit_starts.remove(&id) else {
+            return false;
+        };
+        if start == value(t, id) {
+            return false;
+        }
+        crate::validation::commit(t, id);
+        true
+    })
+}
+
+pub(crate) fn number_field(t: &Tree, id: u32) -> sk_elements::text_input::number::NumberField {
+    sk_elements::text_input::number::NumberField::new(
+        t.prop(id, "min"),
+        t.prop(id, "max"),
+        t.prop(id, "step"),
+    )
+}
+
 fn selectable(t: &Tree, id: u32) -> bool {
     match text_control(t, id) {
         Some(true) => true,

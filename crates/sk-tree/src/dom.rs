@@ -174,6 +174,46 @@ fn bounds_now(id: u32) -> Option<(f32, f32, f32, f32)> {
 /// The properties `getComputedStyle` answers, besides every custom property. Each ALWAYS has a value: a
 /// browser's computed style has no "absent", and a component that reads `display` expects a keyword, not "".
 pub const COMPUTED_PROPERTIES: &[&str] = &[
+    "background-color",
+    "line-height",
+    "white-space",
+    "font-family",
+    "font",
+    "padding",
+    "margin",
+    "border-radius",
+    "border",
+    "border-color",
+    "border-width",
+    "border-style",
+    "top",
+    "right",
+    "bottom",
+    "left",
+    "inset",
+    "gap",
+    "column-gap",
+    "row-gap",
+    "transition",
+    "transition-timing-function",
+    "content",
+    "box-sizing",
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "border-bottom-right-radius",
+    "border-bottom-left-radius",
+    "border-top",
+    "border-top-color",
+    "border-top-style",
+    "border-right",
+    "border-right-color",
+    "border-right-style",
+    "border-bottom",
+    "border-bottom-color",
+    "border-bottom-style",
+    "border-left",
+    "border-left-color",
+    "border-left-style",
     "display",
     "grid-lanes-direction",
     "fit-tolerance",
@@ -276,8 +316,68 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
 /// One computed property of `id` (a [`COMPUTED_PROPERTIES`] name or a custom property); `None` for a node
 /// not in the tree, or a name outside both.
 pub fn computed_value(id: u32, name: &str) -> Option<String> {
+    computed_for(id, name, "")
+}
+
+pub(crate) fn computed_for(id: u32, name: &str, pseudo: &str) -> Option<String> {
     tree::flush_pending_style();
-    tree::read_tree(|t| computed_in(t, id, name))
+    if matches!(
+        name,
+        "width" | "height" | "top" | "bottom" | "left" | "right" | "inset" | "transform-origin"
+    ) {
+        current_bounds(id);
+    }
+    tree::read_tree(|t| {
+        if pseudo.is_empty() {
+            return computed_in(t, id, name);
+        }
+        let parent = t.node(id)?.computed.as_ref()?;
+        let generated = match pseudo {
+            "before" => parent.before.as_deref(),
+            "after" => parent.after.as_deref(),
+            _ => None,
+        };
+        if name == "content" && matches!(pseudo, "before" | "after") {
+            return Some(
+                generated.map_or_else(|| "none".into(), |p| sk_css::css_string(&p.content)),
+            );
+        }
+        let mut cs = sk_css::ComputedStates {
+            font_size: parent.font_size,
+            computed_font: parent.computed_font.clone(),
+            vars: parent.vars.clone(),
+            ..Default::default()
+        };
+        if let Some(p) = generated {
+            cs.base = p.style.clone();
+            cs.extras = p.extras.clone();
+        } else {
+            cs.base = match pseudo {
+                "placeholder" => parent.placeholder.clone(),
+                "selection" => parent.selection.clone(),
+                "marker" => parent.marker.clone(),
+                "details-content" => parent.details_content.clone(),
+                "file-selector-button" => parent.file_selector_button.clone(),
+                "-webkit-inner-spin-button" => {
+                    parent.inner_spin_button.as_ref().map(|p| p.base.clone())
+                }
+                "-webkit-slider-thumb" | "-moz-range-thumb" => {
+                    parent.range_thumb.as_ref().map(|p| p.base.clone())
+                }
+                "-webkit-slider-runnable-track" | "-moz-range-track" => {
+                    parent.range_track.as_ref().map(|p| p.base.clone())
+                }
+                "-webkit-color-swatch" | "-moz-color-swatch" => {
+                    parent.color_swatch.as_ref().map(|p| p.base.clone())
+                }
+                "-webkit-color-swatch-wrapper" => {
+                    parent.color_swatch_wrapper.as_ref().map(|p| p.base.clone())
+                }
+                _ => None,
+            }?;
+        }
+        computed_with(t, id, name, &cs, true)
+    })
 }
 
 /// `(name, value)` for every [`COMPUTED_PROPERTIES`] entry, then each custom property.
@@ -354,6 +454,16 @@ pub(crate) fn current_color_in(
 fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     let default = sk_css::ComputedStates::default();
     let cs = t.node(id)?.computed.as_ref().unwrap_or(&default);
+    computed_with(t, id, name, cs, false)
+}
+
+fn computed_with(
+    t: &Tree,
+    id: u32,
+    name: &str,
+    cs: &sk_css::ComputedStates,
+    pseudo: bool,
+) -> Option<String> {
     if name.starts_with("--") {
         return tree::animated_variable(id, name).or_else(|| cs.vars.get(name).map(str::to_string));
     }
@@ -371,26 +481,240 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     let transitions = |f: &dyn Fn(&sk_css::TransitionSpec) -> String| {
         cs.transitions.iter().map(f).collect::<Vec<_>>().join(", ")
     };
-    let overlay = matches!(
-        name,
-        "display"
-            | "content-visibility"
-            | "opacity"
-            | "backdrop-filter"
-            | "color"
-            | "box-shadow"
-            | "text-shadow"
-            | "translate"
-            | "rotate"
-            | "scale"
-            | "overflow"
-            | "overflow-x"
-            | "overflow-y"
-    )
+    let overlay = (!pseudo
+        && matches!(
+            name,
+            "display"
+                | "content-visibility"
+                | "opacity"
+                | "backdrop-filter"
+                | "color"
+                | "background-color"
+                | "box-shadow"
+                | "text-shadow"
+                | "translate"
+                | "rotate"
+                | "scale"
+                | "overflow"
+                | "overflow-x"
+                | "overflow-y"
+        ))
     .then(|| tree::animation_overlay(id, &cs.base, std::time::Instant::now()))
     .flatten();
-    let current_color = || current_color_in(t, id, overlay.as_ref(), std::time::Instant::now());
+    let current_color = || {
+        if pseudo {
+            cs.base
+                .text
+                .color
+                .unwrap_or_else(|| current_color_in(t, id, None, std::time::Instant::now()))
+        } else {
+            current_color_in(t, id, overlay.as_ref(), std::time::Instant::now())
+        }
+    };
+    let read = |key: &str| computed_with(t, id, key, cs, pseudo);
+    let inherited = || {
+        std::iter::once(cs).chain(
+            std::iter::successors(t.node(id), |n| t.node(n.parent))
+                .take(1024)
+                .filter_map(|n| n.computed.as_ref()),
+        )
+    };
+    let rem = gpui::px(sk_css::rem_basis());
+    let sides = ["top", "right", "bottom", "left"];
+    let definite = |length: gpui::DefiniteLength, vertical: bool| {
+        let (_, _, w, h) = t
+            .node(id)
+            .and_then(|n| crate::render::bounds_of(n.parent))
+            .unwrap_or_default();
+        format!(
+            "{}px",
+            f32::from(length.to_pixels(gpui::px(if vertical { h } else { w }).into(), rem))
+        )
+    };
     Some(match name {
+        "content" => "normal".into(),
+        "box-sizing" => if cs.base.vn_content_box == Some(true) {
+            "content-box"
+        } else {
+            "border-box"
+        }
+        .into(),
+        "background-color" => overlay
+            .as_ref()
+            .and_then(|s| s.background.as_ref())
+            .or(cs.base.background.as_ref())
+            .and_then(gpui::Fill::color)
+            .and_then(|bg| bg.as_solid())
+            .map_or_else(|| "rgba(0, 0, 0, 0)".into(), css_rgb),
+        "line-height" => inherited()
+            .find_map(|s| s.base.text.line_height)
+            .filter(|h| *h != gpui::line_height_normal())
+            .map_or_else(
+                || "normal".into(),
+                |h| {
+                    format!(
+                        "{}px",
+                        f32::from(h.to_pixels(gpui::px(cs.font_size).into(), rem))
+                    )
+                },
+            ),
+        "white-space" => {
+            use sk_css::WhiteSpaceMode::*;
+            match cs
+                .extras
+                .white_space
+                .unwrap_or_else(|| crate::render::white_space_at(t, id))
+            {
+                Normal => "normal",
+                Nowrap => "nowrap",
+                Pre => "pre",
+                PreWrap => "pre-wrap",
+                PreLine => "pre-line",
+                BreakSpaces => "break-spaces",
+            }
+            .into()
+        }
+        "font-family" => inherited()
+            .find_map(|s| s.extras.font_family_css.as_deref())
+            .unwrap_or("system-ui")
+            .to_owned(),
+        "font" => {
+            let mut fields = Vec::new();
+            let style = read("font-style")?;
+            if style != "normal" {
+                fields.push(style);
+            }
+            let weight = read("font-weight")?;
+            if weight != "400" {
+                fields.push(weight);
+            }
+            fields.push(read("font-size")?);
+            let line = read("line-height")?;
+            if line != "normal" {
+                fields.push(format!("/ {line}"));
+            }
+            fields.push(read("font-family")?);
+            fields.join(" ")
+        }
+        "border-radius" => compact_sides(
+            ["top-left", "top-right", "bottom-right", "bottom-left"]
+                .map(|edge| read(&format!("border-{edge}-radius")).unwrap_or_default()),
+        ),
+        "border-top-left-radius"
+        | "border-top-right-radius"
+        | "border-bottom-left-radius"
+        | "border-bottom-right-radius" => {
+            let r = &cs.base.corner_radii;
+            let v = match name {
+                "border-top-left-radius" => r.top_left,
+                "border-top-right-radius" => r.top_right,
+                "border-bottom-left-radius" => r.bottom_left,
+                _ => r.bottom_right,
+            };
+            format!("{}px", v.map_or(0., |v| f32::from(v.to_pixels(rem))))
+        }
+        "padding" | "margin" | "inset" | "border-color" | "border-width" | "border-style" => {
+            compact_sides(sides.map(|side| {
+                let key = if name == "inset" {
+                    side.to_string()
+                } else if let Some(kind) = name.strip_prefix("border-") {
+                    format!("border-{side}-{kind}")
+                } else {
+                    format!("{name}-{side}")
+                };
+                read(&key).unwrap_or_default()
+            }))
+        }
+        "border" => {
+            let first = read("border-top")?;
+            if sides[1..]
+                .iter()
+                .all(|side| read(&format!("border-{side}")).as_ref() == Some(&first))
+            {
+                first
+            } else {
+                String::new()
+            }
+        }
+        "border-left" | "border-right" | "border-top" | "border-bottom" => format!(
+            "{} {} {}",
+            read(&format!("{name}-width"))?,
+            read(&format!("{name}-style"))?,
+            read(&format!("{name}-color"))?
+        ),
+        _ if name.starts_with("border-") && name.ends_with("-color") => {
+            let side = name.strip_prefix("border-")?.strip_suffix("-color")?;
+            if !sides.contains(&side) {
+                return None;
+            }
+            css_rgb(
+                side_of(&cs.base.vn_border_colors, side)
+                    .flatten()
+                    .or(cs.base.border_color)
+                    .unwrap_or_else(current_color),
+            )
+        }
+        _ if name.starts_with("border-") && name.ends_with("-style") => {
+            let side = name.strip_prefix("border-")?.strip_suffix("-style")?;
+            if !sides.contains(&side) {
+                return None;
+            }
+            let style = side_of(&cs.base.vn_border_styles, side)
+                .flatten()
+                .map(gpui::BorderStyle::from)
+                .or(cs.base.border_style);
+            if edge_length(t, id, &cs.base, EdgeBox::Border, side) == 0. {
+                "none".into()
+            } else {
+                border_style(style.unwrap_or_default()).into()
+            }
+        }
+        "top" | "bottom" | "left" | "right" => match side_of(&cs.base.inset, name) {
+            Some(gpui::Length::Definite(v)) => definite(v, matches!(name, "top" | "bottom")),
+            _ => "auto".into(),
+        },
+        "row-gap" | "column-gap" => (if name == "row-gap" {
+            cs.base.gap.height
+        } else {
+            cs.base.gap.width
+        })
+        .map_or_else(|| "normal".into(), |v| definite(v, name == "row-gap")),
+        "gap" => {
+            let row = read("row-gap")?;
+            let col = read("column-gap")?;
+            if row == col {
+                row
+            } else {
+                format!("{row} {col}")
+            }
+        }
+        "transition-timing-function" if cs.transitions.is_empty() => "ease".into(),
+        "transition-timing-function" => transitions(&|s| easing(s.easing)),
+        "transition" if cs.transitions.is_empty() => "all".into(),
+        "transition" => transitions(&|s| {
+            let mut result = vec![s.property.name().to_owned()];
+            if !s.duration.is_zero() || s.delay.as_secs_f64() != 0. {
+                result.push(secs(s.duration));
+            }
+            if s.easing != sk_css::Easing::Ease {
+                result.push(easing(s.easing));
+            }
+            if s.delay.as_secs_f64() != 0. {
+                result.push(signed_secs(s.delay));
+            }
+            if s.allow_discrete {
+                result.push("allow-discrete".into());
+            }
+            result.join(" ")
+        }),
+        "width" | "height" if pseudo => match if name == "width" {
+            cs.base.size.width
+        } else {
+            cs.base.size.height
+        } {
+            Some(gpui::Length::Definite(v)) => definite(v, name == "height"),
+            _ => "auto".into(),
+        },
         "grid-lanes-direction" => match cs.base.vn_grid_lanes_direction.unwrap_or_default() {
             gpui::GridLanesDirection::Normal => "normal",
             gpui::GridLanesDirection::Row => "row",
@@ -567,16 +891,12 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
                 w = reference.size.width.into();
                 h = reference.size.height.into();
             }
-            let at = |len: gpui::TransformLength, size: f32| match len {
-                gpui::TransformLength::Pixels(px) => px,
-                gpui::TransformLength::Fraction(f) => f * size,
-            };
             let (ox, oy) = cs
                 .base
                 .vn_transform_origin
                 .or(cs.base.vn_transform.map(|t| t.origin))
                 .unwrap_or(gpui::TransformSpec::CENTRE_ORIGIN);
-            format!("{}px {}px", at(ox, w), at(oy, h))
+            format!("{}px {}px", ox.resolve(w), oy.resolve(h))
         }
         "zoom" => cs.extras.zoom.unwrap_or(1.).to_string(),
         "translate" => overlay
@@ -617,13 +937,16 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
             .into()
         }
         "outline-style" | "outline-width" | "outline-color" | "outline-offset" => {
-            let ring = live_outline(t, id, cs);
+            let ring = if pseudo {
+                cs.base.vn_outline
+            } else {
+                tree::animated_outline(id, cs, live_outline(t, id, cs))
+            };
             let drawn = ring.filter(|r| r.width > gpui::px(0.0));
             match name {
                 "outline-style" => match drawn.map(|r| r.style) {
                     None => "none",
-                    Some(gpui::BorderStyle::Dashed) => "dashed",
-                    Some(_) => "solid",
+                    Some(style) => border_style(style),
                 }
                 .into(),
                 "outline-width" => format!("{}px", drawn.map_or(0.0, |r| f32::from(r.width))),
@@ -924,6 +1247,16 @@ fn side_of<T: Clone + std::fmt::Debug + Default + PartialEq>(
 /// (every side, as CSS has it), `auto` margins as 0.
 fn edge_px(t: &Tree, id: u32, cs: &sk_css::ComputedStates, name: &str) -> Option<String> {
     let (which, side) = edge_of(name)?;
+    Some(format!("{}px", edge_length(t, id, &cs.base, which, side)))
+}
+
+fn edge_length(
+    t: &Tree,
+    id: u32,
+    style: &gpui::StyleRefinement,
+    which: EdgeBox,
+    side: &str,
+) -> f32 {
     let rem = gpui::px(sk_css::rem_basis());
     let parent_width = || {
         let parent = t.node(id).map(|n| n.parent).unwrap_or(0);
@@ -931,17 +1264,101 @@ fn edge_px(t: &Tree, id: u32, cs: &sk_css::ComputedStates, name: &str) -> Option
         gpui::AbsoluteLength::Pixels(gpui::px(w))
     };
     let px = match which {
-        EdgeBox::Padding => side_of(&cs.base.padding, side)
+        EdgeBox::Padding => side_of(&style.padding, side)
             .map_or(gpui::px(0.0), |l| l.to_pixels(parent_width(), rem)),
-        EdgeBox::Margin => match side_of(&cs.base.margin, side) {
+        EdgeBox::Margin => match side_of(&style.margin, side) {
             Some(gpui::Length::Definite(l)) => l.to_pixels(parent_width(), rem),
             Some(gpui::Length::Auto | gpui::Length::VnCalcSize(_)) | None => gpui::px(0.0),
         },
         EdgeBox::Border => {
-            side_of(&cs.base.border_widths, side).map_or(gpui::px(0.0), |l| l.to_pixels(rem))
+            side_of(&style.border_widths, side).map_or(gpui::px(0.0), |l| l.to_pixels(rem))
         }
     };
-    Some(format!("{}px", f32::from(px)))
+    f32::from(px)
+}
+
+pub(crate) fn resize_box(id: u32, scale: f32) -> [f32; 8] {
+    tree::read_tree(|t| {
+        let bounds = crate::render::bounds_of(id).map(|(_, _, w, h)| (w, h));
+        let (bw, bh) = bounds
+            .or_else(|| crate::svg::observed_size(t, id))
+            .unwrap_or_default();
+        let mut x = 0.;
+        let mut y = 0.;
+        let (mut w, mut h) = (bw, bh);
+        if bounds.is_some()
+            && let Some(cs) = t.node(id).and_then(|n| n.computed.as_ref())
+        {
+            let style = tree::layout_style(id, cs);
+            let rem = gpui::px(sk_css::rem_basis());
+            let mut basis = None;
+            let mut padding = |side| {
+                side_of(&style.padding, side).map_or(0., |l| {
+                    let px = match l {
+                        gpui::DefiniteLength::Absolute(a) => a.to_pixels(rem),
+                        _ => {
+                            let width = basis.get_or_insert_with(|| {
+                                let parent = t.node(id).map_or(0, |n| n.parent);
+                                gpui::px(
+                                    crate::render::bounds_of(parent).map_or(0., |(_, _, w, _)| w),
+                                )
+                            });
+                            l.to_pixels((*width).into(), rem)
+                        }
+                    };
+                    f32::from(px)
+                })
+            };
+            let border = |side| edge_length(t, id, &style, EdgeBox::Border, side);
+            x = padding("left");
+            y = padding("top");
+            w = (bw - x - padding("right") - border("left") - border("right")).max(0.);
+            h = (bh - y - padding("bottom") - border("top") - border("bottom")).max(0.);
+        }
+        let (dw, dh) = ((w * scale).round(), (h * scale).round());
+        [x, y, w, h, bw, bh, dw, dh]
+    })
+}
+
+fn compact_sides(values: [String; 4]) -> String {
+    let [a, b, c, d] = &values;
+    let n = if b != d {
+        4
+    } else if a != c {
+        3
+    } else if a != b {
+        2
+    } else {
+        1
+    };
+    values[..n].join(" ")
+}
+
+fn border_style(style: gpui::BorderStyle) -> &'static str {
+    match style {
+        gpui::BorderStyle::Dashed => "dashed",
+        gpui::BorderStyle::Dotted => "dotted",
+        gpui::BorderStyle::Double => "double",
+        _ => "solid",
+    }
+}
+
+fn easing(value: sk_css::Easing) -> String {
+    use sk_css::{Easing::*, StepPosition::*};
+    match value {
+        Linear => "linear".into(),
+        Ease => "ease".into(),
+        EaseIn => "ease-in".into(),
+        EaseOut => "ease-out".into(),
+        EaseInOut => "ease-in-out".into(),
+        CubicBezier(x, y, u, v) => format!("cubic-bezier({x}, {y}, {u}, {v})"),
+        Steps(n, pos) => match pos {
+            JumpEnd => format!("steps({n})"),
+            JumpStart => format!("steps({n}, start)"),
+            JumpNone => format!("steps({n}, jump-none)"),
+            JumpBoth => format!("steps({n}, jump-both)"),
+        },
+    }
 }
 
 fn secs(d: std::time::Duration) -> String {

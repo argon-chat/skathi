@@ -14,6 +14,7 @@
 pub(crate) mod boundaries;
 pub mod config;
 mod element;
+pub mod number;
 mod state;
 
 use std::rc::Rc;
@@ -201,8 +202,11 @@ pub type OnClipboard = Rc<dyn Fn(ClipboardCommand, &mut Window, &mut App) -> boo
 /// the field and the default action must edit what they wrote.
 pub type ControlledValue = Rc<dyn Fn(&App) -> Option<(String, u32)>>;
 
+pub type OnCommit = Rc<dyn Fn(&mut Window, &mut App)>;
+
 #[derive(Clone, Default)]
 pub struct TextInputHandlers {
+    pub on_commit: Option<OnCommit>,
     pub on_change: Option<OnChange>,
     pub on_before_input: Option<OnBeforeInput>,
     pub on_composition: Option<OnComposition>,
@@ -247,6 +251,7 @@ pub struct TextInputOptions {
     pub disabled: bool,
     pub tab_index: Option<isize>,
     pub multiline: bool,
+    pub number: Option<number::NumberField>,
     pub size_to_content: bool,
     /// The cascade gave no `color`: paint in the inherited one (sk-css folds no inherited properties).
     pub inherit_color: bool,
@@ -278,6 +283,7 @@ impl Default for TextInputOptions {
             disabled: false,
             tab_index: None,
             multiline: false,
+            number: None,
             size_to_content: false,
             text_align: gpui::TextAlign::Left,
             rows: DEFAULT_ROWS,
@@ -317,6 +323,7 @@ pub fn text_input(
             input_config,
             options.max_length,
         );
+        this.set_number(options.number);
         this.set_masked(options.masked);
         this.focus_handle()
     });

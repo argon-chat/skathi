@@ -70,6 +70,12 @@ pub use keyframes::{
     AnimationPatch, AnimationSpec, Direction as AnimationDirection, FillMode, Keyframe, Keyframes,
     PlayState,
 };
+pub fn css_string(value: &str) -> String {
+    let mut out = String::new();
+    cssparser::serialize_string(value, &mut out).unwrap();
+    out
+}
+
 pub use mapper::css_above_white;
 pub use mapper::COLOR_SCHEME;
 
@@ -90,12 +96,12 @@ pub use mapper::{
     set_font_metric_source, set_font_source, set_normal_line_height_source, set_rem_basis,
     set_underline_thickness_source, set_viewport_basis, set_web_font_families, take_font_misses,
     uses_viewport_units, viewport_basis, BackgroundLayer, BackgroundSize, BackgroundUrl,
-    CurrentColorTargets, Decls, Extras, FontRelativeMetrics, InlineMotion, InlinePriority,
-    InlineStyle, LineBasis, ListMarker, MaskBox, MaskClips, MaskCompositing, MaskImages, MaskLayer,
-    MaskPatch, MaskStack, ObjectFit, OverscrollBehavior, PaintLayer, RadiusInherit,
-    ScrollbarGutter, ScrollbarWidth, SvgPaint, TextFill, TextTransform, TileLength, TouchAction,
-    UserSelect, VerticalAlign, WhiteSpaceMode, WindowControl, WindowDrag, INITIAL_REM_BASIS,
-    INITIAL_VIEWPORT_BASIS,
+    CurrentColorTargets, Decls, Extras, FontCandidate, FontRelativeMetrics, InlineMotion,
+    InlinePriority, InlineStyle, LineBasis, ListMarker, MaskBox, MaskClips, MaskCompositing,
+    MaskImages, MaskLayer, MaskPatch, MaskStack, ObjectFit, OverscrollBehavior, PaintLayer,
+    RadiusInherit, ScrollbarGutter, ScrollbarWidth, SvgPaint, TextFill, TextTransform, TileLength,
+    TouchAction, UserSelect, VerticalAlign, WhiteSpaceMode, WindowControl, WindowDrag,
+    INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
     backdrop_filter_css, box_shadow_css, parse_color, parse_color_in, rotate_css, scale_css,
@@ -330,6 +336,7 @@ pub struct ComputedStates {
     pub range_thumb: Option<Rc<ControlPseudo>>,
     pub color_swatch: Option<Rc<ControlPseudo>>,
     pub color_swatch_wrapper: Option<Rc<ControlPseudo>>,
+    pub inner_spin_button: Option<Rc<ControlPseudo>>,
     /// Children read this one, so the restyle pass must walk in document order.
     pub vars: Rc<Vars>,
     #[doc(hidden)]
@@ -403,6 +410,7 @@ pub enum PseudoElement {
     RangeThumb,
     ColorSwatch,
     ColorSwatchWrapper,
+    InnerSpinButton,
     /// `<sk-editor>`'s `::mark(name)`, `::line(name)`, `::decoration(name)`, `::gutter`,
     /// `::gutter(name)` and `::line-number`: styles for the runs, lines and gutter the editor
     /// paints, keyed by name (empty for the bare forms).
@@ -450,6 +458,7 @@ impl PseudoElement {
             Self::RangeThumb => Some(1),
             Self::ColorSwatch => Some(2),
             Self::ColorSwatchWrapper => Some(3),
+            Self::InnerSpinButton => Some(4),
             _ => None,
         }
     }
@@ -2010,7 +2019,10 @@ impl Engine {
             .iter()
             .map(|step| {
                 let mut style = (*step.style).clone();
-                let mut extras = Extras::default();
+                let mut extras = Extras {
+                    outline: step.outline,
+                    ..Default::default()
+                };
                 if let Some(list) = &step.dynamic {
                     for (property, raw) in list.iter() {
                         mapper::apply_dynamic(
@@ -2025,6 +2037,7 @@ impl Engine {
                     }
                 }
                 keyframes::Keyframe {
+                    outline: extras.outline,
                     offset: step.offset,
                     easing: step.easing,
                     style: Rc::new(style),
@@ -3271,7 +3284,7 @@ impl Engine {
         let mut selection: Option<(StyleRefinement, Extras)> = None;
         let mut parts: [Option<Box<(StyleRefinement, Extras)>>; 2] = Default::default();
         let mut file_button: Option<(StyleRefinement, Extras)> = None;
-        let mut controls: [Option<ControlFold>; 4] = Default::default();
+        let mut controls: [Option<ControlFold>; 5] = Default::default();
         let mut editor_parts: Vec<(EditorPartKind, &'static str, (StyleRefinement, Extras))> =
             Vec::new();
         let mut rung_outline = [mapper::OutlinePatch::default(); STATE_RUNGS];
@@ -4054,6 +4067,7 @@ impl Engine {
             range_thumb: controls[1].take().map(ControlFold::finish),
             color_swatch: controls[2].take().map(ControlFold::finish),
             color_swatch_wrapper: controls[3].take().map(ControlFold::finish),
+            inner_spin_button: controls[4].take().map(ControlFold::finish),
             vars,
             custom_animation: None,
             effective_zoom: None,
@@ -4238,6 +4252,8 @@ impl Engine {
                     Some(Rc::new(all))
                 }
             };
+            let mut outline = converted.normal_extras.outline;
+            outline.refine(&converted.important_extras.outline);
             let custom = converted.normal_custom;
             if !any && easing.is_none() && dynamic.is_none() && custom.is_none() {
                 continue;
@@ -4259,6 +4275,7 @@ impl Engine {
                     }
                 };
                 steps.push(keyframes::Keyframe {
+                    outline,
                     offset: offset.clamp(0.0, 1.0),
                     easing,
                     style: style.clone(),
@@ -4598,6 +4615,7 @@ fn pseudo_box(
         }
         PE::Custom { name } => match name.as_ref() {
             "-webkit-slider-runnable-track" | "-moz-range-track" => Some(PseudoElement::RangeTrack),
+            "-webkit-inner-spin-button" => Some(PseudoElement::InnerSpinButton),
             "-webkit-slider-thumb" | "-moz-range-thumb" => Some(PseudoElement::RangeThumb),
             "-webkit-color-swatch" | "-moz-color-swatch" => Some(PseudoElement::ColorSwatch),
             "-webkit-color-swatch-wrapper" => Some(PseudoElement::ColorSwatchWrapper),
@@ -5057,6 +5075,7 @@ impl Engine {
                     PseudoElement::FileSelectorButton => "::file-selector-button",
                     PseudoElement::RangeTrack => "::-webkit-slider-runnable-track",
                     PseudoElement::RangeThumb => "::-webkit-slider-thumb",
+                    PseudoElement::InnerSpinButton => "::-webkit-inner-spin-button",
                     PseudoElement::ColorSwatch => "::-webkit-color-swatch",
                     PseudoElement::ColorSwatchWrapper => "::-webkit-color-swatch-wrapper",
                     PseudoElement::EditorPart(EditorPartKind::Mark, _) => "::mark()",
@@ -8124,6 +8143,24 @@ mod tests {
         assert_eq!(hover.style.size.width, Some(gpui::px(7.).into()));
         assert_eq!(&*after(&[1], true).unwrap().content, "focus");
         assert_eq!(&*after(&[], true).unwrap().content, "focus");
+    }
+
+    #[test]
+    fn number_fields_can_hide_the_spin_buttons() {
+        let engine=Engine::compile("input {appearance:textfield} input::-webkit-inner-spin-button {-webkit-appearance:none}");
+        let d = doc();
+        let states = cascade(&engine, &d, &Env::default());
+        let input = &states[3];
+        assert_eq!(input.extras.appearance_textfield, Some(true));
+        assert_eq!(
+            input
+                .inner_spin_button
+                .as_ref()
+                .unwrap()
+                .extras
+                .appearance_none,
+            Some(true)
+        );
     }
 
     #[test]

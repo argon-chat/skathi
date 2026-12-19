@@ -1,3 +1,4 @@
+import { reportException } from "./report-exception";
 import type { MirrorCollection, MirrorElement, MirrorNode } from "./types";
 import { NO_NODES, NodeListProto, branded, staticList, touchDom } from "./collections";
 import { attrChanged, noAttrNodes } from "./attributes";
@@ -104,7 +105,7 @@ function flushMutations() {
     try {
       ob._callback(records, ob);
     } catch (e) {
-      console.error(`[skathi] MutationObserver callback threw: ${e}`);
+      reportException(e);
     }
   }
 }

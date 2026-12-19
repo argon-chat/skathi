@@ -15,7 +15,7 @@ import {
   withProps,
   withOffsets,
 } from "./events";
-import { focusOvertaken, noteHostFocus, withRelatedTarget } from "./focus";
+import { commitInput, focusOvertaken, noteHostFocus, withRelatedTarget } from "./focus";
 import { dndRearm, dndState } from "./listeners";
 import {
   announceImplicitCapture,
@@ -439,6 +439,8 @@ const dispatchHostEvent: SkDispatcher = (nodeId, evCode, a, b, c, d, key, data, 
   }
   // input: mirror the payload (the new value) onto the node BEFORE dispatch, so `e.target.value` reads like a browser's.
   if (name === "input" && isSelectEl(target)) return pickOption(target as MirrorElement, a);
+  // A text field commits its last edit without repeating the input event.
+  if (name === "input" && b === -1) return propagate(target, "change", synthesize("change", 0, 0, 0, 0, undefined));
   // Range controls use the input channel twice: b=0 is a live edit,
   // b=1 commits the gesture. Only the latter dispatches change.
   if (name === "input" && isRangeInput(target as MirrorElement)) (target as MirrorElement)._rangeDirty = true;
@@ -518,7 +520,8 @@ const dispatchHostEvent: SkDispatcher = (nodeId, evCode, a, b, c, d, key, data, 
     (target as MirrorElement).click();
   }
   if (proceed && name === "keydown" && key === "Enter" && blocksImplicitSubmission(target)) {
-    implicitSubmit(target as MirrorElement);
+    commitInput(target);
+    implicitSubmit(target);
   }
   if (derived) {
     for (const dn of derived) {

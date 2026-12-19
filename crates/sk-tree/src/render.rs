@@ -614,6 +614,7 @@ pub(crate) fn apply_pending_blur(window: &mut Window, cx: &mut App) {
     }
     window.blur(cx);
     set_focus_slot(k, 0);
+    commit_input(pending, window, cx);
     js_dispatch_app(pending, tree::EV_BLUR, &EventPayload::default(), window, cx);
     // `:focus` rungs read the handle live, so repaint without waiting for a JS handler.
     window.refresh();
@@ -1302,6 +1303,7 @@ fn focus_transition_app(new_focus: u32, window: &mut Window, cx: &mut App) {
             a: new_focus as f64,
             ..Default::default()
         };
+        commit_input(old, window, cx);
         js_dispatch_app(old, tree::EV_BLUR, &payload, window, cx);
         // `el.focus()` from a handler set the slot (`js_focus`); `el.blur()` cannot have, since
         // nothing is focused.
@@ -1329,6 +1331,8 @@ fn set_focus_slot(k: windows::WinKey, id: u32) {
             crate::validation::blur(t, old);
             t.touch_focus_watchers(old, id);
         });
+        tree::note_focus_outline(old);
+        tree::note_focus_outline(id);
     }
 }
 
@@ -1707,6 +1711,21 @@ pub(crate) fn actually_disabled(t: &Tree, id: u32) -> bool {
         (child, cur) = (cur, p.parent);
     }
     false
+}
+
+fn focus_rung(
+    id: u32,
+    cs: &sk_css::ComputedStates,
+    rung: &std::rc::Rc<gpui::StyleRefinement>,
+) -> std::rc::Rc<gpui::StyleRefinement> {
+    let mut style = rung.clone();
+    if style.vn_outline.is_some() {
+        let animated = tree::animated_outline(id, cs, style.vn_outline);
+        if animated != style.vn_outline {
+            std::rc::Rc::make_mut(&mut style).vn_outline = animated;
+        }
+    }
+    style
 }
 
 // The root holds keyboard dispatch when the document has no focused element.
@@ -2391,7 +2410,7 @@ fn build_node<V: 'static>(
             // Collapse first, then trim the block's edges: CSS's whitespace processing order.
             let collapsed =
                 processed_text(&node.text, ws.unwrap_or(sk_css::WhiteSpaceMode::Normal));
-            crate::fonts::want_for_text(t, node.parent, &collapsed);
+            crate::fonts::want_for_text(t, node.parent, &collapsed, cx.text_system());
             match trim_edges(t, node, id, &collapsed, ws) {
                 "" => Empty.into_any_element(),
                 // The plain text element unless a selection paints on it or a drag is recording
@@ -2693,13 +2712,15 @@ fn build_node<V: 'static>(
                         watch_focus(id, h, window, cx);
                     }
                     if let Some(cs) = focus_styles {
-                        if let Some(f) = cs.focus.clone() {
+                        if let Some(f) = &cs.focus {
+                            let style = focus_rung(id, cs, f);
                             let zoom = cs.effective_zoom;
-                            d = d.focus(move |_| crate::zoom::state(&f, zoom));
+                            d = d.focus(move |_| crate::zoom::state(&style, zoom));
                         }
-                        if let Some(f) = cs.focus_visible.clone() {
+                        if let Some(f) = &cs.focus_visible {
+                            let style = focus_rung(id, cs, f);
                             let zoom = cs.effective_zoom;
-                            d = d.focus_visible(move |_| crate::zoom::state(&f, zoom));
+                            d = d.focus_visible(move |_| crate::zoom::state(&style, zoom));
                         }
                     }
                 }
@@ -2796,6 +2817,14 @@ fn build_node<V: 'static>(
                         }
                         built
                     } else {
+                        if t.name(node.tag) == "input"
+                            && matches!(d.style().display, None | Some(gpui::Display::Block))
+                        {
+                            // Centre the editor in the final content box, including an indefinite height stretched by its parent.
+                            d.style().display = Some(gpui::Display::Flex);
+                            d.style().flex_direction = Some(gpui::FlexDirection::Row);
+                            d.style().align_items = Some(gpui::AlignItems::Center);
+                        }
                         build_input(t, id, node, tab_index, size_to_content, window, cx)
                     };
                     // The editor's own handle carries this node's focus identity (mouse, Tab,
@@ -2808,7 +2837,7 @@ fn build_node<V: 'static>(
                         if focus_target.is_focused(window) {
                             use gpui::Refineable as _;
                             if let Some(f) = &cs.focus {
-                                d.style().refine(f);
+                                d.style().refine(&focus_rung(id, cs, f));
                             }
                             // A text field shows focus whatever moved it there, a click included, as in
                             // Chromium; anything else only after the keyboard (`crate::live_state`).
@@ -2816,7 +2845,7 @@ fn build_node<V: 'static>(
                                 if window.last_input_was_keyboard()
                                     || crate::live_state::is_text_field(t, id)
                                 {
-                                    d.style().refine(f);
+                                    d.style().refine(&focus_rung(id, cs, f));
                                 }
                             }
                         }
@@ -2840,7 +2869,25 @@ fn build_node<V: 'static>(
                             },
                         ));
                     }
-                    d.child(input).into_any_element()
+                    d = d.child(input);
+                    if !is_editor
+                        && t.name(node.tag) == "input"
+                        && t.prop(id, "type")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("number"))
+                        && extras.appearance_none != Some(true)
+                        && extras.appearance_textfield != Some(true)
+                        && !node
+                            .computed
+                            .as_ref()
+                            .and_then(|cs| cs.inner_spin_button.as_ref())
+                            .is_some_and(|part| {
+                                part.extras.appearance_none == Some(true)
+                                    || part.base.display == Some(gpui::Display::None)
+                            })
+                    {
+                        d = d.child(number_buttons(id, inert));
+                    }
+                    d.into_any_element()
                 } else {
                     // `::before` / `::after` are first and last children, so they take part in
                     // flex/grid layout, `gap` and text flow like a hand-written `<span>`.
@@ -2868,7 +2915,7 @@ fn build_node<V: 'static>(
                             kids.push(marker);
                         }
                         if let Some(pb) = before {
-                            crate::fonts::want_for_pseudo(t, id, &pb);
+                            crate::fonts::want_for_pseudo(t, id, &pb, cx.text_system());
                             kids.push(pseudo_element(id, &pb, case, &stacking, own_display));
                         }
                         if is_file_input {
@@ -2896,7 +2943,7 @@ fn build_node<V: 'static>(
                             }
                         } else if let Some(label) = button_label.as_deref() {
                             if !label.is_empty() {
-                                crate::fonts::want_for_text(t, id, label);
+                                crate::fonts::want_for_text(t, id, label, cx.text_system());
                                 kids.push(transformed_text(label, case).into_any_element());
                             }
                         } else {
@@ -2949,7 +2996,12 @@ fn build_node<V: 'static>(
                                         &node.text,
                                         ws.unwrap_or(sk_css::WhiteSpaceMode::Normal),
                                     );
-                                    crate::fonts::want_for_text(t, id, &collapsed);
+                                    crate::fonts::want_for_text(
+                                        t,
+                                        id,
+                                        &collapsed,
+                                        cx.text_system(),
+                                    );
                                     let text = trim_own_edges(t, node, &collapsed, ws);
                                     if !text.is_empty() {
                                         let lead =
@@ -3001,7 +3053,7 @@ fn build_node<V: 'static>(
                             }
                         }
                         if let Some(pb) = after {
-                            crate::fonts::want_for_pseudo(t, id, &pb);
+                            crate::fonts::want_for_pseudo(t, id, &pb, cx.text_system());
                             kids.push(pseudo_element(id, &pb, case, &stacking, own_display));
                         }
                         // The overlay scrollbar and its wheel routing. Last child: its hitboxes sit above
@@ -3383,7 +3435,7 @@ fn is_blank(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| COLLAPSIBLE_WS.contains(&c))
 }
 
-fn white_space_at(t: &Tree, mut id: u32) -> sk_css::WhiteSpaceMode {
+pub(crate) fn white_space_at(t: &Tree, mut id: u32) -> sk_css::WhiteSpaceMode {
     while let Some(n) = t.node(id) {
         if let Some(ws) = n.computed.as_ref().and_then(|cs| cs.extras.white_space) {
             return ws;
@@ -5461,13 +5513,15 @@ fn build_img<V: 'static>(
             watch_focus(id, h, window, cx);
         }
         if let Some(cs) = &node.computed {
-            if let Some(f) = cs.focus.clone() {
+            if let Some(f) = &cs.focus {
+                let style = focus_rung(id, cs, f);
                 let zoom = cs.effective_zoom;
-                e = e.focus(move |_| crate::zoom::state(&f, zoom));
+                e = e.focus(move |_| crate::zoom::state(&style, zoom));
             }
-            if let Some(f) = cs.focus_visible.clone() {
+            if let Some(f) = &cs.focus_visible {
+                let style = focus_rung(id, cs, f);
                 let zoom = cs.effective_zoom;
-                e = e.focus_visible(move |_| crate::zoom::state(&f, zoom));
+                e = e.focus_visible(move |_| crate::zoom::state(&style, zoom));
             }
         }
     }
@@ -5481,14 +5535,17 @@ fn build_img<V: 'static>(
 struct SvgTint<E> {
     inner: E,
     inherit: bool,
+    auto_ratio: Option<f32>,
 }
 
-impl<E: gpui::Element + gpui::Styled> gpui::Element for SvgTint<E> {
+impl<E: gpui::Element<RequestLayoutState = ()> + gpui::Styled + gpui::InteractiveElement>
+    gpui::Element for SvgTint<E>
+{
     type RequestLayoutState = E::RequestLayoutState;
     type PrepaintState = E::PrepaintState;
 
     fn id(&self) -> Option<gpui::ElementId> {
-        self.inner.id()
+        gpui::Element::id(&self.inner)
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -5502,7 +5559,21 @@ impl<E: gpui::Element + gpui::Styled> gpui::Element for SvgTint<E> {
         window: &mut Window,
         cx: &mut App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        self.inner.request_layout(id, inspector_id, window, cx)
+        let Some(ratio) = self.auto_ratio else {
+            return self.inner.request_layout(id, inspector_id, window, cx);
+        };
+        let layout = self.inner.interactivity().request_layout(
+            id,
+            inspector_id,
+            window,
+            cx,
+            |style, window, _| {
+                window.request_measured_layout(style, move |known, available, _, _| {
+                    crate::svg::measure_auto(ratio, known, available)
+                })
+            },
+        );
+        (layout, ())
     }
 
     fn prepaint(
@@ -5632,7 +5703,10 @@ fn finish_svg<E, V: 'static>(
     now: std::time::Instant,
 ) -> AnyElement
 where
-    E: gpui::StatefulInteractiveElement + gpui::Styled + gpui::Element + 'static,
+    E: gpui::StatefulInteractiveElement
+        + gpui::Styled
+        + gpui::Element<RequestLayoutState = ()>
+        + 'static,
 {
     e = crate::aria::apply(e, t, id, node);
     let mut inherit = true;
@@ -5640,7 +5714,7 @@ where
         inherit = cs.base.text.color.is_none();
         e = apply_computed_style(e, cs, id, now);
     }
-    presentational_size(t, id, e.style());
+    let auto_ratio = crate::svg::intrinsic_size(t, id, e.style());
 
     let mask = pointer_mask(node);
     let tab_index = tab_index_of(t, id);
@@ -5656,19 +5730,26 @@ where
             watch_focus(id, h, window, cx);
         }
         if let Some(cs) = &node.computed {
-            if let Some(f) = cs.focus.clone() {
+            if let Some(f) = &cs.focus {
+                let style = focus_rung(id, cs, f);
                 let zoom = cs.effective_zoom;
-                e = e.focus(move |_| crate::zoom::state(&f, zoom));
+                e = e.focus(move |_| crate::zoom::state(&style, zoom));
             }
-            if let Some(f) = cs.focus_visible.clone() {
+            if let Some(f) = &cs.focus_visible {
+                let style = focus_rung(id, cs, f);
                 let zoom = cs.effective_zoom;
-                e = e.focus_visible(move |_| crate::zoom::state(&f, zoom));
+                e = e.focus_visible(move |_| crate::zoom::state(&style, zoom));
             }
         }
     }
     let click_focus = handle.filter(|_| focusable);
     let e = bind_events(e, id, mask, click_focus, focusable, true, cx);
-    SvgTint { inner: e, inherit }.into_any_element()
+    SvgTint {
+        inner: e,
+        inherit,
+        auto_ratio,
+    }
+    .into_any_element()
 }
 
 #[cfg(feature = "lottie")]
@@ -6411,6 +6492,68 @@ fn file_input_children(
         .into_any_element()
 }
 
+fn commit_input(id: u32, window: &mut Window, cx: &mut App) {
+    if crate::text_control::take_change(id) {
+        js_dispatch_app(
+            id,
+            tree::EV_INPUT,
+            &EventPayload {
+                b: -1.,
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+    }
+}
+
+fn number_buttons(id: u32, inert: bool) -> AnyElement {
+    let mut buttons = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w(gpui::px(16.))
+        .self_stretch();
+    for label in ["▴", "▾"] {
+        buttons = buttons.child(
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_size(gpui::px(11.))
+                .line_height(gpui::px(9.))
+                .overflow_hidden()
+                .child(label),
+        );
+    }
+    if !inert {
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+        let layout = bounds.clone();
+        buttons = buttons
+            .on_children_prepainted(move |children, _, _| {
+                layout.set(children.first().copied().zip(children.get(1).copied()));
+            })
+            .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
+                let Some((up, down)) = bounds.get() else {
+                    return;
+                };
+                let count = if up.contains(&event.position) {
+                    1
+                } else if down.contains(&event.position) {
+                    -1
+                } else {
+                    return;
+                };
+                let state = INPUT_STATES.with(|states| states.borrow().get(&id).cloned());
+                if let Some(state) = state {
+                    state.update(cx, |field, cx| field.step_number(count, window, cx));
+                }
+            });
+    }
+    buttons.into_any_element()
+}
+
 /// The native `<input>` / `<textarea>` widget: a persistent `TextInputState` entity per node,
 /// controlled through the DOM-compat prop channel, reporting edits as `input` events and keystrokes
 /// as cancellable `keydown`/`keyup`.
@@ -6431,6 +6574,10 @@ fn build_input<V: 'static>(
     });
 
     let multiline = t.name(node.tag) == "textarea";
+    let number = (!multiline
+        && t.prop(id, "type")
+            .is_some_and(|s| s.eq_ignore_ascii_case("number")))
+    .then(|| crate::text_control::number_field(t, id));
     state.update(cx, |s, cx| {
         s.set_multiline(multiline);
         if let Some(selection) = INPUT_SELECTIONS.with(|m| m.borrow_mut().remove(&id)) {
@@ -6448,14 +6595,19 @@ fn build_input<V: 'static>(
     .into_iter()
     .flatten()
     {
-        crate::fonts::want_for_text(t, id, shown);
+        crate::fonts::want_for_text(t, id, shown, cx.text_system());
     }
 
     // Controlled value: the write counter, not the string, tells the widget an assignment happened
     // (`v-model` re-forcing "" after the user typed again writes the same string the previous clear
     // did).
     if let Some((value, write)) = t.prop_write(id, "value") {
-        let value = value.to_string();
+        let value =
+            if number.is_some() && sk_elements::text_input::number::parse(Some(value)).is_none() {
+                String::new()
+            } else {
+                value.to_string()
+            };
         // A value assigned in the middle of an IME composition ends it: its `compositionend` goes
         // out after this frame.
         state.update(cx, |s, cx| {
@@ -6508,6 +6660,7 @@ fn build_input<V: 'static>(
         && t.prop(id, "type")
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("password"));
     let options = TextInputOptions {
+        number,
         placeholder: t.prop(id, "placeholder").unwrap_or("").to_string().into(),
         text_color,
         placeholder_color,
@@ -6572,6 +6725,7 @@ fn build_input<V: 'static>(
     // sk-elements reports an edit from a `window.defer`, outside gpui's key dispatch, so a forced
     // layout may draw in the `input` handler.
     let on_change: sk_elements::OnChange = std::rc::Rc::new(move |text, intent, window, cx| {
+        crate::text_control::begin_edit(id);
         let payload = EventPayload {
             key: Some(text),
             ..intent_payload(intent)
@@ -6681,6 +6835,9 @@ fn build_input<V: 'static>(
     });
 
     let handlers = TextInputHandlers {
+        on_commit: Some(std::rc::Rc::new(move |window, cx| {
+            commit_input(id, window, cx)
+        })),
         on_change: Some(on_change),
         on_before_input: Some(on_before_input),
         on_composition: Some(on_composition),

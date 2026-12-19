@@ -291,6 +291,8 @@ pub struct TextInputState {
     marked_range: Option<Range<usize>>,
     read_only: bool,
     on_change: Option<OnChange>,
+    on_commit: Option<super::OnCommit>,
+    number: Option<super::number::NumberField>,
     on_before_input: Option<OnBeforeInput>,
     on_composition: Option<OnComposition>,
     on_key_down: Option<OnKeyDown>,
@@ -388,7 +390,7 @@ impl TextInputState {
         });
         let focus_handle = cx.focus_handle();
         let blur = cx.on_blur(&focus_handle, window, |this, window, cx| {
-            this.finish_composition(window, cx)
+            this.finish_composition(window, cx);
         });
         Self {
             focus_handle,
@@ -398,6 +400,8 @@ impl TextInputState {
             marked_range: None,
             read_only: false,
             on_change: None,
+            on_commit: None,
+            number: None,
             on_before_input: None,
             on_composition: None,
             on_key_down: None,
@@ -549,6 +553,7 @@ impl TextInputState {
         max_length: Option<usize>,
     ) {
         self.on_change = handlers.on_change;
+        self.on_commit = handlers.on_commit;
         self.on_before_input = handlers.on_before_input;
         self.on_composition = handlers.on_composition;
         self.on_key_down = handlers.on_key_down;
@@ -601,6 +606,39 @@ impl TextInputState {
             .tab_stop(tab_stop);
     }
 
+    pub(super) fn set_number(&mut self, number: Option<super::number::NumberField>) {
+        self.number = number;
+    }
+
+    fn value(&self) -> &str {
+        if self.number.is_some() && super::number::parse(Some(&self.content)).is_none() {
+            ""
+        } else {
+            &self.content
+        }
+    }
+
+    pub fn step_number(&mut self, count: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.number.filter(|_| !self.read_only) else {
+            return;
+        };
+        let Some(text) = field
+            .step(self.value(), count)
+            .filter(|v| *v != self.content)
+        else {
+            return;
+        };
+        let intent = InputIntent::bare(InputType::InsertText);
+        if self.before_input(&intent, window, cx) {
+            self.selected_range = 0..self.content.len();
+            self.replace_selection(&text, intent, window, cx);
+            if let Some(commit) = self.on_commit.clone() {
+                // The input callback publishes the new value in the preceding deferred task.
+                window.defer(cx, move |window, cx| commit(window, cx));
+            }
+        }
+    }
+
     fn on_intercept_keystroke(
         &mut self,
         event: &KeystrokeEvent,
@@ -612,17 +650,21 @@ impl TextInputState {
             return;
         }
         // A shortcut synthesized on modifier release has no physical key down.
-        let (Some(key_down), Some(on_key_down)) = (&event.key_down, self.on_key_down.clone())
-        else {
+        let Some(key_down) = &event.key_down else {
             return;
         };
-        let proceed = {
+        let proceed = self.on_key_down.clone().is_none_or(|on_key_down| {
             let _caret = self.expose_caret();
             on_key_down(key_down, window, cx)
-        };
+        });
         if proceed {
             self.resync_controlled(cx);
             self.flush_abandoned_composition(window, cx);
+            let key = key_down.keystroke.key.as_str();
+            if self.number.is_some() && !self.read_only && matches!(key, "up" | "down") {
+                self.step_number(if key == "up" { 1 } else { -1 }, window, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         self.suppress_text_input = event.keystroke.key_char.is_some();
@@ -672,7 +714,7 @@ impl TextInputState {
         let Some(on_change) = self.on_change.clone() else {
             return;
         };
-        let value = self.content.clone();
+        let value = self.value().to_owned();
         let source = self.controlled_value.clone();
         let this = cx.weak_entity();
         window.defer(cx, move |window, cx| {
@@ -812,6 +854,13 @@ impl TextInputState {
         let range = start..end;
 
         let mut replacement = self.sanitize(new_text);
+        if self.number.is_some() && !replacement.is_empty() {
+            replacement =
+                super::number::filter(&self.content[..start], &replacement, &self.content[end..]);
+            if replacement.is_empty() {
+                return None;
+            }
+        }
         if let Some(room) = self.room_for(&range).filter(|_| limited) {
             truncate_utf16(&mut replacement, room);
         }

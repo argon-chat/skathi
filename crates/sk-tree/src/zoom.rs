@@ -31,7 +31,7 @@ fn length(v: &mut Length, z: f32) {
 
 fn transform_lengths(pair: &mut (TransformLength, TransformLength), z: f32) {
     for v in [&mut pair.0, &mut pair.1] {
-        if let TransformLength::Pixels(p) = v {
+        if let TransformLength::Pixels(p) | TransformLength::Calc { pixels: p, .. } = v {
             *p *= z;
         }
     }

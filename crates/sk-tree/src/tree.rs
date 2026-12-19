@@ -392,12 +392,13 @@ pub struct Tree {
     nodes: Vec<Option<Node>>,
     pub(crate) details: crate::details::Details,
     pub(crate) validation: crate::validation::Observed,
+    pub(crate) edit_starts: HashMap<u32, String>,
     free: Vec<u32>,
     freed: Vec<u32>,
     pub root: u32,
     dirty: bool,
     restyle_gen: u32,
-    computed_rev: u64,
+    pub(crate) computed_rev: u64,
     /// Parentless non-root nodes marked this generation: created but not yet inserted, or a
     /// `<KeepAlive>` cache container.
     detached_marks: Vec<u32>,
@@ -1065,6 +1066,7 @@ impl Tree {
             self.root = 0;
         }
         self.disabled.remove(&id);
+        self.edit_starts.remove(&id);
         self.freed.push(id);
     }
 
@@ -2507,6 +2509,7 @@ impl Tree {
                         states.extras.interpolate_size,
                     );
                 animator.set_interpolate_keywords(id, keywords);
+                let focus_ring = focused_outline(self, id, &states);
                 if let Some(n) = self.node_mut(id) {
                     let newly_attached = attached && !n.motion_attached;
                     n.motion_attached = attached;
@@ -2566,9 +2569,12 @@ impl Tree {
                         }
                         // A restyle under a stationary pointer: the flip already happened (or never
                         // will), so the animator would aim at the old fold.
-                        if attached && !hidden_above && !under_reveal && states.hover_transitions()
+                        if attached
+                            && !hidden_above
+                            && !under_reveal
+                            && (states.hover_transitions() || transitions_focus_outline(&states))
                         {
-                            let target = fold_hover_target(id, &states);
+                            let target = state_target(id, &states, focus_ring);
                             if target.is_some() || animator.holds_state(id) {
                                 animator.on_state(id, &states, target.as_ref(), now);
                             }
@@ -2783,6 +2789,32 @@ pub fn animation_overlay(
     ANIMATOR.with(|a| a.borrow().overlay(id, base, now))
 }
 
+pub(crate) fn animated_outline(
+    id: u32,
+    cs: &sk_css::ComputedStates,
+    ring: Option<gpui::Outline>,
+) -> Option<gpui::Outline> {
+    ANIMATOR.with(|animator| {
+        let animator = animator.borrow();
+        if !animator.has_overlay(id) {
+            return ring;
+        }
+        // Each outline longhand is installed into the same gpui field. Seed it with the active rung.
+        let mut style;
+        let base = if cs.base.vn_outline == ring {
+            &*cs.base
+        } else {
+            style = (*cs.base).clone();
+            style.vn_outline = ring;
+            &style
+        };
+        animator
+            .overlay(id, base, std::time::Instant::now())
+            .and_then(|overlay| overlay.vn_outline)
+            .or(ring)
+    })
+}
+
 pub fn animated_variable(id: u32, name: &str) -> Option<String> {
     ANIMATOR.with(|a| a.borrow().frame_variable(id, name))
 }
@@ -2830,26 +2862,39 @@ pub fn is_hovered(id: u32) -> bool {
 /// The style in effect for `id` this frame (`getComputedStyle`). A pressed element reports its
 /// unpressed style: gpui refines `:active` at paint from a hitbox that cannot be read back.
 pub fn live_style(id: u32) -> Option<gpui::StyleRefinement> {
+    read_tree(|t| {
+        let cs = t.node(id)?.computed.as_ref()?;
+        Some(layout_style(id, cs).into_owned())
+    })
+}
+
+pub(crate) fn layout_style(
+    id: u32,
+    cs: &sk_css::ComputedStates,
+) -> std::borrow::Cow<'_, gpui::StyleRefinement> {
     use gpui::Refineable as _;
-    let cs = read_tree(|t| t.node(id).and_then(|n| n.computed.clone()))?;
-    let mut live = (*cs.base).clone();
-    if let Some(overlay) = animation_overlay(id, &cs.base, std::time::Instant::now()) {
-        live.refine(&overlay);
+    let mut live = std::borrow::Cow::Borrowed(&*cs.base);
+    if ANIMATOR.with(|a| a.borrow().has_overlay(id))
+        && let Some(overlay) = animation_overlay(id, &cs.base, std::time::Instant::now())
+    {
+        live.to_mut().refine(&overlay);
     }
     if let Some(group) = &cs.group_focus {
         read_tree(|t| {
-            group.fold(&mut live, |key, state| {
+            group.fold(live.to_mut(), |key, state| {
                 crate::live_state::focus_holds(t, key as u32, state)
             })
         });
     }
-    if let Some(rung) = fold_hover_target(id, &cs) {
+    if (cs.hover.is_some() || cs.group_hover.is_some())
+        && let Some(rung) = fold_hover_target(id, cs)
+    {
         match sk_css::strip_transitioned(&rung, &cs.transitions) {
-            Some(stripped) => live.refine(&stripped),
-            None => live.refine(&rung),
+            Some(stripped) => live.to_mut().refine(&stripped),
+            None => live.to_mut().refine(&rung),
         }
     }
-    Some(live)
+    live
 }
 
 fn fold_hover_target(id: u32, cs: &sk_css::ComputedStates) -> Option<gpui::StyleRefinement> {
@@ -2864,6 +2909,55 @@ fn fold_hover_target(id: u32, cs: &sk_css::ComputedStates) -> Option<gpui::Style
     })
 }
 
+fn transitions_focus_outline(cs: &sk_css::ComputedStates) -> bool {
+    use sk_css::TransitionProperty::*;
+    [&cs.focus, &cs.focus_visible]
+        .into_iter()
+        .any(|r| r.as_ref().is_some_and(|s| s.vn_outline.is_some()))
+        && cs.transitions.iter().any(|s| {
+            matches!(
+                s.property,
+                All | OutlineColor | OutlineWidth | OutlineOffset
+            )
+        })
+}
+
+fn focused_outline(t: &Tree, id: u32, cs: &sk_css::ComputedStates) -> Option<gpui::Outline> {
+    use sk_css::Interaction::*;
+    if !transitions_focus_outline(cs) {
+        return None;
+    }
+    [(&cs.focus_visible, FocusVisible), (&cs.focus, Focus)]
+        .into_iter()
+        .find_map(|(rung, state)| {
+            rung.as_ref()?
+                .vn_outline
+                .filter(|_| crate::live_state::focus_holds(t, id, state))
+        })
+}
+
+fn state_target(
+    id: u32,
+    cs: &sk_css::ComputedStates,
+    ring: Option<gpui::Outline>,
+) -> Option<gpui::StyleRefinement> {
+    let mut target = fold_hover_target(id, cs);
+    if let Some(ring) = ring {
+        target.get_or_insert_with(|| (*cs.base).clone()).vn_outline = Some(ring);
+    }
+    target
+}
+
+pub(crate) fn note_focus_outline(id: u32) {
+    if read_tree(|t| {
+        t.node(id)
+            .and_then(|n| n.computed.as_ref())
+            .is_some_and(transitions_focus_outline)
+    }) {
+        retarget_state(id, std::time::Instant::now());
+    }
+}
+
 fn retarget_state(id: u32, now: std::time::Instant) {
     if !read_tree(|t| t.animation_attached(id)) {
         return;
@@ -2871,10 +2965,10 @@ fn retarget_state(id: u32, now: std::time::Instant) {
     let Some(cs) = read_tree(|t| t.node(id).and_then(|n| n.computed.clone())) else {
         return;
     };
-    if !cs.hover_transitions() {
+    if !cs.hover_transitions() && !transitions_focus_outline(&cs) {
         return;
     }
-    let target = fold_hover_target(id, &cs);
+    let target = state_target(id, &cs, read_tree(|t| focused_outline(t, id, &cs)));
     ANIMATOR.with(|a| a.borrow_mut().on_state(id, &cs, target.as_ref(), now));
 }
 

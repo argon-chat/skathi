@@ -49,7 +49,7 @@ float decoration_coverage(uint style, float2 pos, float width, float t) {
         return saturate(0.5 + 0.5 * dash - abs(x - pitch * floor(x / pitch + 0.5)));
     }
     if (style == 3u) {
-        return dot_coverage(pos.x, pos.y, width, t, 0.0, 0.0);
+        return pattern_coverage(pos.x, pos.y, width, t, 0.0, 0.0, false);
     }
     return saturate(0.5 + abs(pos.y - 1.5 * t) - 0.5 * t);
 }

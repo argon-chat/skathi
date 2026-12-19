@@ -2,7 +2,7 @@
 export function reportException(error: unknown): void {
   const report = (globalThis as { reportError?: (error: unknown) => void }).reportError;
   if (typeof report === "function") return report(error);
-  queueMicrotask(() => {
+  (globalThis.queueMicrotask ?? queueMicrotask)(() => {
     throw error;
   });
 }

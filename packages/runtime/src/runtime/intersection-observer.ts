@@ -1,3 +1,4 @@
+import { reportException } from "./report-exception";
 import type { MirrorElement, MirrorNode, MirrorRect } from "./types";
 import { layoutObserved } from "./layout-steps";
 import { boundsOf, paintedRectOf, viewportRect } from "./dom-members";
@@ -65,9 +66,7 @@ function notifyIntersectionObservers(): void {
     try {
       ob._callback.call(ob, records, ob);
     } catch (e) {
-      (globalThis.queueMicrotask ?? queueMicrotask)(() => {
-        throw e;
-      });
+      reportException(e);
     }
   }
 }

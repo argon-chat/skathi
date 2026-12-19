@@ -161,6 +161,7 @@ pub struct Extras {
     /// starting its own (`inline-block` and `inline-flex` start their own).
     pub inline_flow: Option<bool>,
     pub appearance_none: Option<bool>,
+    pub appearance_textfield: Option<bool>,
     pub field_sizing: Option<crate::LayoutValue<crate::FieldSizing>>,
     pub text_box_trim: Option<crate::LayoutValue<crate::TextBoxTrim>>,
     pub text_box_edge: Option<crate::LayoutValue<crate::TextBoxEdge>>,
@@ -194,9 +195,9 @@ pub struct Extras {
     pub background_repeat: Option<Rc<Vec<(bool, bool)>>>,
     pub list_marker: Option<ListMarker>,
     pub list_marker_inside: Option<bool>,
-    /// The web fonts this element's `font-family` asks for that are not loaded yet: the families of
-    /// the list, up to the one used, that [`set_web_font_families`] named, in order.
-    pub web_font: Option<Rc<[String]>>,
+    pub font_family_css: Option<Rc<str>>,
+    /// The fallback list through the last family with a face waiting to load.
+    pub web_font: Option<Rc<[FontCandidate]>>,
     pub underline_offset: Option<f32>,
     pub vertical_align: Option<VerticalAlign>,
     pub decoration: DecorationPatch,
@@ -798,6 +799,7 @@ impl Extras {
         }
         if other.appearance_none.is_some() {
             self.appearance_none = other.appearance_none;
+            self.appearance_textfield = other.appearance_textfield;
         }
         self.field_sizing = other.field_sizing.or(self.field_sizing);
         self.text_box_trim = other.text_box_trim.or(self.text_box_trim);
@@ -916,6 +918,9 @@ impl Extras {
         }
         if other.list_marker_inside.is_some() {
             self.list_marker_inside = other.list_marker_inside;
+        }
+        if other.font_family_css.is_some() {
+            self.font_family_css = other.font_family_css.clone();
         }
         if other.web_font.is_some() {
             self.web_font = other.web_font.clone();
@@ -2579,7 +2584,7 @@ thread_local! {
     static CALC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FONT_SOURCE: std::cell::RefCell<Option<Box<dyn Fn() -> Vec<String>>>> =
         const { std::cell::RefCell::new(None) };
-    static INSTALLED_FONTS: std::cell::RefCell<Option<Rc<std::collections::HashSet<String>>>> =
+    static INSTALLED_FONTS: std::cell::RefCell<Option<Rc<std::collections::HashMap<String,String>>>> =
         const { std::cell::RefCell::new(None) };
     static FONT_MISSES: std::cell::RefCell<Vec<(String, Option<String>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -2592,7 +2597,13 @@ pub fn set_web_font_families(families: impl IntoIterator<Item = String>) {
     WEB_FONTS.with(|w| *w.borrow_mut() = set);
 }
 
-fn waiting_web_font(families: &[CssFontFamily]) -> Option<Rc<[String]>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FontCandidate {
+    Installed(String),
+    Web(String),
+}
+
+fn waiting_web_font(families: &[CssFontFamily]) -> Option<Rc<[FontCandidate]>> {
     use lightningcss::traits::ToCss;
     WEB_FONTS.with(|w| {
         let w = w.borrow();
@@ -2600,21 +2611,28 @@ fn waiting_web_font(families: &[CssFontFamily]) -> Option<Rc<[String]>> {
             return None;
         }
         let mut out = Vec::new();
+        let mut last_web = 0;
         for f in families {
-            let CssFontFamily::FamilyName(name) = f else {
-                break;
+            let installed = match f {
+                CssFontFamily::FamilyName(name) => {
+                    let Ok(css) = name.to_css_string(Default::default()) else {
+                        continue;
+                    };
+                    let clean = css.trim_matches('"');
+                    if w.contains(&clean.to_lowercase()) {
+                        out.push(FontCandidate::Web(clean.to_string()));
+                        last_web = out.len();
+                        continue;
+                    }
+                    installed_family(clean)
+                }
+                CssFontFamily::Generic(generic) => generic_family(generic),
             };
-            let Ok(css) = name.to_css_string(Default::default()) else {
-                continue;
-            };
-            let clean = css.trim_matches('"');
-            if w.contains(&clean.to_lowercase()) {
-                out.push(clean.to_string());
-            }
-            if font_installed(clean) != Some(false) {
-                break;
+            if let Some(name) = installed {
+                out.push(FontCandidate::Installed(name));
             }
         }
+        out.truncate(last_web);
         Some(Rc::from(out))
     })
 }
@@ -2626,14 +2644,24 @@ pub fn set_font_source(source: impl Fn() -> Vec<String> + 'static) {
     INSTALLED_FONTS.with(|c| *c.borrow_mut() = None);
 }
 
-fn font_installed(name: &str) -> Option<bool> {
+fn installed_family(name: &str) -> Option<String> {
     let set = INSTALLED_FONTS.with(|c| c.borrow().clone()).or_else(|| {
         let names = FONT_SOURCE.with(|s| s.borrow().as_ref().map(|f| f()))?;
-        let set = Rc::new(names.into_iter().collect::<std::collections::HashSet<_>>());
+        let set = Rc::new(
+            names
+                .into_iter()
+                .map(|name| (name.to_lowercase(), name))
+                .collect::<std::collections::HashMap<_, _>>(),
+        );
         INSTALLED_FONTS.with(|c| *c.borrow_mut() = Some(set.clone()));
         Some(set)
     })?;
-    Some(set.contains(name))
+    set.get(&name.to_lowercase()).cloned()
+}
+
+fn font_installed(name: &str) -> Option<bool> {
+    let found = installed_family(name).is_some();
+    INSTALLED_FONTS.with(|c| c.borrow().as_ref().map(|_| found))
 }
 
 pub fn take_font_misses() -> Vec<(String, Option<String>)> {
@@ -2649,15 +2677,14 @@ fn note_font_miss(asked: String, used: Option<String>) {
     });
 }
 
-/// Maps a generic to a family. The `ui-*` four are Safari-only (Chrome skips them, so do we);
-/// `emoji` / `math` / `fangsong` are never a list's primary font.
 fn generic_family(g: &lightningcss::properties::font::GenericFontFamily) -> Option<String> {
     use lightningcss::properties::font::GenericFontFamily as G;
     let candidates: &[&str] = match g {
-        G::SystemUI => return Some(".SystemUIFont".into()),
+        G::SystemUI | G::UISansSerif => return Some(".SystemUIFont".into()),
         G::SansSerif => &["Arial", "Helvetica", "Liberation Sans"],
         G::Serif => &["Times New Roman", "Times", "Liberation Serif"],
-        G::Monospace => &[
+        G::Emoji => &["Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji"],
+        G::Monospace | G::UIMonospace => &[
             "Consolas",
             "Menlo",
             "DejaVu Sans Mono",
@@ -2746,9 +2773,11 @@ fn composed_font_stack(families: &[CssFontFamily]) -> Option<(String, gpui::Font
             .iter()
             .find(|(c, _)| c.eq_ignore_ascii_case(&name))
             .map(|c| c.1);
-        if latin.is_none() && !generic && font_installed(&name) == Some(false) {
-            continue;
-        }
+        let name = match installed_family(&name) {
+            Some(installed) => installed,
+            None if latin.is_none() && !generic && font_installed(&name) == Some(false) => continue,
+            None => name,
+        };
         if !stack.iter().any(|(s, _)| s.eq_ignore_ascii_case(&name)) {
             stack.push((name, latin));
         }
@@ -6346,9 +6375,9 @@ fn apply_with_interpolation(
                     P::Length(DimensionPercentage::Percentage(p)) => {
                         Some(TransformLength::Fraction(p.0))
                     }
-                    P::Length(DimensionPercentage::Calc(_)) => {
-                        calc_dropped();
-                        None
+                    P::Length(DimensionPercentage::Calc(c)) => {
+                        let (fraction, pixels) = calc_linear(c)?;
+                        Some(TransformLength::Calc { fraction, pixels })
                     }
                     P::Side { side, offset: None } => keyword(side).map(TransformLength::Fraction),
                     P::Side { .. } => None,
@@ -7260,6 +7289,22 @@ fn apply_with_interpolation(
         }
         FontFamily(families) if css_wide_family(families).is_some() => {}
         FontFamily(families) => {
+            use lightningcss::traits::ToCss;
+            x.font_family_css = Some(
+                families
+                    .iter()
+                    .filter_map(|f| f.to_css_string(Default::default()).ok())
+                    .map(|name| {
+                        if name.contains(' ') && !name.starts_with('"') {
+                            format!("\"{name}\"")
+                        } else {
+                            name
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                    .into(),
+            );
             x.web_font = waiting_web_font(families);
             if let Some(family) = first_available_family(families) {
                 r.text.font_family = Some(gpui::SharedString::from(family));
@@ -8295,7 +8340,9 @@ fn apply_with_interpolation(
             });
         }
         Appearance(a, _) => {
-            x.appearance_none = Some(matches!(a, lightningcss::properties::ui::Appearance::None))
+            use lightningcss::properties::ui::Appearance as A;
+            x.appearance_none = Some(matches!(a, A::None));
+            x.appearance_textfield = Some(matches!(a, A::Textfield));
         }
         TabSize(v, _) => {
             use lightningcss::values::length::LengthOrNumber;
@@ -9077,6 +9124,12 @@ pub fn translate_css(spec: TransformSpec) -> String {
     let length = |value| match value {
         TransformLength::Pixels(value) => format!("{value}px"),
         TransformLength::Fraction(value) => format!("{}%", value * 100.0),
+        TransformLength::Calc { fraction, pixels } => format!(
+            "calc({}% {} {}px)",
+            fraction * 100.,
+            if pixels < 0. { "-" } else { "+" },
+            pixels.abs()
+        ),
     };
     format!("{} {}", length(spec.translate.0), length(spec.translate.1))
 }
@@ -9105,6 +9158,12 @@ pub fn transform_css(spec: TransformSpec) -> String {
     let len = |value: TransformLength| match value {
         TransformLength::Pixels(value) => format!("{value}px"),
         TransformLength::Fraction(value) => format!("{}%", value * 100.0),
+        TransformLength::Calc { fraction, pixels } => format!(
+            "calc({}% {} {}px)",
+            fraction * 100.,
+            if pixels < 0. { "-" } else { "+" },
+            pixels.abs()
+        ),
     };
     if let Some([[px, width, cross_x], [py, cross_y, height]]) = spec.translation_basis {
         if px != 0.0 || py != 0.0 {
@@ -10974,6 +11033,23 @@ mod tests {
     }
 
     #[test]
+    fn listed_families_use_installed_spelling_and_keep_glyph_fallbacks() {
+        set_font_source(|| {
+            vec![
+                "Segoe UI".into(),
+                "Consolas".into(),
+                "Segoe UI Emoji".into(),
+            ]
+        });
+        let style = clean("font-family: Missing, 'seGOE ui', ui-monospace, emoji");
+        assert_eq!(style.text.font_family.as_deref(), Some("Segoe UI"));
+        assert_eq!(
+            style.text.font_fallbacks.unwrap().fallback_list(),
+            &["Consolas", "Segoe UI Emoji"]
+        );
+    }
+
+    #[test]
     fn font_family_takes_the_first_installed_family() {
         let family = |css: &str| clean(css).text.font_family.map(|f| f.to_string());
         assert_eq!(
@@ -11047,7 +11123,7 @@ mod tests {
         );
         assert_eq!(
             font("font-family: \"SK PUA\", Nowhere, mix, sans-serif"),
-            some("SK PUA", "mix|Arial")
+            some("SK PUA", "Mix|Arial")
         );
         assert_eq!(
             font("font-family: Nowhere, \"SK PUA\", Mix"),
@@ -11064,7 +11140,17 @@ mod tests {
 
     #[test]
     fn waiting_web_fonts_are_recorded_for_the_host() {
-        let web = |css: &str| extras(css).0.web_font.map(|f| f.join("|"));
+        let web = |css: &str| {
+            extras(css).0.web_font.map(|f| {
+                f.iter()
+                    .map(|candidate| match candidate {
+                        FontCandidate::Web(name) => name.clone(),
+                        FontCandidate::Installed(name) => format!("[{name}]"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+        };
         set_font_source(|| vec!["Arial".into(), "SK Half".into()]);
         assert_eq!(web("font-family: \"SK Web\", Arial"), None);
 
@@ -11092,14 +11178,17 @@ mod tests {
             web("font-family: \"SK PUA\", \"SK Web\", serif").as_deref(),
             Some("SK PUA|SK Web")
         );
-        assert_eq!(web("font-family: Arial, \"SK Web\"").as_deref(), Some(""));
+        assert_eq!(
+            web("font-family: Arial, \"SK Web\"").as_deref(),
+            Some("[Arial]|SK Web")
+        );
         assert_eq!(
             web("font-family: sans-serif, \"SK Web\"").as_deref(),
-            Some("")
+            Some("[Arial]|SK Web")
         );
         assert_eq!(
             web("font-family: \"SK Half\", \"SK Web\"").as_deref(),
-            Some("SK Half")
+            Some("SK Half|SK Web")
         );
         assert_eq!(web("color: red"), None);
         set_web_font_families(Vec::new());

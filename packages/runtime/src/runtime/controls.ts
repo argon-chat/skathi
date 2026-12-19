@@ -26,6 +26,9 @@ export function isToggleInput(n: unknown): boolean {
 export function isRangeInput(el: MirrorElement): boolean {
   return el.kind === 1 && el.tag === "input" && String(el.attrs?.type ?? "").toLowerCase() === "range";
 }
+export function isNumberInput(el: MirrorElement): boolean {
+  return el.tag === "input" && String(el.attrs.type ?? "").toLowerCase() === "number";
+}
 function rangeNumber(value: unknown): number | undefined {
   const s = String(value ?? "");
   if (!/^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(s)) return undefined;
@@ -67,13 +70,16 @@ const VALUE_TAGS = new Set(["input", "textarea", "select"]);
 /** `el.value = v` on a form control: updates mirror and host on EVERY assignment (the host's write counter re-forces a field the user typed over); fires no `input` / `change`. */
 export function writeControlValue(el: MirrorElement, v: unknown, dirty = true): void {
   if (dirty && isRangeInput(el)) el._rangeDirty = true;
-  const s = isRangeInput(el)
-    ? rangeValue(el, v)
-    : isColorInput(el)
-      ? colorValue(el, v)
-      : v == null && el.tag !== "select"
-        ? ""
-        : String(v);
+  const s =
+    isNumberInput(el) && rangeNumber(v) === undefined
+      ? ""
+      : isRangeInput(el)
+        ? rangeValue(el, v)
+        : isColorInput(el)
+          ? colorValue(el, v)
+          : v == null && el.tag !== "select"
+            ? ""
+            : String(v);
   el._value = s;
   __sk_set_prop(el.__skId, I("value"), s);
 }
@@ -89,6 +95,7 @@ defineDomGet(
     if (isSelectEl(this)) return selectValue(this);
     if (isOptionEl(this)) return optionValue(this);
     if (isToggleInput(this)) return this.attrs.value ?? "on";
+    if (isNumberInput(this) && rangeNumber(this._value) === undefined) return "";
     if (isRangeInput(this)) return rangeValue(this, this._value);
     if (isColorInput(this)) return colorValue(this, this._value);
     return this._value;
@@ -123,6 +130,13 @@ defineDomGet(
   } as (value: never) => void,
 );
 function stepRange(el: MirrorElement, count: unknown, direction: number): void {
+  if (isNumberInput(el)) {
+    const value = __sk_number_step(el.__skId, el._value, direction * toLong(count === undefined ? 1 : count));
+    if (value === undefined)
+      throw new DOMException("This input element does not support stepping.", "InvalidStateError");
+    writeControlValue(el, value);
+    return;
+  }
   if (!isRangeInput(el)) throw new DOMException("This input element does not support stepping.", "InvalidStateError");
   const { step } = rangeSpec(el);
   if (step === null) throw new DOMException("This input element does not support stepping.", "InvalidStateError");

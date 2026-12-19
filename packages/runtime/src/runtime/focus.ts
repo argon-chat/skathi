@@ -50,7 +50,18 @@ export function noteHostFocus(name: "focus" | "blur", target: MirrorElement): nu
 
 export const focusOvertaken = (change: number): boolean => focusChanges !== change;
 
+export function commitInput(target: MirrorElement): void {
+  if (
+    (target.tag === "input" || target.tag === "textarea") &&
+    typeof __sk_input_commit === "function" &&
+    __sk_input_commit(target.__skId)
+  ) {
+    propagate(target, "change", synthesize("change", 0, 0, 0, 0, undefined));
+  }
+}
+
 function fireFocusEvent(target: MirrorElement, name: string, related: MirrorElement | null): void {
+  if (name === "blur") commitInput(target);
   if (!hasListener(target, name)) return;
   propagate(target, name, withRelatedTarget(synthesize(name, 0, 0, 0, 0, undefined), related));
 }

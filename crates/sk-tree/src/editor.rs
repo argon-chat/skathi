@@ -338,10 +338,10 @@ pub(crate) fn build<V: 'static>(
     {
         let mut core = shared.core.borrow_mut();
         core.set_max_length(t.prop(id, "maxlength").and_then(|v| v.trim().parse().ok()));
-        crate::fonts::want_for_text(t, id, core.doc().text());
+        crate::fonts::want_for_text(t, id, core.doc().text(), cx.text_system());
     }
     if let Some(p) = t.prop(id, "placeholder") {
-        crate::fonts::want_for_text(t, id, p);
+        crate::fonts::want_for_text(t, id, p, cx.text_system());
     }
 
     let rem = window.rem_size();

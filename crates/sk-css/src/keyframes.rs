@@ -15,6 +15,7 @@ pub struct Keyframe {
     pub offset: f32,
     pub easing: Option<Easing>,
     pub style: Rc<StyleRefinement>,
+    pub outline: crate::mapper::OutlinePatch,
     /// `var()`-composed declarations: the block is document-scoped but custom properties are per
     /// element, so they are substituted by `Engine::keyframes_for` when a run starts.
     pub dynamic: Option<Rc<crate::mapper::Decls>>,
@@ -863,6 +864,7 @@ mod tests {
         let frames = Keyframes {
             steps: vec![
                 Keyframe {
+                    outline: Default::default(),
                     offset: 0.0,
                     easing: None,
                     style: Rc::new(zero),
@@ -870,6 +872,7 @@ mod tests {
                     custom: None,
                 },
                 Keyframe {
+                    outline: Default::default(),
                     offset: 0.5,
                     easing: None,
                     style: Rc::new(mid),
@@ -877,6 +880,7 @@ mod tests {
                     custom: None,
                 },
                 Keyframe {
+                    outline: Default::default(),
                     offset: 1.0,
                     easing: None,
                     style: Rc::new(one),

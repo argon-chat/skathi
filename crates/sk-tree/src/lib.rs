@@ -275,6 +275,7 @@ host_fn!(fn sk_set_prop(g, args) {
             && t.node(id).is_some_and(|n| t.name(n.tag) == "details");
         let was_open = details && t.prop(id, "open").is_some();
         if t.name(key) == "value" {
+            text_control::assigned(t, id, value.as_deref());
             validation::assigned(t, id);
         }
         t.set_prop(id, key, value);
@@ -391,6 +392,28 @@ host_fn!(fn sk_perf_visible(_g, args) {
     ret_string(&out)
 });
 
+host_fn!(fn sk_number_step(g, args) {
+    let field = tree::read_tree(|t| text_control::number_field(t, arg_id(args.arg(0))));
+    let value = unsafe { read_string(g, args.arg(1).0) }.unwrap_or_default();
+    let count = args.arg(2).as_number().unwrap_or(1.) as i32;
+    match field.step(&value, count) {
+        Some(next) => ret_string(&next),
+        None => Value::undefined().0,
+    }
+});
+
+host_fn!(fn sk_resize_box(_g, args) {
+    let values = dom::resize_box(arg_id(args.arg(0)), args.arg(1).as_number().unwrap_or(1.) as f32);
+    JsRuntime::with(|rt| {
+        let ctx = rt.ctx();
+        let array = ctx.array(values.len() as u32).ok()?;
+        for (index, value) in values.into_iter().enumerate() {
+            ctx.set_index(array, index as u32, Value::double(f64::from(value))).ok()?;
+        }
+        Some(array)
+    }).unwrap_or_else(Value::undefined).0
+});
+
 host_fn!(fn sk_bounds(_g, args) {
     let id = arg_id(args.arg(0));
     perf::note_read(perf::Read::Layout);
@@ -437,6 +460,10 @@ host_fn!(fn sk_focus(_g, args) {
         "pending".to_string()
     });
     ret_string(&out)
+});
+
+host_fn!(fn sk_input_commit(_g, args) {
+    Value::boolean(text_control::take_change(arg_id(args.arg(0)))).0
 });
 
 host_fn!(fn sk_input_select(_g, args) {
@@ -566,10 +593,13 @@ pub fn install(rt: &JsRuntime) {
         ),
         ("__sk_set_dispatcher", 1, sk_set_dispatcher as *const _),
         ("__sk_query", 3, sk_query as *const _),
+        ("__sk_number_step", 3, sk_number_step as *const _),
+        ("__sk_resize_box", 2, sk_resize_box as *const _),
         ("__sk_bounds", 1, sk_bounds as *const _),
         ("__sk_perf_frame", 0, sk_perf_frame as *const _),
         ("__sk_perf_visible", 1, sk_perf_visible as *const _),
         ("__sk_focus", 2, sk_focus as *const _),
+        ("__sk_input_commit", 1, sk_input_commit as *const _),
         ("__sk_input_select", 1, sk_input_select as *const _),
         ("__sk_color_picker", 1, sk_color_picker as *const _),
         ("__sk_color_value", 4, sk_color_value as *const _),
