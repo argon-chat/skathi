@@ -3258,21 +3258,59 @@ sqlite.each(LEVELS)(
       const root=${JSON.stringify(root.replaceAll("\\", "/"))};
       const isolate=await create({modules:["skathi:sqlite"],fs:{write:[root+"/allowed"]}});
       try{
-        isolate.define("db",\`import {Database} from 'skathi:sqlite';
-          export function go(root){
+        isolate.define("db",\`import {Database, SQL} from 'skathi:sqlite';
+          export async function go(root){
             const memory=new Database();
             const file=new Database(root+"/allowed/test.db");
             const denied=root+"/other.db";
             const err=f=>{try{f()}catch(e){return e.code||e.name}};
             const out=[memory.query("select 42 n").get().n,file.readonly,err(()=>new Database(denied)),
               err(()=>memory.run("attach ? as remote",denied)),err(()=>memory.run("vacuum into ?",denied)),err(()=>new Database("relative.db"))];
-            memory.close();file.close();return out;
+            memory.close();file.close();
+            const sql=new SQL(root+"/allowed/test.db");
+            const mem=new SQL();
+            const blocked=new SQL(denied);
+            out.push((await mem.unsafe("select 43 n"))[0].n);
+            try{await blocked.unsafe("select 1")}catch(e){out.push(e.code)}
+            try{await mem.unsafe("attach ? as remote",[denied])}catch(e){out.push(e.code)}
+            await blocked.close();await mem.close();
+            await sql.unsafe("create table t(x)");
+            await sql.unsafe("begin immediate");
+            await sql.unsafe("insert into t values(1)");
+            sql.unsafe("with recursive c(x) as (values(0) union all select x+1 from c) select sum(x) from c").execute();
+            sql.unsafe("insert into t values(2)").execute();
+            return out;
           }\`);
-        return await (await isolate.import("db")).call("go",root);
+        const result=await (await isolate.import("db")).call("go",root);
+        await isolate.terminate();
+        const reader=await create({modules:["skathi:sqlite"],fs:{write:[root+"/allowed"]}});
+        try{
+          reader.define("check",\`import {SQL} from 'skathi:sqlite';
+            export async function check(path){
+              const sql=new SQL(path);
+              await sql.unsafe("insert into t values(3)");
+              const count=(await sql.unsafe("select count(*) n from t"))[0].n;
+              await sql.close();
+              return count;
+            }\`);
+          result.push(await (await reader.import("check")).call("check",root+"/allowed/test.db"));
+          return result;
+        }finally{await reader.terminate()}
       }finally{await isolate.terminate()}
     `,
       );
-      expect(result).toEqual([42, false, "EFORBIDDEN", "SQLITE_PERM", "SQLITE_PERM", "TypeError"]);
+      expect(result).toEqual([
+        42,
+        false,
+        "EFORBIDDEN",
+        "SQLITE_PERM",
+        "SQLITE_PERM",
+        "TypeError",
+        43,
+        "EFORBIDDEN",
+        "SQLITE_PERM",
+        1,
+      ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

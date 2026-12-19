@@ -379,3 +379,806 @@ fn start(g: G, args: &HostArgs) -> Js<u64> {
         Ok(promise)
     }
 }
+
+use database::Config;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, Weak as WeakArc,
+};
+
+thread_local! {
+    static STRANDS: RefCell<HashMap<ContextId,Vec<WeakArc<Strand>>>>=RefCell::default();
+}
+
+pub(super) fn forget(id: ContextId) {
+    for strand in STRANDS
+        .with_borrow_mut(|m| m.remove(&id))
+        .unwrap_or_default()
+    {
+        if let Some(strand) = strand.upgrade() {
+            strand.stop(true);
+        }
+    }
+}
+
+pub(super) struct Statement {
+    pub text: String,
+    pub script: bool,
+    pub bindings: Vec<Value>,
+}
+#[derive(Default, Debug)]
+pub(super) struct Batch {
+    pub names: Vec<String>,
+    pub values: Vec<Value>,
+    pub command: String,
+    pub affected: i64,
+    pub rowid: Option<i64>,
+    pub more: bool,
+}
+
+pub(super) enum Op {
+    Run(Statement, Option<usize>),
+    Next(usize),
+    Release,
+    Begin(&'static str),
+    End(bool),
+}
+#[derive(Debug)]
+pub(super) enum Failure {
+    Open(sql::Error),
+    Sql(sql::Error),
+    Invalid(&'static str),
+}
+impl From<sql::Error> for Failure {
+    fn from(e: sql::Error) -> Self {
+        Self::Sql(e)
+    }
+}
+fn interrupted() -> Failure {
+    sql::Error::new(9, "SQLite query interrupted").into()
+}
+type Outcome = Result<Batch, Failure>;
+type Answer = Box<dyn FnOnce(Outcome) + Send>;
+struct Request {
+    id: u64,
+    frame: u64,
+    op: Op,
+    answer: Answer,
+    pin_deadline: Option<Instant>,
+    retry: Option<Retry>,
+    offset: usize,
+}
+struct Retry {
+    at: Instant,
+    deadline: Instant,
+    error: Failure,
+}
+const LOCK_SLICE: Duration = Duration::from_millis(8);
+const RETRY_DELAY: Duration = Duration::from_millis(4);
+impl Failure {
+    fn busy(&self) -> bool {
+        matches!(self, Self::Open(e)|Self::Sql(e) if e.primary==5)
+    }
+}
+
+#[derive(Default)]
+struct Queue {
+    pending: VecDeque<Request>,
+    frames: Vec<u64>,
+    callbacks: HashMap<u64, tasks::Done>,
+    cursor: Option<u64>,
+    running: Option<u64>,
+    session: Option<Session>,
+    interrupt: Option<sql::Interrupt>,
+    closing: bool,
+    closed: bool,
+    forced: bool,
+    gone: bool,
+    waiters: Vec<tasks::Done>,
+}
+pub(super) struct Strand {
+    owner: ContextId,
+    global: usize,
+    isolate: support::workers::Scope,
+    config: Config,
+    memory: Option<u64>,
+    time: Option<Duration>,
+    ended: Arc<dyn Fn() -> bool + Send + Sync>,
+    cancel: Arc<AtomicBool>,
+    queue: Mutex<Queue>,
+}
+impl Strand {
+    pub fn new(g: G, config: Config) -> Arc<Self> {
+        let owner = tasks::owner(g);
+        let strand = Arc::new(Self {
+            owner,
+            global: g as usize,
+            isolate: crate::permissions::of(owner),
+            config,
+            memory: guard::memory(g),
+            time: guard::task_time(g),
+            ended: Arc::new(guard::ended(owner)),
+            cancel: Arc::default(),
+            queue: Mutex::default(),
+        });
+        STRANDS.with_borrow_mut(|m| {
+            let list = m.entry(owner).or_default();
+            list.retain(|s| s.strong_count() > 0);
+            list.push(Arc::downgrade(&strand));
+        });
+        strand
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn deliver(&self, request: Request, result: Outcome) {
+        tasks::finish(self.owner, Box::new(move || (request.answer)(result)))
+    }
+    pub fn submit(
+        self: &Arc<Self>,
+        id: u64,
+        frame: u64,
+        op: Op,
+        answer: impl FnOnce(Outcome) + Send + 'static,
+    ) {
+        let request = Request {
+            id,
+            frame,
+            op,
+            answer: Box::new(answer),
+            pin_deadline: None,
+            retry: None,
+            offset: 0,
+        };
+        let mut q = self.lock();
+        if q.gone {
+            return;
+        }
+        if q.forced
+            || q.closed
+            || q.running == Some(0)
+            || (q.closing && frame == 0 && !matches!(request.op, Op::Release))
+        {
+            drop(q);
+            self.deliver(
+                request,
+                Err(Failure::Invalid("The SQL connection is closed")),
+            );
+            return;
+        }
+        if frame != 0 && !q.frames.contains(&frame) {
+            drop(q);
+            self.deliver(
+                request,
+                Err(Failure::Invalid("The SQLite transaction has ended")),
+            );
+            return;
+        }
+        let ready = q.running.is_none()
+            || q.frames.last().copied().unwrap_or(0) != frame
+            || q.cursor.is_some_and(|c| c != id);
+        q.pending.push_back(request);
+        drop(q);
+        if ready {
+            self.drive()
+        }
+    }
+    pub fn cancel(self: &Arc<Self>, id: u64) {
+        let mut q = self.lock();
+        if q.running == Some(id) {
+            self.interrupt(&q);
+        }
+        let mut removed = Vec::new();
+        while let Some(i) = q
+            .pending
+            .iter()
+            .position(|r| r.id == id && !matches!(r.op, Op::Release))
+        {
+            removed.push(q.pending.remove(i).unwrap())
+        }
+        let release = q.cursor == Some(id);
+        drop(q);
+        for request in removed {
+            self.deliver(request, Err(interrupted()))
+        }
+        if release {
+            self.submit(id, 0, Op::Release, |_| {})
+        } else {
+            self.drive()
+        }
+    }
+    fn interrupt(&self, q: &Queue) {
+        self.cancel.store(true, Ordering::Release);
+        if let Some(handle) = &q.interrupt {
+            handle.interrupt()
+        }
+    }
+    fn alarm(self: &Arc<Self>, delay: Duration, close: bool) {
+        let weak = Arc::downgrade(self);
+        redjs::web::schedule_for(
+            self.global as G,
+            self.owner,
+            delay.as_secs_f64() * 1000.,
+            Box::new(move |_| {
+                if let Some(s) = weak.upgrade() {
+                    if close {
+                        s.stop(false)
+                    } else {
+                        s.drive()
+                    }
+                }
+            }),
+        );
+    }
+    #[cfg(test)]
+    pub fn waiting_on_lock(&self) -> bool {
+        self.lock()
+            .pending
+            .front()
+            .is_some_and(|r| r.retry.is_some())
+    }
+    pub fn in_callback(&self) -> bool {
+        !self.lock().callbacks.is_empty()
+    }
+    pub fn close(self: &Arc<Self>, timeout: Option<Duration>, answer: Option<tasks::Done>) {
+        let mut q = self.lock();
+        if q.closed {
+            drop(q);
+            if let Some(answer) = answer {
+                tasks::finish(self.owner, answer)
+            }
+            return;
+        }
+        q.closing = true;
+        if let Some(answer) = answer {
+            q.waiters.push(answer)
+        }
+        drop(q);
+        if let Some(delay) = timeout {
+            if delay.is_zero() {
+                return self.stop(false);
+            }
+            self.alarm(delay, true);
+        }
+        self.drive()
+    }
+    // A callback can be waiting on an unrelated promise when close times out.
+    pub fn enter_callback(&self, frame: u64, abort: tasks::Done) -> bool {
+        let mut q = self.lock();
+        if q.forced {
+            return false;
+        }
+        q.callbacks.insert(frame, abort);
+        true
+    }
+    pub fn leave_callback(&self, frame: u64) -> bool {
+        self.lock().callbacks.remove(&frame).is_some()
+    }
+    fn stop(self: &Arc<Self>, gone: bool) {
+        let mut q = self.lock();
+        if q.closed {
+            return;
+        }
+        q.gone |= gone;
+        q.closing = true;
+        q.forced = true;
+        self.interrupt(&q);
+        let pending = std::mem::take(&mut q.pending);
+        let callbacks = std::mem::take(&mut q.callbacks);
+        drop(q);
+        if !gone {
+            for abort in callbacks.into_values() {
+                tasks::finish(self.owner, abort)
+            }
+            for request in pending {
+                self.deliver(request, Err(interrupted()))
+            }
+        }
+        self.drive()
+    }
+
+    // Only the pinned scope can advance. Waiting on JS never occupies a pool worker.
+    fn drive(self: &Arc<Self>) {
+        let mut q = self.lock();
+        if q.closed {
+            return;
+        }
+        let current = q.frames.last().copied().unwrap_or(0);
+        let now = Instant::now();
+        let mut wake = None;
+        let mut i = 0;
+        while (current != 0 || q.cursor.is_some()) && i < q.pending.len() {
+            let frame = q.pending[i].frame;
+            let cursor = q.cursor.is_some_and(|id| id != q.pending[i].id);
+            if (cursor || frame != current) && !matches!(q.pending[i].op, Op::Release | Op::End(_))
+            {
+                let delay = Duration::from_millis(self.config.options.busy_timeout as u64);
+                let until = q.pending[i].pin_deadline.get_or_insert_with(|| {
+                    wake = Some(delay);
+                    now + delay
+                });
+                if *until <= now {
+                    let r = q.pending.remove(i).unwrap();
+                    self.deliver(
+                        r,
+                        Err(sql::Error::new(
+                            5,
+                            if cursor {
+                                "The connection is busy. Finish the cursor or call return() first"
+                            } else {
+                                "The connection is busy. Use tx inside the transaction callback"
+                            },
+                        )
+                        .into()),
+                    );
+                    continue;
+                }
+            } else {
+                q.pending[i].pin_deadline = None
+            }
+            i += 1;
+        }
+        if let Some(delay) = wake {
+            self.alarm(delay, false)
+        }
+        if q.running.is_some() {
+            return;
+        }
+        let next = if q.forced {
+            None
+        } else if let Some(id) = q.cursor {
+            let at = q.pending.iter().position(|r| r.id == id);
+            if at.is_none()
+                && (q.closing
+                    || q.pending
+                        .iter()
+                        .any(|r| r.frame == current && matches!(r.op, Op::End(_))))
+            {
+                q.pending.push_front(Request {
+                    id,
+                    frame: current,
+                    op: Op::Release,
+                    answer: Box::new(|_| {}),
+                    pin_deadline: None,
+                    retry: None,
+                    offset: 0,
+                });
+                Some(0)
+            } else {
+                at
+            }
+        } else {
+            q.pending
+                .iter()
+                .position(|r| r.frame == current || matches!(r.op, Op::Release))
+        };
+        if let Some(i) = next
+            && q.pending[i].retry.as_ref().is_some_and(|r| now < r.at)
+        {
+            return;
+        }
+        let request = next.and_then(|i| q.pending.remove(i));
+        if request.is_none() && !(q.forced || q.closing && current == 0) {
+            return;
+        }
+        q.running = Some(request.as_ref().map_or(0, |r| r.id));
+        self.cancel.store(false, Ordering::Release);
+        let session = q.session.take();
+        drop(q);
+        let strand = self.clone();
+        tasks::submitted();
+        POOL.submit_for(
+            &self.isolate,
+            Box::new(move |runs| strand.run(session, request, runs)),
+        );
+    }
+
+    fn run(self: Arc<Self>, mut session: Option<Session>, request: Option<Request>, runs: bool) {
+        let Some(mut request) = request else {
+            drop(session);
+            let mut q = self.lock();
+            q.closed = true;
+            q.running = None;
+            let waiters = std::mem::take(&mut q.waiters);
+            drop(q);
+            for answer in waiters {
+                tasks::finish(self.owner, answer)
+            }
+            return;
+        };
+        let retry = request.retry.take();
+        let mut deadline = retry.as_ref().map(|r| r.deadline);
+        let mut result = (|| {
+            if !runs || (self.ended)() || self.cancel.load(Ordering::Acquire) {
+                return Err(interrupted());
+            }
+            if let Some(retry) = retry
+                && Instant::now() >= retry.deadline
+            {
+                return Err(retry.error);
+            }
+            if session.is_none() {
+                let opened = Session::open(&self).map_err(Failure::Open)?;
+                self.lock().interrupt = Some(opened.db.interrupt_handle());
+                session = Some(opened)
+            }
+            let session = session.as_mut().unwrap();
+            let result = session.execute(&mut request, &self, deadline);
+            if result.as_ref().is_err_and(Failure::busy) {
+                deadline = session
+                    .clock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .deadline;
+            }
+            result
+        })();
+        if result.as_ref().is_err_and(Failure::busy) {
+            let now = Instant::now();
+            let until = deadline
+                .unwrap_or(now + Duration::from_millis(self.config.options.busy_timeout as u64));
+            let mut q = self.lock();
+            if self.cancel.load(Ordering::Acquire) || (self.ended)() {
+                result = Err(interrupted());
+            } else if now < until && !q.forced {
+                let delay = RETRY_DELAY.min(until - now);
+                request.retry = Some(Retry {
+                    at: now + delay,
+                    deadline: until,
+                    error: result.err().unwrap(),
+                });
+                q.pending.push_front(request);
+                q.session = session;
+                q.running = None;
+                drop(q);
+                self.alarm(delay, false);
+                return;
+            }
+        }
+        if matches!(request.op, Op::End(true))
+            && result.is_err()
+            && let Some(s) = session.as_ref()
+            && s.db.in_transaction()
+        {
+            let outer = self.lock().frames.len() == 1;
+            let _ = s.end(request.frame, outer, false);
+        }
+        let mut q = self.lock();
+        q.running = None;
+        if self.cancel.load(Ordering::Acquire)
+            && let Some(s) = session.as_mut()
+            && s.cursor.as_ref().is_some_and(|c| c.0 == request.id)
+        {
+            s.cursor = None;
+            result = Err(interrupted());
+        }
+        match request.op {
+            Op::Begin(_) if result.is_ok() => q.frames.push(request.id),
+            Op::End(_) => {
+                q.frames.pop();
+                let mut i = 0;
+                while i < q.pending.len() {
+                    if q.pending[i].frame == request.frame {
+                        let stale = q.pending.remove(i).unwrap();
+                        self.deliver(
+                            stale,
+                            Err(Failure::Invalid("The SQLite transaction has ended")),
+                        );
+                    } else {
+                        if q.frames.last().copied().unwrap_or(0) == q.pending[i].frame {
+                            q.pending[i].pin_deadline = None
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+        q.cursor = session
+            .as_ref()
+            .and_then(|s| s.cursor.as_ref().map(|c| c.0));
+        q.session = session;
+        if !q.gone {
+            self.deliver(request, result)
+        }
+        drop(q);
+        self.drive()
+    }
+}
+
+struct Clock {
+    started: Instant,
+    deadline: Option<Instant>,
+}
+struct Session {
+    db: Rc<Connection>,
+    cache: VecDeque<(String, sql::Statement)>,
+    cursor: Option<(u64, sql::Statement)>,
+    clock: Arc<Mutex<Clock>>,
+}
+// SAFETY: the Rc and every statement retaining it stay inside this private bundle.
+// The strand moves them together, with exclusive access on one worker at a time.
+unsafe impl Send for Session {}
+
+impl Session {
+    fn open(strand: &Strand) -> Result<Self, sql::Error> {
+        let Config {
+            scope,
+            path,
+            options,
+            ..
+        } = &strand.config;
+        // Open may read the schema before the busy handler can be installed.
+        let mut db = Connection::open(
+            scope,
+            path,
+            &sql::OpenOptions {
+                busy_timeout: 0,
+                ..options.clone()
+            },
+        )?;
+        let budget = strand
+            .memory
+            .map(|bytes| guard::bound(&mut db, bytes, path == ":memory:"))
+            .transpose()?;
+        let ended = strand.ended.clone();
+        let cancel = strand.cancel.clone();
+        let time = strand.time;
+        let clock = Arc::new(Mutex::new(Clock {
+            started: Instant::now(),
+            deadline: None,
+        }));
+        let wait = clock.clone();
+        let timeout = Duration::from_millis(options.busy_timeout as u64);
+        let stopped = {
+            let cancel = cancel.clone();
+            let ended = ended.clone();
+            move || cancel.load(Ordering::Acquire) || ended()
+        };
+        db.busy_handler(move |_| {
+            if stopped() {
+                return false;
+            }
+            let now = Instant::now();
+            let until = {
+                let mut watch = wait.lock().unwrap_or_else(|e| e.into_inner());
+                let slice = watch.started + LOCK_SLICE;
+                slice.min(*watch.deadline.get_or_insert(now + timeout))
+            };
+            if now >= until {
+                return false;
+            }
+            std::thread::sleep((until - now).min(Duration::from_millis(1)));
+            !stopped() && Instant::now() < until
+        })?;
+        let progress = clock.clone();
+        db.progress_handler(budget, move || {
+            cancel.load(Ordering::Acquire)
+                || ended()
+                || time.is_some_and(|t| {
+                    progress
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .started
+                        .elapsed()
+                        >= t
+                })
+        });
+        Ok(Self {
+            db: Rc::new(db),
+            cache: VecDeque::new(),
+            cursor: None,
+            clock,
+        })
+    }
+    fn end(&self, frame: u64, outer: bool, commit: bool) -> Result<(), sql::Error> {
+        let sql = match (outer, commit) {
+            (true, true) => "COMMIT".into(),
+            (true, false) => "ROLLBACK".into(),
+            (false, true) => format!("RELEASE sk_{frame}"),
+            (false, false) => format!("ROLLBACK TO sk_{frame}; RELEASE sk_{frame}"),
+        };
+        self.db.exec(&sql)
+    }
+    fn execute(
+        &mut self,
+        req: &mut Request,
+        strand: &Strand,
+        deadline: Option<Instant>,
+    ) -> Outcome {
+        *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = Clock {
+            started: Instant::now(),
+            deadline,
+        };
+        if strand.cancel.load(Ordering::Acquire) {
+            return Err(interrupted());
+        }
+        let frame = req.frame;
+        let id = req.id;
+        if frame != 0 && !self.db.in_transaction() && !matches!(req.op, Op::Release) {
+            return Err(Failure::Invalid("SQLite rolled back the transaction"));
+        }
+        match &req.op {
+            Op::Begin(mode) => {
+                self.db.exec(&if frame == 0 {
+                    format!("BEGIN {mode}")
+                } else {
+                    format!("SAVEPOINT sk_{id}")
+                })?;
+            }
+            Op::End(commit) => {
+                let outer = strand.lock().frames.len() == 1;
+                self.end(frame, outer, *commit)?;
+            }
+            Op::Release => {
+                if self.cursor.as_ref().is_some_and(|c| c.0 == id) {
+                    self.cursor = None
+                }
+            }
+            Op::Next(size) => {
+                if self.cursor.as_ref().is_some_and(|c| c.0 == id) {
+                    let (_, st) = self.cursor.take().unwrap();
+                    return self.read(id, st, Some(*size), strand, "");
+                }
+            }
+            Op::Run(spec, size) => loop {
+                let text = &spec.text[req.offset..];
+                let (st, tail) = match self.cache.iter().position(|(key, _)| key == text) {
+                    Some(i) => (self.cache.remove(i).unwrap().1, ""),
+                    None => self.db.prepare_next(text)?,
+                };
+                let rest = skip_separators(tail);
+                if !rest.is_empty() && !spec.script {
+                    return Err(Failure::Invalid("Supply one statement per query with bindings, or use begin for multiple queries"));
+                }
+                let n = st.params_count() as usize;
+                if strand.config.strict && n != spec.bindings.len() {
+                    return Err(Failure::Invalid(
+                        "Supply one SQLite binding for each parameter",
+                    ));
+                }
+                for (i, v) in spec.bindings.iter().take(n).enumerate() {
+                    st.bind(i as i32 + 1, v.as_ref())?
+                }
+                if rest.is_empty() {
+                    return self.read(id, st, *size, strand, text);
+                }
+                while st.step()? {
+                    if strand.cancel.load(Ordering::Acquire) || (strand.ended)() {
+                        return Err(interrupted());
+                    }
+                }
+                // A later lock conflict must not replay completed statements.
+                req.offset = spec.text.len() - rest.len();
+                if strand.cancel.load(Ordering::Acquire) || (strand.ended)() {
+                    return Err(interrupted());
+                }
+            },
+        }
+        Ok(Batch::default())
+    }
+    fn read(
+        &mut self,
+        id: u64,
+        st: sql::Statement,
+        size: Option<usize>,
+        strand: &Strand,
+        text: &str,
+    ) -> Outcome {
+        let mut batch = Batch::default();
+        let mut bytes = 0u64;
+        let mut rows = 0;
+        loop {
+            if strand.cancel.load(Ordering::Acquire) || (strand.ended)() {
+                return Err(interrupted());
+            }
+            if !st.step()? {
+                break;
+            }
+            let n = st.column_count();
+            if rows == 0 {
+                batch.names = (0..n).map(|i| st.column_name(i)).collect()
+            }
+            for i in 0..n {
+                let v = st.column(i);
+                bytes += std::mem::size_of::<Value>() as u64
+                    + match &v {
+                        Value::Text(s) => s.len() as u64,
+                        Value::Blob(b) => b.len() as u64,
+                        _ => 0,
+                    };
+                if strand.memory.is_some_and(|limit| bytes > limit / 4) {
+                    return Err(sql::Error::new(
+                        7,
+                        "The result exceeds the isolate memory limit. Use a smaller cursor batch",
+                    )
+                    .into());
+                }
+                batch.values.push(v);
+            }
+            rows += 1;
+            if Some(rows) == size {
+                batch.more = true;
+                self.cursor = Some((id, st));
+                return Ok(batch);
+            }
+        }
+        if size.is_none() {
+            batch.command = command(text);
+            if matches!(
+                batch.command.as_str(),
+                "INSERT" | "REPLACE" | "UPDATE" | "DELETE"
+            ) && !st.readonly()
+            {
+                let (changed, rowid) = self.db.changes();
+                batch.affected = changed;
+                if changed != 0 && matches!(batch.command.as_str(), "INSERT" | "REPLACE") {
+                    batch.rowid = Some(rowid)
+                }
+            }
+            if text.len() <= database::MAX_SQL {
+                st.clear();
+                if self.cache.len() == database::CACHE_SIZE {
+                    self.cache.pop_front();
+                }
+                self.cache.push_back((text.to_owned(), st));
+            }
+        }
+        Ok(batch)
+    }
+}
+
+fn skip_separators(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ';');
+        if let Some(comment) = text.strip_prefix("--") {
+            text = comment.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some(comment) = text.strip_prefix("/*") {
+            text = comment.split_once("*/").map_or("", |(_, tail)| tail);
+        } else {
+            return text;
+        }
+    }
+}
+
+// Skip comments, quoted identifiers and CTE bodies before classifying a statement.
+pub(super) fn command(text: &str) -> String {
+    let mut chars = text.chars().peekable();
+    let mut depth = 0;
+    let mut cte = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '-' if chars.next_if_eq(&'-').is_some() => {
+                chars.find(|c| *c == '\n');
+            }
+            '/' if chars.next_if_eq(&'*').is_some() => {
+                while chars.find(|c| *c == '*').is_some() && chars.next_if_eq(&'/').is_none() {}
+            }
+            '"' | '\'' | '`' | '[' => {
+                let end = if c == '[' { ']' } else { c };
+                chars.find(|c| *c == end);
+            }
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ if depth == 0 && c.is_ascii_alphabetic() => {
+                let mut word = c.to_ascii_uppercase().to_string();
+                while let Some(ch) = chars.next_if(|ch| ch.is_alphanumeric() || *ch == '_') {
+                    word.push(ch.to_ascii_uppercase())
+                }
+                if word == "WITH" {
+                    cte = true
+                } else if !cte
+                    || matches!(
+                        word.as_str(),
+                        "SELECT" | "INSERT" | "REPLACE" | "UPDATE" | "DELETE" | "VALUES"
+                    )
+                {
+                    return word;
+                }
+            }
+            _ => {}
+        }
+    }
+    String::new()
+}

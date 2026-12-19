@@ -329,7 +329,7 @@ std_fn!(fn source_pull(g, args) {
         Ok(UNDEF)
     });
     st.live.socket.read(reply);
-    tasks::socket_submitted();
+    tasks::submitted();
     Ok(promise)
 });
 
@@ -358,7 +358,7 @@ std_fn!(fn sink_write(g, args) {
             }
         });
         live.socket.write(data, reply);
-        tasks::socket_submitted();
+        tasks::submitted();
         Ok(promise)
     }))
 });

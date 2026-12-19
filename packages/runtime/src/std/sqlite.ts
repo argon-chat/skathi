@@ -46,8 +46,10 @@ export interface DatabaseOptions {
 export interface FunctionOptions {
   /** Any number of arguments, rather than `fn.length`. */
   varargs?: boolean;
-  /** Same inputs, same output: usable in indexes and generated columns. */
+  /** Same inputs always produce the same output. */
   deterministic?: boolean;
+  /** Safe for use by a database schema even with trusted_schema off. */
+  innocuous?: boolean;
   /** Not callable from views, triggers, CHECK constraints or generated columns. */
   directOnly?: boolean;
   /** INTEGER arguments as `bigint`. Default: the database's setting. */
@@ -206,13 +208,67 @@ export interface SQLiteError extends Error {
   readonly byteOffset: number;
 }
 
+export interface SQLOptions extends Omit<DatabaseOptions, "busyTimeout"> {
+  /** Milliseconds to wait for a lock on a SQLite thread. Defaults to 5000. */
+  busyTimeout?: number;
+}
+
+export interface Fragment {
+  readonly [Symbol.toStringTag]: "Fragment";
+}
+
+export interface Result<R> extends Array<R> {
+  readonly count: number;
+  readonly command: string;
+  readonly affectedRows: number;
+  readonly lastInsertRowid: number | bigint | null;
+}
+
+/** Starts when awaited or on `execute()`. */
+export interface Query<R> extends Promise<Result<R>> {
+  values(): Query<SQLValue[]>;
+  execute(): this;
+  /** Interrupts this query only. It rejects with SQLITE_INTERRUPT. */
+  cancel(): void;
+  /** Holds the connection until the last batch, iterator return or garbage collection. */
+  cursor(size: number): AsyncIterable<R[]>;
+}
+
+export interface SQLTemplate {
+  <R = Row>(strings: TemplateStringsArray, ...values: unknown[]): Query<R>;
+  /** An identifier, an IN list or columns and values for INSERT or UPDATE. */
+  (value: string | readonly Binding[] | Row | readonly Row[], ...columns: string[]): Fragment;
+  /** With bindings, run one statement. Without bindings, run all statements and return the last result. */
+  unsafe<R = Row>(sql: string, bindings?: Binding[]): Query<R>;
+}
+
+export interface TransactionSQL extends SQLTemplate {
+  savepoint<T>(fn: (sp: TransactionSQL) => Promise<T> | T): Promise<T>;
+}
+
+export interface SQL extends SQLTemplate, AsyncDisposable {
+  readonly filename: string;
+  /** Use `tx` inside the callback. Outer queries wait up to busyTimeout then reject with SQLITE_BUSY. */
+  begin<T>(fn: (tx: TransactionSQL) => Promise<T> | T): Promise<T>;
+  begin<T>(mode: TransactionMode, fn: (tx: TransactionSQL) => Promise<T> | T): Promise<T>;
+  /** Drains queued work for up to `timeout` seconds, then interrupts outstanding queries. */
+  close(options?: { timeout?: number }): Promise<void>;
+}
+
+export interface SQLConstructor {
+  new (filename?: string, options?: SQLOptions): SQL;
+  readonly prototype: SQL;
+}
+
 declare const __sk_std: {
   sqlite: {
+    SQL: SQLConstructor;
     Database: DatabaseConstructor;
     Statement: abstract new () => Statement;
     SQLiteError: abstract new () => SQLiteError;
   };
 };
+export const SQL: SQLConstructor = __sk_std.sqlite.SQL;
 export const Database: DatabaseConstructor = __sk_std.sqlite.Database;
 export const Statement: abstract new () => Statement = __sk_std.sqlite.Statement;
 export const SQLiteError: abstract new () => SQLiteError = __sk_std.sqlite.SQLiteError;

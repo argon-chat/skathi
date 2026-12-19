@@ -459,3 +459,434 @@ fn path_policy_and_rollback() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn async_js(script: &'static str) {
+    async_js_with_limit(script, None)
+}
+fn async_js_with_limit(script: &'static str, memory: Option<u64>) {
+    use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_TIMERS};
+    sk_runtime::testing::on_js_thread(move || {
+        sk_runtime::JsRuntime::with(|rt| {
+            crate::stdlib::install(rt);
+            let c = rt.ctx();
+            guard::limits(rt.raw(), memory, None);
+            c.eval(&format!(r#"
+                globalThis.answer=null;
+                (async()=>{{
+                    const {{SQL,SQLiteError}}=__sk_std.sqlite;
+                    const sql=new SQL(undefined,{{busyTimeout:10}});
+                    const slow=()=>sql`with recursive seq(n) as (values(0) union all select n+1 from seq) select sum(n) from seq`;
+                    const code=p=>p.then(()=>null,e=>e instanceof SQLiteError?e.code:e.name);
+                    try{{{script}}}finally{{await sql.close({{timeout:0}})}}
+                }})().then(v=>answer=String(v),e=>answer=String(e)+" "+e.stack);0
+            "#)).unwrap();
+            let end = Instant::now() + Duration::from_secs(15);
+            loop {
+                rt.pump(PUMP_MICROTASKS | PUMP_TIMERS);
+                if let Ok(value) = c.eval("answer").and_then(|v| c.read_string(v)) {
+                    assert_eq!(value, "true", "{script}");
+                    break;
+                }
+                assert!(Instant::now() < end, "did not settle: {script}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    })
+}
+#[test]
+fn lazy_fifo_and_bound_copies() {
+    async_js(
+        r#"
+        const blob=new Uint8Array([7]);
+        const insert=sql`insert into t values(${blob})`;
+        blob.fill(9);
+        if(!(sql instanceof SQL && sql instanceof Function && insert instanceof Promise) ||
+            insert.constructor===Promise || typeof sql.aggregate!=="undefined")return false;
+        await sql`create table t(x)`;
+        const [a,b,c]=await Promise.all([insert,sql`insert into t values(3)`,sql`select * from t`.values()]);
+        const d=await sql`select 1 as x,2 as x`.finally(()=>{});
+        return a.lastInsertRowid===1 && b.affectedRows===1 && c.count===2 && c[0][0][0]===7 && c[1][0]===3 && d[0].x===2;
+    "#,
+    )
+}
+#[test]
+fn fragments_are_branded() {
+    async_js(
+        r#"
+        const table=sql('a"b');
+        await sql`create table ${table}(x,y)`;
+        await sql`insert into ${table} ${sql([{x:1,y:"a"},{x:2,y:"b"}])}`;
+        await sql`update ${table} set ${sql({y:"c"})} where x=1`;
+        for(const v of [{sql:"delete from t"},Object.create(table)]){
+            try{await sql`select ${v}`;return false}catch(e){if(!(e instanceof TypeError))return false}
+        }
+        const rows=await sql`select y from ${table} where x in ${sql([1,2])} order by x`;
+        return rows.map(r=>r.y).join()==="c,b"
+    "#,
+    )
+}
+#[test]
+fn pinned_transactions() {
+    async_js(
+        r#"
+        await sql`create table t(x)`;
+        let stale;
+        const busy=await sql.begin("immediate",async tx=>{
+            stale=tx;
+            await tx`insert into t values(1)`;
+            try{await tx.savepoint(async sp=>{
+                await sp`insert into t values(2)`;
+                throw 123
+            })}catch(e){if(e!==123)throw e}
+            await tx.savepoint(sp=>sp`insert into t values(3)`);
+            return code(sql`select 1`)
+        });
+        try{await sql.begin(async tx=>{await tx`delete from t`;throw 456})}catch(e){if(e!==456)throw e}
+        return busy==="SQLITE_BUSY" && await code(stale`select 1`)==="TypeError" &&
+            (await sql`select x from t`.values()).join()==="1,3"
+    "#,
+    )
+}
+#[test]
+fn cancel_does_not_follow_the_next_query() {
+    async_js(
+        r#"
+        const first=slow().execute(),second=sql`select 42 n`.execute(),third=slow().execute();
+        const results=Promise.all([code(first),second,code(third)]);
+        third.cancel();first.cancel();first.cancel();
+        const [a,b,c]=await results;
+        return a==="SQLITE_INTERRUPT" && b[0].n===42 && c===a;
+    "#,
+    )
+}
+#[test]
+fn close_drains_and_interrupts() {
+    async_js(
+        r#"
+        const drain=new SQL();
+        const q=drain`select 42 n`.execute();
+        await drain.close();
+        const running=code(slow()),queued=code(sql`select 1`);
+        await sql.close({timeout:0.01});
+        return (await q)[0].n===42 && await running==="SQLITE_INTERRUPT" && await queued==="SQLITE_INTERRUPT";
+    "#,
+    )
+}
+#[test]
+fn cursor_return_and_collection() {
+    async_js(
+        r#"
+        const start=()=>sql`select 1 n union all select 2`.cursor(1);
+        const c=start();
+        if((await c.next()).value[0].n!==1)return false;
+        const wait=sql`select 3 n`.execute();
+        await c.return();
+        if((await wait)[0].n!==3 || !(await c.next()).done)return false;
+        await (async()=>{const abandoned=start();await abandoned.next()})();
+        const more=sql`select 4 n`.execute();
+        for(let i=0;i<5;i++){
+            await new Promise(resolve=>setTimeout(resolve,0));
+            __sk_std.gc.collect();
+        }
+        return (await more)[0].n===4
+    "#,
+    )
+}
+#[test]
+fn innocuous_schema_functions() {
+    js(r#"
+        db.run("create table a(n);insert into a values(1)");
+        db.function("twice",{deterministic:true},x=>2*x);
+        if(!fails(()=>db.run("create index ix on a(twice(n))"), SQLiteError))return false;
+        db.function("twice",{deterministic:true,innocuous:true},x=>2*x);
+        db.run("create index ix on a(twice(n))");
+        db.aggregate("total_js",{innocuous:true,start:0,step:(a,x)=>a+x});
+        db.run("create view v as select total_js(twice(n)) n from a");
+        return db.query("select * from v").get().n===2 && db.query("pragma trusted_schema").get().trusted_schema===0
+    "#)
+}
+
+#[test]
+fn context_end_drops_queued_work() {
+    sk_runtime::testing::on_js_thread(|| {
+        sk_runtime::JsRuntime::with(|rt| {
+            crate::stdlib::install(rt);
+            let config = database::config(rt.raw(), "", UNDEF, 5000).ok().unwrap();
+            let strand = pool::Strand::new(rt.raw(), config);
+            let (send, recv) = std::sync::mpsc::channel();
+            let begin = send.clone();
+            strand.submit(1, 0, pool::Op::Begin("immediate"), move |out| {
+                begin.send(out.is_ok()).unwrap()
+            });
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let pump = || loop {
+                tasks::pump(rt.raw());
+                if let Ok(v) = recv.try_recv() {
+                    break v;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now()
+            };
+            assert!(pump());
+            let run = |id, frame, text: &str| {
+                let reply = send.clone();
+                strand.submit(
+                    id,
+                    frame,
+                    pool::Op::Run(
+                        pool::Statement {
+                            text: text.into(),
+                            script: false,
+                            bindings: vec![],
+                        },
+                        None,
+                    ),
+                    move |_| reply.send(false).unwrap(),
+                );
+            };
+            run(2,1,"with recursive c(n) as (values(0) union all select n+1 from c) select sum(n) from c");
+            run(3, 0, "select 1");
+            pool::forget(rt.ctx().id());
+            strand.close(None, Some(Box::new(move || send.send(true).unwrap())));
+            assert!(pump());
+        })
+    })
+}
+#[test]
+fn cancelled_cursor_releases_its_connection() {
+    async_js(
+        r#"
+        const q=sql`select 1 n union all select 2`;
+        const cursor=q.cursor(1);
+        await cursor.next();
+        const after=sql`select 3 n`.execute();
+        q.cancel();
+        return await code(cursor.next())==="SQLITE_INTERRUPT" && (await after)[0].n===3;
+    "#,
+    )
+}
+
+#[test]
+fn close_interrupts_pending_transaction_callback() {
+    async_js(
+        r#"
+        let signal, resume;
+        const started=new Promise(resolve=>signal=resolve);
+        const pending=code(sql.begin(()=>new Promise(resolve=>{resume=resolve;signal()})));
+        await started;
+        await sql.close({timeout:0});
+        const result=await pending;
+        resume();
+        await Promise.resolve();
+        return result==="SQLITE_INTERRUPT"
+    "#,
+    )
+}
+
+#[test]
+fn cursor_blocks_other_queries_for_busy_timeout() {
+    async_js(
+        r#"
+        const c=sql`select 1 union all select 2`.cursor(1);
+        await c.next();
+        const blocked=await code(sql`select 3`);
+        const begin=await code(sql.begin(()=>4));
+        await c.return();
+        const nested=await sql.begin(async tx=>{
+            const cursor=tx`select 1 union all select 2`.cursor(1);
+            await cursor.next();
+            const query=await code(tx`select 3`);
+            const sp=await code(tx.savepoint(()=>4));
+            await cursor.return();
+            return [query,sp];
+        });
+        return [blocked,begin,...nested].every(v=>v==="SQLITE_BUSY") && (await sql`select 5 n`)[0].n===5;
+    "#,
+    )
+}
+
+#[test]
+fn close_without_timeout_in_callback_rejects() {
+    async_js(
+        r#"
+        return await sql.begin(async tx=>{
+            if(await code(sql.close())!=="TypeError")return false;
+            const result=await tx.savepoint(async()=>code(sql.close({})));
+            return result==="TypeError" && (await tx`select 1 n`)[0].n===1;
+        })
+    "#,
+    )
+}
+
+#[test]
+fn unsafe_runs_script_and_refuses_a_bound_tail() {
+    async_js(
+        r#"
+        const out=await sql.unsafe("create table t(x); insert into t values('a;b'); select x from t;");
+        if(out[0].x!=="a;b" || out.command!=="SELECT")return false;
+        const invalid=await code(sql.unsafe("insert into t values(?); delete from t",[3]));
+        if(invalid!=="TypeError" || (await sql`select * from t`).length!==1)return false;
+        const result=await sql.unsafe("select ? x; -- ignored ;\n /* ; */ ;",[4]);
+        await sql.unsafe("create trigger duplicate after insert on t begin insert into t values('x'); end; insert into t values(5)",[]);
+        return result[0].x===4 && (await sql`select * from t`).length===3;
+    "#,
+    )
+}
+
+#[test]
+fn isolate_rows_have_a_quarter_of_the_budget() {
+    async_js_with_limit(
+        r#"
+        const large=()=>sql`select zeroblob(600000) b union all select zeroblob(600000)`;
+        if(await code(large())!=="SQLITE_NOMEM")return false;
+        let n=0;
+        for await(const batch of large().cursor(1)){n+=batch[0].b.length}
+        return n===1200000
+    "#,
+        Some(4 * 1024 * 1024),
+    )
+}
+
+fn script(text: &str) -> pool::Op {
+    pool::Op::Run(
+        pool::Statement {
+            text: text.into(),
+            bindings: vec![],
+            script: true,
+        },
+        None,
+    )
+}
+
+#[test]
+fn lock_retries_yield_to_commit_and_can_be_cancelled() {
+    use pool::{Op, Strand};
+    use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_TIMERS};
+    use std::sync::mpsc::{channel, Receiver};
+    sk_runtime::testing::on_js_thread(|| {
+        sk_runtime::JsRuntime::with(|rt| {
+            crate::stdlib::install(rt);
+            let dir = tempfile::tempdir().unwrap();
+            let root = crate::permissions::canonical(dir.path()).unwrap();
+            let path = root.join("locks.db").to_str().unwrap().to_string();
+            let scope = scope::scope(writable(&root));
+            let new = || {
+                Strand::new(
+                    rt.raw(),
+                    database::Config {
+                        scope: scope.clone(),
+                        path: path.clone(),
+                        options: sql::OpenOptions {
+                            busy_timeout: 60000,
+                            ..Default::default()
+                        },
+                        safe: false,
+                        strict: true,
+                    },
+                )
+            };
+            let send = |s: &Arc<Strand>, id, frame, op| {
+                let (tx, rx) = channel();
+                s.submit(id, frame, op, move |r| {
+                    let _ = tx.send(r);
+                });
+                rx
+            };
+            let end = Instant::now() + Duration::from_secs(15);
+            let receive = |rx: Receiver<Result<pool::Batch, pool::Failure>>| loop {
+                rt.pump(PUMP_MICROTASKS | PUMP_TIMERS);
+                if let Ok(v) = rx.try_recv() {
+                    break v;
+                }
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let wait = |s: &Arc<Strand>| {
+                while !s.waiting_on_lock() {
+                    assert!(Instant::now() < end);
+                    std::thread::yield_now()
+                }
+            };
+            let writer = new();
+            receive(send(
+                &writer,
+                1,
+                0,
+                script("pragma journal_mode=delete; create table t(x)"),
+            ))
+            .unwrap();
+            receive(send(&writer, 2, 0, Op::Begin("immediate"))).unwrap();
+            let blocked = new();
+            let query = send(&blocked, 1, 0, script("insert into t values(1)"));
+            wait(&blocked);
+            blocked.cancel(1);
+            assert!(matches!(receive(query),Err(pool::Failure::Sql(e)) if e.primary==9));
+
+            let script_wait = send(
+                &blocked,
+                2,
+                0,
+                script(
+                    "create temp table a(x); insert into a values(42);
+                 insert into t select * from a; select * from t",
+                ),
+            );
+            let contenders: Vec<_> = (0..6)
+                .map(|_| {
+                    let s = new();
+                    let begin = send(&s, 1, 0, Op::Begin("immediate"));
+                    (s, begin)
+                })
+                .collect();
+            // Pause the owner pump until every contender has yielded its worker.
+            wait(&blocked);
+            for (s, _) in &contenders {
+                wait(s)
+            }
+            let commit = send(&writer, 3, 2, Op::End(true));
+            receive(commit).unwrap();
+            let mut connections = vec![writer, blocked];
+            let mut pending = contenders;
+            while !pending.is_empty() {
+                rt.pump(PUMP_MICROTASKS | PUMP_TIMERS);
+                assert!(Instant::now() < end);
+                if let Some(i) = pending
+                    .iter()
+                    .position(|(_, rx)| rx.try_recv().map(|r| r.unwrap()).is_ok())
+                {
+                    let (s, _) = pending.swap_remove(i);
+                    receive(send(&s, 2, 1, Op::End(true))).unwrap();
+                    connections.push(s);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(receive(script_wait).unwrap().values, [Value::Integer(42)]);
+            let writer = &connections[0];
+            let reader = Connection::open(&scope, &path, &Default::default()).unwrap();
+            reader.exec("begin;select * from t").unwrap();
+            receive(send(writer, 4, 0, Op::Begin("immediate"))).unwrap();
+            receive(send(writer, 5, 4, script("insert into t values(99)"))).unwrap();
+            let pending_commit = send(writer, 6, 4, Op::End(true));
+            wait(writer);
+            reader.exec("commit").unwrap();
+            receive(pending_commit).unwrap();
+            assert_eq!(
+                receive(send(writer, 7, 0, script("select count(*) from t")))
+                    .unwrap()
+                    .values,
+                [Value::Integer(2)]
+            );
+            drop(reader);
+            for s in connections {
+                let (tx, rx) = channel();
+                s.close(
+                    None,
+                    Some(Box::new(move || {
+                        tx.send(Ok(pool::Batch::default())).unwrap()
+                    })),
+                );
+                receive(rx).unwrap();
+            }
+        })
+    })
+}

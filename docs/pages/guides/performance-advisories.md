@@ -54,4 +54,4 @@ When many elements take the same new value, set it once on a shared parent: a cl
 
 ## Slow SQLite query
 
-A synchronous SQLite call that takes over 8 ms on the window thread triggers `slow-query`. The console reports each SQL string once without printing its text or parameters. Check that the query uses an index, limit how many rows it returns, or run it on a [worker](/guides/workers/) with its own [Database](/std/sqlite-database/).
+A synchronous SQLite call that takes over 8 ms on the window thread triggers `slow-query`. The console reports each SQL string once without printing its text or parameters. Check that the query uses an index, limit how many rows it returns, use [SQL](/std/sqlite-sql/) or run it on a [worker](/guides/workers/) with its own [Database](/std/sqlite-database/).

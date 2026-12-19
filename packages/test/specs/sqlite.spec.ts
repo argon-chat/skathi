@@ -86,8 +86,8 @@ it("opens files, copies rows, scopes transactions and releases writer locks", as
         `
       const db=new Database();
       const seen=[];db.onInsert=function(d,t,id,s){seen.push([d===this,t,id,s])};
-      db.function("twice",{deterministic:true},x=>2*x);
-      db.run("pragma trusted_schema=on;create table t(x);create index ix on t(twice(x));insert into t values(1),(2),(3)");
+      db.function("twice",{deterministic:true,innocuous:true},x=>2*x);
+      db.run("create table t(x);create index ix on t(twice(x));insert into t values(1),(2),(3)");
       const opts={start:0,step:(a,x)=>a+x};
       db.aggregate("total_js",opts);
       db.aggregate("rolling",{...opts,inverse:(a,x)=>a-x});
@@ -184,6 +184,133 @@ it("opens files, copies rows, scopes transactions and releases writer locks", as
     `,
       ),
     ).toBe(102);
+    expect(
+      await evaluate(
+        app,
+        `
+      const sql=new SQL(undefined,{busyTimeout:25});
+      await sql\`create table note(id integer primary key,title)\`;
+      const q=sql\`insert into note \${sql([{title:"a"},{title:"b"}],"title")}\`;
+      const before=(await sql\`select * from note\`).count;
+      const [insert,rows]=await Promise.all([q,sql\`select * from \${sql("note")} where id in \${sql([1,2])} order by id\`]);
+      const updated=await sql\`update note set \${sql({title:"c"})} where id=2\`.finally(()=>{});
+      let refused=false;
+      try{await sql\`select \${{sql:"* from note"}}\`}catch(e){refused=e instanceof TypeError}
+      const busy=await sql.begin("immediate",async tx=>{
+        await tx\`insert into note(title) values(\${"d"})\`;
+        try{await tx.savepoint(async sp=>{await sp\`delete from note\`;throw 7})}
+        catch(e){if(e!==7)throw e}
+        await tx.savepoint(sp=>sp\`insert into note(title) values('e')\`);
+        try{await sql\`select 1\`}catch(e){return e.code}
+      });
+      try{await sql.begin(async tx=>{await tx\`delete from note\`;throw 8})}
+      catch(e){if(e!==8)throw e}
+      const data=await sql.unsafe("select title from note where id>? order by id",[0]).values();
+      await sql.close();
+      return [sql instanceof SQL,q instanceof Promise,before,insert.command,insert.affectedRows,insert.lastInsertRowid,
+        rows.count,rows.command,rows[1].title,updated.affectedRows,refused,busy,data];
+    `,
+      ),
+    ).toEqual([true, true, 0, "INSERT", 2, 2, 2, "SELECT", "b", 1, true, "SQLITE_BUSY", [["a"], ["c"], ["d"], ["e"]]]);
+    expect(
+      await evaluate(
+        app,
+        `
+      const sql=new SQL();
+      const batches=()=>sql\`with recursive c(n) as (values(1) union all select n+1 from c where n<10001) select n from c\`.cursor(500);
+      let count=0,last;
+      for await(const batch of batches()){count+=batch.length;last=batch.length}
+      const it=batches()[Symbol.asyncIterator]();
+      const first=await it.next();
+      const pending=sql\`select 2 n\`.execute();
+      await it.return();
+      const after=(await pending)[0].n;
+      await (async()=>{const cursor=batches()[Symbol.asyncIterator]();await cursor.next()})();
+      const done=sql\`select 3 n\`.execute();
+      for(let i=0;i<5;i++){await new Promise(r=>setTimeout(r,0));gc.collect()}
+      const final=(await done)[0].n;
+      await sql.close();
+      return [count,last,first.value.length,after,final];
+    `,
+      ),
+    ).toEqual([10001, 1, 500, 2, 3]);
+    expect(
+      await evaluate(
+        app,
+        `
+      const sql=new SQL();
+      const long=()=>sql\`with recursive c(n) as (values(0) union all select n+1 from c) select sum(n) from c\`;
+      const outcome=q=>q.then(()=>null,e=>e instanceof SQLiteError && e.code);
+      const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+      await frame();
+      let frames=0,between=false;
+      const tick=()=>{frames++;raf=requestAnimationFrame(tick)};
+      let raf=requestAnimationFrame(tick);
+      for(let i=0;i<40;i++){
+        const start=frames;
+        await sql\`select 1\`;
+        if(start===frames)between=true;
+      }
+      const q=long().execute(),cancelled=outcome(q);
+      const start=frames;
+      await frame();await frame();
+      q.cancel();
+      const code=await cancelled;
+      const live=frames>start;
+      cancelAnimationFrame(raf);
+      const again=(await sql\`select 42 n\`)[0].n;
+      const stopped=outcome(long());
+      await sql.close({timeout:0.01});
+      return [live,between,code,again,await stopped];
+    `,
+      ),
+    ).toEqual([true, true, "SQLITE_INTERRUPT", 42, "SQLITE_INTERRUPT"]);
+    expect(
+      await evaluate(
+        app,
+        `
+      const w=worker();
+      const started=new Promise((resolve,reject)=>{w.onmessage=e=>resolve(e.data);w.onerror=reject});
+      const sql=new SQL("workers.db");
+      try{
+        w.postMessage("async");await started;
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+      }finally{w.terminate()}
+      await sql\`insert into t values(104)\`;
+      const rows=await sql\`select count(*) n from t\`;
+      await sql.close();
+      return rows[0].n;
+    `,
+      ),
+    ).toBe(103);
+    expect(
+      await evaluate(
+        app,
+        `
+      const sql=new SQL("locks.db",{busyTimeout:25});
+      const other=new SQL("locks.db",{busyTimeout:60000});
+      const blocked=new SQL("locks.db",{busyTimeout:25});
+      const code=p=>p.then(()=>null,e=>e instanceof SQLiteError?e.code:e.name);
+      try{
+        await sql.unsafe("create table a(n);insert into a values(1),(2)");
+        const c=sql.unsafe("select n from a").cursor(1);
+        await c.next();
+        const pinned=await code(sql.unsafe("insert into a values(3)"));
+        await c.return();
+        const out=await sql.begin("immediate",async tx=>{
+          const close=await code(sql.close());
+          const waiting=other.unsafe("insert into a values(4)").execute();
+          const result=code(waiting);
+          const timeout=await code(blocked.begin("immediate",()=>1));
+          waiting.cancel();
+          await tx.unsafe("insert into a values(5)");
+          return [close,timeout,await result];
+        });
+        return [pinned,...out,(await other.unsafe("select sum(n) n from a"))[0].n];
+      }finally{await Promise.all([sql,other,blocked].map(db=>db.close({timeout:0})))}
+    `,
+      ),
+    ).toEqual(["SQLITE_BUSY", "TypeError", "SQLITE_BUSY", "SQLITE_INTERRUPT", 8]);
     const { next } = await app.logs(0);
     await evaluate(
       app,

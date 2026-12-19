@@ -271,7 +271,11 @@ Keep the app's files under [`dirs`](/std/fs-dirs/) (`dirs.data`, `dirs.config`, 
 
 ## Keep SQLite queries short on the window thread
 
-[`Database`](/std/sqlite-database/) runs synchronously. A short indexed lookup fits between frames. Put scans, large writes and index creation in a [worker](/guides/workers/) that opens its own connection. Bind values on a prepared statement and group related writes in a transaction. The [slow-query advisory](/guides/performance-advisories/#slow-sqlite-query) helps identify work to move.
+[`Database`](/std/sqlite-database/) runs synchronously. A short indexed lookup fits between frames. Bind values on a prepared statement and group related writes in a transaction.
+
+Use [`SQL`](/std/sqlite-sql/) for scans, large writes and index creation. Each await costs a thread hop and a turn of the message loop. Results can settle between frames without waiting for the next refresh. Read large results with `cursor(size)` to bound the number of rows converted to JavaScript at once.
+
+If a query calls JavaScript functions or the app needs to process many rows in JavaScript, open a separate connection in a [worker](/guides/workers/) and send back the result. The [slow-query advisory](/guides/performance-advisories/#slow-sqlite-query) helps identify work to move.
 
 ## Choose how much locale data to ship
 

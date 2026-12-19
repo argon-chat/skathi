@@ -15,10 +15,10 @@ export const sqlite = section(
       unreleased: true,
       summary:
         "Keep local data in a SQLite file or a private memory database. Query rows, group writes in transactions and make encrypted copies.",
-      syntax: importLine("skathi:sqlite", "Database", "Statement", "SQLiteError"),
+      syntax: importLine("skathi:sqlite", "Database", "Statement", "SQLiteError", "SQL"),
       notes: [
         "Use [Database](/std/sqlite-database/) to open a file, then pass values separately to a [Statement](/std/sqlite-statement/). SQLite includes JSON, date and time functions, math functions and FTS5.",
-        "Queries run synchronously. Move expensive work into a [worker](/guides/workers/) and send the rows back. Open the file separately in each context. Connections cannot be sent with `postMessage`.",
+        "For long queries, use [SQL](/std/sqlite-sql/) to run on a SQLite thread. For synchronous queries with expensive JavaScript callbacks, use a [worker](/guides/workers/). Open the file separately in each context. Connections cannot be sent with `postMessage`.",
         "A new file uses write-ahead logging (WAL). Readers can continue while one writer holds a transaction. Set `busyTimeout` in milliseconds to let a second writer wait. An existing file keeps its journal mode.",
         "The desktop and IoT hosts include SQLite. An embedder enables the `sqlite` feature of the `skathi` crate. In a host built without it, importing works and construction throws `NotSupportedError`.",
       ],
@@ -128,7 +128,7 @@ add.immediate(["Read later", "Archive"]);`,
       summary: "Register scalar, aggregate and window functions or observe changes to rows.",
       declaration: ["FunctionOptions", "AggregateOptions", "UpdateHook"],
       notes: [
-        "Connections start with SQLite's defensive mode on and `trusted_schema` off, so a database file's own triggers, views, indexes and CHECK constraints cannot call app functions. For a database the app made itself, run `PRAGMA trusted_schema=ON` to use a function there.",
+        "Connections start with defensive mode on and `trusted_schema` off. Mark a scalar, aggregate or window function `innocuous: true` only if a database file can safely call it from its schema. It must have no side effects and reveal no private data. Expression indexes also require `deterministic: true`.",
         "Use `db.function(name, options?, fn)`. The callback's declared length determines the argument count unless `varargs` is true. Set `deterministic` for a function suitable for an index and `directOnly` to prevent calls from schema objects.",
         "For `db.aggregate(name, options)`, make a fresh accumulator per group with `start()`. Return the next accumulator from `step` or mutate it and return undefined. Add `inverse` to remove a row leaving a window. `result` converts the accumulator to a SQLite value.",
         "Set `onInsert`, `onUpdate` or `onDelete` to observe a change before commit. Hooks can miss WITHOUT ROWID tables and whole-table deletes. Hook errors go to reportError and the statement continues. A callback cannot use the same connection while it is executing.",
@@ -140,8 +140,54 @@ add.immediate(["Read later", "Archive"]);`,
           code: `import { Database } from "skathi:sqlite";
 
 using db = new Database();
-db.function("slug", { deterministic: true }, value => String(value).toLowerCase().replaceAll(" ", "-"));
+db.function("slug", { deterministic: true, innocuous: true }, value => String(value).toLowerCase().replaceAll(" ", "-"));
+db.run("CREATE TABLE notes(title TEXT); CREATE INDEX slug_idx ON notes(slug(title))");
 const row = db.query("SELECT slug(?) AS slug").get("Read later");`,
+        },
+      ],
+    },
+    {
+      slug: "sqlite-sql",
+      name: "SQL",
+      kind: "class",
+      unreleased: true,
+      summary:
+        "Run tagged SQL queries on a SQLite thread. Await rows, stream batches or group writes in an async transaction.",
+      declaration: [
+        "SQLConstructor",
+        "SQLOptions",
+        "SQL",
+        "SQLTemplate",
+        "TransactionSQL",
+        "Query",
+        "Fragment",
+        "Result",
+      ],
+      notes: [
+        "Each instance has one connection. It opens on the first operation and uses the same filenames, permissions, encryption and integer options as [Database](/std/sqlite-database/). The default `busyTimeout` is 5000 ms. Queries run in submission order. JavaScript functions, aggregates and update hooks are available only on Database.",
+        "A tagged template returns a lazy promise. Await it, call `then` or start it immediately with `execute()`. Call `values()` before starting to get arrays instead of objects. The result array carries `count`, `command`, `affectedRows` and `lastInsertRowid`. Call `cancel()` to interrupt that query with `SQLITE_INTERRUPT`.",
+        "Interpolated values become parameters. Use `sql(name)` to quote an identifier, `sql([1, 2])` for an IN list and `sql(row, ...columns)` for INSERT or UPDATE. An array of rows inserts a batch. Only fragments made by SQL expand into query text. Use `sql.unsafe(text, bindings)` for a single statement with positional parameters. With no bindings, `sql.unsafe(text)` runs all statements in order and returns the last result. Use `begin` if the statements must commit together.",
+        "Use `begin(fn)` or `begin(mode, fn)` with deferred, immediate or exclusive mode. Fulfilment commits and rejection rolls back. Use the callback's `tx` throughout. An outer query waits for the connection and rejects with `SQLITE_BUSY` after `busyTimeout`. Inside `tx.savepoint(fn)`, use the nested handle. Catch its rejection to continue the transaction.",
+        "A cursor steps up to the requested number of rows per batch. It holds the connection until exhausted, returned or collected. Finish the loop or call `return()` before awaiting another query on the same connection. Otherwise that query rejects with `SQLITE_BUSY` after `busyTimeout`.",
+        "Use `await using` or `await sql.close()` to drain work and close. A `timeout` in seconds interrupts outstanding work at the deadline. While a transaction callback is pending, closing without a timeout rejects with TypeError.",
+      ],
+      examples: [
+        {
+          title: "Insert and read notes in batches",
+          lang: "ts",
+          code: `import { SQL } from "skathi:sqlite";
+
+await using sql = new SQL("notes.db");
+await sql\`CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT)\`;
+await sql.begin("immediate", async tx => {
+  const notes = [{ title: "Read later" }, { title: "Archive" }];
+  await tx\`INSERT INTO notes \${tx(notes, "title")}\`;
+});
+
+const query = sql\`SELECT title FROM \${sql("notes")} WHERE id IN \${sql([1, 2])}\`;
+for await (const batch of query.cursor(100)) {
+  for (const row of batch) console.log(row.title);
+}`,
         },
       ],
     },
@@ -154,7 +200,7 @@ const row = db.query("SELECT slug(?) AS slug").get("Read later");`,
       declaration: ["SQLiteError"],
       notes: [
         "Check `code` for an extended name such as `SQLITE_CONSTRAINT_UNIQUE`, `errno` for its number, and `baseCode` for the whole family. `byteOffset` is a UTF-8 byte position or −1.",
-        "Opening a forbidden file throws NotAllowedError with code EFORBIDDEN. A refusal inside SQL has code SQLITE_PERM. SQLITE_BUSY means another connection holds a conflicting lock.",
+        "Opening a forbidden file throws NotAllowedError with code EFORBIDDEN. A refusal inside SQL has code SQLITE_PERM. SQLITE_BUSY can mean a conflicting file lock or a connection held by a transaction or cursor.",
       ],
       examples: [
         {

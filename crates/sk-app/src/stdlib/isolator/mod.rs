@@ -698,7 +698,7 @@ impl ModuleLoader for Loader {
                     Some("export const TcpSocket = import.meta.std.network.TcpSocket".into())
                 }
                 "skathi:sqlite" => Some(
-                    "export const {Database, Statement, SQLiteError} = import.meta.std.sqlite"
+                    "export const {Database, Statement, SQLiteError, SQL} = import.meta.std.sqlite"
                         .into(),
                 ),
                 "skathi:fs" => Some("export const fs = import.meta.std.fs.fs".into()),

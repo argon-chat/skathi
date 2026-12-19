@@ -27,6 +27,9 @@ use {
 };
 
 #[cfg(feature = "sqlite")]
+#[path = "sqlite/sql.rs"]
+mod asynchronous;
+#[cfg(feature = "sqlite")]
 mod bind;
 #[cfg(feature = "sqlite")]
 mod database;
@@ -80,11 +83,12 @@ pub(super) unsafe fn install(g: G, std: u64, profile: Profile) {
             statement::install(g, module);
             transaction::install(g);
             error::install(g, module);
+            asynchronous::install(g, module);
         }
         #[cfg(not(feature = "sqlite"))]
         {
             let _ = profile;
-            for name in ["Database", "Statement", "SQLiteError"] {
+            for name in ["Database", "Statement", "SQLiteError", "SQL"] {
                 let c = class(
                     g,
                     &ClassSpec {
@@ -117,7 +121,7 @@ fn unavailable_constructors() {
             let result = rt
                 .ctx()
                 .eval(
-                    r#"["Database","Statement","SQLiteError"].every(name=>{
+                    r#"["Database","Statement","SQLiteError","SQL"].every(name=>{
                 try{new __sk_std.sqlite[name]()}catch(e){return e.name==="NotSupportedError"}
                 return false
             })"#,

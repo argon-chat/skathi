@@ -1,5 +1,6 @@
 import { createApp, h } from "@skathi-native/runtime";
-import { Database, Statement, SQLiteError } from "skathi:sqlite";
+import { gc } from "skathi:runtime";
+import { Database, Statement, SQLiteError, SQL } from "skathi:sqlite";
 
 function disposeScope(db: Database) {
   using tx = db.begin();
@@ -11,7 +12,9 @@ function disposable() {
   return stmt.get()?.n;
 }
 function worker() {
-  return new Worker<"write" | "interrupt", string>(new URL("./db.worker.ts", import.meta.url), { type: "module" });
+  return new Worker<"write" | "interrupt" | "async", string>(new URL("./db.worker.ts", import.meta.url), {
+    type: "module",
+  });
 }
-Object.assign(globalThis, { Database, Statement, SQLiteError, disposeScope, disposable, worker });
+Object.assign(globalThis, { gc, Database, Statement, SQLiteError, SQL, disposeScope, disposable, worker });
 createApp({ render: () => h("div", { id: "ready" }, "SQLite") }).mount("#app");

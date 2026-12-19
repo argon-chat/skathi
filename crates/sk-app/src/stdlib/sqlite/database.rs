@@ -3,8 +3,8 @@ use statement::StmtState;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const CACHE_SIZE: usize = 20;
-const MAX_SQL: usize = 64 * 1024;
+pub(super) const CACHE_SIZE: usize = 20;
+pub(super) const MAX_SQL: usize = 64 * 1024;
 thread_local! {
     static DATABASES:RefCell<HashMap<ContextId,Vec<Weak<DbState>>>>=RefCell::new(HashMap::new());
     static SCOPES:RefCell<HashMap<ContextId,sql::Scope>>=RefCell::new(HashMap::new());
@@ -61,6 +61,7 @@ impl DbState {
     }
 }
 pub(super) fn forget(id: ContextId) {
+    pool::forget(id);
     let states = DATABASES
         .with_borrow_mut(|dbs| dbs.remove(&id))
         .unwrap_or_default();
@@ -141,52 +142,19 @@ fn create(g: G, name: &str, bag: u64, image: Option<&[u8]>) -> Js<u64> {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let owner = tasks::owner(g);
-    let scope = SCOPES.with_borrow_mut(|m| {
-        m.entry(owner)
-            .or_insert_with(|| {
-                scope::scope(fs::access::Grants {
-                    isolate: crate::permissions::of(owner),
-                    ..fs::access::Grants::current()
-                })
-            })
-            .clone()
-    });
-    let readonly = bind::flag(g, bag, "readonly", false)?;
-    let strict = bind::flag(g, bag, "strict", true)?;
-    let safe = bind::flag(g, bag, "safeIntegers", false)?;
-    let create = bind::flag(g, bag, "create", !readonly)?;
-    // SAFETY: options, constructor and returned host object belong to the current call frame.
+    let Config {
+        scope,
+        path,
+        options,
+        safe,
+        strict,
+    } = config(g, name, bag, 0)?;
+    // SAFETY: constructor and returned host object belong to the current call frame.
     unsafe {
-        if readonly && create {
-            return type_error(g, "Choose readonly or create, not both");
-        }
-        let timeout = try_option(g, bag, "busyTimeout")?;
-        let busy_timeout = if timeout == UNDEF {
-            0
-        } else {
-            let Ok(n) = i32::try_from(count(g, timeout, "busyTimeout")?) else {
-                return range_error(g, "busyTimeout exceeds 2147483647 ms");
-            };
-            n
-        };
-        let key = try_option(g, bag, "key")?;
-        let key = if key == UNDEF {
-            None
-        } else {
-            Some(bind::key(g, key)?)
-        };
-        let mut options = sql::OpenOptions {
-            readonly,
-            create,
-            busy_timeout,
-            key,
-            ..Default::default()
-        };
-        let path = scope::path(g, name, &mut options)?;
         let mut conn = Connection::open(&scope, &path, &options)
             .map_err(|e| error::throw(g, error::value(g, e, true)))?;
         if let Some(bytes) = image {
-            error::result(g, conn.deserialize(bytes, readonly))?
+            error::result(g, conn.deserialize(bytes, options.readonly))?
         }
         error::result(g, guard::configure(g, &mut conn, path == ":memory:"))?;
         functions::hook(&mut conn, id, safe);
@@ -217,6 +185,66 @@ fn create(g: G, name: &str, bag: u64, image: Option<&[u8]>) -> Js<u64> {
             slot_set(g, obj, name, new_array(g))
         }
         Ok(obj)
+    }
+}
+pub(super) struct Config {
+    pub scope: sql::Scope,
+    pub path: String,
+    pub options: sql::OpenOptions,
+    pub safe: bool,
+    pub strict: bool,
+}
+pub(super) fn config(g: G, name: &str, bag: u64, default_timeout: i32) -> Js<Config> {
+    let owner = tasks::owner(g);
+    let scope = SCOPES.with_borrow_mut(|m| {
+        m.entry(owner)
+            .or_insert_with(|| {
+                scope::scope(fs::access::Grants {
+                    isolate: crate::permissions::of(owner),
+                    ..fs::access::Grants::current()
+                })
+            })
+            .clone()
+    });
+    let readonly = bind::flag(g, bag, "readonly", false)?;
+    let strict = bind::flag(g, bag, "strict", true)?;
+    let safe = bind::flag(g, bag, "safeIntegers", false)?;
+    let create = bind::flag(g, bag, "create", !readonly)?;
+    // SAFETY: options, constructor and returned host object belong to the current call frame.
+    unsafe {
+        if readonly && create {
+            return type_error(g, "Choose readonly or create, not both");
+        }
+        let timeout = try_option(g, bag, "busyTimeout")?;
+        let busy_timeout = if timeout == UNDEF {
+            default_timeout
+        } else {
+            let Ok(n) = i32::try_from(count(g, timeout, "busyTimeout")?) else {
+                return range_error(g, "busyTimeout exceeds 2147483647 ms");
+            };
+            n
+        };
+        let key = try_option(g, bag, "key")?;
+        let key = if key == UNDEF {
+            None
+        } else {
+            Some(bind::key(g, key)?)
+        };
+        let mut options = sql::OpenOptions {
+            readonly,
+            create,
+            busy_timeout,
+            key,
+            ..Default::default()
+        };
+        let path = scope::path(g, name, &mut options)?;
+        Ok(Config {
+            scope,
+            path,
+            options,
+            safe,
+            strict,
+        })
     }
 }
 macro_rules! getter{

@@ -43,6 +43,9 @@ pub(super) fn ended(owner: ContextId) -> impl Fn() -> bool + Send + Sync + Clone
             || isolate.as_ref().is_some_and(|s| !s.alive())
     }
 }
+pub(super) fn task_time(g: G) -> Option<Duration> {
+    LIMITS.with_borrow(|m| m.get(&(g as usize)).and_then(|l| l.1))
+}
 pub(super) fn configure(g: G, conn: &mut Connection, memory: bool) -> Result<(), sql::Error> {
     let ended = ended(tasks::owner(g));
     let (bytes, time) = LIMITS.with_borrow(|m| m.get(&(g as usize)).copied().unwrap_or_default());
@@ -138,7 +141,7 @@ impl DbState {
                 g,
                 "slow-query",
                 &hash.finish().to_string(),
-                "slow-query: A SQLite query blocked the window for over 8 ms. Run long queries in a worker.",
+                "slow-query: A SQLite query blocked the window for over 8 ms. Run long queries with SQL or in a worker.",
             );
         }
     }

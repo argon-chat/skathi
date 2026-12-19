@@ -150,12 +150,12 @@ unsafe fn source_ready(g: *mut c_void) -> bool {
 }
 
 thread_local! {
-    static SOCKET_SUBMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SUBMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(feature = "sockets")]
-pub(crate) fn socket_submitted() {
-    SOCKET_SUBMITTED.set(true);
+#[cfg(any(feature = "sockets", feature = "sqlite"))]
+pub(crate) fn submitted() {
+    SUBMITTED.set(true);
 }
 
 unsafe fn source_drain(g: *mut c_void) -> usize {
@@ -165,16 +165,16 @@ unsafe fn source_drain(g: *mut c_void) -> usize {
     let Some(id) = context::id_of(g) else {
         return 0;
     };
-    if id != main() || !crate::background::hidden_tick() {
+    if id != main() || !(crate::background::hidden_tick() || crate::background::between_frames()) {
         return unsafe { drain_batch(g, id) };
     }
-    // A socket operation submitted by a continuation can finish in this same hidden wave.
+    // A short operation submitted by a continuation can finish in the same wave.
     let until = std::time::Instant::now() + std::time::Duration::from_micros(500);
     let mut ran = 0;
     loop {
-        SOCKET_SUBMITTED.set(false);
+        SUBMITTED.set(false);
         ran += unsafe { drain_batch(g, id) };
-        if !SOCKET_SUBMITTED.get() || std::time::Instant::now() >= until {
+        if !SUBMITTED.get() || std::time::Instant::now() >= until {
             return ran;
         }
         let ready_by = until.min(std::time::Instant::now() + std::time::Duration::from_micros(50));

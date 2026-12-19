@@ -51,6 +51,7 @@ fn register(g: G, args: &HostArgs, aggregate: bool) -> Js<u64> {
         let opts = FunctionOptions {
             arity,
             deterministic: bind::flag(g, options, "deterministic", false)?,
+            innocuous: bind::flag(g, options, "innocuous", false)?,
             direct_only: bind::flag(g, options, "directOnly", false)?,
         };
         let safe = bind::flag(g, options, "safeIntegers", db.safe)?;
