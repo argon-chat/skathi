@@ -580,6 +580,12 @@ impl State {
             feedback::with(|t| t.put(key, id, visible));
         }
         let id = self.frame_id;
+        // A native frame can still be waiting on its producer. Only an accepted atlas write
+        // can replace the frame the window is carrying.
+        #[cfg(all(windows, feature = "webgpu"))]
+        if matches!(self.frame, Some(Frame::Native { .. })) {
+            return id;
+        }
         let copied_later = match &self.frame {
             #[cfg(windows)]
             Some(Frame::D3D12 { .. }) => true,
@@ -606,6 +612,22 @@ impl State {
             self.shown_seq = seq;
             self.shown += 1;
         }
+    }
+
+    #[cfg(all(windows, feature = "webgpu"))]
+    fn write_native<T>(
+        &mut self,
+        seq: u64,
+        window: Option<u64>,
+        write: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        if self.seq != seq {
+            return Ok(None);
+        }
+        let shown = write()?;
+        self.settle(self.frame_id);
+        self.pin(self.frame_id, window);
+        Ok(Some(shown))
     }
 
     /// Frame `frame` is ready to be shown, so no older one will be.

@@ -268,7 +268,7 @@ requires(missingVideo, test.skipIf(!SCREENSHOTS))(
   T,
 );
 
-test.skipIf(!WINDOWS)(
+test.skipIf(!WINDOWS || process.env.SK_GPU_SHARED === "0")(
   "a hidden wgpu surface retains the latest target after the producer drops it",
   async () => {
     await app.eval(`

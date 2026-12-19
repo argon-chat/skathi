@@ -748,6 +748,8 @@ fn write(
         }
         let showable = match copied {
             Some((done, (_, frame, _))) => done.then_some(frame),
+            #[cfg(all(windows, feature = "webgpu"))]
+            None if matches!(st.frame, Some(Frame::Native { .. })) => None,
             None => st.frame.is_some().then_some(st.frame_id),
         };
         if let Some(frame) = showable {
@@ -830,27 +832,22 @@ fn write(
         }
         #[cfg(all(windows, feature = "webgpu"))]
         Frame::Native { frame, .. } => {
-            let mut write = None;
+            let surface = node.surface.clone();
+            let mut write = Ok(None);
             let result = frame.copy_d3d12(&mut |resource, ready_fence, ready_value| {
                 let handle = gpui::D3D12TextureHandle {
                     resource,
                     ready_fence,
                     ready_value,
                 };
-                // A resized target must not retire the old tile before its fence is ready.
-                let tile = frame_tile(node, here, size, fits);
-                write = Some(tile.write_d3d12(window, handle, Arc::new(frame.clone()), true));
-                true
+                let key = present_key(window, here);
+                write = surface.lock_state().write_native(seq, key, || {
+                    let tile = frame_tile(node, here, size, fits);
+                    tile.write_d3d12(window, handle, Arc::new(frame.clone()), true)
+                });
+                matches!(write, Ok(Some(_)))
             });
-            match result.and_then(|ready| {
-                if ready {
-                    write
-                        .ok_or_else(|| "the native frame supplied no texture".to_owned())?
-                        .map(Some)
-                } else {
-                    Ok(None)
-                }
-            }) {
+            match result.and(write) {
                 Ok(Some(shown)) => {
                     node.refused = None;
                     shown

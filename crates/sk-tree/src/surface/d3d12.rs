@@ -1297,6 +1297,59 @@ mod tests {
 
     #[cfg(feature = "webgpu")]
     #[test]
+    fn only_a_successful_native_write_advances_feedback_and_pins_the_frame() {
+        use crate::surface::{feedback, FrameDropReason, FrameEvent};
+        let _page = crate::surface::tests::page_lock();
+        let _renderer = renderer();
+        let s = surface("tests:native-feedback");
+        let generation = s.d3d12_device().unwrap().generation();
+        s.lock_state().info.visible = true;
+        let (send, receive) = std::sync::mpsc::channel();
+        let _watch = s.on_frame(move |event| send.send(event).unwrap());
+        let first = s.present_bgra(&[0; 4], 1, 1, 4).unwrap();
+        let next = s
+            .present_native_bgra((1, 1), generation, Arc::new(Unpainted))
+            .unwrap();
+        let seq = s.lock_state().seq;
+        let window = u64::MAX - 1;
+        {
+            let mut state = s.lock_state();
+            assert_eq!(state.settled, first);
+            assert_eq!(
+                state.write_native(seq - 1, Some(window), || Ok(())),
+                Ok(None)
+            );
+            let refused = state.write_native::<()>(seq, Some(window), || Err("refused".into()));
+            assert!(refused.is_err());
+            assert_eq!(state.settled, first);
+        }
+        feedback::deliver();
+        assert!(receive.try_recv().is_err());
+        assert_eq!(
+            s.lock_state().write_native(seq, Some(window), || Ok(())),
+            Ok(Some(()))
+        );
+        assert_eq!(s.lock_state().settled, next);
+        s.clear();
+        feedback::deliver();
+        let dropped = |frame| FrameEvent::Dropped {
+            frame,
+            reason: FrameDropReason::Superseded,
+        };
+        assert_eq!(receive.try_recv().unwrap(), dropped(first));
+        assert!(
+            receive.try_recv().is_err(),
+            "the tick still holds the accepted write"
+        );
+        feedback::with(|t| t.carry(window, Default::default()));
+        feedback::deliver();
+        assert_eq!(receive.try_recv().unwrap(), dropped(next));
+        feedback::with(|t| t.window_closed(window));
+        s.lock_state().info.visible = false;
+    }
+
+    #[cfg(feature = "webgpu")]
+    #[test]
     fn hidden_native_frames_report_their_ids_and_keep_only_the_latest_lease() {
         use crate::surface::{feedback, FrameDropReason, FrameEvent};
         let _renderer = renderer();

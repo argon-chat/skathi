@@ -129,14 +129,11 @@ impl HostState {
             .generation
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(context) = current.context.upgrade() {
+        if let Some(context) = current.context.upgrade().filter(|c| c.loss().is_none()) {
             if options.force_fallback_adapter
                 && context.adapter.get_info().device_type != wgpu::DeviceType::Cpu
             {
                 return Ok(None);
-            }
-            if let Some(loss) = context.loss() {
-                anyhow::bail!("Shared GPU generation is lost: {}", loss.message);
             }
             ensure_generation(current.number, &context)?;
             return Ok(Some(Adapter {
@@ -147,6 +144,10 @@ impl HostState {
         let physical = unsafe { ID3D12Device::from_raw_borrowed(&renderer.device) }
             .context("Renderer returned an invalid D3D12 device")?
             .clone();
+        // A logical context can be lost before the renderer publishes a new generation.
+        // SAFETY: the renderer lease keeps the device alive during the query.
+        unsafe { physical.GetDeviceRemovedReason() }
+            .context("The renderer's D3D12 device was removed")?;
         let wanted_luid = unsafe { physical.GetAdapterLuid() };
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::DX12;
