@@ -50,7 +50,7 @@ allow = ["BUSL-1.1"]
 yanked = "deny"
 ignore = [
   { id = "RUSTSEC-2024-0436", reason = "paste is a build-time proc-macro reached through image -> exr -> pulp; no runtime code" },
-  { id = "RUSTSEC-2026-0192", reason = "cosmic-text 0.19.0 requires fontdb 0.23.0, which depends on ttf-parser 0.25.1. Drop this when cosmic-text releases with fontdb 0.24" },
+  { id = "RUSTSEC-2026-0192", reason = "Linux only through cosmic-text 0.19.0 → fontdb 0.23.0 → ttf-parser 0.25.1. Remove when upstream cosmic-text releases with fontdb 0.24" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names comes through zbus 5 (accesskit_unix, ashpd, oo7) on Linux; no release of those leaves zbus 5 yet" },
   { id = "RUSTSEC-2026-0370", reason = "zvariant comes through zbus 5 (accesskit_unix, ashpd, oo7) on Linux; no release of those leaves zbus 5 yet" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive comes through zbus 5 (accesskit_unix, ashpd, oo7) on Linux; no release of those leaves zbus 5 yet" },

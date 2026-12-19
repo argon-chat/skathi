@@ -1671,16 +1671,10 @@ mod tests {
 
     #[ignore = "requires external fonts in SK_TEST_FONT_DIR"]
     #[test]
-    fn color_glyph_support_is_detected_from_tables() -> Result<()> {
-        let platform_text_system = Arc::new(CosmicTextSystem::new_without_system_fonts("Lilex"));
-        let text_system = Arc::new(gpui::TextSystem::new(platform_text_system.clone()));
-        text_system.add_fonts(vec![
-            Cow::Borrowed(lilex()),
-            Cow::Borrowed(include_bytes!("../../gpui/test_fonts/GpuiTestColor.ttf")),
-        ])?;
-
+    fn monochrome_font_has_no_color_glyphs() -> Result<()> {
+        let platform_text_system = CosmicTextSystem::new_without_system_fonts("Lilex");
+        platform_text_system.add_fonts(vec![Cow::Borrowed(lilex())])?;
         let monochrome_id = platform_text_system.font_id(&gpui::font("Lilex"))?;
-        let color_id = platform_text_system.font_id(&gpui::font("GpuiTestColor"))?;
         assert!(
             !platform_text_system
                 .0
@@ -1688,6 +1682,16 @@ mod tests {
                 .loaded_font(monochrome_id)
                 .has_color_glyphs
         );
+        Ok(())
+    }
+
+    #[test]
+    fn color_glyph_support_is_detected_from_tables() -> Result<()> {
+        let platform_text_system = CosmicTextSystem::new_without_system_fonts("GpuiTestColor");
+        platform_text_system.add_fonts(vec![Cow::Borrowed(include_bytes!(
+            "../../gpui/test_fonts/GpuiTestColor.ttf"
+        ))])?;
+        let color_id = platform_text_system.font_id(&gpui::font("GpuiTestColor"))?;
         assert!(
             platform_text_system
                 .0
@@ -1706,6 +1710,7 @@ mod tests {
                 word_spacing: gpui::px(0.),
             }],
         );
+        assert!((f32::from(layout.width) - 19.2).abs() < 0.001);
         let glyphs = layout
             .runs
             .iter()
