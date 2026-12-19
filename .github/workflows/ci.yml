@@ -410,9 +410,6 @@ jobs:
           sudo -n apt-get install -y -q --no-install-recommends dbus-daemon sway mesa-vulkan-drivers libvulkan1 \
             libegl1 libgl1-mesa-dri libxkbcommon0 fonts-dejavu-core gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good gstreamer1.0-libav
-      # Not a workspace member: the packaging spec builds it.
-      - name: shadcn app dependencies
-        run: bun install --frozen-lockfile --cwd apps/shadcn
       # The hosted VM boots at 1024x768, smaller than several spec windows.
       - if: runner.os == 'macOS'
         name: Display
@@ -544,8 +541,6 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: x86_64-pc-windows-msvc
-      - name: shadcn app dependencies
-        run: bun install --frozen-lockfile --cwd apps/shadcn
       - uses: ./.github/actions/css-checker
       - name: Host
         run: cargo build --locked -p sk-app --target x86_64-pc-windows-msvc
@@ -643,9 +638,6 @@ jobs:
           summary=$(vulkaninfo --summary 2>&1)
           echo "$summary" | grep -E 'apiVersion|deviceName|driverName'
           echo "$summary" | grep -qE 'apiVersion *= *1\.1\.' || { echo "::error::the Profiles layer did not take"; exit 1; }
-      # Not a workspace member: the packaging spec builds it.
-      - name: shadcn app dependencies
-        run: bun install --frozen-lockfile --cwd apps/shadcn
       - uses: ./.github/actions/css-checker
       # Build the hosts separately to keep Cargo from unifying their features.
       - name: The iot host

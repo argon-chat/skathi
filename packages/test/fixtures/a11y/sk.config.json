@@ -1,0 +1,9 @@
+{
+  "name": "sk-test-a11y",
+
+  "window": {
+    "title": "Skathi — accessibility tree (fixture)",
+    "width": 900,
+    "height": 640
+  }
+}

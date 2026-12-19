@@ -1,4 +1,4 @@
-// `bun test` runs SPEC FILES serially in one process, so hello.spec.ts and shadcn.spec.ts each get
+// `bun test` runs SPEC FILES serially in one process, so two spec files that each launch an app get
 // the machine to themselves and never test the thing their separate slots exist for.
 
 import { afterAll, describe, test } from "bun:test";

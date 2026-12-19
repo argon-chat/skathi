@@ -133,7 +133,6 @@
     "specs/selection.spec.ts": 6321,
     "specs/sequencer-template.spec.ts": 9972,
     "specs/serial.spec.ts": 100,
-    "specs/shadcn.spec.ts": 19413,
     "specs/shader-blend.spec.ts": 100,
     "specs/shader-color.spec.ts": 100,
     "specs/shader-ease.spec.ts": 100,

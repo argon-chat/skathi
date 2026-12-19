@@ -27,8 +27,8 @@ opens, launched the same way (\`sk-app --devtools --target <slot>\`).
 
 options
   --target <slot>   the dist slot of the app to inspect: a path, a slot name
-                    beside packages/cli (dist, dist-shadcn, …), or an
-                    app name (hello -> dist, shadcn -> dist-shadcn).
+                    beside packages/cli (dist, dist-elements, …), or an
+                    app name (hello -> dist, elements -> dist-elements).
                     Default: dist
   --window ID       the app window to inspect (see sk ctl windows)
   --wait            stay in the foreground and forward the host's output

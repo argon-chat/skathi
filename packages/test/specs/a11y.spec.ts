@@ -5,10 +5,10 @@ import type { UiaNode } from "../src/index";
 const T = 60_000;
 
 if (uiaSupported()) {
-  const app = await launch({ app: "shadcn", window: [1400, 900], label: "a11y" });
+  const app = await launch({ app: "packages/test/fixtures/a11y/src/main.ts", window: [900, 640], label: "a11y" });
   afterAll(() => app.close());
 
-  const tree = () => uiaTree(app.pid, { minNodes: 20, timeout: 30_000 });
+  const tree = () => uiaTree(app.pid, { minNodes: 16, timeout: 30_000 });
 
   const one = (nodes: UiaNode[], pred: (n: UiaNode) => boolean, what: string): UiaNode => {
     const hits = nodes.filter(pred);
@@ -24,7 +24,7 @@ if (uiaSupported()) {
       async () => {
         const nodes = await tree();
         // Before the lowering existed this was 1: the window, and nothing in it.
-        expect(nodes.length).toBeGreaterThan(30);
+        expect(nodes.length).toBeGreaterThan(15);
         expect(nodes[0]!.type).toBe("Window");
         expect(nodes[0]!.depth).toBe(0);
       },

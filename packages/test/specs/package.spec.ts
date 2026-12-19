@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, cpSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, sep } from "node:path";
 import {
@@ -22,6 +22,7 @@ import { PAYLOAD_NAME, stamp } from "../../cli/cli/stamp";
 import { readPayload } from "../../cli/cli/payload";
 import { writeSkpk, type SkpkInput } from "../../cli/cli/skpk";
 import { buildApp } from "../../cli/cli/build-app";
+import { create } from "../../cli/cli/create";
 import { withFirstFrame } from "./_first-frame";
 import { requires, videoBridge } from "./_capabilities";
 
@@ -39,6 +40,7 @@ let standardHost = "";
 let noDevtoolsHost = "";
 const built: Record<string, { exe: string; json: any; ms: number }> = {};
 const opened: SkApp[] = [];
+const created: string[] = [];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -46,6 +48,7 @@ afterAll(async () => {
   for (const app of opened) await app.close();
   await sleep(300);
   rmSync(OUT, { recursive: true, force: true });
+  for (const dir of created) rmSync(dir, { recursive: true, force: true });
 });
 
 function noRustEnv(): Record<string, string> {
@@ -63,12 +66,12 @@ function noRustEnv(): Record<string, string> {
   return env;
 }
 
-function cliBuild(app: string, host: string, variant: string, label: string) {
+function cliBuild(app: string, host: string, variant: string, label: string, dir = join(REPO, "apps", app)) {
   const out = join(OUT, label);
   const t0 = performance.now();
   const r = spawnSync(
     process.execPath,
-    [CLI, "build", join(REPO, "apps", app), "--host", host, "--variant", variant, "--out", out, "--json"],
+    [CLI, "build", dir, "--host", host, "--variant", variant, "--out", out, "--json"],
     { windowsHide: true, cwd: REPO, encoding: "utf8", env: noRustEnv() },
   );
   const ms = Math.round(performance.now() - t0);
@@ -118,18 +121,22 @@ beforeAll(async () => {
 
 describe.skipIf(!DESKTOP)("sk build", () => {
   test(
-    "hello and shadcn each become one exe with no Rust toolchain on the machine",
+    "hello and the showcase template each become one exe with no Rust toolchain on the machine",
     () => {
       built.hello = cliBuild("hello", standardHost, "standard", "hello");
-      built.shadcn = cliBuild("shadcn", standardHost, "standard", "shadcn");
+      mkdirSync(WORK_DIR, { recursive: true });
+      const showcase = mkdtempSync(join(WORK_DIR, "package-showcase-"));
+      created.push(showcase);
+      create(showcase, { name: "Showcase", template: "showcase" });
+      built.showcase = cliBuild("showcase", standardHost, "standard", "showcase", showcase);
       console.log(
         `[package.spec] sk build: hello ${built.hello.ms} ms (stamp ${built.hello.json.stamp?.ms.total} ms), ` +
-          `shadcn ${built.shadcn.ms} ms (stamp ${built.shadcn.json.stamp?.ms.total} ms)`,
+          `showcase ${built.showcase.ms} ms (stamp ${built.showcase.json.stamp?.ms.total} ms)`,
       );
 
       const cases = [
         { key: "hello", file: "Hello.exe", product: "Hello", version: "0.1.0.0" },
-        { key: "shadcn", file: "ShadcnGallery.exe", product: "shadcn-vue gallery", version: "0.0.1.0" },
+        { key: "showcase", file: "Showcase.exe", product: "Showcase", version: "0.1.0.0" },
       ];
       // The exe checks read a PE; elsewhere the build succeeding is the check.
       for (const c of process.platform === "win32" ? cases : []) {
@@ -265,7 +272,7 @@ describe.skipIf(!DESKTOP)("a packaged hello", () => {
 
 describe.skipIf(!DESKTOP)("two packaged apps side by side", () => {
   test(
-    "hello and shadcn run at once with separate storage",
+    "hello and the showcase run at once with separate storage",
     async () => {
       const hello = await launch({
         app: "hello",
@@ -274,27 +281,27 @@ describe.skipIf(!DESKTOP)("two packaged apps side by side", () => {
         label: "pkg-hello-b",
       });
       opened.push(hello);
-      const shadcn = await launch({
-        app: "shadcn",
-        exe: runnable(built.shadcn!.exe, "shadcn"),
-        packaged: "shadcn",
-        label: "pkg-shadcn",
+      const showcase = await launch({
+        app: "showcase",
+        exe: runnable(built.showcase!.exe, "showcase"),
+        packaged: "Showcase",
+        label: "pkg-showcase",
       });
-      opened.push(shadcn);
+      opened.push(showcase);
       try {
-        bunExpect(hello.slotDir).not.toBe(shadcn.slotDir);
+        bunExpect(hello.slotDir).not.toBe(showcase.slotDir);
         const hi = JSON.parse(await hello.eval("JSON.stringify(__SK_STORAGE__.info())"));
-        const sh = JSON.parse(await shadcn.eval("JSON.stringify(__SK_STORAGE__.info())"));
-        bunExpect(sh.folder.toLowerCase().endsWith(`${sep}shadcn${sep}storage`)).toBe(true);
+        const sh = JSON.parse(await showcase.eval("JSON.stringify(__SK_STORAGE__.info())"));
+        bunExpect(sh.folder.toLowerCase().endsWith(`${sep}showcase${sep}storage`)).toBe(true);
         bunExpect(hi.folder).not.toBe(sh.folder);
 
         await hello.eval(`localStorage.setItem(${JSON.stringify(PROBE_KEY)}, 'from hello'); __SK_STORAGE__.flush()`);
         bunExpect(await hello.eval(`localStorage.getItem(${JSON.stringify(PROBE_KEY)})`)).toBe("from hello");
-        bunExpect(await shadcn.eval(`String(localStorage.getItem(${JSON.stringify(PROBE_KEY)}))`)).toBe("null");
+        bunExpect(await showcase.eval(`String(localStorage.getItem(${JSON.stringify(PROBE_KEY)}))`)).toBe("null");
         const after = JSON.parse(await hello.eval("JSON.stringify(__SK_STORAGE__.info())"));
         if (!after.encrypted) {
           bunExpect(readFileSync(after.file, "utf8")).toContain(PROBE_KEY);
-          const shFile = JSON.parse(await shadcn.eval("JSON.stringify(__SK_STORAGE__.info())")).file;
+          const shFile = JSON.parse(await showcase.eval("JSON.stringify(__SK_STORAGE__.info())")).file;
           bunExpect(existsSync(shFile) ? readFileSync(shFile, "utf8") : "").not.toContain(PROBE_KEY);
         }
       } finally {
@@ -302,7 +309,7 @@ describe.skipIf(!DESKTOP)("two packaged apps side by side", () => {
           .eval(`localStorage.removeItem(${JSON.stringify(PROBE_KEY)}); __SK_STORAGE__.flush()`)
           .catch(() => {});
         await hello.close();
-        await shadcn.close();
+        await showcase.close();
       }
     },
     T,

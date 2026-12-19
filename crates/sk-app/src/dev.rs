@@ -26,8 +26,8 @@ mod tests {
             Some("hello")
         );
         assert_eq!(
-            super::app_dir_of("apps/shadcn/src/main.ts").as_deref(),
-            Some("shadcn")
+            super::app_dir_of("apps/elements/src/main.ts").as_deref(),
+            Some("elements")
         );
         assert_eq!(
             super::app_dir_of("apps/imgperf/main.js").as_deref(),
