@@ -461,6 +461,11 @@ describe("the draw template", () => {
     await click("#layers");
     await click("#add-layer");
     await click("#layers");
+    // The leaving popover still covers the start of this stroke.
+    await until(
+      () => app.eval('document.elementFromPoint(600, 260) === document.querySelector("canvas.surface")'),
+      Boolean,
+    );
     await stroke("b", [600, 260, 780, 350], 7);
     await click("#layers");
     await click("#layer-clipping");

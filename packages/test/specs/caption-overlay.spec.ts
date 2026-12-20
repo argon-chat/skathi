@@ -31,8 +31,8 @@ if (process.platform === "win32") {
   const BAR = 40;
   const T = 30_000;
 
-  async function until(what: string, ok: () => Promise<boolean>) {
-    const deadline = Date.now() + 10_000;
+  async function until(what: string, ok: () => Promise<boolean>, timeout = 10_000) {
+    const deadline = Date.now() + timeout;
     while (!(await ok())) {
       if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}\n${await app.tailLogs()}`);
       await Bun.sleep(50);
@@ -98,11 +98,16 @@ if (process.platform === "win32") {
       `the buttons show and answer the hit test above a full-window ${kind}`,
       async () => {
         await app.eval(`__caption.use(${JSON.stringify(kind)}); "ok"`);
-        await until(`the ${kind} to present`, async () => {
-          const s: { frames: number; error: string } = await app.eval("__caption.state");
-          if (s.error) throw new Error(s.error);
-          return s.frames > 0;
-        });
+        // The first iframe starts WebView2 and navigates its relay before the document can load.
+        await until(
+          kind === "iframe" ? "the iframe to load" : `the ${kind} to present`,
+          async () => {
+            const s: { frames: number; error: string } = await app.eval("__caption.state");
+            if (s.error) throw new Error(`${s.error}\n${await app.tailLogs()}`);
+            return s.frames > 0;
+          },
+          kind === "iframe" ? 30_000 : 10_000,
+        );
         const width = Number(await app.eval("innerWidth"));
 
         let scale = 1;
@@ -117,7 +122,7 @@ if (process.platform === "win32") {
           scale = shot.scale;
           at = (x, y) => png.at(Math.round(x * shot.scale + shot.clientX), Math.round(y * shot.scale + shot.clientY));
           return filled();
-        }).catch(() => {});
+        });
         expect(at(width / 2, 200)).toEqual([0x20, 0x50, 0xc0]);
 
         for (const [i, area] of [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].entries()) {
@@ -129,7 +134,7 @@ if (process.platform === "win32") {
           expect(hitTest(left + BUTTON / 2, BAR / 2, scale)).toBe(area);
         }
       },
-      T,
+      kind === "iframe" ? 60_000 : T,
     );
   }
 }

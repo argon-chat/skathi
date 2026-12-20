@@ -18,6 +18,7 @@ impl Pipelines {
     pub(in crate::directx12) fn select_test_variant(&mut self, variant: gpui::RenderShaderVariant) {
         assert!(self.cache.is_empty());
         self.programs.variant = variant;
+        self.programs.app_variant = variant;
     }
 }
 
@@ -306,10 +307,7 @@ fn packed_sm51_stages_match_the_renderer_interface() -> Result<()> {
     use Binding::{Sampler, Structured, Texture};
     use ShaderModule::*;
 
-    let programs = Programs {
-        shaders: gpui::RenderShaders::for_d3d12(),
-        variant: gpui::RenderShaderVariant::Dxbc,
-    };
+    let programs = Programs::for_adapter(false, false);
     let source = Texture(slot::SRV_TEXTURE);
     let clamp = Sampler(slot::SAMPLER_CLAMP);
     let atlas = [source, Sampler(slot::SAMPLER_ATLAS)];
@@ -455,7 +453,7 @@ fn native_all_packed_programs_link_on_supported_shader_models() -> Result<()> {
         if variant == Dxil && !pipelines.supports_dxil() {
             continue;
         }
-        pipelines.programs.variant = variant;
+        pipelines.select_test_variant(variant);
         for module in modules() {
             pipelines
                 .pipeline(module, format, 1)
@@ -573,12 +571,19 @@ fn history_fixture(entry: &str) -> Result<gpui::AppEffects> {
 fn app_fragments_share_only_the_device_shader_model() -> Result<()> {
     use gpui::RenderShaderVariant::{Dxbc, Dxil};
     let fixture = history_fixture("noise_fragment")?;
-    for variant in [Dxbc, Dxil] {
+    for (software, supports_dxil, builtin, variant) in [
+        (false, false, Dxbc, Dxbc),
+        (true, false, Dxbc, Dxbc),
+        (false, true, Dxil, Dxil),
+        (true, true, Dxbc, Dxil),
+    ] {
         let mut effect = fixture.effects()[0].clone();
-        let programs = Programs {
-            shaders: gpui::RenderShaders::for_d3d12(),
-            variant,
-        };
+        let programs = Programs::for_adapter(software, supports_dxil);
+        assert_eq!(programs.variant, builtin);
+        assert_eq!(
+            programs.app_vertex()?,
+            programs.stage_for(variant, "effect_vertex")?
+        );
         let made = AtomicU64::default();
         let fragment = programs.app_fragment(&effect, &made)?;
         let blob = if variant == Dxbc {

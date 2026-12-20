@@ -108,6 +108,7 @@ fn module_name(module: ShaderModule) -> &'static str {
 struct Programs {
     shaders: gpui::RenderShaders,
     variant: gpui::RenderShaderVariant,
+    app_variant: gpui::RenderShaderVariant,
 }
 
 impl Programs {
@@ -127,27 +128,42 @@ impl Programs {
     }
 
     fn new(gpu: &super::device::Device) -> Self {
-        // WARP rounds the DXIL dot product in the grain hash differently enough to flip pixels.
-        let variant = if !gpu.software && Self::supports_dxil(&gpu.device) {
+        Self::for_adapter(gpu.software, Self::supports_dxil(&gpu.device))
+    }
+
+    fn for_adapter(software: bool, supports_dxil: bool) -> Self {
+        // Older WARP can crash or miscompile complex DXBC app effects.
+        let app_variant = if supports_dxil {
             gpui::RenderShaderVariant::Dxil
         } else {
             gpui::RenderShaderVariant::Dxbc
         };
+        // Keep the built-ins on DXBC on WARP: DXIL rounds the grain hash differently.
         Self {
             shaders: gpui::RenderShaders::for_d3d12(),
-            variant,
+            variant: if software {
+                gpui::RenderShaderVariant::Dxbc
+            } else {
+                app_variant
+            },
+            app_variant,
         }
     }
 
     fn stage(&self, entry: &str) -> Result<&[u8]> {
+        self.stage_for(self.variant, entry)
+    }
+
+    fn app_vertex(&self) -> Result<&[u8]> {
+        self.stage_for(self.app_variant, "effect_vertex")
+    }
+
+    fn stage_for(&self, variant: gpui::RenderShaderVariant, entry: &str) -> Result<&[u8]> {
         self.shaders
             .set()
-            .and_then(|set| set.module(self.variant, entry))
+            .and_then(|set| set.module(variant, entry))
             .with_context(|| {
-                format!(
-                    "missing D3D12 {:?} shader {entry}, rebuild the renderer set",
-                    self.variant
-                )
+                format!("missing D3D12 {variant:?} shader {entry}, rebuild the renderer set")
             })
     }
 
@@ -160,7 +176,7 @@ impl Programs {
 
     fn app_fragment(&self, effect: &gpui::AppEffect, made: &AtomicU64) -> Result<Arc<AppFragment>> {
         // D3D12 rejects a pipeline mixing DXBC and DXIL stages.
-        let (_, bytecode) = match self.variant {
+        let (_, bytecode) = match self.app_variant {
             gpui::RenderShaderVariant::Dxil => effect.dxil.get("DXIL")?,
             gpui::RenderShaderVariant::Dxbc => effect.dxbc.get("DXBC")?,
             other => bail!("unsupported D3D12 shader variant {other:?}"),
@@ -275,6 +291,7 @@ impl Pipelines {
         let candidate = Programs {
             shaders: gpui::RenderShaders::for_d3d12(),
             variant: self.programs.variant,
+            app_variant: self.programs.app_variant,
         };
         let prepared = match self.prepare_reload(&candidate) {
             Ok(prepared) => prepared,
@@ -751,11 +768,7 @@ impl Pipelines {
                     PipelineKind::AppHistory(_) => Blend::Replace,
                     _ => app_effect_blend(fragment.needs_backdrop),
                 };
-                (
-                    programs.stage("effect_vertex")?,
-                    &fragment.bytecode[..],
-                    blend,
-                )
+                (programs.app_vertex()?, &fragment.bytecode[..], blend)
             }
         })
     }
@@ -1006,7 +1019,7 @@ fn create_app_effect(
     let state = create_pipeline(
         device,
         root,
-        programs.stage("effect_vertex")?,
+        programs.app_vertex()?,
         &fragment.bytecode,
         format,
         1,
@@ -1031,7 +1044,7 @@ fn create_app_history(
     let state = create_pipeline(
         device,
         root,
-        programs.stage("effect_vertex")?,
+        programs.app_vertex()?,
         &fragment.bytecode,
         HISTORY_FORMAT,
         1,

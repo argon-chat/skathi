@@ -4,7 +4,7 @@ import { appWindow } from "skathi:app";
 type Kind = "webgpu" | "2d" | "iframe";
 
 const CLEAR = "#2050c0";
-const kind = ref<Kind>("webgpu");
+const kind = ref<Kind | null>(null);
 const state = { frames: 0, error: "" };
 Object.assign(globalThis, {
   __caption: {
@@ -34,6 +34,7 @@ async function paint(canvas: HTMLCanvasElement, k: Kind) {
   if (!device || !ctx) return void (state.error = "no WebGPU");
   ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: "opaque" });
   const frame = () => {
+    if (kind.value !== k) return;
     const encoder = device.createCommandEncoder();
     encoder
       .beginRenderPass({
@@ -49,7 +50,7 @@ async function paint(canvas: HTMLCanvasElement, k: Kind) {
       .end();
     device.queue.submit([encoder.finish()]);
     state.frames++;
-    if (kind.value === "webgpu" && state.frames < 120) requestAnimationFrame(frame);
+    if (state.frames < 120) requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
 }
@@ -70,6 +71,7 @@ const Surface = {
             style: FILL,
             srcdoc: `<body style="margin: 0; background: ${CLEAR}"></body>`,
             onLoad: () => state.frames++,
+            onError: () => (state.error = "iframe navigation failed"),
           })
         : h("canvas", { ref: el, id: "surface", style: FILL });
   },
@@ -80,7 +82,7 @@ createApp({
     onMounted(() => appWindow.setTitleBarOverlay({ symbolColor: "#ffffff" }));
     return () =>
       h("main", { style: "position: absolute; inset: 0; background: #ff00ff" }, [
-        h(Surface, { kind: kind.value, key: kind.value }),
+        kind.value && h(Surface, { kind: kind.value, key: kind.value }),
         h("header", {
           id: "strip",
           style:
