@@ -291,20 +291,6 @@ jobs:
           cargo test --locked --workspace --lib --target ${{ matrix.target }} stdlib::isolator::churn:: \
             -- --ignored --nocapture --test-threads=4 | tee "$RUNNER_TEMP/churn.log"
           grep -q ' 6 passed;' "$RUNNER_TEMP/churn.log"
-      - if: runner.os == 'Windows'
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 10.0.x
-      - if: runner.os == 'Windows'
-        name: C and .NET hosts with the shared Skathi engine and NuGet packages
-        env:
-          SK_TEST_DOTNET_PACKAGE: "1"
-        run: |
-          cargo test --locked -p sk-app --lib --features c_api --target ${{ matrix.target }} embed::module::
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p sk-capi --lib --features c_api --target ${{ matrix.target }}
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          bun scripts/test-capi.ts
       - if: runner.os == 'Linux'
         name: CSS reference covers native property support
         shell: bash
@@ -380,6 +366,37 @@ jobs:
           cargo test --locked -p skathi-gpui-macos --lib --target ${{ matrix.target }} \
             events::mouse_tests::appkit_drag_release_uses_its_buttons_press_count -- --exact
 
+  # Its own job: the c_api builds would otherwise add twenty minutes to Rust (Windows x64).
+  capi-windows:
+    name: C and .NET hosts (Windows x64)
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/native
+        with:
+          target: x86_64-pc-windows-msvc
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: C and .NET hosts with the shared Skathi engine and NuGet packages
+        env:
+          SK_TEST_DOTNET_PACKAGE: "1"
+        run: |
+          cargo test --locked -p sk-app --lib --features c_api --target x86_64-pc-windows-msvc embed::module::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p sk-capi --lib --features c_api --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          bun scripts/test-capi.ts
+
   e2e:
     name: E2E (${{ matrix.name }})
     strategy:
@@ -400,6 +417,9 @@ jobs:
             specs: --skip-once
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
+    permissions:
+      contents: read
+      issues: write
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -512,12 +532,17 @@ jobs:
       - if: runner.os == 'Linux'
         name: Specs
         working-directory: packages/test
+        env:
+          SK_CI_LEG: ${{ matrix.name }}
+          GH_TOKEN: ${{ github.token }}
         run: dbus-run-session -- bun ci.ts --parallel=2 ${{ matrix.specs }}
       - if: runner.os != 'Linux'
         name: Specs
         working-directory: packages/test
         env:
           RUST_BACKTRACE: "1"
+          SK_CI_LEG: ${{ matrix.name }}
+          GH_TOKEN: ${{ github.token }}
         run: bun ci.ts --parallel=2 ${{ matrix.specs }}
       - if: failure() && runner.os == 'macOS'
         name: Collect native test host crash reports
@@ -537,9 +562,16 @@ jobs:
           include-hidden-files: true
 
   e2e-windows:
-    name: E2E (Windows x64)
+    name: E2E (Windows x64, ${{ matrix.shard }}/3)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: windows-2025
     timeout-minutes: 180
+    permissions:
+      contents: read
+      issues: write
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -563,12 +595,14 @@ jobs:
           SK_DX12_TIMINGS: "1"
           SK_LOG: gpui_platform_windows::directx12::renderer=info
           SK_TEST_WER_DIR: ${{ runner.environment == 'github-hosted' && format('{0}\packages\test\.sk-test\crashdumps', github.workspace) || '' }}
-        run: bun ci.ts --skip-once
+          SK_CI_LEG: Windows x64, shard ${{ matrix.shard }}/3
+          GH_TOKEN: ${{ github.token }}
+        run: bun ci.ts --skip-once --shard=${{ matrix.shard }}/3
       - if: always()
         name: Native inspector screenshots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: native-inspector-windows
+          name: native-inspector-windows-${{ matrix.shard }}
           path: .sk-test-artifacts/native-inspector/*.png
           include-hidden-files: true
           if-no-files-found: warn
@@ -581,7 +615,7 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: e2e-x86_64-pc-windows-msvc
+          name: e2e-x86_64-pc-windows-msvc-${{ matrix.shard }}
           path: |
             .sk-test-artifacts/
             packages/test/.sk-test/logs/
@@ -595,6 +629,9 @@ jobs:
     name: E2E (Linux arm64, iot, Vulkan 1.1)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
+    permissions:
+      contents: read
+      issues: write
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -687,6 +724,8 @@ jobs:
         working-directory: packages/test
         env:
           SK_TEST_EDITION: iot
+          SK_CI_LEG: Linux arm64, iot
+          GH_TOKEN: ${{ github.token }}
         run: bun ci.ts --parallel=2 --skip-once
       - if: ${{ !cancelled() && steps.iot_specs.outcome != 'skipped' }}
         name: The desktop host finds no WebGPU adapter on this GPU
@@ -768,7 +807,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [js, packages, rust, e2e, e2e-windows, e2e-iot, rustfmt, licenses, source-realm]
+    needs: [js, packages, rust, capi-windows, e2e, e2e-windows, e2e-iot, rustfmt, licenses, source-realm]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
