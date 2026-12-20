@@ -96,10 +96,38 @@ impl Drop for Event {
 /// Set once a hardware adapter gave this process a device (`Device::new`).
 static HAD_HARDWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum AdapterKind {
+    Hardware,
+    Software,
+    DisplayWarp,
+}
+
+impl AdapterKind {
+    fn from_descriptor(desc: &DXGI_ADAPTER_DESC1, name: &str) -> Self {
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+            Self::Software
+        } else if desc.VendorId == 0x1414
+            && (desc.DeviceId == 0x8c || name.contains("Microsoft Basic Render Driver"))
+        {
+            // The primary WARP adapter has outputs and no software flag. wgpu skips it.
+            Self::DisplayWarp
+        } else {
+            Self::Hardware
+        }
+    }
+}
+
 struct Candidate<A> {
     adapter: A,
     name: String,
-    software: bool,
+    kind: AdapterKind,
+}
+
+impl<A> Candidate<A> {
+    fn software(&self) -> bool {
+        self.kind != AdapterKind::Hardware
+    }
 }
 
 fn select_adapter<A, D>(
@@ -110,7 +138,7 @@ fn select_adapter<A, D>(
 ) -> Result<(Candidate<A>, D)> {
     let matches = |candidate: &Candidate<A>| {
         if wanted == "warp" {
-            candidate.software
+            candidate.software()
         } else {
             candidate.name.to_lowercase().contains(wanted)
         }
@@ -124,15 +152,15 @@ fn select_adapter<A, D>(
 
     // A driver update can leave only WARP visible. Recovery must wait for the GPU.
     if had_hardware {
-        candidates.retain(|candidate| !candidate.software);
+        candidates.retain(|candidate| !candidate.software());
     }
     // Keep Windows' per-app GPU preference and primary display order within each group.
-    candidates.sort_by_key(|candidate| candidate.software);
+    candidates.sort_by_key(|candidate| candidate.kind);
     let mut last_error = None;
     for candidate in candidates {
         match create(&candidate.adapter) {
             Ok(device) => {
-                if candidate.software && !explicit {
+                if candidate.software() && !explicit {
                     log::warn!(
                         "No graphics adapter supports Direct3D 12. Running on the software renderer (WARP)."
                     );
@@ -173,11 +201,11 @@ impl Device {
                 .position(|c| *c == 0)
                 .unwrap_or(descriptor.Description.len());
             let name = String::from_utf16_lossy(&descriptor.Description[..end]);
-            let software = descriptor.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+            let kind = AdapterKind::from_descriptor(&descriptor, &name);
             candidates.push(Candidate {
                 adapter,
                 name,
-                software,
+                kind,
             });
         }
         let (candidate, device) = select_adapter(
@@ -191,7 +219,7 @@ impl Device {
             },
         )?;
         log::info!("Using native D3D12 adapter: {}", candidate.name);
-        if !candidate.software {
+        if !candidate.software() {
             HAD_HARDWARE.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         Self::from_native(device, candidate, dxgi_factory)
@@ -223,8 +251,8 @@ impl Device {
             srv_descriptor_stride,
             device,
             queue,
+            software: candidate.software(),
             adapter: candidate.adapter,
-            software: candidate.software,
             dxgi_factory,
             retirement,
             video: Mutex::new(Weak::new()),
@@ -1075,7 +1103,11 @@ mod tests {
             .iter()
             .map(|&(name, works)| Candidate {
                 name: name.into(),
-                software: matches!(name, "WARP" | "Microsoft Basic Render Driver"),
+                kind: match name {
+                    "WARP" => AdapterKind::Software,
+                    "Microsoft Basic Render Driver" => AdapterKind::DisplayWarp,
+                    _ => AdapterKind::Hardware,
+                },
                 adapter: works,
             })
             .collect();
@@ -1084,6 +1116,42 @@ mod tests {
             Ok(())
         })?;
         Ok(selected.name)
+    }
+
+    #[test]
+    fn adapter_selection_prefers_render_only_warp_over_display_warp() -> Result<()> {
+        let mut desc = DXGI_ADAPTER_DESC1 {
+            VendorId: 0x1414,
+            DeviceId: 0x8c,
+            ..Default::default()
+        };
+        let name = "Microsoft Basic Render Driver";
+        assert_eq!(
+            AdapterKind::from_descriptor(&desc, ""),
+            AdapterKind::DisplayWarp
+        );
+        desc.DeviceId = 0;
+        assert_eq!(
+            AdapterKind::from_descriptor(&desc, name),
+            AdapterKind::DisplayWarp
+        );
+        assert_eq!(
+            AdapterKind::from_descriptor(&desc, "GPU"),
+            AdapterKind::Hardware
+        );
+        desc.Flags = DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32;
+        assert_eq!(
+            AdapterKind::from_descriptor(&desc, name),
+            AdapterKind::Software
+        );
+
+        let adapters = [(name, true), ("WARP", true), ("GPU", true)];
+        assert_eq!(choose(&adapters, "", false)?, "GPU");
+        assert_eq!(choose(&adapters[..2], "", false)?, "WARP");
+        assert_eq!(choose(&adapters, "warp", false)?, "WARP");
+        assert_eq!(choose(&[(name, true), ("WARP", false)], "", false)?, name);
+        assert!(choose(&adapters[..2], "", true).is_err());
+        Ok(())
     }
 
     #[test]

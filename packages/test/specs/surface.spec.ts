@@ -40,6 +40,7 @@ const app = await open("surface");
 afterAll(() => app.close());
 const scale = Number(await app.eval("devicePixelRatio"));
 const warp = await usesWarp(app);
+if (WINDOWS) console.log("Surface renderer", await app.eval("__sk_std.diagnostics.context().gpu"));
 
 const T = 60_000;
 type Rgb = [number, number, number];
@@ -657,6 +658,7 @@ test.skipIf(!WINDOWS)(
       );
       expect(f.exactlyOnce).toBe(true);
       expect(f.inOrder).toBe(true);
+      expect(f.lostAt).toHaveLength(0);
       expect(f.presented + f.superseded).toBe(f.presents);
       const minimum = warp ? 6 / hz : 0.5;
       expect(perRefresh).toBeGreaterThan(minimum);
@@ -684,6 +686,7 @@ test.skipIf(!WINDOWS)(
       expect(f.shown).toBeGreaterThan(0);
       expect(f.exactlyOnce).toBe(true);
       expect(f.inOrder).toBe(true);
+      expect(f.lostAt).toHaveLength(0);
       expect(f.presented + f.superseded).toBe(f.presents);
     }
     const recovered = samples.at(-1)!;

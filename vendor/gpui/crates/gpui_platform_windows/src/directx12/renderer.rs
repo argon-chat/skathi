@@ -1800,6 +1800,7 @@ impl Renderer {
             0x10de => "NVIDIA Corporation",
             0x1002 => "AMD Corporation",
             0x8086 => "Intel Corporation",
+            0x1414 => "Microsoft Corporation",
             _ => "Unknown Vendor",
         };
         let version = unsafe { self.gpu.adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
@@ -1815,7 +1816,7 @@ impl Renderer {
             })
             .unwrap_or_else(|| "Unknown Driver".into());
         Ok(GpuSpecs {
-            is_software_emulated: description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+            is_software_emulated: self.gpu.software,
             device_name: String::from_utf16_lossy(&description.Description)
                 .trim_end_matches('\0')
                 .into(),

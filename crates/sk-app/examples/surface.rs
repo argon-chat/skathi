@@ -1082,7 +1082,7 @@ mod feedback {
                     ));
                 } else if source == "shared" {
                     #[cfg(windows)]
-                    match super::gpu::Shared::new() {
+                    match super::gpu::Shared::new(&surface) {
                         Ok(mut shared) => {
                             let surface = surface.clone();
                             Box::new(move |n| shared.present(&surface, n))
@@ -1327,7 +1327,7 @@ mod gpu {
     use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HMODULE, WAIT_OBJECT_0};
 
     use super::Fill;
-    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
     use windows::Win32::Graphics::Direct3D11::{
         D3D11CreateDevice, ID3D11Device, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4,
         ID3D11Fence, ID3D11RenderTargetView, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET,
@@ -1412,7 +1412,7 @@ mod gpu {
 
     /// What another process would do: its own device, a shared NT handle, a keyed mutex.
     pub fn present_shared(surface: &SurfaceHandle, color: Fill, w: u32, h: u32) -> Result<()> {
-        let (device, context) = own_device()?;
+        let (device, context) = own_device(surface)?;
         let misc = (D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0)
             as u32;
         let (texture, view) = target(&device, w, h, misc, format(color))?;
@@ -1444,13 +1444,14 @@ mod gpu {
         Ok(())
     }
 
-    fn own_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    fn own_device(surface: &SurfaceHandle) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+        let adapter = d3d12::adapter(surface)?;
         let mut device = None;
         let mut context = None;
         unsafe {
             D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 None,
@@ -1471,7 +1472,7 @@ mod gpu {
         w: u32,
         h: u32,
     ) -> Result<()> {
-        let (device, context) = own_device()?;
+        let (device, context) = own_device(surface)?;
         let device5: ID3D11Device5 = device.cast().map_err(err)?;
         let context4: ID3D11DeviceContext4 = context.cast().map_err(err)?;
         let mut fence: Option<ID3D11Fence> = None;
@@ -1543,8 +1544,8 @@ mod gpu {
     }
 
     impl Shared {
-        pub fn new() -> Result<Self> {
-            let (device, context) = own_device()?;
+        pub fn new(surface: &SurfaceHandle) -> Result<Self> {
+            let (device, context) = own_device(surface)?;
             let device5: ID3D11Device5 = device.cast().map_err(err)?;
             let context4: ID3D11DeviceContext4 = context.cast().map_err(err)?;
             let (fence, fence_handle) = shared_fence(&device5)?;
@@ -1704,10 +1705,26 @@ mod gpu {
             D3D12_RESOURCE_TRANSITION_BARRIER,
         };
         use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
-        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
         use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
         use super::{err, format, Fill, Result};
+
+        pub(super) fn adapter(surface: &SurfaceHandle) -> Result<IDXGIAdapter> {
+            let renderer = surface.d3d12_device().map_err(err)?;
+            let raw = renderer.as_raw();
+            let device = unsafe { ID3D12Device::from_raw_borrowed(&raw) }.ok_or("null device")?;
+            let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }.map_err(err)?;
+            unsafe { factory.EnumAdapterByLuid(device.GetAdapterLuid()) }.map_err(err)
+        }
+
+        fn own_device(surface: &SurfaceHandle) -> Result<ID3D12Device> {
+            let adapter = adapter(surface)?;
+            let mut device = None;
+            unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device) }
+                .map_err(err)?;
+            device.ok_or("no producer device".into())
+        }
 
         struct Producer {
             device: ID3D12Device,
@@ -1903,6 +1920,23 @@ mod gpu {
             half: bool,
         }
 
+        impl Drop for Ring {
+            fn drop(&mut self) {
+                // Even a Busy present queued a clear. Its allocator must outlive the GPU work.
+                for t in &self.textures {
+                    let fence = t.shared.as_ref().map_or(&self.producer.fence, |(_, f)| f);
+                    if unsafe { fence.GetCompletedValue() } < t.cleared
+                        && unsafe { fence.SetEventOnCompletion(t.cleared, Default::default()) }
+                            .is_err()
+                    {
+                        while unsafe { fence.GetCompletedValue() } < t.cleared {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                    }
+                }
+            }
+        }
+
         impl Ring {
             pub fn new(
                 surface: &SurfaceHandle,
@@ -1911,21 +1945,14 @@ mod gpu {
                 shared: bool,
                 size: (u32, u32),
             ) -> Result<Self> {
-                let renderer = surface.d3d12_device().map_err(err)?;
-                let raw = renderer.as_raw();
-                let renderer =
-                    unsafe { ID3D12Device::from_raw_borrowed(&raw) }.ok_or("null device")?;
                 let device = if shared {
-                    let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }.map_err(err)?;
-                    let adapter: IDXGIAdapter1 =
-                        unsafe { factory.EnumAdapterByLuid(renderer.GetAdapterLuid()) }
-                            .map_err(err)?;
-                    let mut device = None;
-                    unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device) }
-                        .map_err(err)?;
-                    device.ok_or("no producer device")?
+                    own_device(surface)?
                 } else {
-                    renderer.clone()
+                    let renderer = surface.d3d12_device().map_err(err)?;
+                    let raw = renderer.as_raw();
+                    unsafe { ID3D12Device::from_raw_borrowed(&raw) }
+                        .ok_or("null device")?
+                        .clone()
                 };
                 let producer = Producer::new(device, false)?;
                 let fill = if half {
@@ -2080,9 +2107,7 @@ mod gpu {
         /// What a producer with its own D3D12 device does (a Vulkan one imports these two objects):
         /// share the resource and a fence.
         pub fn present_shared(surface: &SurfaceHandle, color: Fill, w: u32, h: u32) -> Result<()> {
-            let mut device: Option<ID3D12Device> = None;
-            unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device) }.map_err(err)?;
-            let producer = Producer::new(device.ok_or("no device")?, true)?;
+            let producer = Producer::new(own_device(surface)?, true)?;
             let resource = producer.texture(w, h, D3D12_HEAP_FLAG_SHARED, color)?;
             producer.clear(&resource, color, D3D12_RESOURCE_STATE_COMMON, 1)?;
             let opened = open_shared(&producer.device, &resource, &producer.fence)?;
