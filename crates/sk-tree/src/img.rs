@@ -237,6 +237,12 @@ thread_local! {
     static RESIDENCY: RefCell<Residency> = RefCell::new(Residency::default());
 }
 
+/// A window's full-resolution pin changed: the next sweep may keep or reduce different decodes.
+pub(crate) fn pins_changed() {
+    RESIDENCY.with(|r| r.borrow_mut().sources_changed = true);
+    sk_runtime::frames::wake();
+}
+
 pub(crate) fn note_known(source: Option<&ImageSource>) {
     let Some(source) = source else { return };
     let Some(key) = source_key(source) else {

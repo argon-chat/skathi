@@ -324,7 +324,9 @@ pub fn set_focused_node(k: WinKey, node: u32) {
 }
 
 pub fn set_full_res_images(k: WinKey, on: bool) {
-    of(k, |w| w.full_res_images = on);
+    if of(k, |w| std::mem::replace(&mut w.full_res_images, on)) != on {
+        crate::img::pins_changed();
+    }
 }
 
 pub(crate) fn any_full_res() -> bool {
