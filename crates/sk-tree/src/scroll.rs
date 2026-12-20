@@ -1,4 +1,4 @@
-//! Programmatic scrolling — `el.scrollTop = n`, `scrollTo`, `scrollBy`, `scrollIntoView()`.
+//! Programmatic scrolling, wheel steps, keyboard scrolling and touch gestures.
 //!
 //! - The write is synchronous and the read sees it at once (a `ScrollHandle` is an `Rc<RefCell<…>>`),
 //!   with the same clamp gpui's wheel handler applies.
@@ -15,11 +15,11 @@
 //! - The keyboard scrolls too ([`bind_root`]), and a finger ([`pan`], then [`fling`] on gpui's
 //!   touch fling curve, which ends at the box's edge).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use gpui::{px, Pixels, Point, ScrollHandle};
+use gpui::{point, px, App, Entity, Pixels, Point, ScrollHandle, Window};
 
 use crate::render;
 use crate::tree;
@@ -72,10 +72,15 @@ struct Glide {
     duration: Duration,
     /// The offset the glide last wrote: anything else means something else scrolled the box.
     last: Point<Pixels>,
-    /// A touch fling's curve, landing on `to`; `None` is the programmatic curve.
-    fling: Option<gpui::Fling>,
+    curve: Curve,
     /// A touch started it (a fling, a snap settle after a pan): the next touch stops it.
     touch: bool,
+}
+
+enum Curve {
+    Programmatic,
+    Fling(gpui::Fling),
+    Wheel { sampled: Instant },
 }
 
 impl Glide {
@@ -87,14 +92,26 @@ impl Glide {
             start: Instant::now(),
             duration: glide_duration(distance),
             last: from,
-            fling: None,
+            curve: Curve::Programmatic,
+            touch: false,
+        }
+    }
+
+    fn wheel(from: Point<Pixels>, to: Point<Pixels>, start: Instant) -> Self {
+        Self {
+            from,
+            to,
+            start,
+            duration: Duration::from_millis(120),
+            last: from,
+            curve: Curve::Wheel { sampled: start },
             touch: false,
         }
     }
 
     fn at(&self, now: Instant) -> (Point<Pixels>, bool) {
         let elapsed = now.saturating_duration_since(self.start);
-        if let Some(fling) = self.fling {
+        if let Curve::Fling(fling) = self.curve {
             if elapsed >= self.duration {
                 return (self.to, true);
             }
@@ -111,7 +128,10 @@ impl Glide {
         if t >= 1.0 {
             return (self.to, true);
         }
-        let e = ease_in_out(t);
+        let e = match self.curve {
+            Curve::Wheel { .. } => t * (2.0 - t),
+            _ => ease_in_out(t),
+        };
         let lerp = |a: Pixels, b: Pixels| a + (b - a) * e;
         (
             Point {
@@ -148,9 +168,167 @@ pub(crate) struct Info {
 }
 
 thread_local! {
+    static SMOOTH_WHEEL: Cell<bool> = const { Cell::new(true) };
     static PENDING: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
     static AT_BUILD: RefCell<HashMap<u32, (f32, f32)>> = RefCell::new(HashMap::new());
     static GLIDES: RefCell<HashMap<u32, Glide>> = RefCell::new(HashMap::new());
+}
+
+pub fn smooth_wheel() -> bool {
+    SMOOTH_WHEEL.get()
+}
+
+pub fn set_smooth_wheel(enabled: bool) {
+    SMOOTH_WHEEL.set(enabled);
+}
+
+pub(crate) fn animate_wheel() -> bool {
+    if !smooth_wheel() || tree::env().reduce_motion {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+        };
+        let mut enabled = ::windows::core::BOOL(1);
+        // SAFETY: SPI_GETCLIENTAREAANIMATION writes a single BOOL.
+        unsafe {
+            let _ = SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some((&raw mut enabled).cast()),
+                Default::default(),
+            );
+        }
+        return enabled.as_bool();
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+pub(crate) enum ScrollBox {
+    Port(ScrollHandle),
+    Input(Entity<sk_elements::TextInputState>),
+    Editor(Entity<sk_elements::editor::EditorState>),
+}
+
+impl ScrollBox {
+    fn of(id: u32) -> Option<Self> {
+        // A control with overflow:auto also has a handle on its wrapper.
+        render::input_state(id)
+            .map(Self::Input)
+            .or_else(|| crate::editor::state(id).map(Self::Editor))
+            .or_else(|| render::scroll_handle_of(id).map(Self::Port))
+    }
+
+    fn range(&self, cx: &App) -> (Point<Pixels>, Point<Pixels>) {
+        match self {
+            Self::Port(h) => (h.offset(), h.max_offset()),
+            Self::Input(s) => {
+                let s = s.read(cx);
+                (
+                    point(px(0.), -s.scroll_top()),
+                    point(px(0.), s.max_scroll_top()),
+                )
+            }
+            Self::Editor(s) => {
+                let shared = s.read(cx).shared();
+                let mut g = shared.geometry.borrow_mut();
+                (
+                    point(-g.scroll_left(), -g.scroll_top()),
+                    point(g.max_scroll_left(), g.max_scroll_top()),
+                )
+            }
+        }
+    }
+
+    fn move_to(&self, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Port(h) => h.set_offset(at),
+            Self::Input(s) => s.update(cx, |s, cx| s.scroll_by(-at.y - s.scroll_top(), window, cx)),
+            Self::Editor(s) => s.update(cx, |s, cx| {
+                s.shared()
+                    .geometry
+                    .borrow_mut()
+                    .set_scroll(Some(-at.y), Some(-at.x));
+                cx.notify();
+            }),
+        }
+    }
+
+    pub(crate) fn control_wheel(self, id: u32) -> sk_elements::text_input::OnWheel {
+        std::rc::Rc::new(move |event, window, cx| {
+            let mut delta = event.delta.vn_scroll_pixels();
+            if matches!(self, Self::Editor(_)) && delta.x == px(0.) && event.modifiers.shift {
+                delta = point(delta.y, px(0.));
+            }
+            if !render::dispatch_wheel(id, event, window, cx)
+                || self.wheel(id, delta, !event.delta.precise(), window, cx)
+            {
+                cx.stop_propagation();
+            }
+        })
+    }
+
+    pub(crate) fn wheel(
+        &self,
+        id: u32,
+        delta: Point<Pixels>,
+        discrete: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let (at, max) = self.range(cx);
+        let now = Instant::now();
+        let Some((to, start)) =
+            GLIDES.with_borrow(|g| wheel_target(g.get(&id), at, max, delta, discrete, now))
+        else {
+            return false;
+        };
+        if let Self::Port(handle) = self {
+            crate::snap::note_gesture(id, handle, sk_elements::Gesture::Wheel { discrete });
+        }
+        if discrete && animate_wheel() && to != at {
+            GLIDES.with_borrow_mut(|g| {
+                g.insert(id, Glide::wheel(at, to, start));
+            });
+        } else {
+            stop_glide(id);
+            if to != at {
+                self.move_to(to, window, cx);
+                note_moved(id);
+            }
+        }
+        sk_runtime::frames::wake();
+        true
+    }
+}
+
+fn wheel_target(
+    glide: Option<&Glide>,
+    at: Point<Pixels>,
+    max: Point<Pixels>,
+    delta: Point<Pixels>,
+    discrete: bool,
+    now: Instant,
+) -> Option<(Point<Pixels>, Instant)> {
+    // Keep the time since the last painted sample. A burst between frames must not restart the clock.
+    let (base, start) = match glide {
+        Some(Glide {
+            curve: Curve::Wheel { sampled },
+            last,
+            to,
+            ..
+        }) if discrete && *last == at => (clamp_offset(*to, max), *sampled),
+        _ => (at, now),
+    };
+    let to = clamp_offset(base + delta, max);
+    (to != base).then_some((to, start))
+}
+
+fn clamp_offset(at: Point<Pixels>, max: Point<Pixels>) -> Point<Pixels> {
+    point(at.x.clamp(-max.x, px(0.)), at.y.clamp(-max.y, px(0.)))
 }
 
 pub(crate) fn note_built(id: u32, handle: &ScrollHandle) {
@@ -383,6 +561,13 @@ pub(crate) fn glide_target(id: u32) -> Option<Point<Pixels>> {
     GLIDES.with(|g| g.borrow().get(&id).map(|glide| glide.to))
 }
 
+pub(crate) fn wheel_gliding(id: u32) -> bool {
+    GLIDES.with_borrow(|g| {
+        g.get(&id)
+            .is_some_and(|glide| matches!(glide.curve, Curve::Wheel { .. }))
+    })
+}
+
 /// A snap's glide to CSS position `to`, on the programmatic curve.
 pub(crate) fn glide_to(id: u32, handle: &ScrollHandle, to: (f32, f32)) {
     let want = Point {
@@ -445,7 +630,7 @@ pub(crate) fn fling(id: u32, handle: &ScrollHandle, fling: gpui::Fling) {
                 start: Instant::now(),
                 duration: fling.duration,
                 last: from,
-                fling: Some(fling),
+                curve: Curve::Fling(fling),
                 touch: true,
             },
         )
@@ -486,10 +671,7 @@ fn apply(
     let max = handle.max_offset();
     // The clamp gpui's wheel handler applies: a programmatic scroll cannot leave the box where a
     // wheel could not.
-    let clamped = Point {
-        x: want.x.clamp(-max.x, px(0.)),
-        y: want.y.clamp(-max.y, px(0.)),
-    };
+    let clamped = clamp_offset(want, max);
     GLIDES.with(|g| {
         let mut g = g.borrow_mut();
         if smooth && clamped != before {
@@ -506,7 +688,7 @@ fn apply(
 }
 
 /// Advances every glide one frame; true while any is still moving.
-pub(crate) fn tick() -> bool {
+pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
     if GLIDES.with(|g| g.borrow().is_empty()) {
         return false;
     }
@@ -514,25 +696,49 @@ pub(crate) fn tick() -> bool {
     let mut moved = Vec::new();
     GLIDES.with(|g| {
         g.borrow_mut().retain(|&id, glide| {
-            let Some(handle) = render::scroll_handle_of(id) else {
+            let scroller = match glide.curve {
+                Curve::Wheel { .. } => ScrollBox::of(id),
+                _ => render::scroll_handle_of(id).map(ScrollBox::Port),
+            };
+            let Some(scroller) = scroller else {
                 return false;
             };
-            if handle.offset() != glide.last {
+            let (current, max) = scroller.range(cx);
+            if current != glide.last {
                 return false;
             }
             let (wanted, done) = glide.at(now);
-            let max = handle.max_offset();
-            let at = Point {
-                x: wanted.x.clamp(-max.x, px(0.)),
-                y: wanted.y.clamp(-max.y, px(0.)),
-            };
+            let mut at = clamp_offset(wanted, max);
+            if let Curve::Wheel { sampled } = &mut glide.curve {
+                *sampled = now;
+                // Retained paint can only shift by whole device pixels. Keep exact endpoints.
+                if !done {
+                    let scale = window.scale_factor();
+                    let align = |v: Pixels, last: Pixels, to: Pixels| {
+                        let rounded = px((f32::from(v) * scale).round() / scale);
+                        rounded.clamp(last.min(to), last.max(to))
+                    };
+                    at = clamp_offset(
+                        point(
+                            align(at.x, glide.last.x, glide.to.x),
+                            align(at.y, glide.last.y, glide.to.y),
+                        ),
+                        max,
+                    );
+                }
+            }
             if at != glide.last {
-                handle.set_offset(at);
+                scroller.move_to(at, window, cx);
                 glide.last = at;
                 moved.push(id);
             }
             // A fling ends at the edge it runs into.
-            !done && (glide.fling.is_none() || at == wanted)
+            !done
+                && match glide.curve {
+                    Curve::Fling(_) => at == wanted,
+                    Curve::Wheel { .. } => at != clamp_offset(glide.to, max),
+                    Curve::Programmatic => true,
+                }
         })
     });
     for id in &moved {
@@ -861,10 +1067,10 @@ pub(crate) fn dispatch_pending(window: &mut gpui::Window, cx: &mut gpui::App) ->
         return false;
     }
     for id in pending {
-        let Some(handle) = render::scroll_handle_of(id) else {
+        let Some(scroller) = ScrollBox::of(id) else {
             continue;
         };
-        render::report_scroll(id, &handle, window, cx);
+        render::report_offset(id, scroller.range(cx).0, window, cx);
     }
     true
 }
@@ -872,6 +1078,30 @@ pub(crate) fn dispatch_pending(window: &mut gpui::Window, cx: &mut gpui::App) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_bursts_accumulate_until_the_edge_then_chain() {
+        let y = |v| point(px(0.), px(v));
+        let start = Instant::now();
+        let mut glide = Glide::wheel(y(0.), y(-100.), start);
+        let middle = start + glide.duration / 2;
+        let (at, _) = glide.at(middle);
+        assert!(at.y < px(-50.) && at.y > glide.to.y);
+        glide.last = at;
+        glide.curve = Curve::Wheel { sampled: middle };
+        let now = middle + Duration::from_millis(5);
+        let step = |glide: &Glide, at, delta, discrete| {
+            wheel_target(Some(glide), at, y(180.), y(delta), discrete, now)
+        };
+        let (to, sampled) = step(&glide, at, -100., true).unwrap();
+        assert_eq!(to, y(-180.));
+        let next = Glide::wheel(at, to, sampled);
+        assert!(next.at(now).0.y < at.y);
+        assert_eq!(step(&next, at, -100., true), None);
+        assert_eq!(step(&next, at, 100., true).unwrap().0, y(-80.));
+        assert_eq!(step(&next, at, 10., false).unwrap().0, at + y(10.));
+        assert_eq!(step(&next, y(-20.), -100., true).unwrap().0, y(-120.));
+    }
 
     #[test]
     fn a_glide_moves_one_way_and_lands_exactly() {

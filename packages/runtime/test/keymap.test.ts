@@ -96,6 +96,7 @@ function localInput() {
     override("removeEventListener", win.removeEventListener.bind(win)),
   ];
   return {
+    doc,
     send(type: string, fields: Record<string, unknown> = {}) {
       const event = Object.assign(new Event(type, { cancelable: true }), fields);
       doc.dispatchEvent(event);
@@ -418,6 +419,29 @@ test("disable, focus loss, disposal and conditions cancel pending gestures and b
     off.forEach((stop) => stop());
     input.restore();
     jest.useRealTimers();
+  }
+});
+
+test("only a suppressing wheel binding needs a blocking document listener", () => {
+  const input = localInput();
+  const modes: boolean[] = [];
+  const add = input.doc.addEventListener.bind(input.doc);
+  input.doc.addEventListener = (type, listener, opts) => {
+    if (type === "wheel") modes.push(typeof opts === "object" && !!opts.passive);
+    add(type, listener, opts);
+  };
+  const keyboard = defineKeymap({ keys: "KeyA", suppress: true }).bind(() => {});
+  const observe = defineKeymap({ keys: { mouse: "wheel-down" } }).bind(() => {});
+  const cancel = defineKeymap({ keys: { mouse: "wheel-up" }, suppress: true }).bind(() => {});
+  try {
+    expect(input.send("wheel", { deltaY: -10 }).defaultPrevented).toBe(true);
+    cancel();
+    expect(modes).toEqual([true, false, true]);
+  } finally {
+    cancel();
+    observe();
+    keyboard();
+    input.restore();
   }
 });
 

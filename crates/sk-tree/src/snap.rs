@@ -510,6 +510,9 @@ pub(crate) fn tick() -> bool {
                 sk_runtime::frames::wake_at(due);
                 continue;
             }
+            if scroll::wheel_gliding(id) {
+                continue;
+            }
             STATES.with(|s| {
                 if let Some(st) = s.borrow_mut().get_mut(&id) {
                     st.pending = None;
@@ -527,7 +530,12 @@ pub(crate) fn tick() -> bool {
                 },
                 Some(gpui::HapticTarget::Mouse),
             );
-            scroll::glide_to(id, &handle, to);
+            if p.toward && !scroll::animate_wheel() {
+                scroll::jump_to(id, &handle, to);
+                moved = true;
+            } else {
+                scroll::glide_to(id, &handle, to);
+            }
         }
         if scroll::glide_target(id).is_none() {
             let destination = STATES.with(|s| {

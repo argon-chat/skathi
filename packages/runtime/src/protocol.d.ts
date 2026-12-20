@@ -77,8 +77,9 @@ declare function __sk_toggle_end(id: SkNodeId, token: number, cancelled: boolean
 /** Replaces the whole stylesheet; `extra` are the `document.head` `<style>` texts, cascaded after `css` and parsed separately. */
 declare function __sk_set_stylesheet(css: string, extra?: string[]): void;
 
-/** Arms or disarms one event bit on one node (`code` < 64). Names can share a code, so callers OR over all of them first. */
-declare function __sk_set_listener(id: SkNodeId, code: SkEventCode, on: boolean): void;
+/** Bit 127 marks a node whose wheel listeners are all passive. */
+type SkListenerCode = SkEventCode | 127;
+declare function __sk_set_listener(id: SkNodeId, code: SkListenerCode, on: boolean): void;
 
 /** Installs the one dispatcher the host calls for EVERY input event; returning `false` means a handler called `preventDefault()`. The host drains microtasks after the call. */
 declare function __sk_set_dispatcher(fn: SkDispatcher): void;

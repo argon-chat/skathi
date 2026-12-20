@@ -78,6 +78,7 @@ pub type ReadClipboard = Rc<dyn Fn(&mut App) -> Option<(String, Option<String>)>
 
 #[derive(Clone, Default)]
 pub struct EditorHandlers {
+    pub on_wheel: Option<crate::text_input::OnWheel>,
     pub on_before_input: Option<OnEditorBeforeInput>,
     pub on_event: Option<OnEditorEvent>,
     pub on_composition: Option<OnEditorComposition>,
@@ -247,12 +248,13 @@ pub fn init(cx: &mut App) {
 pub fn editor(
     state: &Entity<EditorState>,
     options: EditorOptions,
-    handlers: EditorHandlers,
+    mut handlers: EditorHandlers,
     atoms: Vec<AtomChild>,
     cx: &mut App,
 ) -> AnyElement {
     let read_only = options.read_only;
     let on_key_up = handlers.on_key_up.clone();
+    let on_wheel = handlers.on_wheel.take();
     let on_clipboard = handlers.on_clipboard.clone();
     let focus_handle = state.update(cx, |this, _| {
         this.set_tab_index(options.tab_index);
@@ -341,6 +343,9 @@ pub fn editor(
 
     let scroll_state = state.clone();
     element = element.on_scroll(move |event, window, cx| {
+        if let Some(f) = &on_wheel {
+            return f(event, window, cx);
+        }
         let d = event.delta.vn_scroll_pixels();
         let (dx, dy) = if d.x == px(0.0) && event.modifiers.shift {
             (d.y, px(0.0))

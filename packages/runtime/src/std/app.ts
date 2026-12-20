@@ -20,6 +20,8 @@ export interface App {
    * `WheelEvent` deltas and touchpad scrolling are not scaled.
    */
   wheelScrollScale: number;
+  /** Animate mouse-wheel steps unless the system requests reduced motion. Defaults to `input.smoothWheel` or true. */
+  smoothWheel: boolean;
 }
 
 declare const __sk_std: { app: App };

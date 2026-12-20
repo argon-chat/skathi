@@ -207,9 +207,11 @@ pub type OnClipboard = Rc<dyn Fn(ClipboardCommand, &mut Window, &mut App) -> boo
 pub type ControlledValue = Rc<dyn Fn(&App) -> Option<(String, u32)>>;
 
 pub type OnCommit = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type OnWheel = Rc<dyn Fn(&gpui::ScrollEvent, &mut Window, &mut App)>;
 
 #[derive(Clone, Default)]
 pub struct TextInputHandlers {
+    pub on_wheel: Option<OnWheel>,
     pub on_commit: Option<OnCommit>,
     pub on_change: Option<OnChange>,
     pub on_before_input: Option<OnBeforeInput>,
@@ -309,13 +311,14 @@ pub fn init(cx: &mut App) {
 pub fn text_input(
     state: &Entity<TextInputState>,
     options: TextInputOptions,
-    handlers: TextInputHandlers,
+    mut handlers: TextInputHandlers,
     cx: &mut App,
 ) -> AnyElement {
     let disabled = options.disabled;
     let multiline = options.multiline;
     let input_config = options.input_config.clone();
     let on_key_up = handlers.on_key_up.clone();
+    let on_wheel = handlers.on_wheel.take();
     let on_clipboard = handlers.on_clipboard.clone();
     // The focus handle carries the tab order, so update it before `track_focus` clones it.
     let focus_handle = state.update(cx, |this, _| {
@@ -423,6 +426,9 @@ pub fn text_input(
     if multiline {
         let scroll_state = state.clone();
         element = element.on_scroll(move |event, window, cx| {
+            if let Some(f) = &on_wheel {
+                return f(event, window, cx);
+            }
             let delta = event.delta.vn_scroll_pixels().y;
             scroll_state.update(cx, |this, cx| this.scroll_by(-delta, window, cx));
         });

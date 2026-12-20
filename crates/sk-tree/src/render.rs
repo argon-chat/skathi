@@ -462,6 +462,7 @@ pub(crate) fn gc_node_state() {
         w.prev_exact_sizes.retain(|&id, _| live(id));
         w.lanes.retain(|&id, _| live(id));
         w.focus_subs.retain(|&id, _| live(id));
+        w.passive_wheels.retain(|(id, _)| live(*id));
         w.haptics.gc(&live);
         w.effect_presses.gc(&live);
         if w.pointer_capture
@@ -1416,35 +1417,12 @@ fn scrollbar_for<V: 'static>(
     let scrolls_x = overflow.x == Some(Overflow::Scroll) || id == t.root;
     let scrolls_y = overflow.y == Some(Overflow::Scroll) || id == t.root;
 
-    // The DOM events this element fires itself, on two paths gpui's own listener never covers: a
-    // wheel the router took over (it stops propagation) and a thumb drag or track click. The
-    // `wheel` hook exists only when the container or an ancestor listens.
     let sb = sk_elements::Scrollbar::new(("sk-scrollbar", id), handle.clone(), style)
         .axes(scrolls_x, scrolls_y)
-        .overscroll(overscroll);
+        .overscroll(overscroll)
+        .route_pixels_only()
+        .on_wheel_event(move |ev, window, cx| !dispatch_wheel(id, ev, window, cx));
     let _ = cx;
-    let sb = if wheel_listener_above(t, id) {
-        sb.on_wheel(move |delta, inverted, window, cx| {
-            if !claim_wheel(cx) {
-                return false;
-            }
-            let payload = EventPayload {
-                a: f32::from(delta.x) as f64,
-                b: f32::from(delta.y) as f64,
-                c: wheel_inverted_code(inverted),
-                d: mods_bits(&window.modifiers()),
-                key: None,
-            };
-            // `js_dispatch_app` returns "the app did not call preventDefault()", so the hook's
-            // answer is its negation.
-            let target = crate::pointer::target_or(window, id);
-            let at = window.mouse_position();
-            crate::pointer_at_next_dispatch(f64::from(at.x), f64::from(at.y));
-            !js_dispatch_app(target, tree::EV_WHEEL, &payload, window, cx)
-        })
-    } else {
-        sb
-    };
     let sb = if snaps(node) {
         let scroll = handle.clone();
         sb.on_gesture(move |g| crate::snap::note_gesture(id, &scroll, g))
@@ -1571,28 +1549,81 @@ fn claim_wheel(cx: &mut App) -> bool {
     true
 }
 
-/// A synthesized `wheel` propagates up the mirror tree, so an ancestor's handler is reason enough
-/// to dispatch.
-fn wheel_listener_above(t: &Tree, id: u32) -> bool {
-    let mut cur = id;
-    loop {
-        let Some(node) = t.node(cur) else {
-            return false;
-        };
-        if node.listeners & (1u128 << tree::EV_WHEEL) != 0 {
-            return true;
-        }
-        if node.parent == 0 {
-            return false;
-        }
-        cur = node.parent;
+pub(crate) fn dispatch_wheel(id: u32, ev: &ScrollEvent, window: &mut Window, cx: &mut App) -> bool {
+    if !claim_wheel(cx) {
+        return true;
     }
+    let target = crate::pointer::target_or(window, id);
+    let passive = tree::read_tree(|t| {
+        let mut cur = target;
+        let mut passive = None;
+        for _ in 0..4096 {
+            let Some(n) = t.node(cur) else { break };
+            if n.listeners & (1 << tree::EV_WHEEL) != 0 {
+                if n.listeners & (1 << tree::PASSIVE_WHEEL) == 0 {
+                    return Some(false);
+                }
+                passive = Some(true);
+            }
+            if n.parent == 0 {
+                break;
+            }
+            cur = n.parent;
+        }
+        passive
+    });
+    let Some(passive) = passive else { return true };
+    if !passive {
+        return fire_wheel(target, ev, window, cx);
+    }
+    let first = windows::here(window, |w| {
+        w.passive_wheels.push_back((target, ev.clone()));
+        w.passive_wheels.len() == 1
+    });
+    if first {
+        // gpui runs frame callbacks before presenting. Post the JS work off that frame's stack.
+        window.on_next_frame(|window, cx| {
+            window
+                .spawn(cx, async move |cx| {
+                    let _ = cx.update(|window, cx| {
+                        while let Some((id, event)) =
+                            windows::here(window, |w| w.passive_wheels.pop_front())
+                        {
+                            fire_wheel(id, &event, window, cx);
+                        }
+                    });
+                })
+                .detach();
+        });
+    }
+    true
+}
+
+fn fire_wheel(target: u32, ev: &ScrollEvent, window: &mut Window, cx: &mut App) -> bool {
+    let (a, b) = dom_wheel_delta(ev.delta.vn_event_pixels());
+    let payload = EventPayload {
+        a,
+        b,
+        c: wheel_inverted_code(ev.direction_inverted_from_device),
+        d: mods_bits(&ev.modifiers),
+        key: None,
+    };
+    crate::pointer_at_next_dispatch(f64::from(ev.position.x), f64::from(ev.position.y));
+    js_dispatch_app(target, tree::EV_WHEEL, &payload, window, cx)
 }
 
 pub(crate) fn report_scroll(id: u32, handle: &ScrollHandle, window: &mut Window, cx: &mut App) {
+    report_offset(id, handle.offset(), window, cx);
+}
+
+pub(crate) fn report_offset(
+    id: u32,
+    offset: Point<gpui::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     // gpui offsets are <= 0 (content shifted up/left); CSS scrollTop/scrollLeft count down/right as
     // positive.
-    let offset = handle.offset();
     let (left, top) = (-f32::from(offset.x), -f32::from(offset.y));
     let moved = SCROLL_REPORTED.with(|m| {
         let mut m = m.borrow_mut();
@@ -2644,7 +2675,24 @@ fn build_node<V: 'static>(
                     SCROLL_HANDLES.with(|m| m.borrow_mut().entry(id).or_default().clone())
                 });
                 if let Some(h) = &scroll_handle {
-                    d = d.track_scroll(h);
+                    let scroller = crate::scroll::ScrollBox::Port(h.clone());
+                    let chain_x = extras.overscroll_x.is_none_or(|b| b.chains());
+                    let chain_y = extras.overscroll_y.is_none_or(|b| b.chains());
+                    d = d
+                        .track_scroll(h)
+                        .vn_on_line_scroll(move |ev, delta, window, cx| {
+                            let chains = if delta.x != gpui::px(0.) {
+                                chain_x
+                            } else {
+                                chain_y
+                            };
+                            if !dispatch_wheel(id, ev, window, cx)
+                                || scroller.wheel(id, delta, true, window, cx)
+                                || !chains
+                            {
+                                cx.stop_propagation();
+                            }
+                        });
                     // Where this container stood at build, so `getBoundingClientRect()` after a scroll
                     // and before the next paint can correct for the difference (`crate::scroll`).
                     crate::scroll::note_built(id, h);
@@ -4974,24 +5022,13 @@ where
     }
     if bit(tree::EV_WHEEL) {
         e = e.on_scroll(cx.listener(move |_, ev: &ScrollEvent, window, cx| {
-            if !claim_wheel(&mut **cx) {
-                return;
-            }
-            let (dx, dy) = dom_wheel_delta(ev.delta.vn_event_pixels());
-            let payload = EventPayload {
-                a: dx,
-                b: dy,
-                c: wheel_inverted_code(ev.direction_inverted_from_device),
-                d: mods_bits(&ev.modifiers),
-                key: None,
-            };
-            let target = crate::pointer::target_or(window, id);
-            crate::pointer_at_next_dispatch(f64::from(ev.position.x), f64::from(ev.position.y));
-            if !js_dispatch(target, tree::EV_WHEEL, &payload, window, cx) {
+            if !dispatch_wheel(id, ev, window, cx) {
                 // Cancelled: a browser scrolls nothing. gpui's own listener already moved this box
                 // and any scroll container inside it: put them back and keep the outer ones from
                 // moving.
-                sk_elements::undo_wheel_scroll();
+                if ev.delta.precise() {
+                    sk_elements::undo_wheel_scroll();
+                }
                 cx.stop_propagation();
             }
         }));
@@ -5451,6 +5488,18 @@ pub(crate) fn input_value(id: u32, cx: &App) -> Option<String> {
         })
 }
 
+pub(crate) fn input_state(id: u32) -> Option<gpui::Entity<TextInputState>> {
+    INPUT_STATES.with_borrow(|m| m.get(&id).cloned())
+}
+
+pub(crate) fn input_scroll_top(id: u32) -> Option<f32> {
+    let state = input_state(id)?;
+    if INPUT_CARETS.with_borrow(|m| m.get(&id).is_some_and(|c| c.get().is_some())) {
+        return SCROLL_REPORTED.with_borrow(|m| m.get(&id).map(|p| p.1));
+    }
+    sk_runtime::with_app(|cx| f32::from(state.read(cx).scroll_top()))
+}
+
 pub(crate) fn scroll_node(
     id: u32,
     dx: f32,
@@ -5458,15 +5507,15 @@ pub(crate) fn scroll_node(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(f32, f32), String> {
-    if let Some(info) = crate::scroll::by(id, dx, dy, crate::scroll::Behavior::Instant) {
-        return Ok((info.left, info.top));
-    }
-    if let Some(state) = INPUT_STATES.with(|m| m.borrow().get(&id).cloned()) {
+    if let Some(state) = input_state(id) {
         let top = state.update(cx, |s, cx| {
             s.scroll_by(gpui::px(dy), window, cx);
             f32::from(s.scroll_top())
         });
         return Ok((0.0, top));
+    }
+    if let Some(info) = crate::scroll::by(id, dx, dy, crate::scroll::Behavior::Instant) {
+        return Ok((info.left, info.top));
     }
     Err(format!(
         "node {id} is not a scroll container — nothing in the cascade gave it \
@@ -6944,6 +6993,8 @@ fn build_input<V: 'static>(
     });
 
     let handlers = TextInputHandlers {
+        on_wheel: multiline
+            .then(|| crate::scroll::ScrollBox::Input(state.clone()).control_wheel(id)),
         on_commit: Some(std::rc::Rc::new(move |window, cx| {
             commit_input(id, window, cx)
         })),

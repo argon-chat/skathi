@@ -95,6 +95,18 @@ host_fn!(fn get_version(g, _args) {
     unsafe { js_string(g, &version) }
 });
 
+host_fn!(fn get_smooth_wheel(_g, _args) {
+    enc_bool(sk_tree::smooth_wheel())
+});
+
+host_fn!(fn set_smooth_wheel(g, args) {
+    let Some(enabled) = args.arg(0).as_bool() else {
+        return unsafe { throw_type_error(g, "Set app.smoothWheel to true or false") };
+    };
+    sk_tree::set_smooth_wheel(enabled);
+    UNDEF
+});
+
 host_fn!(fn get_wheel_scroll_scale(_g, _args) {
     enc_f64(crate::wheel_scroll::get())
 });
@@ -124,11 +136,14 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64) {
                     ("getVersion", 0, get_version),
                 ],
                 getters: &[],
-                accessors: &[(
-                    "wheelScrollScale",
-                    get_wheel_scroll_scale,
-                    set_wheel_scroll_scale,
-                )],
+                accessors: &[
+                    ("smoothWheel", get_smooth_wheel, set_smooth_wheel),
+                    (
+                        "wheelScrollScale",
+                        get_wheel_scroll_scale,
+                        set_wheel_scroll_scale,
+                    ),
+                ],
             },
         );
         define(g, std, "app", new_object(g, class.proto), 0);

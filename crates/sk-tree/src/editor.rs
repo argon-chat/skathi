@@ -35,6 +35,10 @@ thread_local! {
 
 pub(crate) const TAG: &str = "sk-editor";
 
+pub(crate) fn state(id: u32) -> Option<gpui::Entity<EditorState>> {
+    STATES.with_borrow(|m| m.get(&id).cloned())
+}
+
 /// The editor model of node `id`, made on first use.
 pub(crate) fn model(id: u32) -> Rc<EditorShared> {
     MODELS.with(|m| {
@@ -545,6 +549,7 @@ pub(crate) fn build<V: 'static>(
     });
 
     let handlers = EditorHandlers {
+        on_wheel: Some(crate::scroll::ScrollBox::Editor(state.clone()).control_wheel(id)),
         on_before_input: Some(on_before_input),
         on_event: Some(on_event),
         on_composition: Some(on_composition),

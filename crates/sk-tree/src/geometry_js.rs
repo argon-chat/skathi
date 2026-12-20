@@ -277,8 +277,11 @@ host_fn!(fn scroll_left_get(g, args) {
 });
 
 host_fn!(fn scroll_top_get(g, args) {
-    let info = unsafe { scrolled(g, args.this().0, scroll::info, false) };
-    enc_f64(info.map_or(0.0, |i| f64::from(i.top)))
+    let top = unsafe { node_id(g, args.this().0) }.and_then(|id| {
+        perf::note_read(Read::Scroll);
+        crate::render::input_scroll_top(id).or_else(|| scroll::info(id).map(|i| i.top))
+    });
+    enc_f64(f64::from(top.unwrap_or_default()))
 });
 
 unsafe fn number(g: *mut c_void, v: u64) -> Option<f64> {

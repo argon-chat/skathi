@@ -1646,6 +1646,15 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// vue-native fork: let the host animate discrete steps after axis selection.
+    fn vn_on_line_scroll(
+        mut self,
+        listener: impl Fn(&ScrollEvent, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.interactivity().vn_line_scroll = Some(Rc::new(listener));
+        self
+    }
+
     /// Track the scroll state of this element with the given handle.
     fn anchor_scroll(mut self, scroll_anchor: Option<ScrollAnchor>) -> Self {
         self.interactivity().scroll_anchor = scroll_anchor;
@@ -2358,6 +2367,8 @@ pub struct Interactivity {
     pub(crate) focusable: bool,
     pub(crate) tracked_focus_handle: Option<FocusHandle>,
     pub(crate) tracked_scroll_handle: Option<ScrollHandle>,
+    pub(crate) vn_line_scroll:
+        Option<Rc<dyn Fn(&ScrollEvent, Point<Pixels>, &mut Window, &mut App)>>,
     pub(crate) scroll_anchor: Option<ScrollAnchor>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     pub(crate) ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
@@ -3729,6 +3740,7 @@ impl Interactivity {
     ) {
         if let Some(scroll_offset) = self.scroll_offset.clone() {
             let scroll_max = self.max_scroll_offset(hitbox.bounds, style, window);
+            let line_scroll = self.vn_line_scroll.clone();
             let ongoing_scroll = self.ongoing_scroll.clone();
             let overflow = style.overflow;
             let allow_concurrent_scroll = style.allow_concurrent_scroll;
@@ -3737,8 +3749,6 @@ impl Interactivity {
             let current_view = window.current_view();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
-                    let mut scroll_offset = scroll_offset.borrow_mut();
-                    let old_scroll_offset = *scroll_offset;
                     // vue-native fork: one line size for every wheel consumer, not the text's.
                     let mut delta = event.delta.vn_scroll_pixels();
 
@@ -3776,6 +3786,15 @@ impl Interactivity {
                             delta_x = Pixels::ZERO;
                         }
                     }
+                    // vue-native fork: a host listener may read or write the handle.
+                    if !event.delta.precise()
+                        && let Some(listener) = &line_scroll
+                    {
+                        listener(event, point(delta_x, delta_y), window, cx);
+                        return;
+                    }
+                    let mut scroll_offset = scroll_offset.borrow_mut();
+                    let old_scroll_offset = *scroll_offset;
                     // A burst can dispatch several wheel events before prepaint.
                     // Keep the live offset valid for subsequent handlers and hit targets.
                     scroll_offset.y = (scroll_offset.y + delta_y).clamp(-scroll_max.y, px(0.));

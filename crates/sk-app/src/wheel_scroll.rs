@@ -17,17 +17,16 @@ pub(crate) fn set(scale: f32) {
     gpui::vn_set_wheel_scroll_scale(scale);
 }
 
-fn configured(window_json: Option<&str>) -> Option<f64> {
-    window_json
-        .and_then(crate::json::parse)?
-        .get("input")?
-        .get("wheelScrollScale")?
-        .as_f64()
-}
-
 /// At start: the app's setting, else 1.
 pub(crate) fn apply(window_json: Option<&str>) {
-    let scale = match configured(window_json) {
+    let config = window_json.and_then(crate::json::parse);
+    let input = config.as_ref().and_then(|c| c.get("input"));
+    sk_tree::set_smooth_wheel(
+        input
+            .and_then(|i| i.get("smoothWheel")?.as_bool())
+            .unwrap_or(true),
+    );
+    let scale = match input.and_then(|i| i.get("wheelScrollScale")?.as_f64()) {
         Some(value) => clamp(value).unwrap_or_else(|| {
             log::warn!(
                 "sk.config.json \"input.wheelScrollScale\" is {value}: it must be a number above 0; using 1"

@@ -9,7 +9,7 @@ import type {
   MirrorNode,
 } from "./types";
 import { interceptedGlobals } from "./state";
-import { EV_CODES, NAMES_BY_CODE, canonicalEvent, hostCode } from "./event-names";
+import { EV_CODES, NAMES_BY_CODE, PASSIVE_WHEEL, canonicalEvent, hostCode } from "./event-names";
 import { handlers, nodeById } from "./nodes";
 import { warnCompat } from "../compat";
 import { appRoot } from "./root";
@@ -37,6 +37,12 @@ export function ensureBuckets(m: HandlerMap, name: string): Buckets {
 
 export function bucketsAlive(b: Buckets): boolean {
   return !!(b.bubble || b.capture || b.extraB.length || b.extraC.length);
+}
+
+export function canCancel(b: Buckets | undefined): boolean {
+  if (!b) return false;
+  if ((b.bubble && !b.passiveB) || (b.capture && !b.passiveC)) return true;
+  return b.extraB.some((e) => !e.removed && !e.passive) || b.extraC.some((e) => !e.removed && !e.passive);
 }
 
 // HTML drag and drop within the app: state here, the gesture by the dispatcher. Rides the app
@@ -99,6 +105,17 @@ export function syncListenerFlag(self: MirrorNode, name: string): void {
     const n = self;
     if (n && n.kind === 1 && (n.tag === "input" || n.tag === "textarea")) on = true;
   }
+  if (code === EV_CODES.wheel) {
+    const passive =
+      on &&
+      !canCancel(m?.wheel) &&
+      (id !== appRoot?.__skId || ![...globalHandlers.values()].some((g) => canCancel(g.wheel)));
+    setFlag(self, PASSIVE_WHEEL, passive);
+  }
+  setFlag(self, code, on);
+}
+
+function setFlag(self: MirrorNode, code: SkListenerCode, on: boolean): void {
   // Only tell the host when the answer changed (`set_listener` is idempotent; an `on*` re-patch would cross the
   // boundary per element). Test stand-ins carry no cache.
   const node = isMirrorNode(self) ? self : null;
@@ -112,7 +129,7 @@ export function syncListenerFlag(self: MirrorNode, name: string): void {
       known.delete(code);
     }
   }
-  __sk_set_listener(id, code, on);
+  __sk_set_listener(self.__skId, code, on);
 }
 
 // Document / window listeners: not mirror nodes, so they have their own registry, joined onto the propagation walk

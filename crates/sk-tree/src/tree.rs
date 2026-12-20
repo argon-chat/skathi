@@ -10,6 +10,8 @@ pub const EV_CLICK: u32 = 1;
 pub const EV_MOUSEDOWN: u32 = 2;
 pub const EV_MOUSEUP: u32 = 3;
 pub const EV_WHEEL: u32 = 4;
+/// Listener metadata only. Older runtimes without this bit can still cancel a wheel.
+pub const PASSIVE_WHEEL: u32 = 127;
 pub const EV_KEYDOWN: u32 = 5;
 pub const EV_KEYUP: u32 = 6;
 pub const EV_FOCUS: u32 = 7;

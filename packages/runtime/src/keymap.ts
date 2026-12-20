@@ -272,17 +272,26 @@ function localEvent(event: Event) {
     }
   }
 }
-const events = [
-  "keydown",
-  "keyup",
-  "mousedown",
-  "mouseup",
-  "wheel",
-  "skgamepadbuttondown",
-  "skgamepadbuttonup",
-] as const;
+const events = ["keydown", "keyup", "mousedown", "mouseup", "skgamepadbuttondown", "skgamepadbuttonup"] as const;
 const releaseEvent = (type: string) => type === "keyup" || type === "mouseup" || type === "skgamepadbuttonup";
 const appWindow = globalThis as typeof globalThis & EventTarget;
+let wheelPassive: boolean | undefined;
+function syncWheel() {
+  const passive = locals.size
+    ? ![...locals].some(
+        (l) =>
+          l.suppress &&
+          [...l.choices, ...l.padChoices].some((c) =>
+            c.steps.some((step) => step.some((key) => /^Wheel(Up|Down|Left|Right)$/.test(key))),
+          ),
+      )
+    : undefined;
+  if (passive === wheelPassive) return;
+  if (wheelPassive !== undefined) document.removeEventListener("wheel", localEvent);
+  if (passive !== undefined) document.addEventListener("wheel", localEvent, { passive });
+  wheelPassive = passive;
+}
+
 function bindLocal(options: SkKeyMapOptions, gestures: KeymapGestures) {
   const source = stepsOf(options.keys);
   const compile = () => {
@@ -312,16 +321,17 @@ function bindLocal(options: SkKeyMapOptions, gestures: KeymapGestures) {
   }
   for (const id of pads) addPadChoices(local, id);
   if (!locals.size) {
-    for (const type of events)
-      document.addEventListener(type, localEvent, type === "wheel" ? { passive: false } : releaseEvent(type));
+    for (const type of events) document.addEventListener(type, localEvent, releaseEvent(type));
     appWindow.addEventListener("blur", mainBlur);
     document.addEventListener("pointercancel", resetInput);
     windowInputLoss.add(windowLost);
   }
   locals.add(local);
+  syncWheel();
   const offLayout = source.some((steps) => steps.some((step) => typeof step === "object" && "buttons" in step))
     ? onKeyLayoutChange(() => {
         Object.assign(local, compile());
+        syncWheel();
         for (const id of pads) addPadChoices(local, id);
         resetInput();
       })
@@ -329,6 +339,7 @@ function bindLocal(options: SkKeyMapOptions, gestures: KeymapGestures) {
   return () => {
     offLayout?.();
     if (!locals.delete(local)) return;
+    syncWheel();
     if (stopGamepads && ![...locals].some((l) => l.padChoices.length)) {
       stopGamepads();
       stopGamepads = undefined;

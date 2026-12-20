@@ -2,7 +2,7 @@ import type { MirrorNode } from "./types";
 import { TOUCH_HANDLERS, mods, propagate, touchCapable } from "./events";
 import { mark, vacant } from "./realm";
 import { handlers, nodeById } from "./nodes";
-import { globalHandlers } from "./listeners";
+import { canCancel, globalHandlers } from "./listeners";
 import { appRoot } from "./root";
 import { noteActivation } from "./activation";
 import { theGlobal } from "./interfaces";
@@ -58,9 +58,7 @@ type TouchEventCtor = new (type: string, init: Record<string, unknown>) => Event
 function blockingListener(path: readonly object[], name: string): boolean {
   for (const n of path) {
     const b = (handlers.get(n as MirrorNode) ?? globalHandlers.get(n))?.[name];
-    if (!b) continue;
-    if ((b.bubble && !b.passiveB) || (b.capture && !b.passiveC)) return true;
-    if (b.extraB.some((e) => !e.removed && !e.passive) || b.extraC.some((e) => !e.removed && !e.passive)) return true;
+    if (canCancel(b)) return true;
   }
   return false;
 }

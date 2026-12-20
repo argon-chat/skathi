@@ -111,7 +111,7 @@ interface MirrorNodeBase {
    * Event codes whose `__sk_set_listener` bit is ON in the host (see `syncListenerFlag`). Kept on the node,
    * not in a map by id: `__sk_remove` recycles ids, so a map would answer for a slot's previous occupant.
    */
-  _listenerOn?: Set<SkEventCode>;
+  _listenerOn?: Set<SkListenerCode>;
   /** Vue's symbol-keyed bookkeeping lands here; `__v_skip` on the prototype stops `reactive()` proxying the node. */
   [key: symbol]: unknown;
 }

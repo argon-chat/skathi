@@ -1382,11 +1382,14 @@ export function loadAppConfig(
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw new ConfigError('sk.config.json "input" must be an object: { "wheelScrollScale": <number> }');
     }
-    const extra = Object.keys(input).filter((k) => k !== "wheelScrollScale");
+    const extra = Object.keys(input).filter((k) => k !== "wheelScrollScale" && k !== "smoothWheel");
     if (extra.length) {
       throw new ConfigError(
-        `sk.config.json "input" has unknown key(s) ${extra.map((k) => JSON.stringify(k)).join(", ")}; the known key is wheelScrollScale`,
+        `sk.config.json "input" has unknown key(s) ${extra.map((k) => JSON.stringify(k)).join(", ")}. Use wheelScrollScale or smoothWheel.`,
       );
+    }
+    if (input.smoothWheel !== undefined && typeof input.smoothWheel !== "boolean") {
+      throw new ConfigError('Set sk.config.json "input.smoothWheel" to true or false');
     }
     const scale = input.wheelScrollScale;
     if (scale !== undefined && (typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0)) {

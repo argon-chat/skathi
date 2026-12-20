@@ -355,7 +355,8 @@ pub struct Scrollbar {
     axes: (bool, bool),
     style: ScrollbarStyle,
     overscroll: Overscroll,
-    on_wheel: Option<Rc<dyn Fn(Point<Pixels>, Option<bool>, &mut Window, &mut App) -> bool>>,
+    on_wheel: Option<Rc<dyn Fn(&ScrollEvent, &mut Window, &mut App) -> bool>>,
+    route_lines: bool,
     on_scrolled: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     on_gesture: Option<Rc<dyn Fn(Gesture)>>,
 }
@@ -369,6 +370,7 @@ impl Scrollbar {
             style,
             overscroll: Overscroll::CHAINING,
             on_wheel: None,
+            route_lines: true,
             on_scrolled: None,
             on_gesture: None,
         }
@@ -379,11 +381,31 @@ impl Scrollbar {
         self
     }
 
+    /// Leave discrete steps to the scroll container's bubbling listener.
+    pub fn route_pixels_only(mut self) -> Self {
+        self.route_lines = false;
+        self
+    }
+
     /// Dispatches the DOM `wheel` event for a gesture this element takes over, with its DOM deltas and
     /// [`ScrollEvent::direction_inverted_from_device`]; `true` is `preventDefault()`.
     pub fn on_wheel(
-        mut self,
+        self,
         f: impl Fn(Point<Pixels>, Option<bool>, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.on_wheel_event(move |event, window, cx| {
+            f(
+                dom_delta(event.delta.vn_event_pixels()),
+                event.direction_inverted_from_device,
+                window,
+                cx,
+            )
+        })
+    }
+
+    pub fn on_wheel_event(
+        mut self,
+        f: impl Fn(&ScrollEvent, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.on_wheel = Some(Rc::new(f));
         self
@@ -707,10 +729,14 @@ impl Element for Scrollbar {
             let (wants_x, wants_y) = self.axes;
             let hitbox_id = viewport.id;
             let on_wheel = self.on_wheel.clone();
+            let route_lines = self.route_lines;
             let on_scrolled = self.on_scrolled.clone();
             let on_gesture = self.on_gesture.clone();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                if !phase.capture() || !hitbox_id.should_handle_scroll(window) {
+                if !phase.capture()
+                    || (!route_lines && !event.delta.precise())
+                    || !hitbox_id.should_handle_scroll(window)
+                {
                     return;
                 }
                 if let Some(f) = &on_gesture {
@@ -791,17 +817,7 @@ impl Element for Scrollbar {
                 }
 
                 // DOM `wheel` first: it is cancelable and fires before scrolling.
-                let prevented = on_wheel
-                    .as_ref()
-                    .map(|f| {
-                        f(
-                            dom_delta(event.delta.vn_event_pixels()),
-                            event.direction_inverted_from_device,
-                            window,
-                            cx,
-                        )
-                    })
-                    .unwrap_or(false);
+                let prevented = on_wheel.as_ref().is_some_and(|f| f(event, window, cx));
 
                 let mut moved = false;
                 if !prevented && usable {

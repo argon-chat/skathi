@@ -9,6 +9,8 @@ export const I = (s: string): SkNameId => {
   return v;
 };
 
+export const PASSIVE_WHEEL = 127;
+
 // Keep in lockstep with EV_* in sk-tree's tree.rs.
 export const EV_CODES = {
   click: 1,

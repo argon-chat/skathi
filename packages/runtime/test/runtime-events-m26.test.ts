@@ -2,6 +2,7 @@
 // `load` / `error` and the `on<event>` attributes. The host half is crates/sk-tree/src/render.rs and img.rs.
 
 import { describe, expect, test } from "bun:test";
+import { PASSIVE_WHEEL } from "../src/runtime/event-names";
 import { createRuntime, type MirrorElement } from "./runtime-harness";
 
 class FakeMouseEvent extends Event {
@@ -418,6 +419,22 @@ describe("keyboard clicks", () => {
 });
 
 describe("passive listeners (a cancelled wheel scrolls nothing)", () => {
+  test("the host switches back to passive after the last blocking listener goes away", () => {
+    const rt = createRuntime({ MouseEvent: FakeMouseEvent });
+    const { inner } = tree(rt);
+    const passive = () =>
+      rt
+        .flagsFor(PASSIVE_WHEEL)
+        .filter((l) => l.id === inner.__skId)
+        .map((l) => l.on);
+    rt.patchProp(inner as never, "onWheelPassive", null, () => {});
+    inner.addEventListener("wheel", (e) => e.preventDefault(), { once: true, capture: true });
+    expect(fire(rt, inner, "wheel", 0, 40)).toBe(false);
+    expect(fire(rt, inner, "wheel", 0, 40)).toBe(true);
+    expect(passive()).toEqual([true, false, true]);
+    expect(rt.flagsFor(rt.EV_CODES.wheel).map((l) => l.on)).toEqual([true]);
+  });
+
   test("@wheel.passive is delivered, and its preventDefault() does nothing", () => {
     const rt = createRuntime({ MouseEvent: FakeMouseEvent });
     const { inner } = tree(rt);
@@ -450,8 +467,13 @@ describe("passive listeners (a cancelled wheel scrolls nothing)", () => {
     (rt.global as unknown as El).addEventListener("wheel", (e) => e.preventDefault());
     (doc.body as El).addEventListener("wheel", (e) => e.preventDefault());
     expect(fire(rt, inner, "wheel", 0, 40)).toBe(true);
-    doc.addEventListener("wheel", (e) => e.preventDefault(), { passive: false });
+    const block = (e: Ev) => e.preventDefault();
+    const changes = () => rt.flagsFor(PASSIVE_WHEEL).map((l) => l.on);
+    expect(changes()).toEqual([true]);
+    doc.addEventListener("wheel", block, { passive: false });
     expect(fire(rt, inner, "wheel", 0, 40)).toBe(false);
+    doc.removeEventListener("wheel", block);
+    expect(changes()).toEqual([true, false, true]);
   });
 
   test("the default applies to wheel and touch only: a document mousedown listener still cancels", () => {

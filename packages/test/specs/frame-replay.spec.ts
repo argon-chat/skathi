@@ -7,9 +7,10 @@ interface Frame {
   restyle?: { nodes: number };
 }
 
-async function trace(app: SkApp, action: string): Promise<Frame[]> {
+async function trace(app: SkApp, action: string | (() => Promise<unknown>)): Promise<Frame[]> {
   await app.send("trace", { op: "start" });
-  await app.eval(action);
+  if (typeof action === "string") await app.eval(action);
+  else await action();
   await Bun.sleep(240);
   const report: { frames: Frame[] } = await app.send("trace", { op: "stop", frames: true });
   return report.frames;
@@ -80,6 +81,9 @@ test("scroll-only replay shifts retained ink and hitboxes, missing ink falls bac
       const k = shot.width / 640;
       expect(shot.at(Math.floor(50 * k), Math.floor(320 * k))).toEqual([0, 255, 0]);
     }
+    const wheel = await trace(app, () => app.send("wheel", { x: 50, y: 275, dy: -3, lines: true }));
+    expect(wheel.some(replayed)).toBe(true);
+    expect(await app.eval("document.querySelector('#port').scrollTop")).toBe(0);
     await app.eval("document.querySelector('#red').style.height='200px'");
     await Bun.sleep(180);
     const exposed = await trace(app, "document.querySelector('#port').scrollTop = 160");

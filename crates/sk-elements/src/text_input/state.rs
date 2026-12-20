@@ -1480,9 +1480,7 @@ impl TextInputState {
         if !self.multiline {
             return;
         }
-        let viewport = self.last_bounds.map(|b| b.size.height).unwrap_or(px(0.0));
-        let max_scroll = (self.content_height - viewport).max(px(0.0));
-        let next = (self.scroll_top + dy).clamp(px(0.0), max_scroll);
+        let next = (self.scroll_top + dy).clamp(px(0.0), self.max_scroll_top());
         if next != self.scroll_top {
             self.scroll_top = next;
             cx.notify();
@@ -1491,6 +1489,11 @@ impl TextInputState {
 
     pub fn scroll_top(&self) -> Pixels {
         self.scroll_top
+    }
+
+    pub fn max_scroll_top(&self) -> Pixels {
+        let viewport = self.last_bounds.map(|b| b.size.height).unwrap_or(px(0.0));
+        (self.content_height - viewport).max(px(0.0))
     }
 
     pub(crate) fn content_height(&self) -> Pixels {

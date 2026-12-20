@@ -64,6 +64,7 @@ pub use replay::try_replay;
 mod resample;
 mod scheme;
 mod scroll;
+pub use scroll::{set_smooth_wheel, smooth_wheel};
 mod select;
 mod selection;
 mod snap;
@@ -934,7 +935,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     let light_moved = surface::node::page_light_moved(window);
     let snapped = snap::tick();
     haptics::tick(window, cx);
-    let gliding = scroll::tick() | snapped;
+    let gliding = scroll::tick(window, cx) | snapped;
     let scrolled = scroll::dispatch_pending(window, cx) | gliding;
     let fonts_moved = fonts::tick(window, cx);
     let resampled = resample::tick(window, cx);
