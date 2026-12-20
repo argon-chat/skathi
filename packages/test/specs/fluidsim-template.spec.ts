@@ -12,7 +12,8 @@ import { appDataDir, expect, launch, REPO, type SkApp, WORK_DIR } from "../src/i
 import { requires, webgpu } from "./_capabilities";
 
 // A cold bake compiles the bake worker's pipelines and meshes the scene before the first frame.
-const T = 180_000;
+// On WARP the water bake alone has taken over two minutes.
+const T = 420_000;
 mkdirSync(WORK_DIR, { recursive: true });
 const dir = join(WORK_DIR, `fluidsim-template-${process.pid}`);
 rmSync(dir, { recursive: true, force: true });
@@ -84,7 +85,7 @@ describe("the fluidsim template", () => {
           app!.eval(`if (globalThis.fluidsim) fluidsim.view.renderScale = 0.5;
             document.querySelector("#fluidsim")?.getAttribute("data-ready")`),
         (ready) => ready === "true",
-        150_000,
+        300_000,
       );
       bunExpect(await attr("scene")).toBe("water");
       await until(particles, (n) => n > 0, 30_000);
@@ -103,7 +104,7 @@ describe("the fluidsim template", () => {
       await until(
         () => app!.eval("fluidsim.renderer.lastLoad?.scene"),
         (scene) => scene === "lava",
-        150_000,
+        300_000,
       );
       bunExpect(await attr("scene")).toBe("lava");
       await app!.eval("fluidsim.budget.frames = Infinity");
