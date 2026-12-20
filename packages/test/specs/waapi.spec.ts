@@ -77,7 +77,9 @@ describe("el.animate()", () => {
         window.__cancelWhy = "";
         window.__cancel.finished.catch((e) => (window.__cancelWhy = e.name));
       })()`);
-      await sleep(400);
+      // The start time is the first frame after animate(), which a loaded runner can delay.
+      const deadline = Date.now() + 5000;
+      while (Number(await app.eval(`window.__cancel.currentTime`)) < 400 && Date.now() < deadline) await sleep(50);
       const moving = opacityOf(await live("#cancel"));
       expect(moving).toBeLessThan(0.95);
       expect(moving).toBeGreaterThan(0.5);
