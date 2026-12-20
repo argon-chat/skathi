@@ -582,6 +582,17 @@ interface ImageBitmap {
   close(): void;
 }
 
+interface FileSystemHandlePermissionDescriptor {
+  mode?: "read" | "readwrite";
+}
+interface FileSystemHandle {
+  readonly kind: "file" | "directory";
+  readonly name: string;
+  isSameEntry(other: FileSystemHandle): Promise<boolean>;
+  queryPermission(descriptor?: FileSystemHandlePermissionDescriptor): Promise<PermissionState>;
+  requestPermission(descriptor?: FileSystemHandlePermissionDescriptor): Promise<PermissionState>;
+}
+
 interface File extends Blob {
   readonly name: string;
   readonly lastModified: number;

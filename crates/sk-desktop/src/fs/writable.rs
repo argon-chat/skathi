@@ -487,7 +487,7 @@ fn closed() -> Fail {
 }
 
 pub fn start_open(file: u64, keep: bool) -> Result<u32, Fail> {
-    let e = match granted(file) {
+    let e = match granted(file, true) {
         Ok(e) => e,
         Err(f) => return Err(f),
     };

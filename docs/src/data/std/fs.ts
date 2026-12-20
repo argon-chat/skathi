@@ -1,13 +1,13 @@
 import { importLine, section, type Module } from "./shared";
 
 const REACH =
-  'The app\'s own folders, [`dirs.data`, `dirs.config`, `dirs.cache`, `dirs.logs` and `dirs.temp`](/std/fs-dirs/), need no permission; the first write makes them. Any other path must be under an entry of [`"permissions.fs"`](/sk-config/#permissions) in sk.config.json: `"read"` for reading, `"write"` for both. An entry is an absolute path or starts with `$HOME`, `$DOCUMENTS`, `$DOWNLOADS` or `$DESKTOP`; an object `{ "windows": …, "macos": …, "linux": … }` gives one per platform. The folders the host writes itself (storage, the HTTP and bytecode caches, the WebView profile) are refused even when an entry covers them. An app embedded in another program reaches what that program allows with `Builder::allow_fs_read()` and `Builder::allow_fs_write()`, and the `fs` feature of the `skathi` crate must be on.';
+  'The app\'s own folders, [`dirs.data`, `dirs.config`, `dirs.cache`, `dirs.logs` and `dirs.temp`](/std/fs-dirs/), need no permission; the first write makes them. For paths outside those folders, use `fs.pathOf()` or add an entry to [`"permissions.fs"`](/sk-config/#permissions) in sk.config.json: `"read"` for reading, `"write"` for both. An entry is an absolute path or starts with `$HOME`, `$DOCUMENTS`, `$DOWNLOADS` or `$DESKTOP`; an object `{ "windows": …, "macos": …, "linux": … }` gives one per platform. The folders the host writes itself (storage, the HTTP and bytecode caches, the WebView profile) are refused even when an entry covers them. An app embedded in another program reaches what that program allows with `Builder::allow_fs_read()` and `Builder::allow_fs_write()`, and the `fs` feature of the `skathi` crate must be on.';
 const RESOLVED =
   "A path is checked as the file it reaches: links are followed, `..` is applied after them, so a link inside an allowed folder that points out of it is refused. On Windows and macOS the part that does not exist yet is compared without regard to case. On Windows a short name is compared as the long one; device names (`CON`, `NUL`), `file:stream`, trailing dots and the `\\\\?\\` and `\\\\.\\` forms are refused; and a network share is reached only through an entry on that share, so no server is contacted for a path the app may not use. The file is opened without following a last link and its real path is checked again, so a link swapped in between does not lead out.";
 const ERRORS =
   'A call rejects with an `Error` whose `code` says what happened: `"ENOENT"`, `"EEXIST"`, `"EACCES"`, `"ENOTDIR"`, `"EISDIR"`, `"ENOTEMPTY"`, `"EXDEV"`, `"ENOSPC"`, `"EBUSY"`, `"ENOTSUP"` and the rest, the same names on every platform. `osError` is the system\'s own number and `path` the path. A path outside the folders above is `"EFORBIDDEN"`, a `NotAllowedError` whose message names the entry to add.';
 const WORKERS =
-  "Every call runs on one of four worker threads and settles the next time the window or worker that made it takes its results (in a window, on the next frame); the JS thread never waits on the disk. Only the path check that needs no disk runs before the call returns.";
+  "Disk work runs on one of four worker threads and settles the next time the window or worker that made it takes its results (in a window, on the next frame); the JS thread never waits on the disk. Only the path check that needs no disk runs before the call returns.";
 
 const IN_WORKER: Module = {
   worker: true,
@@ -21,9 +21,10 @@ export const fs = section("skathi:fs", IN_WORKER, [
     name: "fs",
     kind: "object",
     summary:
-      "Files and folders by path: read, write, list, copy, move and remove, inside the app's folders and the ones sk.config.json allows.",
+      "Files and folders by path: read, write, list, copy, move and remove, inside the app's folders, picked folders and paths sk.config.json allows.",
     syntax: `${importLine("skathi:fs", "fs")}
 
+fs.pathOf(handle: FileSystemHandle): string
 fs.readBytes(path: string): Promise<Uint8Array>
 fs.readText(path: string, options?: { encoding?: string; fatal?: boolean }): Promise<string>
 fs.write(path: string, data: Data, options?: WriteOptions): Promise<void>
@@ -47,6 +48,7 @@ fs.walk(path: string, options?: WalkOptions): AsyncIterable<DirEntry>
 fs.watch(path: string, options?: { recursive?: boolean }): Promise<FileWatcher>`,
     notes: [
       REACH,
+      'Call `fs.pathOf(handle)` to use a picked file or folder for this session. It returns the absolute path and grants the same access to that file or the folder and its contents, including `fs.watch()`. Choose `{ mode: "readwrite" }` to edit a folder. After a restart, call `await handle.requestPermission()` during a user gesture on the handle restored from IndexedDB, then call `fs.pathOf()` again.',
       RESOLVED,
       "Whole-file calls hold the file in memory. A large file goes through [`fs.readable()`](/std/fs-readable/) and [`fs.writable()`](/std/fs-writable/), reads and writes at an offset through [`fs.open()`](/std/fs-open/), and a file handed to `fetch` or a decoder through [`fs.file()`](/std/fs-file/). [`fs.walk()`](/std/fs-walk/) goes through a whole tree, and [`fs.watch()`](/std/fs-watch/) hears what changes in one.",
       "Every path is absolute. Build one from [`dirs`](/std/fs-dirs/) with [`Path.join()`](/std/fs-path/); a relative path is a `TypeError`.",
@@ -64,6 +66,18 @@ fs.watch(path: string, options?: { recursive?: boolean }): Promise<FileWatcher>`
       "`RangeError`: a file over 1 GiB given to `readBytes` or `readText` (stream it with `fs.readable()`), or an encoding `skathi:encoding` does not know.",
     ],
     examples: [
+      {
+        title: "Watch a folder from a button click",
+        lang: "ts",
+        code: `import { fs } from "skathi:fs";
+
+async function watchProject() {
+  const folder = await showDirectoryPicker();
+  const watcher = await fs.watch(fs.pathOf(folder), { recursive: true });
+  watcher.onchange = (event) => console.log(event.changes);
+  return watcher;
+}`,
+      },
       {
         title: "Keep a list of recent files",
         lang: "ts",

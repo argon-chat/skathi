@@ -187,7 +187,7 @@ pub(crate) fn handles_for(paths: &[String]) -> Vec<Json> {
             } else {
                 crate::fs::Kind::File
             };
-            Some(crate::fs::granted_handle_json(PathBuf::from(p), kind))
+            Some(crate::fs::granted_handle_json(PathBuf::from(p), kind, true))
         })
         .collect()
 }

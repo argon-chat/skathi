@@ -1,6 +1,5 @@
-//! `skathi:fs`: files and folders by path, within the app's own folders and what "permissions.fs"
-//! lists. Every call answers with a promise; the disk work, the permission walk included, runs on
-//! the module's own workers.
+//! `skathi:fs`: files and folders by path, within the app's own folders, "permissions.fs" and
+//! granted handles. Disk work, including the permission walk, runs on the module's workers.
 
 use std::ffi::c_void;
 
@@ -135,7 +134,7 @@ const FUNCTIONS: &[(&str, u32)] = &[
     ("watch", 2),
 ];
 
-/// Answer with a stream or an iterator, so they throw rather than reject.
+/// Stream and iterator constructors throw rather than reject.
 const SYNC_FUNCTIONS: &[(&str, u32)] = &[("readable", 2), ("writable", 2), ("walk", 2)];
 
 #[cfg(not(feature = "fs"))]
@@ -206,12 +205,16 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) 
         }
         #[cfg(feature = "fs")]
         {
+            static_fn(g, functions, "pathOf", 1, live::path_of);
             stream::install(g);
             handle::install(g);
             watch::install(g, profile);
         }
         #[cfg(not(feature = "fs"))]
-        let _ = profile;
+        {
+            static_fn(g, functions, "pathOf", 1, off_sync);
+            let _ = profile;
+        }
         define(g, module, "fs", super::frozen(g, functions), 0);
         define(g, std, "fs", module, 0);
         if profile == super::Profile::Isolate {
@@ -585,6 +588,14 @@ mod live {
             .into())
         }
     }
+
+    std_fn!(pub(super) fn path_of(g, args) {
+        thrown(g, || {
+            let (path, kind) = sk_desktop::fs::handle_entry(g, args.arg(0).0)
+                .ok_or_else(|| Failure::argument("TypeError", "fs.pathOf: pass a FileSystemFileHandle or FileSystemDirectoryHandle"))?;
+            Ok(path_string(g, &super::access::path_of(path, kind)?))
+        })
+    });
 
     std_fn!(fn read_bytes(g, args) {
         let what = "fs.readBytes";

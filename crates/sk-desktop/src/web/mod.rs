@@ -21,7 +21,7 @@ mod badge;
 #[cfg(all(feature = "webauthn", any(target_os = "windows", target_os = "macos")))]
 mod credentials;
 mod entries;
-mod fsa;
+pub(crate) mod fsa;
 #[cfg(all(
     feature = "media-session",
     any(target_os = "windows", target_os = "macos")

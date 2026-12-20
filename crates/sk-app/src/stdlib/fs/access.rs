@@ -16,6 +16,56 @@ use crate::permissions::{canonical, plain};
 /// Links followed in one walk before it is `ELOOP`, as Linux counts.
 const MAX_LINKS: u32 = 40;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Picked {
+    pub path: PathBuf,
+    pub directory: bool,
+    pub write: bool,
+}
+
+static PICKED: std::sync::Mutex<Vec<Picked>> = std::sync::Mutex::new(Vec::new());
+
+fn session_grants() -> Vec<Picked> {
+    use sk_desktop::fs::{granted_access, Access, Kind};
+    let mut picked = PICKED.lock().unwrap_or_else(|p| p.into_inner());
+    picked.retain_mut(|p| {
+        let kind = if p.directory {
+            Kind::Directory
+        } else {
+            Kind::File
+        };
+        let access = granted_access(&p.path, kind);
+        p.write &= access == Some(Access::Write);
+        access.is_some()
+    });
+    picked.clone()
+}
+
+#[cfg(feature = "fs")]
+pub(super) fn path_of(path: PathBuf, kind: sk_desktop::fs::Kind) -> Result<PathBuf, Failure> {
+    use sk_desktop::fs;
+    let access = fs::granted_access(&path, kind).ok_or_else(|| Failure::new(
+        "NotAllowedError",
+        "EFORBIDDEN",
+        "fs.pathOf: request permission on the handle with await handle.requestPermission() before calling fs.pathOf",
+    ))?;
+    let path = plain(path);
+    if !path.is_absolute() || path.to_str().is_none() {
+        return Err(Failure::argument(
+            "TypeError",
+            "fs.pathOf: pick a file or folder with an absolute Unicode path",
+        ));
+    }
+    let mut picked = PICKED.lock().unwrap_or_else(|p| p.into_inner());
+    picked.retain(|p| p.path != path);
+    picked.push(Picked {
+        path: path.clone(),
+        directory: kind == fs::Kind::Directory,
+        write: access == fs::Access::Write,
+    });
+    Ok(path)
+}
+
 #[derive(Clone)]
 pub(crate) struct Grants {
     /// The app's own folders: read and write without a permission.
@@ -25,6 +75,7 @@ pub(crate) struct Grants {
     pub read: Vec<PathBuf>,
     /// Also readable.
     pub write: Vec<PathBuf>,
+    pub picked: Vec<Picked>,
     pub embedded: bool,
     /// An isolate's grants, checked before the app's.
     pub isolate: Option<std::sync::Arc<crate::permissions::Scope>>,
@@ -42,6 +93,7 @@ impl Grants {
                 host: Vec::new(),
                 read: app.read.clone(),
                 write: app.write.clone(),
+                picked: app.picked.clone(),
                 embedded: app.embedded,
                 isolate: None,
             };
@@ -58,6 +110,7 @@ impl Grants {
             host: Vec::new(),
             read: expand(&permissions.fs_read),
             write: expand(&permissions.fs_write),
+            picked: session_grants(),
             embedded: crate::embed::active(),
             isolate: None,
         }
@@ -72,7 +125,11 @@ impl Grants {
     }
 
     fn written(&self) -> impl Iterator<Item = &PathBuf> {
-        self.own.iter().chain(&self.read).chain(&self.write)
+        self.own
+            .iter()
+            .chain(&self.read)
+            .chain(&self.write)
+            .chain(self.picked.iter().map(|p| &p.path))
     }
 }
 
@@ -84,12 +141,14 @@ pub(crate) struct Authority {
     host: Vec<PathBuf>,
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
+    picked: Vec<Picked>,
     embedded: bool,
 }
 
 struct Adopted {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
+    picked: Vec<Picked>,
     embedded: bool,
 }
 
@@ -103,6 +162,7 @@ impl Authority {
             host: app.host,
             read: app.read,
             write: app.write,
+            picked: app.picked,
             embedded: app.embedded,
         }
     }
@@ -115,6 +175,7 @@ impl Authority {
             host,
             read,
             write,
+            picked,
             embedded,
         } = self;
         dirs::adopt(layout, user, host)
@@ -122,6 +183,7 @@ impl Authority {
                 .set(Adopted {
                     read,
                     write,
+                    picked,
                     embedded,
                 })
                 .is_ok()
@@ -244,7 +306,6 @@ fn under(path: &Path, root: &Path) -> bool {
 }
 
 /// Whether `a` and `b` name the same entry, names compared as the file system would.
-#[cfg(feature = "sqlite")]
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a.components().count() == b.components().count() && under(a, b)
 }
@@ -393,6 +454,7 @@ struct Roots {
     host: Vec<Resolved>,
     read: Vec<Resolved>,
     write: Vec<Resolved>,
+    files: Vec<(Resolved, bool)>,
 }
 
 pub(crate) struct Check<'a> {
@@ -607,12 +669,32 @@ impl<'a> Check<'a> {
                 })
                 .collect()
         };
-        Roots {
+        let mut roots = Roots {
             own: all(&self.grants.own),
             host: all(&self.grants.host),
             read: all(&self.grants.read),
             write: all(&self.grants.write),
+            files: Vec::new(),
+        };
+        for picked in &self.grants.picked {
+            let Ok(root) = self.resolve(&picked.path) else {
+                continue;
+            };
+            // A link replacing a picked entry cannot redirect the grant.
+            if !same_path(&root.path, &picked.path) {
+                continue;
+            }
+            if !picked.directory {
+                if !root.path.is_dir() {
+                    roots.files.push((root, picked.write));
+                }
+            } else if picked.write {
+                roots.write.push(root);
+            } else {
+                roots.read.push(root);
+            }
         }
+        roots
     }
 
     /// Resolved once per call, at the time of the call.
@@ -653,7 +735,12 @@ impl<'a> Check<'a> {
             Access::Read => &roots.read,
             Access::Write => &[],
         };
-        if roots.write.iter().chain(readable).any(|r| covers(r, p)) {
+        if roots.write.iter().chain(readable).any(|r| covers(r, p))
+            || roots
+                .files
+                .iter()
+                .any(|(r, write)| (*write || matches!(access, Access::Read)) && r.path == p.path)
+        {
             Ok(())
         } else {
             Err(Why::NotListed)

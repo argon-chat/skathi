@@ -1,11 +1,9 @@
 //! File System Access, the host side.
 //!
-//! Handles are ids: a JS `FileSystemHandle` carries a number and the path lives in [`HANDLES`]; no host
-//! function takes a path from script or returns one. A handle exists only for something the user granted
+//! A JS `FileSystemHandle` carries an id into [`handles`]. A handle exists only for something the user granted
 //! (a picker result, a launch path, a dropped path) or for a child of a directory handle reached through
-//! the name fence ([`check_name`]). Permission belongs to the path: a GRANT ([`grant`]) covers everything
-//! below it for this session; a handle on an uncovered path is `"prompt"` and every operation through it
-//! is `NotAllowedError` until `requestPermission()` grants it ([`permission`]).
+//! the name fence ([`check_name`]). A session grant covers a file or a directory tree. A restored
+//! handle on an uncovered path is `"prompt"` until `requestPermission()` grants it.
 //!
 //! Disk work runs on the pool; the `start_*` functions run on the frame thread, apply the name fence and
 //! either refuse synchronously or queue the operation and answer `{token}`.
@@ -20,6 +18,7 @@ use serde_json::json;
 use crate::{pool, Done, Fail};
 
 pub mod writable;
+pub use crate::web::fsa::handle_entry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -85,22 +84,32 @@ pub(crate) fn handle_json(path: PathBuf, kind: Kind) -> serde_json::Value {
     json!({ "h": register(path, kind), "name": name, "kind": kind.as_str() })
 }
 
-pub(crate) fn granted_handle_json(path: PathBuf, kind: Kind) -> serde_json::Value {
-    grant(&path);
+pub(crate) fn granted_handle_json(path: PathBuf, kind: Kind, write: bool) -> serde_json::Value {
+    grant(&path, kind, write);
     handle_json(path, kind)
 }
 
-fn grants() -> &'static Mutex<Vec<String>> {
-    static G: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+struct Grant {
+    key: String,
+    kind: Kind,
+    write: bool,
+}
+
+fn grants() -> &'static Mutex<Vec<Grant>> {
+    static G: OnceLock<Mutex<Vec<Grant>>> = OnceLock::new();
     G.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// The key a grant is compared by: lexical, no I/O (checked on the frame thread before every operation).
 fn grant_key(p: &Path) -> String {
     let s = p.to_string_lossy();
-    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
     if cfg!(windows) {
         let s = s.replace('/', "\\").to_lowercase();
+        let s = if let Some(unc) = s.strip_prefix(r"\\?\unc\") {
+            format!(r"\\{unc}")
+        } else {
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        };
         let t = s.trim_end_matches('\\');
         if t.ends_with(':') || t.is_empty() {
             s
@@ -117,48 +126,66 @@ fn grant_key(p: &Path) -> String {
     }
 }
 
-pub(crate) fn grant(path: &Path) {
-    let k = grant_key(path);
+pub(crate) fn grant(path: &Path, kind: Kind, write: bool) {
+    let key = grant_key(path);
     let mut g = grants().lock().unwrap_or_else(|p| p.into_inner());
-    if !g.contains(&k) {
-        g.push(k);
+    if let Some(existing) = g.iter_mut().find(|r| r.key == key && r.kind == kind) {
+        existing.write |= write;
+    } else {
+        g.push(Grant { key, kind, write });
     }
 }
 
-pub fn is_granted(path: &Path) -> bool {
+pub fn granted_access(path: &Path, kind: Kind) -> Option<Access> {
     let k = grant_key(path);
     let sep = if cfg!(windows) { '\\' } else { '/' };
-    grants()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .iter()
-        .any(|g| {
-            k == *g
-                || (k.starts_with(g.as_str())
-                    && (g.ends_with(sep) || k[g.len()..].starts_with(sep)))
-        })
+    let mut access = None;
+    for g in grants().lock().unwrap_or_else(|p| p.into_inner()).iter() {
+        if (k == g.key && kind == g.kind)
+            || (g.kind == Kind::Directory
+                && k.len() > g.key.len()
+                && k.starts_with(&g.key)
+                && (g.key.ends_with(sep) || k[g.key.len()..].starts_with(sep)))
+        {
+            if g.write {
+                return Some(Access::Write);
+            }
+            access = Some(Access::Read);
+        }
+    }
+    access
+}
+
+pub fn is_granted(path: &Path) -> bool {
+    granted_access(path, Kind::File).is_some() || granted_access(path, Kind::Directory).is_some()
 }
 
 /// `"granted"` or `"prompt"`; `request` grants the handle's path (only on a user activation). `None` for an unknown id.
 pub fn permission(id: u64, request: bool) -> Option<&'static str> {
+    permission_for(id, request, false)
+}
+
+pub(crate) fn permission_for(id: u64, request: bool, write: bool) -> Option<&'static str> {
     let e = lookup(id)?;
     if request {
-        grant(&e.path);
+        grant(&e.path, e.kind, write);
     }
-    Some(if is_granted(&e.path) {
-        "granted"
-    } else {
-        "prompt"
-    })
+    Some(
+        if granted_access(&e.path, e.kind).is_some_and(|a| !write || a == Access::Write) {
+            "granted"
+        } else {
+            "prompt"
+        },
+    )
 }
 
 fn not_granted() -> Fail {
     Fail::new("NotAllowedError", NOT_ALLOWED)
 }
 
-fn granted(id: u64) -> Result<Entry, Fail> {
+fn granted(id: u64, write: bool) -> Result<Entry, Fail> {
     let e = lookup(id).ok_or_else(gone)?;
-    if !is_granted(&e.path) {
+    if !granted_access(&e.path, e.kind).is_some_and(|a| !write || a == Access::Write) {
         return Err(not_granted());
     }
     Ok(e)
@@ -483,7 +510,7 @@ fn cursors() -> &'static Mutex<HashMap<u64, Arc<Mutex<Cursor>>>> {
 static NEXT_CURSOR: AtomicU64 = AtomicU64::new(1);
 
 pub fn start_get_file(id: u64) -> Result<u32, Fail> {
-    let e = match granted(id) {
+    let e = match granted(id, false) {
         Ok(e) => e,
         Err(f) => return Err(f),
     };
@@ -507,7 +534,7 @@ pub fn start_child(dir: u64, name: &str, kind: Kind, create: bool) -> Result<u32
     if let Err(f) = check_name(name) {
         return Err(f);
     }
-    let e = match granted(dir) {
+    let e = match granted(dir, create) {
         Ok(e) => e,
         Err(f) => return Err(f),
     };
@@ -527,7 +554,7 @@ pub fn start_remove(dir: u64, name: &str, recursive: bool) -> Result<u32, Fail> 
     if let Err(f) = check_name(name) {
         return Err(f);
     }
-    let e = match granted(dir) {
+    let e = match granted(dir, true) {
         Ok(e) => e,
         Err(f) => return Err(f),
     };
@@ -573,7 +600,7 @@ pub fn start_resolve(root: u64, other: u64) -> Result<u32, Fail> {
 }
 
 pub fn start_dir_open(dir: u64) -> Result<u32, Fail> {
-    let e = match granted(dir) {
+    let e = match granted(dir, false) {
         Ok(e) => e,
         Err(f) => return Err(f),
     };
@@ -938,6 +965,26 @@ pub(crate) mod tests {
         );
         release(h);
         release(f);
+    }
+
+    #[test]
+    fn restored_handles_need_permission_and_children_inherit_the_mode() {
+        let s = Scratch::new("restored");
+        let id = register(s.0.clone(), Kind::Directory);
+        let (path, kind) = from_wire(&to_wire(id).unwrap()).unwrap();
+        let restored = register(path, kind);
+        let child = register(s.0.join("child"), Kind::File);
+        assert_eq!(permission(restored, false), Some("prompt"));
+        assert_eq!(permission(restored, true), Some("granted"));
+        assert_eq!(permission(child, false), Some("granted"));
+        assert_eq!(permission_for(child, false, true), Some("prompt"));
+        assert!(writable::start_open(child, false).is_err());
+        assert!(start_remove(restored, "child", false).is_err());
+        assert_eq!(permission_for(restored, true, true), Some("granted"));
+        assert_eq!(permission_for(child, false, true), Some("granted"));
+        for handle in [id, restored, child] {
+            release(handle);
+        }
     }
 
     #[test]

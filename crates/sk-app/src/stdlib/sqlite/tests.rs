@@ -279,6 +279,7 @@ fn writable(root: &Path) -> Grants {
         host: vec![],
         read: vec![],
         write: vec![root.to_owned()],
+        picked: vec![],
         embedded: false,
         isolate: None,
     }
@@ -387,6 +388,7 @@ fn path_policy_and_rollback() {
         host: vec![hidden.clone()],
         read: vec![],
         write: vec![root.clone()],
+        picked: vec![],
         embedded: false,
         isolate: None,
     };

@@ -94,6 +94,11 @@ unsafe fn handle<'a>(g: *mut c_void, v: u64) -> Option<&'a mut Handle> {
     unsafe { host_data::<Handle>(g, classes(|c| c.handle) as JSClassRef, v) }
 }
 
+/// The native entry behind a FileSystemHandle. Check its current permission before exposing it.
+pub unsafe fn handle_entry(g: *mut c_void, value: u64) -> Option<(std::path::PathBuf, Kind)> {
+    fs::path_of(unsafe { handle(g, value) }?.id)
+}
+
 unsafe fn sink<'a>(g: *mut c_void, v: u64) -> Option<&'a mut Sink> {
     unsafe { host_data::<Sink>(g, classes(|c| c.sink) as JSClassRef, v) }
 }
@@ -144,9 +149,9 @@ unsafe fn activation(g: *mut c_void, method: &str) -> bool {
     }
 }
 
-unsafe fn grant_on_gesture(g: *mut c_void, id: u64) {
+unsafe fn grant_on_gesture(g: *mut c_void, id: u64, write: bool) {
     unsafe {
-        fs::permission(id, true);
+        fs::permission_for(id, true, write);
         if !ADVISED_GRANT.with(|a| a.replace(true)) {
             host::warn_compat(
             g,
@@ -160,8 +165,8 @@ unsafe fn grant_on_gesture(g: *mut c_void, id: u64) {
 /// As Chromium: a "prompt" handle is granted on a user activation before a write; otherwise the host refuses.
 unsafe fn write_access(g: *mut c_void, id: u64) {
     unsafe {
-        if fs::permission(id, false) == Some("prompt") && activation(g, "isActive") {
-            grant_on_gesture(g, id);
+        if fs::permission_for(id, false, true) == Some("prompt") && activation(g, "isActive") {
+            grant_on_gesture(g, id, true);
         }
     }
 }
@@ -254,7 +259,8 @@ unsafe fn permission(g: *mut c_void, this: u64, d: u64, method: &str, request: b
         if mode != "read" && mode != "readwrite" {
             return rejected(g, "TypeError", &failed(method, "FileSystemHandle", &format!("The provided value '{mode}' is not a valid enum value of type FileSystemPermissionMode.")));
         }
-        let state = fs::permission(id, false).unwrap_or("prompt");
+        let write = mode == "readwrite";
+        let state = fs::permission_for(id, false, write).unwrap_or("prompt");
         if !request || state == "granted" {
             return host::resolved(g, js_string(g, state));
         }
@@ -266,10 +272,10 @@ unsafe fn permission(g: *mut c_void, this: u64, d: u64, method: &str, request: b
                 "User activation is required to request permissions.",
             );
         }
-        grant_on_gesture(g, id);
+        grant_on_gesture(g, id, write);
         host::resolved(
             g,
-            js_string(g, fs::permission(id, false).unwrap_or("prompt")),
+            js_string(g, fs::permission_for(id, false, write).unwrap_or("prompt")),
         )
     }
 }
@@ -876,6 +882,7 @@ unsafe fn validate(
             if m != "read" && m != "readwrite" {
                 return Err(fail(format!("The provided value '{m}' is not a valid enum value of type FileSystemPermissionMode.")));
             }
+            req.insert("mode".into(), m.into());
         }
         Ok(req)
     }
@@ -1126,7 +1133,7 @@ host_fn!(fn get_native_path(g, args) {
         let value = args.arg(0).0;
         let path = file::path_of(g, value)
             .or_else(|| super::entries::path_of(g, value))
-            .or_else(|| handle(g, value).and_then(|h| fs::path_of(h.id)).map(|(p, _)| p).filter(|p| fs::is_granted(p)));
+            .or_else(|| handle_entry(g, value).filter(|(p, kind)| fs::granted_access(p, *kind).is_some()).map(|(p, _)| p));
         path.map_or(NULL, |p| js_string(g, &p.to_string_lossy()))
     }
 });
@@ -1138,7 +1145,7 @@ unsafe fn drop_hook(g: *mut c_void, path: &std::path::Path, is_dir: bool) -> Res
         let kind = if is_dir { Kind::Directory } else { Kind::File };
         Ok(from_wire(
             g,
-            &fs::granted_handle_json(path.to_path_buf(), kind),
+            &fs::granted_handle_json(path.to_path_buf(), kind, true),
         ))
     }
 }
@@ -1331,7 +1338,7 @@ mod tests {
     fn run_in(dir: &std::path::Path, src: &str) -> String {
         let dir = dir.to_path_buf();
         super::super::testing::run_with(src, move |g| unsafe {
-            fs::grant(&dir);
+            fs::grant(&dir, Kind::Directory, true);
             let h = super::from_wire(g, &fs::handle_json(dir, Kind::Directory));
             define(g, super::global(g), "dir", h, 0);
         })

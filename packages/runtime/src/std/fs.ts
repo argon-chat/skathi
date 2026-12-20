@@ -166,6 +166,8 @@ export interface FileSystemError extends Error {
 }
 
 export interface FileSystem {
+  /** The absolute path, with the handle's access for this session. */
+  pathOf(handle: FileSystemHandle): string;
   /** The whole file, up to 1 GiB; stream a larger one with `readable`. */
   readBytes(path: string): Promise<Uint8Array>;
   readText(path: string, options?: ReadTextOptions): Promise<string>;

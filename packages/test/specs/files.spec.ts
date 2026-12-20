@@ -9,6 +9,7 @@ import { expect, launch, needs, SkCommandError } from "../src/index";
 
 const T = 30_000;
 const DIALOGS = await needs("dialogs");
+const FS = await needs("fs");
 const app = await launch({
   app: "packages/test/fixtures/files/src/main.ts",
   window: [480, 300],
@@ -141,6 +142,18 @@ describe.skipIf(!DIALOGS)("file dialogs on the host (SK_DIALOGS=scripted)", () =
         name: "folder",
         entries: ["directory:sub", "file:a.txt", "file:b.bin"],
       });
+    },
+    T,
+  );
+
+  test.skipIf(!FS)(
+    "skathi:fs reads and watches a picked folder without gaining write access",
+    async () => {
+      const path = join(scratch, "folder");
+      await app.locator("#watch").click();
+      const d = await app.waitForDialog();
+      await app.answerDialog(d.id, path);
+      bunExpect(await result("watch")).toEqual({ absolute: true, text: "a", write: "NotAllowedError" });
     },
     T,
   );

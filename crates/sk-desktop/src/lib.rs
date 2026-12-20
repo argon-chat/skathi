@@ -477,7 +477,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), b"x").unwrap();
         let h = fs::register(dir.clone(), fs::Kind::Directory);
-        fs::grant(&dir);
+        fs::grant(&dir, fs::Kind::Directory, true);
         let t = token_of(fs::start_child(h, "a.txt", fs::Kind::File, false));
         let missing = token_of(fs::start_child(h, "nope.txt", fs::Kind::File, false));
         let got = wait_for_settles(&[t, missing]);

@@ -47,6 +47,7 @@ fn grants(read: &[&Path], write: &[&Path]) -> Grants {
         host: Vec::new(),
         read: read.iter().map(|p| p.to_path_buf()).collect(),
         write: write.iter().map(|p| p.to_path_buf()).collect(),
+        picked: vec![],
         embedded: false,
         isolate: None,
     }
@@ -221,6 +222,50 @@ fn explicit_isolate_roots_fit_the_app_ceiling_after_resolution() {
 }
 
 const FORBIDDEN: Option<&str> = Some("EFORBIDDEN");
+
+#[test]
+fn picked_handles_cover_only_the_granted_entry_and_mode() {
+    let s = Scratch::new("picked");
+    let dir = s.dir("picked");
+    let child = dir.join("sub/file");
+    let file = s.0.join("other");
+    std::fs::write(&file, b"other").unwrap();
+    assert_eq!(
+        code(super::access::path_of(
+            dir.clone(),
+            sk_desktop::fs::Kind::Directory
+        )),
+        FORBIDDEN
+    );
+    let mut g = grants(&[], &[]);
+    g.picked.push(super::access::Picked {
+        path: dir.clone(),
+        directory: true,
+        write: false,
+    });
+    assert!(reach(&g, &dir, Access::Read).is_ok());
+    assert!(reach(&g, &child, Access::Read).is_ok());
+    assert_eq!(code(reach(&g, &child, Access::Write)), FORBIDDEN);
+    for outside in [&s.0, &file, &dir.join("../other")] {
+        assert_eq!(code(reach(&g, outside, Access::Read)), FORBIDDEN);
+    }
+    g.picked[0].write = true;
+    assert!(reach(&g, &child, Access::Write).is_ok());
+    g.picked.push(super::access::Picked {
+        path: file.clone(),
+        directory: false,
+        write: true,
+    });
+    assert!(reach(&g, &file, Access::Read).is_ok());
+    assert!(reach(&g, &file, Access::Write).is_ok());
+    assert_eq!(
+        code(reach(&g, &file.join("child"), Access::Read)),
+        FORBIDDEN
+    );
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(code(reach(&g, &file, Access::Write)), FORBIDDEN);
+}
 
 #[test]
 fn isolate_file_operations_use_the_delegated_mode_and_resolved_target() {
@@ -536,6 +581,7 @@ fn host_dirs_refused(profile: &Path, layout: &Layout, host: Vec<PathBuf>, grante
         host,
         read: vec![granted.to_path_buf()],
         write: vec![granted.to_path_buf()],
+        picked: vec![],
         embedded: false,
         isolate: None,
     };

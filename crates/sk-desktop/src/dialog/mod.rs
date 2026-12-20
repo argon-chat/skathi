@@ -186,7 +186,9 @@ pub enum Then {
         walk: bool,
         prev: Vec<PathBuf>,
     },
-    Handles,
+    Handles {
+        write: bool,
+    },
     SaveHandle,
     Download(Data),
 }
@@ -422,7 +424,9 @@ pub fn parse(req: &str, prev: Vec<PathBuf>) -> Result<(Native, Then), Fail> {
             walk: kind == Kind::Folder,
             prev,
         },
-        (_, false) => Then::Handles,
+        (_, false) => Then::Handles {
+            write: kind == Kind::Open || v["mode"] == "readwrite",
+        },
     };
     Ok((native, then))
 }
@@ -814,16 +818,19 @@ fn finish(paths: Vec<PathBuf>, then: Then) -> Result<Done, Fail> {
                 make_file_list(g, &picked)
             }))
         }
-        Then::Handles => {
+        Then::Handles { write } => {
             let mut handles = Vec::new();
             for p in paths {
+                // Pin the grant through system aliases such as macOS /var -> /private/var.
+                #[cfg(unix)]
+                let p = std::fs::canonicalize(&p).map_err(|e| fail_io(&e, Access::Read))?;
                 let meta = std::fs::metadata(&p).map_err(|e| fail_io(&e, Access::Read))?;
                 let kind = if meta.is_dir() {
                     fs::Kind::Directory
                 } else {
                     fs::Kind::File
                 };
-                handles.push(fs::granted_handle_json(p, kind));
+                handles.push(fs::granted_handle_json(p, kind, write));
             }
             Ok(Done {
                 payload: json!({ "handles": handles }).to_string(),
@@ -842,7 +849,7 @@ fn finish(paths: Vec<PathBuf>, then: Then) -> Result<Done, Fail> {
                 .open(&p)
                 .map_err(|e| fail_io(&e, Access::Write))?;
             Ok(Done {
-                payload: json!({ "handles": [fs::granted_handle_json(p, fs::Kind::File)] })
+                payload: json!({ "handles": [fs::granted_handle_json(p, fs::Kind::File, true)] })
                     .to_string(),
                 make: None,
             })

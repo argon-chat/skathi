@@ -1,5 +1,6 @@
 // `run` starts a scenario that needs no gesture (`nogesture`: every picker must reject).
 import { createApp, h, onMounted, ref } from "@skathi-native/runtime";
+import { fs, Path } from "skathi:fs";
 import { TOML } from "skathi:toml";
 import settings from "./settings.toml";
 
@@ -91,6 +92,24 @@ async function openDir() {
     results.dir = { kind: d.kind, name: d.name, entries: entries.sort() };
   } catch (e) {
     results.dir = `ERR ${nameOf(e)}`;
+  }
+}
+
+async function watchDir() {
+  try {
+    const handle = await showDirectoryPicker({ mode: "read" });
+    const path = fs.pathOf(structuredClone(handle));
+    const watcher = await fs.watch(path);
+    try {
+      const file = Path.join(path, "a.txt");
+      const text = await fs.readText(file);
+      const write = await fs.write(file, "changed").then(() => "allowed", nameOf);
+      results.watch = { absolute: Path.isAbsolute(path), text, write };
+    } finally {
+      watcher.close();
+    }
+  } catch (e) {
+    results.watch = { name: nameOf(e), detail: String(e) };
   }
 }
 
@@ -191,6 +210,7 @@ createApp({
           h("div", { style: { display: "flex", gap: "8px" } }, [
             button("open", "Open", () => void openOne()),
             button("dir", "Folder", () => void openDir()),
+            button("watch", "Watch", () => void watchDir()),
             h("a", { id: "dl", href: csv, download: "report.csv" }, "Download"),
           ]),
           h("div", { style: { display: "flex", gap: "8px" } }, [

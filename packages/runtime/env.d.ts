@@ -1079,48 +1079,72 @@ declare global {
     maxLength: number;
   }
 
+  type CanvasFillRule = "nonzero" | "evenodd";
+  type CanvasRadius = number | { x: number; y?: number };
+  type DOMMatrix2DInit =
+    | { a: number; b?: number; c?: number; d?: number; e?: number; f?: number }
+    | { m11: number; m12?: number; m21?: number; m22?: number; m41?: number; m42?: number };
+  interface DOMMatrix {
+    a: number;
+    b: number;
+    c: number;
+    d: number;
+    e: number;
+    f: number;
+    m11: number;
+    m12: number;
+    m21: number;
+    m22: number;
+    m41: number;
+    m42: number;
+    readonly is2D: boolean;
+    readonly isIdentity: boolean;
+    inverse(): DOMMatrix;
+    toFloat32Array(): Float32Array;
+    toFloat64Array(): Float64Array;
+  }
+  var DOMMatrix: { new (init?: DOMMatrix2DInit | ArrayLike<number>): DOMMatrix; prototype: DOMMatrix };
   interface CanvasGradient {
     addColorStop(offset: number, color: string): void;
   }
+  var CanvasGradient: { prototype: CanvasGradient };
+  interface CanvasPattern {
+    setTransform(transform?: DOMMatrix2DInit): void;
+  }
+  var CanvasPattern: { prototype: CanvasPattern };
   interface TextMetrics {
     readonly width: number;
+    readonly actualBoundingBoxLeft: number;
+    readonly actualBoundingBoxRight: number;
+    readonly fontBoundingBoxAscent: number;
+    readonly fontBoundingBoxDescent: number;
+    readonly actualBoundingBoxAscent: number;
+    readonly actualBoundingBoxDescent: number;
+    readonly emHeightAscent: number;
+    readonly emHeightDescent: number;
+    readonly hangingBaseline: number;
+    readonly alphabeticBaseline: number;
+    readonly ideographicBaseline: number;
   }
+  var TextMetrics: { prototype: TextMetrics };
   interface ImageData {
     readonly width: number;
     readonly height: number;
     readonly data: Uint8ClampedArray;
+    readonly colorSpace: "srgb";
   }
-  interface CanvasRenderingContext2D {
-    fillStyle: string | CanvasGradient;
-    strokeStyle: string | CanvasGradient;
-    lineWidth: number;
-    lineCap: "butt" | "round" | "square";
-    lineJoin: "miter" | "round" | "bevel";
-    globalAlpha: number;
-    globalCompositeOperation: string;
-    shadowBlur: number;
-    shadowColor: string;
-    font: string;
-    textAlign: "start" | "end" | "left" | "right" | "center";
-    textBaseline: "top" | "hanging" | "middle" | "alphabetic" | "ideographic" | "bottom";
-    save(): void;
-    restore(): void;
-    scale(x: number, y: number): void;
-    rotate(angle: number): void;
-    translate(x: number, y: number): void;
-    setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
-    resetTransform(): void;
-    createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient;
-    createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradient;
-    clearRect(x: number, y: number, w: number, h: number): void;
-    fillRect(x: number, y: number, w: number, h: number): void;
-    strokeRect(x: number, y: number, w: number, h: number): void;
-    beginPath(): void;
+  var ImageData: {
+    new (width: number, height: number): ImageData;
+    new (data: Uint8ClampedArray, width: number, height?: number): ImageData;
+    prototype: ImageData;
+  };
+  interface CanvasPath {
     closePath(): void;
     moveTo(x: number, y: number): void;
     lineTo(x: number, y: number): void;
     quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void;
     bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void;
+    arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void;
     arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void;
     ellipse(
       x: number,
@@ -1133,16 +1157,137 @@ declare global {
       counterclockwise?: boolean,
     ): void;
     rect(x: number, y: number, w: number, h: number): void;
-    roundRect(x: number, y: number, w: number, h: number, radii?: number | number[]): void;
-    fill(): void;
-    stroke(): void;
+    roundRect(x: number, y: number, w: number, h: number, radii?: CanvasRadius | CanvasRadius[]): void;
+  }
+  interface Path2D extends CanvasPath {
+    addPath(path: Path2D, transform?: DOMMatrix2DInit): void;
+    toSegments(): Float64Array;
+  }
+  var Path2D: { new (path?: Path2D | string): Path2D; prototype: Path2D };
+  interface CanvasRenderingContext2D extends Canvas2D {
+    readonly canvas: HTMLCanvasElement;
+    /** Present for compatibility and has no effect. */
+    drawFocusIfNeeded(element: Element): void;
+    drawFocusIfNeeded(path: Path2D, element: Element): void;
+    /** Present for compatibility and has no effect. */
+    scrollPathIntoView(path?: Path2D): void;
+  }
+  var CanvasRenderingContext2D: { prototype: CanvasRenderingContext2D };
+  interface Canvas2D extends CanvasPath {
+    fillStyle: string | CanvasGradient | CanvasPattern;
+    strokeStyle: string | CanvasGradient | CanvasPattern;
+    lineWidth: number;
+    miterLimit: number;
+    lineDashOffset: number;
+    imageSmoothingEnabled: boolean;
+    imageSmoothingQuality: "low" | "medium" | "high";
+    shadowOffsetX: number;
+    shadowOffsetY: number;
+    filter: string;
+    direction: "ltr" | "rtl" | "inherit";
+    letterSpacing: string;
+    wordSpacing: string;
+    fontKerning: "auto" | "normal" | "none";
+    fontStretch:
+      | "ultra-condensed"
+      | "extra-condensed"
+      | "condensed"
+      | "semi-condensed"
+      | "normal"
+      | "semi-expanded"
+      | "expanded"
+      | "extra-expanded"
+      | "ultra-expanded";
+    fontVariantCaps:
+      "normal" | "small-caps" | "all-small-caps" | "petite-caps" | "all-petite-caps" | "unicase" | "titling-caps";
+    textRendering: "auto" | "optimizeSpeed" | "optimizeLegibility" | "geometricPrecision";
+    lang: string;
+    lineCap: "butt" | "round" | "square";
+    lineJoin: "miter" | "round" | "bevel";
+    globalAlpha: number;
+    globalCompositeOperation:
+      | "source-over"
+      | "source-in"
+      | "source-out"
+      | "source-atop"
+      | "destination-over"
+      | "destination-in"
+      | "destination-out"
+      | "destination-atop"
+      | "lighter"
+      | "copy"
+      | "xor"
+      | "multiply"
+      | "screen"
+      | "overlay"
+      | "darken"
+      | "lighten"
+      | "color-dodge"
+      | "color-burn"
+      | "hard-light"
+      | "soft-light"
+      | "difference"
+      | "exclusion"
+      | "hue"
+      | "saturation"
+      | "color"
+      | "luminosity";
+    shadowBlur: number;
+    shadowColor: string;
+    font: string;
+    textAlign: "start" | "end" | "left" | "right" | "center";
+    textBaseline: "top" | "hanging" | "middle" | "alphabetic" | "ideographic" | "bottom";
+    getContextAttributes(): { alpha: boolean; colorSpace: "srgb"; desynchronized: false; willReadFrequently: boolean };
+    isContextLost(): boolean;
+    reset(): void;
+    save(): void;
+    restore(): void;
+    scale(x: number, y: number): void;
+    rotate(angle: number): void;
+    translate(x: number, y: number): void;
+    transform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+    getTransform(): DOMMatrix;
+    setTransform(transform?: DOMMatrix2DInit): void;
+    setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+    resetTransform(): void;
+    createConicGradient(startAngle: number, x: number, y: number): CanvasGradient;
+    createPattern(
+      image: CanvasImageSource,
+      repetition: "" | "repeat" | "repeat-x" | "repeat-y" | "no-repeat" | null,
+    ): CanvasPattern | null;
+    createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient;
+    createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradient;
+    clearRect(x: number, y: number, w: number, h: number): void;
+    fillRect(x: number, y: number, w: number, h: number): void;
+    strokeRect(x: number, y: number, w: number, h: number): void;
+    beginPath(): void;
+    fill(fillRule?: CanvasFillRule): void;
+    fill(path: Path2D, fillRule?: CanvasFillRule): void;
+    stroke(path?: Path2D): void;
+    clip(fillRule?: CanvasFillRule): void;
+    clip(path: Path2D, fillRule?: CanvasFillRule): void;
+    isPointInPath(x: number, y: number, fillRule?: CanvasFillRule): boolean;
+    isPointInPath(path: Path2D, x: number, y: number, fillRule?: CanvasFillRule): boolean;
+    isPointInStroke(x: number, y: number): boolean;
+    isPointInStroke(path: Path2D, x: number, y: number): boolean;
     fillText(text: string, x: number, y: number, maxWidth?: number): void;
     strokeText(text: string, x: number, y: number, maxWidth?: number): void;
     measureText(text: string): TextMetrics;
-    setLineDash(segments: number[]): void;
+    setLineDash(segments: ArrayLike<number>): void;
+    getLineDash(): number[];
+    createImageData(imageData: ImageData): ImageData;
     createImageData(sw: number, sh: number): ImageData;
     getImageData(sx: number, sy: number, sw: number, sh: number): ImageData;
     putImageData(imageData: ImageData, dx: number, dy: number): void;
+    putImageData(
+      imageData: ImageData,
+      dx: number,
+      dy: number,
+      dirtyX: number,
+      dirtyY: number,
+      dirtyWidth: number,
+      dirtyHeight: number,
+    ): void;
     drawImage(image: CanvasImageSource, dx: number, dy: number): void;
     drawImage(image: CanvasImageSource, dx: number, dy: number, dw: number, dh: number): void;
     drawImage(
@@ -1164,7 +1309,7 @@ declare global {
   interface HTMLCanvasElement extends HTMLElement {
     width: number;
     height: number;
-    getContext(contextId: "2d"): CanvasRenderingContext2D | null;
+    getContext(contextId: "2d", options?: CanvasRenderingContext2DSettings): CanvasRenderingContext2D | null;
   }
 
   type PredefinedColorSpace = "display-p3" | "srgb";
@@ -1190,9 +1335,10 @@ declare global {
     type?: string;
     quality?: number;
   }
-  interface OffscreenCanvasRenderingContext2D extends CanvasRenderingContext2D {
+  interface OffscreenCanvasRenderingContext2D extends Canvas2D {
     readonly canvas: OffscreenCanvas;
   }
+  var OffscreenCanvasRenderingContext2D: { prototype: OffscreenCanvasRenderingContext2D };
   /** On the app's thread only: a worker has no `OffscreenCanvas`, and one cannot be transferred. */
   interface OffscreenCanvas extends EventTarget {
     width: number;
@@ -2013,16 +2159,6 @@ declare global {
 // Every picker needs a user activation, else SecurityError.
 
 declare global {
-  interface FileSystemHandlePermissionDescriptor {
-    mode?: "read" | "readwrite";
-  }
-  interface FileSystemHandle {
-    readonly kind: "file" | "directory";
-    readonly name: string;
-    isSameEntry(other: FileSystemHandle): Promise<boolean>;
-    queryPermission(descriptor?: FileSystemHandlePermissionDescriptor): Promise<PermissionState>;
-    requestPermission(descriptor?: FileSystemHandlePermissionDescriptor): Promise<PermissionState>;
-  }
   interface FileSystemCreateWritableOptions {
     keepExistingData?: boolean;
   }
