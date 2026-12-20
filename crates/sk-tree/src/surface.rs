@@ -29,6 +29,9 @@ mod shaders;
 #[cfg(windows)]
 mod shared;
 
+#[cfg(all(windows, feature = "webgpu"))]
+#[doc(hidden)]
+pub use d3d12::HalfFloatTarget;
 #[cfg(windows)]
 pub use d3d12::{D3D12Lease, D3D12Provider};
 pub use feedback::monotonic_ns;
@@ -171,7 +174,7 @@ pub enum SurfaceFormat {
     #[default]
     Bgra8,
     /// Half-float RGBA in linear extended sRGB (scRGB primaries, 1.0 = SDR white), straight alpha:
-    /// `R16G16B16A16_FLOAT`, `RGBA16Float`, `'RGhA'`. Shown with values above 1.0 clamped.
+    /// `R16G16B16A16_FLOAT`, `RGBA16Float`, `'RGhA'`. HDR windows show highlights up to their headroom.
     Rgba16Float,
 }
 
@@ -497,6 +500,14 @@ pub(crate) struct State {
     pacing_windows: HashMap<crate::windows::WinKey, gpui::SurfaceFrameWaker>,
 }
 
+#[cfg(all(windows, feature = "webgpu"))]
+#[doc(hidden)]
+/// # Safety
+/// Keep the returned resource in RENDER_TARGET and its fence live until the last reader drops the frame.
+pub unsafe trait NativeFrame: Send + Sync {
+    fn for_atlas(&self, hdr: bool) -> Result<Option<gpui::D3D12TextureHandle>, SurfaceError>;
+}
+
 #[derive(Clone)]
 pub(crate) enum Frame {
     /// BGRA, straight alpha, rows packed; a half-float frame's own values too while a window can
@@ -516,7 +527,8 @@ pub(crate) enum Frame {
     #[cfg(all(windows, feature = "webgpu"))]
     Native {
         size: (u32, u32),
-        frame: Arc<dyn sk_runtime::redjs_webgpu::canvas::NativeFrame>,
+        format: SurfaceFormat,
+        frame: Arc<dyn NativeFrame>,
     },
     /// In one of the surface's Metal textures, once the copy into it has run.
     #[cfg(target_os = "macos")]
@@ -538,6 +550,15 @@ impl Frame {
 }
 
 impl State {
+    fn has_half_float_frame(&self) -> bool {
+        match &self.frame {
+            #[cfg(all(windows, feature = "webgpu"))]
+            Some(Frame::Native { format, .. }) => *format == SurfaceFormat::Rgba16Float,
+            Some(_) => self.format == SurfaceFormat::Rgba16Float,
+            None => false,
+        }
+    }
+
     #[cfg(any(windows, target_os = "macos"))]
     fn trim_slots(&mut self, now: Instant) {
         #[cfg(windows)]
@@ -956,18 +977,23 @@ impl SurfaceHandle {
 
     #[cfg(all(windows, feature = "webgpu"))]
     #[doc(hidden)]
-    pub fn present_native_bgra(
+    pub fn present_native(
         &self,
         size: (u32, u32),
         generation: u64,
-        frame: Arc<dyn sk_runtime::redjs_webgpu::canvas::NativeFrame>,
+        format: SurfaceFormat,
+        frame: Arc<dyn NativeFrame>,
     ) -> Result<u64, SurfaceError> {
         check_size(size.0, size.1)?;
         let mut st = self.state();
         st.accept_frame()?;
-        check_format(st.format, SurfaceFormat::Bgra8)?;
+        check_format(st.format, format)?;
         d3d12::check_generation(generation)?;
-        let id = st.put(Frame::Native { size, frame });
+        let id = st.put(Frame::Native {
+            size,
+            format,
+            frame,
+        });
         drop(st);
         self.wake();
         Ok(id)

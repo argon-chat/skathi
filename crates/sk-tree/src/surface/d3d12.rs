@@ -111,6 +111,10 @@ impl Queue {
             })
         }
         .map_err(|e| platform("creating the surface queue", e))?;
+        Self::on(gpu, queue)
+    }
+
+    fn on(gpu: &Arc<Gpu>, queue: ID3D12CommandQueue) -> Result<Arc<Self>, SurfaceError> {
         let fence: ID3D12Fence = unsafe { gpu.device.CreateFence(0, D3D12_FENCE_FLAG_SHARED) }
             .map_err(|e| platform("creating the release fence", e))?;
         Ok(Arc::new(Self {
@@ -360,6 +364,8 @@ fn gpu_for_frame() -> Result<Arc<Gpu>, SurfaceError> {
 }
 
 pub(super) fn forget_device() {
+    #[cfg(feature = "webgpu")]
+    lock(&MAPPING).take();
     lock(&GPU).take();
 }
 
@@ -443,6 +449,8 @@ pub(crate) struct SlotTexture {
     texture: ID3D12Resource,
     /// Only half-float frames can need an SDR view. HDR uses the original texture.
     sdr: Option<Mutex<Option<Mapped>>>,
+    #[cfg(feature = "webgpu")]
+    _owner: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 /// A half-float slot's 8-bit picture, the descriptors that draw it, and the release-fence value
@@ -465,7 +473,106 @@ impl SlotTexture {
         let texture = create_texture(gpu, size, dxgi_format(format))?;
         let sdr = (format == SurfaceFormat::Rgba16Float).then(|| Mutex::new(None));
         log::trace!(target: "sk_tree::surface::allocation", "slot-create ptr={:p} size={}x{} format={format:?}", texture.as_raw(), size.0, size.1);
-        Ok(Self { texture, sdr })
+        Ok(Self {
+            texture,
+            sdr,
+            #[cfg(feature = "webgpu")]
+            _owner: None,
+        })
+    }
+
+    fn map_sdr(
+        self: &Arc<Self>,
+        queue: &Queue,
+        size: (u32, u32),
+        source_value: u64,
+    ) -> Result<(ID3D12Resource, u64), SurfaceError> {
+        let mut cache = lock(self.sdr.as_ref().expect("half-float slot"));
+        let mapped = match cache.as_mut() {
+            Some(mapped) => mapped,
+            None => cache.insert(Mapped::new(&queue.gpu, &self.texture, size)?),
+        };
+        if mapped.source_value != source_value {
+            mapped.drawn = draw_mapped(queue, self, mapped, size)?;
+            mapped.source_value = source_value;
+        }
+        Ok((mapped.texture.clone(), mapped.drawn))
+    }
+}
+
+#[cfg(feature = "webgpu")]
+static MAPPING: Mutex<Option<Arc<Queue>>> = Mutex::new(None);
+
+#[cfg(feature = "webgpu")]
+pub(super) fn trim_mappings() {
+    if let Some(queue) = lock(&MAPPING).as_ref() {
+        let mut submit = lock(&queue.submit);
+        if !submit.pending.is_empty() {
+            queue.reclaim(&mut submit);
+            if !submit.pending.is_empty() {
+                sk_runtime::frames::wake_at(std::time::Instant::now() + Duration::from_millis(250));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "webgpu")]
+pub struct HalfFloatTarget {
+    slot: Arc<SlotTexture>,
+    queue: Arc<Queue>,
+    size: (u32, u32),
+}
+
+#[cfg(feature = "webgpu")]
+impl HalfFloatTarget {
+    /// # Safety
+    /// The owner keeps this shader-readable RGBA16F render target alive on the given generation.
+    pub unsafe fn new(
+        texture: ID3D12Resource,
+        size: (u32, u32),
+        generation: u64,
+        owner: Arc<dyn std::any::Any + Send + Sync>,
+    ) -> Result<Self, SurfaceError> {
+        // Serialize transitions with HDR atlas reads of the same target in another window.
+        let mut cached = lock(&MAPPING);
+        let gpu = gpu_for_frame()?;
+        if gpu.generation != generation {
+            return Err(SurfaceError::DeviceChanged);
+        }
+        let queue = match cached.as_ref() {
+            Some(q) if q.gpu.generation == generation => q.clone(),
+            _ => cached
+                .insert(Queue::on(&gpu, gpu.renderer_queue.clone())?)
+                .clone(),
+        };
+        Ok(Self {
+            slot: Arc::new(SlotTexture {
+                texture,
+                sdr: Some(Mutex::new(None)),
+                _owner: Some(owner),
+            }),
+            queue,
+            size,
+        })
+    }
+
+    /// An atlas refusal can drop its lease while the conversion is still in flight.
+    pub fn idle(&self) -> bool {
+        if Arc::strong_count(&self.slot) > 1 {
+            self.queue.reclaim(&mut lock(&self.queue.submit));
+        }
+        Arc::strong_count(&self.slot) == 1
+    }
+
+    /// # Safety
+    /// The producer has finished writing this submission and left the resource in RENDER_TARGET.
+    pub unsafe fn sdr(&self, value: u64) -> Result<gpui::D3D12TextureHandle, SurfaceError> {
+        let (mapped, drawn) = self.slot.map_sdr(&self.queue, self.size, value)?;
+        Ok(gpui::D3D12TextureHandle {
+            resource: mapped.as_raw(),
+            ready_fence: self.queue.fence.as_raw(),
+            ready_value: drawn,
+        })
     }
 }
 
@@ -572,25 +679,10 @@ impl Ready {
     /// What the atlas copies: the texture, or for a half-float frame its 8-bit mapping, drawn on
     /// the surface's queue the first time it is asked for. Call once [`Self::done`].
     pub(crate) fn for_atlas(self) -> Result<Ready, SurfaceError> {
-        let Some(sdr) = self.texture.sdr.as_ref().filter(|_| self.mapped.is_none()) else {
+        if !self.is_half_float() || self.mapped.is_some() {
             return Ok(self);
-        };
-        let mut cache = lock(sdr);
-        let mapped = match cache.as_mut() {
-            Some(mapped) => mapped,
-            None => cache.insert(Mapped::new(
-                &self.queue.gpu,
-                &self.texture.texture,
-                self.size,
-            )?),
-        };
-        if mapped.source_value != self.value {
-            mapped.drawn = draw_mapped(&self.queue, &self.texture, mapped, self.size)?;
-            mapped.source_value = self.value;
         }
-        let value = mapped.drawn;
-        let resource = mapped.texture.clone();
-        drop(cache);
+        let (resource, value) = self.texture.map_sdr(&self.queue, self.size, self.value)?;
         Ok(Ready {
             value,
             mapped: Some(resource),
@@ -1268,10 +1360,47 @@ mod tests {
 
     #[cfg(feature = "webgpu")]
     // SAFETY: this frame never lends a native resource.
-    unsafe impl sk_runtime::redjs_webgpu::canvas::NativeFrame for Unpainted {
-        fn copy_d3d11(&self, _: &mut dyn FnMut(*mut c_void) -> bool) -> Result<bool, String> {
-            Ok(false)
+    unsafe impl super::super::NativeFrame for Unpainted {
+        fn for_atlas(&self, _: bool) -> Result<Option<gpui::D3D12TextureHandle>, SurfaceError> {
+            Ok(None)
         }
+    }
+
+    #[cfg(feature = "webgpu")]
+    #[test]
+    fn a_native_frame_keeps_its_format_until_a_matching_replacement_arrives() {
+        let _renderer = renderer();
+        let s = surface("tests:native-format");
+        let generation = s.d3d12_device().unwrap().generation();
+        let mut previous = None;
+        for (format, other) in [
+            (SurfaceFormat::Bgra8, SurfaceFormat::Rgba16Float),
+            (SurfaceFormat::Rgba16Float, SurfaceFormat::Bgra8),
+        ] {
+            let frame = Arc::new(Unpainted);
+            let id = s
+                .present_native((8, 8), generation, format, frame.clone())
+                .unwrap();
+            assert!(previous.is_none_or(|old| id > old));
+            previous = Some(id);
+            s.set_format(other);
+            assert_eq!(
+                s.present_native((4, 4), generation, format, Arc::new(Unpainted)),
+                Err(SurfaceError::FormatMismatch {
+                    surface: other,
+                    frame: format
+                })
+            );
+            let st = s.lock_state();
+            assert_eq!(st.frame_id, id);
+            assert_eq!(
+                st.has_half_float_frame(),
+                format == SurfaceFormat::Rgba16Float
+            );
+            assert_eq!(Arc::strong_count(&frame), 2);
+            assert!(st.gpu12.slots.is_empty());
+        }
+        s.clear();
     }
 
     #[cfg(feature = "webgpu")]
@@ -1282,10 +1411,15 @@ mod tests {
         let generation = s.d3d12_device().unwrap().generation();
         let current = Arc::new(Unpainted);
         let frame = s
-            .present_native_bgra((8, 8), generation, current.clone())
+            .present_native((8, 8), generation, SurfaceFormat::Bgra8, current.clone())
             .unwrap();
         assert_eq!(
-            s.present_native_bgra((16, 16), generation - 1, Arc::new(Unpainted)),
+            s.present_native(
+                (16, 16),
+                generation - 1,
+                SurfaceFormat::Bgra8,
+                Arc::new(Unpainted)
+            ),
             Err(SurfaceError::DeviceChanged)
         );
         assert_eq!(s.lock_state().frame_id, frame);
@@ -1308,7 +1442,12 @@ mod tests {
         let _watch = s.on_frame(move |event| send.send(event).unwrap());
         let first = s.present_bgra(&[0; 4], 1, 1, 4).unwrap();
         let next = s
-            .present_native_bgra((1, 1), generation, Arc::new(Unpainted))
+            .present_native(
+                (1, 1),
+                generation,
+                SurfaceFormat::Bgra8,
+                Arc::new(Unpainted),
+            )
             .unwrap();
         let seq = s.lock_state().seq;
         let window = u64::MAX - 1;
@@ -1360,10 +1499,10 @@ mod tests {
         let first = Arc::new(Unpainted);
         let last = Arc::new(Unpainted);
         let a = s
-            .present_native_bgra((8, 8), generation, first.clone())
+            .present_native((8, 8), generation, SurfaceFormat::Bgra8, first.clone())
             .unwrap();
         let b = s
-            .present_native_bgra((16, 16), generation, last.clone())
+            .present_native((16, 16), generation, SurfaceFormat::Bgra8, last.clone())
             .unwrap();
         feedback::deliver();
         assert!(b > a);
@@ -1439,7 +1578,15 @@ mod tests {
 
     /// Copies what the atlas would take for `ready` into a readback buffer, after its fence.
     fn readback(r: &Renderer, ready: &Ready, format: DXGI_FORMAT, pixel_bytes: usize) -> Vec<u8> {
-        let handle = ready.handle();
+        read_handle(r, ready.handle(), format, pixel_bytes)
+    }
+
+    fn read_handle(
+        r: &Renderer,
+        handle: gpui::D3D12TextureHandle,
+        format: DXGI_FORMAT,
+        pixel_bytes: usize,
+    ) -> Vec<u8> {
         let source = unsafe { ID3D12Resource::from_raw_borrowed(&handle.resource) }.unwrap();
         let fence = unsafe { ID3D12Fence::from_raw_borrowed(&handle.ready_fence) }.unwrap();
         let desc = unsafe { source.GetDesc() };
@@ -1551,6 +1698,57 @@ mod tests {
             .chunks_exact(4)
             .map(|p| [p[0], p[1], p[2], p[3]])
             .collect()
+    }
+
+    #[cfg(feature = "webgpu")]
+    #[test]
+    fn a_borrowed_target_maps_once_per_submission_and_preserves_its_highlights() {
+        let r = renderer();
+        let s = surface("tests:borrowed-half");
+        s.set_format(SurfaceFormat::Rgba16Float);
+        let texels = halves(&[f32_to_half(4.0), f32_to_half(0.5), 0, f32_to_half(0.5)]);
+        let source = texture(&r, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, &texels);
+        let posted =
+            unsafe { s.present_d3d12(source.as_raw(), D3D12_RESOURCE_STATE_COMMON.0, None) }
+                .unwrap();
+        assert!(s
+            .release_fence()
+            .unwrap()
+            .wait(posted.release, Duration::from_secs(5)));
+        let original = Arc::new(s.lock_state().gpu12.ready().unwrap());
+        // SAFETY: the completed slot stays leased through every read.
+        let target = unsafe {
+            HalfFloatTarget::new(
+                original.texture.texture.clone(),
+                original.size,
+                original.queue.gpu.generation,
+                original.clone(),
+            )
+        }
+        .unwrap();
+        assert!(lock(target.slot.sdr.as_ref().unwrap()).is_none());
+        let held = target.slot.clone();
+        assert!(!target.idle());
+        drop(held);
+        assert!(target.idle());
+        // SAFETY: the slot stays in RENDER_TARGET between reads on the renderer queue.
+        let mapped = |value| unsafe { target.sdr(value) }.unwrap();
+        let first = mapped(1);
+        let again = mapped(1);
+        assert_eq!(again.ready_value, first.ready_value);
+        assert_eq!(
+            read_handle(&r, first, DXGI_FORMAT_B8G8R8A8_UNORM, 4),
+            [0, 188, 255, 128]
+        );
+        assert!(target.idle());
+        let next = mapped(2);
+        assert_eq!(next.resource, again.resource);
+        assert!(next.ready_value > again.ready_value);
+        assert_eq!(
+            readback(&r, &original, DXGI_FORMAT_R16G16B16A16_FLOAT, 8),
+            texels
+        );
+        assert!(target.idle());
     }
 
     #[test]

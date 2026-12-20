@@ -294,6 +294,17 @@ test.skipIf(!WINDOWS || process.env.SK_GPU_SHARED === "0")(
         const b = await box("#wgpu-target");
         expect(near((await shoot())(b.x + b.w / 2, b.y + b.h / 2), [0, 128, 255])).toBe(true);
       }
+      await call("present", "wgpu-target", "wgpu-rgba16f", [4, 0.2159, 0, 1], 16, 16);
+      const half = await until(
+        () => stats("wgpu-target"),
+        (s) => s.shown === 2 && s.display.outputHdr === wantsHdr(s.display),
+      );
+      expect(half.shown).toBe(2);
+      expect(half.display.outputHdr).toBe(wantsHdr(half.display));
+      if (SCREENSHOTS) {
+        const b = await box("#wgpu-target");
+        expect(near((await shoot())(b.x + b.w / 2, b.y + b.h / 2), [255, 128, 0])).toBe(true);
+      }
     } finally {
       await app.eval('document.getElementById("wgpu-target").remove()');
       await call("clear", "wgpu-target");

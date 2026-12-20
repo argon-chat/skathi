@@ -168,7 +168,18 @@ fn blue(surface: &SurfaceHandle, gpu: &WgpuContext) -> Result<Option<u64>, Surfa
 }
 ```
 
-For animation, call `WgpuContext::request()?` once and rotate two or three targets. They take straight-alpha, sRGB-encoded BGRA8. If `acquire()` returns `Busy`, try the next target or skip this frame. `rendered()` only tells you the producer has finished. The surface can still hold the image for another paint or a pop-out window.
+The default `create_target` takes straight-alpha, sRGB-encoded `Bgra8Unorm`. For [half-float frames](#half-float-frames), replace the target creation line above with
+
+```rust
+let mut target = gpu.create_target_with_format(info.width, info.height, skathi::SurfaceFormat::Rgba16Float)?;
+surface.set_format(target.format());
+```
+
+Set the surface format once per format change. A mismatch returns `SurfaceError::FormatMismatch` and leaves the previous frame in place. Use a `wgpu::TextureFormat::Rgba16Float` render pipeline and write straight-alpha linear scRGB. A value of 1.0 is SDR white. Highlights can reach [`surface.info().content_headroom()`](#a-video-player).
+
+Both formats take one GPU copy into the window atlas. HDR output uses the original half floats. With HDR output off, the first SDR draw of a half-float frame clamps RGB to 0…1 and encodes sRGB in a shader pass before that copy. SDR windows share the result.
+
+For animation, call `WgpuContext::request()?` once and rotate two or three targets. If `acquire()` returns `Busy`, try the next target or skip this frame. `rendered()` only tells you the producer has finished. The surface can still hold the image for another paint or a pop-out window.
 
 `present` is unsafe because you can keep a copy of the view or its texture. Leave the texture in render attachment state. Don't destroy it or use any alias until you acquire the target again. The returned ID matches [`on_frame`](#knowing-when-a-frame-is-on-screen). A hidden surface reports the frame as dropped and keeps the latest image for when it becomes visible. Call `clear()` to release that image.
 
@@ -192,6 +203,7 @@ From then on the surface takes half-float RGBA and refuses 8-bit frames, and the
 | Path                         | Half-float frame                                                                        |
 | ---------------------------- | --------------------------------------------------------------------------------------- |
 | CPU                          | `present_rgba16f(halves, w, h, stride)`: `&[u16]` of IEEE half bits, `stride` in values |
+| Shared wgpu on Windows       | `create_target_with_format(w, h, SurfaceFormat::Rgba16Float)`                           |
 | D3D11, D3D12, shared, Vulkan | `R16G16B16A16_FLOAT` (or `_TYPELESS`) textures, resources and shared handles            |
 | Metal, IOSurface             | `RGBA16Float` textures; IOSurfaces with pixel format `'RGhA'`                           |
 | CVPixelBuffer                | `kCVPixelFormatType_64RGBAHalf` (`'RGhA'`)                                              |

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gpui::{App, RenderImage, Window};
 
-use super::{display, feedback, Frame, SurfaceDisplay, SurfaceFormat, SurfaceHandle, SurfaceInfo};
+use super::{display, feedback, Frame, SurfaceDisplay, SurfaceHandle, SurfaceInfo};
 use crate::live::{self, LiveTile, Shown};
 use crate::tree;
 use crate::windows::{self, WinKey};
@@ -327,6 +327,8 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
         display::note_tick(following && window.is_visible() || elsewhere);
         return switched || elsewhere;
     }
+    #[cfg(all(windows, feature = "webgpu"))]
+    super::d3d12::trim_mappings();
     #[cfg(target_os = "macos")]
     super::metal::watch_device();
     let here = windows::key(window);
@@ -593,8 +595,7 @@ fn wanted_headroom(here: WinKey, reach: f32) -> f32 {
                 n.window == here
                     && !n.proxy
                     && n.visible
-                    && n.surface.format() == SurfaceFormat::Rgba16Float
-                    && n.surface.lock_state().frame.is_some()
+                    && n.surface.lock_state().has_half_float_frame()
             })
             .map(|(&id, _)| crate::inherit::dynamic_range_limit(id).headroom(reach))
             .fold(asked, f32::max)
@@ -708,7 +709,8 @@ fn write(
 ) -> (Shown, Option<Event>) {
     // A half-float frame goes to an HDR window as it is, to a standard one mapped to 8-bit: a
     // switch rewrites the frame already shown.
-    let hdr = window_hdr && node.surface.format() == SurfaceFormat::Rgba16Float;
+    let mut st = node.surface.lock_state();
+    let hdr = window_hdr && st.has_half_float_frame();
     if hdr != node.hdr {
         node.hdr = hdr;
         node.seen = 0;
@@ -717,7 +719,6 @@ fn write(
     let mut unmapped = None;
     // One lock: a present on another thread may resize the surface's texture in between.
     let locked = {
-        let mut st = node.surface.lock_state();
         #[cfg(windows)]
         let latched = node.latched.take();
         #[cfg(windows)]
@@ -767,6 +768,7 @@ fn write(
             copied,
         )
     };
+    drop(st);
     let (mut seq, mut frame_id, frame, lost, texture, copied) = locked;
     #[cfg(windows)]
     if let Some(error) = unmapped {
@@ -833,21 +835,18 @@ fn write(
         #[cfg(all(windows, feature = "webgpu"))]
         Frame::Native { frame, .. } => {
             let surface = node.surface.clone();
-            let mut write = Ok(None);
-            let result = frame.copy_d3d12(&mut |resource, ready_fence, ready_value| {
-                let handle = gpui::D3D12TextureHandle {
-                    resource,
-                    ready_fence,
-                    ready_value,
-                };
-                let key = present_key(window, here);
-                write = surface.lock_state().write_native(seq, key, || {
-                    let tile = frame_tile(node, here, size, fits);
-                    tile.write_d3d12(window, handle, Arc::new(frame.clone()), true)
-                });
-                matches!(write, Ok(Some(_)))
-            });
-            match result.and(write) {
+            let write = match frame.for_atlas(hdr) {
+                Ok(Some(handle)) => {
+                    let key = present_key(window, here);
+                    surface.lock_state().write_native(seq, key, || {
+                        let tile = frame_tile(node, here, size, fits);
+                        tile.write_d3d12(window, handle, Arc::new(frame), true)
+                    })
+                }
+                Ok(None) => Ok(None),
+                Err(error) => Err(error.to_string()),
+            };
+            match write {
                 Ok(Some(shown)) => {
                     node.refused = None;
                     shown
@@ -1130,7 +1129,7 @@ mod tests {
             node.visible = true;
             node.surface.clone()
         });
-        surface.set_format(SurfaceFormat::Rgba16Float);
+        surface.set_format(crate::surface::SurfaceFormat::Rgba16Float);
         assert_eq!(wanted_headroom(win, 4.0), 1.0, "no frame yet");
         surface
             .present_rgba16f(&[0x3c00; 4], 1, 1, 4)

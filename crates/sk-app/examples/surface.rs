@@ -13,7 +13,7 @@
 //!   A mode ending in `-rgba16f` (and `"cv-rgha"`) sets the surface to `SurfaceFormat::Rgba16Float`
 //!   and presents half floats instead: the colour is then linear `[r, g, b, a]`, and may go
 //!   above 1.0. `"cpu-rgba16f"` is the CPU path.
-//! - `"wgpu"` presents a BGRA8 render target from the shared WebGPU context on Windows.
+//! - `"wgpu"` and `"wgpu-rgba16f"` present shared BGRA8 and linear RGBA16F targets on Windows.
 //! - `animate(name)` clears a texture to a moving colour at 60 Hz, at the element's painted size.
 //! - `layerLog()` answers and clears what the `<sk-layer name="probe">` layer was told:
 //!   `attach:<window>`, `place:x,y,w,h` in CSS px, `hide` and `presented`.
@@ -168,7 +168,11 @@ fn present_wgpu(
     h: u32,
 ) -> Result<(), sk_app::embed::SurfaceError> {
     let context = sk_app::embed::WgpuContext::request()?;
-    let mut target = context.create_target(w, h)?;
+    let mut target = match color {
+        Fill::Bgra(_) => context.create_target(w, h)?,
+        Fill::Half(_) => context.create_target_with_format(w, h, SurfaceFormat::Rgba16Float)?,
+    };
+    surface.set_format(target.format());
     let [r, g, b, a] = color.clear().map(f64::from);
     let mut encoder = context.device().create_command_encoder(&Default::default());
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -249,11 +253,13 @@ fn main() {
             } else {
                 Fill::Bgra([0, 1, 2, 3].map(|i| channel(i) as u8))
             };
-            surface.set_format(if halves {
-                SurfaceFormat::Rgba16Float
-            } else {
-                SurfaceFormat::Bgra8
-            });
+            if mode != "wgpu" {
+                surface.set_format(if halves {
+                    SurfaceFormat::Rgba16Float
+                } else {
+                    SurfaceFormat::Bgra8
+                });
+            }
             let width = args.get(3).and_then(Value::as_u64).unwrap_or(64) as u32;
             let height = args.get(4).and_then(Value::as_u64).unwrap_or(64) as u32;
             let reply = call.into_reply();
@@ -271,13 +277,14 @@ fn main() {
                     }),
                     ("texture", _) => gpu::present_texture(&surface, color, width, height),
                     #[cfg(all(windows, feature = "webgpu"))]
-                    ("wgpu", Fill::Bgra(_)) => {
+                    ("wgpu", _) => {
                         present_wgpu(&surface, color, width, height).map_err(|e| e.to_string())
                     }
-                    ("wgpu", _) => Err(
-                        "Use BGRA8 on Windows and enable the webgpu feature for shared wgpu frames"
-                            .into(),
-                    ),
+                    #[cfg(not(all(windows, feature = "webgpu")))]
+                    ("wgpu", _) => Err(sk_app::embed::SurfaceError::NotSupported(
+                        "Shared wgpu frames require Windows and the webgpu feature",
+                    )
+                    .to_string()),
                     ("shared", _) => gpu::present_shared(&surface, color, width, height),
                     ("d3d11-fence", _) => gpu::present_d3d11_fenced(&surface, color, width, height),
                     ("d3d12", _) => gpu::d3d12::present(&surface, color, width, height),
