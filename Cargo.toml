@@ -49,7 +49,7 @@ exclude = ["vendor", "crates/sk-image", "crates/sk-thorvg-sys/tools/regen-bindin
 
 [workspace.package]
 edition = "2024"
-version = "0.14.0"
+version = "0.14.1"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/argon-chat/skathi"
 homepage = "https://skathi.land"
