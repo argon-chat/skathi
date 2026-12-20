@@ -1574,6 +1574,9 @@ pub(crate) fn dispatch_wheel(id: u32, ev: &ScrollEvent, window: &mut Window, cx:
     });
     let Some(passive) = passive else { return true };
     if !passive {
+        while let Some((id, event)) = windows::here(window, |w| w.passive_wheels.pop_front()) {
+            fire_wheel(id, &event, window, cx);
+        }
         return fire_wheel(target, ev, window, cx);
     }
     let first = windows::here(window, |w| {

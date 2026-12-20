@@ -75,6 +75,8 @@ struct Glide {
     curve: Curve,
     /// A touch started it (a fling, a snap settle after a pan): the next touch stops it.
     touch: bool,
+    /// The box a wheel step moved: a control and its overflow wrapper share one node id.
+    scroller: Option<ScrollBox>,
 }
 
 enum Curve {
@@ -94,6 +96,7 @@ impl Glide {
             last: from,
             curve: Curve::Programmatic,
             touch: false,
+            scroller: None,
         }
     }
 
@@ -106,6 +109,7 @@ impl Glide {
             last: from,
             curve: Curve::Wheel { sampled: start },
             touch: false,
+            scroller: None,
         }
     }
 
@@ -207,6 +211,7 @@ pub(crate) fn animate_wheel() -> bool {
     true
 }
 
+#[derive(Clone)]
 pub(crate) enum ScrollBox {
     Port(ScrollHandle),
     Input(Entity<sk_elements::TextInputState>),
@@ -284,14 +289,19 @@ impl ScrollBox {
         let Some((to, start)) =
             GLIDES.with_borrow(|g| wheel_target(g.get(&id), at, max, delta, discrete, now))
         else {
+            if !discrete {
+                stop_glide(id);
+            }
             return false;
         };
         if let Self::Port(handle) = self {
             crate::snap::note_gesture(id, handle, sk_elements::Gesture::Wheel { discrete });
         }
         if discrete && animate_wheel() && to != at {
+            let mut glide = Glide::wheel(at, to, start);
+            glide.scroller = Some(self.clone());
             GLIDES.with_borrow_mut(|g| {
-                g.insert(id, Glide::wheel(at, to, start));
+                g.insert(id, glide);
             });
         } else {
             stop_glide(id);
@@ -632,6 +642,7 @@ pub(crate) fn fling(id: u32, handle: &ScrollHandle, fling: gpui::Fling) {
                 last: from,
                 curve: Curve::Fling(fling),
                 touch: true,
+                scroller: None,
             },
         )
     });
@@ -697,7 +708,7 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
     GLIDES.with(|g| {
         g.borrow_mut().retain(|&id, glide| {
             let scroller = match glide.curve {
-                Curve::Wheel { .. } => ScrollBox::of(id),
+                Curve::Wheel { .. } => glide.scroller.clone(),
                 _ => render::scroll_handle_of(id).map(ScrollBox::Port),
             };
             let Some(scroller) = scroller else {
