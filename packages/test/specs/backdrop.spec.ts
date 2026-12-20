@@ -2,7 +2,7 @@
 // (SK_WINDOW_FOCUS=never).
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { dlopen, FFIType } from "bun:ffi";
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import { launch, readPng } from "../src/index";
 import { printWindow, requires } from "./_capabilities";
 
@@ -41,7 +41,7 @@ if (process.platform === "win32") {
     await sleep(500);
   };
 
-  let hwnd = 0n;
+  const hwnd = await app.hwnd();
   const activeFrame = async (on: boolean) => {
     user32.symbols.SendMessageW(hwnd, WM_NCACTIVATE, on ? 1n : 0n, -1n);
     await sleep(500);
@@ -50,7 +50,6 @@ if (process.platform === "win32") {
   type Shot = { mean: Rgb; spread: number; solid: Rgb; top: Rgb };
   async function shoot(): Promise<Shot> {
     const r = await app.send("screenshot", { backend: "print_window" });
-    hwnd = BigInt(r.hwnd);
     const shot = readPng(r.path);
     const at = (x: number, y: number) =>
       shot.at(Math.round(x * r.scale + r.clientX), Math.round(y * r.scale + r.clientY));
@@ -147,7 +146,29 @@ if (process.platform === "win32") {
             await setBackdrop("acrylic");
             return (await shoot()).mean;
           };
-          expect(await agree(() => activeAfter("none", "acrylic"), inactive, false)).toBe("ok");
+          // DWM may keep its solid fallback even for active acrylic. Sample its policy directly.
+          const dwm = dlopen("dwmapi.dll", {
+            DwmSetWindowAttribute: { args: [FFIType.u64, FFIType.u32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+          });
+          await setBackdrop("mica");
+          const acrylic = new Uint32Array([DWMSBT.acrylic!]);
+          try {
+            expect(dwm.symbols.DwmSetWindowAttribute(hwnd, 38, ptr(acrylic), acrylic.byteLength)).toBe(0);
+          } finally {
+            dwm.close();
+          }
+          await activeFrame(false);
+          const nativeInactive = (await shoot()).mean;
+          await activeFrame(true);
+          const nativeActive = (await shoot()).mean;
+          expect(
+            await agree(
+              () => activeAfter("none", "acrylic"),
+              async () => nativeActive,
+              true,
+            ),
+          ).toBe("ok");
+          expect(await agree(inactive, async () => nativeInactive, true)).toBe("ok");
           expect(
             await agree(
               () => activeAfter("none", "acrylic"),

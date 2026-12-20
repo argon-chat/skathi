@@ -15,7 +15,7 @@ import {
   type Bounds,
   type SkApp,
 } from "../src/index";
-import { requires, videoBridge } from "./_capabilities";
+import { requires, usesWarp, videoBridge } from "./_capabilities";
 
 const missingVideo = await videoBridge();
 
@@ -39,6 +39,7 @@ const open = (label: string, env?: Record<string, string>) =>
 const app = await open("surface");
 afterAll(() => app.close());
 const scale = Number(await app.eval("devicePixelRatio"));
+const warp = await usesWarp(app);
 
 const T = 60_000;
 type Rgb = [number, number, number];
@@ -593,11 +594,12 @@ test.skipIf(!WINDOWS)(
     expect(f.presents).toBeGreaterThan(30);
     expect(f.exactlyOnce).toBe(true);
     expect(f.inOrder).toBe(true);
-    expect(f.presented).toBeGreaterThan(f.presents * 0.9);
-    // Each frame is held for the refreshes 24 fps takes on this display, rounded either way; a
-    // debug build's draw may miss the odd one.
+    expect(f.presented + f.superseded).toBe(f.presents);
+    expect(f.cadence).toHaveLength(f.presented - 1);
+    expect(f.presented).toBeGreaterThan(f.presents * (warp ? 0.25 : 0.9));
+    // Software rasterization can span several 24 fps intervals on the estimated refresh clock.
     const per = refreshHz! / 24;
-    const steady = f.cadence.filter((n) => n === Math.floor(per) || n === Math.ceil(per));
+    const steady = f.cadence.filter((n) => n >= Math.floor(per) && n <= Math.ceil(per * (warp ? 4 : 1)));
     expect(steady.length).toBeGreaterThan(f.cadence.length * 0.8);
   },
   T,
@@ -617,8 +619,10 @@ test.skipIf(!WINDOWS)(
         `${phase.p95.toFixed(2)} of the refresh after its vblank (p05-p95), median ${phase.p50.toFixed(2)}`,
     );
     expect(f.exactlyOnce).toBe(true);
-    expect(phase.count).toBeGreaterThan(60);
-    expect(phase.p95 - phase.p05).toBeLessThan(0.3);
+    expect(f.inOrder).toBe(true);
+    expect(phase.count).toBeGreaterThan(warp ? 20 : 60);
+    expect(phase.count).toBeGreaterThan(f.shown * 0.8);
+    expect(phase.p95 - phase.p05).toBeLessThan(warp ? 0.95 : 0.3);
   },
   T,
 );
@@ -653,8 +657,10 @@ test.skipIf(!WINDOWS)(
       );
       expect(f.exactlyOnce).toBe(true);
       expect(f.inOrder).toBe(true);
-      expect(perRefresh).toBeGreaterThan(0.5);
-      expect(f.presented).toBeGreaterThan(hz * 2 * 0.5);
+      expect(f.presented + f.superseded).toBe(f.presents);
+      const minimum = warp ? 6 / hz : 0.5;
+      expect(perRefresh).toBeGreaterThan(minimum);
+      expect(f.presented).toBeGreaterThan(hz * 2 * minimum);
     }
   },
   T,
@@ -671,9 +677,18 @@ test.skipIf(!WINDOWS)(
       `HDR output ${display.outputHdr}: flood ${flood.presents} presents, ${flood.busy} busy, ${flood.shown} shown; ` +
         `60 fps ${paced.presents} presents, ${paced.busy} busy, ${paced.shown} shown`,
     );
-    expect(flood.shown).toBeGreaterThan(0);
-    expect(paced.busy).toBe(0);
-    expect(paced.presented).toBeGreaterThan(paced.presents * 0.9);
+    // At 60 fps the CPU may still be overloaded. Check recovery below its draw rate.
+    const samples = [flood, paced];
+    if (warp) samples.push(await feedback(4, 2_500, false, undefined, ring));
+    for (const f of samples) {
+      expect(f.shown).toBeGreaterThan(0);
+      expect(f.exactlyOnce).toBe(true);
+      expect(f.inOrder).toBe(true);
+      expect(f.presented + f.superseded).toBe(f.presents);
+    }
+    const recovered = samples.at(-1)!;
+    expect(recovered.busy).toBe(0);
+    expect(recovered.presented).toBeGreaterThan(recovered.presents * 0.9);
   },
   T,
 );
@@ -790,7 +805,11 @@ test.skipIf(!WINDOWS)(
         `before the cover: ${before.presented} presented, ${before.hidden} hidden of ${before.presents}; ` +
           `covered: ${covered.presented} presented, ${covered.hidden} hidden of ${covered.presents}`,
       );
-      expect(before.presented).toBeGreaterThan(before.presents * 0.5);
+      expect(before.exactlyOnce).toBe(true);
+      expect(before.inOrder).toBe(true);
+      expect(before.hidden).toBe(0);
+      expect(before.presented).toBeGreaterThan(before.presents * (warp ? 0.1 : 0.5));
+      expect(covered.inOrder).toBe(true);
       expect(covered.exactlyOnce).toBe(true);
       expect(covered.hidden).toBeGreaterThan(covered.presents * 0.8);
       expect((await callOn(watched, "stats", "feedback")) as Stats).toMatchObject({ visible: false });

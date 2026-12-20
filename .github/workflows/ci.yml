@@ -538,7 +538,6 @@ jobs:
 
   e2e-windows:
     name: E2E (Windows x64)
-    if: false
     runs-on: windows-2025
     timeout-minutes: 180
     env:
@@ -769,7 +768,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [js, packages, rust, e2e, e2e-iot, rustfmt, licenses, source-realm]
+    needs: [js, packages, rust, e2e, e2e-windows, e2e-iot, rustfmt, licenses, source-realm]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -152,6 +152,7 @@ pub(crate) enum GlyphTransform {
 struct Seen {
     first: Instant,
     last: Instant,
+    frame: u64,
     settled: bool,
 }
 
@@ -159,6 +160,7 @@ struct Seen {
 #[derive(Default)]
 pub(crate) struct TextSettle {
     seen: FxHashMap<[u32; 6], Seen>,
+    frame: u64,
     last_pending: Option<Instant>,
     timer_armed: bool,
     settle_frame: bool,
@@ -190,17 +192,18 @@ impl TextSettle {
         let seen = self.seen.entry(transform_bits(transform)).or_insert(Seen {
             first: now,
             last: now,
+            frame: self.frame,
             settled: false,
         });
         if !seen.settled {
-            // A cached subtree is not painted while it holds still, so the frame the settle
-            // timer asks for sees a gap that is no motion.
-            if !settle_frame && now - seen.last > GAP {
+            // A slow consecutive frame or a cached subtree's timer repaint is still continuous.
+            if !settle_frame && self.frame != seen.frame.wrapping_add(1) && now - seen.last > GAP {
                 seen.first = now;
             }
             seen.settled = now - seen.first >= SETTLE;
         }
         seen.last = now;
+        seen.frame = self.frame;
         if seen.settled {
             GlyphTransform::Fold { scale: a }
         } else {
@@ -235,6 +238,7 @@ impl TextSettle {
     }
 
     pub(crate) fn end_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
         self.settle_frame = false;
         if self.seen.len() > 1024 {
             let now = Instant::now();
@@ -376,6 +380,24 @@ mod tests {
         ));
         settle.end_frame();
         assert_eq!(settle.remaining(Instant::now()), None);
+    }
+
+    #[test]
+    fn a_slow_consecutive_frame_keeps_the_settle_deadline() {
+        if !text_experiment().settle {
+            return;
+        }
+        let mut settle = TextSettle::default();
+        let still = scale(1.14);
+        settle.placement(&still, false);
+        settle.end_frame();
+        let seen = settle.seen.get_mut(&transform_bits(&still)).unwrap();
+        seen.last -= SETTLE;
+        seen.first = seen.last;
+        assert!(matches!(
+            settle.placement(&still, false),
+            GlyphTransform::Fold { .. }
+        ));
     }
 
     #[test]

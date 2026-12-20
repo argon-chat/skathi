@@ -162,12 +162,23 @@ test("focus-visible interpolates the outline colour", async () => {
   try {
     const color = () => app.eval('getComputedStyle(document.getElementById("height")).outlineColor');
     expect(await color()).toBe("rgb(255, 0, 0)");
+    await app.eval(`(() => {
+      const field = document.getElementById("height");
+      globalThis.outlineColors = [];
+      field.addEventListener("focus", () => {
+        function sample() {
+          const color = getComputedStyle(field).outlineColor;
+          outlineColors.push(color);
+          if (color !== "rgb(0, 0, 255)") requestAnimationFrame(sample);
+        }
+        requestAnimationFrame(sample);
+      }, { once: true });
+    })()`);
     await app.locator("#height").focus();
-    await Bun.sleep(350);
-    const mid = await color();
-    expect(mid).not.toBe("rgb(255, 0, 0)");
-    expect(mid).not.toBe("rgb(0, 0, 255)");
-    await Bun.sleep(800);
+    const deadline = Date.now() + 5000;
+    while ((await color()) !== "rgb(0, 0, 255)" && Date.now() < deadline) await Bun.sleep(50);
+    const samples = (await app.eval("outlineColors")) as string[];
+    expect(samples.some((c) => c !== "rgb(255, 0, 0)" && c !== "rgb(0, 0, 255)")).toBe(true);
     expect(await color()).toBe("rgb(0, 0, 255)");
     await app.locator("#minimum").focus();
     await app.eval(

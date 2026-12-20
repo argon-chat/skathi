@@ -114,16 +114,22 @@ describe("<iframe> with a document", () => {
   requires(missingCapture, it)(
     "the document shows in the element's box, composed under the page (R5.1, R5.2)",
     async () => {
-      const shot = await app.send("screenshot", {
-        path: join(tmpdir(), `sk-iframe-composed-${process.pid}.png`),
-        backend: "print_window",
-      });
-      const png = readPng(shot.path);
-      const at = (x: number, y: number) => {
-        const px = Math.round(x * shot.scale + shot.clientX);
-        const py = Math.round(y * shot.scale + shot.clientY);
-        return Array.from(png.data.slice((py * png.width + px) * 4, (py * png.width + px) * 4 + 3));
+      const capture = async () => {
+        const shot = await app.send("screenshot", {
+          path: join(tmpdir(), `sk-iframe-composed-${process.pid}.png`),
+          backend: "print_window",
+        });
+        const png = readPng(shot.path);
+        return (x: number, y: number) =>
+          png.at(Math.round(x * shot.scale + shot.clientX), Math.round(y * shot.scale + shot.clientY));
       };
+      // WebView2's load and messages can precede its first compositor frame.
+      const deadline = Date.now() + 5000;
+      let at = await capture();
+      while (at(180, 210)[1] !== 160 && Date.now() < deadline) {
+        await Bun.sleep(50);
+        at = await capture();
+      }
       expect(at(20 + 160, 10 + 200)).toEqual([0, 160, 80]);
       expect(at(20 + 30, 10 + 20)).toEqual([200, 30, 30]);
       expect(at(20 + 2, 10 + 238)).toEqual([0, 160, 80]);

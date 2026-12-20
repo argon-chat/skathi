@@ -71,8 +71,9 @@ if (process.platform === "linux") {
   SERIAL.add("isolator");
   // A second lavapipe host competes for the delivery budget of the awaited reads.
   SERIAL.add("indexeddb");
-  // A focus change can restore the old Wayland size during resizeTo().
+  // A focus change can restore the old Wayland size during resizeTo() or a pinchResize.
   SERIAL.add("window-geometry");
+  SERIAL.add("touch");
 }
 
 // Keep the heavy offscreen Metal renders from competing on the macOS runner.

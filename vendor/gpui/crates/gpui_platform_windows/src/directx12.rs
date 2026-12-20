@@ -59,6 +59,19 @@ pub fn renderer_d3d12_device() -> Option<RendererD3D12Handle> {
     })
 }
 
+/// Waits for queued presents before a compositor readback.
+pub fn wait_for_renderer() -> Result<()> {
+    let device = CURRENT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .device
+        .upgrade();
+    if let Some(device) = device {
+        device.wait_idle()?;
+    }
+    Ok(())
+}
+
 /// The device was removed: it is handed out no more, so nothing new holds it while it is replaced.
 pub fn retire_current() {
     CURRENT

@@ -109,6 +109,7 @@ struct Memo {
 /// a blob source is handed back when no node shows it, and a picked file whose snapshot changed
 /// loses its stale decode.
 fn release(map: &HashMap<u32, Memo>, gone: Memo) {
+    RESIDENCY.with(|r| r.borrow_mut().sources_changed = true);
     let Memo {
         source: Some(source),
         blob: true,
@@ -189,6 +190,7 @@ struct Residency {
     /// Reduced decodes replaced by their full decode, whose tiles go next tick.
     replaced: Vec<std::sync::Arc<gpui::RenderImage>>,
     restored: bool,
+    sources_changed: bool,
     last_sweep: Option<std::time::Instant>,
     stats: ResidencyStats,
 }
@@ -241,7 +243,11 @@ pub(crate) fn note_known(source: Option<&ImageSource>) {
         return;
     };
     let now = std::time::Instant::now();
-    RESIDENCY.with(|r| r.borrow_mut().known.insert(key, (source.clone(), now)));
+    RESIDENCY.with(|r| {
+        let mut r = r.borrow_mut();
+        r.known.insert(key, (source.clone(), now));
+        r.sources_changed = true;
+    });
 }
 
 pub fn residency_stats() -> ResidencyStats {
@@ -288,6 +294,7 @@ pub(crate) fn residency_tick(window: &mut gpui::Window, cx: &mut gpui::App) -> b
             .is_none_or(|t| now.duration_since(t) >= SWEEP_EVERY);
         if due {
             r.last_sweep = Some(now);
+            r.sources_changed = false;
         }
         (
             std::mem::take(&mut r.replaced),
@@ -305,6 +312,13 @@ pub(crate) fn residency_tick(window: &mut gpui::Window, cx: &mut gpui::App) -> b
     if due {
         moved_tiles |= sweep(now, window, cx);
     }
+    // Closing a viewer can release a full-resolution pin on the last frame before idle.
+    RESIDENCY.with(|r| {
+        let r = r.borrow();
+        if r.sources_changed || r.stats.kept_full.young > 0 {
+            sk_runtime::frames::wake_at(r.last_sweep.unwrap_or(now) + SWEEP_EVERY);
+        }
+    });
     if moved_tiles {
         crate::resample::hold_replays_too();
     }

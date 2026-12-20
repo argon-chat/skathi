@@ -625,7 +625,8 @@ export async function launch(options: LaunchOptions): Promise<SkApp> {
   const child = spawn(exe, options.inspector ? ["--devtools", "--target", options.inspector.slotDir, ...args] : args, {
     windowsHide: true,
     cwd: REPO,
-    detached: process.platform !== "win32",
+    // A Windows child in Bun's job dies with the runner even without SK_OWNER_PID.
+    detached: process.platform !== "win32" || !!options.keepAlive,
     stdio: ["ignore", "pipe", "pipe"],
     env,
   });

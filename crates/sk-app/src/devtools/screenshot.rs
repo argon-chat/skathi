@@ -323,8 +323,10 @@ fn capture_print_window(host: &mut super::Host<'_>, path: &Path) -> Result<Shot,
         }
     };
 
-    // PrintWindow can otherwise capture an older queued present than the layout we just queried.
+    // DwmFlush can sample the previous present while WARP is still rendering the new one.
     if !iconic {
+        gpui_platform_windows::wait_for_renderer()
+            .map_err(|error| format!("waiting for the window's rendering failed: {error}"))?;
         let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
     }
     let ok = unsafe { PrintWindow(hwnd.0, gdi.mem.0, PW_RENDERFULLCONTENT) } != 0;

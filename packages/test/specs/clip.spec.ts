@@ -1,5 +1,6 @@
 import { afterAll, describe, expect as bunExpect, test } from "bun:test";
 import { type Bounds, launch, type SkApp, MACOS, readPng, SCREENSHOTS } from "../src/index";
+import { usesWarp } from "./_capabilities";
 
 let app: SkApp;
 let scale: number;
@@ -588,18 +589,19 @@ describe("clip-path: polygon() and path() (CSS Shapes 1 §3.1)", () => {
         )) as number[];
       };
       const gaps = await animate(10, 60);
+      bunExpect(gaps).toHaveLength(39);
       let s = await until(shoot, (s) => red(s.at(a.x + 55, a.y + 20)) && white(s.at(a.x + 75, a.y + 20)));
       bunExpect(red(s.at(a.x + 55, a.y + 20))).toBe(true);
       bunExpect(red(s.at(a.x + 63, a.y + 20))).toBe(true);
       bunExpect(white(s.at(a.x + 75, a.y + 20))).toBe(true);
       bunExpect(white(s.at(a.x + 62, a.y + 2))).toBe(true);
-      await animate(60, 120);
+      bunExpect(await animate(60, 120)).toHaveLength(39);
       s = await until(shoot, (s) => red(s.at(a.x + 115, a.y + 20)));
       bunExpect(red(s.at(a.x + 115, a.y + 20))).toBe(true);
       bunExpect(white(s.at(a.x + 134, a.y + 20))).toBe(true);
       const mean = gaps.reduce((x, y) => x + y, 0) / gaps.length;
       console.log(`clip-path path() animation: ${gaps.length} frames, mean rAF gap ${mean.toFixed(2)} ms`);
-      bunExpect(mean).toBeLessThan(40);
+      bunExpect(mean).toBeLessThan((await usesWarp(app)) ? 250 : 40);
       await app.eval(`(document.getElementById("cps-pad").remove(), 0)`);
     },
     T,

@@ -5,6 +5,10 @@ import { launch, needs, POLL_MS, readPng, type SkApp, WINDOWS } from "../src/ind
 
 type Reason = string | null;
 
+export async function usesWarp(app: SkApp): Promise<boolean> {
+  return WINDOWS && (await app.eval("__sk_std.diagnostics.context().gpu?.software")) === true;
+}
+
 export function requires(reason: Reason, run = test) {
   return (name: string, body: () => void | Promise<void>, timeout?: number) => {
     if (reason) test.skip(`${name} [${reason}]`, body);

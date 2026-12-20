@@ -53,8 +53,13 @@ describe("appWindow.startDragging()", () => {
     "from a press the frame pump dispatches: devtools answer and the page runs during the move",
     async () => {
       const seen = loops().length;
+      await app!.eval(`globalThis.dragStarted = false;
+        __SK_WINDOW__.appWindow.addEventListener("movestart", () => { dragStarted = true }, { once: true }); 0`);
       await app!.send("mouse", { selector: "#bar", kind: "down" });
-      const asked = Number(await app!.eval("Date.now()"));
+      // The press posts the move request. A read can overtake it before the modal loop starts.
+      const end = Date.now() + 8000;
+      while (!(await app!.eval("dragStarted")) && Date.now() < end) await Bun.sleep(20);
+      const asked = Number(await app!.eval("dragStarted ? Date.now() : 0"));
       const loop = await nextLoop(seen);
       await app!.send("mouse", { selector: "#bar", kind: "up" });
       expect(asked).toBeGreaterThan(loop[0]);

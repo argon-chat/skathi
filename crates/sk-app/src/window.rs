@@ -1544,6 +1544,11 @@ pub(crate) fn begin_startup_reveal() {
     STARTUP_REVEAL_PENDING.with(|pending| pending.set(true));
 }
 
+#[cfg(all(windows, sk_devtools))]
+pub(crate) fn startup_reveal_pending() -> bool {
+    STARTUP_REVEAL_PENDING.with(Cell::get)
+}
+
 pub(crate) fn prepare_startup_reveal(window: &mut Window, cx: &mut gpui::App) {
     drain_pending(window, cx);
 }
@@ -1554,18 +1559,19 @@ pub(crate) fn startup_should_show() -> bool {
 }
 
 pub(crate) fn cancel_startup_reveal() {
-    STARTUP_REVEAL_PENDING.with(|pending| pending.set(false));
+    if STARTUP_REVEAL_PENDING.with(|pending| pending.replace(false)) {
+        #[cfg(all(windows, sk_devtools))]
+        crate::devtools::resume_after_reveal();
+    }
 }
 
 fn startup_visibility(native_visible: bool) -> bool {
-    STARTUP_REVEAL_PENDING.with(|pending| {
-        if native_visible {
-            pending.set(false);
-            true
-        } else {
-            pending.get()
-        }
-    })
+    if native_visible {
+        cancel_startup_reveal();
+        true
+    } else {
+        STARTUP_REVEAL_PENDING.with(Cell::get)
+    }
 }
 
 /// Reads the window once: every event and getter derives from this, so nothing observes two frames at once.

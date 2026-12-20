@@ -108,7 +108,13 @@ fn select_adapter<A, D>(
     had_hardware: bool,
     mut create: impl FnMut(&A) -> Result<D>,
 ) -> Result<(Candidate<A>, D)> {
-    let matches = |candidate: &Candidate<A>| candidate.name.to_lowercase().contains(wanted);
+    let matches = |candidate: &Candidate<A>| {
+        if wanted == "warp" {
+            candidate.software
+        } else {
+            candidate.name.to_lowercase().contains(wanted)
+        }
+    };
     let explicit = !wanted.is_empty() && candidates.iter().any(matches);
     if explicit {
         candidates.retain(matches);
@@ -1069,7 +1075,7 @@ mod tests {
             .iter()
             .map(|&(name, works)| Candidate {
                 name: name.into(),
-                software: name == "WARP",
+                software: matches!(name, "WARP" | "Microsoft Basic Render Driver"),
                 adapter: works,
             })
             .collect();
@@ -1099,6 +1105,14 @@ mod tests {
         assert_eq!(choose(&adapters, "", false)?, "Integrated");
         assert_eq!(choose(&adapters, "discrete", false)?, "Discrete");
         assert_eq!(choose(&adapters, "warp", false)?, "WARP");
+        let native = [
+            ("Integrated", true),
+            ("Microsoft Basic Render Driver", true),
+        ];
+        assert_eq!(
+            choose(&native, "warp", false)?,
+            "Microsoft Basic Render Driver"
+        );
         assert_eq!(choose(&adapters, "missing", false)?, "Integrated");
         Ok(())
     }

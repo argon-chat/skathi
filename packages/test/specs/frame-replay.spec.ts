@@ -17,6 +17,12 @@ async function trace(app: SkApp, action: string): Promise<Frame[]> {
 
 const replayed = (frame: Frame) => (frame.draw?.n ?? 0) > 0 && !frame.build;
 
+/** Waits out builds still pending from setup, so a traced change is the only one in its frames. */
+async function settled(app: SkApp) {
+  const deadline = Date.now() + 5000;
+  while ((await trace(app, "0")).some((f) => f.build) && Date.now() < deadline);
+}
+
 test("transform and opacity replay keeps geometry, picking and pixels aligned, width needs layout", async () => {
   const app = await launch({ app: "packages/test/fixtures/events/src/main.ts", window: [640, 440] });
   try {
@@ -64,7 +70,7 @@ test("scroll-only replay shifts retained ink and hitboxes, missing ink falls bac
         port.appendChild(bar);
       }
       document.body.appendChild(port); 'ok'`);
-    await Bun.sleep(200);
+    await settled(app);
     const frames = await trace(app, "document.querySelector('#port').scrollTop = 40");
     expect(frames.some(replayed)).toBe(true);
     expect(await app.eval("document.querySelector('#lime').getBoundingClientRect().y")).toBe(300);

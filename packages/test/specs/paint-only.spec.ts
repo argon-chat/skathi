@@ -31,9 +31,11 @@ async function box(selector: string): Promise<Bounds> {
 }
 
 async function centre(b: Bounds, backend: typeof ON_SCREEN | "render_to_image"): Promise<[number, number, number]> {
-  const shot = readPng(await app.screenshot(undefined, backend));
-  const k = shot.width / W;
-  return shot.at(Math.round((b.x + b.w / 2) * k), Math.round((b.y + b.h / 2) * k));
+  const shot = await app.send("screenshot", { backend });
+  return readPng(shot.path).at(
+    Math.round((b.x + b.w / 2) * shot.scale + shot.clientX),
+    Math.round((b.y + b.h / 2) * shot.scale + shot.clientY),
+  );
 }
 
 async function digest(b: Bounds): Promise<string> {
@@ -82,8 +84,10 @@ test.skipIf(!SCREENSHOTS || !WINDOWS)(
     await sleep(300);
     const cv = await box("#cv");
     await app.eval("__SK_TEST_PAINT__.start('#ff0000'); 'ok'");
-    await sleep(500);
-    expect(near(await centre(cv, ON_SCREEN), [255, 0, 0])).toBe(true);
+    const deadline = Date.now() + 5000;
+    while (Number(await app.eval("__SK_TEST_PAINT__.state.frames")) < 12 && Date.now() < deadline) await sleep(50);
+    const red = await centre(cv, ON_SCREEN);
+    expect(near(red, [255, 0, 0]), `canvas centre: ${red}`).toBe(true);
 
     const before = await counts();
     await app.eval("__SK_TEST_PAINT__.state.color = '#00ff00'; 'ok'");

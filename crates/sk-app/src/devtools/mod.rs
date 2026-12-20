@@ -667,7 +667,19 @@ pub fn install_reader(cx: &mut App) {
     .detach();
 }
 
+#[cfg(windows)]
+pub(crate) fn resume_after_reveal() {
+    if !QUEUE.lock().unwrap().is_empty() {
+        sk_runtime::frames::wake();
+        signal_reads();
+    }
+}
+
 fn read_next(window: &mut Window, cx: &mut App) -> bool {
+    #[cfg(windows)]
+    if crate::window::startup_reveal_pending() {
+        return false;
+    }
     let mut host = Host {
         window,
         cx,
@@ -722,6 +734,11 @@ pub fn busy() -> bool {
 }
 
 pub fn pump(window: &mut Window, cx: &mut App) {
+    // The pre-show WM_PAINT pumps a full frame before the initial placement is applied.
+    #[cfg(windows)]
+    if crate::window::startup_reveal_pending() {
+        return;
+    }
     if leases::expired() {
         crate::idle::release("recording", None);
         let _ = trace::recording_stop();
