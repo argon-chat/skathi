@@ -82,9 +82,19 @@ const graph = {
   } catch {}
   try {
     const query = new URLSearchParams(location.search);
-    if (query.has("utm_source")) {
-      query.set("path", location.pathname);
-      fetch("/api/visit?" + query, { method: "POST", keepalive: true });
+    const visit = new URLSearchParams();
+    for (const name of ["utm_source", "utm_medium", "utm_campaign", "utm_content"]) {
+      const value = query.get(name);
+      if (value) visit.set(name, value);
+    }
+    let ref = "";
+    try {
+      ref = new URL(document.referrer).hostname.replace(/^www\./, "");
+    } catch {}
+    if (ref !== location.hostname) {
+      visit.set("path", location.pathname);
+      if (ref) visit.set("ref", ref);
+      fetch("/api/visit?" + visit, { method: "POST", keepalive: true });
     }
   } catch {}
 </script>

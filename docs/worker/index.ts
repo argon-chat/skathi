@@ -30,16 +30,17 @@ async function stats(request: Request, env: Env, context: Context): Promise<Resp
   return response;
 }
 
-/** A visit that arrived by a campaign link: its utm_ values and the page, nothing about the visitor. */
+/** An entry to the site: its utm_ values, the referring host and the page, nothing about the visitor. */
 function visit(request: Request, env: Env): Response {
   const query = new URL(request.url).searchParams;
   const field = (name: string) => (query.get(name) ?? "").slice(0, 96);
   const source = field("utm_source");
-  if (request.method === "POST" && source) {
+  const ref = field("ref").toLowerCase();
+  if (request.method === "POST") {
     env.VISITS?.writeDataPoint({
-      blobs: [source, field("utm_medium"), field("utm_campaign"), field("utm_content"), field("path")],
+      blobs: [source, field("utm_medium"), field("utm_campaign"), field("utm_content"), field("path"), ref],
       doubles: [1],
-      indexes: [source.slice(0, 32)],
+      indexes: [(source || ref || "direct").slice(0, 32)],
     });
   }
   return new Response(null, { status: 204 });
