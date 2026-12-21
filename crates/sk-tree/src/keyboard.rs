@@ -177,8 +177,16 @@ pub fn scripted_key(stroke: &Keystroke, code: Option<&str>) -> Option<NativeKey>
         Some(code) => code.parse::<KeyMappingCode>().ok()?,
         None => us_code(&stroke.key)?,
     };
+    let native = native_code(position.into());
+    let unmapped = match native {
+        NativeKeyCode::Windows(v) | NativeKeyCode::Evdev(v) => v == 0,
+        NativeKeyCode::Mac(v) => v == 0xffff,
+    };
+    if code.is_some() && unmapped {
+        return None;
+    }
     Some(NativeKey {
-        code: native_code(position.into()),
+        code: native,
         key: stroke
             .key_char
             .clone()
