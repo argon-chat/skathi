@@ -1156,6 +1156,38 @@ function onVideoChange(video: { hdr: boolean } | null): void {
     aliases: ["HDR", "EDR", "half float", "wide dynamic range"],
   },
   {
+    slug: "corner",
+    name: "appWindow.corner",
+    kind: "property",
+    summary: "Reads or sets the main window's corners: one of the system's by name, or a radius in CSS px.",
+    since: "Unreleased",
+    platforms: os(PART, NO, NO),
+    syntax: 'appWindow.corner: "system" | "none" | "small" | "round" | number',
+    notes: [
+      "The names are the corners Windows 11 draws itself, as for `<SkWindow corner>`: `system` is the default, `none` is square, `small` and `round` are about 4 and 8 px.",
+      "A number cuts the whole window to that radius with a soft edge, every `<sk-layer>` and video included. The shadow and the thin border follow it, and it applies live, so it can be animated or tied to a setting. A radius is limited to half the window's shorter side.",
+      "A maximized, snapped or fullscreen window is square whatever the value, and gets its radius back when it is restored.",
+      "A click outside the cut corner of a resizable window still resizes it, as it does on the system's own corner.",
+      "The initial value is `window.corner` from `sk.config.json`. It is reactive. It reads back what was asked for.",
+    ],
+    examples: [
+      {
+        title: "Match the window to the radius of its panels",
+        lang: "ts",
+        code: `${IMPORT}
+
+appWindow.backdrop = "none";
+appWindow.corner = 20;`,
+      },
+    ],
+    limitations: [
+      "Windows 10, macOS and Linux keep the system's corners.",
+      "A radius needs a `backdrop` of `transparent` or `none` and a hidden title bar: the system draws `mica`, `acrylic` and its own title bar over the whole frame. With those the window keeps the system's round corner and prints an advisory.",
+    ],
+    related: ["config-window-corner", "sk-window-corner", "backdrop"],
+    aliases: ["rounded corners", "border radius", "corner radius"],
+  },
+  {
     slug: "set-final-color-params",
     name: "appWindow.setFinalColorParams()",
     kind: "method",
@@ -2576,7 +2608,7 @@ const startup = section("Startup configuration", [
       "Sets the main window's run-time options from JS: title, backdrop, theme, always on top and the title bar overlay.",
     platforms: os(OK, PART, PART),
     syntax:
-      'import { defineWindow } from "@skathi-native/runtime";\n\ndefineWindow(options: { title?: string; backdrop?: string; theme?: string; alwaysOnTop?: boolean; hdrOutput?: boolean; visibleOnAllWorkspaces?: boolean; opacity?: number; titleBarHeight?: number; titleBarOverlay?: boolean | object }): void',
+      'import { defineWindow } from "@skathi-native/runtime";\n\ndefineWindow(options: { title?: string; backdrop?: string; theme?: string; alwaysOnTop?: boolean; hdrOutput?: boolean; corner?: string | number; visibleOnAllWorkspaces?: boolean; opacity?: number; titleBarHeight?: number; titleBarOverlay?: boolean | object }): void',
     params: [
       { name: "options.title", type: "string", description: "Sets `document.title`.", optional: true },
       { name: "options.backdrop", type: "string", description: "Sets `appWindow.backdrop`.", optional: true },
@@ -2588,6 +2620,7 @@ const startup = section("Startup configuration", [
       },
       { name: "options.alwaysOnTop", type: "boolean", description: "Sets `appWindow.alwaysOnTop`.", optional: true },
       { name: "options.hdrOutput", type: "boolean", description: "Sets `appWindow.hdrOutput`.", optional: true },
+      { name: "options.corner", type: "string | number", description: "Sets `appWindow.corner`.", optional: true },
       {
         name: "options.titleBarHeight",
         type: "number",
@@ -2637,7 +2670,7 @@ createApp(App).mount("#app");`,
     summary: "The block of `sk.config.json` that describes the main window as it opens.",
     platforms: all(OK),
     syntax:
-      '{\n  "window": {\n    "title": string,\n    "width": number,\n    "height": number,\n    "minWidth": number,\n    "minHeight": number,\n    "x": number,\n    "y": number,\n    "center": boolean,\n    "monitor": "primary" | "cursor" | number,\n    "titleBarStyle": "hidden" | "default" | "hiddenInset",\n    "titleBarHeight": number,\n    "titleBarFallback": boolean,\n    "titleBarOverlay": boolean | { "height"?: number, "color"?: string, "symbolColor"?: string },\n    "backdrop": string,\n    "theme": "system" | "light" | "dark",\n    "resizable": boolean,\n    "minimizable": boolean,\n    "alwaysOnTop": boolean,\n    "hdrOutput": boolean,\n    "visibleOnAllWorkspaces": boolean,\n    "opacity": number,\n    "focus": "raise",\n    "devtools": boolean\n  }\n}',
+      '{\n  "window": {\n    "title": string,\n    "width": number,\n    "height": number,\n    "minWidth": number,\n    "minHeight": number,\n    "x": number,\n    "y": number,\n    "center": boolean,\n    "monitor": "primary" | "cursor" | number,\n    "titleBarStyle": "hidden" | "default" | "hiddenInset",\n    "titleBarHeight": number,\n    "titleBarFallback": boolean,\n    "titleBarOverlay": boolean | { "height"?: number, "color"?: string, "symbolColor"?: string },\n    "backdrop": string,\n    "corner": "system" | "none" | "small" | "round" | number,\n    "theme": "system" | "light" | "dark",\n    "resizable": boolean,\n    "minimizable": boolean,\n    "alwaysOnTop": boolean,\n    "hdrOutput": boolean,\n    "visibleOnAllWorkspaces": boolean,\n    "opacity": number,\n    "focus": "raise",\n    "devtools": boolean\n  }\n}',
     notes: [
       CREATION_ONLY,
       "The window opens centered on the primary display, unless `x`, `y` and `monitor` place it elsewhere. No key sets a maximized, fullscreen or hidden start.",
@@ -2707,6 +2740,30 @@ createApp(App).mount("#app");`,
     ],
     limitations: ["On Linux the window stays 8-bit."],
     related: ["hdr-output"],
+  },
+  {
+    slug: "config-window-corner",
+    name: "window.corner",
+    kind: "option",
+    summary: "Sets the main window's corners when it opens.",
+    since: "Unreleased",
+    platforms: os(PART, NO, NO),
+    syntax: '{ "window": { "corner": "system" | "none" | "small" | "round" | number } }',
+    params: [
+      {
+        name: "corner",
+        type: '"system" | "none" | "small" | "round" | number',
+        description: "One of the system's corners by name, or a radius in CSS px.",
+        default: '`"system"`',
+        optional: true,
+      },
+    ],
+    notes: ["Change it at run time with `appWindow.corner`, which describes the values."],
+    limitations: [
+      "Windows 10, macOS and Linux keep the system's corners.",
+      "A radius needs a `backdrop` of `transparent` or `none` and a hidden title bar.",
+    ],
+    related: ["corner", "sk-window-corner"],
   },
   {
     slug: "config-window-title",
@@ -4356,13 +4413,15 @@ const popouts = section("Pop-out windows", [
     slug: "sk-window-corner",
     name: "<SkWindow corner>",
     kind: "prop",
-    summary: "Sets the Windows 11 corner preference for the window frame.",
+    summary: "Sets the pop-out's corners on Windows 11: one of the system's by name, or a radius in CSS px.",
     platforms: os(PART, NO, NO),
     since: "0.11.0",
     syntax: '<SkWindow corner="small" />',
     notes: [
-      "Use system (default), none, small or round. DWM selects the radius. Monitor-cover windows keep square corners.",
+      "Use system (default), none, small or round, and DWM selects the radius. Monitor-cover windows keep square corners.",
+      'A number, as in `:corner="20"`, cuts the window to that radius, as `appWindow.corner` does. It needs `chrome="hidden"` and a `backdrop` of `transparent` or `none`; without them the pop-out keeps the system\'s round corner.',
     ],
+    related: ["corner"],
   },
   {
     slug: "sk-window-shadow",

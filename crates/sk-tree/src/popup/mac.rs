@@ -263,7 +263,7 @@ pub(super) fn style(window: &Window, style: crate::context_menu::MenuStyle) {
         let _: () = msg_send![content, setWantsLayer: true];
         let layer: *mut AnyObject = msg_send![content, layer];
         let radius: f64 = match style.corner {
-            WindowCorner::System | WindowCorner::None => 0.0,
+            WindowCorner::System | WindowCorner::None | WindowCorner::Radius(_) => 0.0,
             WindowCorner::Small => 4.0,
             WindowCorner::Round => 8.0,
         };

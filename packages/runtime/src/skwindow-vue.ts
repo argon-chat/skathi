@@ -48,7 +48,7 @@ const component = /*@__PURE__*/ defineComponent({
     chrome: { type: String as PropType<"default" | "hidden">, default: undefined },
     /** `mica` | `mica-alt` | `acrylic` | `transparent` | `none`. Default: the app's startup backdrop. Live. */
     backdrop: { type: String, default: undefined },
-    corner: { type: String as PropType<WindowCorner>, default: undefined },
+    corner: { type: [String, Number] as PropType<WindowCorner | number>, default: undefined },
     shadow: { type: Boolean, default: undefined },
     /** `HWND_TOPMOST`. Live. */
     alwaysOnTop: { type: Boolean, default: undefined },

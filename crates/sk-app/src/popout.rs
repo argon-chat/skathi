@@ -528,11 +528,18 @@ fn parse_options(raw: &str) -> Options {
                 gpui::px(p.get("y")?.as_f64()? as f32),
             ))
         });
+    let corner = match (text("corner"), num("corner")) {
+        (None, None) => WindowCorner::System,
+        (name, radius) => crate::window::parse_corner(name.as_deref(), radius).unwrap_or_default(),
+    };
+    let corner = crate::window::resolve_corner(
+        corner,
+        backdrop.unwrap_or_else(|| crate::window::config().backdrop),
+        !matches!(text("chrome").as_deref(), Some("hidden")),
+    );
     Options {
         controls: Controls {
-            corner: text("corner")
-                .and_then(|s| WindowCorner::parse(&s))
-                .unwrap_or_default(),
+            corner,
             shadow: flag("shadow").unwrap_or(true),
             limits: gpui::WindowSizeConstraints {
                 min: limit(dim("minWidth"), dim("minHeight"), 0.),

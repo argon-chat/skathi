@@ -109,7 +109,7 @@ pub(super) fn attach(
     popup.vn_share_pointer(&place.pointer);
     configure(hwnd, owner);
     if !menu {
-        set_window_corner(popup, crate::context_menu::WindowCorner::None);
+        set_frame_corner(popup, crate::context_menu::WindowCorner::None);
     }
     if menu {
         cloak(hwnd, true);
@@ -284,7 +284,16 @@ pub(super) fn alive(native: &Native) -> bool {
     unsafe { IsWindow(Some(native.0)) }.as_bool()
 }
 
-pub(crate) fn set_window_corner(window: &Window, corner: crate::context_menu::WindowCorner) {
+pub(crate) fn set_window_corner(window: &mut Window, corner: crate::context_menu::WindowCorner) {
+    window.set_client_corner_radii(gpui::Corners::all(px(match corner {
+        crate::context_menu::WindowCorner::Radius(radius) => radius,
+        _ => 0.,
+    })));
+    set_frame_corner(window, corner);
+}
+
+/// The frame's own corner. A radius sets it with the cut.
+fn set_frame_corner(window: &Window, corner: crate::context_menu::WindowCorner) {
     use crate::context_menu::WindowCorner;
     let Some(hwnd) = hwnd(window) else { return };
     let value = match corner {
@@ -292,6 +301,8 @@ pub(crate) fn set_window_corner(window: &Window, corner: crate::context_menu::Wi
         WindowCorner::None => DWMWCP_DONOTROUND,
         WindowCorner::Small => DWMWCP_ROUNDSMALL,
         WindowCorner::Round => DWMWCP_ROUND,
+        WindowCorner::Radius(radius) if radius > 0. => return,
+        WindowCorner::Radius(_) => DWMWCP_DONOTROUND,
     };
     // SAFETY: hwnd belongs to this live window and value has the DWM attribute's type.
     unsafe {
@@ -305,7 +316,7 @@ pub(crate) fn set_window_corner(window: &Window, corner: crate::context_menu::Wi
 }
 
 pub(super) fn style(window: &Window, style: crate::context_menu::MenuStyle) {
-    set_window_corner(window, style.corner);
+    set_frame_corner(window, style.corner);
 }
 
 pub(super) fn update(

@@ -42,7 +42,8 @@ export interface SkWindowOptions {
   chrome?: "default" | "hidden" | undefined;
   /** `mica` | `mica-alt` | `acrylic` | `transparent` | `none`. Default: the app's startup backdrop. Live. */
   backdrop?: string | undefined;
-  corner?: WindowCorner | undefined;
+  /** A name, or a radius in CSS px that Windows 11 cuts the window to. */
+  corner?: WindowCorner | number | undefined;
   shadow?: boolean | undefined;
   /** `HWND_TOPMOST`. Live. */
   alwaysOnTop?: boolean | undefined;
@@ -186,7 +187,7 @@ interface OpenOptions extends SkWindowBounds {
   title: string;
   chrome: string;
   backdrop?: string;
-  corner?: WindowCorner;
+  corner?: WindowCorner | number;
   shadow?: boolean;
   alwaysOnTop: boolean;
   resizable: boolean;

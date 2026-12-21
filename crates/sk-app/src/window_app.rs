@@ -10,11 +10,12 @@ use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::events;
 use sk_runtime::redjs::webapi::util::*;
 use sk_runtime::{host, host_fn, with_commit, JsRuntime};
+use sk_tree::context_menu::WindowCorner;
 
 use super::{
-    config, controls, display_mode, host_controls, resize_direction, set_backdrop, set_overlay,
-    set_theme, snapshot, submit, titlebar_rect, web, Op, OverlayMode, Snapshot, TitleBarStyle,
-    SNAPSHOT,
+    config, controls, display_mode, host_controls, parse_corner, resize_direction, set_backdrop,
+    set_overlay, set_theme, snapshot, submit, titlebar_rect, web, Op, OverlayMode, Snapshot,
+    TitleBarStyle, SNAPSHOT,
 };
 
 thread_local! {
@@ -412,6 +413,24 @@ host_fn!(fn hdr_output_set(g, args) {
     UNDEF
 });
 
+host_fn!(fn corner_get(g, _args) {
+    match read(|s| s.corner) {
+        WindowCorner::Radius(radius) => enc_f64(f64::from(radius)),
+        named => unsafe { js_string(g, named.name()) },
+    }
+});
+
+host_fn!(fn corner_set(g, args) {
+    let v = args.arg(0).0;
+    let radius = dec_f64(v);
+    let name = if radius.is_none() { Some(unsafe { string_value(g, v) }) } else { None };
+    if let Some(corner) = parse_corner(name.as_deref(), radius) {
+        submit(Op::Corner(corner));
+        refresh();
+    }
+    UNDEF
+});
+
 host_fn!(fn set_final_color_params(g, args) {
     let id = args.arg(1).0;
     let window = if id == UNDEF {
@@ -489,9 +508,10 @@ host_fn!(fn chrome(g, _args) {
 // --- defineWindow ----------------------------------------------------------------------------
 
 /// The keys applied at run time.
-const RUNTIME: [&str; 9] = [
+const RUNTIME: [&str; 10] = [
     "title",
     "backdrop",
+    "corner",
     "theme",
     "visibleOnAllWorkspaces",
     "opacity",
@@ -535,7 +555,7 @@ unsafe fn assign(g: *mut c_void, obj: u64, key: &str, v: u64) {
 unsafe fn apply_key(g: *mut c_void, app: u64, key: &str, v: u64) -> bool {
     unsafe {
         match key {
-            "title" | "backdrop" | "theme" | "alwaysOnTop" => assign(g, app, key, v),
+            "title" | "backdrop" | "corner" | "theme" | "alwaysOnTop" => assign(g, app, key, v),
             "visibleOnAllWorkspaces" | "hdrOutput" if v == TRUE || v == FALSE => {
                 assign(g, app, key, v)
             }
@@ -650,6 +670,7 @@ pub(super) fn install(rt: &JsRuntime) {
         ("theme", theme_get, theme_set),
         ("alwaysOnTop", always_on_top_get, always_on_top_set),
         ("hdrOutput", hdr_output_get, hdr_output_set),
+        ("corner", corner_get, corner_set),
     ]
     .into_iter()
     .chain(controls::ACCESSORS)

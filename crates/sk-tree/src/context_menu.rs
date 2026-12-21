@@ -32,13 +32,15 @@ impl AimPolicy {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum WindowCorner {
     #[default]
     System,
     None,
     Small,
     Round,
+    /// A radius of the window's own, CSS px. Not for menus.
+    Radius(f32),
 }
 
 impl WindowCorner {
@@ -51,6 +53,21 @@ impl WindowCorner {
             _ => return None,
         })
     }
+
+    /// The name [`Self::parse`] takes; a radius has none.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::None => "none",
+            Self::Small => "small",
+            Self::Round => "round",
+            Self::Radius(_) => "",
+        }
+    }
+
+    pub fn radius(px: f64) -> Option<Self> {
+        (px.is_finite() && px >= 0.).then_some(Self::Radius(px as f32))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -61,7 +78,7 @@ pub struct MenuStyle {
 }
 
 #[cfg(windows)]
-pub fn set_window_corner(window: &Window, corner: WindowCorner) {
+pub fn set_window_corner(window: &mut Window, corner: WindowCorner) {
     popup::set_window_corner(window, corner);
 }
 

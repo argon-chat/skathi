@@ -554,6 +554,8 @@ interface SkAppWindow extends EventTarget {
   alwaysOnTop: boolean;
   /** Asks for an HDR target on a display that can draw one, whatever the page shows. A visible half-float `<sk-surface>` asks by itself. */
   hdrOutput: boolean;
+  /** `"system"`, `"none"`, `"small"`, `"round"`, or a radius in CSS px. Windows 11 only. Reads back what was asked for. */
+  corner: string | number;
   /** Copies 16 floats into this window's finalColor hook. Pass a SkWindow id to target a pop-out. */
   setFinalColorParams(values: Float32Array, windowId?: number): void;
   readonly scaleFactor: number;

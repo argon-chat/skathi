@@ -264,7 +264,7 @@ All `<SkWindow>` numbers are CSS px. A few rules decide where a pop-out lands:
 
 ## Platform support
 
-On Windows 11, [`corner`](/window-api/sk-window-corner/) selects the DWM frame preference (`system`, `none`, `small`, or `round`). Monitor-cover windows stay square. On macOS, [`shadow`](/window-api/sk-window-shadow/) controls the AppKit window shadow. Both properties apply live where supported.
+On Windows 11, [`corner`](/window-api/sk-window-corner/) selects the DWM frame preference (`system`, `none`, `small`, or `round`) or cuts the window to a radius in CSS px. Monitor-cover windows stay square. On macOS, [`shadow`](/window-api/sk-window-shadow/) controls the AppKit window shadow. Both properties apply live where supported.
 
 | Feature                                               | Windows   | macOS                              | Linux                                          |
 | ----------------------------------------------------- | --------- | ---------------------------------- | ---------------------------------------------- |

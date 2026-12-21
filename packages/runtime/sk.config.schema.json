@@ -113,6 +113,13 @@
           "type": "string",
           "enum": ["mica", "mica-alt", "tabbed", "acrylic", "blur", "transparent", "none", "opaque"]
         },
+        "corner": {
+          "description": "The window's corners on Windows 11, as appWindow.corner: \"system\" (default), \"none\", \"small\" and \"round\" are the corners the system draws, a number is a radius in CSS px. A radius needs a backdrop of \"transparent\" or \"none\" and no system title bar.",
+          "anyOf": [
+            { "type": "string", "enum": ["system", "none", "small", "round"] },
+            { "type": "number", "minimum": 0 }
+          ]
+        },
         "theme": {
           "description": "The color scheme the app starts with, as appWindow.theme: \"system\" (default) follows the OS, \"light\" and \"dark\" force one. Set before the window is first shown.",
           "type": "string",

@@ -104,7 +104,7 @@ createApp(App).mount();
 
 A Svelte app calls `defineWindow` the same way, and `mount(App)` instead of `createApp(App).mount()`.
 
-`defineWindow` accepts `title`, `backdrop`, `theme`, `alwaysOnTop`, `hdrOutput`, `visibleOnAllWorkspaces`, `opacity`, `titleBarHeight` and `titleBarOverlay`. Set creation-time options such as `width` and `resizable` in `sk.config.json`. Passing one to `defineWindow` prints an advisory. An unknown key prints the list of accepted keys.
+`defineWindow` accepts `title`, `backdrop`, `theme`, `alwaysOnTop`, `hdrOutput`, `corner`, `visibleOnAllWorkspaces`, `opacity`, `titleBarHeight` and `titleBarOverlay`. Set creation-time options such as `width` and `resizable` in `sk.config.json`. Passing one to `defineWindow` prints an advisory. An unknown key prints the list of accepted keys.
 
 ### Runtime calls
 
@@ -123,6 +123,7 @@ Everything else is a property or method of `appWindow`, plus the web globals. Ch
 | Backdrop                            | `backdrop`                                | yes            | [`appWindow.backdrop`](/window-api/backdrop/)                |
 | Always on top                       | `alwaysOnTop`                             | yes            | [`appWindow.alwaysOnTop`](/window-api/always-on-top/)        |
 | HDR target without a surface        | `hdrOutput`                               | yes            | [`appWindow.hdrOutput`](/window-api/hdr-output/)             |
+| Corner radius (Windows 11)          | `corner`                                  | yes            | [`appWindow.corner`](/window-api/corner/)                    |
 | `window.focus()` raises             | `focus: "raise"`                          | no             | no                                                           |
 | Theme                               | `theme`                                   | yes            | [`appWindow.theme`](/window-api/theme/)                      |
 | Start position and monitor          | `x`, `y`, `center`, `monitor`             | no             | [`setBounds()`](/window-api/set-bounds/)                     |
@@ -218,6 +219,21 @@ While the window draws HDR, the page's own colors can go above SDR white:
 To adjust the finished frame in SDR or HDR, use [`finalColor`](/guides/final-color/). Its `ctx.hdr` reports the mode the window is drawing in.
 
 > **Note:** On Linux a window draws SDR, and `hdrOutput` changes nothing there.
+
+### Corner radius
+
+Windows 11 rounds a window's corners by about 8 px. [`appWindow.corner`](/window-api/corner/) picks another of the system's corners by name, or a radius of your own in CSS px:
+
+```ts
+import { appWindow } from "skathi:app";
+
+appWindow.backdrop = "none";
+appWindow.corner = 20;
+```
+
+The whole window is cut to the radius with a soft edge: the page and every `<sk-layer>` and video in it. The shadow and the thin border follow. Maximized, snapped and fullscreen windows are square, and the radius returns when the window is restored.
+
+A radius needs a hidden title bar and a `backdrop` of `"transparent"` or `"none"`. The system draws `mica` and `acrylic` behind the window and does not cut them, so with those the window keeps the system's round corner and prints an advisory.
 
 ### Move and resize
 

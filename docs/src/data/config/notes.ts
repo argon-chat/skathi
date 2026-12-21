@@ -161,6 +161,11 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     },
     example: "acrylic",
   },
+  "window.corner": {
+    default: '`"system"`',
+    notes: ["Windows 11 only. A radius needs a `backdrop` of `transparent` or `none` and a hidden title bar."],
+    example: 20,
+  },
   "window.resizable": { example: false },
   "window.minimizable": { default: "`true`", example: false },
   "window.maximizable": { default: "`true`", example: false },

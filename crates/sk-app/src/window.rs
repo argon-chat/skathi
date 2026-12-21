@@ -13,6 +13,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sk_runtime::redjs::api::Value;
 use sk_runtime::redjs::webapi::util::read_string;
 use sk_runtime::{host_fn, with_commit, JsRuntime};
+use sk_tree::context_menu::WindowCorner;
 
 use crate::json::{self, Json};
 
@@ -272,6 +273,7 @@ pub struct Config {
     pub title_bar_fallback: bool,
     pub title_bar_overlay: Option<Overlay>,
     pub backdrop: Backdrop,
+    pub corner: WindowCorner,
     pub theme: Theme,
     pub resizable: bool,
     pub minimizable: bool,
@@ -306,6 +308,7 @@ impl Default for Config {
             title_bar_fallback: true,
             title_bar_overlay: None,
             backdrop: Backdrop::Mica,
+            corner: WindowCorner::System,
             theme: Theme::System,
             resizable: true,
             minimizable: true,
@@ -442,6 +445,12 @@ pub fn load_config(raw: Option<String>) -> Config {
                      blur | transparent | none."
                 )),
             }
+        }
+        if let Some(corner) = v
+            .get("corner")
+            .and_then(|corner| parse_corner(corner.as_str(), corner.as_f64()))
+        {
+            cfg.corner = corner;
         }
         if let Some(s) = v.get("theme").and_then(Json::as_str) {
             match Theme::from_str(s) {
@@ -716,6 +725,15 @@ mod win {
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
                 &on as *const BOOL as *const _,
                 std::mem::size_of::<BOOL>() as u32,
+            )
+        };
+        // A window with corners of its own draws part of its shadow, which has a theme.
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(raw as *mut _)),
+                WM_THEMECHANGED,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
             )
         };
     }
@@ -1075,6 +1093,8 @@ pub struct Snapshot {
     pub backdrop: Backdrop,
     /// What the window draws ([`effective_backdrop`]).
     pub effective_backdrop: Backdrop,
+    /// Asked for; [`resolve_corner`] is what the window has.
+    pub corner: WindowCorner,
     pub theme: Theme,
     pub always_on_top: bool,
     /// Asked for, not what the window draws now.
@@ -1113,6 +1133,7 @@ impl Default for Snapshot {
             title: String::new(),
             backdrop: Backdrop::Mica,
             effective_backdrop: Backdrop::Mica,
+            corner: WindowCorner::System,
             theme: Theme::System,
             always_on_top: false,
             hdr_output: false,
@@ -1144,6 +1165,7 @@ thread_local! {
     static LIVE: RefCell<Live> = RefCell::new(Live::default());
     /// So the frame funnel re-applies a backdrop only when `appWindow.backdrop` moves.
     static APPLIED_BACKDROP: Cell<Option<Backdrop>> = const { Cell::new(None) };
+    static APPLIED_CORNER: Cell<WindowCorner> = const { Cell::new(WindowCorner::System) };
     static FULLSCREEN_TARGET: Cell<Option<bool>> = const { Cell::new(None) };
     static FULLSCREEN_WANTED: Cell<Option<(bool, bool)>> = const { Cell::new(None) };
     static NATIVE_FULLSCREEN_EVENTS: RefCell<Vec<gpui::WindowFullscreenTransition>> = const { RefCell::new(Vec::new()) };
@@ -1153,6 +1175,7 @@ thread_local! {
 struct Live {
     title: String,
     backdrop: Backdrop,
+    corner: WindowCorner,
     /// App-wide; pop-outs follow.
     theme: Theme,
     always_on_top: bool,
@@ -1167,6 +1190,7 @@ impl Default for Live {
         Live {
             title: "Skathi".into(),
             backdrop: Backdrop::Mica,
+            corner: WindowCorner::System,
             theme: Theme::System,
             always_on_top: false,
             title_bar_height: 32.0,
@@ -1183,6 +1207,7 @@ pub fn init(cfg: &Config, window: &mut Window, cx: &mut gpui::App) {
         *l.borrow_mut() = Live {
             title: cfg.title.clone(),
             backdrop: cfg.backdrop,
+            corner: cfg.corner,
             theme: cfg.theme,
             always_on_top: cfg.always_on_top,
             title_bar_height: cfg.title_bar_height,
@@ -1234,6 +1259,7 @@ pub fn init(cfg: &Config, window: &mut Window, cx: &mut gpui::App) {
     if cfg.always_on_top {
         win::set_always_on_top(true);
     }
+    sync_corner(window);
     if cfg.hdr_output {
         sk_tree::surface::request_hdr_output(None, true);
     }
@@ -1633,6 +1659,7 @@ pub fn snapshot(window: &Window, cx: &gpui::App) -> Snapshot {
             live.backdrop,
             window.is_background_appearance_drawn() && !cfg!(target_os = "linux"),
         ),
+        corner: live.corner,
         theme: live.theme,
         always_on_top: live.always_on_top,
         // The request itself, so an embedder's call reads back as the page's does.
@@ -1936,6 +1963,13 @@ fn snapshot_json(s: &Snapshot) -> String {
         ),
         ("alwaysOnTop", Json::Bool(s.always_on_top)),
         ("hdrOutput", Json::Bool(s.hdr_output)),
+        (
+            "corner",
+            match s.corner {
+                WindowCorner::Radius(radius) => Json::n(radius),
+                named => Json::s(named.name()),
+            },
+        ),
         ("displayMode", Json::s(mode.as_str())),
         (
             "titleBarStyle",
@@ -2169,6 +2203,22 @@ fn sync_backdrop(window: &mut Window, force: bool) {
     window.refresh();
 }
 
+fn sync_corner(window: &mut Window) {
+    let (corner, backdrop) = LIVE.with(|l| {
+        let l = l.borrow();
+        (l.corner, l.backdrop)
+    });
+    let os_chrome = config().title_bar_style == TitleBarStyle::Default;
+    let corner = resolve_corner(corner, backdrop, os_chrome);
+    if APPLIED_CORNER.with(|a| a.replace(corner)) == corner {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    sk_tree::context_menu::set_window_corner(window, corner);
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
+
 /// Retires the fallback titlebar the first frame the app paints its own drag region.
 pub fn note_painted_frame() {
     if !sk_tree::painted_drag_region() {
@@ -2225,6 +2275,7 @@ enum Op {
     Center,
     AlwaysOnTop(bool),
     HdrOutput(bool),
+    Corner(WindowCorner),
     FinalColorParams(Option<u64>, [f32; 16]),
     SetBackdrop(Backdrop),
     SetTheme(Theme),
@@ -2426,6 +2477,10 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
             LIVE.with(|l| l.borrow_mut().always_on_top = on);
         }
         Op::HdrOutput(on) => sk_tree::surface::request_hdr_output(None, on),
+        Op::Corner(corner) => {
+            LIVE.with(|l| l.borrow_mut().corner = corner);
+            sync_corner(window);
+        }
         Op::FinalColorParams(None, params) => window.set_final_color_params(params),
         Op::FinalColorParams(Some(id), params) => {
             crate::popout::with_window(id, cx, |popout, _| popout.set_final_color_params(params));
@@ -2434,6 +2489,7 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
         Op::SetBackdrop(b) => {
             LIVE.with(|l| l.borrow_mut().backdrop = b);
             sync_backdrop(window, true);
+            sync_corner(window);
         }
         Op::SetTheme(t) => {
             apply_theme(t, window);
@@ -2723,6 +2779,40 @@ fn set_theme(name: &str) {
             "unknown `theme`: {name:?} — expected system | light | dark."
         )),
     }
+}
+
+/// A corner as the page gives it: a name, or a radius in CSS px.
+pub(crate) fn parse_corner(name: Option<&str>, radius: Option<f64>) -> Option<WindowCorner> {
+    let corner = name
+        .and_then(WindowCorner::parse)
+        .or_else(|| radius.and_then(WindowCorner::radius));
+    if corner.is_none() {
+        advise(
+            "unknown `corner`: expected \"system\", \"none\", \"small\", \"round\" or a radius in CSS px.",
+        );
+    }
+    corner
+}
+
+/// The corner a window can have: a radius needs a frame with nothing of the system's inside it.
+pub(crate) fn resolve_corner(
+    corner: WindowCorner,
+    backdrop: Backdrop,
+    os_chrome: bool,
+) -> WindowCorner {
+    let reason = match (corner, backdrop) {
+        (WindowCorner::Radius(_), _) if os_chrome => "the system draws this window's title bar",
+        (WindowCorner::Radius(_), Backdrop::Mica | Backdrop::MicaAlt | Backdrop::Acrylic) => {
+            "the system draws this window's backdrop, which it cannot cut"
+        }
+        _ => return corner,
+    };
+    if cfg!(target_os = "windows") {
+        advise(&format!(
+            "a `corner` radius is not applied: {reason}. The window keeps the system's round corner."
+        ));
+    }
+    WindowCorner::Round
 }
 
 /// What `setTitleBarOverlay()` and `defineWindow({ titleBarHeight })` ask for.
@@ -3158,6 +3248,33 @@ mod tests {
     fn hdr_output_is_opt_in_for_the_main_window() {
         assert!(!load_config(None).hdr_output);
         assert!(load_config(Some(r#"{"hdrOutput":true}"#.into())).hdr_output);
+    }
+
+    #[test]
+    fn a_corner_is_a_name_or_a_radius() {
+        let corner = |json: &str| load_config(Some(json.into())).corner;
+        assert_eq!(load_config(None).corner, WindowCorner::System);
+        assert_eq!(corner(r#"{"corner":"small"}"#), WindowCorner::Small);
+        assert_eq!(corner(r#"{"corner":20.5}"#), WindowCorner::Radius(20.5));
+        assert_eq!(corner(r#"{"corner":-1}"#), WindowCorner::System);
+        assert_eq!(corner(r#"{"corner":"20px"}"#), WindowCorner::System);
+        assert_eq!(corner(r#"{"corner":true}"#), WindowCorner::System);
+    }
+
+    #[test]
+    fn a_radius_needs_a_frame_the_system_draws_nothing_in() {
+        let radius = WindowCorner::Radius(20.);
+        for backdrop in [Backdrop::Transparent, Backdrop::None] {
+            assert_eq!(resolve_corner(radius, backdrop, false), radius);
+            assert_eq!(resolve_corner(radius, backdrop, true), WindowCorner::Round);
+        }
+        for backdrop in [Backdrop::Mica, Backdrop::MicaAlt, Backdrop::Acrylic] {
+            assert_eq!(resolve_corner(radius, backdrop, false), WindowCorner::Round);
+            assert_eq!(
+                resolve_corner(WindowCorner::None, backdrop, true),
+                WindowCorner::None
+            );
+        }
     }
 
     #[test]
