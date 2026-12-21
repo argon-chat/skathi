@@ -705,7 +705,64 @@ impl Ready {
     }
 }
 
+pub(super) enum Latched {
+    Copied(Ready),
+    #[cfg(feature = "webgpu")]
+    Native {
+        seq: u64,
+        id: u64,
+        image: super::Native,
+    },
+}
+
+impl super::SurfaceHandle {
+    pub(super) fn latch(&self, seen: u64, window: Option<u64>) -> Option<Latched> {
+        let mut st = self.lock_state();
+        #[cfg(feature = "webgpu")]
+        if st.seq > seen
+            && let Some(Frame::Native(image)) = &st.frame
+        {
+            let (seq, id, image) = (st.seq, st.frame_id, image.clone());
+            drop(st);
+            // Probe the original texture without drawing an SDR mapping before output selection.
+            image.frame.for_atlas(true).ok()??;
+            if window.is_some() {
+                let mut st = self.lock_state();
+                if !st.accepts_native(seq) {
+                    return None;
+                }
+                st.pin(id, window);
+            }
+            return Some(Latched::Native { seq, id, image });
+        }
+        st.latch_d3d12(seen, window).map(Latched::Copied)
+    }
+}
+
 impl State {
+    pub(super) fn frame_for_tick(
+        &mut self,
+        latched: Option<Latched>,
+    ) -> (u64, u64, Option<Frame>, Option<Ready>) {
+        let copied = match latched {
+            #[cfg(feature = "webgpu")]
+            Some(Latched::Native { seq, id, image }) if self.accepts_native(seq) => {
+                if seq != self.seq {
+                    sk_runtime::frames::wake();
+                }
+                return (seq, id, Some(Frame::Native(image)), None);
+            }
+            Some(Latched::Copied(ready)) => Some(ready),
+            _ => None,
+        };
+        let ready = if matches!(self.frame, Some(Frame::D3D12 { .. })) {
+            self.gpu12.for_tick(copied)
+        } else {
+            None
+        };
+        (self.seq, self.frame_id, self.frame.clone(), ready)
+    }
+
     pub(super) fn latch_d3d12(&mut self, seen: u64, window: Option<u64>) -> Option<Ready> {
         if self.seq == seen || !matches!(self.frame, Some(Frame::D3D12 { .. })) {
             return None;
@@ -1430,6 +1487,157 @@ mod tests {
     }
 
     #[cfg(feature = "webgpu")]
+    struct NativeImage {
+        texture: SlotTexture,
+        queue: Arc<Queue>,
+        value: u64,
+    }
+
+    #[cfg(feature = "webgpu")]
+    impl NativeImage {
+        fn publish(
+            queue: &Arc<Queue>,
+            s: &crate::surface::SurfaceHandle,
+            size: (u32, u32),
+            value: u64,
+        ) -> u64 {
+            let image = Arc::new(Self {
+                texture: SlotTexture::new(&queue.gpu, size, s.format()).unwrap(),
+                queue: queue.clone(),
+                value,
+            });
+            s.present_native(size, queue.gpu.generation, s.format(), image)
+                .unwrap()
+        }
+    }
+
+    #[cfg(feature = "webgpu")]
+    // SAFETY: the image owns its immutable render target and the queue's fence.
+    unsafe impl super::super::NativeFrame for NativeImage {
+        fn for_atlas(&self, _: bool) -> Result<Option<gpui::D3D12TextureHandle>, SurfaceError> {
+            Ok(
+                (unsafe { self.queue.fence.GetCompletedValue() } >= self.value).then(|| {
+                    gpui::D3D12TextureHandle {
+                        resource: self.texture.texture.as_raw(),
+                        ready_fence: self.queue.fence.as_raw(),
+                        ready_value: self.value,
+                    }
+                }),
+            )
+        }
+    }
+
+    #[cfg(feature = "webgpu")]
+    #[test]
+    fn a_native_publication_during_the_ui_wave_is_presented_next_refresh() {
+        use crate::surface::{feedback, FrameEvent, FramePrecision};
+        let _page = crate::surface::tests::page_lock();
+        let _renderer = renderer();
+        let s = surface("tests:native-late-tick");
+        let queue = Queue::new(&gpu().unwrap()).unwrap();
+        let window = u64::MAX - 2;
+        let key = feedback::key(s.shared());
+        s.lock_state().info.visible = true;
+        let (send, receive) = std::sync::mpsc::channel();
+        let _watch = s.on_frame(move |event| send.send(event).unwrap());
+        let publish = |value| {
+            // SAFETY: no GPU work writes this test image.
+            unsafe { queue.fence.Signal(value) }.unwrap();
+            NativeImage::publish(&queue, &s, (1, 1), value)
+        };
+        let mut next = publish(1);
+        let mut seen = 0;
+        for refresh in 1..=37 {
+            let expected = next;
+            let latched = s.latch(seen, Some(window));
+            if refresh % 18 == 0 {
+                next = publish(refresh + 1);
+            }
+            let (seq, id, Some(Frame::Native(image)), _) = s.lock_state().frame_for_tick(latched)
+            else {
+                panic!()
+            };
+            let handle = image.frame.for_atlas(false).unwrap().unwrap();
+            let written = s
+                .lock_state()
+                .write_native(seq, id, Some(window), || Ok(handle.ready_value))
+                .unwrap();
+            seen = seq;
+            feedback::with(|t| {
+                t.carry(window, [(key, id)].into());
+                t.queued(window, refresh);
+                t.resolved(
+                    window,
+                    refresh,
+                    gpui::present_feedback::PresentOutcome::Displayed {
+                        at_ns: refresh * 16_666_667,
+                        refresh_ns: 16_666_667,
+                        exact: true,
+                    },
+                    |_| None,
+                );
+            });
+            feedback::deliver();
+            let events = receive.try_iter().collect::<Vec<_>>();
+            assert_eq!(
+                events,
+                [FrameEvent::Presented {
+                    frame: expected,
+                    shown_at: refresh * 16_666_667,
+                    refresh_interval: Duration::from_nanos(16_666_667),
+                    precision: FramePrecision::Exact,
+                }],
+                "refresh {refresh}"
+            );
+            assert_eq!(written, Some(refresh));
+            if refresh % 18 != 0 && refresh < 37 {
+                next = publish(refresh + 1);
+            }
+        }
+        feedback::with(|t| t.window_closed(window));
+        s.clear();
+    }
+
+    #[cfg(feature = "webgpu")]
+    #[test]
+    fn a_native_latch_requires_a_ready_image_and_expires_on_withdrawal() {
+        let _renderer = renderer();
+        let s = surface("tests:native-withdrawal");
+        let queue = Queue::new(&gpu().unwrap()).unwrap();
+        let publish = |width| NativeImage::publish(&queue, &s, (width, 1), 1);
+        publish(1);
+        assert!(s.latch(0, None).is_none());
+        // SAFETY: no GPU work writes this test image.
+        unsafe { queue.fence.Signal(1) }.unwrap();
+        let check = |withdraw: &dyn Fn()| {
+            let latched = s.latch(0, None).unwrap();
+            let (seq, id) = {
+                let st = s.lock_state();
+                (st.seq, st.frame_id)
+            };
+            withdraw();
+            let next = publish(1);
+            let mut st = s.lock_state();
+            assert_eq!(st.frame_for_tick(Some(latched)).1, next);
+            assert_eq!(st.write_native::<()>(seq, id, None, || panic!()), Ok(None));
+        };
+        check(&|| s.clear());
+        check(&|| s.device_lost());
+        check(&|| {
+            publish(2);
+        });
+        check(&|| {
+            s.present_bgra(&[0; 4], 1, 1, 4).unwrap();
+        });
+        check(&|| {
+            s.set_format(SurfaceFormat::Rgba16Float);
+            publish(1);
+            s.set_format(SurfaceFormat::Bgra8);
+        });
+        s.clear();
+    }
+
+    #[cfg(feature = "webgpu")]
     #[test]
     fn only_a_successful_native_write_advances_feedback_and_pins_the_frame() {
         use crate::surface::{feedback, FrameDropReason, FrameEvent};
@@ -1455,17 +1663,19 @@ mod tests {
             let mut state = s.lock_state();
             assert_eq!(state.settled, first);
             assert_eq!(
-                state.write_native(seq - 1, Some(window), || Ok(())),
+                state.write_native(seq - 1, first, Some(window), || Ok(())),
                 Ok(None)
             );
-            let refused = state.write_native::<()>(seq, Some(window), || Err("refused".into()));
+            let refused =
+                state.write_native::<()>(seq, next, Some(window), || Err("refused".into()));
             assert!(refused.is_err());
             assert_eq!(state.settled, first);
         }
         feedback::deliver();
         assert!(receive.try_recv().is_err());
         assert_eq!(
-            s.lock_state().write_native(seq, Some(window), || Ok(())),
+            s.lock_state()
+                .write_native(seq, next, Some(window), || Ok(())),
             Ok(Some(()))
         );
         assert_eq!(s.lock_state().settled, next);
