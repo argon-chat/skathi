@@ -304,8 +304,10 @@ impl WindowsWindowInner {
         if radii == Default::default() && corners.frame.get().is_none() {
             return;
         }
+        // A minimized window has no size to cut, but it can lose its cut: later, that would undo the
+        // corner the embedder has given the frame since.
         // SAFETY: a window's own state, read on its thread.
-        if unsafe { IsIconic(self.hwnd) }.as_bool() {
+        if radii != Default::default() && unsafe { IsIconic(self.hwnd) }.as_bool() {
             return;
         }
         let mut client = RECT::default();
@@ -339,17 +341,18 @@ impl WindowsWindowInner {
                 )
             })
             .flatten();
-        let before = corners.frame.get();
-        if before == frame {
-            return;
-        }
         // Another change syncs again if the renderer is busy now.
         let Ok(mut renderer) = self.state.renderer.try_borrow_mut() else {
             return;
         };
-        let cut = renderer.set_corners(frame);
+        let before = corners.frame.get();
+        // The renderer may have lost the cut with its device.
+        if before == frame && renderer.corners() == frame {
+            return;
+        }
+        let cut = renderer.set_corners(frame).log_err().unwrap_or(false);
         drop(renderer);
-        let frame = if cut.log_err().is_some() { frame } else { None };
+        let frame = frame.filter(|_| cut);
         corners.frame.set(frame);
         if before.is_some() != frame.is_some() && !self.is_popup {
             // The system's thin border follows the system's corner.

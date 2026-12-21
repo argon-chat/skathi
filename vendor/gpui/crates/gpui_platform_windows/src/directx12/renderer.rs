@@ -19,6 +19,7 @@ use crate::{
     shader_resources::ShaderModule,
 };
 use anyhow::{Context, Result, ensure};
+use gpui::support::ResultExt as _;
 use gpui::*;
 use std::{
     any::Any,
@@ -704,16 +705,23 @@ impl Renderer {
         std::mem::take(&mut self.vn_commit.done)
     }
 
-    /// Cuts the window's corners from the next composition on.
-    pub fn set_corners(&mut self, corners: Option<CornerFrame>) -> Result<()> {
-        self.corners = corners;
+    /// Cuts the window's corners from the next composition on, and returns whether they are cut. After
+    /// an error they are not.
+    pub fn set_corners(&mut self, corners: Option<CornerFrame>) -> Result<bool> {
+        self.corners = None;
         let Some(composition) = &mut self.composition else {
-            return Ok(());
+            return Ok(false);
         };
-        composition.set_corners(&self.gpu, corners.as_ref())?;
-        // Not `vn_commit_now`: a host's own commit still waits for the present it belongs to.
+        if let Err(error) = composition.set_corners(&self.gpu, corners.as_ref()) {
+            composition.set_corners(&self.gpu, None).log_err();
+            unsafe { composition.device.Commit() }.log_err();
+            return Err(error);
+        }
+        // At once, even if a host's change waits for its frame: the cut has to move with the window.
+        // `vn_commit` is left alone, so the host still hears of its own commit after that frame.
         unsafe { composition.device.Commit()? };
-        Ok(())
+        self.corners = corners;
+        Ok(corners.is_some())
     }
 
     pub fn new(
@@ -937,7 +945,8 @@ impl Renderer {
         replacement.hdr_wanted = self.hdr_wanted;
         replacement.live_headroom = self.live_headroom;
         if self.corners.is_some() {
-            replacement.set_corners(self.corners)?;
+            // The window tries again in `sync_corners`.
+            replacement.set_corners(self.corners).log_err();
         }
         *self = replacement;
         Ok(())
@@ -3595,11 +3604,19 @@ impl DirectXRenderer {
         self.live.as_mut().is_some_and(Renderer::vn_take_committed)
     }
 
-    pub fn set_corners(&mut self, corners: Option<CornerFrame>) -> Result<()> {
-        self.corners = corners;
-        self.live
-            .as_mut()
-            .map_or(Ok(()), |live| live.set_corners(corners))
+    pub fn set_corners(&mut self, corners: Option<CornerFrame>) -> Result<bool> {
+        match self.live.as_mut() {
+            Some(live) => live.set_corners(corners),
+            None => {
+                self.corners = corners.filter(|_| !self.disable_direct_composition);
+                Ok(self.corners.is_some())
+            }
+        }
+    }
+
+    /// The cut the window has, or will have with its next device.
+    pub fn corners(&self) -> Option<CornerFrame> {
+        self.live.as_ref().map_or(self.corners, |live| live.corners)
     }
 
     pub fn set_hdr_output(&mut self, output: Option<HdrOutput>) -> bool {
@@ -3647,6 +3664,7 @@ impl DirectXRenderer {
         self.layer_limit_exceeded = live.layer_limit_exceeded;
         self.hdr_wanted = live.hdr_wanted;
         self.live_headroom = live.live_headroom;
+        self.corners = live.corners;
         drop(live);
         self.atlas.release_device();
     }
@@ -3671,7 +3689,7 @@ impl DirectXRenderer {
         live.hdr_wanted = self.hdr_wanted;
         live.live_headroom = self.live_headroom;
         if self.corners.is_some() {
-            live.set_corners(self.corners)?;
+            live.set_corners(self.corners).log_err();
         }
         self.live = Some(live);
         Ok(())

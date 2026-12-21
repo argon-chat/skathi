@@ -37,6 +37,25 @@ impl CornerState {
     }
 }
 
+impl CornerState {
+    /// Where a press or a move at a client point is for the page: one in the cut is on the frame, so
+    /// it counts as past the window's edges, as on the frame's own border.
+    pub fn for_page(&self, point: POINT) -> POINT {
+        let Some((frame, corner)) = self
+            .frame
+            .get()
+            .and_then(|frame| Some((frame, frame.cut_at(point.x, point.y)?)))
+        else {
+            return point;
+        };
+        let (right, bottom) = (corner == 1 || corner == 2, corner >= 2);
+        POINT {
+            x: if right { frame.width } else { -1 },
+            y: if bottom { frame.height } else { -1 },
+        }
+    }
+}
+
 /// Whether the window is snapped. Not linked: Windows 10 has it only from version 1903.
 pub(crate) fn is_arranged(hwnd: HWND) -> bool {
     type IsWindowArranged = unsafe extern "system" fn(HWND) -> BOOL;
@@ -133,14 +152,19 @@ impl CornerFrame {
         radii: Corners<Pixels>,
         look: CornerLook,
     ) -> Option<Self> {
-        let limit = width.min(height) as f32 / 2.;
+        // Less a pixel, so that a corner's square, which has a pixel of the straight edge, meets the next
+        // one and does not cover it.
+        let limit = (width.min(height) as f32 / 2. - 1.).max(0.);
         let radii = [
             radii.top_left,
             radii.top_right,
             radii.bottom_right,
             radii.bottom_left,
         ]
-        .map(|radius| (radius.as_f32() * look.scale).round().clamp(0., limit));
+        .map(|radius| match radius.as_f32() * look.scale {
+            radius if radius > 0. => radius.round().max(1.).min(limit),
+            _ => 0.,
+        });
         (limit > 0. && radii.iter().any(|radius| *radius > 0.)).then_some(Self {
             width,
             height,
@@ -308,7 +332,10 @@ mod tests {
     #[test]
     fn a_radius_is_in_device_px_and_fits_the_window() {
         assert_eq!(frame(20.).radii, [30.; 4]);
-        assert_eq!(frame(1000.).radii, [200.; 4]);
+        assert_eq!(frame(0.1).radii, [1.; 4]);
+        // The corners' squares meet in the middle and do not overlap.
+        let round = frame(1000.);
+        assert_eq!((round.radii, round.cell()), ([199.; 4], 200));
         assert_eq!(
             CornerFrame::new((600, 400), Corners::all(px(0.)), LOOK),
             None
@@ -340,6 +367,22 @@ mod tests {
         );
         assert_eq!(state.hit(POINT { x: 2, y: 2 }, false), Some(HTBORDER));
         assert_eq!(state.hit(POINT { x: 300, y: 200 }, true), None);
+    }
+
+    #[test]
+    fn a_point_in_the_cut_is_outside_the_page() {
+        let state = CornerState::default();
+        let at = |x, y| {
+            let point = state.for_page(POINT { x, y });
+            (point.x, point.y)
+        };
+        assert_eq!(at(2, 2), (2, 2));
+        state.frame.set(Some(frame(20.)));
+        assert_eq!(at(2, 2), (-1, -1));
+        assert_eq!(at(597, 2), (600, -1));
+        assert_eq!(at(597, 397), (600, 400));
+        assert_eq!(at(2, 397), (-1, 400));
+        assert_eq!(at(300, 200), (300, 200));
     }
 
     #[test]

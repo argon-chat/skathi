@@ -1867,6 +1867,7 @@ impl WindowsWindowInner {
             .callbacks
             .input
             .take_move(Some((screen, client)), false)?;
+        let client = self.state.corners.for_page(client);
         let scale_factor = self.state.scale_factor.get();
         let position = logical_point(client.x as f32, client.y as f32, scale_factor);
         self.state.mouse_position.set(Some(position));
@@ -1895,6 +1896,7 @@ impl WindowsWindowInner {
                 y: lparam.signed_hiword().into(),
             };
             unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+            let cursor_point = self.state.corners.for_page(cursor_point);
             let physical_point = point(DevicePixels(cursor_point.x), DevicePixels(cursor_point.y));
             let click_count = self.state.click_state.update(button, physical_point);
 
@@ -1943,6 +1945,7 @@ impl WindowsWindowInner {
                 y: lparam.signed_hiword().into(),
             };
             unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+            let cursor_point = self.state.corners.for_page(cursor_point);
             let input = PlatformInput::MouseUp(MouseUpEvent {
                 button,
                 position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
@@ -2225,6 +2228,7 @@ impl WindowsWindowInner {
         {
             panic!("Device lost: {err}");
         }
+        self.sync_corners();
         // Make sure the first `draw_window` after recovery (whether it comes
         // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
         // between) is treated as a forced render so it both clears
