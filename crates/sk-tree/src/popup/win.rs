@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
-    DWMWCP_ROUNDSMALL,
+    DWMWCP_ROUNDSMALL, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -292,17 +292,23 @@ pub(crate) fn set_window_corner(window: &mut Window, corner: crate::context_menu
     set_frame_corner(window, corner);
 }
 
-/// The frame's own corner. A radius sets it with the cut.
-fn set_frame_corner(window: &Window, corner: crate::context_menu::WindowCorner) {
+/// The frame's own corner, or `None` for a radius, which sets it with the cut.
+fn frame_corner(corner: crate::context_menu::WindowCorner) -> Option<DWM_WINDOW_CORNER_PREFERENCE> {
     use crate::context_menu::WindowCorner;
-    let Some(hwnd) = hwnd(window) else { return };
-    let value = match corner {
+    Some(match corner {
         WindowCorner::System => DWMWCP_DEFAULT,
         WindowCorner::None => DWMWCP_DONOTROUND,
         WindowCorner::Small => DWMWCP_ROUNDSMALL,
         WindowCorner::Round => DWMWCP_ROUND,
-        WindowCorner::Radius(radius) if radius > 0. => return,
+        // As `set_window_corner` passes it on: a tiny one is 0 there, and cuts nothing.
+        WindowCorner::Radius(radius) if radius as f32 > 0. => return None,
         WindowCorner::Radius(_) => DWMWCP_DONOTROUND,
+    })
+}
+
+fn set_frame_corner(window: &Window, corner: crate::context_menu::WindowCorner) {
+    let (Some(hwnd), Some(value)) = (hwnd(window), frame_corner(corner)) else {
+        return;
     };
     // SAFETY: hwnd belongs to this live window and value has the DWM attribute's type.
     unsafe {
@@ -514,6 +520,15 @@ unsafe extern "system" fn procedure(
 #[cfg(test)]
 mod tests {
     use super::Drawn;
+
+    #[test]
+    fn a_radius_that_cuts_nothing_makes_the_frame_square() {
+        use super::{frame_corner, DWMWCP_DONOTROUND};
+        use crate::context_menu::WindowCorner::Radius;
+        assert_eq!(frame_corner(Radius(0.1)), None);
+        assert_eq!(frame_corner(Radius(0.)), Some(DWMWCP_DONOTROUND));
+        assert_eq!(frame_corner(Radius(1e-50)), Some(DWMWCP_DONOTROUND));
+    }
 
     #[test]
     fn a_replacement_shows_after_a_new_frame_of_its_menu_at_its_size() {
