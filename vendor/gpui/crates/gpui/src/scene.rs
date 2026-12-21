@@ -129,6 +129,8 @@ pub struct Scene {
     /// vue-native fork: the keyed fades a deferred draw reopens this frame
     /// ([`Scene::vn_note_deferred_fades`]), ordered by what they can grow to.
     vn_deferred_fades: HashSet<u64>,
+    /// The groups whose composites a deferred draw can still grow.
+    vn_growing: HashSet<u32>,
     vn_contexts: HashMap<(usize, VnIsolationIdentity), usize>,
     /// vue-native fork: where each group's primitives are after `finish`:
     /// the root at 0, then the groups a [`VnLayer::group`] names.
@@ -799,6 +801,7 @@ impl Scene {
         self.vn_color_groups.clear();
         self.vn_cut_reach.clear();
         self.vn_deferred_fades.clear();
+        self.vn_growing.clear();
         self.vn_contexts.clear();
         self.vn_group_ranges.clear();
         self.vn_prerender_sets.clear();
@@ -1291,15 +1294,25 @@ impl Scene {
         if cut {
             self.vn_cut_reach.insert(group_index, reach);
         }
-        // A fade a deferred draw reopens can grow up to its reach, so it is
-        // ordered by its reach: what paints above it there stays above once
-        // it grows. Every other fade is ordered by what it painted, and what
-        // paints beside it keeps sharing its order.
+        // A fade a deferred draw reopens can grow up to its reach, and so can
+        // a composite cut to its ink that holds one. Each is ordered by its
+        // reach: what paints above it there stays above once it grows. Every
+        // other one is ordered by what it painted, and what paints beside it
+        // keeps sharing its order.
         let joined = open
             .isolation
             .opacity
             .is_some_and(|opacity| self.vn_deferred_fades.contains(&opacity.group_id));
-        let footprint = if joined { reach } else { bounds };
+        let grows = joined
+            || (cut
+                && self.vn_groups[group_index as usize - 1]
+                    .vn_layers
+                    .iter()
+                    .any(|layer| self.vn_growing.contains(&layer.group)));
+        if grows {
+            self.vn_growing.insert(group_index);
+        }
+        let footprint = if grows { reach } else { bounds };
         self.vn_place_composite(self.vn_layers.len() - 1, footprint, false);
     }
 
@@ -4958,6 +4971,67 @@ mod vn_color_group_tests {
         for layer in &scene.vn_layers {
             assert_eq!(layer.bounds.size.width, ScaledPixels(10.));
         }
+    }
+
+    #[test]
+    fn a_mask_holding_a_fade_that_grows_is_ordered_by_what_it_can_grow_to() {
+        let at = |x: f32| Quad {
+            bounds: Bounds {
+                origin: point(ScaledPixels(x), ScaledPixels(0.)),
+                size: size(ScaledPixels(10.), ScaledPixels(10.)),
+            },
+            content_mask: ContentMask {
+                bounds: rectangle(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut masked = filter(0);
+        masked.color_matrix = None;
+        let mut fade = filter(1);
+        fade.color_matrix = None;
+        fade.opacity = Some(crate::VnOpacity {
+            group_id: 1,
+            value: 0.5,
+        });
+        let paint = |scene: &mut Scene, x: f32| {
+            scene.vn_push_isolation(masked.clone());
+            scene.vn_push_isolation(fade.clone());
+            scene.insert_primitive(at(x));
+            scene.vn_pop_isolation();
+            scene.vn_begin_mask(false);
+            let layer = VnMaskLayer {
+                background: crate::white().into(),
+                image: None,
+                bounds: Bounds::default(),
+                clip: None,
+                composite: 0,
+                luminance: false,
+                more: false,
+            };
+            scene.vn_mask_layers(vec![layer].into(), TransformationMatrix::unit(), 1.);
+            scene.vn_pop_isolation();
+        };
+        let mut scene = Scene::default();
+        scene.vn_note_deferred_fades([1]);
+        paint(&mut scene, 0.);
+        scene.insert_primitive(at(80.));
+        // The draw deferred from inside the fade grows it, and the mask over it.
+        paint(&mut scene, 80.);
+        scene.finish();
+        let layer = scene
+            .vn_layers
+            .iter()
+            .find(|layer| layer.bounds.size.width == ScaledPixels(90.))
+            .expect("the mask grew with its fade");
+        let sibling = scene
+            .quads
+            .iter()
+            .filter(|quad| quad.bounds.origin.x == ScaledPixels(80.))
+            .map(|quad| quad.order)
+            .max()
+            .unwrap();
+        assert!(sibling > layer.order, "{sibling} {}", layer.order);
     }
 
     #[test]
