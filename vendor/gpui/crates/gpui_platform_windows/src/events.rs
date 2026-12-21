@@ -1896,7 +1896,9 @@ impl WindowsWindowInner {
                 y: lparam.signed_hiword().into(),
             };
             unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-            let cursor_point = self.state.corners.for_page(cursor_point);
+            let on_page = self.state.corners.for_page(cursor_point);
+            let in_cut = on_page != cursor_point;
+            let cursor_point = on_page;
             let physical_point = point(DevicePixels(cursor_point.x), DevicePixels(cursor_point.y));
             let click_count = self.state.click_state.update(button, physical_point);
 
@@ -1910,7 +1912,8 @@ impl WindowsWindowInner {
             let handled = !func(input).propagate;
             self.state.callbacks.input.set(Some(func));
 
-            if handled {
+            // The page hears of a press in the cut, but the cut is the frame's: it still resizes.
+            if handled && !in_cut {
                 return Some(0);
             }
         } else {
