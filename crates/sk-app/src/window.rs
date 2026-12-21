@@ -2801,6 +2801,8 @@ pub(crate) fn resolve_corner(
     os_chrome: bool,
 ) -> WindowCorner {
     let reason = match (corner, backdrop) {
+        // Square, which the system can do for any window.
+        (WindowCorner::Radius(0.), _) => return WindowCorner::None,
         (WindowCorner::Radius(_), _) if os_chrome => "the system draws this window's title bar",
         (WindowCorner::Radius(_), Backdrop::Mica | Backdrop::MicaAlt | Backdrop::Acrylic) => {
             "the system draws this window's backdrop, which it cannot cut"
@@ -3256,6 +3258,8 @@ mod tests {
         assert_eq!(load_config(None).corner, WindowCorner::System);
         assert_eq!(corner(r#"{"corner":"small"}"#), WindowCorner::Small);
         assert_eq!(corner(r#"{"corner":20.5}"#), WindowCorner::Radius(20.5));
+        assert_eq!(corner(r#"{"corner":20.1}"#), WindowCorner::Radius(20.1));
+        assert_eq!(corner(r#"{"corner":1e100}"#), WindowCorner::System);
         assert_eq!(corner(r#"{"corner":-1}"#), WindowCorner::System);
         assert_eq!(corner(r#"{"corner":"20px"}"#), WindowCorner::System);
         assert_eq!(corner(r#"{"corner":true}"#), WindowCorner::System);
@@ -3272,6 +3276,10 @@ mod tests {
             assert_eq!(resolve_corner(radius, backdrop, false), WindowCorner::Round);
             assert_eq!(
                 resolve_corner(WindowCorner::None, backdrop, true),
+                WindowCorner::None
+            );
+            assert_eq!(
+                resolve_corner(WindowCorner::Radius(0.), backdrop, true),
                 WindowCorner::None
             );
         }

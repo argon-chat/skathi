@@ -286,7 +286,7 @@ pub(super) fn alive(native: &Native) -> bool {
 
 pub(crate) fn set_window_corner(window: &mut Window, corner: crate::context_menu::WindowCorner) {
     window.set_client_corner_radii(gpui::Corners::all(px(match corner {
-        crate::context_menu::WindowCorner::Radius(radius) => radius,
+        crate::context_menu::WindowCorner::Radius(radius) => radius as f32,
         _ => 0.,
     })));
     set_frame_corner(window, corner);

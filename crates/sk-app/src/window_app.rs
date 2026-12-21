@@ -415,7 +415,7 @@ host_fn!(fn hdr_output_set(g, args) {
 
 host_fn!(fn corner_get(g, _args) {
     match read(|s| s.corner) {
-        WindowCorner::Radius(radius) => enc_f64(f64::from(radius)),
+        WindowCorner::Radius(radius) => enc_f64(radius),
         named => unsafe { js_string(g, named.name()) },
     }
 });

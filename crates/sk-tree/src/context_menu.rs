@@ -40,7 +40,7 @@ pub enum WindowCorner {
     Small,
     Round,
     /// A radius of the window's own, CSS px. Not for menus.
-    Radius(f32),
+    Radius(f64),
 }
 
 impl WindowCorner {
@@ -66,7 +66,7 @@ impl WindowCorner {
     }
 
     pub fn radius(px: f64) -> Option<Self> {
-        (px.is_finite() && px >= 0.).then_some(Self::Radius(px as f32))
+        ((px as f32).is_finite() && px >= 0.).then_some(Self::Radius(px))
     }
 }
 

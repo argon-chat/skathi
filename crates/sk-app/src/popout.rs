@@ -448,6 +448,18 @@ impl Controls {
     }
 }
 
+impl Options {
+    /// Settles for a corner the window can have; `os_chrome` is the caption it was created with.
+    fn resolve_corner(&mut self, os_chrome: bool) {
+        self.controls.corner = crate::window::resolve_corner(
+            self.controls.corner,
+            self.backdrop
+                .unwrap_or_else(|| crate::window::config().backdrop),
+            os_chrome,
+        );
+    }
+}
+
 struct Options {
     controls: Controls,
     bounds: [Option<f32>; 4],
@@ -532,11 +544,6 @@ fn parse_options(raw: &str) -> Options {
         (None, None) => WindowCorner::System,
         (name, radius) => crate::window::parse_corner(name.as_deref(), radius).unwrap_or_default(),
     };
-    let corner = crate::window::resolve_corner(
-        corner,
-        backdrop.unwrap_or_else(|| crate::window::config().backdrop),
-        !matches!(text("chrome").as_deref(), Some("hidden")),
-    );
     Options {
         controls: Controls {
             corner,
@@ -720,7 +727,8 @@ host_fn!(fn sk_window_open(g, args) {
     };
     let on_close = protect(on_close);
     let on_event = protect(on_event);
-    let opts = parse_options(&raw);
+    let mut opts = parse_options(&raw);
+    opts.resolve_corner(opts.os_chrome);
     // Not in the deferred open: the subtree would sit in two element trees for a frame (gpui scroll/hitbox state is keyed by `ElementId`).
     sk_tree::set_popped_out(node, true);
     let token = Rc::new(());
@@ -760,7 +768,8 @@ host_fn!(fn sk_window_set_options(g, args) {
         let w = &p.borrow()[i];
         (w.resizable, w.controls, w.backdrop, w.title_bar_height, w.low_latency_surface)
     });
-    let opts = parse_options(&raw);
+    let mut opts = parse_options(&raw);
+    opts.resolve_corner(old_chrome);
     if opts.low_latency_surface != old_low_latency_surface {
         crate::window::advise("Reopen the SkWindow to change lowLatencySurface.");
     }
@@ -2567,6 +2576,20 @@ mod tests {
         assert_eq!(normal.changes(max), [Some("unmaximize"), None]);
         assert!(parse_options(r#"{"maximized":true}"#).maximized);
         assert!(!parse_options("{}").maximized);
+    }
+
+    #[test]
+    fn a_corner_follows_the_caption_the_window_was_created_with() {
+        for (chrome, os_chrome, corner) in [
+            ("hidden", true, WindowCorner::Round),
+            ("default", false, WindowCorner::Radius(20.)),
+        ] {
+            let mut o = parse_options(&format!(
+                r#"{{"chrome":"{chrome}","backdrop":"none","corner":20}}"#
+            ));
+            o.resolve_corner(os_chrome);
+            assert_eq!(o.controls.corner, corner);
+        }
     }
 
     #[test]

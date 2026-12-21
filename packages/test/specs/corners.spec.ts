@@ -14,6 +14,7 @@ if (process.platform === "win32" && Number(release().split(".")[2]) >= 22000) {
     GetClientRect: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
   });
   const WM_NCHITTEST = 0x0084;
+  const WM_NCRBUTTONDOWN = 0x00a4;
   const HT = { client: 1, topLeft: 13, topRight: 14, bottomLeft: 16, bottomRight: 17 };
 
   const app = await launch({ app: "packages/test/fixtures/corners/src/main.ts", label: "corners" });
@@ -31,8 +32,8 @@ if (process.platform === "win32" && Number(release().split(".")[2]) >= 22000) {
   };
   const corner = () => app.eval("JSON.stringify(__SK_WINDOW__.appWindow.corner)");
 
-  /** Hit-test codes 3 device px in from each corner, clockwise from the top left. */
-  const hits = () => {
+  /** Sends a mouse message 3 device px in from each corner, clockwise from the top left. */
+  const atCorners = (message: number, code = 0) => {
     const size = new Int32Array(4);
     const at = new Int32Array(2);
     user32.symbols.GetClientRect(hwnd, ptr(size));
@@ -45,9 +46,10 @@ if (process.platform === "win32" && Number(release().split(".")[2]) >= 22000) {
       [3, bottom],
     ].map(([x, y]) => {
       const point = ((BigInt(at[1]! + y!) & 0xffffn) << 16n) | (BigInt(at[0]! + x!) & 0xffffn);
-      return Number(user32.symbols.SendMessageW(hwnd, WM_NCHITTEST, 0n, point));
+      return Number(user32.symbols.SendMessageW(hwnd, message, BigInt(code), point));
     });
   };
+  const hits = () => atCorners(WM_NCHITTEST);
   const CUT = [HT.topLeft, HT.topRight, HT.bottomRight, HT.bottomLeft];
 
   const composed = requires(await printWindow());
@@ -99,6 +101,32 @@ if (process.platform === "win32" && Number(release().split(".")[2]) >= 22000) {
         expect(hits()[2]).toBe(HT.client);
         await set('w.backdrop = "transparent"');
         expect(hits()).toEqual(CUT);
+      },
+      T,
+    );
+
+    test(
+      "square is square, whatever the backdrop",
+      async () => {
+        await set('w.corner = 0; w.backdrop = "acrylic"');
+        expect(await corner()).toBe("0");
+        expect(hits()[2]).toBe(HT.client);
+        await set('w.backdrop = "transparent"');
+        expect(hits()[2]).toBe(HT.client);
+      },
+      T,
+    );
+
+    test(
+      "a press in the cut is not on the page",
+      async () => {
+        await set("w.corner = 26");
+        await app.eval(
+          'globalThis.pressed = 0; document.getElementById("page").addEventListener("mousedown", () => { globalThis.pressed++; }); "ok"',
+        );
+        atCorners(WM_NCRBUTTONDOWN, HT.bottomRight);
+        await Bun.sleep(200);
+        expect(await app.eval("String(globalThis.pressed)")).toBe("0");
       },
       T,
     );

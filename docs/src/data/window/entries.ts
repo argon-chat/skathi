@@ -1183,6 +1183,7 @@ appWindow.corner = 20;`,
     limitations: [
       "Windows 10, macOS and Linux keep the system's corners.",
       "A radius needs a `backdrop` of `transparent` or `none` and a hidden title bar: the system draws `mica`, `acrylic` and its own title bar over the whole frame. With those the window keeps the system's round corner and prints an advisory.",
+      "The shadow stays the system's, which follows a corner of 8 px, and the space up to the radius is filled to match it. That suits the radius of a panel, about 20 to 30 px. With a much larger one, such as a pill, the shadow's square corners show.",
     ],
     related: ["config-window-corner", "sk-window-corner", "backdrop"],
     aliases: ["rounded corners", "border radius", "corner radius"],
