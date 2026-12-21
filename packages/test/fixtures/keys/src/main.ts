@@ -1,4 +1,4 @@
-import { createApp, h, ref } from "@skathi-native/runtime";
+import { createApp, defineKeymap, h, ref } from "@skathi-native/runtime";
 
 const dom = document;
 
@@ -11,6 +11,10 @@ const note = (who: string) => (e: KeyboardEvent) => out.log.push(`${who}:${e.typ
 
 dom.addEventListener("keydown", note("document"));
 dom.addEventListener("keyup", note("document"));
+
+const shortcut = defineKeymap({ keys: "KeyW" });
+shortcut.on("down", () => out.log.push("shortcut:down"));
+shortcut.on("up", () => out.log.push("shortcut:up"));
 
 const fieldOpen = ref(true);
 

@@ -11318,21 +11318,27 @@ impl Window {
     /// Dispatch a given keystroke as though the user had typed it.
     /// You can create a keystroke with Keystroke::parse("").
     pub fn dispatch_keystroke(&mut self, keystroke: Keystroke, cx: &mut App) -> bool {
-        let keystroke = keystroke.with_simulated_ime();
-        let result = self.dispatch_event(
-            PlatformInput::KeyDown(KeyDownEvent {
+        self.dispatch_key_down(
+            KeyDownEvent {
                 native: None,
-                keystroke: keystroke.clone(),
+                keystroke,
                 is_held: false,
                 prefer_character_input: false,
-            }),
+            },
             cx,
-        );
+        )
+    }
+
+    /// Dispatch a scripted key down, including text input if the event propagates.
+    pub fn dispatch_key_down(&mut self, mut event: KeyDownEvent, cx: &mut App) -> bool {
+        event.keystroke = event.keystroke.with_simulated_ime();
+        let input = event.keystroke.key_char.clone();
+        let result = self.dispatch_event(PlatformInput::KeyDown(event), cx);
         if !result.propagate {
             return true;
         }
 
-        if let Some(input) = keystroke.key_char
+        if let Some(input) = input
             && let Some(mut input_handler) = self.platform_window.take_input_handler()
         {
             input_handler.dispatch_input(&input, self, cx);

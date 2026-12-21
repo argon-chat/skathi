@@ -217,10 +217,19 @@ export const cli = {
     description:
       "Send one keystroke: `Enter`, `Escape`, `Shift+Tab`, `Ctrl+A`, `ArrowDown`, ... With a " +
       "selector the node is focused first; without one it goes to whatever already has focus.",
-    usage: ["  key      <Key|Mod+Key> [selector] [--index N]"],
+    usage: ["  key      <Key|Mod+Key> [selector] [--index N] [--code KeyW] [--action press|down|up] [--repeat]"],
     cli: (rest, flags) => {
       if (!rest[0]) die("key needs a key name: ctl key Enter [selector]");
-      return withIndex(compact({ key: rest[0], selector: rest[1] || undefined }), flags);
+      return withIndex(
+        compact({
+          key: rest[0],
+          selector: rest[1] || undefined,
+          code: stringFlag(flags.code),
+          action: stringFlag(flags.action),
+          repeat: flags.repeat === true || undefined,
+        }),
+        flags,
+      );
     },
   },
   "drag-files": {
@@ -978,7 +987,9 @@ export function bind(COMMANDS: CommandSpec[]) {
       if (!value.startsWith("--")) positional.push(value);
       else {
         const name = value.slice(2);
-        flags[name] = switches.has(name) ? true : (argv[++i] ?? "");
+        const type = COMMANDS.find((spec) => spec.cmd === positional[0])?.args[name]?.type;
+        const isSwitch = type ? type === "boolean" : switches.has(name);
+        flags[name] = isSwitch ? true : (argv[++i] ?? "");
       }
     }
     return { positional, flags };

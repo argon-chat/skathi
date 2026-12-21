@@ -21,6 +21,31 @@ async function logOf(run: () => Promise<void>): Promise<string[]> {
 
 describe("one key, one keydown", () => {
   test(
+    "a physical shortcut stays down across repeats and an unrelated press on another layout",
+    async () => {
+      await app.eval(`globalThis.trace = [];
+        for (const type of ["keydown", "keyup"]) window.addEventListener(type, e =>
+          trace.push([e.type, e.key, e.code, e.repeat, e.target.id]), true)`);
+      const log = await logOf(async () => {
+        await app.locator("#inner").press("ц", { code: "KeyW", action: "down" });
+        await app.press("ц", { code: "KeyW", action: "down", repeat: true });
+        await app.press("x");
+        await app.press("ц", { code: "KeyW", action: "up" });
+      });
+      const trace: unknown = JSON.parse(String(await app.eval("JSON.stringify(trace)")));
+      bunExpect(trace).toEqual([
+        ["keydown", "ц", "KeyW", false, "inner"],
+        ["keydown", "ц", "KeyW", true, "inner"],
+        ["keydown", "x", "KeyX", false, "inner"],
+        ["keyup", "x", "KeyX", false, "inner"],
+        ["keyup", "ц", "KeyW", false, "inner"],
+      ]);
+      bunExpect(log.filter((line) => line.startsWith("shortcut:"))).toEqual(["shortcut:down", "shortcut:up"]);
+    },
+    T,
+  );
+
+  test(
     "a key on a focused box that listens for nothing: once, at the box, through each listening ancestor",
     async () => {
       const log = await logOf(() => app.locator("#inner").press("x"));

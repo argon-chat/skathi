@@ -86,6 +86,9 @@ export const COMMANDS: CommandSpec[] = [
   { cmd: "key", ...cli["key"],
     args: {
       key: { type: "string", description: "key name, optionally Mod+Key", required: true },
+      code: { type: "string", description: "physical KeyboardEvent.code (default: US layout)" },
+      action: { type: "string", description: "press (default), down or up" },
+      repeat: { type: "boolean", description: "send a repeated keydown for a held key" },
       selector: { type: "string", description: "a CSS selector, matched by the same sk-css cascade matcher the app styles with" },
       index: { type: "number", description: "which match to use when the selector matches several (0-based)" },
     },

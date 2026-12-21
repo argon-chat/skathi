@@ -265,6 +265,9 @@ commands! {
     }
     Key("key", Pump, true) -> reply::Key {
         key: String => "key", "key name, optionally Mod+Key", true;
+        code: String => "code", "physical KeyboardEvent.code (default: US layout)", false;
+        action: String => "action", "press (default), down or up", false;
+        repeat: bool => "repeat", "send a repeated keydown for a held key", false;
         selector: String => "selector", SELECTOR, false;
         index: f64 => "index", INDEX, false;
     }
