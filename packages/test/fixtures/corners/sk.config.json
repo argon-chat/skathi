@@ -1,0 +1,14 @@
+{
+  "$comment": "appWindow.corner: a window cut to a radius, over a page and over a native layer (crates/sk-app/examples/surface.rs).",
+
+  "name": "sk-test-corners",
+
+  "window": {
+    "title": "Skathi — corners (fixture)",
+    "width": 480,
+    "height": 320,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false,
+    "backdrop": "transparent"
+  }
+}
