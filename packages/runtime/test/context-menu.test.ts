@@ -1,6 +1,14 @@
 import { expect, jest, test } from "bun:test";
 import { join } from "node:path";
-import type { createContextMenu, selectMenuItem, SkMenuCloseReason } from "../src/context-menu";
+import type {
+  bindSubmenuTrigger,
+  createMenuLevel,
+  selectMenuItem,
+  SkMenuAim,
+  SkMenuAppearance,
+  SkMenuCloseReason,
+  SkMenuPlacement,
+} from "../src/context-menu";
 import { readTsSource } from "./ts-source";
 
 class Row extends EventTarget {
@@ -64,7 +72,7 @@ function menuHost() {
     "__sk_context_menu_style",
     "__sk_context_menu_range",
     "KeyboardEvent",
-    js + "\nreturn { create: createContextMenu, select: selectMenuItem };",
+    js + "\nreturn { level: createMenuLevel, bind: bindSubmenuTrigger, select: selectMenuItem };",
   )(
     document,
     bridge,
@@ -82,13 +90,34 @@ function menuHost() {
         Object.assign(this, { key: init.key, code: init.code, shiftKey: init.shiftKey });
       }
     },
-  ) as { create: typeof createContextMenu; select: typeof selectMenuItem };
+  ) as { level: typeof createMenuLevel; bind: typeof bindSubmenuTrigger; select: typeof selectMenuItem };
+  const create = <T>(
+    appearance: () => SkMenuAppearance,
+    show: (open: boolean, context?: T, reason?: SkMenuCloseReason) => void,
+    debugAim: () => boolean = () => false,
+    placement: () => SkMenuPlacement | undefined = () => undefined,
+    aim: () => SkMenuAim | undefined = () => undefined,
+  ) => {
+    const level = api.level<T>({
+      appearance,
+      placement,
+      aim,
+      debugAim,
+      onopen: (context) => show(true, context),
+      onclose: (reason) => show(false, undefined, reason),
+    });
+    return {
+      ...level,
+      refreshAppearance: level.refresh,
+      openSubmenu: (trigger: Element, keyboard: boolean) => level.openSubmenu(trigger, { keyboard }),
+    };
+  };
   const key = (key: string) => {
     const event = Object.assign(new Event("keydown", { cancelable: true }), { key });
     document.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  return { ...api, bridge, active, item, opened, closed, styled, steps, key, document };
+  return { ...api, create, bridge, active, item, opened, closed, styled, steps, key, document };
 }
 
 test("saved points retain their owner and context, and material changes reach an open host", () => {
@@ -677,4 +706,479 @@ test("a close handler opening during a root reopen cannot leave an orphaned leve
     [2, false],
     [2, false],
   ]);
+});
+
+function eventLevels(h: ReturnType<typeof menuHost>) {
+  const events: string[] = [];
+  const level = (name: string, root?: Row) => {
+    const menu = h.level<string>({
+      onopen: (context) => events.push(`${name} open${context ? " " + context : ""}`),
+      onclose: (reason) => events.push(`${name} ${reason}`),
+    });
+    if (root) menu.attach(root as unknown as HTMLElement);
+    return menu;
+  };
+  return { events, level };
+}
+const el = (row: Row) => row as unknown as HTMLElement;
+
+test("a level without options opens, and shows its window once it is both open and attached", () => {
+  const h = menuHost();
+  const menu = h.level();
+  expect(menu.isOpen).toBe(false);
+  menu.open({ x: 1, y: 2 });
+  expect(menu.isOpen).toBe(true);
+  expect(h.opened).toEqual([]);
+  menu.attach(el(h.active));
+  expect(h.opened).toEqual([[2, 1, 1, 2, false, "acrylic", 0, false, false, "round", true, "wedge"]]);
+  menu.close();
+  menu.close();
+  expect(menu.isOpen).toBe(false);
+  expect(h.closed).toEqual([[2, false]]);
+  menu.attach(null);
+  menu.open({ x: 3, y: 4 });
+  expect(h.opened).toHaveLength(1);
+  menu.close();
+  expect(h.closed).toHaveLength(1);
+});
+
+test("a new root for an open level takes the place of the old one's window", () => {
+  const h = menuHost();
+  const menu = h.level();
+  menu.attach(el(h.active));
+  menu.open({ x: 1, y: 2 });
+  menu.attach(null);
+  menu.attach(el(new Row(4)));
+  expect(h.closed).toEqual([[2, false]]);
+  expect(h.opened.map(([root]) => root)).toEqual([2, 4]);
+  menu.close();
+  expect(h.closed).toEqual([
+    [2, false],
+    [4, false],
+  ]);
+});
+
+test("moving a level reports each close and open in order, with the context", () => {
+  const h = menuHost();
+  const { events, level } = eventLevels(h);
+  const top = level("top", h.active);
+  const sub = level("sub", new Row(4));
+  top.open({ x: 1, y: 1 }, "Notes");
+  sub.openSubmenu(el(h.item), { keyboard: true });
+  top.open({ x: 2, y: 2 }, "Draft");
+  expect(events).toEqual(["top open Notes", "sub open", "sub parent", "top reopen", "top open Draft"]);
+  expect([top.isOpen, sub.isOpen]).toEqual([true, false]);
+  top.close();
+});
+
+test("a submenu's keyboard flag decides whether its first row is active", () => {
+  const h = menuHost();
+  const root = new Row(4);
+  const first = new Row(5, root);
+  root.choices.push(first);
+  const top = h.level();
+  const sub = h.level();
+  top.attach(el(h.active));
+  top.open({ x: 1, y: 1 });
+  sub.openSubmenu(el(h.item), { keyboard: true });
+  sub.attach(el(root));
+  expect(first.hasAttribute("data-keyboard")).toBe(true);
+  expect(h.item.hasAttribute("data-active")).toBe(true);
+  sub.close();
+  sub.openSubmenu(el(h.item));
+  expect(sub.isOpen).toBe(true);
+  expect(first.hasAttribute("data-active")).toBe(false);
+  top.close();
+});
+
+test("opening a submenu outside an open level, where it is already open, or in itself does nothing", () => {
+  const h = menuHost();
+  const { events, level } = eventLevels(h);
+  const top = level("top", h.active);
+  const root = new Row(4);
+  const sub = level("sub", root);
+  sub.openSubmenu(el(h.item));
+  expect(sub.isOpen).toBe(false);
+  top.open({ x: 1, y: 1 });
+  sub.openSubmenu(el(new Row(9)));
+  sub.openSubmenu(el(h.item));
+  sub.openSubmenu(el(h.item), { keyboard: true });
+  sub.openSubmenu(el(new Row(5, root)));
+  top.openSubmenu(el(new Row(5, root)));
+  expect(events).toEqual(["top open", "sub open"]);
+  sub.openSubmenu(el(new Row(6, h.active)));
+  expect(events.slice(2)).toEqual(["sub replaced", "sub open"]);
+  top.close();
+  expect(events.slice(4)).toEqual(["sub parent", "top close"]);
+});
+
+test("a level closed from its own open callback shows no window and reports one close", () => {
+  const h = menuHost();
+  const reasons: string[] = [];
+  const menu = h.level({ onopen: () => menu.close(), onclose: (reason) => reasons.push(reason) });
+  menu.attach(el(h.active));
+  menu.open({ x: 1, y: 1 });
+  expect(menu.isOpen).toBe(false);
+  expect(reasons).toEqual(["close"]);
+  expect(h.opened).toEqual([]);
+});
+
+test("a throwing open callback still shows the level's window", () => {
+  const h = menuHost();
+  const failure = new Error("open callback");
+  const menu = h.level({
+    onopen: () => {
+      throw failure;
+    },
+  });
+  menu.attach(el(h.active));
+  expect(() => menu.open({ x: 1, y: 1 })).toThrow(failure);
+  expect(menu.isOpen).toBe(true);
+  expect(h.opened).toHaveLength(1);
+  menu.close();
+});
+
+test("close callbacks that close and refresh other levels leave every level one event", () => {
+  const h = menuHost();
+  const { events, level } = eventLevels(h);
+  const top = level("top", h.active);
+  const sub = h.level({
+    onclose(reason) {
+      events.push("sub " + reason);
+      top.close();
+      top.refresh();
+      sub.close();
+    },
+  });
+  sub.attach(el(new Row(4)));
+  top.open({ x: 1, y: 1 });
+  sub.openSubmenu(el(h.item));
+  top.close();
+  expect(events).toEqual(["top open", "sub parent", "top close"]);
+  top.open({ x: 1, y: 1 });
+  sub.openSubmenu(el(h.item));
+  sub.close();
+  expect(events.slice(3)).toEqual(["top open", "sub close", "top close"]);
+});
+
+test("a bound row opens its submenu by keyboard and by a resting hover until it is unbound", () => {
+  const h = menuHost();
+  const top = h.level();
+  const calls: boolean[] = [];
+  Object.assign(h.item, { isConnected: true, closest: () => h.active });
+  const target = Object.assign(new Row(7, h.active), {
+    closest: (q: string) => (q === '[role="menu"]' ? h.active : h.item),
+  });
+  let x = 0;
+  const hover = () => {
+    const event = new Event("mousemove");
+    Object.defineProperties(event, {
+      target: { value: target },
+      clientX: { value: ++x },
+      clientY: { value: 1 },
+      movementX: { value: 1 },
+    });
+    h.active.dispatchEvent(event);
+  };
+  const stale = h.bind(el(h.item), () => calls.push(false));
+  const unbind = h.bind(el(h.item), ({ keyboard }) => calls.push(keyboard));
+  stale();
+  jest.useFakeTimers();
+  try {
+    top.attach(el(h.active));
+    top.open({ x: 1, y: 1 });
+    expect(h.key("ArrowDown")).toBe(true);
+    expect(h.key("ArrowRight")).toBe(true);
+    expect(calls).toEqual([true]);
+    hover();
+    jest.advanceTimersByTime(160);
+    expect(calls).toEqual([true, false]);
+    hover();
+    unbind();
+    jest.advanceTimersByTime(160);
+    expect(h.key("ArrowRight")).toBe(false);
+    expect(calls).toEqual([true, false]);
+  } finally {
+    jest.useRealTimers();
+    top.close();
+  }
+});
+
+test("a close callback that closes the parent keeps the replacing submenu from opening", () => {
+  const h = menuHost();
+  const { events, level } = eventLevels(h);
+  const top = level("top", h.active);
+  const first = h.level({ onclose: () => top.close() });
+  const second = level("second", new Row(5));
+  first.attach(el(new Row(4)));
+  top.open({ x: 1, y: 1 });
+  first.openSubmenu(el(h.item));
+  second.openSubmenu(el(new Row(6, h.active)));
+  expect([top.isOpen, second.isOpen]).toEqual([false, false]);
+  expect(events).toEqual(["top open", "top close"]);
+  expect(h.key("Escape")).toBe(false);
+});
+
+test("a submenu does not open once a close callback took its trigger out of the parent", () => {
+  const h = menuHost();
+  const { events, level } = eventLevels(h);
+  const top = level("top", h.active);
+  const sibling = new Row(6, h.active);
+  const first = h.level({
+    onclose: () => {
+      sibling.closest = () => sibling;
+    },
+  });
+  const second = level("second", new Row(5));
+  first.attach(el(new Row(4)));
+  top.open({ x: 1, y: 1 });
+  first.openSubmenu(el(h.item));
+  second.openSubmenu(el(sibling));
+  expect([top.isOpen, second.isOpen]).toEqual([true, false]);
+  expect(events).toEqual(["top open"]);
+  top.close();
+});
+
+test("a hovered row is not asked for its submenu once the replaced one's close callback closed the menu", () => {
+  const h = menuHost();
+  const top = h.level();
+  const sub = h.level({ onclose: () => top.close() });
+  let asked = 0;
+  const sibling = new Row(6, h.active);
+  h.bind(el(sibling), () => asked++);
+  top.attach(el(h.active));
+  sub.attach(el(new Row(4)));
+  top.open({ x: 1, y: 1 });
+  sub.openSubmenu(el(h.item));
+  const target = Object.assign(new Row(7, h.active), {
+    closest: (query: string) => (query === '[role="menu"]' ? h.active : sibling),
+  });
+  const event = new Event("mousemove");
+  Object.defineProperties(event, {
+    target: { value: target },
+    clientX: { value: 1 },
+    clientY: { value: 1 },
+    movementX: { value: 1 },
+  });
+  h.active.dispatchEvent(event);
+  expect(top.isOpen).toBe(false);
+  expect(asked).toBe(0);
+});
+
+test("a row's own key handler that closes its level takes the key", () => {
+  const h = menuStack();
+  h.childItem.setAttribute("data-sk-menu-row", "");
+  h.inner.close();
+  expect(h.key("Home")).toBe(true);
+  h.childItem.addEventListener("menukeydown", () => h.child.close());
+  h.childItem.slider = new Row(9, h.childItem);
+  expect(h.key("ArrowLeft")).toBe(true);
+  expect(h.steps).toEqual([]);
+  expect(h.events.slice(1)).toEqual([["child", "close"]]);
+  h.top.close();
+});
+
+test("a root attached in the open callback, or attached again, opens one window; a move opens another", () => {
+  const h = menuHost();
+  const menu = h.level({ onopen: () => menu.attach(el(h.active)) });
+  menu.open({ x: 1, y: 1 });
+  expect(h.opened).toHaveLength(1);
+  h.key("ArrowDown");
+  menu.attach(null);
+  menu.attach(el(h.active));
+  expect(h.opened).toHaveLength(1);
+  expect(h.item.hasAttribute("data-active")).toBe(true);
+  menu.open({ x: 2, y: 2 });
+  expect(h.opened).toHaveLength(2);
+  menu.close();
+});
+
+test("a new root for an open parent closes its submenus first and starts without an active row", () => {
+  const h = menuHost();
+  const { events, level } = eventLevels(h);
+  const top = level("top", h.active);
+  const inner = level("inner", new Row(6));
+  const subRoot = new Row(4);
+  const sub = h.level({
+    onclose(reason) {
+      events.push("sub " + reason);
+      sub.openSubmenu(el(h.item));
+    },
+  });
+  sub.attach(el(subRoot));
+  top.open({ x: 1, y: 1 });
+  sub.openSubmenu(el(h.item));
+  inner.openSubmenu(el(new Row(5, subRoot)));
+  const next = new Row(7);
+  const row = new Row(8, next);
+  next.choices.push(row);
+  top.attach(null);
+  top.attach(el(next));
+  expect(events).toEqual(["top open", "inner open", "inner parent", "sub close"]);
+  expect([top.isOpen, sub.isOpen]).toEqual([true, false]);
+  expect(h.closed).toEqual([
+    [6, false],
+    [4, false],
+    [2, false],
+  ]);
+  expect(h.opened.at(-1)?.slice(0, 4)).toEqual([7, 1, 1, 1]);
+  expect(h.item.hasAttribute("data-active")).toBe(false);
+  expect(h.key("ArrowDown")).toBe(true);
+  expect(row.hasAttribute("data-active")).toBe(true);
+  top.close();
+});
+
+test("callbacks run by a root replacement can close, move, replace again or throw", () => {
+  const next = () => el(new Row(7));
+  const failure = new Error("close callback");
+  const cases: [string, (top: ReturnType<ReturnType<typeof menuHost>["level"]>) => void, unknown[], boolean][] = [
+    ["close", (top) => top.close(), [2, 4], false],
+    ["move", (top) => top.open({ x: 9, y: 9 }), [2, 4, 7, 7], true],
+    ["replace", (top) => top.attach(el(new Row(8))), [2, 4, 8], true],
+    [
+      "throw",
+      () => {
+        throw failure;
+      },
+      [2, 4, 7],
+      true,
+    ],
+  ];
+  for (const [name, act, opened, open] of cases) {
+    const h = menuHost();
+    const top = h.level();
+    const sub = h.level({ onclose: () => act(top) });
+    top.attach(el(h.active));
+    sub.attach(el(new Row(4)));
+    top.open({ x: 1, y: 1 });
+    sub.openSubmenu(el(h.item));
+    if (name === "throw") expect(() => top.attach(next())).toThrow(failure);
+    else top.attach(next());
+    expect(h.opened.map(([root]) => root)).toEqual(opened);
+    expect(top.isOpen).toBe(open);
+    top.close();
+    expect(new Set(h.closed.map(([root]) => root))).toEqual(new Set(opened));
+  }
+});
+
+test("a row rebound while the pointer rests on it still opens its submenu", () => {
+  const h = menuHost();
+  const top = h.level();
+  const calls: string[] = [];
+  Object.assign(h.item, { isConnected: true, closest: () => h.active });
+  const target = Object.assign(new Row(7, h.active), {
+    closest: (query: string) => (query === '[role="menu"]' ? h.active : h.item),
+  });
+  const event = new Event("mousemove");
+  Object.defineProperties(event, {
+    target: { value: target },
+    clientX: { value: 1 },
+    clientY: { value: 1 },
+    movementX: { value: 1 },
+  });
+  const unbind = h.bind(el(h.item), () => calls.push("first"));
+  jest.useFakeTimers();
+  try {
+    top.attach(el(h.active));
+    top.open({ x: 1, y: 1 });
+    h.active.dispatchEvent(event);
+    jest.advanceTimersByTime(80);
+    unbind();
+    h.bind(el(h.item), () => calls.push("second"));
+    jest.advanceTimersByTime(80);
+    expect(calls).toEqual(["second"]);
+  } finally {
+    jest.useRealTimers();
+    top.close();
+  }
+});
+
+test("a root attached to a level that is already closing leaves its parent open", () => {
+  const h = menuHost();
+  const { events, level } = eventLevels(h);
+  const top = level("top", h.active);
+  const subRoot = new Row(4);
+  const sub = level("sub", subRoot);
+  const inner = h.level({ onclose: () => sub.attach(el(new Row(7))) });
+  inner.attach(el(new Row(6)));
+  top.open({ x: 1, y: 1 });
+  sub.openSubmenu(el(h.item));
+  inner.openSubmenu(el(new Row(5, subRoot)));
+  sub.close();
+  expect(events).toEqual(["top open", "sub open", "sub close"]);
+  expect(top.isOpen).toBe(true);
+  expect(h.opened.map(([root]) => root)).toEqual([2, 4, 6]);
+  top.close();
+});
+
+/** An open level whose root is about to be replaced; `act` runs as its submenu closes for that. */
+function replacement(act: (top: ReturnType<ReturnType<typeof menuHost>["level"]>, row: Row) => void) {
+  const h = menuHost();
+  const { events, level } = eventLevels(h);
+  const top = level("top", h.active);
+  const next = new Row(7);
+  const row = new Row(8, next);
+  const sub = h.level({
+    onclose(reason) {
+      events.push("sub " + reason);
+      if (reason === "close") act(top, row);
+    },
+  });
+  sub.attach(el(new Row(4)));
+  top.open({ x: 1, y: 1 });
+  sub.openSubmenu(el(h.item));
+  return { ...h, events, level, top, next, row };
+}
+
+test("a submenu opened by a root replacement's close callback hangs from the new window", () => {
+  let other: ReturnType<ReturnType<typeof menuHost>["level"]> | undefined;
+  const h = replacement((_top, row) => other?.openSubmenu(el(row)));
+  other = h.level("other", new Row(9));
+  h.top.attach(el(h.next));
+  expect(h.opened.map((args) => [args[0], args[6]])).toEqual([
+    [2, 0],
+    [4, 2],
+    [7, 0],
+    [9, 7],
+  ]);
+  expect(h.events).toEqual(["top open", "sub close", "other open"]);
+  h.top.close();
+  expect(h.events.slice(3)).toEqual(["other parent", "top close"]);
+});
+
+test("a level detached during its root replacement stays open and shows the next root", () => {
+  for (const next of [7, 2, 11]) {
+    const h = replacement((top) => top.attach(null));
+    h.top.attach(el(h.next));
+    expect(h.top.isOpen).toBe(true);
+    expect(h.closed.at(-1)).toEqual([2, false]);
+    expect(h.opened).toHaveLength(2);
+    h.top.attach(el(next === 2 ? h.active : next === 7 ? h.next : new Row(next)));
+    expect(h.opened.map(([root]) => root)).toEqual([2, 4, next]);
+    h.top.close();
+    expect(h.closed.at(-1)).toEqual([next, false]);
+    expect(h.events).toEqual(["top open", "sub close", "top close"]);
+  }
+});
+
+test("a root replacement's close callback can attach another root or the old one, close and move the level", () => {
+  const another = new Row(11);
+  const cases: [Parameters<typeof replacement>[0], unknown[], unknown[], string[]][] = [
+    [(top) => top.attach(el(another)), [2, 4, 11], [4, 2], []],
+    [(top) => top.close(), [2, 4], [4, 2], ["top close"]],
+    [(top) => top.open({ x: 9, y: 9 }), [2, 4, 7, 7], [4, 2, 7], ["top reopen", "top open"]],
+  ];
+  for (const [act, opened, closed, events] of cases) {
+    const h = replacement(act);
+    h.top.attach(el(h.next));
+    expect(h.opened.map(([root]) => root)).toEqual(opened);
+    expect(h.closed.map(([root]) => root)).toEqual(closed);
+    expect(h.events).toEqual(["top open", "sub close", ...events]);
+    h.top.close();
+  }
+  const h: ReturnType<typeof replacement> = replacement((top) => top.attach(el(h.active)));
+  h.top.attach(el(h.next));
+  expect(h.opened.map(([root]) => root)).toEqual([2, 4, 2]);
+  expect(h.closed.map(([root]) => root)).toEqual([4, 2]);
+  h.top.close();
 });

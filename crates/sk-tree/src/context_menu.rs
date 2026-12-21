@@ -488,6 +488,38 @@ pub fn minimize_owner(window: &Window, cx: &mut App) {
     });
 }
 
+/// The menus `window` draws. A submenu belongs to its parent's popup, and waits for one that has not
+/// drawn yet; without native popups it is drawn where its parent is.
+fn drawn_in(
+    menus: &mut [Menu],
+    window: WinKey,
+    native: bool,
+    window_of: impl Fn(u32) -> WinKey,
+    root_of: impl Fn(WinKey) -> u32,
+) -> Vec<Menu> {
+    let mut drawn = Vec::new();
+    for i in 0..menus.len() {
+        let mut menu = menus[i];
+        if menu.parent != 0 {
+            if menu.owner != window && window_of(menu.anchor) == window {
+                menu.owner = window;
+            }
+            let parent = menus.iter().find(|m| m.root == menu.parent);
+            if let Some(parent) = parent.filter(|_| root_of(menu.owner) != menu.parent) {
+                if native {
+                    continue;
+                }
+                menu.owner = parent.owner;
+            }
+            menus[i].owner = menu.owner;
+        }
+        if menu.owner == window {
+            drawn.push(menu);
+        }
+    }
+    drawn
+}
+
 pub(crate) fn layer<V: 'static>(
     tree: &crate::tree::Tree,
     window: &mut Window,
@@ -502,13 +534,14 @@ pub(crate) fn layer<V: 'static>(
     ),
 ) -> Vec<AnyElement> {
     let owner = windows::key(window);
-    let menus: Vec<_> = MENUS.with(|menus| {
-        menus
-            .borrow()
-            .iter()
-            .filter(|m| m.owner == owner)
-            .copied()
-            .collect()
+    let menus = MENUS.with_borrow_mut(|menus| {
+        drawn_in(
+            menus,
+            owner,
+            popup::native(),
+            |node| windows::window_of_node_in(tree, node),
+            windows::root_of,
+        )
     });
     menus
         .into_iter()
@@ -552,6 +585,82 @@ mod tests {
                 rt.ctx().eval("delete globalThis.menuCloses; delete globalThis.__sk_context_menu_dismiss;").unwrap();
             });
         });
+    }
+
+    /// Menus 10, 20 and 30, each opened from a row of the one before (11, 21) before any popup drew.
+    fn stack(top: WinKey, rest: WinKey) -> [Menu; 3] {
+        let mut menus = [(10, 1, 0), (20, 11, 10), (30, 21, 20)]
+            .map(|(root, anchor, parent)| Menu::beside_for_test(root, anchor, parent));
+        menus[0].placement = Placement::Below;
+        menus[0].owner = top;
+        menus[1].owner = rest;
+        menus[2].owner = rest;
+        menus
+    }
+
+    /// The menus `window` draws once menu `n` of the stack is painted in window `popups[n]`, with the
+    /// markup of the others in `document`.
+    fn draws(
+        menus: &mut [Menu; 3],
+        window: WinKey,
+        native: bool,
+        document: WinKey,
+        popups: &[WinKey],
+    ) -> Vec<u32> {
+        let popup = |row: u32| popups.get(((row - 1) / 10).wrapping_sub(1) as usize);
+        drawn_in(
+            menus,
+            window,
+            native,
+            |row| popup(row).copied().unwrap_or(document),
+            |window| {
+                let at = popups.iter().position(|&p| p == window);
+                at.map_or(1, |i| (i as u32 + 1) * 10)
+            },
+        )
+        .iter()
+        .map(|m| m.root)
+        .collect()
+    }
+
+    const MAIN: WinKey = 1;
+    const POPOUT: WinKey = 2;
+    const POPUPS: [WinKey; 2] = [3, 4];
+
+    #[test]
+    fn levels_opened_before_the_first_frame_each_wait_for_their_parents_popup() {
+        let mut menus = stack(MAIN, MAIN);
+        assert_eq!(draws(&mut menus, MAIN, true, MAIN, &[]), [10]);
+        assert_eq!(draws(&mut menus, POPUPS[0], true, MAIN, &POPUPS[..1]), [20]);
+        assert_eq!(draws(&mut menus, MAIN, true, MAIN, &POPUPS[..1]), [10]);
+        assert_eq!(draws(&mut menus, POPUPS[1], true, MAIN, &POPUPS), [30]);
+        assert_eq!(draws(&mut menus, POPUPS[0], true, MAIN, &POPUPS), [20]);
+        assert_eq!(menus.map(|m| m.owner), [MAIN, POPUPS[0], POPUPS[1]]);
+    }
+
+    #[test]
+    fn a_submenu_waits_when_its_menu_opened_from_another_window_than_its_markup() {
+        let mut menus = stack(POPOUT, MAIN);
+        assert_eq!(draws(&mut menus, MAIN, true, MAIN, &[]), [0; 0]);
+        assert_eq!(draws(&mut menus, POPOUT, true, MAIN, &[]), [10]);
+        assert_eq!(draws(&mut menus, POPUPS[0], true, MAIN, &POPUPS[..1]), [20]);
+        assert_eq!(draws(&mut menus, MAIN, true, MAIN, &POPUPS[..1]), [0; 0]);
+    }
+
+    #[test]
+    fn a_failed_popup_leaves_no_submenu_waiting() {
+        let mut menus = stack(POPOUT, MAIN);
+        assert_eq!(draws(&mut menus, POPOUT, true, MAIN, &[]), [10]);
+        assert_eq!(draws(&mut menus, POPOUT, false, MAIN, &[]), [10, 20, 30]);
+        assert_eq!(draws(&mut menus, MAIN, false, MAIN, &[]), [0; 0]);
+
+        let mut menus = stack(MAIN, MAIN);
+        draws(&mut menus, POPUPS[0], true, MAIN, &POPUPS[..1]);
+        assert_eq!(
+            draws(&mut menus, POPUPS[0], false, MAIN, &POPUPS[..1]),
+            [20, 30]
+        );
+        assert_eq!(draws(&mut menus, MAIN, false, MAIN, &POPUPS[..1]), [10]);
     }
 
     const ROOT: u32 = 900;

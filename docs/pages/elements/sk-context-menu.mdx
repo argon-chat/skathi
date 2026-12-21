@@ -44,18 +44,18 @@ Style the menu through these classes. Rows with `role="menuitemcheckbox"` or `ro
 
 ## Props, events and exposed values
 
-| Component         | Props                                                                                                     | Events                                |
-| ----------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| `SkContextMenu`   | `backdrop`, `corner`, `shadow`, `placement` (`"below"` or `"above"` an element anchor), `aim`, `debugAim` | `close(reason)` (`onclose`)           |
-| `SkMenuItem`      | `disabled`                                                                                                | `select` (`onselect`), with the click |
-| `SkSubmenu`       | `label` (required), `disabled`, `backdrop`, `corner`, `shadow`                                            | `close(reason)` (`onclose`)           |
-| `SkMenuSeparator` |                                                                                                           |                                       |
+| Component         | Props                                                                                                     | Events                                         |
+| ----------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `SkContextMenu`   | `backdrop`, `corner`, `shadow`, `placement` (`"below"` or `"above"` an element anchor), `aim`, `debugAim` | `close(reason)` (`onclose`)                    |
+| `SkMenuItem`      | `disabled`                                                                                                | `select` (`onselect`), with the click          |
+| `SkSubmenu`       | `label` (required), `disabled`, `backdrop`, `corner`, `shadow`                                            | `open` (`onopen`), `close(reason)` (`onclose`) |
+| `SkMenuSeparator` |                                                                                                           |                                                |
 
 `backdrop` is `"acrylic"` (the default), `"mica"`, `"mica-alt"`, `"transparent"` or `"none"`; `corner` is `"system"`, `"none"`, `"small"` or `"round"` (the default). They apply live, and a submenu inherits each one it does not set.
 
 `aim` decides whether a row crossed on the way to an open submenu takes over: `"wedge"` (the default), `"motion"` or `"none"`, as described in [Menus past the window's edge](/guides/pop-out-windows/#menus-past-the-windows-edge). It is read when a menu opens, and submenus inherit it.
 
-The ref exposes `open(anchor, context?)` and `close()`. Selecting an enabled item runs its `select` handler and closes the whole menu; Escape at the top level, a press outside it, or `close()` dismisses it.
+The ref of an `SkContextMenu` exposes `open(anchor, context?)` and `close()`. The ref of an `SkSubmenu` exposes `open({ keyboard })`, which opens it beside its row while the menu around it is open, with its first row active if `keyboard` is true, and `close()`, which closes it and leaves the menu around it open. Selecting an enabled item runs its `select` handler and closes the whole menu; Escape at the top level, a press outside it, or `close()` dismisses it.
 
 `close` in Vue and `onclose` in Svelte receive the exported `SkMenuCloseReason`:
 
@@ -88,6 +88,38 @@ Each removed level emits once, innermost first. The initiating level receives th
 | Menu key, Shift+F10                     | open from `contextmenu`, at the focused element |
 
 The owner window keeps the keyboard focus and receives the keys the menu leaves unhandled.
+
+## Build a menu from levels
+
+`SkContextMenu` and `SkSubmenu` are the recommended way to build a menu. When their rows or panels cannot express yours, such as a submenu trigger of your own, a panel with sliders or attributes on a submenu's root, use the layer they are built on. A menu level is one native popup with the placement, aim and keyboard handling described above and no markup: you render its root when it opens and remove it when it closes.
+
+<Sample src="pop-out-windows/MenuLevel" />
+
+`createMenuLevel(options)` returns a level. All its options are optional:
+
+| Option       | What it does                                                                                                                               |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `appearance` | Returns the `backdrop`, `corner` and `shadow`. It is read when the level opens and on `refresh()`; a submenu inherits what it leaves unset |
+| `placement`  | Returns `"below"` or `"above"`, for a level opened at an element                                                                           |
+| `aim`        | Returns the `aim` of the top level, read when it opens; submenus inherit it                                                                |
+| `debugAim`   | Returns whether the top level draws the aim overlay, read when it opens; submenus inherit it                                               |
+| `onopen`     | The level opened. It receives the `context` given to `open`                                                                                |
+| `onclose`    | The level closed, whoever closed it. It receives the reason from the table above, once per close, for the innermost level first            |
+
+| Member                                | What it does                                                                                                                                                                                                                |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `open(anchor, context?)`              | Opens the level as the top level, with the anchors `SkContextMenu` takes. Any open menu closes first, so moving a level calls its `onclose("reopen")` and then its `onopen`                                                 |
+| `openSubmenu(trigger, { keyboard }?)` | Opens the level beside `trigger`, a row of an open level, and closes that level's other submenu. It does nothing outside an open level or if the level is already open there                                                |
+| `close()`                             | Closes the level and its submenus                                                                                                                                                                                           |
+| `isOpen`                              | Whether the level is open                                                                                                                                                                                                   |
+| `attach(root)`                        | Names the element painted as this level; pass `null` once it is removed. The popup appears when the level is open and has a root, in either order. Another root while it is open replaces the popup and closes its submenus |
+| `refresh()`                           | Applies the current `appearance()` to the open level and its submenus                                                                                                                                                       |
+
+`bindSubmenuTrigger(row, open)` calls `open({ keyboard })` when the pointer rests on the row, or on Right, Enter or Space while the row is active. It returns a function that unbinds the row. Handle the row's click yourself. `selectMenuItem(event, disabled, select)` in a row's click handler runs `select` and closes the whole menu, as `SkMenuItem` does; a row that calls `level.close()` closes only that level.
+
+The root needs `role="menu"`, and its rows `role="menuitem"`, `"menuitemcheckbox"`, `"menuitemradio"` or `data-sk-menu-row`. The active row has the `data-active` attribute, and `data-keyboard` too when the keyboard reached it. Call `preventDefault()` on the root's `mousedown` to leave focus where it was. Close the top level when the component that owns it unmounts.
+
+`open` and `openSubmenu` called from an `onopen` or `onclose` handler run once the change in progress is complete. To open a menu with a submenu already out, call `open`, wait until the trigger row is rendered (Vue's `nextTick()`, Svelte's `tick()`), then call `openSubmenu`.
 
 ## See also
 

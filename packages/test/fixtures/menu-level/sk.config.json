@@ -1,0 +1,10 @@
+{
+  "name": "sk-test-menu-level",
+  "window": {
+    "title": "Menu level",
+    "width": 300,
+    "height": 140,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

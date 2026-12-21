@@ -26,6 +26,43 @@ export interface SkContextMenuHandle<T = unknown> {
   close(): void;
 }
 
+export interface SkSubmenuHandle {
+  open(options?: { keyboard?: boolean }): void;
+  close(): void;
+}
+
+export interface SkMenuLevelOptions<T = unknown> {
+  /** Read when the level opens and on `refresh()`; a submenu inherits what it leaves unset. */
+  appearance?: () => SkMenuAppearance;
+  /** For a level opened at an element. */
+  placement?: () => SkMenuPlacement | undefined;
+  /** Read when the top level opens; submenus inherit it. */
+  aim?: () => SkMenuAim | undefined;
+  /** Read when the top level opens; submenus inherit it. */
+  debugAim?: () => boolean;
+  /** The level opened, with the context given to `open()`. Render its root here. */
+  onopen?: (context: T | undefined) => void;
+  /** The level closed, whoever closed it. Called once per close, for the innermost level first. */
+  onclose?: (reason: SkMenuCloseReason) => void;
+}
+
+/** One popup level of a menu, without markup. Call `close()` when its owner unmounts. */
+export interface SkMenuLevel<T = unknown> {
+  /** Opens as the top level, closing any open menu. Called from `onopen` or `onclose`, it waits for that change to end. */
+  open(anchor: SkMenuAnchor, context?: T): void;
+  /**
+   * Opens as the submenu beside `trigger`, a row of an open level, in place of that level's other submenu.
+   * `keyboard` makes its first row active. Does nothing outside an open level or when already open there.
+   */
+  openSubmenu(trigger: Element, options?: { keyboard?: boolean }): void;
+  close(): void;
+  readonly isOpen: boolean;
+  /** The `role="menu"` element painted as this level, before or after it opens; null once it is removed. */
+  attach(root: HTMLElement | null): void;
+  /** Applies the current `appearance()` to the open level and its submenus. */
+  refresh(): void;
+}
+
 type Point = { x: number; y: number };
 type Location = { anchor: MirrorElement; point?: Point };
 const enum PointerAt {
@@ -75,7 +112,7 @@ function updateMenus(update: () => void) {
   if (errors.length === 1) throw errors[0];
   if (errors.length) throw new AggregateError(errors, "Menu callbacks failed");
 }
-const submenus = new WeakMap<MirrorElement, (keyboard: boolean) => void>();
+const submenus = new WeakMap<MirrorElement, (options: { keyboard: boolean }) => void>();
 const itemSelector = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
 const rowSelector = itemSelector + ", [data-sk-menu-row]";
 let pendingHover: { level: Level; item: MirrorElement; timer: ReturnType<typeof setTimeout> } | undefined;
@@ -225,7 +262,7 @@ function hover(level: Level, target: MirrorElement | null, settle: boolean) {
   setActive(level, enabled ? item : null);
   if (child) {
     closeFrom(i + 1, "replaced", !!open);
-    open?.(false);
+    if (levels.includes(level) && level.active === item) submenus.get(item)?.({ keyboard: false });
   } else if (!open) {
     cancelHover(level);
   } else if (pendingHover?.item !== item) {
@@ -235,7 +272,7 @@ function hover(level: Level, target: MirrorElement | null, settle: boolean) {
       item,
       timer: setTimeout(() => {
         pendingHover = undefined;
-        if (level.active === item && item.isConnected) open(false);
+        if (level.active === item && item.isConnected) submenus.get(item)?.({ keyboard: false });
       }, 160),
     };
   }
@@ -272,15 +309,16 @@ function keydown(event: Event) {
   ) {
     // The owner retains native focus. Give the highlighted control its own cancelable key event.
     const row = level.active;
-    let handled = !row.dispatchEvent(
-      new KeyboardEvent("menukeydown", {
-        key: e.key,
-        code: e.code,
-        shiftKey: e.shiftKey,
-        repeat: e.repeat,
-        cancelable: true,
-      }),
-    );
+    let handled =
+      !row.dispatchEvent(
+        new KeyboardEvent("menukeydown", {
+          key: e.key,
+          code: e.code,
+          shiftKey: e.shiftKey,
+          repeat: e.repeat,
+          cancelable: true,
+        }),
+      ) || !levels.includes(level);
     if (!handled && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       const selector = 'input[type="range"]';
       const slider = row.matches(selector) ? row : row.querySelector(selector);
@@ -316,7 +354,7 @@ function keydown(event: Event) {
     case "ArrowRight": {
       const open = level.active && submenus.get(level.active);
       if (!open) return;
-      open(true);
+      open({ keyboard: true });
       break;
     }
     case "Enter":
@@ -324,7 +362,7 @@ function keydown(event: Event) {
       if (index < 0 || !level.active) return;
       if (level.active.hasAttribute("data-sk-menu-row") && !level.active.matches(itemSelector)) return;
       const submenu = submenus.get(level.active);
-      if (submenu) submenu(true);
+      if (submenu) submenu({ keyboard: true });
       else level.active.click();
       break;
     }
@@ -374,18 +412,43 @@ function resolveStyle(props: SkMenuAppearance, parent?: Level): Appearance {
   };
 }
 
-export function createContextMenu<T>(
-  appearance: () => SkMenuAppearance,
-  show: (open: boolean, context?: T, reason?: SkMenuCloseReason) => void,
-  debugAim?: () => boolean,
-  placement?: () => SkMenuPlacement | undefined,
-  aim?: () => SkMenuAim | undefined,
-) {
+/** The level `SkContextMenu` and `SkSubmenu` are built on, for menus whose rows or panels they cannot express. */
+export function createMenuLevel<T = unknown>(options: SkMenuLevelOptions<T> = {}): SkMenuLevel<T> {
+  const appearance = () => options.appearance?.() ?? {};
   let root: MirrorElement | null = null;
   let level: Level | null = null;
 
   function present() {
-    if (!root || !level) return;
+    if (!root || !level || !levels.includes(level)) return;
+    if (!level.nativeId) return show(root, level);
+    if (level.root === root) return;
+    const shown = level;
+    const next = root;
+    const { nativeId } = shown;
+    setActive(shown, null);
+    shown.pointer = shown.over = null;
+    shown.root = next;
+    // One update: a submenu that a callback opens waits for the new window.
+    updateMenus(() => {
+      try {
+        // Their triggers and their windows' owner go with the old root.
+        closeFrom(levels.indexOf(shown) + 1, "close");
+      } finally {
+        replaceWindow(shown, next, nativeId);
+      }
+    });
+  }
+
+  function replaceWindow(shown: Level, next: MirrorElement, nativeId: number) {
+    // A close callback may have closed the level or attached another root.
+    if (level !== shown || shown.root !== next || shown.nativeId !== nativeId) return;
+    __sk_context_menu_close(nativeId, false);
+    if (root) return show(root, shown);
+    shown.root = null;
+    shown.nativeId = 0;
+  }
+
+  function show(root: MirrorElement, level: Level) {
     level.root = root;
     level.nativeId = root.__skId;
     const { anchor, point } = level.at;
@@ -398,7 +461,7 @@ export function createContextMenu<T>(
       level.style.backdrop,
       level.parent?.nativeId ?? 0,
       level.debugAim,
-      placement?.() === "above",
+      options.placement?.() === "above",
       level.style.corner,
       level.style.shadow,
       level.aim,
@@ -419,8 +482,15 @@ export function createContextMenu<T>(
   }
 
   function startNow(at: Location, context: T | undefined, parent: Level | undefined, keyboard: boolean) {
-    if (parent && !levels.includes(parent)) return;
+    // Callbacks run before a queued open and while other levels close: they may take the parent or its trigger away.
+    const orphaned = () => parent && (!levels.includes(parent) || levelFor(at.anchor) !== parent);
+    if (orphaned()) return;
+    if (parent && level) {
+      const own = levels.indexOf(level);
+      if (own >= 0 && (own <= levels.indexOf(parent) || level.at.anchor === at.anchor)) return;
+    }
     closeFrom(parent ? levels.indexOf(parent) + 1 : 0, parent ? "replaced" : "reopen", !!parent);
+    if (orphaned()) return;
     if (!levels.length) listen(true);
     if (parent) setActive(parent, at.anchor, keyboard);
     level = {
@@ -431,26 +501,30 @@ export function createContextMenu<T>(
       pointer: null,
       over: null,
       parent,
-      debugAim: parent?.debugAim ?? debugAim?.() ?? false,
-      aim: parent?.aim ?? aim?.() ?? "wedge",
+      debugAim: parent?.debugAim ?? options.debugAim?.() ?? false,
+      aim: parent?.aim ?? options.aim?.() ?? "wedge",
       keyboard,
       style: resolveStyle(appearance(), parent),
       appearance,
       hide(reason) {
         level = null;
-        show(false, undefined, reason);
+        options.onclose?.(reason);
       },
     };
     levels.push(level);
-    show(true, context);
-    present();
+    try {
+      options.onopen?.(context);
+    } finally {
+      present();
+    }
   }
 
   return {
-    refreshAppearance() {
+    refresh() {
       const props = appearance();
-      if (!level) return;
-      for (const entry of levels.slice(levels.indexOf(level))) {
+      const own = level ? levels.indexOf(level) : -1;
+      if (own < 0) return;
+      for (const entry of levels.slice(own)) {
         const style = resolveStyle(entry === level ? props : entry.appearance(), entry.parent);
         const previous = entry.style;
         entry.style = style;
@@ -462,18 +536,20 @@ export function createContextMenu<T>(
         }
       }
     },
-    open(from: SkMenuAnchor, context?: T) {
+    get isOpen() {
+      return level !== null;
+    },
+    open(from, context) {
       const at = location(from);
       if (at) start(at, context, undefined, !at.point);
     },
-    openSubmenu(trigger: Element, keyboard: boolean) {
+    openSubmenu(trigger, { keyboard = false } = {}) {
       const anchor = element(trigger);
       const parent = levelFor(anchor);
-      if (anchor && parent && !levels.some((entry) => entry.at.anchor === anchor))
-        start({ anchor }, undefined, parent, keyboard);
+      if (anchor && parent) start({ anchor }, undefined, parent, keyboard);
     },
     close,
-    attach(node: HTMLElement | null) {
+    attach(node) {
       const el = element(node);
       if (el === root) return;
       root?.removeEventListener("mouseover", highlight);
@@ -490,14 +566,19 @@ export function createContextMenu<T>(
   };
 }
 
-export function bindSubmenu(el: HTMLElement, open: (keyboard: boolean) => void): () => void {
-  const trigger = element(el);
+/**
+ * Makes `row` a submenu trigger: a resting hover, Right, Enter and Space call `open`. A click is the row's own to handle.
+ * Returns the unbinding.
+ */
+export function bindSubmenuTrigger(row: HTMLElement, open: (options: { keyboard: boolean }) => void): () => void {
+  const trigger = element(row);
   if (trigger) submenus.set(trigger, open);
   return () => {
-    if (trigger) submenus.delete(trigger);
+    if (trigger && submenus.get(trigger) === open) submenus.delete(trigger);
   };
 }
 
+/** For a row's click handler: runs `select` and closes the whole menu, unless `disabled`. */
 export function selectMenuItem(e: MouseEvent, disabled: boolean, select: () => void) {
   if (disabled) return;
   const item = element(e.currentTarget);
@@ -509,9 +590,6 @@ export function selectMenuItem(e: MouseEvent, disabled: boolean, select: () => v
     if (levels[0] === current) closeFrom(0, "select");
   }
 }
-
-/** @internal Both renderers share one stack of native menu windows per JS realm. */
-export const contextMenuRenderer = { createContextMenu, bindSubmenu, selectMenuItem };
 
 function dismiss(root: number, reason: SkMenuCloseReason = "outside") {
   closeFrom(

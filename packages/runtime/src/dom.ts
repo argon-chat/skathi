@@ -61,7 +61,7 @@ export function mountDocument(render: (root: MirrorElement) => () => void): Mirr
 
 // `<SkWindow>`'s host side; the components are `@skathi-native/runtime`'s (Vue) and `@skathi-native/runtime/svelte`'s.
 export { SK_WINDOW_CREATION_TIME_PROPS, createSkWindowPopout, registerWindowRoot } from "./skwindow";
-export { contextMenuRenderer } from "./context-menu";
+export { bindSubmenuTrigger, createMenuLevel, selectMenuItem } from "./context-menu";
 export { kbdPresentation } from "./kbd";
 export { defineKeymap } from "./keymap";
 export type {
@@ -89,6 +89,9 @@ export type {
 } from "./kbd";
 export type {
   SkContextMenuHandle,
+  SkSubmenuHandle,
+  SkMenuLevel,
+  SkMenuLevelOptions,
   SkMenuAnchor,
   SkMenuAim,
   SkMenuCloseReason,

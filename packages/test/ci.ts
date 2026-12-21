@@ -46,6 +46,7 @@ const SERIAL = new Set([
   "event-order",
   "fullscreen",
   "lightbox",
+  "menu-level",
   "orphan",
   "overlay",
   "popout-menu",
