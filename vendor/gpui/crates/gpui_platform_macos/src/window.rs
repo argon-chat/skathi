@@ -1101,8 +1101,10 @@ impl MacWindowState {
         };
         match event {
             PlatformInput::Scroll(scroll) => {
-                scroll.touch_phase == gpui::TouchPhase::Started
-                    || scroll.modifiers != held.modifiers
+                matches!(
+                    scroll.touch_phase,
+                    gpui::TouchPhase::Started | gpui::TouchPhase::Cancelled
+                ) || scroll.modifiers != held.modifiers
                     || !matches!(scroll.delta, gpui::ScrollDelta::Pixels(_))
             }
             PlatformInput::MouseMove(moved) if moved.modifiers == held.modifiers => {
@@ -1115,13 +1117,17 @@ impl MacWindowState {
     }
 
     /// vue-native: keeps a precise scroll event's movement for the next frame ([`scroll_resample`]);
-    /// returns whether the event is taken. One that begins or ends the fingers' part goes on at
-    /// once, and so does every event of a window that draws no frames.
+    /// returns whether the event is taken. One that begins, ends or cancels the fingers' part goes on
+    /// at once, and so does every event of a window that draws no frames.
     fn hold_scroll(&mut self, event: &mut gpui::ScrollEvent, native_event: *mut AnyObject) -> bool {
         let gpui::ScrollDelta::Pixels(delta) = event.delta else {
             return false;
         };
-        if event.touch_phase == gpui::TouchPhase::Started || !self.draws() {
+        if matches!(
+            event.touch_phase,
+            gpui::TouchPhase::Started | gpui::TouchPhase::Cancelled
+        ) || !self.draws()
+        {
             self.scroll_resampler.reset();
             return false;
         }

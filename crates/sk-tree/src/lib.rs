@@ -91,6 +91,7 @@ mod view_transition;
 mod view_transition_js;
 mod virtual_keyboard;
 mod waapi;
+mod wheel_latch;
 pub mod windows;
 mod zoom;
 

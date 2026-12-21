@@ -66,6 +66,7 @@ pub struct WindowState {
     pub lanes: HashMap<u32, gpui::GridLaneTracks>,
 
     pub pending_mouse_move: Option<PendingMouseMove>,
+    pub(crate) wheel_latch: Option<crate::wheel_latch::Latch>,
     pub(crate) passive_wheels: std::collections::VecDeque<(u32, gpui::ScrollEvent)>,
     /// The moves since the last delivered `mousemove`: its `movementX`/`movementY`.
     pub mouse_movement: gpui::Point<gpui::Pixels>,

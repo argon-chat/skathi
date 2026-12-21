@@ -571,6 +571,14 @@ pub(crate) fn glide_target(id: u32) -> Option<Point<Pixels>> {
     GLIDES.with(|g| g.borrow().get(&id).map(|glide| glide.to))
 }
 
+/// Whether `id` is a scroll box with more content than room.
+pub(crate) fn scrollable(id: u32, cx: &App) -> bool {
+    ScrollBox::of(id).is_some_and(|b| {
+        let (_, max) = b.range(cx);
+        max.x > px(0.) || max.y > px(0.)
+    })
+}
+
 pub(crate) fn wheel_gliding(id: u32) -> bool {
     GLIDES.with_borrow(|g| {
         g.get(&id)

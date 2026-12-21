@@ -947,6 +947,7 @@ fn run(
             a.dx,
             a.dy,
             a.lines.unwrap_or(false),
+            a.phase.as_deref(),
             gpui::Modifiers {
                 control: a.ctrl.unwrap_or(false),
                 shift: a.shift.unwrap_or(false),
@@ -2694,8 +2695,20 @@ fn cmd_wheel(
     dx: Option<f64>,
     dy: Option<f64>,
     lines: bool,
+    phase: Option<&str>,
     modifiers: gpui::Modifiers,
 ) -> String {
+    let touch_phase = match phase.unwrap_or("move") {
+        "start" => gpui::TouchPhase::Started,
+        "move" => gpui::TouchPhase::Moved,
+        "end" => gpui::TouchPhase::Ended,
+        "cancel" => gpui::TouchPhase::Cancelled,
+        phase => {
+            return err(format!(
+                "unknown wheel phase `{phase}` — start | move | end | cancel"
+            ))
+        }
+    };
     let (point, node) = match (selector, x, y) {
         (Some(sel), _, _) => match resolve_one(sel, index) {
             Err(e) => return err(e),
@@ -2714,7 +2727,7 @@ fn cmd_wheel(
         }
     };
     let (dx, dy) = (dx.unwrap_or(0.0) as f32, dy.unwrap_or(0.0) as f32);
-    if dx == 0.0 && dy == 0.0 {
+    if dx == 0.0 && dy == 0.0 && touch_phase == gpui::TouchPhase::Moved {
         return err("wheel needs a `dx` or a `dy` (DOM signs: dy > 0 scrolls down)");
     }
     let position = gpui::Point::new(gpui::px(point.0), gpui::px(point.1));
@@ -2738,7 +2751,7 @@ fn cmd_wheel(
                     gpui::ScrollDelta::Pixels(gpui::Point::new(gpui::px(-dx), gpui::px(-dy)))
                 },
                 modifiers,
-                touch_phase: gpui::TouchPhase::Moved,
+                touch_phase,
                 // A wheel as `gpui_platform_windows` reports one, not a touch pan (which goes through the gesture recognizer).
                 source: gpui::ScrollSource::Pointer,
                 direction_inverted_from_device: None,

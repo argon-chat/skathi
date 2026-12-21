@@ -353,6 +353,7 @@ commands! {
         dy: f64 => "dy", "vertical delta, DOM signs: positive scrolls DOWN", false;
         dx: f64 => "dx", "horizontal delta", false;
         lines: bool => "lines", "the deltas count lines, as a notched mouse wheel reports them; a touchpad reports pixels", false;
+        phase: String => "phase", "start | move | end | cancel of the fingers' part of a touchpad gesture; momentum moves after its end (default: move, as a wheel reports)", false;
         ctrl: bool => "ctrl", "Ctrl is held (a ctrl+wheel zooms in most apps)", false;
         shift: bool => "shift", "Shift is held", false;
         alt: bool => "alt", "Alt is held", false;

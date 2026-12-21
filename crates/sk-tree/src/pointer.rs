@@ -8,7 +8,8 @@
 //! - the target is resolved once per press, release and wheel, before any listener runs ([`refine`]):
 //!   the topmost tagged box whose element is not `pointer-events: none` or under `visibility: hidden`;
 //! - only the target's path hears it (the refiner narrows gpui's hovered set), and a `click` goes to
-//!   the nearest common ancestor of press and release targets ([`click_target`]).
+//!   the nearest common ancestor of press and release targets ([`click_target`]);
+//! - a wheel gesture keeps the target of its first event ([`crate::wheel_latch`]).
 //!
 //! `mousemove` is not refined (too frequent): its one dispatch per frame resolves its own target
 //! ([`target_at`]); hover is resolved the same way once a frame ([`resolve_hover`]).
@@ -221,6 +222,7 @@ pub(crate) fn capture_listeners(window: &mut Window) {
     });
     window.on_mouse_event(|ev: &gpui::MouseExitEvent, phase, window, _| {
         if phase == DispatchPhase::Capture {
+            crate::wheel_latch::pointer_moved(ev.position, window);
             if ev.pressed_button != Some(gpui::MouseButton::Left) {
                 crate::pen::mouse_button(window, false);
             }
@@ -251,6 +253,7 @@ pub(crate) fn capture_listeners(window: &mut Window) {
             observer(ev.pressed_button.is_some());
         }
         crate::touch::note_mouse_event(window, cx);
+        crate::wheel_latch::pointer_moved(ev.position, window);
         let moved = window.vn_mouse_movement();
         windows::here(window, |w| {
             let moved = w
@@ -296,7 +299,13 @@ pub(crate) fn capture_listeners(window: &mut Window) {
     });
 }
 
-fn refine(kind: VnHitKind, p: Point<Pixels>, window: &mut Window, cx: &mut App) {
+fn refine(
+    kind: VnHitKind,
+    p: Point<Pixels>,
+    scroll: Option<&gpui::ScrollEvent>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let capture = crate::pointer_lock::target_in(window).or_else(|| {
         (kind != VnHitKind::Scroll)
             .then(|| captured_target(window))
@@ -307,7 +316,21 @@ fn refine(kind: VnHitKind, p: Point<Pixels>, window: &mut Window, cx: &mut App) 
             || crate::date_picker::refine(kind, p, window, cx)
             || crate::color_picker::refine(kind, p, window, cx))
     {
+        if scroll.is_some() {
+            crate::wheel_latch::release(window);
+        }
         return;
+    }
+    let mut gesture = None;
+    if let Some(ev) = scroll {
+        if capture.is_some() {
+            crate::wheel_latch::release(window);
+        } else {
+            match crate::wheel_latch::follow(ev, window, cx) {
+                Ok(()) => return,
+                Err(g) => gesture = Some(g),
+            }
+        }
     }
     let tags = window.vn_tags_at(p);
     let resolved = tree::read_tree(|t| {
@@ -337,6 +360,10 @@ fn refine(kind: VnHitKind, p: Point<Pixels>, window: &mut Window, cx: &mut App) 
         }
     });
     let mut path = resolved.path;
+    if let Some(gesture) = gesture {
+        crate::wheel_latch::begin(path, gesture, window);
+        return;
+    }
     path.sort_unstable();
     window.vn_restrict_mouse_hit(
         &|tag| path.binary_search(&tag).is_ok(),

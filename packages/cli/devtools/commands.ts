@@ -178,6 +178,7 @@ export const COMMANDS: CommandSpec[] = [
       dy: { type: "number", description: "vertical delta, DOM signs: positive scrolls DOWN" },
       dx: { type: "number", description: "horizontal delta" },
       lines: { type: "boolean", description: "the deltas count lines, as a notched mouse wheel reports them; a touchpad reports pixels" },
+      phase: { type: "string", description: "start | move | end | cancel of the fingers' part of a touchpad gesture; momentum moves after its end (default: move, as a wheel reports)" },
       ctrl: { type: "boolean", description: "Ctrl is held (a ctrl+wheel zooms in most apps)" },
       shift: { type: "boolean", description: "Shift is held" },
       alt: { type: "boolean", description: "Alt is held" },
