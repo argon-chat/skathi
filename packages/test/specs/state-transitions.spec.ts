@@ -10,7 +10,7 @@ let app: SkApp;
 if (SCREENSHOTS) {
   app = await launch({
     app: "packages/test/fixtures/state-transitions/src/main.ts",
-    window: [560, 120],
+    window: [560, 200],
     label: "state-transitions",
   });
   afterAll(() => app.close());
@@ -92,7 +92,49 @@ test.skipIf(!SCREENSHOTS)("a box follows the focus inside it, not its moves", as
   await expectBetween("group", 0.55, 0.75);
   expect(await app.eval("seen")).toEqual([]);
 
+  await run("first", 'el.addEventListener("blur", () => document.getElementById("third").focus(), { once: true })');
+  await app.locator("#second").click();
+  await expectBetween("group", 0.55, 0.75);
+  expect(await app.eval("document.activeElement.id")).toBe("third");
+  expect(await app.eval("seen")).toEqual([]);
+
+  await run("first", "el.focus()");
   await run("first", "el.remove()");
   await expectBetween("group", 0.75, 0.95);
   expect(await app.eval("seen")).toEqual(["transitioncancel", "transitionrun"]);
+});
+
+const red = async (id: string): Promise<number> => {
+  await Bun.sleep(100);
+  const box = await app.locator(`#${id}`).boundingBox();
+  const shot = readPng(await app.screenshot());
+  const k = shot.width / 560;
+  return shot.at(Math.floor((box.x + 25) * k), Math.floor((box.y + 25) * k))[0] / 255;
+};
+
+test.skipIf(!SCREENSHOTS)("an icon that inherits its colour takes the one a state gives it", async () => {
+  const hover = (id: string) => app.locator(`#${id}`).hover();
+  const enter: Record<string, () => Promise<unknown>> = {
+    "icon-focus": () => run("icon-focus", "el.focus()"),
+    "icon-within": () => run("icon-within", "el.focus()"),
+    "icon-hover": () => hover("icon-hover"),
+    "icon-group": () => hover("icon-group"),
+    "icon-active": () => app.send("mouse", { selector: "#icon-active", kind: "down" }),
+  };
+  const drawn: Record<string, [number, number]> = {};
+  for (const [id, into] of Object.entries(enter)) {
+    const before = await red(id);
+    await into();
+    drawn[id] = [before, await red(id)].map(Math.round) as [number, number];
+  }
+  await app.send("mouse", { selector: "#icon-active", kind: "up" });
+  expect(drawn).toEqual(Object.fromEntries(Object.keys(enter).map((id) => [id, [0, 1]])));
+
+  await run("icon-half", "el.focus()");
+  const half = await red("icon-half");
+  expect(half).toBeGreaterThan(0.4);
+  expect(half).toBeLessThan(0.65);
+
+  await run("icon-within-holder", 'el.style.color = "#f00"');
+  expect(await red("icon-within")).toBe(1);
 });

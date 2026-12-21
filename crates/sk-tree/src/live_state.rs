@@ -77,7 +77,11 @@ impl HeldStates {
         };
         let mut focused = Vec::new();
         windows::each(|_, w| {
-            chain(w.focused_node, w.painted_root, Interaction::FocusWithin);
+            let focused_in = match w.focused_node {
+                0 => w.focus_stays_in,
+                id => id,
+            };
+            chain(focused_in, w.painted_root, Interaction::FocusWithin);
             chain(w.active.unwrap_or(0), w.painted_root, Interaction::Active);
             focused.push((w.focused_node, w.keyboard_input));
         });
@@ -168,13 +172,15 @@ pub(crate) fn press_moved(old: Option<u32>, target: Option<u32>, root: u32) {
 }
 
 /// `id` leaves the document from under `parent`: a press in it stays with the boxes around it, as in
-/// Chromium, and ends for them when the button is released.
+/// Chromium, and ends for them when the button is released. None of them is in a window whose root
+/// leaves too.
 pub(crate) fn press_leaves(t: &Tree, id: u32, parent: u32) {
     windows::each(|_, w| {
         if w.active
             .is_some_and(|active| each_above(t, active, 0, |at| at == id))
         {
-            w.active = Some(parent).filter(|&p| p != 0);
+            let root_leaves = each_above(t, w.painted_root, 0, |at| at == id);
+            w.active = Some(parent).filter(|&p| p != 0 && !root_leaves);
         }
     });
 }

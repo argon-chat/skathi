@@ -1081,16 +1081,8 @@ pub(crate) fn js_wave_app(window: &mut Window, cx: &mut App, wave: impl FnOnce()
     crate::live_state::note_modality(window);
     let proceed = with_published(window, cx, Phase::Commit, wave);
     settle_owed_later(window, cx);
-    if !FOCUS_MOVING.get() {
-        flush_wave(window, cx);
-    }
+    flush_wave(window, cx);
     proceed
-}
-
-thread_local! {
-    /// `blur` is being told of a move whose `focus` flushes for both: a box around both nodes keeps
-    /// its `:focus-within`.
-    static FOCUS_MOVING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn flush_wave(window: &mut Window, cx: &mut App) {
@@ -1306,14 +1298,15 @@ fn focus_transition_app(new_focus: u32, window: &mut Window, cx: &mut App) {
             a: new_focus as f64,
             ..Default::default()
         };
-        let outer = FOCUS_MOVING.replace(true);
+        let around = tree::read_tree(|t| crate::pointer::common_ancestor(t, old, new_focus));
+        let stays_in = |id| windows::of(k, |w| std::mem::replace(&mut w.focus_stays_in, id));
+        let outer = stays_in(around.unwrap_or(0));
         commit_input(old, window, cx);
         js_dispatch_app(old, tree::EV_BLUR, &payload, window, cx);
-        FOCUS_MOVING.set(outer);
+        stays_in(outer);
         // `el.focus()` from a handler set the slot (`js_focus`); `el.blur()` cannot have, since
         // nothing is focused.
         if windows::focused_node(k) != 0 {
-            flush_wave(window, cx);
             return;
         }
     }
@@ -5893,8 +5886,8 @@ where
     e = crate::aria::apply(e, t, id, node);
     let mut inherit = true;
     if let Some(cs) = &node.computed {
-        inherit = cs.base.text.color.is_none();
         e = apply_computed_style(e, cs, id, now);
+        inherit = e.style().text.color.is_none();
     }
     let auto_ratio = crate::svg::intrinsic_size(t, id, e.style());
 
@@ -7512,6 +7505,48 @@ mod tests {
         press(0);
         restyle();
         assert_eq!(settled_opacity(group), 1.);
+    }
+
+    #[test]
+    fn a_press_leaves_a_pop_out_with_the_box_it_paints() {
+        for (taken, left) in [(2, true), (1, false), (0, false)] {
+            let ids = boxes("");
+            windows::of(2, |w| {
+                w.painted_root = ids[1];
+                w.active = Some(ids[2]);
+            });
+            remove(ids[taken]);
+            let active = windows::forget(2).unwrap().active;
+            assert_eq!(active, left.then_some(ids[1]), "{taken}");
+        }
+    }
+
+    #[test]
+    fn an_element_hidden_with_the_change_runs_no_transition() {
+        use sk_css::AnimEventKind::*;
+        let [_, id, _] = boxes(
+            ".box { opacity: 1; transition: opacity 10s linear } .box:hover { opacity: 0.4 }
+             .box.gone { display: none; opacity: 0 }
+             .box.fades { transition: opacity 10s, display 10s allow-discrete }",
+        );
+        let to = |class: &str, hovered: bool| {
+            with_tree(|t| t.set_class(id, class));
+            tree::note_hover(id, hovered);
+            restyle();
+            take_event_kinds()
+        };
+        take_event_kinds();
+        for hovered in [true, false] {
+            assert_eq!(to("box gone", hovered), [], "{hovered}");
+            assert_eq!(to("box", hovered), []);
+            assert_eq!(settled_opacity(id), if hovered { 0.4 } else { 1. });
+        }
+        assert_eq!(to("box", true), [TransitionRun, TransitionStart]);
+        assert_eq!(to("box gone", true), [TransitionCancel]);
+        to("box fades", true);
+        take_event_kinds();
+        assert!(to("box fades gone", true).contains(&TransitionStart));
+        to("box", false);
     }
 
     #[test]

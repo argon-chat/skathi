@@ -2728,13 +2728,12 @@ impl Tree {
                         let held = |cs: &sk_css::ComputedStates| state_target(id, cs, &states_now);
                         let was_held =
                             |cs: &sk_css::ComputedStates| state_target(id, cs, &states_then);
-                        if hidden_above {
+                        let unrendered = hidden_above
+                            || self_none && !animator.display_lingers(id, before, &states, now);
+                        if unrendered {
                             animator.apply_state(id, &states, held(&states).as_ref());
                         } else if attached && !under_reveal {
                             animator.on_restyle(id, before, &states, now, &held, &was_held);
-                            if self_none && animator.display_at(id, now).is_none() {
-                                animator.cancel_transitions(id);
-                            }
                         }
                         // Against the painting window's environment: `@keyframes` inside `@media`
                         // exist only where the query holds. They are document-scoped, so a sheet

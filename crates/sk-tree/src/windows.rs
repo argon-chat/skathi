@@ -42,6 +42,9 @@ pub struct WindowState {
     pub painted_root: u32,
 
     pub focused_node: u32,
+    /// While `blur` is told of a focus move: the nearest box around both its ends, which keeps its
+    /// `:focus-within` though nothing is focused, as in Chromium. `0` for none.
+    pub focus_stays_in: u32,
     pub(crate) date_tab: Option<bool>,
     /// Queued by `gc_node_state` (which has no `Window`), applied by the next frame tick that does.
     pub pending_blur: u32,

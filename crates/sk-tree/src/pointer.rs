@@ -407,7 +407,7 @@ pub(crate) fn enabled_path(t: &Tree, id: u32, root: u32) -> Option<()> {
     .then_some(())
 }
 
-fn common_ancestor(t: &Tree, a: u32, b: u32) -> Option<u32> {
+pub(crate) fn common_ancestor(t: &Tree, a: u32, b: u32) -> Option<u32> {
     let mut seen = Vec::with_capacity(16);
     let mut cur = a;
     for _ in 0..4096 {
