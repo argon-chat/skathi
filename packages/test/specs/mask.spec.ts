@@ -35,6 +35,12 @@ const shoot = async () => {
       for (let x = Math.floor(x0 * k); x < Math.ceil(x1 * k); x++) out.push(shot.at(x, Math.floor((y + 0.5) * k)));
       return out;
     },
+    /** The device pixels on the column through CSS `x` from CSS `y0` to `y1`. */
+    column: (x: number, y0: number, y1: number): Rgb[] => {
+      const out: Rgb[] = [];
+      for (let y = Math.floor(y0 * k); y < Math.ceil(y1 * k); y++) out.push(shot.at(Math.floor((x + 0.5) * k), y));
+      return out;
+    },
   };
 };
 type Shot = Awaited<ReturnType<typeof shoot>>;
@@ -188,6 +194,32 @@ describe("gradient masks and tiling", () => {
       const s = await until((s) => blue(s.at(b.x + 290, b.y + 20)));
       for (const x of [20, 200, 290]) expect(blue(s.at(b.x + x, b.y + 20)), said(s, b.x + x, b.y + 20)).toBe(true);
       for (const x of [310, 390]) expect(white(s.at(b.x + x, b.y + 20)), said(s, b.x + x, b.y + 20)).toBe(true);
+    },
+    T,
+  );
+});
+
+describe("a gradient mask in the layer's composite", () => {
+  test.skipIf(!SCREENSHOTS)(
+    "a stop at `60px` is 60 CSS pixels at any scale factor",
+    async () => {
+      const b = await box("#stop");
+      const s = await until((s) => blue(s.at(b.x + 100, b.y + 20)));
+      for (const x of [2, 40, 58]) expect(white(s.at(b.x + x, b.y + 20)), said(s, b.x + x, b.y + 20)).toBe(true);
+      for (const x of [62, 100, 198]) expect(blue(s.at(b.x + x, b.y + 20)), said(s, b.x + x, b.y + 20)).toBe(true);
+    },
+    T,
+  );
+
+  test.skipIf(!SCREENSHOTS)(
+    "masks each positioned child, with whole edges and corners off the pixel grid",
+    async () => {
+      const s = await until((s) => red(s.at(270, 320)));
+      for (const x of [241, 270, 298, 322, 338]) expect(red(s.at(x, 320)), said(s, x, 320)).toBe(true);
+      for (const x of [310, 342, 370, 438]) expect(white(s.at(x, 320)), said(s, x, 320)).toBe(true);
+      const column = s.column(270, 296, 345);
+      expect(ramp(column, white, near([255, 0, 0], 4)), `k=${s.k}: ${JSON.stringify(column)}`).toBe(0);
+      expect(red(s.at(241, 302)), said(s, 241, 302)).toBe(true);
     },
     T,
   );

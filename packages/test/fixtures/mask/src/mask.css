@@ -121,3 +121,33 @@
   background: rgb(0, 0, 255);
   mask-image: linear-gradient(90deg, #000 calc(100% - 100px), transparent calc(100% - 100px));
 }
+
+.stop {
+  left: 20px;
+  top: 300px;
+  width: 200px;
+  height: 40px;
+  background: rgb(0, 0, 255);
+  mask-image: linear-gradient(to right, transparent 60px, #000 60px);
+}
+
+/* Off the device pixel grid, with rounded corners the mask does not cut. */
+.row {
+  left: 240px;
+  top: 300.3px;
+  width: 200px;
+  height: 40.4px;
+  border-radius: 20px;
+  mask-image: linear-gradient(to right, #000 50%, transparent 50%);
+}
+.row .card {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 60px;
+  height: 100%;
+  background: rgb(255, 0, 0);
+}
+.row .card + .card {
+  left: 80px;
+}

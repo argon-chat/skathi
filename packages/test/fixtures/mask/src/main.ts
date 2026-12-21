@@ -14,5 +14,7 @@ createApp({
       h("div", { id: "webkit", class: "cell webkit" }),
       h("div", { id: "pseudo", class: "cell pseudo" }),
       h("div", { id: "edge", class: "cell edge" }),
+      h("div", { id: "stop", class: "cell stop" }),
+      h("div", { id: "row", class: "cell row" }, [h("div", { class: "card" }), h("div", { class: "card" })]),
     ]),
 }).mount();

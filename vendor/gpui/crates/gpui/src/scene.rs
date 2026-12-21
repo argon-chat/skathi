@@ -1189,11 +1189,12 @@ impl Scene {
         let geometry = &open.isolation.geometry;
         let mask = open.isolation.content_mask;
         let bounds = vn_composite_reach(&open.isolation);
-        // A group that only fades covers no more than what it painted (an
-        // animated sprite all the way it travels), and grows when draws
+        // A group that only fades, or that its composite masks, covers no more
+        // than what it painted (an animated sprite all the way it travels),
+        // and grows when draws
         // deferred from inside it join it (`existing_group` above).
         let reach = bounds;
-        let cut = open.isolation.opacity.is_some()
+        let cut = (open.isolation.opacity.is_some() || open.brushes.is_some())
             && open.isolation.color_matrix.is_none()
             && open.isolation.text_paint.is_none()
             && mask_group.is_none();
@@ -4919,6 +4920,44 @@ mod vn_color_group_tests {
         assert_eq!(sets, vec![vec![0, 5], vec![1], vec![2], vec![3]]);
         assert_eq!(scene.vn_layer_prerendered(4), None);
         assert_eq!(scene.vn_layer_prerendered(5), Some(0));
+    }
+
+    #[test]
+    fn masks_reopened_for_descendants_apart_share_one_prerender_set() {
+        let mut scene = Scene::default();
+        for x in [0., 20., 40., 60., 80.] {
+            let mut masked = filter(0);
+            masked.color_matrix = None;
+            scene.vn_push_isolation(masked);
+            scene.insert_primitive(Quad {
+                bounds: Bounds {
+                    origin: point(ScaledPixels(x), ScaledPixels(0.)),
+                    size: size(ScaledPixels(10.), ScaledPixels(10.)),
+                },
+                content_mask: ContentMask {
+                    bounds: rectangle(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            scene.vn_begin_mask(false);
+            let layer = VnMaskLayer {
+                background: crate::white().into(),
+                image: None,
+                bounds: Bounds::default(),
+                clip: None,
+                composite: 0,
+                luminance: false,
+                more: false,
+            };
+            scene.vn_mask_layers(vec![layer].into(), TransformationMatrix::unit(), 1.);
+            scene.vn_pop_isolation();
+        }
+        scene.finish();
+        assert_eq!(scene.vn_prerendered_layers(0, 0), &[0, 1, 2, 3, 4]);
+        for layer in &scene.vn_layers {
+            assert_eq!(layer.bounds.size.width, ScaledPixels(10.));
+        }
     }
 
     #[test]

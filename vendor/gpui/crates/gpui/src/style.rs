@@ -5168,6 +5168,53 @@ mod vn_clip_path_tests {
         }
     }
 
+    /// A masked box off the device pixel grid.
+    struct OffGrid;
+
+    impl Render for OffGrid {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let mut boxed = div().mt(px(10.3)).h(px(20.4)).w(px(40.)).bg(Hsla::red());
+            boxed.style().vn_mask = Some(crate::VnMask {
+                paint: Some(std::rc::Rc::new(|boxes, _, window: &mut Window, _| {
+                    window.vn_mask_layers(vec![crate::VnMaskLayer {
+                        background: Hsla::white().into(),
+                        image: None,
+                        bounds: boxes[0].0,
+                        clip: Some(boxes[0]),
+                        composite: 0,
+                        luminance: false,
+                        more: false,
+                    }]);
+                })),
+                ..quad_mask(false)
+            });
+            div().child(boxed)
+        }
+    }
+
+    #[gpui::test]
+    fn a_mask_in_the_composite_covers_the_device_pixels_its_box_paints(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| OffGrid);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scene = &window.rendered_frame.scene;
+                let mask = &scene.vn_text_backgrounds[0];
+                let painted = scene.quads[0].bounds;
+                let scale = mask.scale_factor;
+                let clip = mask.background.solid;
+                for (css, device) in [
+                    (mask.bounds.top().0, painted.top().0),
+                    (mask.bounds.bottom().0, painted.bottom().0),
+                    (clip.s, painted.top().0),
+                    (clip.a, painted.bottom().0),
+                ] {
+                    assert!((css * scale - device).abs() < 1e-3, "{css} {device}");
+                }
+            })
+            .unwrap();
+    }
+
     /// A translucent box with a child and a deferred child under a mask, and an icon-like leaf.
     struct Masked;
 

@@ -39,6 +39,12 @@ pub(crate) fn apply(
             .layers
             .iter()
             .all(|l| matches!(l, PaintLayer::Image { .. }));
+    let in_composite = !simple
+        || (!tint_leaf
+            && stack
+                .layers
+                .iter()
+                .all(|l| matches!(l, PaintLayer::Gradient(_))));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     id.hash(&mut hasher);
     format!("{stack:?}").hash(&mut hasher);
@@ -50,11 +56,17 @@ pub(crate) fn apply(
         no_clip: stack.groups.iter().any(|g| g.clip == MaskBox::NoClip),
         key,
         paint: Some(Rc::new(move |boxes, tint, window, cx| {
-            if simple {
-                paint(id, &stack, boxes[0].0, tint, window, cx)
-            } else {
+            if in_composite {
+                // A simple mask is not cut by the element's `border-radius`.
+                let boxes = if simple {
+                    boxes.map(|(bounds, _)| (bounds, Corners::default()))
+                } else {
+                    boxes
+                };
                 let layers = brushes(id, &stack, boxes, window, cx);
                 window.vn_mask_layers(layers);
+            } else {
+                paint(id, &stack, boxes[0].0, tint, window, cx)
             }
         })),
     });

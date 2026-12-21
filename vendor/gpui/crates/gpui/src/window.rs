@@ -7256,7 +7256,21 @@ impl Window {
     }
 
     /// Composites mask sources directly in the open isolation's final pass.
-    pub fn vn_mask_layers(&mut self, layers: Vec<crate::VnMaskLayer>) {
+    /// Boxes land on device pixels, as those of the quads under the mask do.
+    pub fn vn_mask_layers(&mut self, mut layers: Vec<crate::VnMaskLayer>) {
+        let scale_factor = self.scale_factor();
+        let snap = |bounds| {
+            self.snap_bounds(bounds)
+                .map(|edge| px(edge.0 / scale_factor))
+        };
+        for layer in &mut layers {
+            if layer.image.is_none() {
+                layer.bounds = snap(layer.bounds);
+            }
+            if let Some((bounds, _)) = &mut layer.clip {
+                *bounds = snap(*bounds);
+            }
+        }
         let inverse = self
             .element_transform
             .inverse()
