@@ -59,7 +59,7 @@ pub(super) fn path_of(path: PathBuf, kind: sk_desktop::fs::Kind) -> Result<PathB
         ));
     }
     let mut picked = PICKED.lock().unwrap_or_else(|p| p.into_inner());
-    picked.retain(|(_, p)| p.path != resolved);
+    picked.retain(|(handle, _)| *handle != path);
     picked.push((
         path,
         Picked {
