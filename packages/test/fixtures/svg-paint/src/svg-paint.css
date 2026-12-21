@@ -69,3 +69,17 @@
   fill: rgb(0, 0, 0);
   filter: drop-shadow(20px 0 0 rgb(255, 0, 0));
 }
+
+.palette {
+  left: 260px;
+  top: 120px;
+  width: 120px;
+  color: #333;
+  --accent: #00aa55;
+}
+.palette.alt {
+  --accent: #2255ff;
+}
+.ink {
+  color: var(--accent);
+}

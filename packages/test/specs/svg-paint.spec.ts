@@ -54,6 +54,29 @@ const said = (s: Shot, x: number, y: number) => `rgb(${s.at(x, y).join(", ")}) a
 
 describe("an inline <svg> painted from CSS rules", () => {
   test.skipIf(!SCREENSHOTS)(
+    "paint attributes and currentColor on shapes and groups follow the ancestor palette",
+    async () => {
+      const b = await box("#palette");
+      const check = async (rgb: Rgb) => {
+        const matches = near(rgb, 5);
+        const s = await until((s) => matches(s.at(b.x + 10, b.y + 15)));
+        for (const x of [10, 30, 50, 70, 90, 110]) {
+          const y = b.y + (x % 40 === 10 ? 15 : 7);
+          expect(matches(s.at(b.x + x, y)), said(s, b.x + x, y)).toBe(true);
+        }
+      };
+      await check([0, 170, 85]);
+      await app.eval("__SK_TEST_SVG__.toggle()");
+      try {
+        await check([34, 85, 255]);
+      } finally {
+        await app.eval("__SK_TEST_SVG__.toggle()");
+      }
+    },
+    T,
+  );
+
+  test.skipIf(!SCREENSHOTS)(
     "fill from a class rule through var(), stroke colour and width from the rule",
     async () => {
       const b = await box("#outline");
