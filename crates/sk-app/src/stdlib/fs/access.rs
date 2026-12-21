@@ -23,22 +23,23 @@ pub(crate) struct Picked {
     pub write: bool,
 }
 
-static PICKED: std::sync::Mutex<Vec<Picked>> = std::sync::Mutex::new(Vec::new());
+/// Each grant beside the handle path the File System Access layer keys it by.
+static PICKED: std::sync::Mutex<Vec<(PathBuf, Picked)>> = std::sync::Mutex::new(Vec::new());
 
 fn session_grants() -> Vec<Picked> {
     use sk_desktop::fs::{granted_access, Access, Kind};
     let mut picked = PICKED.lock().unwrap_or_else(|p| p.into_inner());
-    picked.retain_mut(|p| {
+    picked.retain_mut(|(handle, p)| {
         let kind = if p.directory {
             Kind::Directory
         } else {
             Kind::File
         };
-        let access = granted_access(&p.path, kind);
+        let access = granted_access(handle, kind);
         p.write &= access == Some(Access::Write);
         access.is_some()
     });
-    picked.clone()
+    picked.iter().map(|(_, p)| p.clone()).collect()
 }
 
 #[cfg(feature = "fs")]
@@ -49,21 +50,25 @@ pub(super) fn path_of(path: PathBuf, kind: sk_desktop::fs::Kind) -> Result<PathB
         "EFORBIDDEN",
         "fs.pathOf: request permission on the handle with await handle.requestPermission() before calling fs.pathOf",
     ))?;
-    let path = plain(path);
-    if !path.is_absolute() || path.to_str().is_none() {
+    // Checks compare resolved paths, which spell out Windows 8.3 short names.
+    let resolved = canonical(&path).unwrap_or_else(|_| plain(path.clone()));
+    if !resolved.is_absolute() || resolved.to_str().is_none() {
         return Err(Failure::argument(
             "TypeError",
             "fs.pathOf: pick a file or folder with an absolute Unicode path",
         ));
     }
     let mut picked = PICKED.lock().unwrap_or_else(|p| p.into_inner());
-    picked.retain(|p| p.path != path);
-    picked.push(Picked {
-        path: path.clone(),
-        directory: kind == fs::Kind::Directory,
-        write: access == fs::Access::Write,
-    });
-    Ok(path)
+    picked.retain(|(handle, _)| *handle != path);
+    picked.push((
+        path,
+        Picked {
+            path: resolved.clone(),
+            directory: kind == fs::Kind::Directory,
+            write: access == fs::Access::Write,
+        },
+    ));
+    Ok(resolved)
 }
 
 #[derive(Clone)]
