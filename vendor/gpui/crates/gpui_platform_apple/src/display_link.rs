@@ -274,11 +274,6 @@ impl DisplayLinkFrames {
             .then(|| std::time::Duration::from_secs_f64(delta))
     }
 
-    /// vue-native: when the current tick came, in seconds of the host clock.
-    pub fn frame_at(&self) -> f64 {
-        self.link.borrow().link.timestamp()
-    }
-
     pub fn begin_frame(&self) {
         self.demand.begin_frame();
     }

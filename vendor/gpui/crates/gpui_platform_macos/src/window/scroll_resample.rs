@@ -37,6 +37,8 @@ pub(super) struct ScrollResampler {
     emitted: Offset,
     /// The way each axis last moved.
     heading: Offset,
+    /// The way a prediction carried each axis past the distance reported, 0 where none did.
+    ahead: Offset,
     momentum: bool,
     ended: bool,
 }
@@ -93,7 +95,7 @@ impl ScrollResampler {
     }
 
     /// What the frame of time `frame` scrolls, in whole device pixels of `scale` while the gesture
-    /// runs. Never against the way it moves: a prediction that went too far is waited out.
+    /// runs. A prediction that went too far is waited out, never scrolled back.
     pub(super) fn step(&mut self, frame: f64, scale: f64) -> Offset {
         let Some(last) = self.samples.back().copied() else {
             return [0., 0.];
@@ -103,33 +105,51 @@ impl ScrollResampler {
         } else {
             FINGER_REST
         };
-        let done = self.ended || frame - last.at > rest;
-        let target = if done {
-            last.offset
-        } else {
-            self.offset_at(frame - LAG)
-        };
-        let mut step = [0.; 2];
+        if self.ended || frame - last.at > rest {
+            return self.finish();
+        }
+        let at = frame - LAG;
+        let step = self
+            .towards(self.offset_at(at))
+            .map(|by| (by * scale).trunc() / scale);
         for axis in 0..2 {
-            let mut by = target[axis] - self.emitted[axis];
-            if by * self.heading[axis] <= 0. {
+            if step[axis] == 0. {
                 continue;
             }
-            if !done {
-                by = (by * scale).trunc() / scale;
-            }
-            step[axis] = by;
-            self.emitted[axis] += by;
-        }
-        if self.ended {
-            self.reset();
-        } else if done {
-            self.samples.clear();
-            for axis in 0..2 {
-                self.emitted[axis] -= last.offset[axis];
-            }
+            self.emitted[axis] += step[axis];
+            let past = (self.emitted[axis] - last.offset[axis]) * self.heading[axis] > 0.;
+            self.ahead[axis] = if at > last.at && past {
+                self.heading[axis]
+            } else {
+                0.
+            };
         }
         step
+    }
+
+    /// All that is left of the distance reported, at once. More of the gesture may follow.
+    pub(super) fn finish(&mut self) -> Offset {
+        let Some(last) = self.samples.back().copied() else {
+            return [0., 0.];
+        };
+        let step = self.towards(last.offset);
+        if self.ended {
+            self.reset();
+            return step;
+        }
+        self.samples.clear();
+        for axis in 0..2 {
+            self.emitted[axis] += step[axis] - last.offset[axis];
+        }
+        step
+    }
+
+    fn towards(&self, target: Offset) -> Offset {
+        [0, 1].map(|axis| {
+            let by = target[axis] - self.emitted[axis];
+            let waits = by * self.ahead[axis] < 0. && self.heading[axis] == self.ahead[axis];
+            if waits { 0. } else { by }
+        })
     }
 
     fn offset_at(&self, at: f64) -> Offset {
@@ -266,6 +286,31 @@ mod tests {
         let steps = run(&events, false);
         assert!(steps.iter().sum::<f64>().abs() < 5., "{steps:?}");
         assert!(steps.iter().any(|s| *s < 0.));
+    }
+
+    #[test]
+    fn movement_no_frame_has_shown_survives_a_turn() {
+        let mut resampler = ScrollResampler::default();
+        resampler.push(1., [0., 30.], false);
+        resampler.push(1.008, [0., -1.], false);
+        let scrolled: f64 = (0..6)
+            .map(|n| resampler.step(1.016 + f64::from(n) * FRAME, 2.)[1])
+            .sum();
+        assert!((28. ..=29.).contains(&scrolled), "{scrolled}");
+        assert!(!resampler.is_active());
+    }
+
+    #[test]
+    fn finishing_early_gives_the_rest_and_the_gesture_goes_on() {
+        let mut resampler = ScrollResampler::default();
+        resampler.push(1., [0., 10.], false);
+        resampler.push(1.008, [0., 10.], false);
+        let mut scrolled = resampler.step(1.009, 2.)[1];
+        scrolled += resampler.finish()[1];
+        assert_eq!(scrolled, 20.);
+        resampler.push(1.016, [0., 10.], false);
+        scrolled += resampler.step(1.1, 2.)[1];
+        assert_eq!(scrolled, 30.);
     }
 
     #[test]
