@@ -98,6 +98,7 @@ describe("CLI parity", () => {
       [["raise"], {}, { cmd: "raise" }],
       [["net"], { since: "12" }, { cmd: "net", since: 12 }],
       [["wheel", ".list"], { dy: "200" }, { cmd: "wheel", selector: ".list", dx: 0, dy: 200 }],
+      [["wheel", ".list"], { phase: "end" }, { cmd: "wheel", selector: ".list", dx: 0, dy: 0, phase: "end" }],
       [
         ["storage", "local", "set"],
         { key: "theme", value: "dark" },

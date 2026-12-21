@@ -465,6 +465,9 @@ pub(crate) fn gc_node_state() {
         w.passive_wheels.retain(|(id, _)| live(*id));
         w.haptics.gc(&live);
         w.effect_presses.gc(&live);
+        if let Some(latch) = &mut w.wheel_latch {
+            latch.gc(&live);
+        }
         if w.pointer_capture
             .is_some_and(|id| !live(id) || !tree::read_tree(|t| reaches_root(t, id)))
         {

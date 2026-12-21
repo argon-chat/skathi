@@ -21,6 +21,15 @@ pub(crate) struct Latch {
     boxes: Vec<u32>,
 }
 
+impl Latch {
+    /// Freed ids are used again: a new element must not pass for the one that was here.
+    pub(crate) fn gc(&mut self, live: &impl Fn(u32) -> bool) {
+        for id in self.path.iter_mut().filter(|id| !live(**id)) {
+            *id = 0;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stage {
     /// Fingers are on the touchpad.
@@ -296,6 +305,28 @@ mod tests {
             t.insert(row, list, 0);
             t.remove(cell);
             assert_eq!(gone(t, &path, root), 1);
+        });
+    }
+
+    #[test]
+    fn a_new_element_with_a_removed_ones_id_is_not_on_the_path() {
+        tree::with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let row = t.create_element(div);
+            t.insert(row, root, 0);
+            let mut latch = Latch {
+                gesture: Gesture::begin(&event(TouchPhase::Started, 0.), Instant::now()),
+                path: vec![row, root],
+                boxes: vec![row],
+            };
+            t.remove(row);
+            latch.gc(&|id| t.node(id).is_some());
+            t.release_freed();
+            let next = t.create_element(div);
+            assert_eq!(next, row, "the id is used again");
+            t.insert(next, root, 0);
+            assert_eq!(gone(t, &latch.path, root), 1);
         });
     }
 }

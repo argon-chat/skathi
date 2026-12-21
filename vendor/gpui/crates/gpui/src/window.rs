@@ -11890,6 +11890,9 @@ impl Window {
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
+            if let Some(hit_test) = under_pointer {
+                self.mouse_hit_test = hit_test;
+            }
             self.reset_cursor_style(cx);
             self.handle_inspector_mouse_event(event, cx);
             // When inspector is picking, all other mouse handling is skipped.
