@@ -113,6 +113,22 @@ impl Glide {
         }
     }
 
+    fn rebase_editor(&mut self, at: Point<Pixels>, cx: &App) {
+        if self.last.y == at.y {
+            return;
+        }
+        let Some(ScrollBox::Editor(editor)) = &self.scroller else {
+            return;
+        };
+        let shared = editor.read(cx).shared();
+        if let Some(top) = shared.geometry.borrow().corrected_wheel_top(-self.last.y) {
+            let shift = -top - self.last.y;
+            self.from.y += shift;
+            self.to.y += shift;
+            self.last.y = -top;
+        }
+    }
+
     fn at(&self, now: Instant) -> (Point<Pixels>, bool) {
         let elapsed = now.saturating_duration_since(self.start);
         if let Curve::Fling(fling) = self.curve {
@@ -253,10 +269,7 @@ impl ScrollBox {
             Self::Port(h) => h.set_offset(at),
             Self::Input(s) => s.update(cx, |s, cx| s.scroll_by(-at.y - s.scroll_top(), window, cx)),
             Self::Editor(s) => s.update(cx, |s, cx| {
-                s.shared()
-                    .geometry
-                    .borrow_mut()
-                    .set_scroll(Some(-at.y), Some(-at.x));
+                s.shared().geometry.borrow_mut().wheel_to(-at.y, -at.x);
                 cx.notify();
             }),
         }
@@ -286,9 +299,13 @@ impl ScrollBox {
     ) -> bool {
         let (at, max) = self.range(cx);
         let now = Instant::now();
-        let Some((to, start)) =
-            GLIDES.with_borrow(|g| wheel_target(g.get(&id), at, max, delta, discrete, now))
-        else {
+        let Some((to, start)) = GLIDES.with_borrow_mut(|g| {
+            let mut glide = g.get_mut(&id);
+            if let Some(glide) = &mut glide {
+                glide.rebase_editor(at, cx);
+            }
+            wheel_target(glide.as_deref(), at, max, delta, discrete, now)
+        }) else {
             if !discrete {
                 stop_glide(id);
             }
@@ -715,6 +732,7 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
                 return false;
             };
             let (current, max) = scroller.range(cx);
+            glide.rebase_editor(current, cx);
             if current != glide.last {
                 return false;
             }

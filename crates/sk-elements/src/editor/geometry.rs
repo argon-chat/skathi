@@ -151,6 +151,18 @@ impl LineGeom {
     }
 }
 
+pub(crate) enum ScrollAnchor {
+    Line {
+        line: usize,
+        offset: Pixels,
+    },
+    Wheel {
+        line: usize,
+        top: Pixels,
+        target: Pixels,
+    },
+}
+
 /// The editor's layout as of the last frame, the line index behind it, and where it was on screen.
 #[derive(Default)]
 pub struct Geometry {
@@ -164,6 +176,8 @@ pub struct Geometry {
     pub(crate) char_width: Pixels,
     pub(crate) scroll_top: Pixels,
     pub(crate) scroll_left: Pixels,
+    wheel_origin: Option<(usize, Pixels)>,
+    wheel_correction: Option<(Pixels, Pixels)>,
     /// The gutter's width: where the text area starts.
     pub(crate) text_left: Pixels,
     pub(crate) wrap: bool,
@@ -220,11 +234,64 @@ impl Geometry {
 
     pub fn set_scroll(&mut self, top: Option<Pixels>, left: Option<Pixels>) {
         if let Some(top) = top {
+            self.wheel_origin = None;
+            self.wheel_correction = None;
             self.scroll_top = top.clamp(px(0.0), self.max_scroll_top());
         }
         if let Some(left) = left {
             self.scroll_left = left.clamp(px(0.0), self.max_scroll_left());
         }
+    }
+
+    /// Keep the line under the viewport's top before the first wheel sample of the frame.
+    pub fn wheel_to(&mut self, top: Pixels, left: Pixels) -> bool {
+        let top = top.clamp(px(0.), self.max_scroll_top());
+        let left = left.clamp(px(0.), self.max_scroll_left());
+        if top == self.scroll_top && left == self.scroll_left {
+            return false;
+        }
+        if self.wheel_origin.is_none() {
+            let line = self.line_at_y(self.scroll_top);
+            self.wheel_origin = Some((line, px(self.index.top(line))));
+        }
+        self.wheel_correction = None;
+        self.scroll_top = top;
+        self.scroll_left = left;
+        true
+    }
+
+    pub(crate) fn take_scroll_anchor(&mut self) -> ScrollAnchor {
+        if let Some((line, top)) = self.wheel_origin.take() {
+            return ScrollAnchor::Wheel {
+                line,
+                top,
+                target: self.scroll_top,
+            };
+        }
+        let line = self.line_at_y(self.scroll_top);
+        ScrollAnchor::Line {
+            line,
+            offset: self.scroll_top - px(self.index.top(line)),
+        }
+    }
+
+    pub(crate) fn restore_scroll_anchor(&mut self, anchor: &ScrollAnchor) {
+        match *anchor {
+            ScrollAnchor::Line { line, offset } => {
+                self.scroll_top =
+                    px(self.index.top(line)) + offset.min(px(self.index.height(line)));
+            }
+            ScrollAnchor::Wheel { line, top, target } => {
+                self.scroll_top = target + (px(self.index.top(line)) - top);
+                self.wheel_correction = Some((target, self.scroll_top));
+            }
+        }
+    }
+
+    /// Where layout moved the last wheel sample, excluding other scrolls.
+    pub fn corrected_wheel_top(&self, sample: Pixels) -> Option<Pixels> {
+        let (target, corrected) = self.wheel_correction?;
+        (target == sample && corrected == self.scroll_top).then_some(corrected)
     }
 
     pub fn client_size(&self) -> (Pixels, Pixels) {
@@ -528,6 +595,30 @@ impl Geometry {
             });
         Some(Bounds::from_corners(min, max))
     }
+}
+
+#[test]
+fn wheel_samples_move_the_original_line_across_height_corrections() {
+    let mut g = Geometry::default();
+    g.index.heights = super::layout::Heights::new(vec![16.; 100]);
+    g.set_scroll(Some(px(35.)), None);
+    g.wheel_to(px(235.), px(0.));
+    g.wheel_to(px(435.), px(0.));
+    let down = g.take_scroll_anchor();
+    g.index.heights.set(12, 32.);
+    g.restore_scroll_anchor(&down);
+    assert_eq!(g.scroll_top(), px(435.));
+
+    let line = g.line_at_y(g.scroll_top());
+    let before = px(g.index.top(line)) - g.scroll_top();
+    g.wheel_to(px(235.), px(0.));
+    let up = g.take_scroll_anchor();
+    g.index.heights.set(18, 32.);
+    g.restore_scroll_anchor(&up);
+    assert_eq!(px(g.index.top(line)) - g.scroll_top(), before + px(200.));
+    assert_eq!(g.corrected_wheel_top(px(235.)), Some(px(251.)));
+    g.set_scroll(Some(px(250.)), None);
+    assert_eq!(g.corrected_wheel_top(px(235.)), None);
 }
 
 #[test]
