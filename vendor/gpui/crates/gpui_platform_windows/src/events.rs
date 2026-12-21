@@ -217,14 +217,23 @@ impl WindowsWindowInner {
                 if unsafe { (*(lparam.0 as *const WINDOWPOS)).flags }.contains(SWP_SHOWWINDOW) {
                     self.remember_cursor(handle);
                 }
+                self.sync_corners();
                 None
             }
-            WM_WINDOWPOSCHANGING => self.handle_window_pos_changing(handle, wparam, lparam),
+            WM_WINDOWPOSCHANGING => {
+                let result = self.handle_window_pos_changing(handle, wparam, lparam);
+                self.wait_to_move_corners(handle, lparam);
+                result
+            }
             WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
             WM_TIMER => self.handle_timer_msg(handle, wparam),
             WM_NCCALCSIZE => self.handle_calc_client_size(handle, wparam, lparam),
-            WM_DPICHANGED => self.handle_dpi_changed_msg(handle, wparam, lparam),
+            WM_DPICHANGED => {
+                let result = self.handle_dpi_changed_msg(handle, wparam, lparam);
+                self.sync_corners();
+                result
+            }
             WM_DISPLAYCHANGE => self.handle_display_change_msg(handle),
             WM_NCHITTEST => self.handle_hit_test_msg(handle, lparam),
             WM_PAINT => self.handle_paint_msg(handle),
@@ -289,7 +298,16 @@ impl WindowsWindowInner {
             WM_IME_STARTCOMPOSITION => self.handle_ime_position(handle),
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
             WM_SETCURSOR => self.handle_set_cursor(handle, lparam),
-            WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
+            WM_SETTINGCHANGE => {
+                let result = self.handle_system_settings_changed(handle, wparam, lparam);
+                self.sync_corners();
+                result
+            }
+            // Also what an embedder sends after it changed the frame's theme.
+            WM_THEMECHANGED => {
+                self.sync_corners();
+                None
+            }
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
             WM_SHOWWINDOW => self.handle_window_visibility_changed(handle, wparam),
             DM_POINTERHITTEST => self.handle_dm_pointer_hit_test(wparam),
@@ -474,6 +492,29 @@ impl WindowsWindowInner {
         self.handle_size_change(new_size, self.state.scale_factor.get(), true);
         self.draw_window(handle, true);
         Some(result.0)
+    }
+
+    /// The cut moves with the window's edges only if both reach the same composition: a new rect is
+    /// applied, and the cut for it committed, right after a composition began.
+    fn wait_to_move_corners(&self, handle: HWND, lparam: LPARAM) {
+        if self.state.corners.frame.get().is_none() {
+            return;
+        }
+        // SAFETY: WM_WINDOWPOSCHANGING's lparam is a valid WINDOWPOS for the duration of the message.
+        let pos = unsafe { &*(lparam.0 as *const WINDOWPOS) };
+        if pos.flags.contains(SWP_NOSIZE) {
+            return;
+        }
+        let mut frame = RECT::default();
+        // SAFETY: `frame` is writable, and DwmFlush takes no arguments.
+        unsafe {
+            if GetWindowRect(handle, &mut frame).is_ok()
+                && (frame.right - frame.left, frame.bottom - frame.top) != (pos.cx, pos.cy)
+                && IsWindowVisible(handle).as_bool()
+            {
+                windows::Win32::Graphics::Dwm::DwmFlush().log_err();
+            }
+        }
     }
 
     fn handle_size_msg(self: &Rc<Self>, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
@@ -1532,6 +1573,8 @@ impl WindowsWindowInner {
     fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
         self.state.mouse_press.clear_activation();
         let activated = wparam.loword() > 0;
+        self.state.corners.active.set(activated);
+        self.sync_corners();
 
         let events = self
             .state
@@ -1765,6 +1808,10 @@ impl WindowsWindowInner {
         } else {
             None
         };
+
+        if let Some(edge) = self.state.corners.hit(cursor_point, self.is_resizable) {
+            return Some(edge as _);
+        }
 
         if !self.hide_title_bar {
             // If the OS draws the title bar, we don't need to handle hit test messages.

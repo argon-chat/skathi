@@ -5380,7 +5380,8 @@ impl Window {
         self.platform_window.set_client_inset(inset);
     }
 
-    /// Sets the client-drawn corner radii so platform effects can match the window's shape.
+    /// Sets the client-drawn corner radii so platform effects can match the window's shape. On Windows 11
+    /// the window itself, everything composed in it included, is cut to them.
     pub fn set_client_corner_radii(&mut self, radii: Corners<Pixels>) {
         self.platform_window.set_client_corner_radii(radii);
     }

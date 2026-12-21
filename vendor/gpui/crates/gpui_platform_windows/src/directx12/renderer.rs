@@ -1,4 +1,6 @@
+mod corners;
 mod live_resize;
+use corners::WindowCorners;
 use live_resize::{ResizeHeaps, Scratch};
 
 use super::{
@@ -12,6 +14,7 @@ use super::{
     },
 };
 use crate::{
+    corners::CornerFrame,
     font_rendering::{FontInfo, hdr_light_limit},
     shader_resources::ShaderModule,
 };
@@ -510,10 +513,11 @@ impl Drop for StateChanges {
 /// paint order — a menu, a tooltip — stays above it.
 struct Composition {
     device: IDCompositionDevice,
-    _target: IDCompositionTarget,
-    _root: IDCompositionVisual,
+    target: IDCompositionTarget,
+    root: IDCompositionVisual,
     underlay: IDCompositionVisual,
     _visual: IDCompositionVisual,
+    corners: Option<WindowCorners>,
 }
 impl Composition {
     fn new(hwnd: HWND, swap_chain: &IDXGISwapChain3) -> Result<Self> {
@@ -532,10 +536,11 @@ impl Composition {
         }
         Ok(Self {
             device,
-            _target: target,
-            _root: root,
+            target,
+            root,
             underlay,
             _visual: visual,
+            corners: None,
         })
     }
 }
@@ -629,6 +634,7 @@ struct Renderer {
     hdr_scene: Option<Arc<Target>>,
     final_color_scene: Option<Arc<Target>>,
     vn_commit: VnCommit,
+    corners: Option<CornerFrame>,
 }
 
 /// vue-native: a host's changes to the composition tree, committed with the
@@ -696,6 +702,18 @@ impl Renderer {
 
     pub fn vn_take_committed(&mut self) -> bool {
         std::mem::take(&mut self.vn_commit.done)
+    }
+
+    /// Cuts the window's corners from the next composition on.
+    pub fn set_corners(&mut self, corners: Option<CornerFrame>) -> Result<()> {
+        self.corners = corners;
+        let Some(composition) = &mut self.composition else {
+            return Ok(());
+        };
+        composition.set_corners(&self.gpu, corners.as_ref())?;
+        // Not `vn_commit_now`: a host's own commit still waits for the present it belongs to.
+        unsafe { composition.device.Commit()? };
+        Ok(())
     }
 
     pub fn new(
@@ -787,6 +805,7 @@ impl Renderer {
             hdr_scene: None,
             final_color_scene: None,
             vn_commit: VnCommit::default(),
+            corners: None,
         })
     }
     fn buffers(
@@ -917,6 +936,9 @@ impl Renderer {
         replacement.layer_limit_exceeded = self.layer_limit_exceeded;
         replacement.hdr_wanted = self.hdr_wanted;
         replacement.live_headroom = self.live_headroom;
+        if self.corners.is_some() {
+            replacement.set_corners(self.corners)?;
+        }
         *self = replacement;
         Ok(())
     }
@@ -3517,6 +3539,7 @@ pub struct DirectXRenderer {
     layer_limit_exceeded: bool,
     hdr_wanted: Option<HdrOutput>,
     live_headroom: Option<f32>,
+    corners: Option<CornerFrame>,
 }
 
 impl DirectXRenderer {
@@ -3537,6 +3560,7 @@ impl DirectXRenderer {
             layer_limit_exceeded: false,
             hdr_wanted: None,
             live_headroom: None,
+            corners: None,
         })
     }
 
@@ -3553,6 +3577,7 @@ impl DirectXRenderer {
             layer_limit_exceeded: false,
             hdr_wanted: None,
             live_headroom: None,
+            corners: None,
         })
     }
 
@@ -3568,6 +3593,13 @@ impl DirectXRenderer {
 
     pub fn vn_take_committed(&mut self) -> bool {
         self.live.as_mut().is_some_and(Renderer::vn_take_committed)
+    }
+
+    pub fn set_corners(&mut self, corners: Option<CornerFrame>) -> Result<()> {
+        self.corners = corners;
+        self.live
+            .as_mut()
+            .map_or(Ok(()), |live| live.set_corners(corners))
     }
 
     pub fn set_hdr_output(&mut self, output: Option<HdrOutput>) -> bool {
@@ -3638,6 +3670,9 @@ impl DirectXRenderer {
         live.layer_limit_exceeded = self.layer_limit_exceeded;
         live.hdr_wanted = self.hdr_wanted;
         live.live_headroom = self.live_headroom;
+        if self.corners.is_some() {
+            live.set_corners(self.corners)?;
+        }
         self.live = Some(live);
         Ok(())
     }
@@ -4045,6 +4080,7 @@ mod tests {
             hdr_scene: None,
             final_color_scene: None,
             vn_commit: VnCommit::default(),
+            corners: None,
         })
     }
 

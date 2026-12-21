@@ -27,6 +27,7 @@ use windows::{
     core::*,
 };
 
+use crate::corners::{CornerFrame, CornerLook};
 use crate::direct_manipulation::DirectManipulationHandler;
 
 use crate::*;
@@ -87,6 +88,7 @@ pub struct WindowsWindowState {
     pub cursor_visible: Arc<AtomicBool>,
     pub nc_button_pressed: Cell<Option<u32>>,
     pub(crate) maximizable: Cell<bool>,
+    pub(crate) corners: crate::corners::CornerState,
 
     pub display: Cell<WindowsDisplay>,
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
@@ -215,6 +217,7 @@ impl WindowsWindowState {
             cursor_visible,
             nc_button_pressed: Cell::new(nc_button_pressed),
             maximizable: Cell::new(true),
+            corners: Default::default(),
             display: Cell::new(display),
             fullscreen: Cell::new(fullscreen),
             initial_placement: Cell::new(initial_placement),
@@ -293,6 +296,87 @@ impl WindowsWindowState {
 }
 
 impl WindowsWindowInner {
+    /// Cuts the window's corners as asked for now, or gives them back to the system: a maximized,
+    /// snapped or fullscreen window is square.
+    pub(crate) fn sync_corners(&self) {
+        let corners = &self.state.corners;
+        let radii = corners.radii.get();
+        if radii == Default::default() && corners.frame.get().is_none() {
+            return;
+        }
+        // SAFETY: a window's own state, read on its thread.
+        if unsafe { IsIconic(self.hwnd) }.as_bool() {
+            return;
+        }
+        let mut client = RECT::default();
+        // SAFETY: `client` is writable.
+        if unsafe { GetClientRect(self.hwnd, &mut client) }.is_err() {
+            return;
+        }
+        let least = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ]
+        .into_iter()
+        .fold(f32::MAX, |least, radius| least.min(radius.as_f32()));
+        let square = self.state.is_fullscreen()
+            || self.state.is_maximized()
+            || crate::corners::is_arranged(self.hwnd);
+        let frame = (!square)
+            .then(|| {
+                CornerFrame::new(
+                    (client.right, client.bottom),
+                    radii,
+                    CornerLook {
+                        scale: self.state.scale_factor.get(),
+                        active: corners.active.get(),
+                        dark: dwm_dark_mode(self.hwnd),
+                        shadow: crate::corners::system_shadows(),
+                        frame: crate::corners::frame_corner(least),
+                    },
+                )
+            })
+            .flatten();
+        let before = corners.frame.get();
+        if before == frame {
+            return;
+        }
+        // Another change syncs again if the renderer is busy now.
+        let Ok(mut renderer) = self.state.renderer.try_borrow_mut() else {
+            return;
+        };
+        let cut = renderer.set_corners(frame);
+        drop(renderer);
+        let frame = if cut.log_err().is_some() { frame } else { None };
+        corners.frame.set(frame);
+        if before.is_some() != frame.is_some() && !self.is_popup {
+            // The system's thin border follows the system's corner.
+            let color = if frame.is_some() {
+                DWMWA_COLOR_NONE
+            } else {
+                DWMWA_COLOR_DEFAULT
+            };
+            set_dwm_border(self.hwnd, self.windows_build_number, color);
+        }
+        let look = |frame: Option<CornerFrame>| frame.map(|frame| frame.look.frame);
+        if look(before) != look(frame) {
+            // Any other preference would round a fullscreen window as well.
+            let preference = look(frame).map_or(DWMWCP_DEFAULT, |frame| frame.preference());
+            // SAFETY: the attribute takes this enum, on Windows 11, which `set_client_corner_radii` checked.
+            unsafe {
+                DwmSetWindowAttribute(
+                    self.hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw const preference).cast(),
+                    size_of_val(&preference) as u32,
+                )
+            }
+            .log_err();
+        }
+    }
+
     pub(crate) fn unregister(&self) {
         if let Some(platform) = self.platform.upgrade() {
             platform.unregister_window(self.hwnd);
@@ -1602,6 +1686,14 @@ impl PlatformWindow for WindowsWindow {
         self.state.renderer.borrow().sprite_atlas()
     }
 
+    /// Before Windows 11 the frame's square border and shadow cannot be put out of the way.
+    fn set_client_corner_radii(&self, radii: Corners<Pixels>) {
+        if self.windows_build_number >= WINDOWS_11 {
+            self.state.corners.radii.set(radii);
+            self.sync_corners();
+        }
+    }
+
     fn set_hdr_output(&self, output: Option<gpui::HdrOutput>) -> bool {
         self.state.renderer.borrow_mut().set_hdr_output(output)
     }
@@ -2434,14 +2526,35 @@ fn dwm_set_window_composition_attribute(hwnd: HWND, windows_build_number: u32, b
     }
 }
 
+const WINDOWS_11: u32 = 22000;
+
+/// Whether DWM draws the window's frame dark. An embedder may have set it apart from the system's theme.
+fn dwm_dark_mode(hwnd: HWND) -> bool {
+    let mut dark = BOOL::default();
+    // SAFETY: `dark` is writable and has the attribute's size.
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw mut dark).cast(),
+            size_of_val(&dark) as u32,
+        )
+    }
+    .is_ok()
+        && dark.as_bool()
+}
+
 /// Pop-ups are created as overlapped windows, which Windows 11 outlines with its window border.
 fn hide_dwm_border(hwnd: HWND, windows_build_number: u32) {
+    set_dwm_border(hwnd, windows_build_number, DWMWA_COLOR_NONE);
+}
+
+fn set_dwm_border(hwnd: HWND, windows_build_number: u32, color: u32) {
     // DWMWA_BORDER_COLOR is available only on Windows 11 (build 22000) or later
-    if windows_build_number < 22000 {
+    if windows_build_number < WINDOWS_11 {
         return;
     }
 
-    let color = DWMWA_COLOR_NONE;
     unsafe {
         DwmSetWindowAttribute(
             hwnd,
