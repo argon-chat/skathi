@@ -79,7 +79,7 @@ fn draw_ready(window: &Rc<Mutex<MacWindowState>>, pacing: Pacing) {
     }
 }
 
-pub(super) fn host_ns() -> u64 {
+pub(crate) fn host_ns() -> u64 {
     let ticks = objc2_core_video::CVGetCurrentHostTime();
     let hz = objc2_core_video::CVGetHostClockFrequency();
     (ticks as f64 * 1e9 / hz) as u64

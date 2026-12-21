@@ -99,6 +99,8 @@ struct DisplayLinkSubscriber {
     frame_requests: DispatchRetained<DispatchSource>,
     signal: Arc<PlatformFrameSignal>,
     interval_ns: Arc<std::sync::atomic::AtomicU64>,
+    /// vue-native: when the latest tick came, on the host clock.
+    tick_ns: Arc<std::sync::atomic::AtomicU64>,
 }
 
 // SAFETY: Both fields wrapping raw pointers are refcounted handles to
@@ -160,6 +162,7 @@ unsafe extern "C" fn display_link_output_callback(
             received_at,
         )
     });
+    let tick_ns = crate::window::host_ns();
     let display_id = display_id as usize as CGDirectDisplayID;
     let registry = lock_registry();
     if let Some(entry) = registry.displays.get(&display_id) {
@@ -174,6 +177,9 @@ unsafe extern "C" fn display_link_output_callback(
                     .interval_ns
                     .store(period, std::sync::atomic::Ordering::Relaxed);
             }
+            subscriber
+                .tick_ns
+                .store(tick_ns, std::sync::atomic::Ordering::Relaxed);
             subscriber.frame_requests.merge_data(1);
         }
     }
@@ -211,6 +217,7 @@ fn subscribe(
     frame_requests: DispatchRetained<DispatchSource>,
     signal: Arc<PlatformFrameSignal>,
     interval_ns: Arc<std::sync::atomic::AtomicU64>,
+    tick_ns: Arc<std::sync::atomic::AtomicU64>,
 ) -> Result<SubscriberId> {
     debug_assert_main_thread();
 
@@ -254,6 +261,7 @@ fn subscribe(
             frame_requests,
             signal,
             interval_ns,
+            tick_ns,
         });
         let link_to_start = if entry.running {
             None
@@ -430,6 +438,8 @@ pub struct WindowFrameSource {
     registration: Option<(CGDirectDisplayID, SubscriberId)>,
     signal: Arc<PlatformFrameSignal>,
     interval_ns: Arc<std::sync::atomic::AtomicU64>,
+    /// vue-native: when the latest tick came, on the host clock.
+    tick_ns: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl WindowFrameSource {
@@ -453,6 +463,7 @@ impl WindowFrameSource {
             registration: None,
             signal: Arc::new(PlatformFrameSignal::new()),
             interval_ns: Arc::default(),
+            tick_ns: Arc::default(),
         }
     }
 
@@ -463,6 +474,7 @@ impl WindowFrameSource {
             self.frame_requests.clone(),
             self.signal.clone(),
             self.interval_ns.clone(),
+            self.tick_ns.clone(),
         )?;
         self.registration = Some((display_id, subscriber_id));
         Ok(())
@@ -479,6 +491,12 @@ impl WindowFrameSource {
     pub fn target_interval(&self) -> Option<Duration> {
         let ns = self.interval_ns.load(std::sync::atomic::Ordering::Relaxed);
         (ns > 0).then(|| Duration::from_nanos(ns))
+    }
+
+    /// When the latest tick came, in seconds of the host clock.
+    pub fn frame_at(&self) -> Option<f64> {
+        let ns = self.tick_ns.load(std::sync::atomic::Ordering::Relaxed);
+        (ns > 0).then_some(ns as f64 / 1e9)
     }
 
     pub fn take_signal(&self) -> Option<(Instant, FrameRequestSource)> {
