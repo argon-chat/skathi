@@ -1191,8 +1191,8 @@ impl Scene {
         let bounds = vn_composite_reach(&open.isolation);
         // A group that only fades, or that its composite masks, covers no more
         // than what it painted (an animated sprite all the way it travels),
-        // and grows when draws
-        // deferred from inside it join it (`existing_group` above).
+        // and grows when draws deferred from inside it join it
+        // (`existing_group` above).
         let reach = bounds;
         let cut = (open.isolation.opacity.is_some() || open.brushes.is_some())
             && open.isolation.color_matrix.is_none()
