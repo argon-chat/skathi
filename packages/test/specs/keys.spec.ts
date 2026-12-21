@@ -45,6 +45,27 @@ describe("one key, one keydown", () => {
     T,
   );
 
+  for (const tag of ["input", "textarea", "sk-editor"]) {
+    test(
+      `programmatically focused ${tag} receives releases with pointer events disabled`,
+      async () => {
+        const id = "hidden-" + tag;
+        const log = await logOf(async () => {
+          await app.locator("#" + id).press("ArrowLeft", { action: "down" });
+          await app.press("ArrowLeft", { action: "up" });
+          await app.press("a");
+        });
+        bunExpect(log).toEqual([
+          `document:keydown:ArrowLeft t=${id}`,
+          `document:keyup:ArrowLeft t=${id}`,
+          `document:keydown:a t=${id}`,
+          `document:keyup:a t=${id}`,
+        ]);
+      },
+      T,
+    );
+  }
+
   test(
     "a key on a focused box that listens for nothing: once, at the box, through each listening ancestor",
     async () => {

@@ -216,6 +216,10 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> TextPrepaint {
+        // Keep keyboard dispatch for programmatic focus without enabling click focus or a tab stop.
+        if self.options.inert {
+            window.set_focus_handle(&self.state.read(cx).focus_handle(), cx);
+        }
         let line_height = line_height_for(window, self.options.font_size);
         if self.options.inherit_color {
             let inherited = window.text_style().color;

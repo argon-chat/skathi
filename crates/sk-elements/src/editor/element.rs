@@ -984,6 +984,9 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Prepainted {
+        if self.options.inert {
+            window.set_focus_handle(&self.state.read(cx).focus_handle(), cx);
+        }
         self.prepaint_inner(bounds, layout, window, cx)
     }
 

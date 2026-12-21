@@ -489,24 +489,28 @@ pub(crate) fn build<V: 'static>(
             }
         });
 
-    let on_key_down: Option<sk_elements::OnKeyDown> = bit(tree::EV_KEYDOWN).then(|| {
-        Rc::new(
-            move |ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
-                if !crate::render::claim_key_event(window) {
-                    return true;
-                }
-                let key =
-                    crate::keyboard::Keyboard::new(&ev.keystroke, ev.native.as_ref(), ev.is_held);
-                let proceed = key.dispatch(id, tree::EV_KEYDOWN, window, cx);
-                if !proceed {
-                    windows::here(window, |w| w.key_prevented = true);
-                } else {
-                    settle_before_default(window, cx);
-                }
-                proceed
-            },
-        ) as sk_elements::OnKeyDown
-    });
+    let on_key_down: Option<sk_elements::OnKeyDown> =
+        path_listens(t, id, tree::EV_KEYDOWN).then(|| {
+            Rc::new(
+                move |ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
+                    if !crate::render::claim_key_event(window) {
+                        return true;
+                    }
+                    let key = crate::keyboard::Keyboard::new(
+                        &ev.keystroke,
+                        ev.native.as_ref(),
+                        ev.is_held,
+                    );
+                    let proceed = key.dispatch(id, tree::EV_KEYDOWN, window, cx);
+                    if !proceed {
+                        windows::here(window, |w| w.key_prevented = true);
+                    } else {
+                        settle_before_default(window, cx);
+                    }
+                    proceed
+                },
+            ) as sk_elements::OnKeyDown
+        });
     let on_key_up: Option<sk_elements::OnKeyUp> = bit(tree::EV_KEYUP).then(|| {
         Rc::new(move |ev: &KeyUpEvent, window: &mut Window, cx: &mut App| {
             if !crate::render::claim_key_event(window) {

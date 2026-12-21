@@ -50,6 +50,12 @@ const App = {
             })
           : h("button", { id: "reopen", onClick: () => (fieldOpen.value = true) }, "reopen"),
         h("input", { id: "plain", style: { width: "200px" } }),
+        ...["input", "textarea", "sk-editor"].map((tag) =>
+          h(tag, {
+            id: "hidden-" + tag,
+            style: { position: "absolute", width: "10px", height: "10px", opacity: 0, pointerEvents: "none" },
+          }),
+        ),
         h("input", {
           id: "suggest",
           onKeydown: (e: KeyboardEvent) => {
