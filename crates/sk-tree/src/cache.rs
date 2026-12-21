@@ -1159,6 +1159,7 @@ mod tests {
         );
         let before_hover = std::time::Instant::now();
         crate::tree::note_hover(svg, true);
+        crate::tree::flush_pending_style();
         let mut moving = HashSet::new();
         crate::tree::moving_paths(before_hover, &mut moving);
         assert!(

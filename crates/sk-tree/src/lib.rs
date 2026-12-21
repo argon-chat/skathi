@@ -815,6 +815,7 @@ pub fn flush_changes_kind() -> Flush {
         touch::gc(&|id| tree::read_tree(|t| t.node(id).is_some()));
         tree::with_tree(|t| t.release_freed());
     }
+    let dirty = tree::settle_states(dirty) | dirty;
     if dirty || resized {
         let revision = TREE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         LOCAL_TREE_REVISION.set(revision.wrapping_add(1));

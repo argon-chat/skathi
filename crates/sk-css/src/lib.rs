@@ -412,17 +412,21 @@ impl GroupFocus {
     /// Folds the buckets whose anchor is in the state, weakest first as on the element's own ladder.
     pub fn fold(&self, into: &mut StyleRefinement, holds: impl Fn(u64, Interaction) -> bool) {
         use gpui::Refineable as _;
-        for (bucket, state) in [
+        for (key, state, style) in self.rungs() {
+            if holds(key, state) {
+                into.refine(style);
+            }
+        }
+    }
+
+    pub fn rungs(&self) -> impl Iterator<Item = (u64, Interaction, &Rc<StyleRefinement>)> {
+        [
             (&self.focus_within, Interaction::FocusWithin),
             (&self.focus, Interaction::Focus),
             (&self.focus_visible, Interaction::FocusVisible),
-        ] {
-            if let Some((key, style)) = bucket {
-                if holds(*key, state) {
-                    into.refine(style);
-                }
-            }
-        }
+        ]
+        .into_iter()
+        .filter_map(|(bucket, state)| bucket.as_ref().map(|(key, style)| (*key, state, style)))
     }
 }
 
@@ -865,8 +869,39 @@ impl ComputedStates {
         .any(|part| part.states[rung].is_some())
     }
 
-    pub fn hover_transitions(&self) -> bool {
-        !self.transitions.is_empty() && (self.hover.is_some() || self.group_hover.is_some())
+    /// The state buckets in the order they paint, each with the element whose state it waits for;
+    /// `own` is this element.
+    pub fn rungs(
+        &self,
+        own: u64,
+    ) -> impl Iterator<Item = (u64, Interaction, &Rc<StyleRefinement>)> {
+        use Interaction::*;
+        fn group(
+            bucket: &Option<(u64, Rc<StyleRefinement>)>,
+        ) -> (u64, Option<&Rc<StyleRefinement>>) {
+            bucket
+                .as_ref()
+                .map_or((0, None), |(key, style)| (*key, Some(style)))
+        }
+        let own = |bucket| (own, bucket);
+        [
+            (Hover, group(&self.group_hover)),
+            (Hover, own(self.hover.as_ref())),
+        ]
+        .into_iter()
+        .filter_map(|(state, (key, style))| Some((key, state, style?)))
+        .chain(self.group_focus.iter().flat_map(|g| g.rungs()))
+        .chain(
+            [
+                (FocusWithin, own(self.focus_within.as_ref())),
+                (Focus, own(self.focus.as_ref())),
+                (FocusVisible, own(self.focus_visible.as_ref())),
+                (Active, group(&self.group_active)),
+                (Active, own(self.active.as_ref())),
+            ]
+            .into_iter()
+            .filter_map(|(state, (key, style))| Some((key, state, style?))),
+        )
     }
 
     /// The refinement with the pointer over the element and/or its `.group` ancestor. It must fold
@@ -11376,6 +11411,19 @@ mod tests {
         let split = crate::strip_transitioned(rung, &cs.transitions).expect("something to strip");
         assert!(split.background.is_none());
         assert!(split.padding.left.is_some());
+    }
+
+    #[test]
+    fn a_removed_line_stays_transparent_in_a_stripped_rung() {
+        let engine = Engine::compile(
+            ".box { transition: all 1s } .box:focus { outline: none } \
+             .box.box { text-decoration: none }",
+        );
+        let cs = engine.compute(box_node(), None, &Env::default());
+        let rung = cs.focus.as_ref().unwrap();
+        let stripped = crate::strip_transitioned(rung, &cs.transitions).unwrap();
+        assert!(rung.text.underline.is_some());
+        assert_eq!(stripped.text.underline, rung.text.underline);
     }
 
     #[test]

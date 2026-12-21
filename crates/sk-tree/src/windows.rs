@@ -90,6 +90,8 @@ pub struct WindowState {
     pub down_hit: Option<u32>,
     pub hover: crate::pointer::Hover,
     pub active: Option<u32>,
+    /// The press ended before the button was released: gpui still paints `:active`.
+    pub press_cancelled: bool,
     pub keyboard_input: bool,
     pub(crate) haptics: crate::haptics::State,
     pub activation: Option<Subscription>,

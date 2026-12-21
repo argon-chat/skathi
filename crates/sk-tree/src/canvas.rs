@@ -723,10 +723,14 @@ pub(super) fn build<V: 'static>(
             watch_focus(id, h, window, cx);
         }
         if let Some(cs) = &node.computed {
-            if let Some(f) = cs.focus.clone() {
+            if let Some(f) = cs.focus.as_ref().map(|f| crate::tree::painted_rung(cs, f)) {
                 d = d.focus(move |_| (*f).clone());
             }
-            if let Some(f) = cs.focus_visible.clone() {
+            if let Some(f) = cs
+                .focus_visible
+                .as_ref()
+                .map(|f| crate::tree::painted_rung(cs, f))
+            {
                 d = d.focus_visible(move |_| (*f).clone());
             }
         }

@@ -527,7 +527,7 @@ fn handle_at(ev: &TouchEvent, window: &mut Window, cx: &mut App) -> bool {
                 // The press the finger made is not a mouse press after all: no focus move, no
                 // `:active`, no selection.
                 crate::render::drop_press_focus(window);
-                crate::live_state::set_active(window, None);
+                crate::live_state::cancel_active(window);
                 crate::selection::drop_gesture();
             }
         }
