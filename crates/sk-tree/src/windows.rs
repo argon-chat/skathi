@@ -42,6 +42,9 @@ pub struct WindowState {
     pub painted_root: u32,
 
     pub focused_node: u32,
+    /// While `blur` is told of a focus move: the nearest box around both its ends, which keeps its
+    /// `:focus-within` though nothing is focused, as in Chromium. `0` for none.
+    pub focus_stays_in: u32,
     pub(crate) date_tab: Option<bool>,
     /// Queued by `gc_node_state` (which has no `Window`), applied by the next frame tick that does.
     pub pending_blur: u32,
@@ -66,6 +69,7 @@ pub struct WindowState {
     pub lanes: HashMap<u32, gpui::GridLaneTracks>,
 
     pub pending_mouse_move: Option<PendingMouseMove>,
+    pub(crate) wheel_latch: Option<crate::wheel_latch::Latch>,
     pub(crate) passive_wheels: std::collections::VecDeque<(u32, gpui::ScrollEvent)>,
     /// The moves since the last delivered `mousemove`: its `movementX`/`movementY`.
     pub mouse_movement: gpui::Point<gpui::Pixels>,
@@ -89,6 +93,8 @@ pub struct WindowState {
     pub down_hit: Option<u32>,
     pub hover: crate::pointer::Hover,
     pub active: Option<u32>,
+    /// The press ended before the button was released: gpui still paints `:active`.
+    pub press_cancelled: bool,
     pub keyboard_input: bool,
     pub(crate) haptics: crate::haptics::State,
     pub activation: Option<Subscription>,

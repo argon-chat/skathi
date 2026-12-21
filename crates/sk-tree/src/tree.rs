@@ -2,6 +2,7 @@
 //! thread via the `__sk_*` host functions.
 
 use crate::devtools::Change;
+use crate::live_state::HeldStates;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -475,6 +476,8 @@ pub struct Tree {
     /// Anchor → elements whose `group-hover:` rung watches it. Rungs are folded at build time, so a
     /// flip on the anchor must re-render cached subtrees ([`Tree::touch_hover_styled`]).
     group_hover_deps: HashMap<u32, Vec<u32>>,
+    /// Anchor → elements whose `.a:active .b`-style rules watch it.
+    group_active_deps: HashMap<u32, Vec<u32>>,
     /// Anchor → elements whose `.a:focus .b`-style rules watch it ([`Tree::touch_focus_watchers`]).
     group_focus_deps: HashMap<u32, Vec<u32>>,
     generated_hover: HashMap<u32, Vec<u32>>,
@@ -679,6 +682,7 @@ impl Tree {
     /// either one or, for `:focus-within`, an element above either, and the elements above either
     /// with a `:focus-within` rule of their own.
     pub(crate) fn touch_focus_watchers(&mut self, old: u32, new: u32) {
+        states_moved();
         for anchor in [old, new] {
             self.mark_custom_watchers(anchor, sk_css::Interaction::Focus);
             self.mark_custom_watchers(anchor, sk_css::Interaction::FocusVisible);
@@ -711,6 +715,31 @@ impl Tree {
         }
         for dep in deps {
             self.touch(dep);
+        }
+    }
+
+    /// The press moved onto or off `id`: the elements whose transitions follow the `:active` of it
+    /// or of a box above it, up to `root`. The rest of an `:active` bucket needs no rebuild.
+    pub(crate) fn touch_active_watchers(&mut self, id: u32, root: u32) {
+        states_moved();
+        let mut deps = Vec::new();
+        let mut at = id;
+        while let Some(n) = self.node(at) {
+            let watchers = self.group_active_deps.get(&at).into_iter().flatten();
+            deps.extend(watchers.copied().chain([at]).filter(|&dep| {
+                self.node(dep)
+                    .and_then(|n| n.computed.as_ref())
+                    .is_some_and(|cs| {
+                        transitions_state(cs) && (cs.active.is_some() || cs.group_active.is_some())
+                    })
+            }));
+            if at == root || n.parent == at {
+                break;
+            }
+            at = n.parent;
+        }
+        for dep in deps {
+            self.touch_repaint(dep);
         }
     }
 
@@ -883,6 +912,7 @@ impl Tree {
         for c in children {
             crate::validation::subtree_changed(self, c, id);
             self.record(Change::Removed { id: c, parent: id });
+            crate::live_state::press_leaves(self, c, id);
             self.free_subtree(c);
         }
         self.record(Change::Text(id));
@@ -913,6 +943,9 @@ impl Tree {
         let old_parent = self.node(child).map(|n| n.parent).unwrap_or(0);
         crate::validation::subtree_changed(self, child, parent);
         if old_parent != 0 {
+            if !self.animation_attached(parent) {
+                crate::live_state::press_leaves(self, child, old_parent);
+            }
             crate::validation::text_changed(self, old_parent);
             let was_bare = self.bare_if_asked(old_parent);
             let at = self.detach(child);
@@ -996,6 +1029,7 @@ impl Tree {
         crate::validation::subtree_changed(self, id, parent);
         let element = self.node(id).is_some_and(|node| node.kind == Kind::Element);
         let was_bare = self.bare_if_asked(parent);
+        crate::live_state::press_leaves(self, id, parent);
         let at = self.detach(id);
         self.record(Change::Removed { id, parent });
         self.free_subtree(id);
@@ -1026,6 +1060,7 @@ impl Tree {
         crate::validation::subtree_changed(self, id, parent);
         let element = self.node(id).is_some_and(|node| node.kind == Kind::Element);
         let was_bare = self.bare_if_asked(parent);
+        crate::live_state::press_leaves(self, id, parent);
         let at = self.detach(id);
         self.record(Change::Removed { id, parent });
         self.child_list_changed(parent, at, false, was_bare);
@@ -1353,6 +1388,7 @@ impl Tree {
         }
         if has(I::Active) {
             self.mark_custom_path(id, 0, I::Active);
+            self.touch_active_watchers(id, 0);
         }
         for (state, name) in [(I::Checked, ":checked"), (I::Disabled, "disabled")] {
             if has(state) {
@@ -2584,6 +2620,7 @@ impl Tree {
         // pop-out exists.
         let multiwindow = crate::windows::any_secondary();
         let mut display_flips: Vec<(u32, bool)> = Vec::new();
+        let (states_now, states_then) = (HeldStates::take(self), SETTLED.with_borrow(Clone::clone));
         self.computed_rev += 1;
         let computed_rev = self.computed_rev;
         ANIMATOR.with(|a| {
@@ -2660,7 +2697,6 @@ impl Tree {
                         states.extras.interpolate_size,
                     );
                 animator.set_interpolate_keywords(id, keywords);
-                let focus_ring = focused_outline(self, id, &states);
                 if let Some(n) = self.node_mut(id) {
                     let newly_attached = attached && !n.motion_attached;
                     n.motion_attached = attached;
@@ -2684,20 +2720,20 @@ impl Tree {
                     }
                     if newly_attached || n.computed.as_ref() != Some(&states) {
                         n.computed_rev = computed_rev;
-                        let before = if newly_attached
-                            || (track_layout && crate::containers::born_this_frame(id))
-                        {
-                            None
-                        } else {
-                            n.computed.as_ref()
-                        };
-                        if hidden_above {
-                            animator.cancel_transitions(id);
+                        let old = n.computed.take();
+                        let before = old.as_ref().filter(|_| {
+                            !newly_attached
+                                && !(track_layout && crate::containers::born_this_frame(id))
+                        });
+                        let held = |cs: &sk_css::ComputedStates| state_target(id, cs, &states_now);
+                        let was_held =
+                            |cs: &sk_css::ComputedStates| state_target(id, cs, &states_then);
+                        let unrendered = hidden_above
+                            || self_none && !animator.display_lingers(id, before, &states, now);
+                        if unrendered {
+                            animator.apply_state(id, &states, held(&states).as_ref());
                         } else if attached && !under_reveal {
-                            animator.on_computed(id, before, &states, now);
-                            if self_none && animator.display_at(id, now).is_none() {
-                                animator.cancel_transitions(id);
-                            }
+                            animator.on_restyle(id, before, &states, now, &held, &was_held);
                         }
                         // Against the painting window's environment: `@keyframes` inside `@media`
                         // exist only where the query holds. They are document-scoped, so a sheet
@@ -2718,26 +2754,14 @@ impl Tree {
                                 )
                             });
                         }
-                        // A restyle under a stationary pointer: the flip already happened (or never
-                        // will), so the animator would aim at the old fold.
-                        if attached
-                            && !hidden_above
-                            && !under_reveal
-                            && (states.hover_transitions() || transitions_focus_outline(&states))
-                        {
-                            let target = state_target(id, &states, focus_ring);
-                            if target.is_some() || animator.holds_state(id) {
-                                animator.on_state(id, &states, target.as_ref(), now);
+                        let layout =
+                            newly_attached || old.is_none_or(|old| !same_geometry(&old, &states));
+                        if let Some(n) = self.node_mut(id) {
+                            if layout {
+                                n.layout_style_rev = computed_rev;
                             }
+                            n.computed = Some(states);
                         }
-                        let layout = newly_attached
-                            || n.computed
-                                .as_ref()
-                                .is_none_or(|old| !same_geometry(old, &states));
-                        if layout {
-                            n.layout_style_rev = computed_rev;
-                        }
-                        n.computed = Some(states);
                         restyled.push((id, layout));
                     } else if attached && rebind && !hidden {
                         animator.on_computed_animations(id, &states, now, &|name| {
@@ -2780,11 +2804,11 @@ impl Tree {
                         if cs.base.display == Some(gpui::Display::None) {
                             continue; // its subtree stays hidden
                         }
-                        if revealed.contains(&id)
-                            && cs.starting_style.is_some()
-                            && started.insert(c)
-                        {
-                            animator.on_computed(c, None, cs, now);
+                        // Without transitions too: a state held while it was hidden goes with them.
+                        if revealed.contains(&id) && started.insert(c) {
+                            let held =
+                                |cs: &sk_css::ComputedStates| state_target(c, cs, &states_now);
+                            animator.on_restyle(c, None, cs, now, &held, &held);
                         }
                         if !cs.animations.is_empty() {
                             let node_env = if multiwindow {
@@ -2823,6 +2847,7 @@ impl Tree {
         }
         self.group_anchors.clear();
         self.group_hover_deps.clear();
+        self.group_active_deps.clear();
         self.group_focus_deps.clear();
         self.generated_focus.clear();
         self.generated_hover.clear();
@@ -2849,6 +2874,10 @@ impl Tree {
                     }
                     if let Some((key, _)) = &cs.group_active {
                         self.group_anchors.insert(*key as u32);
+                        self.group_active_deps
+                            .entry(*key as u32)
+                            .or_default()
+                            .push(i as u32);
                     }
                     for key in cs.group_focus.iter().flat_map(|g| g.anchors()) {
                         self.group_focus_deps
@@ -3075,8 +3104,8 @@ pub(crate) fn with_forced_rungs(
     }
     let mut base = (*cs.base).clone();
     for (state, rung) in [
-        (I::FocusWithin, cs.focus_within.as_deref()),
         (I::Hover, cs.hover.as_deref()),
+        (I::FocusWithin, cs.focus_within.as_deref()),
         (I::Focus, cs.focus.as_deref()),
         (I::FocusVisible, cs.focus_visible.as_deref()),
         (I::Active, cs.active.as_deref()),
@@ -3092,8 +3121,8 @@ pub(crate) fn with_forced_rungs(
 
 /// `id` joined (`true`) or left the hover path (topmost element under the pointer and its
 /// ancestors, from [`crate::pointer::resolve_hover`]).
-/// A rung refined over the computed style has no clock, so a hover would snap: the renderer strips
-/// `transition`ed properties from the rung and this routes the flip into the animator.
+/// A rung refined over the computed style has no clock, so a hover would snap: [`painted_rung`]
+/// leaves out what transitions and this routes the flip into the animator.
 pub fn note_hover(id: u32, hovered: bool) {
     let changed = HOVERED.with(|h| {
         let mut h = h.borrow_mut();
@@ -3106,12 +3135,11 @@ pub fn note_hover(id: u32, hovered: bool) {
     if !changed {
         return;
     }
-    let now = std::time::Instant::now();
-    retarget_state(id, now);
-    let deps = read_tree(|t| t.group_hover_deps.get(&id).cloned());
-    for dep in deps.into_iter().flatten() {
-        retarget_state(dep, now);
-    }
+    states_moved();
+}
+
+pub(crate) fn each_hovered(f: impl FnMut(u32)) {
+    HOVERED.with(|h| h.borrow().iter().copied().for_each(f));
 }
 
 /// `:hover` as of the last frame's resolution ([`note_hover`]).
@@ -3141,9 +3169,11 @@ pub(crate) fn layout_style(
     }
     if let Some(group) = &cs.group_focus {
         read_tree(|t| {
-            group.fold(live.to_mut(), |key, state| {
-                crate::live_state::focus_holds(t, key as u32, state)
-            })
+            for (key, state, rung) in group.rungs() {
+                if crate::live_state::focus_holds(t, key as u32, state) {
+                    live.to_mut().refine(&painted_rung(cs, rung));
+                }
+            }
         });
     }
     if (cs.hover.is_some() || cs.group_hover.is_some())
@@ -3155,15 +3185,12 @@ pub(crate) fn layout_style(
         }
     }
     for (state, rung) in [
-        (sk_css::Interaction::Focus, cs.focus.as_deref()),
-        (
-            sk_css::Interaction::FocusVisible,
-            cs.focus_visible.as_deref(),
-        ),
-        (sk_css::Interaction::Active, cs.active.as_deref()),
+        (sk_css::Interaction::Focus, &cs.focus),
+        (sk_css::Interaction::FocusVisible, &cs.focus_visible),
+        (sk_css::Interaction::Active, &cs.active),
     ] {
-        if let Some(rung) = rung.filter(|_| forced(id, state)) {
-            live.to_mut().refine(rung);
+        if let Some(rung) = rung.as_ref().filter(|_| forced(id, state)) {
+            live.to_mut().refine(&painted_rung(cs, rung));
         }
     }
     live
@@ -3180,67 +3207,118 @@ fn fold_hover_target(id: u32, cs: &sk_css::ComputedStates) -> Option<gpui::Style
     })
 }
 
-fn transitions_focus_outline(cs: &sk_css::ComputedStates) -> bool {
-    use sk_css::TransitionProperty::*;
-    [&cs.focus, &cs.focus_visible]
-        .into_iter()
-        .any(|r| r.as_ref().is_some_and(|s| s.vn_outline.is_some()))
-        && cs.transitions.iter().any(|s| {
-            matches!(
-                s.property,
-                All | OutlineColor | OutlineWidth | OutlineOffset
-            )
-        })
+/// Whether a state of the element, or of one its rules watch, changes what it transitions.
+fn transitions_state(cs: &sk_css::ComputedStates) -> bool {
+    !cs.transitions.is_empty() && cs.rungs(0).next().is_some()
 }
 
-fn focused_outline(t: &Tree, id: u32, cs: &sk_css::ComputedStates) -> Option<gpui::Outline> {
-    use sk_css::Interaction::*;
-    if !transitions_focus_outline(cs) {
-        return None;
-    }
-    [(&cs.focus_visible, FocusVisible), (&cs.focus, Focus)]
-        .into_iter()
-        .find_map(|(rung, state)| {
-            rung.as_ref()?
-                .vn_outline
-                .filter(|_| crate::live_state::focus_holds(t, id, state))
-        })
-}
-
+/// The style with the bucket of every state in `held` folded in, or `None` when there is none.
 fn state_target(
     id: u32,
     cs: &sk_css::ComputedStates,
-    ring: Option<gpui::Outline>,
+    held: &HeldStates,
 ) -> Option<gpui::StyleRefinement> {
-    let mut target = fold_hover_target(id, cs);
-    if let Some(ring) = ring {
-        target.get_or_insert_with(|| (*cs.base).clone()).vn_outline = Some(ring);
+    use gpui::Refineable as _;
+    let inert = cs.extras.pointer_events_none == Some(true);
+    let mut target = None;
+    for (key, state, rung) in cs.rungs(id.into()) {
+        // The renderer gives an inert element no `:active` rung.
+        if (state == sk_css::Interaction::Active && inert) || !held.holds(key as u32, state) {
+            continue;
+        }
+        target
+            .get_or_insert_with(|| (*cs.base).clone())
+            .refine(rung);
     }
     target
 }
 
-pub(crate) fn note_focus_outline(id: u32) {
-    if read_tree(|t| {
-        t.node(id)
-            .and_then(|n| n.computed.as_ref())
-            .is_some_and(transitions_focus_outline)
-    }) {
-        retarget_state(id, std::time::Instant::now());
-    }
+/// A state bucket as it goes over the animated style: without the properties `cs` transitions,
+/// whose value in that state is the animator's hold or a running track.
+pub(crate) fn painted_rung(
+    cs: &sk_css::ComputedStates,
+    rung: &std::rc::Rc<gpui::StyleRefinement>,
+) -> std::rc::Rc<gpui::StyleRefinement> {
+    sk_css::strip_transitioned(rung, &cs.transitions).map_or_else(|| rung.clone(), std::rc::Rc::new)
 }
 
-fn retarget_state(id: u32, now: std::time::Instant) {
-    if !read_tree(|t| t.animation_attached(id)) {
-        return;
+/// Neither `id` nor a box above it is `display: none`, or its own transition still shows it.
+fn is_rendered(t: &Tree, animator: &sk_css::Animator, id: u32, now: std::time::Instant) -> bool {
+    std::iter::successors(Some(id), |&at| t.node(at).map(|n| n.parent))
+        .map_while(|at| Some((at, t.node(at)?.computed.as_ref())))
+        .all(|(at, computed)| {
+            computed.is_none_or(|cs| cs.base.display != Some(gpui::Display::None))
+                || animator.display_at(at, now).is_some()
+        })
+}
+
+thread_local! {
+    static STATES_MOVED: Cell<bool> = const { Cell::new(false) };
+    /// The states the transitions are aimed at.
+    static SETTLED: RefCell<HeldStates> = RefCell::default();
+}
+
+/// An interaction state began or ended with no change of the document; [`settle_states`] finds where.
+pub(crate) fn states_moved() {
+    STATES_MOVED.with(|m| m.set(true));
+}
+
+/// Aims the transitions at the states that hold now, once per style flush: a state that comes and
+/// goes in between, or changes together with a class, is one change, as in a browser. The states
+/// themselves are compared, so one that ends because the document changed is found too, and only
+/// what watches a state that moved is looked at. Says whether anything did change.
+pub(crate) fn settle_states(restyled: bool) -> bool {
+    if !STATES_MOVED.with(|m| m.replace(false)) && !restyled {
+        return false;
     }
-    let Some(cs) = read_tree(|t| t.node(id).and_then(|n| n.computed.clone())) else {
-        return;
-    };
-    if !cs.hover_transitions() && !transitions_focus_outline(&cs) {
-        return;
+    let held = read_tree(HeldStates::take);
+    let before = SETTLED.with(|s| s.replace(held.clone()));
+    if held == before {
+        return false;
     }
-    let target = state_target(id, &cs, read_tree(|t| focused_outline(t, id, &cs)));
-    ANIMATOR.with(|a| a.borrow_mut().on_state(id, &cs, target.as_ref(), now));
+    let now = std::time::Instant::now();
+    let changed: Vec<u32> = ANIMATOR.with(|a| {
+        let mut animator = a.borrow_mut();
+        read_tree(|t| {
+            let mut ids = Vec::new();
+            for (id, state) in held.moved(&before) {
+                ids.push(id);
+                let deps = [
+                    (sk_css::Interaction::Hover, &t.group_hover_deps),
+                    (sk_css::Interaction::Active, &t.group_active_deps),
+                ]
+                .into_iter()
+                .find(|(of, _)| *of as u8 == state)
+                .map_or(&t.group_focus_deps, |(_, deps)| deps);
+                ids.extend(deps.get(&id).into_iter().flatten());
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            ids.retain(|&id| {
+                let computed = t.node(id).and_then(|n| n.computed.as_ref());
+                let Some(cs) = computed.filter(|cs| transitions_state(cs)) else {
+                    return false;
+                };
+                if !t.animation_attached(id) {
+                    return false;
+                }
+                let target = state_target(id, cs, &held);
+                if is_rendered(t, &animator, id, now) {
+                    animator.on_state(id, cs, target.as_ref(), now)
+                } else {
+                    animator.apply_state(id, cs, target.as_ref());
+                    false
+                }
+            });
+            ids
+        })
+    });
+    with_tree(|t| {
+        for &id in &changed {
+            t.touch(id);
+        }
+    });
+    !changed.is_empty()
 }
 
 /// True while attached targets have motion that needs another frame.
@@ -3850,6 +3928,9 @@ pub fn flush_pending_style() {
         crate::render::gc_node_state();
         animator_gc();
     }
+    if settle_states(pending) {
+        with_tree(|t| t.style_flushed = true);
+    }
 }
 
 fn recompile_sheet(reason: crate::perf::FullReason, why: &str) -> bool {
@@ -3948,7 +4029,6 @@ type ParentPaint = (
 
 fn inherited_paint(tree: &Tree, id: u32, cs: &sk_css::ComputedStates) -> ParentPaint {
     use gpui::Refineable as _;
-    use sk_css::Interaction::*;
     let mut paint = cs.base.clone();
     let mut deps = Vec::new();
     let mut fold = |anchor: u64, state, style: &gpui::StyleRefinement| {
@@ -3961,47 +4041,12 @@ fn inherited_paint(tree: &Tree, id: u32, cs: &sk_css::ComputedStates) -> ParentP
         }
         deps.push((anchor, state));
         let key = anchor as u32;
-        let holds = match state {
-            Hover => is_hovered(key),
-            Active => crate::live_state::active_holds(tree, key),
-            _ => crate::live_state::focus_holds(tree, key, state),
-        };
-        if holds {
+        if crate::live_state::holds(tree, key, state) {
             std::rc::Rc::make_mut(&mut paint).refine(style);
         }
     };
-    let key = u64::from(id);
-    if let Some(r) = &cs.focus_within {
-        fold(key, FocusWithin, r);
-    }
-    if let Some((k, r)) = &cs.group_hover {
-        fold(*k, Hover, r);
-    }
-    if let Some(r) = &cs.hover {
-        fold(key, Hover, r);
-    }
-    if let Some(g) = &cs.group_focus {
-        for (r, state) in [
-            (&g.focus_within, FocusWithin),
-            (&g.focus, Focus),
-            (&g.focus_visible, FocusVisible),
-        ] {
-            if let Some((k, r)) = r {
-                fold(*k, state, r);
-            }
-        }
-    }
-    if let Some(r) = &cs.focus {
-        fold(key, Focus, r);
-    }
-    if let Some(r) = &cs.focus_visible {
-        fold(key, FocusVisible, r);
-    }
-    if let Some((k, r)) = &cs.group_active {
-        fold(*k, Active, r);
-    }
-    if let Some(r) = &cs.active {
-        fold(key, Active, r);
+    for (key, state, style) in cs.rungs(id.into()) {
+        fold(key, state, style);
     }
     (paint, (!deps.is_empty()).then(|| std::rc::Rc::new(deps)))
 }
@@ -5582,6 +5627,7 @@ mod tests {
             ".motion { opacity: 0; transition: opacity 10s linear } .motion:hover { opacity: 1 }",
         );
         note_hover(node, true);
+        flush_pending_style();
         assert!(ANIMATOR.with(|a| a.borrow().holds_state(node)));
         park_motion(node);
         flush_pending_style();

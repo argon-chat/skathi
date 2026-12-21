@@ -984,6 +984,9 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Prepainted {
+        if self.options.inert {
+            window.set_focus_handle(&self.state.read(cx).focus_handle(), cx);
+        }
         self.prepaint_inner(bounds, layout, window, cx)
     }
 
@@ -1148,15 +1151,11 @@ impl EditorElement {
         if !own_scroll {
             g.scroll_top = px(0.0);
         }
-        let anchor = {
-            let n = g.index.heights.find(f32::from(g.scroll_top));
-            (n, g.scroll_top - px(g.index.top(n)))
-        };
+        let anchor = g.take_scroll_anchor();
         let mut visible = None;
         for _ in 0..4 {
             if own_scroll {
-                let (n, off) = anchor;
-                g.scroll_top = px(g.index.top(n)) + off.min(px(g.index.height(n)));
+                g.restore_scroll_anchor(&anchor);
             }
             rebuild_lines(&mut g, &laid);
             if follow && !layout.placeholder {

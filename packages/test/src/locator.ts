@@ -1,6 +1,6 @@
 // The Locator — a selector plus the patience to wait for it.
 
-import type { Bounds, NodeInfo, SkApp } from "./app";
+import type { Bounds, KeyOptions, NodeInfo, SkApp } from "./app";
 import { SkCommandError } from "./wire";
 
 export interface LocatorOptions {
@@ -178,9 +178,9 @@ export class Locator {
   }
 
   /** One keystroke into this node: `"Enter"`, `"Shift+Tab"`, `"ArrowDown"`. */
-  async press(key: string, options: { timeout?: number } = {}): Promise<void> {
-    const { index } = await this.resolve(options.timeout ?? this.timeout);
-    await this.app.send("key", { selector: this.selector, index, key }, Math.max(this.timeout, 20_000));
+  async press(key: string, { timeout, ...options }: KeyOptions & { timeout?: number } = {}): Promise<void> {
+    const { index } = await this.resolve(timeout ?? this.timeout);
+    await this.app.send("key", { selector: this.selector, index, key, ...options }, Math.max(this.timeout, 20_000));
   }
 
   async focus(options: { timeout?: number } = {}): Promise<void> {

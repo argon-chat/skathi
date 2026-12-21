@@ -23,6 +23,13 @@ describe("the table itself", () => {
 
 describe("MCP parity", () => {
   const tools = mcpTools();
+  test("scripted key position, action and repeat survive both front-ends", () => {
+    const args = splitArgs(["key", "ц", "--code", "KeyW", "--action", "down", "--repeat"]);
+    const key = { key: "ц", code: "KeyW", action: "down", repeat: true };
+    expect(buildRequest(args.positional, args.flags)).toEqual({ cmd: "key", ...key });
+    expect(tools.find((t) => t.name === "sk_key")!.build(key)).toEqual({ cmd: "key", ...key });
+  });
+
   test("media emulation has the same wire request from ctl and MCP", () => {
     const args = splitArgs(["media", "--feature", "prefers-contrast", "--value", "more"]);
     const request = buildRequest(args.positional, args.flags);
@@ -98,6 +105,7 @@ describe("CLI parity", () => {
       [["raise"], {}, { cmd: "raise" }],
       [["net"], { since: "12" }, { cmd: "net", since: 12 }],
       [["wheel", ".list"], { dy: "200" }, { cmd: "wheel", selector: ".list", dx: 0, dy: 200 }],
+      [["wheel", ".list"], { phase: "end" }, { cmd: "wheel", selector: ".list", dx: 0, dy: 0, phase: "end" }],
       [
         ["storage", "local", "set"],
         { key: "theme", value: "dark" },

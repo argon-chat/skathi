@@ -508,6 +508,16 @@ pub unsafe trait NativeFrame: Send + Sync {
     fn for_atlas(&self, hdr: bool) -> Result<Option<gpui::D3D12TextureHandle>, SurfaceError>;
 }
 
+#[cfg(all(windows, feature = "webgpu"))]
+#[derive(Clone)]
+pub(crate) struct Native {
+    size: (u32, u32),
+    format: SurfaceFormat,
+    /// First sequence in this uninterrupted run of compatible images.
+    since: u64,
+    frame: Arc<dyn NativeFrame>,
+}
+
 #[derive(Clone)]
 pub(crate) enum Frame {
     /// BGRA, straight alpha, rows packed; a half-float frame's own values too while a window can
@@ -525,11 +535,7 @@ pub(crate) enum Frame {
     #[cfg(windows)]
     D3D12 { width: u32, height: u32 },
     #[cfg(all(windows, feature = "webgpu"))]
-    Native {
-        size: (u32, u32),
-        format: SurfaceFormat,
-        frame: Arc<dyn NativeFrame>,
-    },
+    Native(Native),
     /// In one of the surface's Metal textures, once the copy into it has run.
     #[cfg(target_os = "macos")]
     Metal { width: u32, height: u32 },
@@ -540,7 +546,7 @@ impl Frame {
         match self {
             Frame::Cpu { width, height, .. } => (*width, *height),
             #[cfg(all(windows, feature = "webgpu"))]
-            Frame::Native { size, .. } => *size,
+            Frame::Native(image) => image.size,
             #[cfg(windows)]
             Frame::Gpu { width, height } | Frame::D3D12 { width, height } => (*width, *height),
             #[cfg(target_os = "macos")]
@@ -553,7 +559,7 @@ impl State {
     fn has_half_float_frame(&self) -> bool {
         match &self.frame {
             #[cfg(all(windows, feature = "webgpu"))]
-            Some(Frame::Native { format, .. }) => *format == SurfaceFormat::Rgba16Float,
+            Some(Frame::Native(image)) => image.format == SurfaceFormat::Rgba16Float,
             Some(_) => self.format == SurfaceFormat::Rgba16Float,
             None => false,
         }
@@ -604,7 +610,7 @@ impl State {
         // A native frame can still be waiting on its producer. Only an accepted atlas write
         // can replace the frame the window is carrying.
         #[cfg(all(windows, feature = "webgpu"))]
-        if matches!(self.frame, Some(Frame::Native { .. })) {
+        if matches!(self.frame, Some(Frame::Native(_))) {
             return id;
         }
         let copied_later = match &self.frame {
@@ -636,18 +642,26 @@ impl State {
     }
 
     #[cfg(all(windows, feature = "webgpu"))]
+    fn accepts_native(&self, seq: u64) -> bool {
+        !self.closed
+            && !removed()
+            && matches!(&self.frame, Some(Frame::Native(image)) if (image.since..=self.seq).contains(&seq))
+    }
+
+    #[cfg(all(windows, feature = "webgpu"))]
     fn write_native<T>(
         &mut self,
         seq: u64,
+        id: u64,
         window: Option<u64>,
         write: impl FnOnce() -> Result<T, String>,
     ) -> Result<Option<T>, String> {
-        if self.seq != seq {
+        if !self.accepts_native(seq) {
             return Ok(None);
         }
         let shown = write()?;
-        self.settle(self.frame_id);
-        self.pin(self.frame_id, window);
+        self.settle(id);
+        self.pin(id, window);
         Ok(Some(shown))
     }
 
@@ -989,11 +1003,16 @@ impl SurfaceHandle {
         st.accept_frame()?;
         check_format(st.format, format)?;
         d3d12::check_generation(generation)?;
-        let id = st.put(Frame::Native {
+        let since = match &st.frame {
+            Some(Frame::Native(old)) if old.size == size && old.format == format => old.since,
+            _ => st.seq + 1,
+        };
+        let id = st.put(Frame::Native(Native {
             size,
             format,
+            since,
             frame,
-        });
+        }));
         drop(st);
         self.wake();
         Ok(id)

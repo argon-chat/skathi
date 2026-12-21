@@ -6,6 +6,7 @@
 
 pub use crate::dom::computed_entries;
 pub use crate::drag_source::{arm_document_drag, document_drag_offer, finish_document_drag};
+pub use crate::keyboard::scripted_key;
 pub use crate::touch::stamp_touch;
 
 #[path = "devtools_edit.rs"]

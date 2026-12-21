@@ -2,14 +2,13 @@
   import { onDestroy, type Snippet } from "svelte";
   import type { HTMLAttributes } from "svelte/elements";
   import {
-    contextMenuRenderer,
+    createMenuLevel,
     type SkMenuAim,
     type SkMenuCloseReason,
     type SkMenuAnchor,
     type SkMenuAppearance,
     type SkMenuPlacement,
   } from "@skathi-native/runtime";
-  const { createContextMenu } = contextMenuRenderer;
 
   let {
     backdrop,
@@ -32,17 +31,21 @@
     } = $props();
   let visible = $state(false);
   let context = $state.raw<T | undefined>();
-  const menu = createContextMenu<T>(
-    () => ({ backdrop, corner, shadow }),
-    (value, data, reason) => {
-      visible = value;
+  const menu = createMenuLevel<T>({
+    appearance: () => ({ backdrop, corner, shadow }),
+    placement: () => placement,
+    aim: () => aim,
+    debugAim: () => debugAim,
+    onopen(data) {
+      visible = true;
       context = data;
-      if (!value && reason) onclose?.(reason);
     },
-    () => debugAim,
-    () => placement,
-    () => aim,
-  );
+    onclose(reason) {
+      visible = false;
+      context = undefined;
+      onclose?.(reason);
+    },
+  });
 
   export function open(anchor: SkMenuAnchor, context?: T) {
     menu.open(anchor, context);
@@ -50,7 +53,7 @@
   export function close() {
     menu.close();
   }
-  $effect(menu.refreshAppearance);
+  $effect(menu.refresh);
   onDestroy(close);
   function attach(el: HTMLElement) {
     menu.attach(el);

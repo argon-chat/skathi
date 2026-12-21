@@ -57,45 +57,145 @@ impl LiveStates {
     }
 }
 
+/// Every `(element, state)` that holds, sorted.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct HeldStates(Vec<(u32, u8)>);
+
+impl HeldStates {
+    pub(crate) fn take(t: &Tree) -> Self {
+        let mut held = Vec::new();
+        tree::each_hovered(|id| held.push((id, Interaction::Hover as u8)));
+        for id in tree::forced_nodes() {
+            let bits = tree::forced_bits(id);
+            held.extend((0..8).filter(|b| bits & (1 << b) != 0).map(|b| (id, b)));
+        }
+        let mut chain = |from: u32, root: u32, state: Interaction| {
+            each_above(t, from, root, |at| {
+                held.push((at, state as u8));
+                false
+            });
+        };
+        let mut focused = Vec::new();
+        windows::each(|_, w| {
+            let focused_in = match w.focused_node {
+                0 => w.focus_stays_in,
+                id => id,
+            };
+            chain(focused_in, w.painted_root, Interaction::FocusWithin);
+            chain(w.active.unwrap_or(0), w.painted_root, Interaction::Active);
+            focused.push((w.focused_node, w.keyboard_input));
+        });
+        for (id, keyboard) in focused {
+            if t.node(id).is_some() {
+                held.push((id, Interaction::Focus as u8));
+                if keyboard || is_text_field(t, id) {
+                    held.push((id, Interaction::FocusVisible as u8));
+                }
+            }
+        }
+        held.sort_unstable();
+        held.dedup();
+        HeldStates(held)
+    }
+
+    pub(crate) fn holds(&self, id: u32, state: Interaction) -> bool {
+        self.0.binary_search(&(id, state as u8)).is_ok()
+    }
+
+    /// What holds in only one of the two.
+    pub(crate) fn moved<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = (u32, u8)> + 'a {
+        let only = |a: &'a Self, b: &'a Self| {
+            let gone = move |state: &&(u32, u8)| b.0.binary_search(*state).is_err();
+            a.0.iter().filter(gone).copied()
+        };
+        only(self, other).chain(only(other, self))
+    }
+}
+
+/// `id` and the boxes above it in the window that paints `root`, until `found` says so.
+fn each_above(t: &Tree, id: u32, root: u32, mut found: impl FnMut(u32) -> bool) -> bool {
+    let mut at = id;
+    // A tree is a tree, but a corrupt parent chain must not hang a query.
+    for _ in 0..4096 {
+        let Some(n) = t.node(at) else { return false };
+        if found(at) {
+            return true;
+        }
+        if at == root {
+            return false;
+        }
+        at = n.parent;
+    }
+    false
+}
+
 pub(crate) fn active_holds(t: &Tree, anchor: u32) -> bool {
     let mut holds = tree::forced(anchor, Interaction::Active);
     windows::each(|_, w| {
-        let mut at = w.active.unwrap_or(0);
-        while at != 0 {
-            if at == anchor {
-                holds = true;
-                break;
-            }
-            if at == w.painted_root {
-                break;
-            }
-            at = t.node(at).map_or(0, |n| n.parent);
-        }
+        holds |= each_above(t, w.active.unwrap_or(0), w.painted_root, |at| at == anchor);
     });
     holds
 }
 
+/// Whether `state` holds for `id` between frames.
+pub(crate) fn holds(t: &Tree, id: u32, state: Interaction) -> bool {
+    match state {
+        Interaction::Hover => tree::is_hovered(id),
+        Interaction::Active => active_holds(t, id),
+        _ => focus_holds(t, id, state),
+    }
+}
+
 pub(crate) fn set_active(window: &Window, target: Option<u32>) {
     let (old, root) = windows::here(window, |w| {
+        w.press_cancelled = false;
         (std::mem::replace(&mut w.active, target), w.painted_root)
     });
+    press_moved(old, target, root);
+}
+
+/// Ends the press while the button is still down.
+pub(crate) fn cancel_active(window: &Window) {
+    set_active(window, None);
+    windows::here(window, |w| w.press_cancelled = true);
+}
+
+pub(crate) fn press_moved(old: Option<u32>, target: Option<u32>, root: u32) {
     if old != target {
         tree::with_tree(|t| {
             for id in [old, target].into_iter().flatten() {
                 t.mark_custom_path(id, root, Interaction::Active);
+                t.touch_active_watchers(id, root);
             }
         });
     }
 }
 
+/// `id` leaves the document from under `parent`: a press in it stays with the boxes around it, as in
+/// Chromium, and ends for them when the button is released. None of them is in a window whose root
+/// leaves too.
+pub(crate) fn press_leaves(t: &Tree, id: u32, parent: u32) {
+    windows::each(|_, w| {
+        if w.active
+            .is_some_and(|active| each_above(t, active, 0, |at| at == id))
+        {
+            let root_leaves = each_above(t, w.painted_root, 0, |at| at == id);
+            w.active = Some(parent).filter(|&p| p != 0 && !root_leaves);
+        }
+    });
+}
+
 thread_local! {
-    /// The focused node and modality gpui paints this frame, read when a window's build starts: the
-    /// window's slot catches up only in gpui's focus observers, which run after the draw.
-    static DRAWN_FOCUS: Cell<(u32, bool)> = const { Cell::new((0, false)) };
+    /// The focused node and modality gpui paints this frame, and the root of the window it paints,
+    /// read when a window's build starts: the window's slot catches up only in gpui's focus
+    /// observers, which run after the draw.
+    static DRAWN_FOCUS: Cell<(u32, bool, u32)> = const { Cell::new((0, false, 0)) };
 }
 
 pub(crate) fn begin_draw(focused: Option<u32>, window: &Window) {
-    DRAWN_FOCUS.with(|c| c.set((focused.unwrap_or(0), window.last_input_was_keyboard())));
+    let root = windows::root_of(windows::key(window));
+    let keyboard = window.last_input_was_keyboard();
+    DRAWN_FOCUS.with(|c| c.set((focused.unwrap_or(0), keyboard, root)));
 }
 
 /// Whether `anchor` is in a focus state in the frame being drawn, for ancestor-focus rules.
@@ -103,8 +203,8 @@ pub(crate) fn drawn_focus_holds(t: &Tree, anchor: u32, state: Interaction) -> bo
     if tree::forced(anchor, state) {
         return true;
     }
-    let (focused, keyboard) = DRAWN_FOCUS.with(Cell::get);
-    focus_state(t, focused, keyboard, anchor, state)
+    let (focused, keyboard, root) = DRAWN_FOCUS.with(Cell::get);
+    focus_state(t, focused, keyboard, root, anchor, state)
 }
 
 /// [`drawn_focus_holds`] between frames, from the windows' slots.
@@ -112,37 +212,32 @@ pub(crate) fn focus_holds(t: &Tree, anchor: u32, state: Interaction) -> bool {
     if tree::forced(anchor, state) {
         return true;
     }
-    let mut focused: Vec<(u32, bool)> = Vec::new();
+    let mut focused: Vec<(u32, bool, u32)> = Vec::new();
     windows::each(|_, w| {
         if w.focused_node != 0 {
-            focused.push((w.focused_node, w.keyboard_input));
+            focused.push((w.focused_node, w.keyboard_input, w.painted_root));
         }
     });
     focused
         .into_iter()
-        .any(|(f, keyboard)| focus_state(t, f, keyboard, anchor, state))
+        .any(|(f, keyboard, root)| focus_state(t, f, keyboard, root, anchor, state))
 }
 
-fn focus_state(t: &Tree, focused: u32, keyboard: bool, anchor: u32, state: Interaction) -> bool {
+fn focus_state(
+    t: &Tree,
+    focused: u32,
+    keyboard: bool,
+    root: u32,
+    anchor: u32,
+    state: Interaction,
+) -> bool {
     if focused == 0 {
         return false;
     }
     match state {
         Interaction::Focus => focused == anchor,
         Interaction::FocusVisible => focused == anchor && (keyboard || is_text_field(t, focused)),
-        Interaction::FocusWithin => {
-            let mut at = focused;
-            for _ in 0..4096 {
-                if at == anchor {
-                    return true;
-                }
-                match t.node(at) {
-                    Some(n) if n.parent != 0 && n.parent != at => at = n.parent,
-                    _ => return false,
-                }
-            }
-            false
-        }
+        Interaction::FocusWithin => each_above(t, focused, root, |at| at == anchor),
         Interaction::Hover | Interaction::Active | Interaction::Checked | Interaction::Disabled => {
             false
         }
@@ -150,18 +245,10 @@ fn focus_state(t: &Tree, focused: u32, keyboard: bool, anchor: u32, state: Inter
 }
 
 fn chain(t: &Tree, id: u32, root: u32, out: &mut HashSet<u32>) {
-    let mut at = id;
-    // A tree is a tree, but a corrupt parent chain must not hang a query.
-    for _ in 0..4096 {
+    each_above(t, id, root, |at| {
         out.insert(at);
-        if at == root {
-            return;
-        }
-        match t.node(at) {
-            Some(n) if n.parent != 0 && n.parent != at => at = n.parent,
-            _ => return,
-        }
-    }
+        false
+    });
 }
 
 /// A text field: Chromium matches `:focus-visible` on it whatever moved the focus there, a click

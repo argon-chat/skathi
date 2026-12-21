@@ -421,6 +421,23 @@ fn build(t: &Tree, id: u32) -> SvgDoc {
     }
 }
 
+fn attributes<'a>(
+    t: &'a Tree,
+    id: u32,
+    n: &'a crate::tree::Node,
+) -> impl Iterator<Item = (&'a str, Cow<'a, str>)> {
+    n.props.iter().filter_map(move |(k, value, _)| {
+        let name = t.name(*k);
+        if value.contains('(') && matches!(name, "fill" | "stroke" | "color" | "stop-color") {
+            if let Some(cs) = &n.computed {
+                let env = windows::env_for_node(t, id, &crate::tree::env());
+                return cs.vars.resolve_value(value, &env).map(|v| (name, v));
+            }
+        }
+        Some((name, Cow::Borrowed(value.as_str())))
+    })
+}
+
 fn cascaded(
     n: &crate::tree::Node,
     tag: &str,
@@ -454,6 +471,9 @@ fn cascaded(
             None => {}
         }
     } else {
+        if let Some(color) = cs.base.text.color {
+            out.push(("color", sk_css::SvgPaint::Color(color).as_attr()));
+        }
         if geometry::has_dimensions(tag) {
             for (name, length) in [
                 ("width", cs.base.size.width),
@@ -498,6 +518,7 @@ fn hash_cascaded(n: &crate::tree::Node, tag: &str, root: bool, h: &mut impl Hash
             .map(|o| o == gpui::Overflow::Visible)
             .hash(h);
     } else {
+        cs.base.text.color.hash(h);
         if geometry::has_dimensions(tag) {
             for length in [cs.base.size.width, cs.base.size.height] {
                 match length {
@@ -659,6 +680,7 @@ fn colour_element(tag: &str) -> Option<&'static str> {
 #[allow(clippy::too_many_arguments)]
 fn classify(
     t: &Tree,
+    id: u32,
     n: &crate::tree::Node,
     tag: &str,
     root: bool,
@@ -691,8 +713,8 @@ fn classify(
                 _ => {}
             }
         };
-    for (k, v, _) in &n.props {
-        look(t.name(*k), v, &mut own_fill, &mut own_stroke, class);
+    for (name, value) in attributes(t, id, n) {
+        look(name, &value, &mut own_fill, &mut own_stroke, class);
     }
     for (name, value) in declared {
         look(name, value, &mut own_fill, &mut own_stroke, class);
@@ -1187,8 +1209,8 @@ fn hash_node(t: &Tree, id: u32, root: bool, h: &mut impl Hasher) {
     }
     t.name(n.tag).hash(h);
     n.text.hash(h);
-    for (k, v, _) in &n.props {
-        t.name(*k).hash(h);
+    for (name, v) in attributes(t, id, n) {
+        name.hash(h);
         v.hash(h);
     }
     for (k, v) in &n.style {
@@ -1245,13 +1267,12 @@ fn write_element(
             .map_or_else(|| n.classes.join("."), |v| format!("#{v}"));
         geometry::warn_skipped(id, tag, &label, attr);
     }
-    let here = classify(t, n, tag, root, &declared, parent, class);
+    let here = classify(t, id, n, tag, root, &declared, parent, class);
     out.push('<');
     out.push_str(tag);
 
     let mut wrote_ns = false;
-    for (k, v, _) in &n.props {
-        let name = t.name(*k);
+    for (name, v) in attributes(t, id, n) {
         if !is_name(name) {
             continue;
         }
@@ -1261,7 +1282,7 @@ fn write_element(
         if name == "xmlns" {
             wrote_ns = true;
         }
-        write_attr(name, v, out);
+        write_attr(name, &v, out);
     }
     for (name, value) in &declared {
         if geometry::is_length(name) && (value.contains('%') || value.contains('(')) {

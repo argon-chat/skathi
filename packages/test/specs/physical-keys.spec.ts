@@ -21,7 +21,7 @@ if (process.platform === "win32") {
     const lparam = BigInt(count) | (BigInt(scan) << 16n) | (BigInt(previous) << 30n) | (BigInt(up) << 31n);
     expect(win.symbols.PostMessageW(hwnd, up ? 0x101 : 0x100, BigInt(vk), lparam)).toBe(1);
   };
-  for (const target of ["inner", "field"]) {
+  for (const target of ["inner", "field", "hidden-input"]) {
     test(`native positions, repeats and releases on #${target}`, async () => {
       await app.eval(`document.getElementById("${target}").focus(); keyTrace.length = 0`);
       for (const [vk, scan] of [

@@ -265,6 +265,9 @@ commands! {
     }
     Key("key", Pump, true) -> reply::Key {
         key: String => "key", "key name, optionally Mod+Key", true;
+        code: String => "code", "physical KeyboardEvent.code (default: US layout)", false;
+        action: String => "action", "press (default), down or up", false;
+        repeat: bool => "repeat", "send a repeated keydown for a held key", false;
         selector: String => "selector", SELECTOR, false;
         index: f64 => "index", INDEX, false;
     }
@@ -353,6 +356,7 @@ commands! {
         dy: f64 => "dy", "vertical delta, DOM signs: positive scrolls DOWN", false;
         dx: f64 => "dx", "horizontal delta", false;
         lines: bool => "lines", "the deltas count lines, as a notched mouse wheel reports them; a touchpad reports pixels", false;
+        phase: String => "phase", "start | move | end | cancel of the fingers' part of a touchpad gesture; momentum moves after its end (default: move, as a wheel reports)", false;
         ctrl: bool => "ctrl", "Ctrl is held (a ctrl+wheel zooms in most apps)", false;
         shift: bool => "shift", "Shift is held", false;
         alt: bool => "alt", "Alt is held", false;

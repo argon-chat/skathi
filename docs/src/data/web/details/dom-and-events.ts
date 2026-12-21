@@ -479,6 +479,7 @@ function onWheel(e: WheelEvent) {
       "A trackpad pinch sets `ctrlKey` and reports `deltaY = -100 * Math.log(scaleStep)`. Alt, Shift and Meta retain their physical state. Each pinch update leaves the scroll position alone.",
       "On macOS a `wheel` carries WebKit's `webkitDirectionInvertedFromDevice`: `true` when the system inverts the deltas from the device's movement, as natural scrolling does, momentum included. A pinch's Ctrl+wheel reports `false`. Windows and Linux leave the property out, as Chromium does, so test for it with `in`. It is an own, read-only property of dispatched events, not a `WheelEvent.prototype` getter as in WebKit, so `new WheelEvent(...)` lacks it.",
       "A cancelled `wheel` scrolls nothing, neither the element it targets nor a scroll container around it.",
+      "Every `wheel` of one gesture goes to the element that was under the pointer at its first event, whatever scrolls under it since, as in browsers. When that element is removed, the rest go to its nearest ancestor left, or to what is under the pointer if no scroll box is among them.",
       "The `wheel` event fires before the `scroll` event it causes.",
     ],
   },

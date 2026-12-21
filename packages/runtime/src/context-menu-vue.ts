@@ -1,13 +1,14 @@
 import { defineComponent, h, mergeProps, onBeforeUnmount, ref, shallowRef, watch } from "@vue/runtime-core";
 import type { PropType, VNodeRef } from "@vue/runtime-core";
 import {
-  bindSubmenu,
-  createContextMenu,
+  bindSubmenuTrigger,
+  createMenuLevel,
   selectMenuItem,
   type SkMenuAim,
   type SkMenuCloseReason,
   type SkMenuBackdrop,
   type SkMenuPlacement,
+  type SkSubmenuHandle,
   type WindowCorner,
 } from "./context-menu";
 
@@ -32,20 +33,24 @@ export const SkContextMenu = /*@__PURE__*/ defineComponent({
   setup(props, { attrs, slots, expose, emit }) {
     const visible = ref(false);
     const context = shallowRef<unknown>();
-    const menu = createContextMenu<unknown>(
-      () => ({ backdrop: props.backdrop, corner: props.corner, shadow: props.shadow }),
-      (open, value, reason) => {
-        visible.value = open;
+    const menu = createMenuLevel({
+      appearance: () => ({ backdrop: props.backdrop, corner: props.corner, shadow: props.shadow }),
+      placement: () => props.placement,
+      aim: () => props.aim,
+      debugAim: () => props.debugAim,
+      onopen(value) {
+        visible.value = true;
         context.value = value;
-        if (!open && reason) emit("close", reason);
       },
-      () => props.debugAim,
-      () => props.placement,
-      () => props.aim,
-    );
+      onclose(reason) {
+        visible.value = false;
+        context.value = undefined;
+        emit("close", reason);
+      },
+    });
     const attach: VNodeRef = (el) => menu.attach(el as HTMLElement | null);
     expose({ open: menu.open, close: menu.close });
-    watch(() => [props.backdrop, props.corner, props.shadow], menu.refreshAppearance);
+    watch(() => [props.backdrop, props.corner, props.shadow], menu.refresh);
     onBeforeUnmount(menu.close);
     return () =>
       visible.value
@@ -92,29 +97,34 @@ export const SkSubmenu = /*@__PURE__*/ defineComponent({
   name: "SkSubmenu",
   inheritAttrs: false,
   props: { label: { type: String, required: true }, disabled: Boolean, ...appearanceProps },
-  emits: { close: (_reason: SkMenuCloseReason) => true },
-  setup(props, { slots, attrs, emit }) {
+  emits: { open: () => true, close: (_reason: SkMenuCloseReason) => true },
+  setup(props, { slots, attrs, expose, emit }) {
     const trigger = shallowRef<HTMLElement | null>(null);
     const visible = ref(false);
-    const menu = createContextMenu(
-      () => ({ backdrop: props.backdrop, corner: props.corner, shadow: props.shadow }),
-      (open, _value, reason) => {
-        visible.value = open;
-        if (!open && reason) emit("close", reason);
+    const menu = createMenuLevel({
+      appearance: () => ({ backdrop: props.backdrop, corner: props.corner, shadow: props.shadow }),
+      onopen() {
+        visible.value = true;
+        emit("open");
       },
-    );
-    function open(keyboard: boolean) {
-      if (trigger.value && !props.disabled) menu.openSubmenu(trigger.value, keyboard);
-    }
+      onclose(reason) {
+        visible.value = false;
+        emit("close", reason);
+      },
+    });
+    const open: SkSubmenuHandle["open"] = (options) => {
+      if (trigger.value && !props.disabled) menu.openSubmenu(trigger.value, options);
+    };
+    expose({ open, close: menu.close });
     const attach: VNodeRef = (el) => menu.attach(el as HTMLElement | null);
     watch(
       trigger,
       (el, _, cleanup) => {
-        if (el) cleanup(bindSubmenu(el, open));
+        if (el) cleanup(bindSubmenuTrigger(el, open));
       },
       { flush: "sync" },
     );
-    watch(() => [props.backdrop, props.corner, props.shadow], menu.refreshAppearance);
+    watch(() => [props.backdrop, props.corner, props.shadow], menu.refresh);
     onBeforeUnmount(menu.close);
     return () => [
       h(
@@ -126,7 +136,7 @@ export const SkSubmenu = /*@__PURE__*/ defineComponent({
           "aria-haspopup": "menu",
           "aria-expanded": String(visible.value),
           "aria-disabled": String(props.disabled),
-          onClick: () => open(false),
+          onClick: () => open(),
         }),
         [h("span", slots.label?.() ?? props.label), h("span", { class: "sk-menu-arrow", "aria-hidden": "true" })],
       ),

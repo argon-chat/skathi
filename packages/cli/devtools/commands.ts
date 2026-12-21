@@ -86,6 +86,9 @@ export const COMMANDS: CommandSpec[] = [
   { cmd: "key", ...cli["key"],
     args: {
       key: { type: "string", description: "key name, optionally Mod+Key", required: true },
+      code: { type: "string", description: "physical KeyboardEvent.code (default: US layout)" },
+      action: { type: "string", description: "press (default), down or up" },
+      repeat: { type: "boolean", description: "send a repeated keydown for a held key" },
       selector: { type: "string", description: "a CSS selector, matched by the same sk-css cascade matcher the app styles with" },
       index: { type: "number", description: "which match to use when the selector matches several (0-based)" },
     },
@@ -178,6 +181,7 @@ export const COMMANDS: CommandSpec[] = [
       dy: { type: "number", description: "vertical delta, DOM signs: positive scrolls DOWN" },
       dx: { type: "number", description: "horizontal delta" },
       lines: { type: "boolean", description: "the deltas count lines, as a notched mouse wheel reports them; a touchpad reports pixels" },
+      phase: { type: "string", description: "start | move | end | cancel of the fingers' part of a touchpad gesture; momentum moves after its end (default: move, as a wheel reports)" },
       ctrl: { type: "boolean", description: "Ctrl is held (a ctrl+wheel zooms in most apps)" },
       shift: { type: "boolean", description: "Shift is held" },
       alt: { type: "boolean", description: "Alt is held" },

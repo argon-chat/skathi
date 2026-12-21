@@ -1,0 +1,11 @@
+{
+  "name": "sk-test-state-transitions",
+
+  "window": {
+    "title": "Skathi — state-transitions (fixture)",
+    "width": 560,
+    "height": 120,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

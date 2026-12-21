@@ -52,8 +52,12 @@ export type {
 export { default as SkMenuItem } from "./svelte/SkMenuItem.svelte";
 export { default as SkMenuSeparator } from "./svelte/SkMenuSeparator.svelte";
 export { default as SkSubmenu } from "./svelte/SkSubmenu.svelte";
+export { bindSubmenuTrigger, createMenuLevel, selectMenuItem } from "@skathi-native/runtime";
 export type {
   SkContextMenuHandle,
+  SkSubmenuHandle,
+  SkMenuLevel,
+  SkMenuLevelOptions,
   SkMenuAnchor,
   SkMenuAim,
   SkMenuCloseReason,

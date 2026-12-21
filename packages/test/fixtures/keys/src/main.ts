@@ -1,4 +1,4 @@
-import { createApp, h, ref } from "@skathi-native/runtime";
+import { createApp, defineKeymap, h, ref } from "@skathi-native/runtime";
 
 const dom = document;
 
@@ -11,6 +11,10 @@ const note = (who: string) => (e: KeyboardEvent) => out.log.push(`${who}:${e.typ
 
 dom.addEventListener("keydown", note("document"));
 dom.addEventListener("keyup", note("document"));
+
+const shortcut = defineKeymap({ keys: "KeyW" });
+shortcut.on("down", () => out.log.push("shortcut:down"));
+shortcut.on("up", () => out.log.push("shortcut:up"));
 
 const fieldOpen = ref(true);
 
@@ -46,6 +50,12 @@ const App = {
             })
           : h("button", { id: "reopen", onClick: () => (fieldOpen.value = true) }, "reopen"),
         h("input", { id: "plain", style: { width: "200px" } }),
+        ...["input", "textarea", "sk-editor"].map((tag) =>
+          h(tag, {
+            id: "hidden-" + tag,
+            style: { position: "absolute", width: "10px", height: "10px", opacity: 0, pointerEvents: "none" },
+          }),
+        ),
         h("input", {
           id: "suggest",
           onKeydown: (e: KeyboardEvent) => {

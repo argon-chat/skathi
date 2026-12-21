@@ -834,7 +834,7 @@ pub(crate) struct CursorStyleRequest {
     pub(crate) style: CursorStyle,
 }
 
-#[derive(Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub(crate) struct HitTest {
     pub(crate) ids: SmallVec<[HitboxId; 8]>,
     pub(crate) hover_hitbox_count: usize,
@@ -1165,9 +1165,10 @@ pub enum VnHitKind {
 }
 
 /// vue-native fork: the embedder's say over which hitboxes a mouse event is
-/// for, run once per press, release and wheel before any listener sees it.
-/// See [`Window::set_vn_hit_refiner`].
-pub type VnHitRefiner = Rc<dyn Fn(VnHitKind, Point<Pixels>, &mut Window, &mut App)>;
+/// for, run once per press, release and wheel before any listener sees it; a
+/// wheel comes with its event. See [`Window::set_vn_hit_refiner`].
+pub type VnHitRefiner =
+    Rc<dyn Fn(VnHitKind, Point<Pixels>, Option<&crate::ScrollEvent>, &mut Window, &mut App)>;
 
 /// vue-native fork: see [`Window::set_vn_touch_handler`].
 pub type VnTouchHandler = Rc<dyn Fn(&TouchEvent, &mut Window, &mut App) -> bool>;
@@ -11318,21 +11319,27 @@ impl Window {
     /// Dispatch a given keystroke as though the user had typed it.
     /// You can create a keystroke with Keystroke::parse("").
     pub fn dispatch_keystroke(&mut self, keystroke: Keystroke, cx: &mut App) -> bool {
-        let keystroke = keystroke.with_simulated_ime();
-        let result = self.dispatch_event(
-            PlatformInput::KeyDown(KeyDownEvent {
+        self.dispatch_key_down(
+            KeyDownEvent {
                 native: None,
-                keystroke: keystroke.clone(),
+                keystroke,
                 is_held: false,
                 prefer_character_input: false,
-            }),
+            },
             cx,
-        );
+        )
+    }
+
+    /// Dispatch a scripted key down, including text input if the event propagates.
+    pub fn dispatch_key_down(&mut self, mut event: KeyDownEvent, cx: &mut App) -> bool {
+        event.keystroke = event.keystroke.with_simulated_ime();
+        let input = event.keystroke.key_char.clone();
+        let result = self.dispatch_event(PlatformInput::KeyDown(event), cx);
         if !result.propagate {
             return true;
         }
 
-        if let Some(input) = keystroke.key_char
+        if let Some(input) = input
             && let Some(mut input_handler) = self.platform_window.take_input_handler()
         {
             input_handler.dispatch_input(&input, self, cx);
@@ -11863,20 +11870,23 @@ impl Window {
             .hit_test(self.mouse_position(), self.scale_factor);
 
         // vue-native fork: the embedder narrows a press, a release or a wheel
-        // to the hitboxes it is FOR, before anyone hears it.
+        // to the hitboxes it is FOR, before anyone hears it. A wheel can be for
+        // boxes away from the pointer, which keeps the cursor of what is under it.
+        let scroll = event.downcast_ref::<crate::ScrollEvent>();
+        let under_pointer = scroll.map(|_| self.mouse_hit_test.clone());
         if let Some(refiner) = self.vn_hit_refiner.clone() {
             let kind = if event.is::<crate::MouseDownEvent>() {
                 Some(VnHitKind::Down)
             } else if event.is::<MouseUpEvent>() {
                 Some(VnHitKind::Up)
-            } else if event.is::<crate::ScrollEvent>() {
+            } else if scroll.is_some() {
                 Some(VnHitKind::Scroll)
             } else {
                 None
             };
             if let Some(kind) = kind {
                 let position = self.mouse_position();
-                refiner(kind, position, self, cx);
+                refiner(kind, position, scroll, self, cx);
             }
         }
         // vue-native fork: a cancelled press is released over nothing; the refiner still saw it,
@@ -11887,6 +11897,9 @@ impl Window {
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
+            if let Some(hit_test) = under_pointer {
+                self.mouse_hit_test = hit_test;
+            }
             self.reset_cursor_style(cx);
             self.handle_inspector_mouse_event(event, cx);
             // When inspector is picking, all other mouse handling is skipped.
@@ -11936,6 +11949,9 @@ impl Window {
             self.captured_hitbox = None;
         }
 
+        if let Some(hit_test) = under_pointer {
+            self.mouse_hit_test = hit_test;
+        }
         // Runs after the listeners so that a drag they start takes effect in this event. Resolving
         // the cursor any earlier would briefly select whatever is under the pointer instead.
         self.reset_cursor_style(cx);

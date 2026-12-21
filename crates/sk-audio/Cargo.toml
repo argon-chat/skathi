@@ -12,4 +12,4 @@ include = ["src/**/*"]
 redjs = { path = "../../vendor/redjs/redjs", version = "0.14.0", default-features = false, features = ["audio"] }
 
 [target.'cfg(windows)'.dependencies]
-sk-windows = { path = "../sk-windows", version = "0.14.1", features = ["win32", "runtime"] }
+sk-windows = { path = "../sk-windows", version = "0.14.2", features = ["win32", "runtime"] }

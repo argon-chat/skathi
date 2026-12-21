@@ -1,8 +1,12 @@
 <script lang="ts">
   import { onDestroy, type Snippet } from "svelte";
   import type { HTMLAttributes } from "svelte/elements";
-  import { contextMenuRenderer, type SkMenuAppearance, type SkMenuCloseReason } from "@skathi-native/runtime";
-  const { createContextMenu, bindSubmenu } = contextMenuRenderer;
+  import {
+    bindSubmenuTrigger,
+    createMenuLevel,
+    type SkMenuAppearance,
+    type SkMenuCloseReason,
+  } from "@skathi-native/runtime";
   let {
     label,
     disabled = false,
@@ -10,6 +14,7 @@
     corner,
     shadow,
     children,
+    onopen,
     onclose,
     class: className,
     ...attrs
@@ -17,24 +22,39 @@
     SkMenuAppearance & {
       label: string;
       disabled?: boolean;
+      onopen?: () => void;
       onclose?: (reason: SkMenuCloseReason) => void;
-
       children?: Snippet;
     } = $props();
   let visible = $state(false);
-  const menu = createContextMenu(
-    () => ({ backdrop, corner, shadow }),
-    (value, _data, reason) => {
-      visible = value;
-      if (!value && reason) onclose?.(reason);
+  let row: HTMLElement | undefined;
+  const menu = createMenuLevel({
+    appearance: () => ({ backdrop, corner, shadow }),
+    onopen() {
+      visible = true;
+      onopen?.();
     },
-  );
-  $effect(menu.refreshAppearance);
-  onDestroy(menu.close);
+    onclose(reason) {
+      visible = false;
+      onclose?.(reason);
+    },
+  });
+
+  export function open(options?: { keyboard?: boolean }) {
+    if (row && !disabled) menu.openSubmenu(row, options);
+  }
+  export function close() {
+    menu.close();
+  }
+  $effect(menu.refresh);
+  onDestroy(close);
   function trigger(el: HTMLElement) {
-    return bindSubmenu(el, (keyboard) => {
-      if (!disabled) menu.openSubmenu(el, keyboard);
-    });
+    row = el;
+    const unbind = bindSubmenuTrigger(el, open);
+    return () => {
+      unbind();
+      row = undefined;
+    };
   }
   function panel(el: HTMLElement) {
     menu.attach(el);
@@ -51,9 +71,7 @@
   aria-expanded={visible}
   aria-disabled={disabled}
   {@attach trigger}
-  onclick={(event) => {
-    if (!disabled) menu.openSubmenu(event.currentTarget, false);
-  }}
+  onclick={() => open()}
 >
   <span>{label}</span><span aria-hidden="true" class="sk-menu-arrow"></span>
 </div>

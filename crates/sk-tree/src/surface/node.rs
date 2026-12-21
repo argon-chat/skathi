@@ -19,7 +19,7 @@ struct Node {
     window: WinKey,
     tile: Option<LiveTile>,
     #[cfg(windows)]
-    latched: Option<super::d3d12::Ready>,
+    latched: Option<super::d3d12::Latched>,
     /// The surface's `seq` the tile holds (or that cleared it).
     seen: u64,
     /// The id of the frame the tile holds.
@@ -309,6 +309,10 @@ pub(crate) fn forget_window(key: WinKey) {
     }
     NODES.with(|m| {
         for node in m.borrow_mut().values_mut() {
+            #[cfg(windows)]
+            if node.window == key {
+                node.latched = None;
+            }
             if node.tile.as_ref().is_some_and(|t| t.window() == key) {
                 node.tile = None;
                 node.seen = 0;
@@ -488,7 +492,7 @@ pub(crate) fn latch_d3d12(window: &Window) {
             .values_mut()
             .filter(|node| node.window == here && node.visible)
         {
-            node.latched = node.surface.lock_state().latch_d3d12(node.seen, key);
+            node.latched = node.surface.latch(node.seen, key);
         }
     });
 }
@@ -720,10 +724,12 @@ fn write(
     // One lock: a present on another thread may resize the surface's texture in between.
     let locked = {
         #[cfg(windows)]
-        let latched = node.latched.take();
+        let (seq, frame_id, frame, ready) = st.frame_for_tick(node.latched.take());
+        #[cfg(not(windows))]
+        let (seq, frame_id, frame) = (st.seq, st.frame_id, st.frame.clone());
         #[cfg(windows)]
         let texture = match st.frame {
-            Some(Frame::D3D12 { .. }) => st.gpu12.for_tick(latched).map(Gpu::D3D12),
+            Some(Frame::D3D12 { .. }) => ready.map(Gpu::D3D12),
             // Only a visible node's tick may draw a half-float frame's mapping.
             Some(Frame::Gpu { .. }) if node.visible && st.seq != node.seen => {
                 match st.gpu_texture(hdr) {
@@ -750,7 +756,7 @@ fn write(
         let showable = match copied {
             Some((done, (_, frame, _))) => done.then_some(frame),
             #[cfg(all(windows, feature = "webgpu"))]
-            None if matches!(st.frame, Some(Frame::Native { .. })) => None,
+            None if matches!(st.frame, Some(Frame::Native(_))) => None,
             None => st.frame.is_some().then_some(st.frame_id),
         };
         if let Some(frame) = showable {
@@ -759,14 +765,7 @@ fn write(
                 st.pin(frame, present_key(window, here));
             }
         }
-        (
-            st.seq,
-            st.frame_id,
-            st.frame.clone(),
-            st.lost,
-            texture,
-            copied,
-        )
+        (seq, frame_id, frame, st.lost, texture, copied)
     };
     drop(st);
     let (mut seq, mut frame_id, frame, lost, texture, copied) = locked;
@@ -833,12 +832,13 @@ fn write(
             frame_tile(node, here, size, fits).write_bgra(window, bgra.to_vec(), true)
         }
         #[cfg(all(windows, feature = "webgpu"))]
-        Frame::Native { frame, .. } => {
+        Frame::Native(image) => {
+            let frame = image.frame;
             let surface = node.surface.clone();
             let write = match frame.for_atlas(hdr) {
                 Ok(Some(handle)) => {
                     let key = present_key(window, here);
-                    surface.lock_state().write_native(seq, key, || {
+                    surface.lock_state().write_native(seq, frame_id, key, || {
                         let tile = frame_tile(node, here, size, fits);
                         tile.write_d3d12(window, handle, Arc::new(frame), true)
                     })

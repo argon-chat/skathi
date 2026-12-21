@@ -1029,11 +1029,9 @@ impl EditorState {
 
     pub fn scroll_by(&mut self, dx: Pixels, dy: Pixels, _: &mut Window, cx: &mut Context<Self>) {
         let mut g = self.shared.geometry.borrow_mut();
-        let top = (g.scroll_top + dy).clamp(px(0.0), g.max_scroll_top());
-        let left = (g.scroll_left + dx).clamp(px(0.0), g.max_scroll_left());
-        if top != g.scroll_top || left != g.scroll_left {
-            g.scroll_top = top;
-            g.scroll_left = left;
+        let top = g.scroll_top + dy;
+        let left = g.scroll_left + dx;
+        if g.wheel_to(top, left) {
             cx.notify();
         }
     }

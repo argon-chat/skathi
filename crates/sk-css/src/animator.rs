@@ -774,21 +774,16 @@ fn clear(r: &mut StyleRefinement, p: &TransitionProperty) {
     match p {
         Opacity => r.opacity = None,
         Color => r.text.color = None,
-        TextDecorationColor => {
-            if let Some(u) = r.text.underline.as_mut() {
-                u.color = None;
-            }
-            if let Some(st) = r.text.strikethrough.as_mut() {
-                st.color = None;
-            }
-        }
         TextShadow => r.text.text_shadow = None,
         BoxShadow => r.box_shadow = None,
         BackdropFilter => {
             r.backdrop_blur = None;
             r.backdrop_saturation = None;
         }
-        // Take a transitioned property out of the `:hover` rung so gpui cannot snap it.
+        // The whole line is one gpui field: without its colour, a removed line would paint a hairline
+        // and a line the rung adds the text colour. One a rung does colour therefore snaps.
+        TextDecorationColor => {}
+        // Take a transitioned property out of a state rung so gpui cannot snap it.
         // `fill`/`stroke` paint `color`, which only `transition: color` may animate, so stripping
         // it here would leave a hover colour painted by nobody.
         Fill | Stroke => {}
@@ -922,6 +917,37 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         Transform => dst.vn_transform = src.vn_transform,
         All | Other(_) => {}
     }
+}
+
+#[derive(Default, PartialEq)]
+struct Hold {
+    style: StyleRefinement,
+    /// The element's colour in the state, for a shadow in `currentColor`: a `color` with no
+    /// transition is not in `style`.
+    color: Option<Hsla>,
+}
+
+impl Hold {
+    /// [`slot_inherited`] for `r`, a style with this hold over it.
+    fn slot(
+        &self,
+        r: &StyleRefinement,
+        p: &TransitionProperty,
+        inherited: Option<Hsla>,
+        extras: &crate::Extras,
+    ) -> Slot {
+        match (p, self.color) {
+            (TransitionProperty::TextShadow, Some(color)) => slot_text_shadow(r, color),
+            _ => slot_inherited(r, p, inherited, extras),
+        }
+    }
+}
+
+fn refined(base: &StyleRefinement, over: &StyleRefinement) -> StyleRefinement {
+    use gpui::Refineable as _;
+    let mut style = base.clone();
+    style.refine(over);
+    style
 }
 
 pub fn strip_transitioned(
@@ -1362,7 +1388,7 @@ pub struct Animator {
     events: Vec<AnimEvent>,
     /// The held value of a settled state-driven track: the host strips the transitioned properties
     /// out of the rung it hands gpui, so this is all that keeps the hovered value on screen.
-    states: HashMap<u32, StyleRefinement>,
+    states: HashMap<u32, Hold>,
     scripts: HashMap<u32, Vec<script::ScriptAnim>>,
     script_nodes: HashMap<u32, u32>,
     /// A script animation's clock is in timeline milliseconds, so without it nothing a script
@@ -1420,7 +1446,7 @@ impl Animator {
         }
     }
 
-    /// Compares rendered before-change style, or the new style with starting rules applied.
+    /// [`Animator::on_restyle`] for an element in no interaction state.
     pub fn on_computed(
         &mut self,
         node: u32,
@@ -1428,20 +1454,37 @@ impl Animator {
         new: &ComputedStates,
         now: Instant,
     ) {
+        self.on_restyle(node, old, new, now, &|_| None, &|_| None);
+    }
+
+    /// Compares rendered before-change style, or the new style with starting rules applied.
+    /// `held` folds the buckets of the states that hold over a style, and is `None` when none does;
+    /// `was_held` those of the states `old` was painted in.
+    pub fn on_restyle(
+        &mut self,
+        node: u32,
+        old: Option<&ComputedStates>,
+        new: &ComputedStates,
+        now: Instant,
+        held: &dyn Fn(&ComputedStates) -> Option<StyleRefinement>,
+        was_held: &dyn Fn(&ComputedStates) -> Option<StyleRefinement>,
+    ) {
         if self.reduce_motion {
             self.cancel_tracks(node, now);
+            self.hold(node, new, held);
             return;
         }
         let before = old.filter(|old| {
             self.display_at(node, now).or(old.base.display) != Some(gpui::Display::None)
         });
-        let Some(old) = before.or(new.starting_style.as_deref()) else {
-            self.cancel_transitions(node);
-            return;
-        };
         if before.is_none() {
             self.cancel_transitions(node);
+            self.states.remove(&node);
         }
+        let Some(old) = before.or(new.starting_style.as_deref()) else {
+            self.hold(node, new, held);
+            return;
+        };
 
         self.transition_variables(node, old, new, now);
         for spec in new.transitions.iter() {
@@ -1454,14 +1497,49 @@ impl Animator {
         }
 
         if new.transitions.is_empty() {
-            // The state hold goes with them: with nothing left to strip, the whole rung is gpui's
-            // again and a leftover hold would double-apply it.
-            self.cancel_tracks(node, now);
-            self.states.remove(&node);
+            self.on_state(node, new, None, now);
             return;
         }
 
+        // The hold is what `old` painted, also when a state has changed since; it only has the
+        // properties `old` transitioned.
+        let previous = self.states.remove(&node).unwrap_or_default();
+        let was_covered = (before.is_some() && old.transitions != new.transitions)
+            .then(|| covered(&old.transitions));
+        let raw = if before.is_none() {
+            held(old)
+        } else if was_covered.is_some() {
+            was_held(old)
+        } else {
+            None
+        };
+        let drawn = refined(&old.base, &previous.style);
+        let from = |p: &TransitionProperty| {
+            let raw = raw
+                .as_ref()
+                .filter(|_| was_covered.as_ref().is_none_or(|c| !c.contains(p)));
+            match raw {
+                Some(raw) => slot_inherited(raw, p, old.color, &old.extras),
+                None => previous.slot(&drawn, p, old.color, &old.extras),
+            }
+        };
+        self.hold(node, new, held);
+        self.retarget_all(node, new, now, &from);
+    }
+
+    /// Aims every transitioned property at the style `new` has under its hold.
+    fn retarget_all(
+        &mut self,
+        node: u32,
+        new: &ComputedStates,
+        now: Instant,
+        from: &dyn Fn(&TransitionProperty) -> Slot,
+    ) {
         let properties = covered(&new.transitions);
+        let target = match self.states.get(&node) {
+            Some(hold) => std::borrow::Cow::Owned(refined(&new.base, &hold.style)),
+            None => std::borrow::Cow::Borrowed(&*new.base),
+        };
         let mut tracks = self.nodes.remove(&node).unwrap_or_default();
         tracks.retain_mut(|t| {
             if properties.contains(&t.property) {
@@ -1475,14 +1553,14 @@ impl Animator {
             let Some(spec) = spec_for(&new.transitions, property) else {
                 continue;
             };
-            let index = tracks.iter().position(|t| t.property == *property);
-            let running = index.map(|i| tracks[i].value(now));
-
-            let from_slot = match running {
-                Some(v) => Slot::Value(v),
-                None => slot_inherited(&old.base, property, old.color, &old.extras),
+            let from_slot = match tracks.iter().find(|t| t.property == *property) {
+                Some(track) => Slot::Value(track.value(now)),
+                None => from(property),
             };
-            let to_slot = slot_inherited(&new.base, property, new.color, &new.extras);
+            let to_slot = match self.states.get(&node) {
+                Some(hold) => hold.slot(&target, property, new.color, &new.extras),
+                None => slot_inherited(&target, property, new.color, &new.extras),
+            };
 
             let endpoints = self.endpoints(node, from_slot, to_slot, property);
             self.retarget(node, now, &mut tracks, property, spec, endpoints);
@@ -1543,6 +1621,25 @@ impl Animator {
         }
     }
 
+    /// `node`, changed to `display: none` by `new`, is still shown until its own transition ends.
+    pub fn display_lingers(
+        &self,
+        node: u32,
+        old: Option<&ComputedStates>,
+        new: &ComputedStates,
+        now: Instant,
+    ) -> bool {
+        let shown = self
+            .display_at(node, now)
+            .or_else(|| old.and_then(|old| old.base.display));
+        old.is_some()
+            && shown != Some(gpui::Display::None)
+            && !self.reduce_motion
+            && covered(&new.transitions).contains(&TransitionProperty::Display)
+            && spec_for(&new.transitions, &TransitionProperty::Display)
+                .is_some_and(|spec| !spec.is_instant())
+    }
+
     pub fn display_at(&self, node: u32, now: Instant) -> Option<gpui::Display> {
         self.nodes.get(&node)?.iter().find_map(|track| {
             if track.property == TransitionProperty::Display && !track.finished(now) {
@@ -1554,35 +1651,77 @@ impl Animator {
         })
     }
 
+    /// Ends the running transitions at the style the element has, in the states that hold.
     pub fn cancel_transitions(&mut self, node: u32) {
         let now = Instant::now();
         self.remove_variables(node, now);
         self.cancel_tracks(node, now);
-        self.states.remove(&node);
     }
 
+    /// [`Animator::on_state`] for an element that is not rendered: it runs no transition.
+    pub fn apply_state(
+        &mut self,
+        node: u32,
+        computed: &ComputedStates,
+        target: Option<&StyleRefinement>,
+    ) {
+        self.cancel_transitions(node);
+        self.set_hold(node, computed, target);
+    }
+
+    /// The element's states may have changed under the same rules; `target` is the style with the
+    /// buckets of those that hold folded in. Says whether they did.
     pub fn on_state(
         &mut self,
         node: u32,
         computed: &ComputedStates,
         target: Option<&StyleRefinement>,
         now: Instant,
-    ) {
-        if computed.transitions.is_empty() {
-            self.states.remove(&node);
+    ) -> bool {
+        let previous = self.states.remove(&node);
+        self.set_hold(node, computed, target);
+        if computed.transitions.is_empty() || self.reduce_motion {
             self.cancel_tracks(node, now);
-            return;
         }
-        let properties = covered(&computed.transitions);
-        let base = &*computed.base;
+        if self.states.get(&node) == previous.as_ref() {
+            return false;
+        }
+        if !self.reduce_motion {
+            let previous = previous.unwrap_or_default();
+            let drawn = refined(&computed.base, &previous.style);
+            self.retarget_all(node, computed, now, &|p| {
+                previous.slot(&drawn, p, computed.color, &computed.extras)
+            });
+        }
+        true
+    }
 
-        // Built first so that the reduce-motion path can take it and skip the animation entirely —
-        // the state style still has to APPLY, it just applies at once.
+    fn hold(
+        &mut self,
+        node: u32,
+        computed: &ComputedStates,
+        held: &dyn Fn(&ComputedStates) -> Option<StyleRefinement>,
+    ) {
+        let target = (!computed.transitions.is_empty()).then(|| held(computed));
+        self.set_hold(node, computed, target.flatten().as_ref());
+    }
+
+    /// Keeps the transitioned properties `target` changes: the host leaves them out of the buckets
+    /// it paints ([`strip_transitioned`]).
+    fn set_hold(&mut self, node: u32, computed: &ComputedStates, target: Option<&StyleRefinement>) {
+        let base = &*computed.base;
         let mut hold = StyleRefinement::default();
+        let mut color = None;
         let mut holds_anything = false;
         if let Some(target) = target {
-            for p in &properties {
+            for p in &covered(&computed.transitions) {
                 let to = slot_of(target, p);
+                if *p == TransitionProperty::TextShadow
+                    && target.text.text_shadow.is_some()
+                    && target.text.color != base.text.color
+                {
+                    color = target.text.color;
+                }
                 if matches!(
                     p,
                     TransitionProperty::OutlineColor
@@ -1597,71 +1736,29 @@ impl Animator {
                 if matches!(to, Slot::Missing) {
                     continue;
                 }
-                if to == slot_inherited(base, p, computed.color, &computed.extras) {
+                // Two values a slot cannot tell apart may still differ: gradients, long lists.
+                let same = if matches!(to, Slot::Opaque(_)) {
+                    let only = |style| {
+                        let mut out = StyleRefinement::default();
+                        copy_property(&mut out, style, p);
+                        out
+                    };
+                    only(target) == only(base)
+                } else {
+                    to == slot_inherited(base, p, computed.color, &computed.extras)
+                };
+                if same {
                     continue;
                 }
                 match to {
-                    Slot::Value(v) => {
-                        install(&mut hold, base, p, v);
-                        holds_anything = true;
-                    }
-                    _ => {
-                        copy_property(&mut hold, target, p);
-                        holds_anything = true;
-                    }
+                    Slot::Value(v) => install(&mut hold, base, p, v),
+                    _ => copy_property(&mut hold, target, p),
                 }
+                holds_anything = true;
             }
         }
-
-        if self.reduce_motion {
-            self.cancel_tracks(node, now);
-            if holds_anything {
-                self.states.insert(node, hold);
-            } else {
-                self.states.remove(&node);
-            }
-            return;
-        }
-
-        let previous = self.states.get(&node).cloned();
-        let mut tracks = self.nodes.remove(&node).unwrap_or_default();
-        tracks.retain_mut(|t| {
-            if properties.contains(&t.property) {
-                return true;
-            }
-            t.cancel(node, now, &mut self.events);
-            false
-        });
-
-        for property in &properties {
-            let Some(spec) = spec_for(&computed.transitions, property) else {
-                continue;
-            };
-            let index = tracks.iter().position(|t| t.property == *property);
-            let running = index.map(|i| tracks[i].value(now));
-            let from_slot = match running {
-                Some(v) => Slot::Value(v),
-                None => match previous.as_ref().map(|p| slot_of(p, property)) {
-                    Some(Slot::Missing) | None => {
-                        slot_inherited(base, property, computed.color, &computed.extras)
-                    }
-                    Some(s) => s,
-                },
-            };
-            let to_slot = match slot_of(&hold, property) {
-                Slot::Missing => slot_inherited(base, property, computed.color, &computed.extras),
-                s => s,
-            };
-
-            let endpoints = self.endpoints(node, from_slot, to_slot, property);
-            self.retarget(node, now, &mut tracks, property, spec, endpoints);
-        }
-
-        if !tracks.is_empty() {
-            self.nodes.insert(node, tracks);
-        }
-        if holds_anything {
-            self.states.insert(node, hold);
+        if holds_anything || color.is_some() {
+            self.states.insert(node, Hold { style: hold, color });
         } else {
             self.states.remove(&node);
         }
@@ -1688,7 +1785,8 @@ impl Animator {
         let mut r = self.animation_overlay(node, base, now);
         if let Some(hold) = self.states.get(&node) {
             use gpui::Refineable as _;
-            r.get_or_insert_with(StyleRefinement::default).refine(hold);
+            r.get_or_insert_with(StyleRefinement::default)
+                .refine(&hold.style);
         }
         if let Some(tracks) = self.nodes.get(&node).filter(|t| !t.is_empty()) {
             let out = r.get_or_insert_with(StyleRefinement::default);
@@ -2697,6 +2795,159 @@ mod tests {
         a.on_computed(1, Some(&new), &bare, mid);
         assert!(a.overlay(1, &StyleRefinement::default(), mid).is_none());
         assert!(!a.any_active(mid));
+    }
+
+    fn focused(base: f32, focus: f32, css: &str) -> ComputedStates {
+        let mut cs = states(with_opacity(base), css);
+        cs.focus = Some(Rc::new(with_opacity(focus)));
+        cs
+    }
+
+    fn focus_fold(cs: &ComputedStates) -> Option<StyleRefinement> {
+        use gpui::Refineable as _;
+        let mut target = (*cs.base).clone();
+        target.refine(cs.focus.as_ref()?);
+        Some(target)
+    }
+
+    fn drawn(a: &Animator, cs: &ComputedStates, now: Instant) -> f32 {
+        let overlay = a.overlay(1, &cs.base, now).and_then(|o| o.opacity);
+        overlay.or(cs.base.opacity).unwrap()
+    }
+
+    #[test]
+    fn a_shadow_in_the_current_color_has_the_one_of_its_state() {
+        let blue = gpui::blue();
+        let style = |color, shadow| {
+            let mut r = StyleRefinement::default();
+            r.text.color = Some(color);
+            r.text.text_shadow = Some(vec![gpui::TextShadow {
+                color: shadow,
+                offset: Default::default(),
+                blur_radius: px(2.),
+            }]);
+            r
+        };
+        let css = "transition: text-shadow 1s linear";
+        let mut cs = states(style(gpui::black(), Some(blue)), css);
+        cs.focus = Some(Rc::new(style(gpui::red(), None)));
+        let mut later = cs.clone();
+        later.base = Rc::new(style(gpui::black(), Some(gpui::white())));
+        later.focus = Some(Rc::new(style(gpui::red(), Some(blue))));
+        let at = |ms| t0() + Duration::from_millis(ms);
+        let mid = |a: &Animator, ms| {
+            let overlay = a.overlay(1, &cs.base, at(ms)).unwrap();
+            overlay.text.text_shadow.unwrap()[0].color
+        };
+        let purple = |color: Option<Hsla>| {
+            let color = Rgba::from(color.unwrap());
+            (color.r - 0.5).abs() < 1e-3 && color.g < 1e-3 && (color.b - 0.5).abs() < 1e-3
+        };
+
+        let mut a = Animator::new();
+        a.on_state(1, &cs, focus_fold(&cs).as_ref(), at(0));
+        assert!(purple(mid(&a, 500)));
+        a.finish_settled(at(1000));
+        assert_eq!(mid(&a, 1000), None);
+
+        a.on_restyle(1, Some(&cs), &later, at(1000), &focus_fold, &focus_fold);
+        assert!(purple(mid(&a, 1500)));
+        a.on_restyle(1, None, &cs, at(2000), &focus_fold, &focus_fold);
+        a.on_state(1, &cs, None, at(2000));
+        assert!(purple(mid(&a, 2500)));
+    }
+
+    #[test]
+    fn a_restyle_in_a_state_starts_from_the_value_drawn_there() {
+        let css = "transition: opacity 1s linear";
+        let at = |ms| t0() + Duration::from_millis(ms);
+        let (shown, hidden) = (focused(1., 0.5, css), focused(0., 0., css));
+        let mut a = Animator::new();
+        a.on_state(1, &shown, focus_fold(&shown).as_ref(), at(0));
+        a.finish_settled(at(1000));
+        assert_eq!(drawn(&a, &shown, at(1000)), 0.5);
+
+        a.on_restyle(1, Some(&shown), &hidden, at(1000), &focus_fold, &focus_fold);
+        assert!((drawn(&a, &hidden, at(1500)) - 0.25).abs() < 1e-3);
+        a.on_restyle(1, Some(&hidden), &shown, at(1500), &focus_fold, &focus_fold);
+        assert!((drawn(&a, &shown, at(1500)) - 0.25).abs() < 1e-3);
+        assert!((drawn(&a, &shown, at(2000)) - 0.375).abs() < 1e-3);
+
+        a.on_state(1, &shown, None, at(2000));
+        assert!((drawn(&a, &shown, at(2000)) - 0.375).abs() < 1e-3);
+        a.finish_settled(at(3000));
+        assert_eq!(drawn(&a, &shown, at(3000)), 1.);
+        assert!(!a.has_overlay(1));
+    }
+
+    #[test]
+    fn a_restyle_in_a_state_reads_what_the_old_rules_did_not_transition() {
+        let css = "transition: opacity 1s linear";
+        let (old, new) = (focused(1., 0.5, ""), focused(0., 0., css));
+        let mut a = Animator::new();
+        a.on_restyle(1, Some(&old), &new, t0(), &focus_fold, &focus_fold);
+        let half = t0() + Duration::from_millis(500);
+        assert!((drawn(&a, &new, half) - 0.25).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_restyle_the_state_hides_runs_no_transition() {
+        let css = "transition: opacity 1s linear";
+        let (old, new) = (focused(1., 0.5, css), focused(0., 0.5, css));
+        let mut a = Animator::new();
+        a.on_state(1, &old, focus_fold(&old).as_ref(), t0());
+        let settled = t0() + Duration::from_secs(1);
+        a.finish_settled(settled);
+        a.take_events();
+        a.on_restyle(1, Some(&old), &new, settled, &focus_fold, &focus_fold);
+        assert!(!a.any_active(settled));
+        assert!(a.take_events().is_empty());
+        assert_eq!(drawn(&a, &new, settled), 0.5);
+    }
+
+    #[test]
+    fn the_first_style_in_a_state_applies_at_once() {
+        let cs = focused(1., 0.5, "transition: opacity 1s linear");
+        let mut a = Animator::new();
+        a.on_restyle(1, None, &cs, t0(), &focus_fold, &focus_fold);
+        assert!(!a.any_active(t0()));
+        assert_eq!(drawn(&a, &cs, t0()), 0.5);
+
+        a.set_reduce_motion(true);
+        let next = focused(0., 0.2, "transition: opacity 1s linear");
+        a.on_restyle(1, Some(&cs), &next, t0(), &focus_fold, &focus_fold);
+        assert!(!a.any_active(t0()));
+        assert_eq!(drawn(&a, &next, t0()), 0.2);
+    }
+
+    #[test]
+    fn a_current_color_paint_follows_the_color_of_the_state() {
+        let red = gpui::red();
+        for css in ["all", "color, fill", "text-decoration-color, color"] {
+            let state = |base: Hsla| {
+                let mut cs = states(
+                    StyleRefinement::default(),
+                    &format!("transition-property: {css}; transition-duration: 1s"),
+                );
+                let text = &mut Rc::make_mut(&mut cs.base).text;
+                text.color = Some(base);
+                text.underline = Some(gpui::UnderlineStyle::default());
+                cs.extras.fill = Some(crate::SvgPaint::Current);
+                let mut focus = StyleRefinement::default();
+                focus.text.color = Some(red);
+                cs.focus = Some(Rc::new(focus));
+                cs
+            };
+            let (old, new) = (state(gpui::black()), state(gpui::white()));
+            let mut a = Animator::new();
+            a.on_state(1, &old, focus_fold(&old).as_ref(), t0());
+            let settled = t0() + Duration::from_secs(1);
+            a.finish_settled(settled);
+            a.on_restyle(1, Some(&old), &new, settled, &focus_fold, &focus_fold);
+            assert!(!a.any_active(settled), "{css}");
+            let text = a.overlay(1, &new.base, settled).unwrap().text;
+            assert_eq!(text.color, Some(red), "{css}");
+        }
     }
 
     #[test]

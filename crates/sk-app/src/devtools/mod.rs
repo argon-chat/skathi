@@ -576,11 +576,15 @@ thread_local! {
 struct Pending {
     generation: u64,
     node: u32,
-    text: Option<String>,
-    keys: Vec<String>,
+    input: ScriptedInput,
     reply: Destination,
     waited: u32,
     window: Option<u64>,
+}
+
+enum ScriptedInput {
+    Text(String),
+    Key(ScriptedKey),
 }
 
 /// Frames to wait for focus before giving up (~0.5 s at 60 fps).
@@ -831,24 +835,20 @@ fn resume_pending(host: &mut Host<'_>, mut p: Pending) -> Option<Pending> {
     }
     let reply = host
         .node(p.node, |window, cx| {
-            let mut delivered = 0usize;
-            if let Some(text) = &p.text {
-                for ch in text.chars() {
-                    if !type_char(ch, window, cx) {
-                        break;
+            let delivered = match p.input {
+                ScriptedInput::Text(text) => {
+                    let mut count = 0;
+                    for ch in text.chars() {
+                        type_char(ch, window, cx);
+                        count += 1;
                     }
-                    delivered += 1;
+                    count
                 }
-            }
-            for k in &p.keys {
-                match parse_keystroke(k) {
-                    Ok(ks) => {
-                        send_keystroke(ks, window, cx);
-                        delivered += 1;
-                    }
-                    Err(e) => return err(e),
+                ScriptedInput::Key(key) => {
+                    key.send(window, cx);
+                    1
                 }
-            }
+            };
             // The edit path reports `input` on a `Window::defer`; flush so the next command sees it.
             if sk_tree::flush_changes() {
                 window.refresh();
@@ -947,6 +947,7 @@ fn run(
             a.dx,
             a.dy,
             a.lines.unwrap_or(false),
+            a.phase.as_deref(),
             gpui::Modifiers {
                 control: a.ctrl.unwrap_or(false),
                 shift: a.shift.unwrap_or(false),
@@ -1267,8 +1268,7 @@ fn run(
                 host,
                 a.selector.as_deref(),
                 a.index,
-                Some(text),
-                Vec::new(),
+                ScriptedInput::Text(text),
                 reply,
             );
         }
@@ -1276,12 +1276,20 @@ fn run(
             let Some(key) = a.key else {
                 return Outcome::Done(err("key needs a `key` (e.g. \"Enter\", \"Shift+Tab\")"));
             };
+            let key = match ScriptedKey::parse(
+                &key,
+                a.code.as_deref(),
+                a.action.as_deref(),
+                a.repeat.unwrap_or(false),
+            ) {
+                Ok(key) => key,
+                Err(e) => return Outcome::Done(err(e)),
+            };
             return start_input_command(
                 host,
                 a.selector.as_deref(),
                 a.index,
-                None,
-                vec![key],
+                ScriptedInput::Key(key),
                 reply,
             );
         }
@@ -2550,40 +2558,27 @@ fn start_input_command(
     host: &mut Host<'_>,
     selector: Option<&str>,
     index: Option<f64>,
-    text: Option<String>,
-    keys: Vec<String>,
+    input: ScriptedInput,
     reply: &Destination,
 ) -> Outcome {
-    // Validate the keystroke before spending a frame on focus.
-    for k in &keys {
-        if let Err(e) = parse_keystroke(k) {
-            return Outcome::Done(err(e));
-        }
-    }
-
     let node = match selector {
         Some(sel) => match resolve_one(sel, index) {
             Ok(id) => id,
             Err(e) => return Outcome::Done(err(e)),
         },
-        None if text.is_none() => {
+        None => {
+            let ScriptedInput::Key(key) = input else {
+                return Outcome::Done(err("type needs a `selector`"));
+            };
             let out = host.target(|window, app| {
-                for k in &keys {
-                    match parse_keystroke(k) {
-                        Ok(ks) => send_keystroke(ks, window, app),
-                        Err(e) => return err(e),
-                    }
-                }
+                key.send(window, app);
                 if sk_tree::flush_changes() {
                     window.refresh();
                 }
-                ok(wire::Key::Delivered {
-                    delivered: keys.len(),
-                })
+                ok(wire::Key::Delivered { delivered: 1 })
             });
             return Outcome::Done(out.unwrap_or_else(|| err("the target window is unavailable")));
         }
-        None => return Outcome::Done(err("type needs a `selector`")),
     };
     let focus = host.node(node, |window, app| {
         sk_tree::devtools::focus(node, window, app)
@@ -2596,8 +2591,7 @@ fn start_input_command(
     Outcome::Parked(Pending {
         generation: ACCEPT_GEN.load(Ordering::SeqCst),
         node,
-        text,
-        keys,
+        input,
         reply: reply.clone(),
         waited: 0,
         window: host.target,
@@ -2606,7 +2600,7 @@ fn start_input_command(
 
 /// One printable character as a real key press: `keydown` (honoring `preventDefault()`) via the
 /// input's `intercept_keystrokes` hook, then the input handler inserts it and fires `input`.
-fn type_char(ch: char, window: &mut Window, cx: &mut App) -> bool {
+fn type_char(ch: char, window: &mut Window, cx: &mut App) {
     let key = match ch {
         ' ' => "space".to_string(),
         '\n' | '\r' => "enter".to_string(),
@@ -2618,28 +2612,84 @@ fn type_char(ch: char, window: &mut Window, cx: &mut App) -> bool {
         key,
         key_char: Some(ch.to_string()),
     };
-    send_keystroke(ks, window, cx);
-    true
+    let native = sk_tree::devtools::scripted_key(&ks, None);
+    ScriptedKey {
+        ks,
+        native,
+        action: KeyAction::Press,
+    }
+    .send(window, cx);
 }
 
-fn send_keystroke(ks: gpui::Keystroke, window: &mut Window, cx: &mut App) {
-    sk_tree::devtools::keyboard_input(window);
-    // `dispatch_keystroke` covers key-down plus the character; key-up has no wrapper, so it goes
-    // through `dispatch_event` for `@keyup` handlers.
-    window.dispatch_keystroke(ks.clone(), cx);
-    window.dispatch_event(
-        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
-            keystroke: ks,
-            native: None,
-        }),
-        cx,
-    );
+#[derive(PartialEq)]
+enum KeyAction {
+    Press,
+    Down,
+    Repeat,
+    Up,
+}
+
+struct ScriptedKey {
+    ks: gpui::Keystroke,
+    native: Option<gpui::NativeKey>,
+    action: KeyAction,
+}
+
+impl ScriptedKey {
+    fn parse(
+        spec: &str,
+        code: Option<&str>,
+        action: Option<&str>,
+        repeat: bool,
+    ) -> Result<Self, String> {
+        let action = match (action, repeat) {
+            (None | Some("down"), true) => KeyAction::Repeat,
+            (None | Some("press"), false) => KeyAction::Press,
+            (Some("down"), false) => KeyAction::Down,
+            (Some("up"), false) => KeyAction::Up,
+            _ => {
+                return Err("use press, down or up for key action, with repeat only on down".into())
+            }
+        };
+        let ks = parse_keystroke(spec)?;
+        let native = sk_tree::devtools::scripted_key(&ks, code);
+        if let (Some(code), None) = (code, &native) {
+            return Err(format!(
+                "unknown physical key `{code}` — use a KeyboardEvent.code such as KeyW"
+            ));
+        }
+        Ok(Self { ks, native, action })
+    }
+
+    fn send(self, window: &mut Window, cx: &mut App) {
+        sk_tree::devtools::keyboard_input(window);
+        if self.action != KeyAction::Up {
+            window.dispatch_key_down(
+                gpui::KeyDownEvent {
+                    keystroke: self.ks.clone(),
+                    native: self.native.clone(),
+                    is_held: self.action == KeyAction::Repeat,
+                    prefer_character_input: false,
+                },
+                cx,
+            );
+        }
+        if matches!(self.action, KeyAction::Press | KeyAction::Up) {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                    keystroke: self.ks,
+                    native: self.native,
+                }),
+                cx,
+            );
+        }
+    }
 }
 
 /// `Enter`, `Shift+Tab`, `Ctrl+A`, `ArrowDown` to a gpui [`gpui::Keystroke`]. Accepts DOM
 /// `KeyboardEvent.key` spellings as well as gpui's, with `+` or `-` as the separator.
 fn parse_keystroke(spec: &str) -> Result<gpui::Keystroke, String> {
-    let spec = spec.trim();
+    let spec = if spec == " " { spec } else { spec.trim() };
     if spec.is_empty() {
         return Err("empty key".into());
     }
@@ -2668,6 +2718,8 @@ fn parse_keystroke(spec: &str) -> Result<gpui::Keystroke, String> {
         "pagedown" => "pagedown",
         // gpui calls VK_APPS "menu"; the DOM calls it "ContextMenu".
         "contextmenu" => "menu",
+        "meta" | "cmd" | "win" | "super" => "platform",
+        "ctrl" => "control",
         " " => "space",
         lower => lower,
     }
@@ -2694,8 +2746,20 @@ fn cmd_wheel(
     dx: Option<f64>,
     dy: Option<f64>,
     lines: bool,
+    phase: Option<&str>,
     modifiers: gpui::Modifiers,
 ) -> String {
+    let touch_phase = match phase.unwrap_or("move") {
+        "start" => gpui::TouchPhase::Started,
+        "move" => gpui::TouchPhase::Moved,
+        "end" => gpui::TouchPhase::Ended,
+        "cancel" => gpui::TouchPhase::Cancelled,
+        phase => {
+            return err(format!(
+                "unknown wheel phase `{phase}` — start | move | end | cancel"
+            ))
+        }
+    };
     let (point, node) = match (selector, x, y) {
         (Some(sel), _, _) => match resolve_one(sel, index) {
             Err(e) => return err(e),
@@ -2714,7 +2778,7 @@ fn cmd_wheel(
         }
     };
     let (dx, dy) = (dx.unwrap_or(0.0) as f32, dy.unwrap_or(0.0) as f32);
-    if dx == 0.0 && dy == 0.0 {
+    if dx == 0.0 && dy == 0.0 && touch_phase == gpui::TouchPhase::Moved {
         return err("wheel needs a `dx` or a `dy` (DOM signs: dy > 0 scrolls down)");
     }
     let position = gpui::Point::new(gpui::px(point.0), gpui::px(point.1));
@@ -2738,7 +2802,7 @@ fn cmd_wheel(
                     gpui::ScrollDelta::Pixels(gpui::Point::new(gpui::px(-dx), gpui::px(-dy)))
                 },
                 modifiers,
-                touch_phase: gpui::TouchPhase::Moved,
+                touch_phase,
                 // A wheel as `gpui_platform_windows` reports one, not a touch pan (which goes through the gesture recognizer).
                 source: gpui::ScrollSource::Pointer,
                 direction_inverted_from_device: None,

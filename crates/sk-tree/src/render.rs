@@ -465,6 +465,9 @@ pub(crate) fn gc_node_state() {
         w.passive_wheels.retain(|(id, _)| live(*id));
         w.haptics.gc(&live);
         w.effect_presses.gc(&live);
+        if let Some(latch) = &mut w.wheel_latch {
+            latch.gc(&live);
+        }
         if w.pointer_capture
             .is_some_and(|id| !live(id) || !tree::read_tree(|t| reaches_root(t, id)))
         {
@@ -951,7 +954,7 @@ fn flush_up_waves(window: &mut Window, cx: &mut App) {
 pub(crate) fn cancel_press(window: &mut Window, cx: &mut App) {
     crate::effect_press::end_primary(window, cx, None);
     let captured = crate::pointer::captured_target(window);
-    crate::live_state::set_active(window, None);
+    crate::live_state::cancel_active(window);
     let press = windows::here(window, |w| match &mut w.press {
         Some(p) if !p.cancelled => {
             p.cancelled = true;
@@ -975,7 +978,7 @@ pub(crate) fn cancel_touch(window: &mut Window, cx: &mut App, position: Point<gp
     crate::effect_press::end_primary(window, cx, None);
     let target = crate::pointer::captured_target(window)
         .unwrap_or_else(|| crate::pointer::target_at(window, position));
-    crate::live_state::set_active(window, None);
+    crate::live_state::cancel_active(window);
     windows::here(window, |w| w.pointer_capture = None);
     if tree::read_tree(|t| t.node(target).is_some()) {
         let payload = mouse_payload(position, -1.0, &gpui::Modifiers::default());
@@ -1078,6 +1081,11 @@ pub(crate) fn js_wave_app(window: &mut Window, cx: &mut App, wave: impl FnOnce()
     crate::live_state::note_modality(window);
     let proceed = with_published(window, cx, Phase::Commit, wave);
     settle_owed_later(window, cx);
+    flush_wave(window, cx);
+    proceed
+}
+
+fn flush_wave(window: &mut Window, cx: &mut App) {
     if crate::flush_changes() {
         // Not `window.refresh()`: it makes the next draw ignore every `Entity::cached` span; the
         // fan-out notifies each hosting view instead.
@@ -1086,7 +1094,6 @@ pub(crate) fn js_wave_app(window: &mut Window, cx: &mut App, wave: impl FnOnce()
             window.refresh();
         }
     }
-    proceed
 }
 
 thread_local! {
@@ -1291,8 +1298,12 @@ fn focus_transition_app(new_focus: u32, window: &mut Window, cx: &mut App) {
             a: new_focus as f64,
             ..Default::default()
         };
+        let around = tree::read_tree(|t| crate::pointer::common_ancestor(t, old, new_focus));
+        let stays_in = |id| windows::of(k, |w| std::mem::replace(&mut w.focus_stays_in, id));
+        let outer = stays_in(around.unwrap_or(0));
         commit_input(old, window, cx);
         js_dispatch_app(old, tree::EV_BLUR, &payload, window, cx);
+        stays_in(outer);
         // `el.focus()` from a handler set the slot (`js_focus`); `el.blur()` cannot have, since
         // nothing is focused.
         if windows::focused_node(k) != 0 {
@@ -1307,6 +1318,8 @@ fn focus_transition_app(new_focus: u32, window: &mut Window, cx: &mut App) {
             ..Default::default()
         };
         js_dispatch_app(new_focus, tree::EV_FOCUS, &payload, window, cx);
+    } else {
+        flush_wave(window, cx);
     }
 }
 
@@ -1325,8 +1338,6 @@ fn set_focus_slot(k: windows::WinKey, id: u32) {
             crate::validation::blur(t, old);
             t.touch_focus_watchers(old, id);
         });
-        tree::note_focus_outline(old);
-        tree::note_focus_outline(id);
     }
 }
 
@@ -1742,21 +1753,6 @@ pub(crate) fn actually_disabled(t: &Tree, id: u32) -> bool {
     false
 }
 
-fn focus_rung(
-    id: u32,
-    cs: &sk_css::ComputedStates,
-    rung: &std::rc::Rc<gpui::StyleRefinement>,
-) -> std::rc::Rc<gpui::StyleRefinement> {
-    let mut style = rung.clone();
-    if style.vn_outline.is_some() {
-        let animated = tree::animated_outline(id, cs, style.vn_outline);
-        if animated != style.vn_outline {
-            std::rc::Rc::make_mut(&mut style).vn_outline = animated;
-        }
-    }
-    style
-}
-
 // The root holds keyboard dispatch when the document has no focused element.
 fn element_focus_styles(
     id: u32,
@@ -1956,6 +1952,8 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
     let _profile = sk_runtime::redjs::profiling::span("render", "Build native element tree");
     BUILDS.with(|c| c.set(c.get().wrapping_add(1)));
     LAYOUTS.with(|c| c.set(c.get().wrapping_add(1)));
+    // A press or a focus move after the last flush still draws from what the animator holds.
+    tree::settle_states(false);
     // One clock read per frame: nodes animating together must sample the same instant.
     let now = crate::containers::layout_time();
     let span = crate::perf::Span::start();
@@ -2124,7 +2122,7 @@ fn ancestor_text(
                 ] {
                     if let Some(rung) = rung {
                         if crate::live_state::focus_holds(t, ancestor, state) {
-                            style.text.refine(&rung.text);
+                            style.text.refine(&tree::painted_rung(computed, rung).text);
                         }
                     }
                 }
@@ -2220,6 +2218,8 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
     let _profile_window = sk_runtime::redjs::profiling::WindowScope::enter(windows::key(window));
     let _profile = sk_runtime::redjs::profiling::span("render", "Build secondary window tree");
     LAYOUTS.with(|c| c.set(c.get().wrapping_add(1)));
+    // A press or a focus move after the last flush still draws from what the animator holds.
+    tree::settle_states(false);
     let now = crate::containers::layout_time();
     arm_pick_hitboxes(window);
     let win = windows::key(window);
@@ -2768,12 +2768,12 @@ fn build_node<V: 'static>(
                     }
                     if let Some(cs) = focus_styles {
                         if let Some(f) = &cs.focus {
-                            let style = focus_rung(id, cs, f);
+                            let style = tree::painted_rung(cs, f);
                             let zoom = cs.effective_zoom;
                             d = d.focus(move |_| crate::zoom::state(&style, zoom));
                         }
                         if let Some(f) = &cs.focus_visible {
-                            let style = focus_rung(id, cs, f);
+                            let style = tree::painted_rung(cs, f);
                             let zoom = cs.effective_zoom;
                             d = d.focus_visible(move |_| crate::zoom::state(&style, zoom));
                         }
@@ -2903,7 +2903,7 @@ fn build_node<V: 'static>(
                         if focus_target.is_focused(window) {
                             use gpui::Refineable as _;
                             if let Some(f) = &cs.focus {
-                                d.style().refine(&focus_rung(id, cs, f));
+                                d.style().refine(&tree::painted_rung(cs, f));
                             }
                             // A text field shows focus whatever moved it there, a click included, as in
                             // Chromium; anything else only after the keyboard (`crate::live_state`).
@@ -2911,7 +2911,7 @@ fn build_node<V: 'static>(
                                 if window.last_input_was_keyboard()
                                     || crate::live_state::is_text_field(t, id)
                                 {
-                                    d.style().refine(&focus_rung(id, cs, f));
+                                    d.style().refine(&tree::painted_rung(cs, f));
                                 }
                             }
                         }
@@ -4374,7 +4374,7 @@ where
     // `pointer-events: none` means not interactive at all, so no gpui active rungs, which would
     // make gpui insert a hitbox.
     if cs.extras.pointer_events_none != Some(true) {
-        if let Some(a) = cs.active.clone() {
+        if let Some(a) = cs.active.as_ref().map(|rung| active_rung(cs, id, rung)) {
             let zoom = cs.effective_zoom;
             if tree::forced(id, sk_css::Interaction::Active) {
                 use gpui::Refineable as _;
@@ -4383,9 +4383,10 @@ where
                 e = e.active(move |_| crate::zoom::state(&a, zoom));
             }
         }
-        if let Some((anchor, style)) = cs.group_active.clone() {
+        if let Some((anchor, style)) = &cs.group_active {
+            let (anchor, style) = (*anchor as u32, active_rung(cs, *anchor as u32, style));
             let zoom = cs.effective_zoom;
-            e = e.group_active(group_name(anchor as u32), move |_| {
+            e = e.group_active(group_name(anchor), move |_| {
                 crate::zoom::state(&style, zoom)
             });
         }
@@ -4401,6 +4402,29 @@ where
     e
 }
 
+/// gpui decides at paint whether the element is pressed. Until the document says so too, the bucket
+/// keeps its transitioned properties: no hold has them. A cancelled press is one gpui still sees and
+/// the document has ended.
+fn active_rung(
+    cs: &sk_css::ComputedStates,
+    key: u32,
+    rung: &std::rc::Rc<gpui::StyleRefinement>,
+) -> std::rc::Rc<gpui::StyleRefinement> {
+    if cs.transitions.is_empty() {
+        return rung.clone();
+    }
+    let known = tree::read_tree(|t| {
+        crate::live_state::active_holds(t, key)
+            || windows::peek(windows::window_of_node_in(t, key), |w| w.press_cancelled)
+                .unwrap_or(false)
+    });
+    if known {
+        tree::painted_rung(cs, rung)
+    } else {
+        rung.clone()
+    }
+}
+
 fn refine_drawn_states(
     style: &mut gpui::StyleRefinement,
     cs: &sk_css::ComputedStates,
@@ -4412,42 +4436,35 @@ fn refine_drawn_states(
     if let Some(overlay) = tree::animation_overlay(id, &cs.base, now) {
         style.refine(&overlay);
     }
-    if let Some(focus) = &cs.focus_within {
-        if focus_holds(id, sk_css::Interaction::FocusWithin) {
-            style.refine(focus);
-        }
-    }
-    // Transitions come from the animator. Applying them again here would snap to their targets.
-    let mut hover = |rung: &gpui::StyleRefinement| {
-        if let Some(stripped) = sk_css::strip_transitioned(rung, &cs.transitions) {
-            style.refine(&stripped);
-        } else {
-            style.refine(rung);
-        }
-    };
     if let Some((anchor, rung)) = &cs.group_hover {
         if tree::is_hovered(*anchor as u32) {
-            hover(rung);
+            style.refine(&tree::painted_rung(cs, rung));
         }
     }
     if let Some(rung) = &cs.hover {
         if tree::is_hovered(id) {
-            hover(rung);
-        }
-    }
-    for (state, rung) in [
-        (sk_css::Interaction::Focus, cs.focus.as_deref()),
-        (
-            sk_css::Interaction::FocusVisible,
-            cs.focus_visible.as_deref(),
-        ),
-    ] {
-        if let Some(rung) = rung.filter(|_| tree::forced(id, state)) {
-            style.refine(rung);
+            style.refine(&tree::painted_rung(cs, rung));
         }
     }
     if let Some(group) = &cs.group_focus {
-        group.fold(style, |key, state| focus_holds(key as u32, state));
+        for (key, state, rung) in group.rungs() {
+            if focus_holds(key as u32, state) {
+                style.refine(&tree::painted_rung(cs, rung));
+            }
+        }
+    }
+    if let Some(focus) = &cs.focus_within {
+        if focus_holds(id, sk_css::Interaction::FocusWithin) {
+            style.refine(&tree::painted_rung(cs, focus));
+        }
+    }
+    for (state, rung) in [
+        (sk_css::Interaction::Focus, &cs.focus),
+        (sk_css::Interaction::FocusVisible, &cs.focus_visible),
+    ] {
+        if let Some(rung) = rung.as_ref().filter(|_| tree::forced(id, state)) {
+            style.refine(&tree::painted_rung(cs, rung));
+        }
     }
 }
 
@@ -5671,12 +5688,12 @@ fn build_img<V: 'static>(
         }
         if let Some(cs) = &node.computed {
             if let Some(f) = &cs.focus {
-                let style = focus_rung(id, cs, f);
+                let style = tree::painted_rung(cs, f);
                 let zoom = cs.effective_zoom;
                 e = e.focus(move |_| crate::zoom::state(&style, zoom));
             }
             if let Some(f) = &cs.focus_visible {
-                let style = focus_rung(id, cs, f);
+                let style = tree::painted_rung(cs, f);
                 let zoom = cs.effective_zoom;
                 e = e.focus_visible(move |_| crate::zoom::state(&style, zoom));
             }
@@ -5869,8 +5886,8 @@ where
     e = crate::aria::apply(e, t, id, node);
     let mut inherit = true;
     if let Some(cs) = &node.computed {
-        inherit = cs.base.text.color.is_none();
         e = apply_computed_style(e, cs, id, now);
+        inherit = e.style().text.color.is_none();
     }
     let auto_ratio = crate::svg::intrinsic_size(t, id, e.style());
 
@@ -5889,12 +5906,12 @@ where
         }
         if let Some(cs) = &node.computed {
             if let Some(f) = &cs.focus {
-                let style = focus_rung(id, cs, f);
+                let style = tree::painted_rung(cs, f);
                 let zoom = cs.effective_zoom;
                 e = e.focus(move |_| crate::zoom::state(&style, zoom));
             }
             if let Some(f) = &cs.focus_visible {
-                let style = focus_rung(id, cs, f);
+                let style = tree::painted_rung(cs, f);
                 let zoom = cs.effective_zoom;
                 e = e.focus_visible(move |_| crate::zoom::state(&style, zoom));
             }
@@ -6943,29 +6960,33 @@ fn build_input<V: 'static>(
             }
         });
 
-    let on_key_down: Option<sk_elements::OnKeyDown> = bit(tree::EV_KEYDOWN).then(|| {
-        std::rc::Rc::new(
-            move |ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
-                // The field's interceptor runs before any listener, so it is the one `keydown` of this
-                // key event; the root's listener, which gpui reaches afterwards even when this handler
-                // removed the field, lets it pass (`claim_key_event`).
-                if !claim_key_event(window) {
-                    return true;
-                }
-                let key =
-                    crate::keyboard::Keyboard::new(&ev.keystroke, ev.native.as_ref(), ev.is_held);
-                let proceed = key.dispatch(id, tree::EV_KEYDOWN, window, cx);
-                if !proceed {
-                    // The root's key listeners (clipboard, Shift+F10) run after the field's and read
-                    // this.
-                    windows::here(window, |w| w.key_prevented = true);
-                } else {
-                    settle_before_default(window, cx);
-                }
-                proceed
-            },
-        ) as sk_elements::OnKeyDown
-    });
+    let on_key_down: Option<sk_elements::OnKeyDown> =
+        path_listens(t, id, tree::EV_KEYDOWN).then(|| {
+            std::rc::Rc::new(
+                move |ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
+                    // The field's interceptor runs before any listener, so it is the one `keydown` of this
+                    // key event; the root's listener, which gpui reaches afterwards even when this handler
+                    // removed the field, lets it pass (`claim_key_event`).
+                    if !claim_key_event(window) {
+                        return true;
+                    }
+                    let key = crate::keyboard::Keyboard::new(
+                        &ev.keystroke,
+                        ev.native.as_ref(),
+                        ev.is_held,
+                    );
+                    let proceed = key.dispatch(id, tree::EV_KEYDOWN, window, cx);
+                    if !proceed {
+                        // The root's key listeners (clipboard, Shift+F10) run after the field's and read
+                        // this.
+                        windows::here(window, |w| w.key_prevented = true);
+                    } else {
+                        settle_before_default(window, cx);
+                    }
+                    proceed
+                },
+            ) as sk_elements::OnKeyDown
+        });
     let on_key_up: Option<sk_elements::OnKeyUp> = bit(tree::EV_KEYUP).then(|| {
         std::rc::Rc::new(move |ev: &KeyUpEvent, window: &mut Window, cx: &mut App| {
             if !claim_key_event(window) {
@@ -7079,6 +7100,658 @@ mod tests {
             .unwrap()
             .needs_focus_handle());
         assert!(super::element_focus_styles(root, root, Some(&states)).is_none());
+    }
+
+    /// What `id` draws, with the rungs gpui applies at paint.
+    fn drawn(id: u32, now: std::time::Instant) -> gpui::StyleRefinement {
+        use gpui::Refineable as _;
+        use sk_css::Interaction::*;
+        tree::read_tree(|t| {
+            let cs = t.node(id).unwrap().computed.as_ref().unwrap();
+            let holds = |key, state| crate::live_state::holds(t, key, state);
+            let mut style = (*cs.base).clone();
+            refine_drawn_states(&mut style, cs, id, now, holds);
+            for (rung, state) in [
+                (&cs.focus, Focus),
+                (&cs.focus_visible, FocusVisible),
+                (&cs.active, Active),
+            ] {
+                let painted = state == Active || !tree::forced(id, state);
+                if let Some(rung) = rung.as_ref().filter(|_| painted && holds(id, state)) {
+                    style.refine(&tree::painted_rung(cs, rung));
+                }
+            }
+            if let Some((key, rung)) = &cs.group_active {
+                if holds(*key as u32, Active) {
+                    style.refine(&tree::painted_rung(cs, rung));
+                }
+            }
+            style
+        })
+    }
+
+    fn press(id: u32) {
+        let root = tree::read_tree(|t| t.root);
+        let target = (id != 0).then_some(id);
+        let old = windows::of(1, |w| {
+            w.painted_root = root;
+            std::mem::replace(&mut w.active, target)
+        });
+        crate::live_state::press_moved(old, target, root);
+    }
+
+    fn restyle() {
+        with_tree(|t| t.mark_dirty());
+        tree::flush_pending_style();
+    }
+
+    /// `.group > .box > .inner` under `css`.
+    fn boxes(css: &str) -> [u32; 3] {
+        tree::set_stylesheet(css.into());
+        let ids = with_tree(|t| {
+            let tag = t.intern("div");
+            let mut parent = t.create_root();
+            ["group", "box", "inner"].map(|class| {
+                let id = t.create_element(tag);
+                t.set_class(id, class);
+                t.insert(id, parent, 0);
+                parent = id;
+                id
+            })
+        });
+        restyle();
+        ids
+    }
+
+    #[test]
+    fn a_later_rule_transitions_in_every_state() {
+        type Enter = fn([u32; 3]);
+        let cases: [(&str, Enter); 11] = [
+            (".box:focus", |[_, b, _]| set_focus_slot(1, b)),
+            (".box:focus-visible", |[_, b, _]| {
+                windows::of(1, |w| w.keyboard_input = true);
+                set_focus_slot(1, b);
+            }),
+            (".box:focus-within", |[_, _, i]| set_focus_slot(1, i)),
+            (".box:hover", |[_, b, _]| tree::note_hover(b, true)),
+            (".box:active", |[_, _, i]| press(i)),
+            (".box:hover:active", |[_, b, _]| {
+                tree::note_hover(b, true);
+                press(b);
+            }),
+            (".group:focus .box", |[g, ..]| set_focus_slot(1, g)),
+            (".group:focus-visible .box", |[g, ..]| {
+                windows::of(1, |w| w.keyboard_input = true);
+                set_focus_slot(1, g);
+            }),
+            (".group:focus-within .box", |[_, b, _]| set_focus_slot(1, b)),
+            (".group:hover .box", |[g, ..]| tree::note_hover(g, true)),
+            (".group:active .box", |[_, _, i]| press(i)),
+        ];
+        for (state, enter) in cases {
+            let ids = boxes(&format!(
+                ".box {{ opacity: 1; transform: translateY(0); color: #000;
+                         transition: opacity 10s linear, transform 10s linear, color 10s linear }}
+                 {state} {{ outline: none; width: 10px }}
+                 .group .box.hidden.hidden {{ opacity: 0; transform: translateY(8px); color: #fff }}"
+            ));
+            let id = ids[1];
+            enter(ids);
+            restyle();
+            let start = std::time::Instant::now();
+            assert_eq!(drawn(id, start).size.width, Some(gpui::px(10.).into()));
+            assert_eq!(drawn(id, start).opacity, Some(1.), "{state}");
+
+            with_tree(|t| t.set_class(id, "box hidden"));
+            restyle();
+            let mid = drawn(id, start + std::time::Duration::from_secs(5));
+            assert!((mid.opacity.unwrap() - 0.5).abs() < 0.05, "{state}");
+            let gpui::TransformLength::Pixels(y) = mid.vn_transform.unwrap().translate.1 else {
+                panic!("{state}: {:?}", mid.vn_transform);
+            };
+            assert!((y - 4.).abs() < 0.4, "{state}: {y}");
+            assert!((mid.text.color.unwrap().l - 0.5).abs() < 0.05, "{state}");
+            let read = crate::dom::computed_value(id, "opacity");
+            assert!(read.unwrap().parse::<f32>().unwrap() > 0.9, "{state}");
+
+            set_focus_slot(1, 0);
+            windows::of(1, |w| w.keyboard_input = false);
+            press(0);
+            for id in ids {
+                tree::note_hover(id, false);
+            }
+        }
+    }
+
+    #[test]
+    fn a_state_transitions_to_the_value_that_wins_there() {
+        for (rules, at_rest, focused) in [
+            (".box:focus { opacity: 0.4 }", 1., 0.4),
+            (
+                ".box:focus { opacity: 0.4 } .box.box { opacity: 0.8 }",
+                0.8,
+                0.8,
+            ),
+            (
+                ".box.box { opacity: 0.8 } .box.box:focus { opacity: 0.4 }",
+                0.8,
+                0.4,
+            ),
+            (
+                ".box:focus { opacity: 0.4 !important } .box.box { opacity: 0.8 }",
+                0.8,
+                0.4,
+            ),
+            (
+                ".box { opacity: 0.8 !important } .box.box:focus { opacity: 0.4 }",
+                0.8,
+                0.8,
+            ),
+            (
+                ".box { --o: 0.8; opacity: var(--o) } .box:focus { --o: 0.4 }",
+                0.8,
+                0.4,
+            ),
+        ] {
+            let [_, id, _] = boxes(&format!(
+                ".box {{ opacity: 1; transition: opacity 10s linear }} {rules}"
+            ));
+            let start = std::time::Instant::now();
+            assert_eq!(drawn(id, start).opacity, Some(at_rest), "{rules}");
+            set_focus_slot(1, id);
+            restyle();
+            let mid = drawn(id, start + std::time::Duration::from_secs(5)).opacity;
+            let expected = (at_rest + focused) / 2.;
+            assert!((mid.unwrap() - expected).abs() < 0.03, "{rules}: {mid:?}");
+            let end = drawn(id, start + std::time::Duration::from_secs(11)).opacity;
+            assert!((end.unwrap() - focused).abs() < 1e-3, "{rules}: {end:?}");
+            set_focus_slot(1, 0);
+        }
+    }
+
+    #[test]
+    fn a_focus_within_rule_after_a_hover_rule_wins_when_both_hold() {
+        for transition in ["none", "opacity 10s linear"] {
+            let [_, id, inner] = boxes(&format!(
+                ".box {{ transition: {transition} }} .box:hover {{ opacity: 0.5 }}
+                 .box:focus-within {{ opacity: 0.2 }}"
+            ));
+            tree::note_hover(id, true);
+            set_focus_slot(1, inner);
+            restyle();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(11);
+            let opacity = drawn(id, end).opacity.unwrap();
+            assert!((opacity - 0.2).abs() < 1e-3, "{transition}: {opacity}");
+            tree::note_hover(id, false);
+            set_focus_slot(1, 0);
+        }
+    }
+
+    #[test]
+    fn a_state_without_a_transition_draws_its_own_bucket() {
+        let [_, id, _] = boxes(
+            ".box { opacity: 1; transition: color 10s } .box:focus { opacity: 0.4 }
+             .box.hidden { opacity: 0 }",
+        );
+        set_focus_slot(1, id);
+        let now = std::time::Instant::now();
+        assert_eq!(drawn(id, now).opacity, Some(0.4));
+        with_tree(|t| t.set_class(id, "box hidden"));
+        restyle();
+        assert_eq!(drawn(id, now).opacity, Some(0.));
+        assert!(tree::animation_overlay(id, &Default::default(), now).is_none());
+        set_focus_slot(1, 0);
+    }
+
+    #[test]
+    fn a_box_shown_again_keeps_its_state() {
+        let [group, id, _] = boxes(
+            ".box { opacity: 1; transition: opacity 10s linear } .box:hover { opacity: 0.4 }
+             .group.gone { display: none }",
+        );
+        tree::note_hover(id, true);
+        with_tree(|t| t.set_class(group, "group gone"));
+        restyle();
+        with_tree(|t| t.set_class(group, "group"));
+        restyle();
+        assert_eq!(drawn(id, std::time::Instant::now()).opacity, Some(0.4));
+        tree::note_hover(id, false);
+    }
+
+    /// The opacity `id` ends at once every running transition is over.
+    fn settled_opacity(id: u32) -> f32 {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(11);
+        (drawn(id, end).opacity.unwrap_or(1.) * 1000.).round() / 1000.
+    }
+
+    fn take_event_kinds() -> Vec<sk_css::AnimEventKind> {
+        let events = tree::take_anim_events();
+        events.into_iter().map(|e| e.kind).collect()
+    }
+
+    fn remove(id: u32) {
+        with_tree(|t| t.remove(id));
+    }
+
+    fn keep_alive(id: u32) {
+        with_tree(|t| {
+            let shelf = t.create_anchor();
+            t.insert(id, shelf, 0);
+        });
+    }
+
+    #[test]
+    fn a_removed_focused_element_releases_the_boxes_around_it() {
+        for take_out in [remove, keep_alive] {
+            let [group, id, inner] = boxes(
+                ".group, .box { transition: opacity 10s linear }
+                 .group:focus-within, .group:focus-within .box { opacity: 0.4 }",
+            );
+            set_focus_slot(1, inner);
+            restyle();
+            assert_eq!(settled_opacity(group), 0.4);
+            take_out(inner);
+            restyle();
+            assert_eq!(settled_opacity(group), 1.);
+            assert_eq!(settled_opacity(id), 1.);
+            set_focus_slot(1, 0);
+        }
+    }
+
+    #[test]
+    fn a_removed_pressed_element_leaves_the_press_to_its_parent() {
+        for take_out in [remove, keep_alive] {
+            let [group, id, inner] = boxes(
+                ".group, .box { transition: opacity 10s linear }
+                 .group:active, .group:active .box { opacity: 0.4 }",
+            );
+            press(inner);
+            restyle();
+            take_out(inner);
+            restyle();
+            assert_eq!(settled_opacity(group), 0.4);
+            press(0);
+            restyle();
+            assert_eq!(settled_opacity(group), 1.);
+            assert_eq!(settled_opacity(id), 1.);
+        }
+    }
+
+    #[test]
+    fn a_box_in_a_fading_one_keeps_its_state() {
+        let [group, id, _] = boxes(
+            ".group { transition: display 10s allow-discrete } .group.gone { display: none }
+             .box { opacity: 1; transition: opacity 10s linear } .box:focus { opacity: 0.4 }",
+        );
+        set_focus_slot(1, id);
+        restyle();
+        for class in ["group gone", "group"] {
+            with_tree(|t| t.set_class(group, class));
+            restyle();
+            assert_eq!(settled_opacity(id), 0.4, "{class}");
+        }
+        set_focus_slot(1, 0);
+    }
+
+    #[test]
+    fn a_state_of_a_hidden_box_starts_no_transition() {
+        let [group, id, _] = boxes(
+            ".group.gone { display: none } .box { opacity: 1; transition: opacity 10s linear }
+             .group:hover .box { opacity: 0.4 }",
+        );
+        with_tree(|t| t.set_class(group, "group gone"));
+        restyle();
+        take_event_kinds();
+        tree::note_hover(group, true);
+        restyle();
+        assert!(take_event_kinds().is_empty());
+        with_tree(|t| t.set_class(group, "group"));
+        restyle();
+        assert!(take_event_kinds().is_empty());
+        assert_eq!(drawn(id, std::time::Instant::now()).opacity, Some(0.4));
+        tree::note_hover(group, false);
+    }
+
+    #[test]
+    fn a_state_and_a_class_changed_together_run_one_transition() {
+        use sk_css::AnimEventKind::*;
+        let [_, id, _] = boxes(
+            ".box { opacity: 1; transition: opacity 10s linear } .box:focus { opacity: 0.4 }
+             .box.dim:focus { opacity: 0.2 }",
+        );
+        take_event_kinds();
+        set_focus_slot(1, id);
+        with_tree(|t| t.set_class(id, "box dim"));
+        restyle();
+        assert_eq!(take_event_kinds(), [TransitionRun, TransitionStart]);
+        assert_eq!(settled_opacity(id), 0.2);
+        set_focus_slot(1, 0);
+    }
+
+    #[test]
+    fn focus_leaving_and_returning_before_a_flush_runs_nothing() {
+        let [group, _, inner] =
+            boxes(".group { transition: opacity 10s linear } .group:focus-within { opacity: 0.4 }");
+        set_focus_slot(1, inner);
+        restyle();
+        take_event_kinds();
+        set_focus_slot(1, 0);
+        set_focus_slot(1, inner);
+        restyle();
+        assert!(take_event_kinds().is_empty());
+        assert_eq!(settled_opacity(group), 0.4);
+        set_focus_slot(1, 0);
+    }
+
+    #[test]
+    fn a_box_that_took_focus_out_of_the_document_returns_in_its_state() {
+        let [group, id, _] = boxes(
+            ".box { opacity: 1; transition: opacity 10s linear } .box:focus { opacity: 0.4 }",
+        );
+        keep_alive(id);
+        restyle();
+        set_focus_slot(1, id);
+        restyle();
+        with_tree(|t| t.insert(id, group, 0));
+        restyle();
+        assert_eq!(drawn(id, std::time::Instant::now()).opacity, Some(0.4));
+        set_focus_slot(1, 0);
+    }
+
+    #[test]
+    fn a_long_shadow_list_in_a_state_is_drawn() {
+        for property in ["box-shadow", "text-shadow"] {
+            let list = |shadow: &str| [shadow; 40].join(", ");
+            let [_, id, _] = boxes(&format!(
+                ".box {{ {property}: {}; transition: {property} 10s linear }}
+                 .box:focus {{ {property}: {} }}",
+                list("2px 2px 2px #0f0"),
+                list("1px 1px 1px #f00"),
+            ));
+            set_focus_slot(1, id);
+            restyle();
+            let style = drawn(id, std::time::Instant::now());
+            let x = match property {
+                "box-shadow" => style.box_shadow.unwrap()[0].offset.x,
+                _ => style.text.text_shadow.unwrap()[0].offset.x,
+            };
+            assert_eq!(x, gpui::px(1.), "{property}");
+            set_focus_slot(1, 0);
+        }
+    }
+
+    #[test]
+    fn a_forced_focus_paints_over_the_focus_of_an_ancestor() {
+        let [_, id, inner] = boxes(
+            ".group:focus-within .box { opacity: 0.2 } .box.box:focus-within { opacity: 0.3 }
+             .box.box:focus { opacity: 0.4 }",
+        );
+        set_focus_slot(1, inner);
+        let bits = 1 << sk_css::Interaction::Focus as u8;
+        tree::set_forced(id, bits);
+        with_tree(|t| t.forced_changed(id, bits));
+        restyle();
+        assert_eq!(settled_opacity(id), 0.4);
+        tree::set_forced(id, 0);
+        set_focus_slot(1, 0);
+    }
+
+    #[test]
+    fn a_pressed_element_replaced_by_text_leaves_the_press_to_its_parent() {
+        let [group, id, inner] =
+            boxes(".group { transition: opacity 10s linear } .group:active { opacity: 0.4 }");
+        press(inner);
+        restyle();
+        with_tree(|t| t.set_element_text(id, "text".into()));
+        restyle();
+        assert_eq!(windows::of(1, |w| w.active), Some(id));
+        assert_eq!(settled_opacity(group), 0.4);
+        press(0);
+        restyle();
+        assert_eq!(settled_opacity(group), 1.);
+    }
+
+    #[test]
+    fn a_press_leaves_a_pop_out_with_the_box_it_paints() {
+        for (taken, left) in [(2, true), (1, false), (0, false)] {
+            let ids = boxes("");
+            windows::of(2, |w| {
+                w.painted_root = ids[1];
+                w.active = Some(ids[2]);
+            });
+            remove(ids[taken]);
+            let active = windows::forget(2).unwrap().active;
+            assert_eq!(active, left.then_some(ids[1]), "{taken}");
+        }
+    }
+
+    #[test]
+    fn an_element_hidden_with_the_change_runs_no_transition() {
+        use sk_css::AnimEventKind::*;
+        let [_, id, _] = boxes(
+            ".box { opacity: 1; transition: opacity 10s linear } .box:hover { opacity: 0.4 }
+             .box.gone { display: none; opacity: 0 }
+             .box.fades { transition: opacity 10s, display 10s allow-discrete }",
+        );
+        let to = |class: &str, hovered: bool| {
+            with_tree(|t| t.set_class(id, class));
+            tree::note_hover(id, hovered);
+            restyle();
+            take_event_kinds()
+        };
+        take_event_kinds();
+        for hovered in [true, false] {
+            assert_eq!(to("box gone", hovered), [], "{hovered}");
+            assert_eq!(to("box", hovered), []);
+            assert_eq!(settled_opacity(id), if hovered { 0.4 } else { 1. });
+        }
+        assert_eq!(to("box", true), [TransitionRun, TransitionStart]);
+        assert_eq!(to("box gone", true), [TransitionCancel]);
+        to("box fades", true);
+        take_event_kinds();
+        assert!(to("box fades gone", true).contains(&TransitionStart));
+        to("box", false);
+    }
+
+    #[test]
+    fn a_cancelled_press_does_not_paint_over_its_transition() {
+        let [_, id, _] =
+            boxes(".box { transition: opacity 10s linear } .box:active { opacity: 0.4 }");
+        let painted = || {
+            let cs = tree::read_tree(|t| t.node(id).unwrap().computed.clone().unwrap());
+            active_rung(&cs, id, cs.active.as_ref().unwrap()).opacity
+        };
+        assert_eq!(painted(), Some(0.4));
+        press(id);
+        restyle();
+        assert_eq!(painted(), None);
+        press(0);
+        windows::set_primary(1);
+        windows::of(1, |w| w.press_cancelled = true);
+        restyle();
+        assert_eq!(painted(), None);
+        windows::set_painted_root(2, id);
+        assert_eq!(painted(), Some(0.4), "cancelled in another window");
+        windows::forget(2);
+    }
+
+    #[test]
+    fn a_box_shown_again_without_its_transition_lets_its_state_go() {
+        let [group, id, _] = boxes(
+            ".box { opacity: 1 } .box:hover { opacity: 0.4 } .group.gone { display: none }
+             .moves { transition: opacity 10s linear }",
+        );
+        with_tree(|t| t.set_class(id, "box moves"));
+        tree::note_hover(id, true);
+        restyle();
+        with_tree(|t| t.set_class(group, "group gone"));
+        restyle();
+        with_tree(|t| {
+            t.set_class(group, "group");
+            t.set_class(id, "box");
+        });
+        restyle();
+        assert_eq!(settled_opacity(id), 0.4);
+        tree::note_hover(id, false);
+        restyle();
+        assert_eq!(settled_opacity(id), 1.);
+    }
+
+    #[test]
+    fn a_state_transitions_under_the_class_that_came_with_it() {
+        let [_, id, _] = boxes(
+            ".box { opacity: 1 } .box:hover { opacity: 0.4 }
+             .box.moves { transition: opacity 10s linear }",
+        );
+        tree::note_hover(id, true);
+        with_tree(|t| t.set_class(id, "box moves"));
+        restyle();
+        assert!(drawn(id, std::time::Instant::now()).opacity.unwrap() > 0.9);
+        assert_eq!(settled_opacity(id), 0.4);
+        tree::note_hover(id, false);
+    }
+
+    #[test]
+    fn focus_in_a_second_window_stays_in_it() {
+        let [group, id, inner] = boxes(
+            ".group, .box { transition: opacity 10s linear }
+             .group:focus-within, .box:focus-within { opacity: 0.4 }",
+        );
+        windows::set_painted_root(2, id);
+        restyle();
+        set_focus_slot(2, inner);
+        restyle();
+        assert_eq!(settled_opacity(id), 0.4);
+        assert_eq!(settled_opacity(group), 1.);
+        set_focus_slot(2, 0);
+        windows::forget(2);
+    }
+
+    /// Random changes of classes, states and the document: after each flush every element ends at
+    /// its base style under the buckets of the states that hold.
+    #[test]
+    fn every_element_ends_at_the_style_its_states_give_it() {
+        use gpui::Refineable as _;
+        tree::set_stylesheet(
+            ".a { opacity: 0.9 } .a:hover { opacity: 0.8 } .a:focus-within { opacity: 0.7 }
+             .b:focus { opacity: 0.6 } .b:active { opacity: 0.5 } .a:hover .b { opacity: 0.4 }
+             .a:focus-within .c { opacity: 0.3 } .a:active .d { opacity: 0.2 }
+             .c:focus-visible { opacity: 0.1 } .moves { transition: opacity 10s linear }
+             .fades { transition: opacity 10s linear, display 10s allow-discrete }
+             .late.late { opacity: 0.95 } .gone { display: none }"
+                .into(),
+        );
+        let mut seed = 322u32;
+        let mut pick = move |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 12) as usize % n
+        };
+        let make = |parent: u32| {
+            with_tree(|t| {
+                let tag = t.intern("div");
+                let id = t.create_element(tag);
+                t.insert(id, parent, 0);
+                id
+            })
+        };
+        let root = with_tree(|t| t.create_root());
+        let shelf = with_tree(|t| t.create_anchor());
+        let mut nodes = Vec::new();
+        for i in 0..12 {
+            nodes.push(make(if i < 3 { root } else { nodes[i - 3] }));
+        }
+        let parent_of = |id: u32| tree::read_tree(|t| t.node(id).map_or(0, |n| n.parent));
+        let mut hovered: Vec<u32> = Vec::new();
+        let mut log = std::collections::VecDeque::new();
+        for step in 0..8000 {
+            let id = nodes[pick(nodes.len())];
+            let action = pick(10);
+            log.push_back((step, action, id));
+            if log.len() > 12 {
+                log.pop_front();
+            }
+            match action {
+                0..=2 => {
+                    let mut class = ["a", "b", "c", "d"][pick(4)].to_string();
+                    for (name, odds) in [("moves", 2), ("fades", 4), ("late", 3), ("gone", 6)] {
+                        if pick(odds) == 0 {
+                            class = format!("{class} {name}");
+                        }
+                    }
+                    with_tree(|t| t.set_class(id, &class));
+                }
+                3 | 4 => {
+                    for id in hovered.drain(..) {
+                        tree::note_hover(id, false);
+                    }
+                    let mut at = if pick(4) == 0 { 0 } else { id };
+                    while at != 0 {
+                        tree::note_hover(at, true);
+                        hovered.push(at);
+                        at = parent_of(at);
+                    }
+                }
+                5 => {
+                    let keyboard = pick(2) == 0;
+                    windows::of(1, |w| w.keyboard_input = keyboard);
+                    set_focus_slot(1, 0);
+                    set_focus_slot(1, if pick(4) == 0 { 0 } else { id });
+                }
+                6 => press(if pick(3) == 0 { 0 } else { id }),
+                7 => {
+                    let to = nodes[pick(nodes.len())];
+                    let to = [root, shelf, to, to][pick(4)];
+                    let inside = std::iter::successors(Some(to), |&at| Some(parent_of(at)))
+                        .take_while(|&at| at != 0)
+                        .any(|at| at == id);
+                    if !inside {
+                        with_tree(|t| t.insert(id, to, 0));
+                    }
+                }
+                _ => {
+                    if pick(2) == 0 {
+                        with_tree(|t| t.remove(id));
+                    } else {
+                        with_tree(|t| t.set_element_text(id, "text".into()));
+                    }
+                    nodes.retain(|&id| tree::read_tree(|t| t.node(id).is_some()));
+                    while nodes.len() < 12 {
+                        let parent = nodes.get(pick(12)).copied().unwrap_or(root);
+                        nodes.push(make(parent));
+                    }
+                }
+            }
+            if pick(3) == 0 {
+                continue;
+            }
+            crate::flush_changes();
+            tree::take_anim_events();
+            for &id in &nodes {
+                if !tree::read_tree(|t| reaches_root(t, id)) {
+                    continue;
+                }
+                let expected = tree::read_tree(|t| {
+                    let cs = t.node(id).unwrap().computed.as_ref().unwrap();
+                    let mut style = (*cs.base).clone();
+                    for (key, state, rung) in cs.rungs(id.into()) {
+                        if crate::live_state::holds(t, key as u32, state) {
+                            style.refine(rung);
+                        }
+                    }
+                    style.opacity.unwrap_or(1.)
+                });
+                let ended = settled_opacity(id);
+                assert!(
+                    (ended - expected).abs() < 2e-3,
+                    "{id}: {ended} for {expected} after {log:?}"
+                );
+            }
+        }
+        for id in hovered {
+            tree::note_hover(id, false);
+        }
+        set_focus_slot(1, 0);
+        press(0);
     }
 
     #[test]

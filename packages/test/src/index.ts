@@ -1,5 +1,14 @@
 export { launch, MIN_BUN, packagedSlot, SkApp, SkCommandError } from "./app";
-export type { LaunchOptions, LogEntry, Bounds, NodeInfo, PendingDialog, PendingQuestion, PermissionsInfo } from "./app";
+export type {
+  KeyOptions,
+  LaunchOptions,
+  LogEntry,
+  Bounds,
+  NodeInfo,
+  PendingDialog,
+  PendingQuestion,
+  PermissionsInfo,
+} from "./app";
 export { Locator, LocatorError, POLL_MS } from "./locator";
 export type { LocatorOptions, Resolved } from "./locator";
 export { expect, skExpect, LocatorAssertions } from "./expect";

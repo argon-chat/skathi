@@ -1,6 +1,15 @@
 use crate::EventPayload;
 use gpui::{Keystroke, NativeKey, NativeKeyCode};
-use keycode::{KeyMap, KeyMapping};
+use keycode::{KeyMap, KeyMapping, KeyMappingCode};
+
+fn native_code(pos: KeyMap) -> NativeKeyCode {
+    #[cfg(windows)]
+    return NativeKeyCode::Windows(pos.win);
+    #[cfg(target_os = "macos")]
+    return NativeKeyCode::Mac(pos.mac);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    return NativeKeyCode::Evdev(pos.evdev);
+}
 
 /// Publishes the physical key names at startup and whenever the desktop input source changes.
 pub fn observe_layout(cx: &gpui::App) {
@@ -24,12 +33,7 @@ pub fn observe_layout(cx: &gpui::App) {
                     if pos.win != 0 {
                         ctx.set(scans, &ctx.atom(&name), Value::number(pos.win.into()))?;
                     }
-                    #[cfg(windows)]
-                    let native = NativeKeyCode::Windows(pos.win);
-                    #[cfg(target_os = "macos")]
-                    let native = NativeKeyCode::Mac(pos.mac);
-                    #[cfg(not(any(windows, target_os = "macos")))]
-                    let native = NativeKeyCode::Evdev(pos.evdev);
+                    let native = native_code(pos);
                     if !(name.starts_with("Key")
                         || name.starts_with("Digit")
                         || name.starts_with("Intl")
@@ -165,6 +169,57 @@ impl Keyboard {
             ..Default::default()
         }
     }
+}
+
+/// Native position and layout text for a devtools keystroke.
+pub fn scripted_key(stroke: &Keystroke, code: Option<&str>) -> Option<NativeKey> {
+    let position = match code {
+        Some(code) => code.parse::<KeyMappingCode>().ok()?,
+        None => us_code(&stroke.key)?,
+    };
+    let native = native_code(position.into());
+    let unmapped = match native {
+        NativeKeyCode::Windows(v) | NativeKeyCode::Evdev(v) => v == 0,
+        NativeKeyCode::Mac(v) => v == 0xffff,
+    };
+    if code.is_some() && unmapped {
+        return None;
+    }
+    Some(NativeKey {
+        code: native,
+        key: stroke
+            .key_char
+            .clone()
+            .filter(|s| !s.chars().any(char::is_control)),
+        modifiers: stroke.modifiers,
+    })
+}
+
+fn us_code(key: &str) -> Option<KeyMappingCode> {
+    let name = match key {
+        " " | "space" => "Space",
+        "shift" => "ShiftLeft",
+        "control" => "ControlLeft",
+        "alt" => "AltLeft",
+        "platform" => "MetaLeft",
+        "`" | "~" => "Backquote",
+        "-" | "_" => "Minus",
+        "=" | "+" => "Equal",
+        "[" | "{" => "BracketLeft",
+        "]" | "}" => "BracketRight",
+        "\\" | "|" => "Backslash",
+        ";" | ":" => "Semicolon",
+        "'" | "\"" => "Quote",
+        "," | "<" => "Comma",
+        "." | ">" => "Period",
+        "/" | "?" => "Slash",
+        _ if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() => {
+            &format!("Key{}", key.to_ascii_uppercase())
+        }
+        _ if key.len() == 1 => &format!("Digit{}", "0123456789)!@#$%^&*(".find(key)? % 10),
+        _ => &dom_key(key),
+    };
+    name.parse().ok()
 }
 
 fn dom_key(k: &str) -> String {

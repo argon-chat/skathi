@@ -217,10 +217,19 @@ export const cli = {
     description:
       "Send one keystroke: `Enter`, `Escape`, `Shift+Tab`, `Ctrl+A`, `ArrowDown`, ... With a " +
       "selector the node is focused first; without one it goes to whatever already has focus.",
-    usage: ["  key      <Key|Mod+Key> [selector] [--index N]"],
+    usage: ["  key      <Key|Mod+Key> [selector] [--index N] [--code KeyW] [--action press|down|up] [--repeat]"],
     cli: (rest, flags) => {
       if (!rest[0]) die("key needs a key name: ctl key Enter [selector]");
-      return withIndex(compact({ key: rest[0], selector: rest[1] || undefined }), flags);
+      return withIndex(
+        compact({
+          key: rest[0],
+          selector: rest[1] || undefined,
+          code: stringFlag(flags.code),
+          action: stringFlag(flags.action),
+          repeat: flags.repeat === true || undefined,
+        }),
+        flags,
+      );
     },
   },
   "drag-files": {
@@ -369,6 +378,7 @@ export const cli = {
       "side). Aim it with a selector or with x + y.",
     usage: [
       "  wheel    [selector] [--x N --y N] --dy N [--dx N] [--lines] [--ctrl] [--shift] [--alt]",
+      "           [--phase start|move|end|cancel]",
       "                                     a REAL wheel event through gpui's hit",
       "                                     test — what an app's own @wheel handler",
       "                                     sees. DOM signs: --dy 200 scrolls DOWN.",
@@ -378,12 +388,15 @@ export const cli = {
     cli: (rest, flags) => {
       const dy = num(flags.dy) ?? 0;
       const dx = num(flags.dx) ?? 0;
-      if (!dy && !dx) die("wheel needs --dy (or --dx); DOM signs, so --dy 200 scrolls down");
+      const phase = stringFlag(flags.phase);
+      if (!dy && !dx && (phase ?? "move") === "move")
+        die("wheel needs --dy (or --dx); DOM signs, so --dy 200 scrolls down");
       const keys = {
         ...(flags.ctrl ? { ctrl: true } : {}),
         ...(flags.shift ? { shift: true } : {}),
         ...(flags.alt ? { alt: true } : {}),
         ...(flags.lines ? { lines: true } : {}),
+        ...(phase ? { phase } : {}),
       };
       if (rest[0]) return withIndex({ selector: rest[0], dx, dy, ...keys }, flags);
       const x = num(flags.x);
@@ -974,7 +987,9 @@ export function bind(COMMANDS: CommandSpec[]) {
       if (!value.startsWith("--")) positional.push(value);
       else {
         const name = value.slice(2);
-        flags[name] = switches.has(name) ? true : (argv[++i] ?? "");
+        const type = COMMANDS.find((spec) => spec.cmd === positional[0])?.args[name]?.type;
+        const isSwitch = type ? type === "boolean" : switches.has(name);
+        flags[name] = isSwitch ? true : (argv[++i] ?? "");
       }
     }
     return { positional, flags };

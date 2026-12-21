@@ -98,6 +98,14 @@ An action waits until the selector matches exactly one element that was painted 
 
 Keystrokes go through the same handlers as a person's, so a `keydown` listener that calls `preventDefault()` stops the character. `app.press(key)` sends a key to whatever has focus.
 
+Both `app.press` and `locator.press` infer the physical code from a US keyboard and release the key immediately by default. Supply `code` to test another layout and `action` to control when the key is released.
+
+```ts
+await field.press("ц", { code: "KeyW", action: "down" });
+await app.press("ц", { code: "KeyW", action: "down", repeat: true });
+await app.press("ц", { code: "KeyW", action: "up" });
+```
+
 ### Clicking and asserting
 
 <Sample src="testing/todo.spec.ts" region="click" title="todo.spec.ts" />

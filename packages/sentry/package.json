@@ -6,7 +6,7 @@
     "url": "git+https://github.com/argon-chat/skathi.git",
     "directory": "packages/sentry"
   },
-  "version": "0.14.1",
+  "version": "0.14.2",
   "type": "module",
   "description": "Sentry for Skathi apps: a client on @sentry/core that sends through the host's outbox, with JSC stacks, host context, breadcrumbs and sessions.",
   "exports": {

@@ -95,6 +95,7 @@
     "specs/mask.spec.ts": 1248,
     "specs/measure.spec.ts": 5996,
     "specs/media.spec.ts": 7540,
+    "specs/menu-level.spec.ts": 10170,
     "specs/mic-consent.spec.ts": 100,
     "specs/min-content.spec.ts": 1418,
     "specs/minimized.spec.ts": 606,

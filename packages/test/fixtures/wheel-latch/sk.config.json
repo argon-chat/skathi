@@ -1,0 +1,11 @@
+{
+  "name": "wheel-latch",
+
+  "window": {
+    "title": "Skathi — wheel latch (fixture)",
+    "width": 480,
+    "height": 420,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

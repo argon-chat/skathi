@@ -1,8 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import type { HTMLAttributes } from "svelte/elements";
-  import { contextMenuRenderer } from "@skathi-native/runtime";
-  const { selectMenuItem } = contextMenuRenderer;
+  import { selectMenuItem } from "@skathi-native/runtime";
   let {
     disabled = false,
     onselect,

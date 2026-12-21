@@ -1,0 +1,58 @@
+#root {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 20px;
+  padding: 20px;
+  height: 100%;
+  box-sizing: border-box;
+  background: #fff;
+}
+:hover,
+:active,
+:focus,
+:focus-visible,
+:focus-within {
+  outline: none;
+}
+/* The negative delay starts each one half way, and what is left lasts long enough to look at. */
+.panel {
+  width: 50px;
+  height: 50px;
+  background: #000;
+  opacity: 1;
+  transition: opacity 20s linear -10s;
+}
+button {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+#own:focus,
+#group:focus-within {
+  opacity: 0.4;
+}
+#root .panel.hidden {
+  opacity: 0;
+}
+.holder {
+  width: 50px;
+  height: 50px;
+  color: #000;
+}
+.icon {
+  width: 50px;
+  height: 50px;
+  transition: color 10ms linear;
+}
+#icon-half {
+  transition: color 20s linear -10s;
+}
+#icon-half:focus,
+#icon-focus:focus,
+#icon-within:focus-within,
+#icon-hover:hover,
+#icon-active:active,
+#icon-group-holder:hover .icon {
+  color: #f00;
+}

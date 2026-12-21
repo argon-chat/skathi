@@ -41,6 +41,8 @@ bunx sk ctl logs                           # anything new in the console?
 bunx sk ctl screenshot shot.png            # what does it look like now?
 ```
 
+`key` and the MCP tool `sk_key` send a press (down then up) with a US physical code by default. To hold a key on another layout, send `{"key":"ц","code":"KeyW","action":"down"}`. Send the same down with `"repeat":true` for each repeat, then use `"action":"up"` to release it. The CLI accepts `--code KeyW`, `--action down` or `--action up`, and `--repeat`.
+
 `screenshot` captures the window's client area without raising or focusing it; pass `--backend print_window` for the whole window with its backdrop composited in. `logs` returns a cursor, `next`; pass it back as `--since` to get only the lines after it.
 
 When a check fails, the same script finds out why, the way you would in the inspector:

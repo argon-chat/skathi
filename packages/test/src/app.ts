@@ -32,6 +32,12 @@ import {
 import { artifactPath } from "./artifacts";
 import { killsOf, killTree } from "./reap";
 
+export interface KeyOptions {
+  code?: string;
+  action?: "press" | "down" | "up";
+  repeat?: boolean;
+}
+
 export interface LaunchOptions {
   /**
    * The app under test: its directory (`"."`), a path to its entry module, or in a Skathi checkout a
@@ -313,8 +319,8 @@ export class SkApp {
   }
 
   /** A real keystroke to whatever currently has focus. */
-  press(key: string): Promise<any> {
-    return this.send("key", { key });
+  press(key: string, options: KeyOptions = {}): Promise<{ delivered: number }> {
+    return this.send("key", { key, ...options });
   }
 
   /** The file dialogs waiting for an answer, oldest first (questions are `questions()`). */
