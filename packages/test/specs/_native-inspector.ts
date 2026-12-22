@@ -56,6 +56,8 @@ export interface InspectorState {
   timing: { connected: number; treeReceived: number; treePaint: number };
   side: string;
   styleHeights: number[];
+  scroll: Record<string, { x: number; y: number; maxY: number }>;
+  selection: string;
   styles: { id: number; css: Record<string, string> } | null;
   rules: {
     id: number;

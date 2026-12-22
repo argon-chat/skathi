@@ -38,7 +38,11 @@ impl Inspector {
         let net = &self.tools.net;
         let rows = self.network_rows();
         let cache = self.tools.get("net_cache");
-        let mut toolbar = self.toolbar().id("net-filter").overflow_x_scroll();
+        let mut toolbar = self
+            .toolbar()
+            .id("net-filter")
+            .overflow_x_scroll()
+            .track_scroll(&self.scrolls.get("net-filter"));
         for kind in ["All", "Fetch/XHR", "Images", "WS", "Errors"] {
             toolbar = toolbar.child(self.chip(
                 kind,
@@ -167,16 +171,12 @@ impl Inspector {
                     ),
             );
         }
-        let mut table = div()
-            .id("net-table")
-            .flex_1()
-            .min_h_0()
-            .overflow_scroll()
-            .child(head);
+        let mut table = div().child(head);
         let left = widths[..6].iter().sum::<f32>();
         for r in &rows {
             let seq = r.seq as u64;
             let selected = self.tools.detail == Some(seq);
+            let url = r.url.clone();
             let failed = r.error.is_some() || r.status.is_some_and(|s| s >= 400.);
             let mut line = row()
                 .w(px(width))
@@ -191,7 +191,15 @@ impl Inspector {
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.send_tool(json!({"cmd":"net_detail","seq":seq}));
                     cx.notify()
-                }));
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                        v.mouse = (f32::from(e.position.x), f32::from(e.position.y));
+                        let copy = Action::CopyText(url.clone());
+                        v.act(Action::RowMenu(vec![("Copy URL".into(), copy)]), w, cx)
+                    }),
+                );
             for v in ticks.iter().skip(1) {
                 line = line.child(
                     div()
@@ -245,7 +253,7 @@ impl Inspector {
                             div()
                                 .truncate()
                                 .text_color(if failed { t.error } else { t.text })
-                                .child(client::name(r).to_string()),
+                                .child(self.selectable(client::name(r).to_string()).on_button()),
                         )
                         .when(self.source.is_empty() && src != "main", |c| {
                             c.child(self.badge(src.to_owned(), t.muted))
@@ -264,7 +272,7 @@ impl Inspector {
                         } else {
                             t.text
                         })
-                        .child(status),
+                        .child(self.selectable(status).on_button()),
                 )
                 .child(
                     div()
@@ -273,7 +281,10 @@ impl Inspector {
                         .px_2()
                         .truncate()
                         .text_color(t.muted)
-                        .child(r.method.clone().unwrap_or_default()),
+                        .child(
+                            self.selectable(r.method.clone().unwrap_or_default())
+                                .on_button(),
+                        ),
                 )
                 .child(
                     div()
@@ -282,7 +293,7 @@ impl Inspector {
                         .px_2()
                         .truncate()
                         .text_color(t.muted)
-                        .child(r.kind.clone()),
+                        .child(self.selectable(r.kind.clone()).on_button()),
                 )
                 .child(
                     div()
@@ -293,7 +304,7 @@ impl Inspector {
                         .truncate()
                         .font_family(t.mono)
                         .text_size(px(11.))
-                        .child(size),
+                        .child(self.selectable(size).on_button()),
                 )
                 .child(
                     div()
@@ -304,7 +315,7 @@ impl Inspector {
                         .truncate()
                         .font_family(t.mono)
                         .text_size(px(11.))
-                        .child(time),
+                        .child(self.selectable(time).on_button()),
                 )
                 .child(
                     div()
@@ -338,12 +349,12 @@ impl Inspector {
                 },
             ))
         } else {
-            panel = panel.child(table)
+            panel = panel.child(self.scroll("net-table", table))
         }
         if self.tools.detail.is_some() {
             panel = panel.child(self.network_detail(cx))
         }
-        let summary = if cache.is_null() {
+        let summary: String = if cache.is_null() {
             "No disk cache".into()
         } else {
             format!(
@@ -366,7 +377,7 @@ impl Inspector {
                 .border_color(t.border)
                 .text_size(px(11.))
                 .text_color(t.muted)
-                .child(format!(
+                .child(self.selectable(format!(
                     "{} {}",
                     rows.len(),
                     if rows.len() == 1 {
@@ -374,16 +385,21 @@ impl Inspector {
                     } else {
                         "requests"
                     }
-                ))
-                .child(format!(
+                )))
+                .child(self.selectable(format!(
                     "{} transferred",
                     bytes(rows.iter().map(|r| client::bytes(r)).sum())
-                ))
+                )))
                 .when(end > start, |r| {
-                    r.child(format!("Finished in {}", crate::timeline::ms(end - start)))
+                    r.child(
+                        self.selectable(format!(
+                            "Finished in {}",
+                            crate::timeline::ms(end - start)
+                        )),
+                    )
                 })
                 .child(div().flex_1())
-                .child(summary),
+                .child(self.selectable(summary)),
         )
     }
     fn header_list(&self, title: &str, headers: &[Value]) -> Div {
@@ -419,14 +435,14 @@ impl Inspector {
                             .flex_shrink_0()
                             .truncate()
                             .text_color(t.muted)
-                            .child(text(&h[0])),
+                            .child(self.selectable(text(&h[0]))),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_color(t.text)
-                            .child(text(&h[1])),
+                            .child(self.selectable(text(&h[1]))),
                     ),
             )
         }
@@ -482,7 +498,7 @@ impl Inspector {
                 "Close details",
             ));
         let entry = &d["entry"];
-        let mut body = div().id("net-detail").flex_1().overflow_scroll();
+        let mut body = div();
         if d.is_null() {
             body = body.child(self.note("Loading request details…"));
         } else {
@@ -495,7 +511,7 @@ impl Inspector {
                         .bg(t.warn.opacity(0.08))
                         .text_color(t.warn)
                         .child(icon(Icon::Info).size(px(14.)))
-                        .child(note.to_owned()),
+                        .child(self.selectable(note.to_owned())),
                 )
             }
             match self.tools.tab {
@@ -549,7 +565,7 @@ impl Inspector {
                                             .w(px(176.))
                                             .flex_none()
                                             .text_color(t.muted)
-                                            .child(key.clone()),
+                                            .child(self.selectable(key.clone())),
                                     )
                                     .when_some(v.as_f64().filter(|_| group == "timing"), |r, n| {
                                         r.child(
@@ -568,7 +584,10 @@ impl Inspector {
                                         )
                                     })
                                     .child(
-                                        div().font_family(t.mono).text_size(px(11.)).child(text(v)),
+                                        div()
+                                            .font_family(t.mono)
+                                            .text_size(px(11.))
+                                            .child(self.selectable(text(v))),
                                     ),
                             )
                         }
@@ -588,7 +607,11 @@ impl Inspector {
             .border_t_1()
             .border_color(t.strong)
             .child(bar)
-            .child(body)
+            .child(self.scroll_item(
+                format!("net-detail-{}", NET_TABS[self.tools.tab]),
+                &format!("{:?}", self.tools.detail),
+                body,
+            ))
     }
     fn body(&self, body: &Value, cx: &Context<Self>) -> Div {
         let Some(data) = body["data"].as_str() else {
@@ -664,9 +687,9 @@ impl Inspector {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            out.child(hex)
+            out.child(self.selectable(hex))
         } else {
-            out.child(String::from_utf8_lossy(&raw).into_owned())
+            out.child(self.selectable(String::from_utf8_lossy(&raw).into_owned()))
         }
     }
 }

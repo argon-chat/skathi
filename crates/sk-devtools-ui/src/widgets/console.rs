@@ -5,7 +5,6 @@ use sk_elements::editor::{editor, EditorHandlers, EditorOptions};
 pub struct Selection {
     pub anchor: Option<usize>,
     pub end: usize,
-    pub dragging: bool,
 }
 impl Selection {
     pub fn select(&mut self, i: usize, extend: bool) {
@@ -74,50 +73,55 @@ impl Inspector {
             Value::Null => (t.subtle, "null".into()),
             _ => (t.text, v.to_string()),
         };
-        div().text_color(color).child(text)
+        div().text_color(color).child(self.selectable(text))
     }
     fn summary(&self, v: &Value) -> Div {
         let t = self.theme;
-        let mut out = row().gap_1().text_color(t.text);
+        let punctuation = |s: &'static str| div().child(self.selectable(s));
+        let mut out = row().text_color(t.text);
         match v {
             Value::Array(a) => {
                 out = out.child(
                     div()
                         .text_color(t.muted)
-                        .child(format!("Array({})", a.len())),
+                        .child(self.selectable(format!("Array({}) ", a.len()))),
                 );
-                let mut items = row().child("[");
+                let mut items = row().child(punctuation("["));
                 for (i, x) in a.iter().take(4).enumerate() {
                     if i > 0 {
-                        items = items.child(", ");
+                        items = items.child(punctuation(", "));
                     }
                     items = items.child(match x {
-                        Value::Array(_) => div().child("[…]"),
-                        Value::Object(_) => div().child("{…}"),
+                        Value::Array(_) => punctuation("[…]"),
+                        Value::Object(_) => punctuation("{…}"),
                         _ => self.scalar(x),
                     });
                 }
                 if a.len() > 4 {
-                    items = items.child(", …");
+                    items = items.child(punctuation(", …"));
                 }
-                out.child(items.child("]"))
+                out.child(items.child(punctuation("]")))
             }
             Value::Object(o) => {
-                let mut items = row().child("{");
+                let mut items = row().child(punctuation("{"));
                 for (i, (k, x)) in o.iter().take(3).enumerate() {
                     items = items
-                        .child(if i > 0 { ", " } else { "" })
-                        .child(div().text_color(t.muted).child(format!("{k}: ")))
+                        .when(i > 0, |r| r.child(punctuation(", ")))
+                        .child(
+                            div()
+                                .text_color(t.muted)
+                                .child(self.selectable(format!("{k}: "))),
+                        )
                         .child(match x {
-                            Value::Array(_) => div().child("[…]"),
-                            Value::Object(_) => div().child("{…}"),
+                            Value::Array(_) => punctuation("[…]"),
+                            Value::Object(_) => punctuation("{…}"),
                             _ => self.scalar(x),
                         });
                 }
                 if o.len() > 3 {
-                    items = items.child(", …");
+                    items = items.child(punctuation(", …"));
                 }
-                out.child(items.child("}"))
+                out.child(items.child(punctuation("}")))
             }
             _ => out.child(self.scalar(v)),
         }
@@ -128,8 +132,12 @@ impl Inspector {
         let line = row().items_start().min_h(px(18.));
         let key_label = (!key.is_empty()).then(|| {
             row()
-                .child(div().text_color(t.property).child(key.to_owned()))
-                .child(div().text_color(t.subtle).child(":\u{a0}"))
+                .child(
+                    div()
+                        .text_color(t.property)
+                        .child(self.selectable(key.to_owned())),
+                )
+                .child(div().text_color(t.subtle).child(self.selectable(": ")))
         });
         if !v.is_array() && !v.is_object() {
             return content.child(
@@ -228,7 +236,7 @@ impl Inspector {
                 let mut prefix = line.clone();
                 prefix.text = line.text[at..range.start].trim_end().into();
                 if !prefix.text.is_empty() {
-                    content = content.child(styled(&prefix));
+                    content = content.child(self.log_text(&prefix));
                 }
             }
             content = content.child(self.object(format!("log/{}/{i}", line.seq), "", &obj, cx));
@@ -238,16 +246,23 @@ impl Inspector {
             if line.kind == "result" && line.objects.as_ref().is_some_and(Vec::is_empty) {
                 content.child(match serde_json::from_str::<Value>(&line.text) {
                     Ok(v) => self.scalar(&v),
-                    Err(_) => div().child(line.text.clone()),
+                    Err(_) => div().child(self.selectable(line.text.clone())),
                 })
             } else {
-                content.child(styled(line))
+                content.child(self.log_text(line))
             }
         } else {
-            content.child(line.text[at..].to_string())
+            content.child(self.selectable(line.text[at..].to_string()))
         }
     }
+    fn log_text(&self, line: &LogEntry) -> Selectable {
+        self.selectable_styled(line.text.clone().into(), styled(line))
+    }
     pub fn copy(&self, cx: &App) {
+        let selected = self.selected_text();
+        if !selected.is_empty() {
+            return cx.write_to_clipboard(ClipboardItem::new_string(selected));
+        }
         let text = self
             .lines()
             .into_iter()
@@ -304,6 +319,7 @@ impl Inspector {
         let count = lines.len();
         let logs = div().font_family(t.mono).text_size(px(12.)).children(
             lines.into_iter().enumerate().map(|(i, line)| {
+                let message = line.text.clone();
                 let (color, glyph, tint) = match line.kind.as_str() {
                     "error" | "exception" => (t.error, Some(Icon::Error), Some(t.error)),
                     "warn" => (t.warn, Some(Icon::Warning), Some(t.warn)),
@@ -338,19 +354,22 @@ impl Inspector {
                         MouseButton::Left,
                         cx.listener(move |v, e: &MouseDownEvent, w, cx| {
                             v.focus.focus(w, cx);
-                            v.selection.select(i, e.modifiers.shift);
-                            v.selection.dragging = true;
+                            v.selection = Selection::default();
+                            v.texts.borrow_mut().press_near(LOGS, e.position);
                             cx.notify()
                         }),
                     )
-                    .on_hover(cx.listener(move |v, over: &bool, _, cx| {
-                        if *over && v.selection.dragging {
-                            v.selection.select(i, true);
-                            cx.notify()
-                        }
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                            v.mouse = (f32::from(e.position.x), f32::from(e.position.y));
+                            let copy = Action::CopyText(message.clone());
+                            v.act(Action::RowMenu(vec![("Copy message".into(), copy)]), w, cx)
+                        }),
+                    )
                     .on_key_down(cx.listener(move |v, k: &KeyDownEvent, _, cx| {
                         if matches!(k.keystroke.key.as_str(), "enter" | "space") {
+                            v.texts.borrow_mut().clear();
                             v.selection.select(i, k.keystroke.modifiers.shift);
                             cx.notify()
                         }
@@ -406,7 +425,7 @@ impl Inspector {
                         .text_color(t.error)
                         .bg(t.error.opacity(0.08))
                         .child(icon(Icon::Error).size(px(14.)))
-                        .child(e),
+                        .child(self.selectable(e)),
                 )
             })
             .child(if count == 0 {
@@ -424,7 +443,7 @@ impl Inspector {
                     },
                 )
             } else {
-                self.scroll("logs", &self.log_scroll, logs.id("logs"))
+                fill().child(self.scroll(LOGS, logs))
             })
             .child(
                 row()
