@@ -2632,6 +2632,7 @@ impl Tree {
         let computed_rev = self.computed_rev;
         ANIMATOR.with(|a| {
             let mut animator = a.borrow_mut();
+            animator.set_device_scale(crate::windows::densest_scale(env.scale_factor));
             let mut revealed = std::collections::HashSet::new();
             for (id, states) in &computed {
                 let previous = self.node(*id).and_then(|n| n.computed.as_ref());
@@ -3026,6 +3027,17 @@ pub fn animation_overlay(
     now: std::time::Instant,
 ) -> Option<gpui::StyleRefinement> {
     ANIMATOR.with(|a| a.borrow().overlay(id, base, now))
+}
+
+/// Whether `id` has a box as far as its own `display` goes: it is not `none`, or a transition still
+/// shows it.
+pub(crate) fn displayed(id: u32, style: &gpui::StyleRefinement) -> bool {
+    style.display != Some(gpui::Display::None)
+        || ANIMATOR.with(|a| {
+            a.borrow()
+                .display_at(id, crate::containers::layout_time())
+                .is_some()
+        })
 }
 
 /// Moves a length that reads an anchor to its new value, through its transition; true when one

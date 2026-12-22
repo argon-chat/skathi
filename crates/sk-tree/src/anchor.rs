@@ -273,7 +273,7 @@ fn has_box(t: &Tree, id: u32, win: WinKey) -> bool {
             return false;
         };
         if let Some(cs) = &node.computed {
-            if cs.base.display == Some(gpui::Display::None)
+            if !crate::tree::displayed(cur, &cs.base)
                 || (cur != id && cs.base.vn_content_hidden == Some(true))
             {
                 return false;
@@ -430,7 +430,6 @@ fn reads_anchor(style: &StyleRefinement, x: &sk_css::Extras) -> bool {
     };
     let centers = |a: Option<SelfAlign>| a.is_some_and(|a| a.to == AlignTo::AnchorCenter);
     style.position == Some(gpui::Position::Absolute)
-        && style.display != Some(gpui::Display::None)
         && (anchor.area.flatten().is_some()
             || !anchor.options.is_empty()
             || anchor.visibility.is_some_and(|v| v.no_overflow)
@@ -446,7 +445,7 @@ pub(crate) fn spec(
     x: &sk_css::Extras,
     win: WinKey,
 ) -> Option<Spec> {
-    if !reads_anchor(style, x) {
+    if !reads_anchor(style, x) || !crate::tree::displayed(of.node, style) {
         return None;
     }
     let anchor = x.anchor.as_deref()?;

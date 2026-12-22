@@ -611,10 +611,15 @@ test.skipIf(!WINDOWS)(
     expect(f.presented + f.superseded).toBe(f.presents);
     expect(f.cadence).toHaveLength(f.presented - 1);
     expect(f.presented).toBeGreaterThan(f.presents * (warp ? 0.25 : 0.9));
-    // Software rasterization can span several 24 fps intervals on the estimated refresh clock.
     const per = refreshHz! / 24;
-    const steady = f.cadence.filter((n) => n >= Math.floor(per) && n <= Math.ceil(per * (warp ? 4 : 1)));
-    expect(steady.length).toBeGreaterThan(f.cadence.length * 0.8);
+    if (warp) {
+      // Software rasterization shows single frames late, but the frames still span the time they were paced to.
+      const refreshes = f.cadence.reduce((sum, n) => sum + n, 0);
+      expect(refreshes / (f.presents * per)).toBeWithin(0.7, 1.4);
+    } else {
+      const steady = f.cadence.filter((n) => n >= Math.floor(per) && n <= Math.ceil(per));
+      expect(steady.length).toBeGreaterThan(f.cadence.length * 0.8);
+    }
   },
   T,
 );

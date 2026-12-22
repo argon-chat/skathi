@@ -89,7 +89,7 @@ describe("classifying an app's .slang", () => {
     write(join(dir, "lib", "pal-x.slang"), "");
     const root = write(join(dir, "pal_x.slang"), "");
     const shader = write(join(dir, "s.slang"), "import lib.mid;\n");
-    expect([...shaderModules(shader, readFileSync(shader, "utf8")).helpers.keys()]).toEqual([src, root]);
+    expect([...shaderModules(shader, readFileSync(shader, "utf8")).keys()]).toEqual([src, root]);
   });
 
   test("the rules every file keeps, each at the line that breaks it", () => {

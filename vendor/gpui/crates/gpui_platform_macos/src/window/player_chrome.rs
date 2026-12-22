@@ -270,6 +270,29 @@ fn new_panel(state: &Rc<Mutex<MacWindowState>>, source: &NSWindow) -> Retained<N
     }
 }
 
+/// Ordered in or out while this exists, a window keeps its exact frame, even past the screen's
+/// edge, and shows no animation.
+struct OrderedInPlace<'a> {
+    window: &'a NSWindow,
+    animation: NSWindowAnimationBehavior,
+}
+
+impl<'a> OrderedInPlace<'a> {
+    fn new(window: &'a NSWindow) -> Self {
+        let animation = window.animationBehavior();
+        set_keeps_frame(window, true);
+        window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+        Self { window, animation }
+    }
+}
+
+impl Drop for OrderedInPlace<'_> {
+    fn drop(&mut self) {
+        set_keeps_frame(self.window, false);
+        self.window.setAnimationBehavior(self.animation);
+    }
+}
+
 fn copy_window_settings(source: &NSWindow, target: &NSWindow, is_panel: bool, level: NSInteger) {
     let mut style = source.styleMask();
     style.remove(NSWindowStyleMask::FullScreen);
@@ -397,6 +420,8 @@ pub(super) fn sync_panel(state: &Rc<Mutex<MacWindowState>>) {
     let key_child = children.iter().find(|child| child.isKeyWindow()).cloned();
     let target_ptr = Retained::as_ptr(&target).cast_mut().cast::<AnyObject>();
     source.setDelegate(None);
+    target.setAnimationBehavior(source.animationBehavior());
+    let in_place = (OrderedInPlace::new(&source), OrderedInPlace::new(&target));
     copy_window_settings(&source, &target, enter, level);
     {
         let mut s = state.lock();
@@ -430,6 +455,7 @@ pub(super) fn sync_panel(state: &Rc<Mutex<MacWindowState>>) {
     // visibility, screen position and key status still describe the live window.
     let hidden = transfer_children(&source, &target, children, &shown_with_owner);
     source.orderOut(None);
+    drop(in_place);
     if let Some(child) = key_child {
         child.makeKeyWindow();
     }
