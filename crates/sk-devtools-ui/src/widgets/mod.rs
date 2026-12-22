@@ -1,8 +1,13 @@
 use super::*;
 use sk_elements::{Scrollbar, ScrollbarStyle, TextInputHandlers, TextInputOptions};
 mod console;
+mod scroll;
+mod select;
 mod tree;
 pub use console::*;
+pub use scroll::*;
+pub use select::*;
+pub use tree::TREE;
 
 pub fn row() -> Div {
     div().flex().flex_row().items_center().flex_shrink_0()
@@ -332,23 +337,6 @@ impl Inspector {
                     )
                 })),
         )
-    }
-    pub fn scroll(&self, name: &'static str, handle: &ScrollHandle, content: Stateful<Div>) -> Div {
-        let style = ScrollbarStyle::from_text_color(self.theme.muted).thin();
-        fill()
-            .relative()
-            .child(
-                content
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_scroll()
-                    .track_scroll(handle),
-            )
-            .child(Scrollbar::new(
-                SharedString::from(format!("scroll-{name}")),
-                handle.clone(),
-                style,
-            ))
     }
     pub fn splitter(&self, cx: &Context<Self>) -> Stateful<Div> {
         let t = self.theme;

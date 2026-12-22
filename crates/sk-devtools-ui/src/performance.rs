@@ -603,14 +603,15 @@ impl Inspector {
             .min_h(px(150.))
             .flex_shrink_0()
             .child(header)
-            .child(
-                div()
-                    .id("perf-details")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
+            .child(self.scroll_item(
+                ["perf-summary", "perf-bottom-up", "perf-call-tree"][tl.tab.min(2)],
+                &if tl.tab == 0 {
+                    format!("{:?}", tl.selected)
+                } else {
+                    String::new()
+                },
+                div().child(body),
+            ))
     }
     fn in_range(&self) -> impl Iterator<Item = &crate::timeline::SpanRow> {
         let (a, z) = self.timeline.range_or_view();
@@ -633,7 +634,7 @@ impl Inspector {
                 div()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(value),
+                    .child(self.selectable(value)),
             )
     }
     fn perf_summary(&self) -> Div {
@@ -660,7 +661,7 @@ impl Inspector {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(px(13.))
-                                .child(s.name.clone()),
+                                .child(self.selectable(s.name.clone())),
                         )
                         .child(self.badge(category_label(&s.category).to_owned(), t.muted)),
                 )
@@ -806,18 +807,15 @@ impl Inspector {
                         Some(c) => category_color(&t, c),
                         None => t.hover,
                     }))
-                    .child(
-                        div()
-                            .w(px(140.))
-                            .text_color(t.text)
-                            .child(c.map_or("Idle / untracked", category_label).to_owned()),
-                    )
+                    .child(div().w(px(140.)).text_color(t.text).child(
+                        self.selectable(c.map_or("Idle / untracked", category_label).to_owned()),
+                    ))
                     .child(
                         div()
                             .w(px(84.))
                             .text_right()
                             .font_family(t.mono)
-                            .child(ms(v)),
+                            .child(self.selectable(ms(v))),
                     )
                     .child(
                         div()
@@ -825,7 +823,7 @@ impl Inspector {
                             .text_right()
                             .text_color(t.muted)
                             .font_family(t.mono)
-                            .child(format!("{:.1}%", v / total.max(busy) * 100.)),
+                            .child(self.selectable(format!("{:.1}%", v / total.max(busy) * 100.))),
                     ),
             )
         }
@@ -936,7 +934,7 @@ impl Inspector {
                                     .rounded(px(2.))
                                     .bg(category_color(&t, &category).opacity(0.3)),
                             )
-                            .child(ms(self_ms)),
+                            .child(self.selectable(ms(self_ms))),
                     )
                     .child(
                         div()
@@ -945,7 +943,7 @@ impl Inspector {
                             .px_1()
                             .text_right()
                             .text_color(t.muted)
-                            .child(ms(total)),
+                            .child(self.selectable(ms(total))),
                     )
                     .child(
                         div()
@@ -954,7 +952,7 @@ impl Inspector {
                             .px_1()
                             .text_right()
                             .text_color(t.muted)
-                            .child(calls.to_string()),
+                            .child(self.selectable(calls.to_string())),
                     )
                     .child(
                         row()
@@ -970,9 +968,14 @@ impl Inspector {
                                     .rounded(px(2.))
                                     .bg(category_color(&t, &category)),
                             )
-                            .child(div().truncate().child(name))
+                            .child(div().truncate().child(self.selectable(name)))
                             .when_some(site, |r, s| {
-                                r.child(div().flex_none().text_color(t.subtle).child(s))
+                                r.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(t.subtle)
+                                        .child(self.selectable(s)),
+                                )
                             }),
                     ),
             )
@@ -1083,14 +1086,13 @@ impl Inspector {
                     .border_color(t.border.opacity(0.6))
                     .hover(|s| s.bg(t.hover))
                     .font_family(t.mono)
-                    .child(
-                        div()
-                            .w(px(132.))
-                            .flex_none()
-                            .px_1()
-                            .text_right()
-                            .child(format!("{}  {:>5.1}%", ms(n.total), n.total / total * 100.)),
-                    )
+                    .child(div().w(px(132.)).flex_none().px_1().text_right().child(
+                        self.selectable(format!(
+                            "{}  {:>5.1}%",
+                            ms(n.total),
+                            n.total / total * 100.
+                        )),
+                    ))
                     .child(
                         div()
                             .w(px(96.))
@@ -1098,7 +1100,7 @@ impl Inspector {
                             .px_1()
                             .text_right()
                             .text_color(t.muted)
-                            .child(ms(n.self_ms)),
+                            .child(self.selectable(ms(n.self_ms))),
                     )
                     .child(
                         div()
@@ -1107,7 +1109,7 @@ impl Inspector {
                             .px_1()
                             .text_right()
                             .text_color(t.muted)
-                            .child(n.count.to_string()),
+                            .child(self.selectable(n.count.to_string())),
                     )
                     .child(
                         row()
@@ -1147,7 +1149,12 @@ impl Inspector {
                                     .rounded(px(2.))
                                     .bg(category_color(&t, &n.category)),
                             )
-                            .child(div().ml_1().truncate().child(n.name.clone())),
+                            .child(
+                                div()
+                                    .ml_1()
+                                    .truncate()
+                                    .child(self.selectable(n.name.clone())),
+                            ),
                     ),
             );
             if open && branch {

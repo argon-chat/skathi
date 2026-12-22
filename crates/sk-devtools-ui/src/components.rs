@@ -19,8 +19,6 @@ pub struct ComponentsView {
     /// Expanded values, as `section/key/key…` paths.
     pub open: HashSet<String>,
     pub needle: String,
-    pub scroll: ScrollHandle,
-    pub side_scroll: ScrollHandle,
     /// A refresh is owed; the next request goes out when the previous one answered.
     pub stale: bool,
     pub waiting: bool,
@@ -329,8 +327,18 @@ impl Inspector {
             } else {
                 div().w(px(14.)).flex_none().into_any_element()
             })
-            .child(div().flex_none().text_color(t.property).child(key.clone()))
-            .child(div().flex_none().text_color(t.subtle).child(":\u{a0}"));
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.property)
+                    .child(self.selectable(key.clone())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.subtle)
+                    .child(self.selectable(": ")),
+            );
         let shown = match (value.kind.as_str(), value.size) {
             ("array" | "map" | "set" | "object", Some(n)) if value.preview == "{…}" => {
                 format!("{{…}} {n} keys")
@@ -385,7 +393,13 @@ impl Inspector {
                 ),
             );
         } else {
-            line = line.child(div().min_w_0().truncate().text_color(color).child(shown));
+            line = line.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color)
+                    .child(self.selectable(shown)),
+            );
         }
         rows.push(line.into_any_element());
         if !open {
@@ -515,14 +529,12 @@ impl Inspector {
             .collect::<Vec<_>>();
         let empty = rows.is_empty();
         let list = div()
-            .id("component-items")
-            .role(Role::Tree)
             .py_1()
             .font_family(t.mono)
             .text_size(px(12.))
             .children(rows);
         fill()
-            .child(self.scroll("components", &self.comps.scroll, list))
+            .child(self.scroll("components", list).role(Role::Tree))
             .when(empty && !needle.is_empty(), |c| {
                 c.child(self.note("No component matches the filter."))
             })
@@ -560,7 +572,7 @@ impl Inspector {
                             .mt(px(2.))
                             .text_color(t.subtle),
                     )
-                    .child(div().flex_1().child(note.clone())),
+                    .child(div().flex_1().child(self.selectable(note.clone()))),
             );
         }
         for section in &d.sections {
@@ -596,21 +608,23 @@ impl Inspector {
                                 .w(px(64.))
                                 .flex_none()
                                 .text_color(t.subtle)
-                                .child(format!("{:.1} s", e.at / 1000.)),
+                                .child(self.selectable(format!("{:.1} s", e.at / 1000.))),
                         )
                         .child(
                             div()
                                 .flex_none()
                                 .text_color(t.property)
-                                .child(e.event.clone()),
+                                .child(self.selectable(e.event.clone())),
                         )
                         .child(
                             div().min_w_0().truncate().text_color(t.text).child(
-                                e.args
-                                    .iter()
-                                    .map(|a| a.preview.clone())
-                                    .collect::<Vec<_>>()
-                                    .join(", "),
+                                self.selectable(
+                                    e.args
+                                        .iter()
+                                        .map(|a| a.preview.clone())
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                ),
                             ),
                         ),
                 );
@@ -654,11 +668,7 @@ impl Inspector {
                         ))
                     }),
             )
-            .child(self.scroll(
-                "component-detail",
-                &self.comps.side_scroll,
-                body.id("component-detail-body"),
-            ))
+            .child(self.scroll_item("component-detail", &d.id.to_string(), body))
     }
 
     fn store_view(&self, cx: &mut Context<Self>) -> Div {
@@ -719,10 +729,10 @@ impl Inspector {
             .min_h_0()
             .items_stretch()
             .child(list)
-            .child(self.scroll(
+            .child(self.scroll_item(
                 "store-detail",
-                &self.comps.side_scroll,
-                body.id("store-detail-body"),
+                self.comps.store.as_deref().unwrap_or_default(),
+                body,
             ))
     }
 

@@ -25,6 +25,7 @@ use gpui::{
     ParentElement, Pixels, SharedString, Styled, TextInputConfiguration, Window,
 };
 
+pub use boundaries::word_range_at;
 pub use config::{configuration, InputAttributes, MappedConfiguration};
 pub use state::{CaretMirror, CaretUtf16, TextInputState};
 

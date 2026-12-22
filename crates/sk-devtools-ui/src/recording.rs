@@ -377,7 +377,7 @@ impl Inspector {
                 .border_color(t.border)
                 .bg(color.opacity(0.08))
                 .child(icon(glyph).size(px(14.)).text_color(color))
-                .child(div().flex_1().min_w_0().py_1().child(text))
+                .child(div().flex_1().min_w_0().py_1().child(self.selectable(text)))
                 .child(self.tip(
                     self.icon_button(Icon::Close, label, Action::Rec(op), cx),
                     label,

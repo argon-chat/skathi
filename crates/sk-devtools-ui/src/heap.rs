@@ -79,8 +79,6 @@ pub struct HeapView {
     objects: (Vec<Object>, usize),
     selected: Option<Retainers>,
     paths: HashSet<usize>,
-    scroll: ScrollHandle,
-    detail_scroll: ScrollHandle,
 }
 
 impl HeapView {
@@ -566,7 +564,7 @@ impl Inspector {
             bar = bar
                 .child(self.divider())
                 .child(self.tip(
-                    self.dropdown(self.heap_source(), Action::RowMenu(sources), cx),
+                    self.dropdown(self.heap_source(), Action::Options(sources), cx),
                     "Whose heap: the window, a worker or an isolate",
                 ))
                 .child(
@@ -595,13 +593,13 @@ impl Inspector {
         bar.when_some(status, |b, s| b.child(div().text_color(t.muted).child(s)))
             .child(div().flex_1())
             .when_some(self.heap_shot(), |b, s| {
-                b.child(div().text_color(t.subtle).child(format!(
+                b.child(div().text_color(t.subtle).child(self.selectable(format!(
                     "{} objects · {} · paused {} for {}",
                     number(s.graph.objects() as f64),
                     bytes(s.graph.size() as f64),
                     s.meta.source,
                     crate::timeline::ms(s.meta.pause_ms),
-                )))
+                ))))
                 .child(self.tip(
                     self.icon_button(
                         Icon::Trash,
@@ -691,7 +689,7 @@ impl Inspector {
         column().flex_none().child(shots).child(views)
     }
 
-    fn heap_table(&self, cx: &Context<Self>) -> Stateful<Div> {
+    fn heap_table(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let h = &self.heap;
         let columns = if h.base.is_some() { COMPARED } else { ALL };
@@ -703,7 +701,7 @@ impl Inspector {
                 .text_right()
                 .font_family(t.mono)
                 .text_color(color)
-                .child(text)
+                .child(self.selectable(text).on_button())
         };
         let title = if h.detached { "Element" } else { "Constructor" };
         let mut head = vec![(title, 0., false)];
@@ -754,7 +752,7 @@ impl Inspector {
                                 .truncate()
                                 .font_family(t.mono)
                                 .text_color(if g.internal { t.muted } else { t.text })
-                                .child(name),
+                                .child(self.selectable(name).on_button()),
                         ),
                 );
             for c in columns {
@@ -796,12 +794,16 @@ impl Inspector {
                             .pl(px(28.))
                             .gap_2()
                             .font_family(t.mono)
-                            .child(div().truncate().child(o.name.clone()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .child(self.selectable(o.name.clone()).on_button()),
+                            )
                             .child(
                                 div()
                                     .flex_none()
                                     .text_color(t.subtle)
-                                    .child(format!("@{}", o.node)),
+                                    .child(self.selectable(format!("@{}", o.node)).on_button()),
                             ),
                     )
                     .child(cell(104., t.muted, bytes(o.size)))
@@ -836,7 +838,7 @@ impl Inspector {
                 "The snapshot has no objects."
             }))
         }
-        table.id("heap-table")
+        table
     }
 
     fn heap_retainers(&self, r: &Retainers, cx: &Context<Self>) -> Div {
@@ -886,7 +888,7 @@ impl Inspector {
                             .min_w_0()
                             .truncate()
                             .font_family(t.mono)
-                            .child(expression(path)),
+                            .child(self.selectable(expression(path)).on_button()),
                     ),
                 );
             if open {
@@ -917,13 +919,22 @@ impl Inspector {
                         .bg(t.sunken)
                         .hover(move |s| s.bg(t.hover))
                         .font_family(t.mono)
-                        .child(div().flex_none().text_color(t.accent).child(link))
-                        .child(div().truncate().child(step.name.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(t.accent)
+                                .child(self.selectable(link).on_button()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .child(self.selectable(step.name.clone()).on_button()),
+                        )
                         .child(
                             div()
                                 .flex_none()
                                 .text_color(t.subtle)
-                                .child(format!("@{}", step.node)),
+                                .child(self.selectable(format!("@{}", step.node)).on_button()),
                         ),
                     )
                 }
@@ -939,11 +950,11 @@ impl Inspector {
             .child(
                 self.toolbar()
                     .child(
-                        div()
-                            .font_family(t.mono)
-                            .child(format!("{} @{}", r.object.name, r.object.node)),
+                        div().font_family(t.mono).child(
+                            self.selectable(format!("{} @{}", r.object.name, r.object.node)),
+                        ),
                     )
-                    .child(div().text_color(t.muted).child(format!(
+                    .child(div().text_color(t.muted).child(self.selectable(format!(
                         "retains {} · {} {} to it{}",
                         bytes(r.object.retained),
                         number(r.retainers),
@@ -957,7 +968,7 @@ impl Inspector {
                         } else {
                             String::new()
                         },
-                    )))
+                    ))))
                     .child(div().flex_1())
                     .child(self.icon_button(
                         Icon::Close,
@@ -966,11 +977,7 @@ impl Inspector {
                         cx,
                     )),
             )
-            .child(self.scroll(
-                "heap-retainers",
-                &self.heap.detail_scroll,
-                body.id("heap-retainers"),
-            ))
+            .child(self.scroll_item("heap-retainers", &r.object.node.to_string(), body))
     }
 
     pub fn heap_panel(&self, cx: &Context<Self>) -> Div {
@@ -995,7 +1002,11 @@ impl Inspector {
         }
         panel
             .child(self.heap_choices(cx))
-            .child(self.scroll("heap", &h.scroll, self.heap_table(cx)))
+            .child(self.scroll_item(
+                "heap",
+                &format!("{} {:?} {}", h.current, h.base, h.detached),
+                self.heap_table(cx),
+            ))
             .when_some(h.selected.as_ref(), |p, r| {
                 p.child(self.heap_retainers(r, cx))
             })
