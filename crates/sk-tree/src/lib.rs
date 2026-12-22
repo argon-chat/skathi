@@ -75,6 +75,7 @@ pub mod surface;
 mod svg;
 mod text_box;
 mod text_control;
+mod text_roll;
 mod toggle;
 mod touch;
 mod touch_gesture;
@@ -931,7 +932,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     render::ensure_root_focus(window, cx);
     context_menu::refresh_layout(cx);
     layout_move::after_presented();
-    let settled = tree::advance_animations();
+    let settled = tree::advance_animations() | text_roll::tick(std::time::Instant::now());
     // `|` not `||`: every part must run each tick.
     let anim = render::dispatch_anim_events(window, cx) | settled;
     let scripted = tree::take_script_dirty();

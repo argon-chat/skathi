@@ -255,6 +255,8 @@ pub struct Extras {
     pub interpolate_size: Option<bool>,
     /// `layout-transition`; `Some(None)` is `none`.
     pub layout_transition: Option<Option<crate::LayoutTransition>>,
+    /// `text-transition: numeric`, with its timing; `Some(None)` is `none`.
+    pub text_transition: Option<Option<crate::LayoutTransition>>,
     /// `dynamic-range-limit` as declared; it inherits, so the renderer reads it through the
     /// ancestors.
     pub dynamic_range_limit: Option<crate::DynamicRangeLimit>,
@@ -836,6 +838,9 @@ impl Extras {
         }
         if other.layout_transition.is_some() {
             self.layout_transition = other.layout_transition;
+        }
+        if other.text_transition.is_some() {
+            self.text_transition = other.text_transition;
         }
         if other.dynamic_range_limit.is_some() {
             self.dynamic_range_limit = other.dynamic_range_limit;
@@ -8119,27 +8124,37 @@ fn apply_with_interpolation(
                 crate::snap::apply_keywords(name.0.as_ref(), &c.value, &mut x.snap, diagnostics);
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
-                if name.0.as_ref() == "layout-transition" =>
+                if matches!(name.0.as_ref(), "layout-transition" | "text-transition") =>
             {
                 let value = value_text(p).unwrap_or_default();
                 let keyword = value.trim().to_ascii_lowercase();
-                if matches!(
+                let of_text = name.0.as_ref() == "text-transition";
+                let parsed = if matches!(
                     keyword.as_str(),
                     "initial" | "unset" | "revert" | "revert-layer"
                 ) {
-                    x.layout_transition = Some(None);
+                    Some(None)
+                } else if of_text {
+                    crate::transition::parse_text_transition(&value, diagnostics)
                 } else {
-                    match crate::transition::parse_layout_transition(&value, diagnostics) {
-                        Some(parsed) => x.layout_transition = Some(parsed),
-                        None => {
-                            crate::spring::explain(p, diagnostics);
-                            unsupported(
-                                diagnostics,
-                                "layout-transition (`none`, or a time, then a timing function and a \
-                                 delay if needed)",
-                            );
-                        }
-                    }
+                    crate::transition::parse_layout_transition(&value, diagnostics)
+                };
+                if parsed.is_none() {
+                    crate::spring::explain(p, diagnostics);
+                    unsupported(
+                        diagnostics,
+                        if of_text {
+                            "text-transition (`none`, or `numeric` with a time and a timing \
+                             function if needed, as in `numeric 300ms ease-out`)"
+                        } else {
+                            "layout-transition (`none`, or a time, then a timing function and a \
+                             delay if needed)"
+                        },
+                    );
+                } else if of_text {
+                    x.text_transition = parsed;
+                } else {
+                    x.layout_transition = parsed;
                 }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)

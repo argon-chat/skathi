@@ -463,7 +463,8 @@ struct Placing {
 /// The probe, shifted by `position: sticky` when the box has a [`crate::sticky::Spec`]: outside the
 /// probe, so rectangles and hit tests see where it is painted.
 fn placed(id: u32, by: Placing, root: bool, inner: AnyElement) -> AnyElement {
-    crate::sticky::wrap(id, by.sticky, probe_at(id, root, by.moves, inner))
+    let placed = crate::sticky::wrap(id, by.sticky, probe_at(id, root, by.moves, inner));
+    tree::read_tree(|t| crate::text_roll::glide(t, id, false, placed))
 }
 
 pub(crate) fn probe_at(
@@ -496,6 +497,7 @@ pub(crate) fn gc_node_state() {
     crate::cull::gc(&live);
     crate::scroll::gc(&live);
     crate::sticky::gc(&live);
+    crate::text_roll::gc(&live);
     crate::layout_move::gc(&live);
     img_src::gc(live);
     crate::lottie::gc(live);
@@ -2042,6 +2044,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
     if !windows::is_primary(win) {
         windows::set_primary(win);
     }
+    tree::read_tree(|t| crate::text_roll::begin_frame(t, win));
     reset_bounds(win);
     crate::sticky::begin_frame(win);
     crate::layout_move::begin_frame(window, now);
@@ -2303,6 +2306,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
     // is on screen; `windows::window_of_node` routes atlas tiles, `@media` environments and hit
     // tests from it.
     windows::set_painted_root(win, id);
+    tree::read_tree(|t| crate::text_roll::begin_frame(t, win));
     reset_bounds(win);
     crate::sticky::begin_frame(win);
     crate::layout_move::begin_frame(window, now);
@@ -2534,13 +2538,14 @@ fn build_node<V: 'static>(
                     let text = crate::selection::text_element(
                         t, id, &node.text, ws, lead, text, case, fragment,
                     );
-                    if synthetic_inline_item(t, node) {
+                    let item = if synthetic_inline_item(t, node) {
                         let mut anonymous = div();
                         apply_inline_item_style(anonymous.style(), t, node);
                         anonymous.child(text).into_any_element()
                     } else {
                         text
-                    }
+                    };
+                    crate::text_roll::glide(t, id, true, item)
                 }
             }
         }

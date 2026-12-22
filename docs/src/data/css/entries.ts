@@ -1253,6 +1253,32 @@ const typography = section("Typography and text", [
     "Offsets the first line of a block by a length or a percentage. Negative values move it outside the starting edge.",
   ),
   nativeProp("text-transform", "Changes the case of text: uppercase, lowercase or capitalized."),
+  nativeProp("text-transition", "Rolls the digits of a number to their new value when the text changes.", {
+    since: "Unreleased",
+    skathiOnly: true,
+    values: [
+      v("none", OK, "The initial value: a new text is shown at once."),
+      v(
+        "numeric <time> <timing-function>?",
+        OK,
+        "How long a digit rolls and on what curve, as in `transition`: `numeric 300ms`, `numeric 300ms ease-out`, `numeric 400ms spring(0.2)`. The timing function is `ease` when left out. `spring(<mass> <stiffness> <damping>)` needs no time.",
+      ),
+    ],
+    notes: [
+      "Not inherited: put it on the element that holds the text. Digits roll up when the number grows and down when it falls; characters that stay only move to their new place.",
+      "Digits are matched by place value, so `99` to `100` adds a digit on the left. Group separators, decimal marks, signs, currencies, percent signs, units such as `K` and `MB`, times such as `09:59`, several numbers in one text and the digits of other scripts are understood.",
+      "The new text is there at once for the DOM, selection, copying, assistive technology and layout. Only the drawing is on its way, so a roll costs no style or layout work per frame.",
+      "The element takes its new size at once. Its glyphs, and the boxes and text beside it in the same line of its parent, glide to their new places; boxes further out take theirs at once.",
+      "A change during a roll goes on from what is on screen, and `spring()` keeps its speed.",
+    ],
+    limitations: [
+      "A text without a matching number, a text that wraps and a text cut with an ellipsis change at once.",
+      "Digits of different widths move their neighbours. `font-variant-numeric: tabular-nums` keeps them still.",
+      "It starts no transition events.",
+    ],
+    aliases: ["numericText", "number flow", "odometer", "animated counter", "rolling digits"],
+    related: ["font-variant-numeric", "layout-transition", "function-spring", "media-prefers-reduced-motion"],
+  }),
   nativeSh(
     "text-decoration",
     "Draws lines on text, setting their kind, style, color and thickness in one declaration.",

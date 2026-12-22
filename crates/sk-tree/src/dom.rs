@@ -301,6 +301,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "color",
     "text-align",
     "text-shadow",
+    "text-transition",
     "box-shadow",
     "outline-style",
     "outline-width",
@@ -1088,6 +1089,10 @@ fn computed_with(
                 }
                 out
             }
+        },
+        "text-transition" => match cs.extras.text_transition.flatten() {
+            None => "none".into(),
+            Some(s) => format!("numeric {} {}", secs(s.duration), easing(s.easing)),
         },
         "dynamic-range-limit" => crate::inherit::dynamic_range_limit_in(t, id).to_css(),
         "touch-action" => crate::inherit::layout_value(t, id, false, |x| x.touch_action).to_css(),

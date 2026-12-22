@@ -273,6 +273,7 @@ pub fn window_of_node_in(t: &crate::tree::Tree, node: u32) -> WinKey {
 
 pub fn forget(k: WinKey) -> Option<WindowState> {
     crate::layout_move::window_closed(k);
+    crate::text_roll::window_closed(k);
     let state = WINDOWS.with(|m| m.borrow_mut().remove(&k));
     if let Some(s) = state.as_ref() {
         if s.painted_root != 0 {

@@ -391,7 +391,7 @@ fn locate(
     win: WinKey,
 ) -> Found {
     let shift = crate::sticky::shift_of(id);
-    let mut x = f32::from(bounds.origin.x) - shift.0;
+    let mut x = f32::from(bounds.origin.x) - shift.0 - crate::text_roll::shift_of(id);
     let mut y = f32::from(bounds.origin.y) - shift.1;
     let mut place = Place::default();
     let mut scrolled = (0.0, 0.0);
@@ -423,7 +423,7 @@ fn locate(
             break;
         }
         let shift = crate::sticky::shift_of(above);
-        x -= shift.0;
+        x -= shift.0 + crate::text_roll::shift_of(above);
         y -= shift.1;
         cur = above;
     }

@@ -15,6 +15,7 @@ use gpui::{
 pub use self::box_motion::BoxMotion;
 use self::parts::Parts;
 use self::spring::SpringRun;
+pub use self::tween::Tween;
 use crate::keyframes::{AnimationSpec, FillMode, Keyframes, Phase, PlayState};
 use crate::transition::{covered, spec_for, Delay, Easing, TransitionProperty, TransitionSpec};
 use crate::ComputedStates;
@@ -1501,6 +1502,7 @@ mod script;
 mod spring;
 #[cfg(test)]
 mod spring_tests;
+mod tween;
 pub use script::{
     script_keyframes, ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
 };

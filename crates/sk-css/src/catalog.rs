@@ -518,6 +518,7 @@ pub const CATALOG: &[Entry] = &[
     e("text-shadow", Supported, &["none", "1px 1px 2px red"], &[], ""),
     e("text-size-adjust", Ignored, &["none", "100%"], &[], ""),
     e("text-transform", Supported, &["none", "uppercase"], &[], ""),
+    e("text-transition", Supported, &["none", "numeric 300ms ease-out", "numeric spring(0.2) 0.4s", "numeric spring(1 170 26)"], &["numeric", "300ms", "numeric 300ms 100ms"], "Rolls the digits that change"),
     e("text-underline-offset", Supported, &["auto", "2px", "-3px"], &[], ""),
     e("text-underline-position", Unsupported, &[], &["under"], "The underline is one unbroken line"),
     e("text-wrap", Supported, &["wrap", "nowrap", "balance", "pretty"], &[], ""),
