@@ -339,7 +339,7 @@ impl Inspector {
                 return true;
             }
             "net_har" => {
-                self.har_reply(&data);
+                self.har_reply(req, &data);
                 return true;
             }
             "force-state" => {

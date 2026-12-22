@@ -33,6 +33,7 @@ pub enum NetOp {
 /// The requests of an HTTP Archive, shown in place of the app's.
 pub struct Archive {
     name: String,
+    cut: Vec<String>,
     model: Model,
     details: BTreeMap<u64, Value>,
 }
@@ -287,13 +288,7 @@ impl Inspector {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let read = cx.background_spawn(async move {
-                    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-                    let file = serde_json::from_slice::<Value>(json)
-                        .map_err(|e| format!("it is not JSON: {e}"))?;
-                    har::import(&file)
-                });
+                let read = cx.background_spawn(async move { har::read(&path) });
                 cx.spawn(async move |view, cx| {
                     let result = read.await;
                     let _ = view.update(cx, |v, cx| {
@@ -328,7 +323,7 @@ impl Inspector {
     }
     pub fn show_archive(&mut self, name: String, result: Result<har::Archive, String>) {
         match result {
-            Ok(har::Archive { rows, details }) => {
+            Ok(har::Archive { rows, details, cut }) => {
                 self.close_request();
                 self.errors[2] = None;
                 self.traffic.notice = None;
@@ -336,6 +331,7 @@ impl Inspector {
                 self.tools.net.kind.clear();
                 self.traffic.archive = Some(Archive {
                     name,
+                    cut,
                     model: Model {
                         requests: rows.into(),
                         ..Default::default()
@@ -368,10 +364,18 @@ impl Inspector {
         }
     }
 
-    pub fn har_reply(&mut self, data: &Value) {
+    pub fn har_reply(&mut self, req: &Value, data: &Value) {
         let n = data["entries"].as_u64().unwrap_or_default();
         let s = if n == 1 { "" } else { "s" };
-        self.traffic.notice = Some(format!("Saved {n} request{s} to {}", text(&data["path"])))
+        let omitted = if req["sensitive"] == true {
+            "Cookies, credentials, bodies and messages are in it as they are."
+        } else {
+            "Cookies and credentials in headers and URLs are left out. Bodies and messages are in it as they are."
+        };
+        self.traffic.notice = Some(format!(
+            "Saved {n} request{s} to {}. {omitted}",
+            text(&data["path"])
+        ))
     }
     /// Asks for the messages that came since the last answer, while they are on screen.
     pub fn poll_frames(&mut self) {
@@ -436,7 +440,9 @@ impl Inspector {
     pub fn traffic_state(&self) -> Value {
         let archive = self.traffic.archive.as_ref();
         json!({
-            "archive": archive.map(|a| json!({"name": a.name, "requests": a.model.requests.len()})),
+            "archive": archive.map(|a| json!({
+                "name": a.name, "requests": a.model.requests.len(), "cut": a.cut,
+            })),
             "blocking": self.traffic.blocking, "notice": self.traffic.notice,
             "conditions": self.tools.get("net_conditions"), "frame": self.traffic.frame,
             "frames": self.messages().into_iter().map(|f| {
@@ -502,6 +508,7 @@ impl Inspector {
             row()
                 .min_h(px(32.))
                 .px_3()
+                .py_1()
                 .gap_2()
                 .border_b_1()
                 .border_color(t.border)
@@ -516,8 +523,13 @@ impl Inspector {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(self.selectable(format!("Requests from {}", archive.name))),
+                            .child(self.selectable(format!("Requests from {}", archive.name)))
+                            .when(!archive.cut.is_empty(), |d| {
+                                let cut = archive.cut.join(", ");
+                                d.child(div().text_color(t.warn).child(self.selectable(format!(
+                                    "The file is too large to show in full: {cut}."
+                                ))))
+                            }),
                     )
                     .child(self.button("Back to the app", Action::Net(NetOp::Live), cx)),
             )
@@ -525,7 +537,6 @@ impl Inspector {
             let blocked = self.blocked();
             let mut list = bar()
                 .flex_wrap()
-                .py_1()
                 .child(div().text_color(t.muted).child("Blocked URLs"));
             for pattern in &blocked {
                 let label = format!("Unblock {pattern}");
@@ -569,7 +580,6 @@ impl Inspector {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .child(self.selectable(notice.clone())),
                     )
                     .child(self.icon_button(

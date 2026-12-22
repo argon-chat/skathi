@@ -59,7 +59,7 @@ export interface InspectorState {
     lines: Record<string, { open?: boolean; stack?: InspectorFrame[]; caller?: InspectorFrame[]; rows?: string[] }>;
   };
   traffic: {
-    archive: { name: string; requests: number } | null;
+    archive: { name: string; requests: number; cut: string[] } | null;
     blocking: boolean;
     notice: string | null;
     conditions: { preset: string; latency: number; blocked: string[] } | null;

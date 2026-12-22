@@ -186,19 +186,26 @@ fn message(frame: &Value) -> Value {
 
 fn secret(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    matches!(name.as_str(), "key" | "sig" | "auth")
+    matches!(
+        name.as_str(),
+        "sig" | "code" | "auth_code" | "device_code" | "user_code" | "pwd" | "otp"
+    ) || name.ends_with("key")
+        || name.ends_with("auth")
         || [
             "authorization",
             "cookie",
             "token",
             "secret",
             "passw",
-            "api-key",
-            "api_key",
             "apikey",
             "session",
             "signature",
             "credential",
+            "jwt",
+            "assertion",
+            "verifier",
+            "csrf",
+            "xsrf",
         ]
         .iter()
         .any(|part| name.contains(part))
@@ -243,38 +250,85 @@ fn query(url: &str) -> Vec<Value> {
         .collect()
 }
 
-/// A URL without its user and password and without the values of parameters that name a secret.
-fn scrub(url: &str) -> String {
-    let mut out = String::with_capacity(url.len());
-    let rest = match url.split_once("://") {
-        Some((scheme, rest)) => {
-            out.push_str(scheme);
-            out.push_str("://");
-            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            match rest[..end].rfind('@') {
-                Some(at) => &rest[at + 1..],
-                None => rest,
-            }
+fn encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char)
+        } else {
+            out.push_str(&format!("%{b:02X}"))
         }
-        None => url,
-    };
-    let params = rest.find(['?', '#']).unwrap_or(rest.len());
-    out.push_str(&rest[..params]);
-    for part in rest[params..].split_inclusive(['?', '#', '&']) {
-        let (pair, end) = match part.chars().last() {
-            Some(c @ ('?' | '#' | '&')) => (&part[..part.len() - 1], Some(c)),
-            _ => (part, None),
-        };
-        match pair.split_once('=') {
-            Some((name, _)) if secret(&decode(name)) => {
-                out.push_str(name);
-                out.push('=');
-            }
-            _ => out.push_str(pair),
-        }
-        out.extend(end);
     }
     out
+}
+
+/// How deep URLs in the parameters of URLs are read; what lies deeper is left out.
+const NESTED: u8 = 5;
+
+/// A parameter's value without the credentials of a URL or of parameters in it.
+fn nested(value: &str, depth: u8) -> String {
+    let inner = decode(value);
+    if !inner.contains(['=', '@']) {
+        return value.into();
+    }
+    if depth == NESTED {
+        return String::new();
+    }
+    let kept = scrub(&inner, depth + 1);
+    if kept == inner {
+        value.into()
+    } else {
+        encode(&kept)
+    }
+}
+
+/// A URL, absolute or not, or a list of parameters: without a user and password and without the
+/// values of parameters that name a secret.
+fn scrub(text: &str, depth: u8) -> String {
+    let lead = text.find(['?', '#', '&', '=']).unwrap_or(text.len());
+    let authority = match text[..lead].find("://") {
+        Some(at) => Some(at + 3),
+        None => text.starts_with("//").then_some(2),
+    };
+    let mut out = String::with_capacity(text.len());
+    let (rest, params) = match authority {
+        Some(at) => {
+            out.push_str(&text[..at]);
+            let rest = &text[at..];
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let rest = rest[..end].rfind('@').map_or(rest, |at| &rest[at + 1..]);
+            (rest, rest.find(['?', '#']).unwrap_or(rest.len()))
+        }
+        None if text[lead..].starts_with(['&', '=']) => (text, 0),
+        None => (text, lead),
+    };
+    out.push_str(&rest[..params]);
+    for part in rest[params..].split_inclusive(['?', '#', '&', ';']) {
+        let pair = part.trim_end_matches(['?', '#', '&', ';']);
+        match pair.split_once('=') {
+            Some((name, value)) => {
+                out.push_str(name);
+                out.push('=');
+                if !secret(&decode(name)) {
+                    out.push_str(&nested(value, depth))
+                }
+            }
+            None => out.push_str(&nested(pair, depth)),
+        }
+        out.push_str(&part[pair.len()..]);
+    }
+    out
+}
+
+/// A header's value or a message without the credentials in the URLs and parameters it has.
+fn clean(text: &str) -> String {
+    let between = |c: char| c.is_whitespace() || matches!(c, ',' | ';');
+    text.split_inclusive(between)
+        .map(|part| {
+            let word = part.trim_end_matches(between);
+            scrub(word, 0) + &part[word.len()..]
+        })
+        .collect()
 }
 
 fn redact(entry: &mut Value) {
@@ -290,19 +344,57 @@ fn redact(entry: &mut Value) {
             for item in entry[side][key].as_array_mut().into_iter().flatten() {
                 if secret(text(&item["name"])) {
                     omit(item);
-                } else if text(&item["value"]).contains("://") {
-                    item["value"] = scrub(text(&item["value"])).into();
+                } else {
+                    item["value"] = clean(text(&item["value"])).into();
                 }
             }
         }
     }
-    entry["request"]["url"] = scrub(text(&entry["request"]["url"])).into();
+    entry["request"]["url"] = scrub(text(&entry["request"]["url"]), 0).into();
+    if let Some(why) = entry["_error"].as_str() {
+        entry["_error"] = clean(why).into();
+    }
 }
+
+/// The largest file [`read`] opens.
+pub const MAX_FILE: u64 = 64 << 20;
+pub const MAX_REQUESTS: usize = 1000;
+/// Per socket.
+pub const MAX_MESSAGES: usize = 500;
+const MAX_BODY: usize = 256 << 10;
+const MAX_MESSAGE: usize = 16 << 10;
+const MAX_HEADERS: usize = 200;
+const MAX_TEXT: usize = 16 << 10;
 
 /// What [`import`] reads: the rows of the list, and per `seq` what `net_detail` answers for one.
 pub struct Archive {
     pub rows: Vec<Entry>,
     pub details: BTreeMap<u64, Value>,
+    /// What of the file is not here, for the user to read.
+    pub cut: Vec<String>,
+}
+
+pub fn read(path: &std::path::Path) -> Result<Archive, String> {
+    use std::io::Read;
+    let too_large = || {
+        let most = MAX_FILE >> 20;
+        format!("it is larger than {most} MB, the most the inspector opens")
+    };
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    if size > MAX_FILE {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(too_large());
+    }
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let har = serde_json::from_slice(json).map_err(|e| format!("it is not JSON: {e}"))?;
+    import(&har)
 }
 
 pub fn import(har: &Value) -> Result<Archive, String> {
@@ -312,15 +404,59 @@ pub fn import(har: &Value) -> Result<Archive, String> {
     let mut out = Archive {
         rows: vec![],
         details: BTreeMap::new(),
+        cut: vec![],
     };
-    for (i, e) in entries.iter().enumerate() {
+    let mut cut = Cut::default();
+    for (i, e) in entries.iter().take(MAX_REQUESTS).enumerate() {
         let seq = i as u64 + 1;
-        let detail = detail(e, seq);
+        let detail = detail(e, seq, &mut cut);
         let row = serde_json::from_value(detail["entry"].clone()).map_err(|e| e.to_string())?;
         out.rows.push(Entry::Row(Box::new(row)));
         out.details.insert(seq, detail);
     }
+    if entries.len() > MAX_REQUESTS {
+        let all = entries.len();
+        out.cut
+            .push(format!("only the first {MAX_REQUESTS} of {all} requests"));
+    }
+    for (n, one, many) in [
+        (cut.messages, "message left out", "messages left out"),
+        (cut.bodies, "body cut short", "bodies cut short"),
+        (
+            cut.texts,
+            "long URL or header cut",
+            "long URLs or headers cut",
+        ),
+    ] {
+        if n > 0 {
+            out.cut
+                .push(format!("{n} {}", if n == 1 { one } else { many }))
+        }
+    }
     Ok(out)
+}
+
+/// What [`import`] cut, and the cutting of it.
+#[derive(Default)]
+struct Cut {
+    messages: usize,
+    bodies: usize,
+    texts: usize,
+}
+
+impl Cut {
+    fn text<'a>(&mut self, v: &'a Value) -> &'a str {
+        let text = text(v);
+        self.texts += usize::from(text.len() > MAX_TEXT);
+        &text[..text.floor_char_boundary(MAX_TEXT)]
+    }
+    fn body<'a>(&mut self, data: &'a str, most: usize, bytes: bool) -> (&'a str, bool) {
+        // Base64 ends where a group of four does.
+        let most = if bytes { most / 3 * 4 } else { most };
+        let cut = data.len() > most;
+        self.bodies += usize::from(cut);
+        (&data[..data.floor_char_boundary(most)], cut)
+    }
 }
 
 fn compact(value: Value) -> Value {
@@ -338,51 +474,57 @@ fn positive(v: &Value) -> Option<f64> {
     v.as_f64().filter(|n| *n > 0.)
 }
 
-fn detail(e: &Value, seq: u64) -> Value {
+fn detail(e: &Value, seq: u64, cut: &mut Cut) -> Value {
     let (req, res) = (&e["request"], &e["response"]);
-    let url = text(&req["url"]);
+    let url = cut.text(&req["url"]);
     let content = &res["content"];
-    let mime = text(&content["mimeType"]);
+    let mime = cut.text(&content["mimeType"]);
     let kind = match text(&e["_resourceType"]) {
         "websocket" => "ws",
         _ if url.starts_with("ws://") || url.starts_with("wss://") => "ws",
         "image" => "img",
         "" if mime.starts_with("image/") => "img",
         "" => "other",
-        kind => kind,
+        _ => cut.text(&e["_resourceType"]),
     };
     let at = text(&e["startedDateTime"])
         .parse::<jiff::Timestamp>()
         .ok()
         .map(|t| t.as_millisecond() as f64);
     let status = positive(&res["status"]);
-    let error = e["_error"].as_str().or_else(|| res["_error"].as_str());
+    let error = [&e["_error"], &res["_error"]]
+        .into_iter()
+        .find(|e| e.is_string())
+        .map(|e| cut.text(e));
     let received = positive(&content["size"]).or_else(|| positive(&res["bodySize"]));
+    let method = req["method"].is_string().then(|| cut.text(&req["method"]));
     let row = compact(json!({
-        "seq": seq, "kind": kind, "url": url, "method": req["method"].as_str(), "at": at,
+        "seq": seq, "kind": kind, "url": url, "method": method, "at": at,
         "ms": e["time"].as_f64(), "status": status, "error": error,
         "ok": status.map(|s| (200. ..300.).contains(&s)), "received": received,
         "type": Some(mime).filter(|m| !m.is_empty()),
     }));
 
-    let headers = |side: &Value| -> Vec<Value> {
-        list(&side["headers"])
-            .iter()
-            .map(|h| json!([text(&h["name"]), text(&h["value"])]))
+    let mut headers = |side: &Value| -> Vec<Value> {
+        let all = list(&side["headers"]);
+        cut.texts += all.len().saturating_sub(MAX_HEADERS);
+        all.iter()
+            .take(MAX_HEADERS)
+            .map(|h| json!([cut.text(&h["name"]), cut.text(&h["value"])]))
             .collect()
     };
-    let body = |from: &Value, mime: &str| {
+    let (asked, answered) = (headers(req), headers(res));
+    let mut body = |from: &Value, mime: &str| {
         let data = from["text"].as_str().filter(|s| !s.is_empty())?;
-        let encoding = if from["encoding"] == "base64" {
-            "base64"
-        } else {
-            "utf8"
-        };
+        let bytes = from["encoding"] == "base64";
+        let (data, short) = cut.body(data, MAX_BODY, bytes);
         Some(json!({
-            "encoding": encoding, "data": data, "stored": data.len(), "mime": mime,
-            "truncated": from["comment"].is_string(),
+            "encoding": if bytes { "base64" } else { "utf8" }, "data": data,
+            "stored": data.len(), "mime": mime, "truncated": short || from["comment"].is_string(),
         }))
     };
+    let sent = body(&req["postData"], text(&req["postData"]["mimeType"]));
+    let received = body(content, mime);
     let timings = &e["timings"];
     let before: f64 = ["blocked", "dns", "connect", "send", "wait"]
         .iter()
@@ -396,36 +538,39 @@ fn detail(e: &Value, seq: u64) -> Value {
         }),
     };
     let transport = compact(json!({
-        "protocol": req["httpVersion"].as_str().filter(|s| !s.is_empty()),
-        "connection": e["connection"].as_str(),
-        "remote": e["serverIPAddress"].as_str().filter(|s| !s.is_empty()),
-        "cache": e["_fromCache"].as_str(),
+        "protocol": Some(cut.text(&req["httpVersion"])).filter(|s| !s.is_empty()),
+        "connection": Some(cut.text(&e["connection"])).filter(|s| !s.is_empty()),
+        "remote": Some(cut.text(&e["serverIPAddress"])).filter(|s| !s.is_empty()),
+        "cache": Some(cut.text(&e["_fromCache"])).filter(|s| !s.is_empty()),
     }));
     let mut detail = json!({
         "entry": row,
         "timing": timing,
         "transport": transport,
         "request": {
-            "headers": headers(req),
-            "body": body(&req["postData"], text(&req["postData"]["mimeType"])),
+            "headers": asked,
+            "body": sent,
         },
         "response": {
-            "status": status, "statusText": res["statusText"], "headers": headers(res),
-            "body": body(content, mime),
+            "status": status, "statusText": cut.text(&res["statusText"]), "headers": answered,
+            "body": received,
         },
     });
     if kind == "ws" {
-        let frames: Vec<Value> = list(&e["_webSocketMessages"])
+        let all = list(&e["_webSocketMessages"]);
+        cut.messages += all.len().saturating_sub(MAX_MESSAGES);
+        let frames: Vec<Value> = all
             .iter()
+            .take(MAX_MESSAGES)
             .enumerate()
-            .map(|(i, m)| frame(m, i as u64 + 1))
+            .map(|(i, m)| frame(m, i as u64 + 1, cut))
             .collect();
         detail["ws"] = json!({"frames": frames});
     }
     detail
 }
 
-fn frame(m: &Value, n: u64) -> Value {
+fn frame(m: &Value, n: u64, cut: &mut Cut) -> Value {
     let data = text(&m["data"]);
     let bytes = match m["_encoding"].as_str() {
         Some(encoding) => encoding == "base64",
@@ -437,12 +582,13 @@ fn frame(m: &Value, n: u64) -> Value {
         data.len()
     };
     let size = m["_size"].as_f64().unwrap_or(size as f64);
+    let (data, short) = cut.body(data, MAX_MESSAGE, bytes);
     json!({
         "n": n, "sent": m["type"] == "send", "at": m["time"].as_f64().unwrap_or_default() * 1000.,
         "size": size, "text": !bytes,
         "body": {
             "encoding": if bytes { "base64" } else { "utf8" }, "data": data,
-            "stored": data.len(), "truncated": false,
+            "stored": data.len(), "truncated": short,
         },
     })
 }
@@ -489,6 +635,127 @@ mod tests {
         assert_eq!(request["queryString"][0]["value"], "2");
         assert_eq!(request["headers"][1]["value"], "*/*");
         assert_eq!(request["headers"][0]["name"], "authorization");
+    }
+
+    #[test]
+    fn urls_and_messages_lose_their_credentials_wherever_they_are() {
+        for (text, kept) in [
+            ("/cb?code=t0k3n&state=1", "/cb?code=&state=1"),
+            ("//me:t0k3n@a.test/x", "//a.test/x"),
+            (
+                "https://a.test/x?ids=1,2&jwt=t0k3n",
+                "https://a.test/x?ids=1,2&jwt=",
+            ),
+            (
+                "/cb?token=t0k3n&next=https://a.test/",
+                "/cb?token=&next=https://a.test/",
+            ),
+            (
+                "0; url=https://me:t0k3n@a.test/x?key=t0k3n",
+                "0; url=https%3A%2F%2Fa.test%2Fx?key=",
+            ),
+            (
+                "https://a.test/?token=t0k3n is blocked by the developer tools",
+                "https://a.test/?token= is blocked by the developer tools",
+            ),
+            (
+                "https://a.test/go?to=https%3A%2F%2Fb.test%2F%3Fa%3D1%26code%3Dt0k3n&x=a%20b",
+                "https://a.test/go?to=https%3A%2F%2Fb.test%2F%3Fa%3D1%26code%3D&x=a%20b",
+            ),
+            (
+                "/go?to=%2Fa%3Fto%3D%252Fb%253Fauth%253Dt0k3n",
+                "/go?to=%2Fa%3Fto%3D%252Fb%253Fauth%253D",
+            ),
+            (
+                "Fri, 02 Jan 2026 03:04:05 GMT",
+                "Fri, 02 Jan 2026 03:04:05 GMT",
+            ),
+            ("text/html; charset=utf-8", "text/html; charset=utf-8"),
+            ("/i?data=AAEC==&q=a+b", "/i?data=AAEC==&q=a+b"),
+        ] {
+            assert_eq!(clean(text), kept);
+        }
+        assert!(!clean(&format!("/?{}", "a=".repeat(1 << 20))).contains("a=a=a=a=a=a=a="));
+    }
+
+    #[test]
+    fn names_of_credentials() {
+        for name in [
+            "Ocp-Apim-Subscription-Key",
+            "x-functions-key",
+            "X-Auth-Key",
+            "X-Access-Key",
+            "X-Auth",
+            "access_key",
+            "code",
+            "jwt",
+            "X-Amz-Signature",
+            "Proxy-Authorization",
+        ] {
+            assert!(secret(name), "{name}");
+        }
+        for name in ["accept", "x-request-id", "page", "status_code", "author"] {
+            assert!(!secret(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_failed_request_and_a_redirect_leave_credentials_out() {
+        let mut failed = exchange();
+        failed["entry"]["error"] = json!(
+            "https://me:pw@api.test/v1?page=2&access_token=t0k3n is blocked by the developer tools"
+        );
+        failed["entry"]["url"] =
+            json!("https://api.test/v1?next=https%3A%2F%2Fb.test%2F%3Fcode%3Dt0k3n");
+        failed["response"]["headers"] = json!([
+            ["location", "/cb?code=t0k3n"],
+            ["ocp-apim-subscription-key", "t0k3n"]
+        ]);
+        let har = export(&[failed], "1", false);
+        assert!(!har.to_string().contains("t0k3n"), "{har}");
+        assert!(!har.to_string().contains("me:pw"), "{har}");
+        let entry = &har["log"]["entries"][0];
+        assert_eq!(
+            entry["_error"],
+            "https://api.test/v1?page=2&access_token= is blocked by the developer tools"
+        );
+        assert_eq!(entry["response"]["headers"][0]["value"], "/cb?code=");
+    }
+
+    #[test]
+    fn a_large_archive_is_cut_and_says_so() {
+        let mut entries = vec![json!({"request": {"url": "https://a.test/"}}); MAX_REQUESTS + 5];
+        entries[0] = json!({
+            "_resourceType": "websocket",
+            "request": {"url": format!("wss://a.test/{}", "x".repeat(MAX_TEXT))},
+            "response": {"content": {"text": "A".repeat(4 * MAX_BODY), "encoding": "base64"}},
+            "_webSocketMessages": vec![json!({"opcode": 1, "data": "hi"}); MAX_MESSAGES + 2],
+        });
+        entries[1]["request"]["postData"] = json!({"text": "\u{e9}".repeat(MAX_BODY)});
+        let read = import(&json!({"log": {"entries": entries}})).unwrap();
+        assert_eq!((read.rows.len(), read.cut.len()), (MAX_REQUESTS, 4));
+        let first = &read.details[&1];
+        assert_eq!(
+            first["ws"]["frames"].as_array().unwrap().len(),
+            MAX_MESSAGES
+        );
+        assert_eq!(first["response"]["body"]["truncated"], true);
+        let kept = text(&first["response"]["body"]["data"]).len();
+        assert_eq!((kept % 4, kept / 4 * 3 <= MAX_BODY), (0, true));
+        assert_eq!(read.details[&2]["request"]["body"]["stored"], MAX_BODY);
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_not_read() {
+        let path = std::env::temp_dir().join(format!("sk-large-{}.har", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_FILE + 1).unwrap();
+        drop(file);
+        let started = std::time::Instant::now();
+        let result = read(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(result.is_err());
+        assert!(started.elapsed().as_millis() < 100);
     }
 
     #[test]

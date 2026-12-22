@@ -81,6 +81,38 @@ test("throttling, offline and blocked URLs reach the app", async () => {
   expect((await ui.wait((s) => s.errors[2] !== null)).traffic.conditions?.preset).toBe("none");
 }, 60000);
 
+test("an isolate in a process of its own keeps the real network", async () => {
+  const isolates = "__sk_std.isolator.isolator";
+  const inside = (level: string, path: string) =>
+    settle(
+      `(async () => {
+        const isolate = await ${isolates}.create({ level: "${level}", net: { fetch: ["${url}/*"] } });
+        try {
+          return await isolate.evaluate(\`(async () => {
+            const start = performance.now();
+            const status = await fetch("${url}${path}").then((r) => r.status, () => "failed");
+            return status + (performance.now() - start < 3000 ? " at once" : " late");
+          })()\`);
+        } finally {
+          await isolate.terminate();
+        }
+      })()`,
+      30000,
+    );
+  if (!(await target.eval(`${isolates}.supports("process").available`))) return;
+  await tool({ cmd: "net_conditions", latency: 3000, block: "/blocked" });
+  await ui.wait((s) => s.traffic.conditions?.blocked.length === 1);
+  expect(await inside("process", "/iso")).toBe("200 at once");
+  expect(await inside("process", "/blocked")).toBe("200 at once");
+  expect(await inside("vm", "/iso")).toBe("200 late");
+  await tool({ cmd: "net_conditions", preset: "offline", block: "" });
+  await ui.wait((s) => s.traffic.conditions?.preset === "offline");
+  expect(await inside("process", "/iso")).toBe("200 at once");
+  expect(await inside("vm", "/iso")).toBe("failed at once");
+  await tool({ cmd: "net_conditions", preset: "none" });
+  await ui.wait((s) => s.traffic.conditions?.preset === "none");
+}, 90000);
+
 test("the messages of a socket are listed as they come", async () => {
   await target.eval(`
     globalThis.__ws = new WebSocket("${url.replace("http", "ws")}/live");
@@ -129,7 +161,7 @@ test("an export leaves credentials out and opens again as an archive", async () 
 
   await ui.action("har", { op: "import", path: join(dir, "clean.har") });
   const shown = await ui.wait((s) => s.traffic.archive !== null);
-  expect(shown.traffic.archive).toEqual({ name: "clean.har", requests: log.entries.length });
+  expect(shown.traffic.archive).toEqual({ name: "clean.har", requests: log.entries.length, cut: [] });
   expect(shown.network.length).toBe(log.entries.length);
   const seq = log.entries.findIndex((e) => e._webSocketMessages) + 1;
   await tool({ cmd: "net_detail", seq });

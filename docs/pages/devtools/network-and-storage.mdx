@@ -49,9 +49,9 @@ Throttling and blocking apply to `fetch`, `XMLHttpRequest`, `EventSource`, `WebS
 
 Right-click a request and choose **Copy URL** for its address. Use **Copy as cURL** to repeat an HTTP request from a terminal. Check the URL, headers and body before sharing the command.
 
-To hand over everything Network recorded, open **HAR** and choose **Export as HAR…**. The file is an HTTP Archive, which browsers and other tools open too, and it includes bodies, timing and WebSocket messages. The values of cookies and of headers and URL parameters that carry credentials, such as `Authorization` or `access_token`, are left out. **Export as HAR with cookies and credentials…** includes them. Bodies and messages are always written as they are, so read through a file before you share it.
+To hand over everything Network recorded, open **HAR** and choose **Export as HAR…**. The file is an HTTP Archive, which browsers and other tools open too, and it includes bodies, timing and WebSocket messages. The values of cookies and of headers and URL parameters that carry credentials, such as `Authorization` or `access_token`, are left out, also where one URL is part of another. **Export as HAR with cookies and credentials…** includes them. Bodies and messages are always written as they are, so read through a file before you share it.
 
-**Import HAR…** shows the requests of such a file in place of the app's. Choose **Back to the app** to return.
+**Import HAR…** shows the requests of such a file in place of the app's. Choose **Back to the app** to return. The file can be up to 64 MB. The list shows its first 1000 requests, with up to 500 messages per WebSocket and 256 KB per body, and says what it left out.
 
 ## Application
 
