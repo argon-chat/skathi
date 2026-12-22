@@ -43,6 +43,10 @@ impl SpringRun {
         }
         if !velocity.is_empty() {
             velocity.resize(ends.len(), 0.0);
+            // The stiffest springs are faster than an `f32` holds.
+            for v in velocity.iter_mut().filter(|v| !v.is_finite()) {
+                *v = 0.0;
+            }
         }
         let parts: Vec<_> = ends
             .iter()

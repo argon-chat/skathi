@@ -163,28 +163,51 @@ test("a spring turned around in flight carries on before it comes back, and ends
     const slider = document.getElementById("slider");
     const home = slider.getBoundingClientRect().left;
     const read = () => slider.getBoundingClientRect().left - home;
-    const run = (globalThis.springRun = { turn: null, peak: 0, first: null, end: null, cancelled: 0, x: 0 });
+    const run = (globalThis.springRun = { turn: null, peak: 0, first: null, elapsed: 0, end: null, cancelled: 0, x: 0 });
+    let before = performance.now();
     slider.addEventListener("transitioncancel", () => run.cancelled++);
     slider.addEventListener("transitionend", (event) => (run.end = event.elapsedTime));
     slider.classList.add("on");
     const step = () => {
+      const now = performance.now();
       run.x = read();
       if (run.turn === null && run.x > 100) {
         slider.classList.remove("on");
         run.turn = run.x;
         run.first = read();
+        run.elapsed = (performance.now() - before) / 1000;
       }
+      before = now;
       if (run.turn !== null) run.peak = Math.max(run.peak, run.x);
       if (run.end === null) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
     return 0;
   })()`);
-  const read = (): Promise<{ turn: number; first: number; peak: number; end: number | null; cancelled: number }> =>
-    app.eval("globalThis.springRun");
+  interface Run {
+    turn: number;
+    first: number;
+    /** From the frame before the one that turned it, so no less than the time between the two places. */
+    elapsed: number;
+    peak: number;
+    end: number | null;
+    cancelled: number;
+  }
+  const read = (): Promise<Run> => app.eval("globalThis.springRun");
   const run = await until(read, (r) => r.end !== null);
-  expect(Math.abs(run.first - run.turn)).toBeLessThan(15);
-  expect(run.peak).toBeGreaterThan(run.turn + 15);
+  // spring() over 1s and 400px: x = 400 (1 - (1 + u) e^-u) with u = omega t, fastest at u = 1.
+  const omega = 2 * Math.PI;
+  expect(run.first).toBeGreaterThan(run.turn - 1);
+  expect(run.first).toBeLessThan(run.turn + ((400 * omega) / Math.E) * run.elapsed + 1);
+  let u = 0;
+  while (u < 10 && 400 * (1 - (1 + u) * Math.exp(-u)) < run.first) u += 0.001;
+  const speed = 400 * omega * u * Math.exp(-u);
+  // Sent back to 0 with that speed: x = (first + push t) e^(-omega t), highest where its slope is 0.
+  const push = speed + omega * run.first;
+  const top = speed / (omega * push);
+  const rise = (run.first + push * top) * Math.exp(-omega * top) - run.first;
+  expect(run.peak - run.first).toBeGreaterThan(rise * 0.6);
+  expect(run.peak - run.first).toBeLessThan(rise + 2);
   expect(run.cancelled).toBe(1);
   expect(run.end).toBeGreaterThan(1);
   expect(run.end).toBeLessThan(3);

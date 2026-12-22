@@ -366,3 +366,44 @@ fn an_animation_runs_until_its_spring_settles() {
     }
     assert_eq!(x(2000), None);
 }
+
+#[test]
+fn no_spring_is_too_extreme_to_time_or_to_draw() {
+    const EXTREMES: [&str; 5] = ["1e-44", "1e-20", "1", "1e20", "1e39"];
+    let mut springs: Vec<String> = ["0", "1e-44", "0.999999", "0.99999994"]
+        .map(|bounce| format!("spring({bounce})"))
+        .to_vec();
+    for mass in EXTREMES {
+        for stiffness in EXTREMES {
+            springs.extend(EXTREMES.map(|damping| format!("spring({mass} {stiffness} {damping})")));
+        }
+    }
+    // Written out as 0 or 1 and refused.
+    springs.retain(|spring| crate::catalog::supports("transition-timing-function", spring));
+    assert!(springs.len() > 60, "{}", springs.len());
+    for spring in &springs {
+        for duration in ["0.000001ms", "400ms", "1e30s"] {
+            let timing = format!("{duration} {spring}");
+            let mut e = Element::new(&moved(0, 0, &timing));
+            for (ms, x) in [(0.0, 100), (40.0, -50), (80.0, 0)] {
+                e.set(ms, &moved(x, x, &timing));
+                for later in [0.0, 1e-6, 0.5, 1e6, 1e15] {
+                    let (x, y) = e.translate(ms + later);
+                    assert!(x.is_finite() && y.is_finite(), "{timing} at {ms} + {later}");
+                }
+            }
+            let run = crate::parse_easing(spring).map(|easing| easing.run_time(Duration::MAX));
+            assert!(run.is_some_and(|run| run.as_secs_f64() <= 1e9), "{timing}");
+        }
+    }
+    for refused in [
+        "spring(calc(NaN))",
+        "spring(1 calc(infinity) 1)",
+        "spring(calc(1 / 0) 1 1)",
+    ] {
+        assert!(
+            !crate::catalog::supports("transition-timing-function", refused),
+            "{refused}"
+        );
+    }
+}

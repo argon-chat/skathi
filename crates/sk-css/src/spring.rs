@@ -7,6 +7,8 @@ use std::time::Duration;
 use lightningcss::traits::Parse as _;
 use lightningcss::values::number::CSSNumber;
 
+use crate::transition::MAX_TIME_SECS;
+
 /// Where the curve of an unknown distance counts as settled, as a share of that distance.
 const SETTLED_SHARE: f64 = 1e-3;
 
@@ -89,7 +91,7 @@ impl Spring {
     /// How long the whole curve takes when declared with a duration of `secs`.
     pub(crate) fn run_secs(self, secs: f64) -> f64 {
         match self.shape {
-            SpringShape::Bounce(_) => secs * f64::from(self.rest),
+            SpringShape::Bounce(_) => (secs * f64::from(self.rest)).min(MAX_TIME_SECS),
             SpringShape::Physical { .. } => f64::from(self.rest),
         }
     }
@@ -298,7 +300,10 @@ impl Motion {
     }
 
     pub fn settle_cap(self) -> f64 {
-        MAX_SETTLE_SECS.max(4.0 * TAU / self.omega)
+        // A weak spring under a heavy mass has a period no `Duration` holds.
+        MAX_SETTLE_SECS
+            .max(4.0 * TAU / self.omega)
+            .min(MAX_TIME_SECS)
     }
 }
 
@@ -416,5 +421,44 @@ mod tests {
         })
         .unwrap();
         assert_eq!(spring.run_secs(0.0), MAX_SETTLE_SECS);
+    }
+
+    #[test]
+    fn every_accepted_number_gives_a_time_a_duration_holds() {
+        let numbers = [f32::from_bits(1), f32::MIN_POSITIVE, 1.0, f32::MAX];
+        let mut shapes = vec![SpringShape::Bounce(1.0 - f32::EPSILON / 2.0)];
+        for mass in numbers {
+            for stiffness in numbers {
+                shapes.extend(numbers.map(|damping| SpringShape::Physical {
+                    mass,
+                    stiffness,
+                    damping,
+                }));
+            }
+        }
+        for shape in shapes {
+            let spring = Spring::new(shape).expect("above 0");
+            for secs in [1e-9, 1.0, MAX_TIME_SECS] {
+                let motion = spring.motion(Duration::from_secs_f64(secs)).unwrap();
+                let far = (f64::from(f32::MAX), f64::from(f32::MIN), 1e-3);
+                for time in [
+                    motion.settle(&[(1.0, 0.0, 1e-3), far], motion.settle_cap()),
+                    spring.run_secs(secs),
+                ] {
+                    assert!((0.0..=MAX_TIME_SECS).contains(&time), "{shape:?}: {time}");
+                }
+            }
+        }
+        for bad in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
+            let physical = |mass, stiffness, damping| SpringShape::Physical {
+                mass,
+                stiffness,
+                damping,
+            };
+            assert!(Spring::new(physical(bad, 1.0, 1.0)).is_none());
+            assert!(Spring::new(physical(1.0, bad, 1.0)).is_none());
+            assert!(Spring::new(physical(1.0, 1.0, bad)).is_none());
+        }
+        assert!(Spring::new(SpringShape::Bounce(f32::NAN)).is_none());
     }
 }
