@@ -815,7 +815,7 @@ impl Inspector {
                     .overflow_x_scroll()
                     .child(self.tabs(false, cx)),
             )
-            .when(self.panel < 3, |r| {
+            .when(self.searchable(), |r| {
                 r.child(self.tip_key(
                     self.icon_toggle(
                         Icon::Search,
@@ -957,6 +957,8 @@ impl Render for Inspector {
                 self.lines().len()
             } else if self.panel == 2 {
                 self.network_rows().len()
+            } else if self.panel == 4 {
+                self.heap_matches()
             } else {
                 self.matches.len()
             };
@@ -973,6 +975,8 @@ impl Render for Inspector {
                             "Filter console"
                         } else if self.panel == 2 {
                             "Filter URLs"
+                        } else if self.panel == 4 {
+                            "Filter by name"
                         } else {
                             "Find by text, selector or node id"
                         },

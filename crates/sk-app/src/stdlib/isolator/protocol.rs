@@ -608,11 +608,26 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
                     charge,
                 );
             }
+            Frame::Heap(_id) => {
+                #[cfg(sk_devtools)]
+                super::capture_heap(g, e, _id, charge);
+            }
+            Frame::ForgetHeap => c.clear_heap_snapshots(),
             Frame::Settled(id, answer) => {
                 #[cfg(sk_devtools)]
                 {
                     let inspection = e.inspections.borrow_mut().remove(&id);
-                    if let Some((call, _charge)) = inspection {
+                    if let Some((Inspection::Heap(request), _charge)) = inspection {
+                        match answer {
+                            Answer::Heap(micros, packed) => {
+                                request.finish(Duration::from_micros(micros), Ok(packed))
+                            }
+                            Answer::Error(e) => request.finish(Duration::ZERO, Err(e.message)),
+                            _ => {}
+                        }
+                        return;
+                    }
+                    if let Some((Inspection::Evaluation(call), _charge)) = inspection {
                         match answer {
                             Answer::Value(packet) => call.settled(
                                 &c,
@@ -648,6 +663,7 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
                         define(g, object, "shared", enc_f64(shared::mapped(e) as f64), 0);
                         Ok(object)
                     }
+                    Answer::Heap(..) => return,
                     Answer::Error(err) => Err(error_clone(g, err)),
                     Answer::ModuleError(msg) => {
                         Err(binding::error(g, e.id, &e.name, "module", &msg))

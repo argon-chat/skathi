@@ -164,7 +164,7 @@ impl Inspector {
     }
     pub fn load_panel(&mut self) {
         self.errors[self.panel] = None;
-        if matches!(self.panel, 1 | 2 | 5) && self.version >= 2 {
+        if matches!(self.panel, 1 | 2 | 4 | 5) && self.version >= 2 {
             self.client.request(json!({"cmd":"sources"}))
         }
         match self.panel {
@@ -175,7 +175,8 @@ impl Inspector {
             }
             4 => {
                 self.send_tool(json!({"cmd":"mem","regions":true}));
-                self.send_tool(json!({"cmd":"allocations","op":"status"}))
+                self.send_tool(json!({"cmd":"allocations","op":"status"}));
+                self.heap_load()
             }
             5 => {
                 let cmd = [

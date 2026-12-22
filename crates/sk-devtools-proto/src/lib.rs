@@ -3,6 +3,7 @@
 pub mod allocations;
 pub mod components;
 pub mod effects;
+pub mod heap;
 pub mod indexeddb;
 pub mod issues;
 pub mod memory;
@@ -33,6 +34,7 @@ pub const FEATURES: &[&str] = &[
     "dom-edit",
     "force-state",
     "emulate",
+    "heap",
 ];
 
 #[derive(Debug, Serialize, Deserialize)]

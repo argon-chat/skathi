@@ -3,6 +3,7 @@ mod application;
 mod components;
 mod control;
 mod editing;
+mod heap;
 mod icons;
 mod issues;
 mod memory;
@@ -82,6 +83,7 @@ const COMMANDS: &[(&str, Action)] = &[
         "Toggle classes",
         Action::Editing(editing::EditOp::Bar(true)),
     ),
+    ("Heap snapshots", Action::Heap(heap::HeapOp::Show(true))),
     ("Open recording", Action::Rec(recording::RecOp::Open)),
     ("Pinia stores", Action::Comp(components::CompOp::View(true))),
 ];
@@ -308,6 +310,7 @@ struct Inspector {
     recordings: recording::Recordings,
     menu_items: Vec<(String, Action)>,
     memory: memory::MemoryView,
+    heap: heap::HeapView,
     writes: u32,
     editor: Entity<EditorState>,
     shared: std::rc::Rc<EditorShared>,
@@ -431,6 +434,7 @@ impl Inspector {
             recordings: Default::default(),
             menu_items: vec![],
             memory: memory::MemoryView::default(),
+            heap: Default::default(),
             writes: 0,
             editor: cx.new(|cx| EditorState::new(shared.clone(), w, cx)),
             shared,

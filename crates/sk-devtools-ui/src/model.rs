@@ -105,7 +105,7 @@ impl Inspector {
             .filter_map(|i| self.style_scroll.bounds_for_item(i))
             .map(|bounds| f32::from(bounds.size.height))
             .collect();
-        json!({
+        let mut state = json!({
             "tools":self.tools.state(), "source":self.source, "objects":self.objects,
             "network":self.network_rows().iter().map(|r|r.seq).collect::<Vec<_>>(),
             "samples":self.model.perf.len(),
@@ -133,7 +133,9 @@ impl Inspector {
             },
             "input": self.shared.core.borrow().doc().text(), "field": self.field.read(cx).text(),
             "editorFocused": self.editor.focus_handle(cx).is_focused(w)
-        })
+        });
+        state["heap"] = self.heap_state();
+        state
     }
     pub fn switch(&mut self, id: u64) {
         if self.window != Some(id) {
@@ -303,7 +305,8 @@ impl Inspector {
                 self.offline = Some(reason);
                 self.picking = false;
                 self.menu = None;
-                self.save_interrupted()
+                self.save_interrupted();
+                self.heap_offline()
             }
             Event::Push(data) => {
                 let stream = data["event"].as_str().unwrap_or_default().to_owned();
@@ -371,6 +374,11 @@ impl Inspector {
                 }
                 if request["save"].is_number() {
                     self.save_reply(&request, result, cx);
+                    cx.notify();
+                    return;
+                }
+                if cmd == "heap" {
+                    self.heap_reply(&request, result, cx);
                     cx.notify();
                     return;
                 }

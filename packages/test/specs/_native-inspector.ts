@@ -1,5 +1,13 @@
 import type { SkApp } from "../src/index";
 
+export interface HeapGroup {
+  name: string;
+  count: number;
+  size: number;
+  retained: number;
+  change?: { added: number; removed: number; addedSize: number; removedSize: number };
+}
+
 export interface InspectorState {
   panel: string;
   window: number;
@@ -17,6 +25,26 @@ export interface InspectorState {
     loading: boolean;
     failed: boolean | null;
     notice: string | null;
+  };
+  heap: {
+    open: boolean;
+    unavailable: string | null;
+    busy: boolean;
+    shots: {
+      source: string;
+      pauseMs: number;
+      objects: number;
+      size: number;
+      detached: number;
+    }[];
+    current: number;
+    base: number | null;
+    groups: HeapGroup[];
+    objects: { node: number; name: string; size: number; retained: number }[];
+    total: number;
+    selected: number | null;
+    /** Each way to the selected object, such as `Window.cache[3]`. */
+    paths: string[];
   };
   network: number[];
   samples: number;

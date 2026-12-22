@@ -179,6 +179,7 @@ pub(super) fn serve(socket: TcpStream) {
     }
     if let Some(id) = subscription {
         drop_sub(id);
+        super::heap::inspector_gone(&Arc::downgrade(&connection));
     }
     drop(connection);
     super::signal_reads();

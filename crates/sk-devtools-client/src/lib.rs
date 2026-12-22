@@ -1,3 +1,4 @@
+pub mod heap;
 mod model;
 mod panels;
 pub mod recording;

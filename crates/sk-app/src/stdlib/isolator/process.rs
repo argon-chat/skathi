@@ -103,6 +103,8 @@ const STARTED: u8 = 20;
 const DELIVERED: u8 = 21;
 const COOKIE: u8 = 22;
 const COOKIE_REPLY: u8 = 23;
+/// How long a heap snapshot may suspend an isolate's time limit.
+const CAPTURE_TIME: Duration = Duration::from_secs(60);
 static CHILDREN: AtomicUsize = AtomicUsize::new(0);
 
 struct Slot;
@@ -378,9 +380,23 @@ struct Activity {
     front_since: Option<Instant>,
     /// Idle time the oldest unstarted request waited in idle periods that have ended.
     waited: Duration,
+    /// Until when the devtools' heap snapshot holds the isolate up, for which it is not to blame.
+    capturing: Option<Instant>,
 }
 
 impl Activity {
+    fn captured(&mut self, now: Instant) {
+        if self.capturing.take().is_none() {
+            return;
+        }
+        self.waited = Duration::ZERO;
+        self.front_since = Some(now);
+        self.idle_from = self.idle_from.map(|_| now);
+        if self.deadline.is_some() {
+            self.deadline = self.limit.and_then(|t| now.checked_add(t));
+        }
+    }
+
     fn front_start(&self) -> Option<Instant> {
         let written = (*self.queued.front()?)?;
         Some(self.front_since.map_or(written, |s| s.max(written)))
@@ -428,6 +444,9 @@ impl Activity {
     }
 
     fn expired(&self, now: Instant) -> bool {
+        if self.capturing.is_some_and(|until| now < until) {
+            return false;
+        }
         if self.deadline.is_some_and(|at| now >= at) {
             return true;
         }
@@ -781,6 +800,9 @@ impl Process {
                     self.peer_exit(why);
                     return Ok(());
                 }
+                Frame::Settled(_, Answer::Heap(..) | Answer::Error(_)) => {
+                    self.state.lock().unwrap().activity.captured(Instant::now())
+                }
                 Frame::Console(level, line) => {
                     let Some(line) = console.accept(line, Instant::now()) else {
                         continue;
@@ -948,7 +970,12 @@ impl Process {
                 if let Some(t) = task_time {
                     let quiet = {
                         let mut s = self.state.lock().unwrap();
-                        s.ready.then(|| s.activity.quiet())
+                        if s.activity.capturing.is_some_and(|until| now < until) {
+                            cpu_watch = CpuWatch::default();
+                            None
+                        } else {
+                            s.ready.then(|| s.activity.quiet())
+                        }
                     };
                     if let Some(quiet) = quiet {
                         let at = Instant::now();
@@ -1165,6 +1192,9 @@ impl Backend for Process {
         }
         if starts_task(&envelope.frame) {
             s.activity.queue();
+        }
+        if matches!(envelope.frame, Frame::Heap(_)) {
+            s.activity.capturing = Instant::now().checked_add(CAPTURE_TIME);
         }
         let Some(tx) = s.sender.as_ref() else {
             return false;

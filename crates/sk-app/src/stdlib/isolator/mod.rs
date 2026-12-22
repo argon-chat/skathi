@@ -207,6 +207,13 @@ enum Local {
     Plugin(Plugin),
 }
 
+/// What the devtools wait for from an isolate.
+#[cfg(sk_devtools)]
+enum Inspection {
+    Evaluation(crate::devtools::Evaluation),
+    Heap(crate::devtools::HeapSnapshotRequest),
+}
+
 struct Endpoint {
     id: u64,
     name: String,
@@ -218,7 +225,7 @@ struct Endpoint {
     next: Cell<u64>,
     local: RefCell<Local>,
     #[cfg(sk_devtools)]
-    inspections: RefCell<HashMap<u64, (crate::devtools::Evaluation, Arc<Allocation>)>>,
+    inspections: RefCell<HashMap<u64, (Inspection, Arc<Allocation>)>>,
     pending: RefCell<HashMap<u64, (host::Settler, Option<Arc<Allocation>>)>>,
     responses: RefCell<HashMap<u64, (protocol::Response, Charge)>>,
     callbacks: RefCell<HashMap<u64, (Root, usize)>>,
@@ -248,20 +255,87 @@ pub(crate) fn sources() -> Vec<String> {
 }
 #[cfg(sk_devtools)]
 pub(crate) fn inspect(id: u64, text: String, call: crate::devtools::Evaluation) {
+    let url = "sk://devtools-eval.js".to_string();
+    let bytes = text.len() + url.len();
+    request_inspection(id, Inspection::Evaluation(call), bytes, |token| {
+        Frame::Evaluate(token, Source { text, url })
+    })
+}
+
+#[cfg(sk_devtools)]
+pub(crate) fn take_heap_snapshot(id: u64, request: crate::devtools::HeapSnapshotRequest) {
+    if endpoint(id).is_some_and(|e| e.backend.shares_thread()) {
+        return request.finish(
+            Duration::ZERO,
+            Err("This isolate shares the window's heap. Take a snapshot of main.".into()),
+        );
+    }
+    request_inspection(id, Inspection::Heap(request), 0, Frame::Heap)
+}
+
+#[cfg(sk_devtools)]
+pub(crate) fn forget_heap_snapshots(id: u64) {
+    if let Some(e) = endpoint(id).filter(|e| !e.backend.shares_thread())
+        && let Some(charge) = e.charge(0)
+    {
+        e.send(Frame::ForgetHeap, charge);
+    }
+}
+
+/// Answers a [`Frame::Heap`] in the isolate. The snapshot is packed on another thread.
+#[cfg(sk_devtools)]
+unsafe fn capture_heap(g: G, e: &Endpoint, request: u64, charge: Charge) {
+    let c = unsafe { Context::from_raw(g) };
+    // The capture is not a task of the isolate's, whose time is limited.
+    e.backend.running(false);
+    let start = Instant::now();
+    let snapshot = c.heap_snapshot(None);
+    let micros = start.elapsed().as_micros().max(1) as u64;
+    e.backend.running(true);
+    let (id, owner) = (e.id, c.id());
+    let _ = std::thread::Builder::new()
+        .name("sk-devtools-heap".into())
+        .spawn(move || {
+            let packed = snapshot.map_err(|e| e.to_string()).and_then(|s| {
+                sk_devtools_client::heap::pack(&[], &s.json()).map_err(|e| e.to_string())
+            });
+            sk_runtime::redjs::webapi::messaging::run_on(owner, move |g| {
+                let Some(e) = endpoint_in(g, id) else { return };
+                // The bytes are held twice on their way through a pipe.
+                let packed = packed.and_then(|p| {
+                    if e.budget.held() + 2 * p.len() + 4096 > BYTE_LIMIT {
+                        return Err("The snapshot is too large to leave the isolate".into());
+                    }
+                    Ok(p)
+                });
+                let answer = match packed {
+                    Ok(packed) => Answer::Heap(micros, packed),
+                    Err(message) => Answer::Error(transport::Thrown {
+                        name: "Error".into(),
+                        message,
+                        stack: String::new(),
+                    }),
+                };
+                e.send(Frame::Settled(request, answer), charge);
+            });
+        });
+}
+
+#[cfg(sk_devtools)]
+fn request_inspection(id: u64, call: Inspection, bytes: usize, frame: impl FnOnce(u64) -> Frame) {
     let Some(e) = endpoint(id) else { return };
     if e.backend.exit().is_some()
         || e.inspections.borrow().len() + e.pending_count() >= PENDING_LIMIT
     {
         return;
     }
-    let url = "sk://devtools-eval.js".to_string();
-    let Some(charge) = e.charge(text.len() + url.len()) else {
+    let Some(charge) = e.charge(bytes) else {
         return;
     };
     let token = e.token();
     let held = charge.retain();
     e.inspections.borrow_mut().insert(token, (call, held));
-    if !e.send(Frame::Evaluate(token, Source { text, url }), charge) {
+    if !e.send(frame(token), charge) {
         e.inspections.borrow_mut().remove(&token);
     }
 }
