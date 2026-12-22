@@ -2229,6 +2229,7 @@ impl Element for Div {
         };
         self.interactivity.out_of_flow_extent = out_of_flow_extent;
         self.interactivity.vn_has_children = !self.children.is_empty();
+        self.interactivity.vn_laid_out = window.vn_take_laid_out(bounds);
 
         self.interactivity.prepaint(
             global_id,
@@ -2361,6 +2362,8 @@ pub struct Interactivity {
     /// vue-native fork: whether the element has children to paint; [`Div`]'s
     /// prepaint sets it.
     pub(crate) vn_has_children: bool,
+    /// vue-native fork: the size layout gave the element when it is drawn at another one.
+    pub(crate) vn_laid_out: Option<Size<Pixels>>,
     /// The text that fragments this inline box and whether to clone its decoration.
     pub vn_inline_text: Option<(crate::TextLayout, bool)>,
     pub(crate) key_context: Option<KeyContext>,
@@ -2820,6 +2823,7 @@ impl Interactivity {
         _cx: &mut App,
     ) -> Point<Pixels> {
         if let Some(scroll_offset) = self.scroll_offset.as_ref() {
+            let bounds = Bounds::new(bounds.origin, self.vn_laid_out.unwrap_or(bounds.size));
             let mut scroll_to_bottom = false;
             if let Some(scroll_handle) = self.tracked_scroll_handle.as_ref() {
                 {

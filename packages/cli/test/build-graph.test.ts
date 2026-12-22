@@ -25,6 +25,7 @@ interface Manifest {
 }
 interface Changes {
   changed: { id: string; kind: string }[];
+  history: { id: string; kind: string; rev: number }[];
 }
 interface LazyNs {
   __esModule?: boolean;
@@ -126,7 +127,7 @@ describe("manifest", () => {
     expect(typeof out.manifest.vendorRev).toBe("number");
     expect(out.manifest.entry).toBe(ENTRY);
     expect(out.manifest.modules.slice().sort()).toEqual([APP, COUNTER, LIB, ENTRY, UTIL].sort());
-    expect(Object.keys(out.changes).sort()).toEqual(["changed", "rev", "vendorRev"]);
+    expect(Object.keys(out.changes).sort()).toEqual(["changed", "history", "rev", "vendorRev"]);
     expect(out.changes.changed).toEqual([]);
   });
 
@@ -775,7 +776,12 @@ describe("build.ts (dev): what a failed pass built is published once the build i
     for (const [path, text] of Object.entries(files)) put(path, text);
     const id = (path: string) => "packages/cli/test/fixtures/" + app.split(/[\\/]/).pop() + "/" + path;
     const errors = join(dist, "errors.log");
-    const changes = () => (JSON.parse(read(join(dist, "changes.json")) || '{"changed":[]}') as Changes).changed;
+    // As the host reads them: a later revision replaces `changed`.
+    const changes = () =>
+      (JSON.parse(read(join(dist, "changes.json")) || '{"history":[]}') as Changes).history.map(({ id, kind }) => ({
+        id,
+        kind,
+      }));
     const bundle = (name: RegExp) => {
       const manifest = JSON.parse(read(join(dist, "manifest.json")) || '{"assetFiles":{}}') as Manifest;
       return Object.values(manifest.assetFiles).find((path) => name.test(path));
