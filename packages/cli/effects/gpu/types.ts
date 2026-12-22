@@ -22,6 +22,8 @@ export interface ShaderSource {
   sourceName: string;
   /** The name of its set: `<key>.wgsl` and `<key>.json`. */
   key: string;
+  /** Files its last compile read that its `import` lines do not show. */
+  also?: Iterable<string> | undefined;
 }
 
 export interface CompileOptions {
@@ -184,6 +186,8 @@ export interface CompiledShader {
   reflection: SetReflection;
   descriptor: DescriptorSpec;
   dts: string;
+  /** The app's modules the compiler loaded, by absolute path. */
+  modules: string[];
   warnings: Problem[];
   /** The blob files the reflection lists, by `file`. */
   blobs: Array<{ file: string; code: Uint8Array }>;
