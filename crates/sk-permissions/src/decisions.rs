@@ -68,7 +68,8 @@ impl Store {
     }
 
     /// Why the file does not hold the answers as they are now.
-    pub fn unsaved(&self) -> Option<String> {
+    pub fn unsaved(&mut self) -> Option<String> {
+        self.load();
         match &self.path {
             Some(path) if !self.loaded => Some(format!("could not read {}", path.display())),
             _ => self.unsaved.clone(),
@@ -273,6 +274,7 @@ mod tests {
         let folder = dir.0.join("storage");
         let mut s = Store::new();
         s.set_path(Some(folder.join("permissions.json")));
+        assert_eq!(s.unsaved(), None);
         assert!(s.set(Capability::Microphone, Some(Decision::Block)));
         assert_eq!(s.unsaved(), None);
         std::fs::remove_dir_all(&folder).unwrap();
