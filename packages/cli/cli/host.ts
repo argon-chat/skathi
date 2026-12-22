@@ -525,7 +525,7 @@ export function hostCargoArgs(variant: Variant, extra: string[] = [], edition: E
   if (edition !== DESKTOP && variant.startsWith("aot-nojit")) {
     throw new HostError(`the ${edition} host has no ${variant} variant: build standard, no-devtools or dev instead`);
   }
-  const args = variant === DEV_HOST ? [] : cargoFeatureArgs(variant);
+  const args = variant === DEV_HOST ? [] : cargoFeatureArgs(variant, edition);
   const at = args.indexOf("--features");
   if (extra.length) {
     if (at < 0) args.push("--features", extra.join(","));

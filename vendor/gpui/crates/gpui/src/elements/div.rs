@@ -2671,8 +2671,10 @@ impl Interactivity {
                                                     bounds,
                                                     cx,
                                                     |window, cx| {
-                                                        window.vn_with_color_matrix_grouped(
-                                                            style.vn_color_matrix,
+                                                        let filters =
+                                                            style.vn_filter_layers(key, window);
+                                                        window.vn_with_filters_grouped(
+                                                            filters,
                                                             group.map(|group| (group, key)),
                                                             |window| {
                                                                 window.with_content_mask(

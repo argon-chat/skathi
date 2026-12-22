@@ -1,0 +1,63 @@
+main {
+  position: relative;
+  width: 600px;
+  height: 340px;
+  background: white;
+}
+.cell {
+  position: absolute;
+  width: 60px;
+  height: 60px;
+}
+.fill {
+  position: absolute;
+  inset: 0;
+}
+.red {
+  background: red;
+}
+.blue {
+  background: #336699;
+}
+
+#fade {
+  transition: filter 100s linear -50s;
+}
+#fade.on {
+  filter: brightness(0.5) grayscale(1);
+}
+@keyframes dim {
+  from {
+    backdrop-filter: brightness(1);
+  }
+  to {
+    backdrop-filter: brightness(0) grayscale(1);
+  }
+}
+#dim {
+  animation: dim 100s linear -50s paused;
+}
+
+/* What Tailwind 4 emits for these utilities. */
+.grayscale {
+  --tw-grayscale: grayscale(100%);
+  filter: var(--tw-blur,) var(--tw-brightness,) var(--tw-contrast,) var(--tw-grayscale,) var(--tw-hue-rotate,)
+    var(--tw-invert,) var(--tw-saturate,) var(--tw-sepia,) var(--tw-drop-shadow,);
+}
+.brightness-50 {
+  --tw-brightness: brightness(50%);
+  filter: var(--tw-blur,) var(--tw-brightness,) var(--tw-contrast,) var(--tw-grayscale,) var(--tw-hue-rotate,)
+    var(--tw-invert,) var(--tw-saturate,) var(--tw-sepia,) var(--tw-drop-shadow,);
+}
+.backdrop-grayscale {
+  --tw-backdrop-grayscale: grayscale(100%);
+  backdrop-filter: var(--tw-backdrop-blur,) var(--tw-backdrop-brightness,) var(--tw-backdrop-contrast,)
+    var(--tw-backdrop-grayscale,) var(--tw-backdrop-hue-rotate,) var(--tw-backdrop-invert,) var(--tw-backdrop-opacity,)
+    var(--tw-backdrop-saturate,) var(--tw-backdrop-sepia,);
+}
+.backdrop-brightness-50 {
+  --tw-backdrop-brightness: brightness(50%);
+  backdrop-filter: var(--tw-backdrop-blur,) var(--tw-backdrop-brightness,) var(--tw-backdrop-contrast,)
+    var(--tw-backdrop-grayscale,) var(--tw-backdrop-hue-rotate,) var(--tw-backdrop-invert,) var(--tw-backdrop-opacity,)
+    var(--tw-backdrop-saturate,) var(--tw-backdrop-sepia,);
+}

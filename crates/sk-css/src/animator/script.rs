@@ -436,7 +436,7 @@ fn css_value(v: Animatable, current: impl FnOnce() -> Hsla) -> Option<String> {
         Animatable::Pixels(p) => format!("{}px", p.as_f32()),
         Animatable::Rems(r) => format!("{}rem", r.0),
         Animatable::Transform(t) => crate::transform_css(t),
-        Animatable::Backdrop(radius, saturation) => crate::backdrop_filter_css(radius, saturation),
+        Animatable::Filters(filters) => crate::filter_css(&filters.functions, current()),
         Animatable::Overflow(o) => match o {
             gpui::Overflow::Visible => "visible",
             gpui::Overflow::Clip => "clip",
@@ -531,6 +531,7 @@ pub fn script_keyframes(
         }
         steps.push(Keyframe {
             outline: extras.outline,
+            filter_url: extras.filter_url().is_some(),
             offset: frame.offset,
             easing: frame.easing,
             style: Rc::new(style),
@@ -759,6 +760,23 @@ mod tests {
     }
 
     #[test]
+    fn a_referenced_filter_does_not_interpolate_in_keyframes() {
+        let (mut animator, start) = animator();
+        animator.script_set(
+            1,
+            7,
+            frames(&[(0., "filter:url(#m)"), (1., "filter:grayscale(1)")]),
+            timing(1000.),
+        );
+        animator.script_clock(1, playing(0.));
+        let style = animator.overlay(7, &StyleRefinement::default(), at(start, 250));
+        assert_eq!(
+            style.unwrap().vn_filter,
+            Some(vec![gpui::VnFilterFunction::Grayscale(1.)])
+        );
+    }
+
+    #[test]
     fn implicit_shadow_colours_use_the_target_in_keyframes() {
         let (mut animator, start) = animator();
         animator.script_set(
@@ -785,6 +803,29 @@ mod tests {
             values
                 .iter()
                 .any(|(name, value)| name == "box-shadow" && value.starts_with("rgb(255, 0, 0)")),
+            "{values:?}"
+        );
+    }
+
+    #[test]
+    fn a_filter_shadow_without_a_colour_is_written_in_the_current_one() {
+        let (mut animator, start) = animator();
+        animator.script_set(
+            1,
+            7,
+            frames(&[
+                (0., "filter:drop-shadow(0 0 2px)"),
+                (1., "filter:drop-shadow(0 0 6px)"),
+            ]),
+            timing(1000.),
+        );
+        animator.script_clock(1, playing(0.));
+        let mut base = StyleRefinement::default();
+        base.text.color = Some(gpui::red());
+        let values = animator.script_values(1, &base, at(start, 500)).unwrap();
+        assert!(
+            values.iter().any(|(name, value)| name == "filter"
+                && value == "drop-shadow(rgb(255, 0, 0) 0px 0px 4px)"),
             "{values:?}"
         );
     }
@@ -1004,7 +1045,7 @@ mod tests {
             offset: 1.0,
             easing: None,
             decls: vec![
-                ("filter".into(), "blur(4px)".into()),
+                ("float".into(), "left".into()),
                 ("opacity".into(), "0.5".into()),
                 ("display".into(), "none".into()),
             ],
@@ -1012,7 +1053,7 @@ mod tests {
         let (k, notes) = script_keyframes(&f, &crate::Vars::default(), &crate::Env::default());
         assert_eq!(
             notes.ignored,
-            vec!["filter".to_string(), "display".to_string()]
+            vec!["float".to_string(), "display".to_string()]
         );
         assert_eq!(k.steps[0].style.opacity, Some(0.5));
         assert_eq!(k.steps[0].style.display, None);

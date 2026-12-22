@@ -36,6 +36,7 @@ const _: () = {
     assert!(BackdropInputIndex::Globals as usize == 0);
     assert!(BackdropInputIndex::Instances as usize == 1);
     assert!(BackdropInputIndex::ViewportSize as usize == 2);
+    assert!(BackdropInputIndex::Segments as usize == 3);
     assert!(BackdropInputIndex::Colors as usize == 14);
     assert!(BackdropTextureIndex::Processed as usize == 0);
     assert!(BackdropTextureIndex::Original as usize == 2);

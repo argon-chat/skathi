@@ -1190,6 +1190,11 @@ fn inherited_light(t: &Tree, id: u32) -> f32 {
     limit.headroom(PAGE_LIGHT.with(Cell::get))
 }
 
+/// How bright `id` itself may paint on this window.
+pub(crate) fn own_light(t: &Tree, id: u32) -> f32 {
+    crate::inherit::dynamic_range_limit_in(t, id).headroom(PAGE_LIGHT.with(Cell::get))
+}
+
 pub fn set_repaint_all(f: fn(&mut App)) {
     REPAINT_ALL.with(|c| c.set(Some(f)));
 }
@@ -2231,15 +2236,6 @@ fn build_fullscreen<V: 'static>(
         .track_focus(&handle);
     document.style().text = text;
     document.style().vn_light_limit = Some(inherited_light(t, id));
-    if id != document_root {
-        if let Some(url) = t
-            .node(document_root)
-            .and_then(|node| node.computed.as_ref())
-            .and_then(|computed| computed.extras.filter_url.as_ref())
-        {
-            document.style().vn_color_matrix = crate::filter::resolve(t, url, document_root);
-        }
-    }
     if let Some(root) = t.node(document_root) {
         let mask = root_mask(t, root) | (1 << tree::EV_KEYDOWN);
         document = bind_events(document, document_root, mask, None, false, true, cx);
@@ -2260,6 +2256,11 @@ fn build_fullscreen<V: 'static>(
             None,
         ))
         .into_any_element();
+    let element = if id == document_root {
+        element
+    } else {
+        crate::filter::around(t, document_root, now, element)
+    };
     probe_at(document_root, true, None, element)
 }
 
@@ -2337,16 +2338,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
         };
         let mut ancestor = t.node(id).map_or(0, |node| node.parent);
         while let Some(node) = t.node(ancestor) {
-            if let Some(matrix) = node
-                .computed
-                .as_ref()
-                .and_then(|computed| computed.extras.filter_url.as_ref())
-                .and_then(|url| crate::filter::resolve(t, url, ancestor))
-            {
-                let mut layer = div().size_full();
-                layer.style().vn_color_matrix = Some(matrix);
-                element = layer.child(element).into_any_element();
-            }
+            element = crate::filter::around(t, ancestor, now, element);
             ancestor = node.parent;
         }
         element
@@ -2504,7 +2496,6 @@ fn build_node<V: 'static>(
     let (drag, control_area) = window_control_of(&extras, parent_drag);
     advise_interactive_in_drag_region(t, node, &extras, drag);
     advise_double_action(t, node, &extras);
-    advise_out_of_flow(t, id, node, &extras, windows::key(window));
     let sticky = (extras.sticky == Some(true) && id != root)
         .then(|| crate::sticky::spec(t, node, root))
         .flatten();
@@ -2519,6 +2510,14 @@ fn build_node<V: 'static>(
             };
             crate::anchor::spec(t, of, &cs.base, &extras, win)
         });
+    advise_out_of_flow(
+        t,
+        id,
+        node,
+        &extras,
+        anchored.is_some(),
+        windows::key(window),
+    );
     let placing = Placing {
         sticky,
         moves: crate::layout_move::spec_of(&extras).filter(|_| {
@@ -2708,14 +2707,12 @@ fn build_node<V: 'static>(
                 let bg_stack = extras.resolve_background_stack();
                 apply_background_layers(d.style(), &extras, bg_stack.is_some());
                 apply_background_clip_text(d.style(), &extras, id as u64);
-                apply_self_blur(d.style(), t, id, node, &extras);
-                apply_drop_shadow(
-                    d.style(),
-                    &extras,
-                    node.computed.as_ref().and_then(|cs| cs.color),
-                    id,
-                    || node_prefix(t, id),
-                );
+                apply_self_blur(d.style(), t, id, node);
+                if crate::filter::drop_shadow(&d.style().vn_filter).is_some()
+                    && !sk_css::diagnostics::opaque_background(d.style())
+                {
+                    advise_drop_shadow_shape(id, || node_prefix(t, id));
+                }
                 apply_mask_ring(
                     d.style(),
                     &extras,
@@ -3804,9 +3801,12 @@ fn apply_self_blur(
     t: &Tree,
     node_id: u32,
     node: &crate::tree::Node,
-    extras: &sk_css::Extras,
 ) {
-    let Some(radius) = extras.blur.filter(|r| *r > 0.0) else {
+    let radius = (style.vn_filter.iter().flatten()).find_map(|function| match function {
+        gpui::VnFilterFunction::Blur(radius) if *radius > gpui::px(0.0) => Some(*radius),
+        _ => None,
+    });
+    let Some(radius) = radius else {
         return;
     };
     let is_leaf = node.text.is_empty() && laid_out_children(t, node).is_empty();
@@ -3822,7 +3822,7 @@ fn apply_self_blur(
                 current_weight: 0.,
                 color,
                 offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
-                blur_radius: gpui::px(radius),
+                blur_radius: radius,
                 spread_radius: gpui::px(0.0),
                 inset: false,
             }]);
@@ -3841,41 +3841,6 @@ fn apply_self_blur(
              or a gradient. This element kept its sharp edges",
         ),
     }
-}
-
-/// `filter: drop-shadow(...)` on a box whose painted output is its own rectangle: gpui's shadow
-/// primitive. Needs an opaque solid background: CSS carries a translucent alpha into the shadow but
-/// gpui's is full strength, and with no background the silhouette is glyphs. Children do not
-/// disqualify it. It appends, so `box-shadow` also draws.
-fn apply_drop_shadow(
-    style: &mut gpui::StyleRefinement,
-    extras: &sk_css::Extras,
-    inherited_color: Option<gpui::Hsla>,
-    id: u32,
-    at: impl Fn() -> String,
-) {
-    let Some(shadow) = extras.drop_shadow else {
-        return;
-    };
-    if !sk_css::diagnostics::opaque_background(style) {
-        advise_drop_shadow_shape(id, at);
-        return;
-    }
-    let color = shadow
-        .color
-        .or_else(|| style.text.color.or(inherited_color))
-        .unwrap_or_else(gpui::black);
-    style
-        .box_shadow
-        .get_or_insert_with(Vec::new)
-        .push(gpui::BoxShadow {
-            current_weight: 0.,
-            color,
-            offset: gpui::point(gpui::px(shadow.dx), gpui::px(shadow.dy)),
-            blur_radius: gpui::px(shadow.blur),
-            spread_radius: gpui::px(0.0),
-            inset: false,
-        });
 }
 
 /// CSS `mask` as the gradient-border idiom: the background paints only in the padding and border
@@ -4303,12 +4268,14 @@ fn advise_inline_level(
 
 /// `position: fixed`, which taffy cannot express, advised only where it comes out different: taffy
 /// resolves it against the parent, CSS against the viewport; they agree when the parent is the
-/// viewport (app root, `<Teleport to="body">`).
+/// viewport (app root, `<Teleport to="body">`). A box an anchor places is laid out against the
+/// viewport itself.
 fn advise_out_of_flow(
     t: &Tree,
     id: u32,
     node: &crate::tree::Node,
     extras: &sk_css::Extras,
+    anchored: bool,
     win: WinKey,
 ) {
     // The behaviour is the browser's (a fixed element in a second window anchors to that window's
@@ -4319,7 +4286,9 @@ fn advise_out_of_flow(
             "A-M03: `position: fixed` inside a pop-out resolves against THAT window's viewport, not the main window's — the element anchors to the edges of the window that paints it. That is what a second browser window does too, and it is still a behaviour change for an element that was pinned to the document's viewport a moment ago.",
         );
     }
-    if extras.fixed == Some(true) && settled(id, !fixed_lands_on_the_viewport(t, node, win)) {
+    if extras.fixed == Some(true)
+        && settled(id, !anchored && !fixed_lands_on_the_viewport(t, node, win))
+    {
         warn_compat_at(
             "position-fixed-not-portalled",
             Some(id),
@@ -4542,7 +4511,7 @@ where
     if let Some(capture) = crate::view_transition::capture_of(id) {
         e.style().vn_capture = Some(capture);
     }
-    if let Some(url) = &cs.extras.filter_url {
+    if let Some(url) = cs.extras.filter_url() {
         e.style().vn_color_matrix = tree::read_tree(|tree| crate::filter::resolve(tree, url, id));
     }
     refine_drawn_states(e.style(), cs, id, now, |key, state| {
@@ -4610,7 +4579,7 @@ fn active_rung(
     }
 }
 
-fn refine_drawn_states(
+pub(crate) fn refine_drawn_states(
     style: &mut gpui::StyleRefinement,
     cs: &sk_css::ComputedStates,
     id: u32,
@@ -4835,11 +4804,11 @@ pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinem
             .into_iter()
             .flatten()
             .any(|t| !t.is_identity())
-        || style.backdrop_blur.is_some_and(|r| r > gpui::px(0.0))
-        || style.backdrop_saturation.is_some_and(|s| s != 1.0)
-        || extras.blur.is_some_and(|b| b > 0.0)
-        || extras.filter_url.is_some()
-        || extras.drop_shadow.is_some()
+        || [&style.vn_filter, &style.vn_backdrop_filter]
+            .into_iter()
+            .flatten()
+            .any(|list| !list.is_empty())
+        || extras.filter_url().is_some()
         || extras.isolate == Some(true)
         || reads_content(style)
         || extras.mask.as_ref().is_some_and(|m| {
@@ -6011,13 +5980,7 @@ fn build_svg<V: 'static>(
     let shadow = node
         .computed
         .as_ref()
-        .and_then(|cs| cs.extras.drop_shadow)
-        .map(|d| crate::svg::ShadowSpec {
-            dx: d.dx,
-            dy: d.dy,
-            blur: d.blur,
-            color: d.color,
-        });
+        .and_then(|cs| crate::svg::ShadowSpec::new(&cs.base.vn_filter, paints_own_box(node)));
     if shadow.is_some() && paints_own_box(node) {
         warn_compat_at(
             "filter-drop-shadow-svg-box",
@@ -6035,7 +5998,7 @@ fn build_svg<V: 'static>(
 
     // No `with_transformation` here: `transform` is a paint-level style property, and setting it
     // here too would apply it twice.
-    match (doc.paint, shadow) {
+    match (doc.paint, &shadow) {
         (crate::svg::Paint::Mono, None) => {
             crate::svg::forget_raster(id);
             let e = with_control_area(
@@ -6094,6 +6057,10 @@ where
     if let Some(cs) = &node.computed {
         e = apply_computed_style(e, cs, id, now);
         inherit = e.style().text.color.is_none();
+        let rastered = crate::filter::drop_shadow(&cs.base.vn_filter).is_some();
+        if let Some(filter) = &mut e.style().vn_filter {
+            crate::svg::outside_raster(filter, rastered && !paints_own_box(node));
+        }
     }
     let auto_ratio = crate::svg::intrinsic_size(t, id, e.style());
 
@@ -6250,8 +6217,7 @@ fn build_lottie<V: 'static>(
             .unwrap_or(sk_lottie::LottieFit::Contain);
 
         // The tile the worker's frames are written into (`crate::lottie`) and the box the next one
-        // is drawn for. TODO: wire `filter: grayscale(1)` (gpui's image element does it natively)
-        // once `Extras` carries `filter`.
+        // is drawn for.
         let position = object_position_of(d.style());
         d = d.child(
             match crate::lottie::paint(id, win, size, window.scale_factor()) {
@@ -8053,6 +8019,37 @@ mod tests {
     }
 
     #[test]
+    fn an_ancestors_filter_around_a_detached_subtree_is_the_one_drawn_now() {
+        let id = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let id = t.create_element(div);
+            t.insert(id, root, 0);
+            id
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            "div { transition: filter 1s linear 60s; filter: brightness(0.5);
+                   dynamic-range-limit: standard }
+             .on { filter: brightness(0) }",
+        ));
+        tree::restyle_all();
+        with_tree(|t| t.set_class(id, "on"));
+        tree::flush_pending_style();
+        PAGE_LIGHT.with(|c| c.set(16.));
+        let mut style = gpui::StyleRefinement::default();
+        let now = std::time::Instant::now();
+        assert!(with_tree(|t| crate::filter::apply_around(
+            t, id, now, &mut style
+        )));
+        PAGE_LIGHT.with(|c| c.set(1.));
+        assert_eq!(
+            style.vn_filter,
+            Some(vec![gpui::VnFilterFunction::Brightness(0.5)])
+        );
+        assert_eq!(style.vn_light_limit, Some(1.));
+    }
+
+    #[test]
     fn a_detached_subtree_inherits_the_nearest_text_declarations() {
         with_tree(|t| {
             let root = t.create_root();
@@ -8489,11 +8486,15 @@ mod tests {
         ));
         assert!(effect_context(
             &none,
-            &style(&|s| s.backdrop_blur = Some(gpui::px(8.0)))
+            &style(&|s| s.vn_filter = Some(vec![gpui::VnFilterFunction::Brightness(2.0)]))
         ));
         assert!(effect_context(
             &none,
-            &style(&|s| s.backdrop_saturation = Some(0.0))
+            &style(&|s| s.vn_backdrop_filter = Some(vec![gpui::VnFilterFunction::Saturate(0.0)]))
+        ));
+        assert!(!effect_context(
+            &none,
+            &style(&|s| s.vn_filter = Some(Vec::new()))
         ));
         let isolated = sk_css::Extras {
             isolate: Some(true),
@@ -9646,7 +9647,7 @@ mod tests {
             let overlay = t.create_element(div);
             t.insert(overlay, root, 0);
             for _ in 0..4 {
-                advise_out_of_flow(t, overlay, t.node(overlay).unwrap(), &fixed(), win);
+                advise_out_of_flow(t, overlay, t.node(overlay).unwrap(), &fixed(), false, win);
             }
             assert!(
                 !spoke(KEY),
@@ -9661,7 +9662,14 @@ mod tests {
             let full_bleed = t.create_element(div);
             t.insert(full_bleed, wrapper, 0);
             for _ in 0..4 {
-                advise_out_of_flow(t, full_bleed, t.node(full_bleed).unwrap(), &fixed(), win);
+                advise_out_of_flow(
+                    t,
+                    full_bleed,
+                    t.node(full_bleed).unwrap(),
+                    &fixed(),
+                    false,
+                    win,
+                );
             }
             assert!(
                 !spoke(KEY),
@@ -9676,10 +9684,10 @@ mod tests {
             });
             let child = t.create_element(div);
             t.insert(child, squashed, 0);
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), win);
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), win);
+            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
+            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
             assert!(!spoke(KEY), "two builds is not settled");
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), win);
+            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
             assert!(spoke(KEY), "three consecutive builds is");
         });
     }
@@ -9715,12 +9723,19 @@ mod tests {
         });
         with_tree(|t| {
             for _ in 0..4 {
-                advise_out_of_flow(t, toolbar, t.node(toolbar).unwrap(), &fixed(), popout);
+                advise_out_of_flow(
+                    t,
+                    toolbar,
+                    t.node(toolbar).unwrap(),
+                    &fixed(),
+                    false,
+                    popout,
+                );
             }
             assert!(!spoke(KEY), "the pop-out's painted root IS its viewport");
 
             for _ in 0..3 {
-                advise_out_of_flow(t, pinned, t.node(pinned).unwrap(), &fixed(), popout);
+                advise_out_of_flow(t, pinned, t.node(pinned).unwrap(), &fixed(), false, popout);
             }
             assert!(
                 spoke(KEY),

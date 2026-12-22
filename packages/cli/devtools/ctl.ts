@@ -15,8 +15,9 @@ import { resolve, dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
-import { buildRequest, usageBlock, UsageError, splitArgs } from "./commands";
+import { buildRequest, num, usageBlock, UsageError, splitArgs } from "./commands";
 import { appSlot } from "./apps";
+import { follow, render, type Reply } from "./debug";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP_DIST = resolve("dist", ".sk-dev");
@@ -150,36 +151,42 @@ try {
   die(`${e.message}\n\n${USAGE}`);
 }
 
-let line: string;
 let closed: Promise<void> | undefined;
+const exchange = async (wire: Record<string, unknown>, ms: number): Promise<Reply> => {
+  const until = flags.hold === true ? (end: Promise<void>) => void (closed = end) : undefined;
+  const line = await send(handshake.port, JSON.stringify(wire), ms, until);
+  try {
+    return JSON.parse(line) as Reply;
+  } catch {
+    throw new Error(`the host sent something that is not JSON: ${line.slice(0, 400)}`);
+  }
+};
+
+let reply: Reply;
 try {
-  line = await send(
-    handshake.port,
-    JSON.stringify(request),
-    timeoutMs,
-    flags.hold === true ? (until) => void (closed = until) : undefined,
-  );
+  reply =
+    request.cmd === "debug"
+      ? await follow(request, (wire) => exchange(wire, DEFAULT_TIMEOUT_MS), num(flags.timeout) ?? 60_000)
+      : await exchange(request, timeoutMs);
 } catch (e) {
   die(String((e as Error).message));
 }
 
-let reply: { ok?: boolean; data?: unknown; error?: string };
-try {
-  reply = JSON.parse(line);
-} catch {
-  die(`the host sent something that is not JSON: ${line.slice(0, 400)}`);
-}
-
 // A thrown `eval` is a successful ROUND TRIP carrying `{ok:true, data:{exception}}`; the exit
 // code is the shell's error channel, so surface it there too.
-const threw = reply.ok === true && !!(reply.data as { exception?: string } | undefined)?.exception;
+const outcome = reply.data as { exception?: string; threw?: boolean } | undefined;
+const threw = reply.ok === true && (!!outcome?.exception || outcome?.threw === true);
+// The app did what was asked and stopped in the middle of it.
+const pending = reply.pending === true;
 
 if (flags.json) {
   console.log(JSON.stringify(reply, null, 2));
 } else if (reply.ok) {
-  console.log(JSON.stringify(reply.data, null, 2));
+  console.log(request.cmd === "debug" ? render(reply.data) : JSON.stringify(reply.data, null, 2));
+} else if (pending) {
+  console.log(reply.error);
 } else {
   console.error(reply.error ?? "unknown error");
 }
 if (reply.ok && !threw) await closed;
-process.exit(reply.ok && !threw ? 0 : 1);
+process.exit((reply.ok && !threw) || pending ? 0 : 1);
