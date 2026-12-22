@@ -68,15 +68,18 @@ pub fn run() {
     if let Some(pid) = host.parent.as_deref().and_then(|v| v.parse().ok()) {
         crate::owner::watch_pid(pid)
     }
-    let Some(target) = host
+    let recording = host.recording.as_ref().map(PathBuf::from);
+    let target = host
         .target
         .as_ref()
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("SK_DEVTOOLS_TARGET").map(PathBuf::from))
-    else {
-        eprintln!("Pass --target <app slot> to inspect a running app.");
+        .or_else(|| std::env::var_os("SK_DEVTOOLS_TARGET").map(PathBuf::from));
+    if target.is_none() && recording.is_none() {
+        eprintln!(
+            "Pass --target <app slot> to inspect a running app, or --recording <file> to open a saved recording."
+        );
         return;
-    };
+    }
     let slot = sk_desktop::args::process()
         .host
         .sk_dist
@@ -89,17 +92,20 @@ pub fn run() {
                 .map(PathBuf::from)
         })
         .filter(|path| {
-            path != &target
-                && !path
-                    .canonicalize()
-                    .is_ok_and(|p| Some(p) == target.canonicalize().ok())
+            target.as_ref().is_none_or(|target| {
+                path != target
+                    && !path
+                        .canonicalize()
+                        .is_ok_and(|p| Some(p) == target.canonicalize().ok())
+            })
         })
         .unwrap_or_else(|| child_slot(std::process::id()));
-    sk_devtools_ui::run(
+    sk_devtools_ui::run(sk_devtools_ui::Launch {
         target,
+        recording,
         slot,
-        host.window.as_deref().and_then(|v| v.parse().ok()),
-        sk_devtools_ui::Hooks {
+        window: host.window.as_deref().and_then(|v| v.parse().ok()),
+        hooks: sk_devtools_ui::Hooks {
             mark,
             timing,
             contrast: || {
@@ -115,7 +121,7 @@ pub fn run() {
             paint: crate::popout_win::paint_now,
             shown: crate::quiet::send_hwnd_to_back,
         },
-    );
+    });
 }
 
 fn child_slot(parent_pid: u32) -> PathBuf {

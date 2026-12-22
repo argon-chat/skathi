@@ -133,11 +133,11 @@ impl Inspector {
                 r.child(div().text_color(t.subtle).child(self.selectable(a)))
             })
     }
-    fn sort_head(
+    pub fn sort_head(
         &self,
         columns: &[(&str, f32, bool)],
         sort: (usize, bool),
-        op: fn(usize) -> MemOp,
+        op: impl Fn(usize) -> Action,
         cx: &Context<Self>,
     ) -> Div {
         let t = self.theme;
@@ -152,7 +152,7 @@ impl Inspector {
             head = head.child(
                 self.clickable(
                     SharedString::from(format!("mem-col-{name}-{}", columns.len())),
-                    Action::Mem(op(i)),
+                    op(i),
                     cx,
                 )
                 .aria_label(SharedString::from(name.to_string()))
@@ -246,7 +246,7 @@ impl Inspector {
                     ("Resident", 96., true),
                 ],
                 self.memory.regions,
-                MemOp::SortRegions,
+                |i| Action::Mem(MemOp::SortRegions(i)),
                 cx,
             ));
         for c in cats {
@@ -625,13 +625,17 @@ impl Inspector {
                 ("Allocations", 88., true),
             ]
         };
-        let sort_map: fn(usize) -> MemOp = MemOp::SortAllocations;
         let mut table = column()
             .rounded(px(6.))
             .border_1()
             .border_color(t.border)
             .overflow_hidden()
-            .child(self.sort_head(&columns, self.memory.allocations, sort_map, cx));
+            .child(self.sort_head(
+                &columns,
+                self.memory.allocations,
+                |i| Action::Mem(MemOp::SortAllocations(i)),
+                cx,
+            ));
         let num = |v: f64, w: f32, color: Hsla| {
             div()
                 .w(px(w))
@@ -744,15 +748,22 @@ impl Inspector {
             .child(table)
     }
     pub fn memory(&self, cx: &Context<Self>) -> Div {
+        if self.heap.open {
+            return self.heap_panel(cx);
+        }
         let t = self.theme;
         let m = self.tools.get("mem");
         let a = self.tools.get("allocations");
         let live = a["recording"] == true;
         let supported = m["supported"] != false && !m.is_null();
-        let mut bar = self.toolbar().child(self.tip(
-            self.icon_button(Icon::Refresh, "Refresh", Action::Refresh, cx),
-            "Refresh",
-        ));
+        let mut bar = self
+            .toolbar()
+            .child(self.memory_tabs(cx))
+            .child(self.divider())
+            .child(self.tip(
+                self.icon_button(Icon::Refresh, "Refresh", Action::Refresh, cx),
+                "Refresh",
+            ));
         if supported {
             bar = bar.child(self.tip(
                 self.labeled(

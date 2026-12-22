@@ -43,6 +43,16 @@ pub(super) fn list() -> Vec<String> {
     names
 }
 
+/// The context of a live worker named `worker:<id>`.
+pub(super) fn worker(source: &str) -> Option<ContextId> {
+    let id: u64 = source.strip_prefix("worker:")?.parse().ok()?;
+    WORKERS
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(&k, &v)| (v == id).then_some(k))
+}
+
 pub(crate) struct Evaluation {
     reply: Option<Destination>,
     generation: u64,
@@ -87,12 +97,7 @@ pub(super) fn evaluate(source: String, js: String, reply: Destination, generatio
     let Ok(id) = id.parse::<u64>() else { return };
     match kind {
         "worker" => {
-            let owner = WORKERS
-                .lock()
-                .unwrap()
-                .iter()
-                .find_map(|(&k, &v)| (v == id).then_some(k));
-            if let Some(owner) = owner {
+            if let Some(owner) = worker(&source) {
                 messaging::run_on(owner, move |g| {
                     if call.live() {
                         // SAFETY: run_on invokes this closure on the owning worker under its VM lock.

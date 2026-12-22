@@ -103,6 +103,8 @@ const STARTED: u8 = 20;
 const DELIVERED: u8 = 21;
 const COOKIE: u8 = 22;
 const COOKIE_REPLY: u8 = 23;
+/// How long a heap snapshot may suspend an isolate's time limit.
+const CAPTURE_TIME: Duration = Duration::from_secs(60);
 static CHILDREN: AtomicUsize = AtomicUsize::new(0);
 
 struct Slot;
@@ -378,9 +380,34 @@ struct Activity {
     front_since: Option<Instant>,
     /// Idle time the oldest unstarted request waited in idle periods that have ended.
     waited: Duration,
+    /// The devtools' heap snapshots the isolate still owes. They hold it up, for which it is not to
+    /// blame until `capturing`.
+    captures: Vec<u64>,
+    capturing: Option<Instant>,
 }
 
 impl Activity {
+    fn capture(&mut self, request: u64, now: Instant) {
+        self.captures.push(request);
+        self.capturing = now.checked_add(CAPTURE_TIME);
+    }
+
+    fn settled(&mut self, request: u64, now: Instant) {
+        let Some(i) = self.captures.iter().position(|&id| id == request) else {
+            return;
+        };
+        self.captures.swap_remove(i);
+        if !self.captures.is_empty() || self.capturing.take().is_none() {
+            return;
+        }
+        self.waited = Duration::ZERO;
+        self.front_since = Some(now);
+        self.idle_from = self.idle_from.map(|_| now);
+        if self.deadline.is_some() {
+            self.deadline = self.limit.and_then(|t| now.checked_add(t));
+        }
+    }
+
     fn front_start(&self) -> Option<Instant> {
         let written = (*self.queued.front()?)?;
         Some(self.front_since.map_or(written, |s| s.max(written)))
@@ -428,6 +455,9 @@ impl Activity {
     }
 
     fn expired(&self, now: Instant) -> bool {
+        if self.capturing.is_some_and(|until| now < until) {
+            return false;
+        }
         if self.deadline.is_some_and(|at| now >= at) {
             return true;
         }
@@ -781,6 +811,10 @@ impl Process {
                     self.peer_exit(why);
                     return Ok(());
                 }
+                Frame::Settled(id, Answer::Heap(..) | Answer::Error(_)) => {
+                    let mut s = self.state.lock().unwrap();
+                    s.activity.settled(id, Instant::now())
+                }
                 Frame::Console(level, line) => {
                     let Some(line) = console.accept(line, Instant::now()) else {
                         continue;
@@ -948,7 +982,12 @@ impl Process {
                 if let Some(t) = task_time {
                     let quiet = {
                         let mut s = self.state.lock().unwrap();
-                        s.ready.then(|| s.activity.quiet())
+                        if s.activity.capturing.is_some_and(|until| now < until) {
+                            cpu_watch = CpuWatch::default();
+                            None
+                        } else {
+                            s.ready.then(|| s.activity.quiet())
+                        }
                     };
                     if let Some(quiet) = quiet {
                         let at = Instant::now();
@@ -1165,6 +1204,9 @@ impl Backend for Process {
         }
         if starts_task(&envelope.frame) {
             s.activity.queue();
+        }
+        if let Frame::Heap(id) = envelope.frame {
+            s.activity.capture(id, Instant::now());
         }
         let Some(tx) = s.sender.as_ref() else {
             return false;
@@ -1836,6 +1878,27 @@ mod tests {
         };
         silent.active(start);
         assert!(silent.expired(start + ms(100)));
+    }
+
+    #[test]
+    fn only_the_last_snapshots_own_answer_ends_its_grace() {
+        let start = Instant::now();
+        let mut a = Activity {
+            limit: Some(ms(100)),
+            ..Activity::default()
+        };
+        a.active(start);
+        a.capture(7, start);
+        a.capture(8, start);
+        a.settled(3, start + ms(50));
+        a.settled(7, start + ms(60));
+        assert!(!a.expired(start + ms(500)));
+        a.settled(8, start + ms(500));
+        assert!(!a.expired(start + ms(599)));
+        assert!(a.expired(start + ms(600)));
+
+        a.capture(9, start);
+        assert!(a.expired(start + CAPTURE_TIME));
     }
 
     #[test]

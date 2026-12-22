@@ -1,4 +1,6 @@
-use crate::{allocations, components, effects, indexeddb, issues, memory, network, reply, trace};
+use crate::{
+    allocations, components, effects, heap, indexeddb, issues, memory, network, reply, trace,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -188,6 +190,9 @@ impl Command {
                 ) =>
             {
                 Schedule::Pump
+            }
+            Self::Heap(args) if matches!(args.op.as_deref(), Some("take" | "clear")) => {
+                Schedule::Read
             }
             Self::Permissions(args) if args.op.as_deref().unwrap_or("list") != "list" => {
                 Schedule::Pump
@@ -393,7 +398,7 @@ commands! {
         js: String => "js", "JavaScript source", true;
         node: f64 => "node", NODE, false;
     }
-    Sources("sources", Read, false) -> Vec<String> {}
+    Sources("sources", Read, true) -> Vec<String> {}
     Logs("logs", Read, true) -> reply::Logs {
         since: f64 => "since", SINCE, false;
     }
@@ -466,6 +471,17 @@ commands! {
         max_size: f64 => "maxSize", "maximum allocation size in bytes", false;
         limit: f64 => "limit", "maximum grouped rows, 1..2000 (default 300)", false;
         lease_ms: f64 => "leaseMs";
+    }
+    Heap("heap", Listener, true) -> heap::Heap {
+        op: String => "op", "\"list\" (default), \"take\", \"summary\", \"objects\", \"retainers\", \"read\", \"drop\" or \"clear\"", false;
+        source: String => "source", "for op=take: main (default), worker:<id> or isolate:<id>", false;
+        snapshot: f64 => "snapshot", "the id of a snapshot, from take or list (default: the newest)", false;
+        base: f64 => "base", "for op=summary and objects: an earlier snapshot to compare with", false;
+        detached: bool => "detached", "for op=summary and objects: only elements that are in no window, by tag", false;
+        name: String => "name", "for op=objects: the constructor, or the tag with detached", false;
+        node: f64 => "node", "for op=retainers: a node id from objects", false;
+        limit: f64 => "limit", "rows, 1..1000 (default 50)", false;
+        offset: f64 => "offset", "for op=read: where the chunk starts", false;
     }
     Dialog("dialog", Read, true) -> reply::Dialog {
         op: String => "op", "\"list\" (default), \"answer\", \"choose\" or \"cancel\"", false;

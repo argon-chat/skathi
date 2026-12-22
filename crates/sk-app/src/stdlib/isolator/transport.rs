@@ -38,6 +38,7 @@ impl Account for Frame {
                         .sum::<usize>()
             }
             Self::Uncaught(e) | Self::Settled(_, Answer::Error(e)) => err_len(e),
+            Self::Settled(_, Answer::Heap(_, packed)) => packed.len(),
             _ => 0,
         }
     }

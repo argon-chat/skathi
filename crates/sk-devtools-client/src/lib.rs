@@ -1,5 +1,7 @@
+pub mod heap;
 mod model;
 mod panels;
+pub mod recording;
 pub use model::*;
 pub use panels::*;
 
@@ -35,6 +37,15 @@ pub struct Client {
     tx: Sender<Option<Value>>,
 }
 impl Client {
+    /// A client without a target: requests go nowhere and no event arrives.
+    pub fn detached() -> (Self, Receiver<Event>) {
+        (
+            Self {
+                tx: async_channel::unbounded().0,
+            },
+            async_channel::bounded(1).1,
+        )
+    }
     pub fn connect(slot: PathBuf) -> (Self, Receiver<Event>) {
         let (tx, rx) = async_channel::unbounded();
         let (events, out) = async_channel::bounded(256);

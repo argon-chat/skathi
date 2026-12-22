@@ -10,6 +10,8 @@ mod edit;
 mod effects;
 pub(crate) mod emulation;
 mod eval;
+mod heap;
+pub(crate) use heap::Taking as HeapSnapshotRequest;
 mod issues;
 mod native;
 mod shaders;
@@ -239,6 +241,7 @@ fn stop_listener() {
     picker::stop();
     trace::cancel_recording();
     allocations::cancel_recording();
+    heap::clear(None);
     let port = PORT.swap(0, Ordering::SeqCst);
     // A blank token never matches (`authenticate` refuses an empty one).
     TOKEN.lock().unwrap().clear();
@@ -513,6 +516,14 @@ fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: 
             }
             result.map_or_else(err, ok)
         }
+        Ok(Command::Heap(_))
+            if parsed.as_ref().unwrap().command.schedule() == request::Schedule::Listener =>
+        {
+            let Ok(Command::Heap(args)) = parsed.map(|r| r.command) else {
+                unreachable!()
+            };
+            return heap::command(args, reply);
+        }
         Ok(Command::CaptureHeartbeat(_)) => {
             leases::refresh();
             ok(wire::Heartbeat { renewed: true })
@@ -692,6 +703,7 @@ fn read_next(window: &mut Window, cx: &mut App) -> bool {
     clear_expired(&mut host);
     emulation::sweep(&mut host);
     components::watch(connection::wants_components());
+    heap::sweep();
     if NEXT_WAVE.get() {
         return false;
     }
@@ -1068,6 +1080,15 @@ fn run(
         },
         Command::NetCache(a) => cmd_net_cache(a.op.as_deref()),
         Command::Perf(_) => ok(perf_data()),
+        Command::Heap(a) => match a.op.as_deref() {
+            Some("take") => {
+                heap::take(a.source, reply.clone(), generation, connection);
+                return Outcome::Background;
+            }
+            _ => ok(proto::heap::Dropped {
+                dropped: heap::clear(a.source.as_deref()) as f64,
+            }),
+        },
         Command::Mem(a) => {
             let gc = a.gc.unwrap_or(false);
             let regions = a.regions.unwrap_or(false);

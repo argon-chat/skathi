@@ -450,6 +450,32 @@ fn a_page_of_records_that_does_not_load_leaves_the_cursor() {
 }
 
 #[test]
+fn a_heap_snapshot_is_only_awaited_from_the_connection_that_was_asked() {
+    shell(|ui| {
+        let busy = |ui: &mut Shell| ui.update(|v, _, _| v.heap_state()["busy"] == true);
+        let event = |ui: &mut Shell, event| ui.update(|v, _, cx| v.event(event, cx));
+        let offline = || Event::Offline {
+            disabled: false,
+            reason: "Disconnected".into(),
+        };
+        let take = || Action::Heap(heap::HeapOp::Take);
+        event(ui, Event::Connected(2));
+        ui.act(take());
+        assert!(busy(ui));
+        event(ui, offline());
+        assert!(!busy(ui));
+        ui.act(take());
+        assert!(!busy(ui));
+
+        event(ui, Event::Connected(2));
+        ui.act(take());
+        assert!(busy(ui));
+        event(ui, Event::Connected(2));
+        assert!(!busy(ui));
+    });
+}
+
+#[test]
 fn important_layer_reversal_and_inline_styles() {
     let rule = |order, layer| {
         json!({"order":order,"selector":"div","specificity":1,"state":"base","layer":layer,
@@ -473,4 +499,42 @@ fn important_layer_reversal_and_inline_styles() {
         model::winners(&rules, Some(&styles), &[]),
         HashSet::from([(u32::MAX, 1), (u32::MAX, 0)])
     );
+}
+#[test]
+fn an_app_without_heap_snapshots_keeps_the_rest_of_the_panel() {
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(17),
+        None,
+        gpui_platform_windows::test_text_system().unwrap(),
+    );
+    cx.update(sk_elements::init);
+    let handle = cx.add_window(|w, cx| {
+        let (client, _) = Client::connect(std::env::temp_dir().join("sk-missing-test-slot"));
+        let mut v = Inspector::new(client, None, PathBuf::new(), Hooks::default(), w, cx);
+        v.version = 2;
+        v.act(Action::Panel(4), w, cx);
+        v.event(
+            Event::Reply {
+                request: json!({"cmd":"heap","op":"list"}),
+                result: Err(sk_devtools_client::Failure {
+                    message: "unknown command `heap`".into(),
+                    unavailable: false,
+                }),
+            },
+            cx,
+        );
+        v
+    });
+    cx.run_until_parked();
+    handle
+        .update(&mut cx, |v, w, cx| {
+            assert!(v.errors[4].is_none());
+            v.act(Action::Heap(heap::HeapOp::Show(true)), w, cx);
+            v.act(Action::Heap(heap::HeapOp::Take), w, cx);
+            let state = v.heap_state();
+            assert!(state["unavailable"].is_string());
+            assert_eq!(state["busy"], false);
+        })
+        .unwrap();
+    cx.run_until_parked();
 }

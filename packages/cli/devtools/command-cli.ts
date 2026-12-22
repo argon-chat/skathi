@@ -721,6 +721,49 @@ export const cli = {
       });
     },
   },
+  sources: {
+    description: "The JavaScript contexts of the app: main, worker:<id> and isolate:<id>. heap takes one.",
+    usage: ["  sources                             main, and each live worker and isolate"],
+    cli: () => ({}),
+  },
+  heap: {
+    description:
+      "JavaScript heap snapshots of the window, a worker or an isolate. take collects garbage and " +
+      "records every object (the source stands still for pauseMs); summary adds them up by " +
+      "constructor with shallow and retained bytes; objects lists the instances of one; retainers " +
+      "gives the paths that keep one alive. base compares with an earlier snapshot of the same " +
+      "source, detached keeps to elements that are in no window. The app holds the last eight " +
+      "snapshots until clear.",
+    usage: [
+      "  heap     take [main|worker:ID|isolate:ID] | list | clear [SOURCE] | drop [--snapshot N]",
+      "  heap     summary [--snapshot N] [--base N | --detached] [--limit N]",
+      "  heap     objects <constructor> [--snapshot N] [--base N | --detached] [--limit N]",
+      "  heap     retainers <node> [--snapshot N] [--limit N]",
+    ],
+    cli: (rest, flags) => {
+      const op = rest[0] || stringFlag(flags.op) || "list";
+      const ops = ["list", "take", "summary", "objects", "retainers", "read", "drop", "clear"];
+      if (!ops.includes(op)) die(`heap op must be one of ${ops.join(", ")}`);
+      const name = op === "objects" ? (rest[1] ?? stringFlag(flags.name)) : undefined;
+      if (op === "objects" && !name) die("heap objects needs a constructor: heap objects Map");
+      const node = op === "retainers" ? integerFlag(rest[1] ?? flags.node, "the node id") : undefined;
+      if (op === "retainers" && node === undefined) die("heap retainers needs a node id, from heap objects");
+      const base = integerFlag(flags.base, "--base", 1);
+      const detached = flags.detached ? true : undefined;
+      if (base !== undefined && detached) die("--base and --detached cannot be combined");
+      return compact({
+        op,
+        source: ["take", "clear"].includes(op) ? (rest[1] ?? stringFlag(flags.source)) : undefined,
+        snapshot: integerFlag(flags.snapshot, "--snapshot", 1),
+        base,
+        detached,
+        name,
+        node,
+        limit: integerFlag(flags.limit, "--limit", 1, 1000),
+        offset: integerFlag(flags.offset, "--offset"),
+      });
+    },
+  },
   dialog: {
     description:
       "The dialogs waiting for an answer — <input type=file>, the File System Access pickers, " +

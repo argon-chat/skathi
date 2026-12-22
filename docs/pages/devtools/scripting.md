@@ -63,15 +63,34 @@ bunx sk ctl net                            # the requests, as in the Network tab
 | Components and issues   | `components`, `issues`                                                                      |
 | Input                   | `click`, `focus`, `type`, `ime`, `key`, `mouse`, `pen`, `touch`, `pinch`, `scroll`, `wheel` |
 | Drag and drop           | `drag-files`, `drag-document`                                                               |
-| JavaScript              | `eval`, `complete`, `logs`, `isolates`                                                      |
+| JavaScript              | `eval`, `complete`, `logs`, `sources`, `isolates`                                           |
 | Network                 | `net`, `net_detail`, `net_cache`                                                            |
 | Storage                 | `storage`, `indexeddb`                                                                      |
-| Performance and memory  | `perf`, `trace`, `mem`, `allocations`                                                       |
+| Performance and memory  | `perf`, `trace`, `mem`, `allocations`, `heap`                                               |
 | Windows                 | `windows`, `screenshot`, `raise`                                                            |
 | Rendering and emulation | `effects`, `emulate`, `media`                                                               |
 | Runtime                 | `ping`, `dialog`, `permissions`, `power`, `awake`                                           |
 
 Run `bunx sk ctl --help` for the arguments and options. The `power` command lists system power holds. The `awake` command reports what keeps the app drawing. An `awake` hold belongs to the connection that requested it, so use a persistent connection to keep it active.
+
+## Find a leak from a script
+
+`heap` takes the [heap snapshots](/devtools/performance/#heap-snapshots-what-is-holding-javascript-objects) of the Memory panel. Each command prints JSON:
+
+```bash
+bunx sk ctl heap take                      # {"id":1, "pauseMs":98, ...}
+bunx sk ctl click "button.open-chat"       # use the feature
+bunx sk ctl heap take                      # {"id":2, ...}
+bunx sk ctl heap summary --base 1          # what changed since snapshot 1, by constructor
+bunx sk ctl heap objects ChatMessage --base 1   # the new instances, each with its node id
+bunx sk ctl heap retainers 44763           # the paths that keep one of them alive
+bunx sk ctl heap summary --detached        # elements in no window, by tag
+bunx sk ctl heap clear
+```
+
+`take` also accepts a worker or isolate, such as `worker:1`; `sk ctl sources` lists them. The other commands read the newest snapshot unless you pass `--snapshot`. The app holds up to eight snapshots until `clear`, and they take memory in the app while they are there.
+
+The output names property keys and the string keys of a `Map`, which can be tokens or addresses. Read it before you paste it into an issue or a build log.
 
 ## Follow updates over TCP
 

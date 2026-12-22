@@ -118,6 +118,7 @@ impl Inspector {
                 "spans": self.timeline.spans.len(), "loading": self.timeline.loading,
                 "view": self.timeline.view.map(|(a, b)| [a, b]), "tab": self.timeline.tab,
             },
+            "recording": self.recording_state(),
             "panel": PANELS[self.panel], "drawer": self.drawer, "side": SIDES[self.side],
             "window": self.window, "pid": self.model.windows.as_ref().map(|ws|ws.pid),
             "windows": self.model.windows.as_ref().map(|ws|&ws.windows),
@@ -137,6 +138,7 @@ impl Inspector {
             "input": self.shared.core.borrow().doc().text(), "field": self.field.read(cx).text(),
             "editorFocused": self.editor.focus_handle(cx).is_focused(w)
         });
+        state["heap"] = self.heap_state();
         state["scroll"] = self.scrolls.state();
         state["selection"] = self.selected_text().into();
         state
@@ -285,6 +287,7 @@ impl Inspector {
                 self.query_hits.clear();
                 self.matches.clear();
                 self.errors = Default::default();
+                self.heap_reset();
                 self.objects.clear();
                 self.selection = Selection::default();
                 self.rules = None;
@@ -310,7 +313,9 @@ impl Inspector {
                 self.disabled = disabled;
                 self.offline = Some(reason);
                 self.picking = false;
-                self.menu = None
+                self.menu = None;
+                self.save_interrupted();
+                self.heap_reset()
             }
             Event::Push(data) => {
                 let stream = data["event"].as_str().unwrap_or_default().to_owned();
@@ -337,6 +342,9 @@ impl Inspector {
                     }
                     self.picking = data["active"] == true;
                 } else {
+                    if stream == "perf" {
+                        self.sample(&data)
+                    }
                     self.ingest(&stream, data)
                 }
                 if stream == "perf" {
@@ -371,6 +379,16 @@ impl Inspector {
                     return;
                 }
                 if cmd == "complete" && request["node"].as_u64() != self.selected.map(u64::from) {
+                    return;
+                }
+                if request["save"].is_number() {
+                    self.save_reply(&request, result, cx);
+                    cx.notify();
+                    return;
+                }
+                if cmd == "heap" {
+                    self.heap_reply(&request, result, cx);
+                    cx.notify();
                     return;
                 }
                 if cmd == "dom-edit" {
