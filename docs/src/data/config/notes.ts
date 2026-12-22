@@ -256,7 +256,7 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   raiseOnSecondInstance: { example: false },
   protocols: {
     platforms:
-      "Windows: the packaged exe registers each scheme for the current user at start (an MSIX-packaged app declares them in its AppxManifest instead). macOS: written into the bundle's `CFBundleURLTypes`. Linux: not registered yet. A dev host never registers them.",
+      "Windows: the packaged exe registers each scheme for the current user at start (an MSIX-packaged app declares them in its AppxManifest instead). macOS: written into the bundle's `CFBundleURLTypes`, the development one's included; `appLaunch.registerProtocol()` makes the app the default for a scheme that other apps declare too. Linux: not registered yet. On Windows a dev host never registers them.",
     notes: ["Schemes are lowercased, and a trailing `:` or `://` is dropped."],
     example: ["notes"],
   },

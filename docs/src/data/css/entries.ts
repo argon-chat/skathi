@@ -61,7 +61,7 @@ export type Category = (typeof categories)[number];
 /** Section prose from the coverage page that applies to the whole category. Inline code is Markdown. */
 export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Transitions and animations":
-    "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform` and `--shading`. Transitions and `@keyframes` also interpolate compatible typed custom properties registered with `@property` or `CSS.registerProperty()`. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
+    "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform`, `filter`, `backdrop-filter` and `--shading`. Transitions and `@keyframes` also interpolate compatible typed custom properties registered with `@property` or `CSS.registerProperty()`. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
   "SVG properties in CSS":
     "App stylesheets use Skathi's cascade. An inline `<svg>` also has its own renderer, which reads presentation attributes, element styles and a `<style>` inside the SVG.",
   "Media features":
@@ -472,7 +472,7 @@ const stylesheets = section("Stylesheets", [
         "Use `@theme` for design tokens. `sk dev` scans source edits and reloads the generated utilities. A Vite build uses the app's own plugin.",
       ],
       limitations: [
-        "Only blur and drop shadow work on the element itself. Backdrop filters support blur and saturation.",
+        "On the element itself, `blur-*`, `drop-shadow-*`, `brightness-*` and `grayscale` work. Backdrop filters support blur, brightness, grayscale and saturation.",
         "Float and clear, multi-column layout, tables, resize handles, blend modes, the `rtl:` variant and 3D transforms do not work on native elements.",
       ],
       aliases: ["tailwind", "tailwindcss", "tailwind v4"],
@@ -899,23 +899,95 @@ const layout = section("Layout", [
   prop("table-layout", NO, "Sets the algorithm used to size a table's cells, rows and columns.", {
     related: ["border-collapse", "border-spacing"],
   }),
-  prop("anchor-name", NO, "Names an element as an anchor that other positioned elements can be placed against.", {
-    workaround: "Position from script with `getBoundingClientRect()`.",
-    related: ["position-anchor", "function-anchor"],
+  nativeProp("anchor-name", "Names an element as an anchor that other positioned elements can be placed against.", {
+    notes: [
+      "When several elements have the name, a box takes its nearest ancestor with it, or else the last one in the document.",
+    ],
+    limitations: ["A `::before` or `::after` cannot be an anchor."],
+    related: ["position-anchor", "anchor-scope", "position-area", "function-anchor"],
     aliases: ["anchor positioning"],
   }),
-  prop("position-anchor", NO, "Sets the default anchor element of a positioned element.", {
-    workaround: "Position from script with `getBoundingClientRect()`.",
-    related: ["anchor-name", "function-anchor"],
+  nativeProp("anchor-scope", "Keeps anchor names from being seen outside an element, or found outside it.", {
+    notes: ["Set it on the root of a component that is on the page more than once."],
+    related: ["anchor-name", "position-anchor"],
+    aliases: ["anchor positioning"],
+  }),
+  nativeProp("position-anchor", "Sets the default anchor element of a positioned element.", {
+    values: [
+      v("normal", OK, "The implicit anchor when `position-area` is set, or none."),
+      v("auto", OK, "The implicit anchor: for `::before` and `::after`, the element they belong to."),
+      v("match-parent", OK, "The default anchor of the parent."),
+    ],
+    notes: [
+      "The box follows its default anchor through scrolling, in the same frame. An anchor it only names in `anchor()` moves it when the layout changes, not when a scroll container between them scrolls.",
+    ],
+    related: ["anchor-name", "position-area", "position-visibility", "function-anchor"],
+    aliases: ["anchor positioning"],
+  }),
+  nativeProp("position-area", "Places a positioned element in a cell or a span of cells around its default anchor.", {
+    notes: [
+      "The cells are the containing block of the box: `max-height: 100%` is the height of the area, and the insets, `auto` margins and self-alignment work inside it.",
+      "The box sits at the edge nearest the anchor, and centers on it across the other axis. `align-self` and `justify-self` change that.",
+      "A box too large for its area slides towards the inside of the containing block. `safe` and `unsafe` in the self-alignment change that.",
+      "Logical keywords are " + FLOW_RELATIVE.charAt(0).toLowerCase() + FLOW_RELATIVE.slice(1),
+    ],
+    related: ["position-anchor", "anchor-name", "position-try-fallbacks", "align-self", "justify-self"],
+    aliases: ["anchor positioning", "inset-area"],
+  }),
+  nativeProp("position-try-fallbacks", "Lists other positions for a positioned element that does not fit in its own.", {
+    values: [
+      v("flip-block, flip-inline, flip-start", OK, "Mirrors the box over its anchor, or over the diagonal."),
+      v("flip-x, flip-y", OK, "The same as `flip-inline` and `flip-block`."),
+      v("a dashed name", OK, "The position a `@position-try` rule describes, alone or with flips."),
+      v("a position area", OK, "The box in another `position-area`."),
+    ],
+    notes: [
+      "The box takes the first position in which its margin box fits, and keeps it until it no longer fits. Scrolling back and forth around an edge does not make it jump.",
+      "When it fits nowhere, it stays in the position it has and slides inside its containing block.",
+      "The position is chosen in the frame that draws it. `getComputedStyle()` gives the insets and `position-area` in use.",
+    ],
+    related: ["at-position-try", "position-try-order", "position-try", "position-area", "position-visibility"],
+    aliases: ["anchor positioning", "flip-block", "flip-inline", "flip-start"],
+  }),
+  nativeProp("position-try-order", "Sorts the positions a positioned element tries by the room they have.", {
+    notes: ["The element's own position is sorted with the others."],
+    related: ["position-try-fallbacks", "position-try"],
+    aliases: ["anchor positioning"],
+  }),
+  nativeSh("position-try", "Sets `position-try-order` and `position-try-fallbacks` in one declaration.", {
+    related: ["position-try-order", "position-try-fallbacks", "at-position-try"],
+    aliases: ["anchor positioning"],
+  }),
+  nativeProp("position-visibility", "Hides a positioned element whose anchor cannot be seen, or that does not fit.", {
+    values: [
+      v("anchors-visible", OK, "The default: hidden while its default anchor is scrolled or clipped out of view."),
+      v("anchors-valid", OK, "Hidden while it has no default anchor."),
+      v("no-overflow", OK, "Hidden while it fits in none of its positions."),
+      v("always", OK),
+    ],
+    notes: ["A hidden box takes no pointer events, and hides the boxes anchored to it."],
+    related: ["position-anchor", "position-try-fallbacks", "visibility"],
     aliases: ["anchor positioning"],
   }),
   fn(
     "anchor()",
-    NO,
+    OK,
     "Returns a position on an anchor element's edges, for the inset properties of a positioned element.",
     {
-      workaround: "Position from script with `getBoundingClientRect()`.",
-      related: ["anchor-name", "position-anchor", "function-anchor-size"],
+      values: [
+        v("top, right, bottom, left", OK),
+        v("inside, outside", OK, "The anchor's edge on the property's own side, or across from it."),
+        v("start, end, self-start, self-end, center", OK),
+        v("percentages", OK, "From the anchor's start edge to its end edge."),
+      ],
+      notes: [
+        "`anchor(--name bottom)` reads a named anchor, `anchor(bottom)` the one in `position-anchor`.",
+        "The second argument is used when there is no such anchor. Without it the property is `auto`, and a margin is 0.",
+        "Works in `calc()` and the other math functions.",
+        "Transitions of an inset that reads an anchor run when the anchor or its position changes.",
+      ],
+      limitations: ["Not applied in `@keyframes` and `element.animate()`."],
+      related: ["anchor-name", "position-anchor", "position-area", "function-anchor-size"],
       aliases: ["anchor positioning"],
     },
   ),
@@ -1589,7 +1661,7 @@ const color = section("Color", [
     limitations: [
       "It has no effect on `<video>` and images, which are SDR.",
       "Inline SVG is rasterized in 8 bits and stays at SDR white, its shapes and paths included, unless every shape in it is painted with `currentColor`. Polychrome sprites and shader effects stay at SDR white too.",
-      "Bounded by the window's live headroom but not by the element's limit: colors passed to a shader effect as parameters, a `filter` that brightens (`brightness(4)` lifts an SDR subtree after the limit), a snapshot of content painted under another element's limit (such as a view transition's), and the middle of an Oklab gradient between two stops within the limit, which can pass it.",
+      "Bounded by the window's live headroom but not by the element's limit: colors passed to a shader effect as parameters, a snapshot of content painted under another element's limit (such as a view transition's), and the middle of an Oklab gradient between two stops within the limit, which can pass it.",
       "For page colors a `dynamic-range-limit-mix()` resolves against the most the display can show; for `<sk-surface>` frames, against its current headroom.",
       "Linux windows draw SDR, so there only a surface's producer acts on it.",
       "Transitions and animations of it snap to the end value.",
@@ -1856,20 +1928,15 @@ const effects = section("Effects", [
     values: [
       v("blur()", PART, "On a box with no children and a solid background."),
       v("drop-shadow()", PART, "On a box with an opaque solid background, and on inline `<svg>`."),
+      v("brightness()", OK, undefined, "Unreleased"),
+      v("grayscale()", OK, undefined, "Unreleased"),
       v("url(#id)", OK, "To an SVG `feColorMatrix`: one filter, in the same document."),
-      ...[
-        "grayscale()",
-        "brightness()",
-        "contrast()",
-        "invert()",
-        "sepia()",
-        "saturate()",
-        "hue-rotate()",
-        "opacity()",
-      ].map((f) => v(f, PART, SVG_FILTER)),
+      ...["contrast()", "invert()", "sepia()", "saturate()", "hue-rotate()", "opacity()"].map((f) =>
+        v(f, PART, SVG_FILTER),
+      ),
     ],
     limitations: [
-      "App stylesheets support `blur()`, `drop-shadow()` and a local `url(#id)` referencing an SVG `feColorMatrix`. Color filters on SVG shapes must be set inside the SVG.",
+      "App stylesheets support `brightness()`, `grayscale()`, `blur()`, `drop-shadow()` and a local `url(#id)` referencing an SVG `feColorMatrix`. Color filters on SVG shapes must be set inside the SVG.",
     ],
     aliases: [
       "blur()",
@@ -1882,12 +1949,22 @@ const effects = section("Effects", [
       "saturate()",
       "hue-rotate()",
     ],
+    animates: "interpolated",
     related: ["backdrop-filter", "shading"],
   }),
-  nativeProp("backdrop-filter", "Blurs or changes the saturation of the area behind an element.", {
-    values: [v("none", OK), v("blur()", OK), v("saturate()", OK, undefined, "0.13.0")],
-    limitations: ["Use `blur()` and `saturate()` alone or together in either order. Other functions are dropped."],
+  nativeProp("backdrop-filter", "Blurs or changes the colors of the area behind an element.", {
+    values: [
+      v("none", OK),
+      v("blur()", OK),
+      v("brightness()", OK, undefined, "Unreleased"),
+      v("grayscale()", OK, undefined, "Unreleased"),
+      v("saturate()", OK, undefined, "0.13.0"),
+    ],
+    limitations: [
+      "Use `blur()`, `brightness()`, `grayscale()` and `saturate()`, alone or in a list. Other functions are dropped.",
+    ],
     aliases: ["frosted glass"],
+    animates: "interpolated",
     related: ["filter"],
   }),
   prop("mix-blend-mode", NO, "Sets how an element's content blends with what is behind it.", {
@@ -2113,7 +2190,7 @@ const transitions = section("Transitions and animations", [
     "transition",
     "Animates changes of property values over time, setting every transition property in one declaration.",
     {
-      notes: ["Interrupted transitions retarget from the value on screen."],
+      notes: ["Interrupted transitions retarget from the value on screen. With `spring()` they also keep its speed."],
       values: [
         v("composed with var()", OK, "The shorthand and longhands resolve custom properties on each element.", "0.6.0"),
       ],
@@ -2163,6 +2240,33 @@ const transitions = section("Transitions and animations", [
       related: ["function-calc-size", "transition", "height"],
     },
   ),
+  nativeProp("layout-transition", "Moves an element to the box a new layout gives it, instead of putting it there.", {
+    since: "Unreleased",
+    skathiOnly: true,
+    values: [
+      v("none", OK, "The initial value: the element is drawn where layout puts it."),
+      v(
+        "<time> <timing-function>? <delay>?",
+        OK,
+        "How the element gets there, as in `transition`: `300ms`, `300ms ease-out`, `400ms spring(0.3) 50ms`. The timing function is `ease` when left out. `spring(<mass> <stiffness> <damping>)` needs no time.",
+      ),
+    ],
+    notes: [
+      "Not inherited. Layout is final at once and siblings do not reflow while the element moves: only the drawing is on its way, so a move costs no style or layout work per frame.",
+      "Works for whatever moves the box: a keyed `v-for` or `each` that reorders, an item added or removed before it, a changed flex, grid or block layout, and another parent in the same update.",
+      "A change during a move goes on from where the element is drawn, and `spring()` keeps its speed.",
+      "A new size changes the box without stretching it: borders, radii, shadows and the clip follow the size on screen, while the content is already laid out for the final one.",
+      "Scrolling is not a move, and an ancestor that moves takes the element along. A nested element with its own `layout-transition` moves relative to that ancestor.",
+      "`getBoundingClientRect()` and hit testing report what is drawn, as they do for a `transform`. `offsetLeft`, `offsetWidth`, `clientWidth` and `ResizeObserver` report the layout.",
+    ],
+    limitations: [
+      "An element that appears has no box to come from and does not move, also after `display: none`. One that is removed goes at once.",
+      "Text and inline boxes inside a line do not move on their own; put the declaration on a block, flex item or grid item.",
+      "It starts no transition events.",
+    ],
+    aliases: ["FLIP", "layout animation", "list reorder animation", "TransitionGroup move", "animate:flip"],
+    related: ["transition", "function-spring", "feature-view-transitions", "transform"],
+  }),
   nativeSh(
     "animation",
     "Runs `@keyframes` animations on an element, setting every animation property in one declaration.",
@@ -2220,10 +2324,23 @@ const transitions = section("Transitions and animations", [
       v("keywords (ease, linear, ease-in, …)", OK),
       v("cubic-bezier()", OK),
       v("steps()", OK),
+      v("spring()", OK, "A damped spring that keeps its speed when it is interrupted; see `spring()`.", "Unreleased"),
       v("linear(…)", NO),
     ],
     aliases: ["cubic-bezier()", "steps()", "linear()", "ease", "ease-in-out", "timing function"],
-    related: ["transition-timing-function", "animation-timing-function"],
+    related: ["function-spring", "transition-timing-function", "animation-timing-function"],
+  }),
+  fn("spring()", OK, "Moves a value like a damped spring, which keeps its speed when the target changes.", {
+    since: "Unreleased",
+    skathiOnly: true,
+    notes: [
+      "`spring()` arrives without passing the target. `spring(0.3)` takes a bounce, from 0 to below 1. `spring(1 170 26)` takes a mass, a stiffness and a damping, and the duration follows from them.",
+      "With no argument or a bounce, the declared duration is the perceived one: the value is about there after it, and the rest is settling. The transition ends, and fires `transitionend`, when what is left cannot be seen: a tenth of a device pixel for a length.",
+      "A transition with a `spring()` that is interrupted continues from the value on screen at the speed it has, for each property and each part of it: `x` and `y` of a transform, the channels of a colour, every length of a shadow.",
+      "Works wherever a timing function does: `transition`, `animation`, `@keyframes` and `element.animate()`.",
+    ],
+    aliases: ["spring animation", "bounce", "stiffness", "damping"],
+    related: ["easing-functions", "transition", "transition-timing-function", "animation-timing-function"],
   }),
   feat(
     "feature-web-animations",
@@ -3061,6 +3178,15 @@ const atRules = section("At-rules", [
     ],
     related: ["haptic", "haptic-intensity", "haptic-sharpness"],
   }),
+  at("@position-try", OK, "Describes another position for an anchored element, for `position-try-fallbacks`.", {
+    notes: [
+      "Sets insets, margins, sizes, `align-self`, `justify-self`, `position-anchor` and `position-area`. Other properties and `!important` are dropped, with an advisory.",
+      "`var()` reads the variables of the element that uses the rule.",
+      "When several rules have the name, the last one in the strongest layer applies, as with `@keyframes`.",
+    ],
+    related: ["position-try-fallbacks", "position-try-order", "position-area"],
+    aliases: ["anchor positioning"],
+  }),
   at("@keyframes", OK, "Defines the intermediate steps of a CSS animation.", {
     aliases: ["-webkit-keyframes"],
     related: ["animation", "feature-web-animations"],
@@ -3502,8 +3628,15 @@ const valuesAndUnits = section("Values and units", [
     ],
     related: ["function-calc", "interpolate-size", "width", "height", "flex-basis"],
   }),
-  fn("anchor-size()", NO, "Returns a size of an anchor element, for sizing a positioned element.", {
-    related: ["function-anchor", "anchor-name"],
+  fn("anchor-size()", OK, "Returns a size of an anchor element, for sizing a positioned element.", {
+    notes: [
+      "Works in `width`, `height`, their `min-*` and `max-*`, the insets and the margins of an `absolute` or `fixed` box.",
+      "`anchor-size(--name width)` names the anchor and the size. Without a name it reads the one in `position-anchor`; without a size, the one of the property's own axis.",
+      "The second argument is used when there is no such anchor. Without it the property is `auto`, and a margin is 0.",
+    ],
+    limitations: ["Not applied in `@keyframes` and `element.animate()`."],
+    related: ["function-anchor", "anchor-name", "position-anchor"],
+    aliases: ["anchor positioning"],
   }),
 ]);
 

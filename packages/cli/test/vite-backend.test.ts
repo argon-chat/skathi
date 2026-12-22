@@ -309,7 +309,7 @@ test("the watcher publishes edits before refreshing assets and recovers from plu
         transform(code, id) {
           if (!id.endsWith("/src/main.ts")) return;
           const rev = existsSync("dist/manifest.json") ? JSON.parse(readFileSync("dist/manifest.json","utf8")).rev : 0;
-          appendFileSync("runs.txt", String(rev));
+          appendFileSync("runs.txt", rev + "\\n");
           if (version() === "4") throw new Error("fixture");
           this.emitFile({ type:"asset", fileName:"from-transform", source:version() });
         },
@@ -341,6 +341,8 @@ test("the watcher publishes edits before refreshing assets and recovers from plu
     };
   }
   const asset = (key: string) => readFileSync(manifest().projectAssets[key]!, "utf8");
+  /** The revision published when each asset build ran. */
+  const runs = () => readFileSync(join(app, "runs.txt"), "utf8").trim().split("\n").map(Number);
   async function until(done: () => boolean) {
     for (const end = Date.now() + 20000; !done(); await Bun.sleep(25))
       if (Date.now() > end || child.exitCode !== null) throw new Error(log);
@@ -348,16 +350,19 @@ test("the watcher publishes edits before refreshing assets and recovers from plu
   try {
     await until(() => log.includes("watching"));
     expect(asset("from-transform")).toBe("1");
+    const first = manifest().rev;
     writeFileSync(entry, source(2));
-    await until(() => manifest().rev === 2);
+    await until(() => manifest().rev !== first);
     writeFileSync(entry, source(3));
     await until(() => asset("other") === "3");
-    expect(readFileSync(join(app, "runs.txt"), "utf8")).toBe("03");
+    const third = manifest().rev;
+    expect(runs()).toEqual([0, third]);
     expect(asset("from-transform")).toBe("3");
     expect(asset("from-server")).toBe("1");
     writeFileSync(entry, source(4));
-    await until(() => readFileSync(join(app, "runs.txt"), "utf8") === "034");
-    expect(manifest().rev).toBe(4);
+    await until(() => runs().length === 3);
+    expect(runs()).toEqual([0, third, manifest().rev]);
+    expect(manifest().rev).toBeGreaterThan(third);
     expect(asset("from-transform")).toBe("3");
     writeFileSync(entry, source(5));
     await until(() => asset("from-server") === "5");

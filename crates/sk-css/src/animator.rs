@@ -12,6 +12,10 @@ use gpui::{
     Rems, StyleRefinement, TransformSpec,
 };
 
+pub use self::box_motion::BoxMotion;
+use self::parts::Parts;
+use self::spring::SpringRun;
+use crate::filter::FilterList;
 use crate::keyframes::{AnimationSpec, FillMode, Keyframes, Phase, PlayState};
 use crate::transition::{covered, spec_for, Delay, Easing, TransitionProperty, TransitionSpec};
 use crate::ComputedStates;
@@ -39,7 +43,7 @@ enum Animatable {
     CornerShape(gpui::CornerShape),
     TextShadows(TextShadows),
     BoxShadows(BoxShadows),
-    Backdrop(Pixels, f32),
+    Filters(FilterList),
     /// A sizing length with a `calc-size()` or an intrinsic keyword on one side.
     Size(SizeForm),
 }
@@ -279,6 +283,8 @@ impl BoxShadows {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Opaque {
     Auto,
+    /// Known only once the box is placed; [`Animator::anchor_length`] takes it from there.
+    Anchor,
     Fraction(f32),
     Calc(f32, f32),
     NonSolidFill,
@@ -291,6 +297,8 @@ enum Opaque {
     LongTextShadowList,
     /// A `box-shadow` list longer than [`MAX_ANIMATED_BOX_SHADOWS`].
     LongBoxShadowList,
+    /// `filter: url(#id)`, which interpolates with no list of functions.
+    ReferencedFilter,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -334,6 +342,7 @@ fn slot_length(v: Option<Length>) -> Slot {
     match v {
         None => Slot::Missing,
         Some(Length::Auto) => Slot::Opaque(Opaque::Auto),
+        pending if crate::anchor::is_pending(pending) => Slot::Opaque(Opaque::Anchor),
         Some(Length::Definite(d)) => slot_definite(Some(d)),
         Some(c @ Length::VnCalcSize(_)) => Slot::Value(Animatable::Size(SizeForm::of(c))),
     }
@@ -355,6 +364,15 @@ fn slot_text_shadow(r: &StyleRefinement, current: Hsla) -> Slot {
                 Slot::Value(Animatable::TextShadows(shadows))
             }),
     }
+}
+
+fn slot_filters(list: &Option<Vec<gpui::VnFilterFunction>>, current: Hsla) -> Slot {
+    list.as_ref().map_or(Slot::Missing, |list| {
+        Slot::Value(Animatable::Filters(FilterList {
+            functions: list.clone(),
+            current,
+        }))
+    })
 }
 
 fn slot_box_shadow(r: &StyleRefinement) -> Slot {
@@ -385,6 +403,8 @@ fn keyframe_slot(step: &crate::Keyframe, p: &TransitionProperty, base: &StyleRef
         }
         TransitionProperty::BoxShadow => slot_box_shadow(r),
         TransitionProperty::TextShadow => slot_text_shadow(r, current()),
+        TransitionProperty::Filter if step.filter_url => Slot::Opaque(Opaque::ReferencedFilter),
+        TransitionProperty::Filter => slot_filters(&r.vn_filter, current()),
         _ => slot_of(r, p),
     }
 }
@@ -438,13 +458,8 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
         ),
         TextShadow => slot_text_shadow(r, r.text.color.unwrap_or_else(gpui::black)),
         BoxShadow => slot_box_shadow(r),
-        BackdropFilter => match (r.backdrop_blur, r.backdrop_saturation) {
-            (None, None) => Slot::Missing,
-            (radius, saturation) => Slot::Value(Animatable::Backdrop(
-                radius.unwrap_or_default(),
-                saturation.unwrap_or(1.0),
-            )),
-        },
+        BackdropFilter => slot_filters(&r.vn_backdrop_filter, gpui::black()),
+        Filter => slot_filters(&r.vn_filter, r.text.color.unwrap_or_else(gpui::black)),
         // A refinement carries no SVG paint; `slot_inherited` answers these from the node's
         // `Extras`.
         Fill | Stroke => Slot::Missing,
@@ -462,6 +477,10 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
         MarginRight => slot_length(r.margin.right),
         MarginBottom => slot_length(r.margin.bottom),
         MarginLeft => slot_length(r.margin.left),
+        Top => slot_length(r.inset.top),
+        Right => slot_length(r.inset.right),
+        Bottom => slot_length(r.inset.bottom),
+        Left => slot_length(r.inset.left),
         BorderTopLeftRadius => slot_absolute(r.corner_radii.top_left),
         BorderTopRightRadius => slot_absolute(r.corner_radii.top_right),
         BorderBottomRightRadius => slot_absolute(r.corner_radii.bottom_right),
@@ -555,6 +574,11 @@ fn slot_inherited(
         },
         BoxShadow => slot_box_shadow(r),
         TextShadow => slot_text_shadow(r, r.text.color.or(inherited).unwrap_or_else(gpui::black)),
+        Filter if extras.filter_url().is_some() => Slot::Opaque(Opaque::ReferencedFilter),
+        Filter => slot_filters(
+            &r.vn_filter,
+            r.text.color.or(inherited).unwrap_or_else(gpui::black),
+        ),
         _ => slot_of(r, p),
     }
 }
@@ -568,8 +592,32 @@ fn slot_paint(paint: Option<crate::SvgPaint>, color: Option<Hsla>) -> Slot {
     }
 }
 
+fn can_be_negative(p: &TransitionProperty) -> bool {
+    use TransitionProperty::*;
+    matches!(
+        p,
+        MarginTop | MarginRight | MarginBottom | MarginLeft | OutlineOffset
+    )
+}
+
 fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProperty, v: Animatable) {
     use TransitionProperty::*;
+    // A curve that overshoots must not turn a size, a padding or a width of a border negative.
+    let v = if can_be_negative(p) {
+        v
+    } else {
+        match v {
+            Animatable::Pixels(px) => Animatable::Pixels(px.max(gpui::px(0.0))),
+            Animatable::Rems(rems) => Animatable::Rems(Rems(rems.0.max(0.0))),
+            Animatable::Size(form) if form.basis.is_none() && form.fraction == 0.0 => {
+                Animatable::Size(SizeForm {
+                    pixels: form.pixels.max(0.0),
+                    ..form
+                })
+            }
+            v => v,
+        }
+    };
     let definite = || to_absolute(&v).map(DefiniteLength::Absolute);
     let length = || match v {
         Animatable::Size(form) => Some(form.length()),
@@ -655,9 +703,13 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
             }
         }
         BackdropFilter => {
-            if let Animatable::Backdrop(radius, saturation) = v {
-                r.backdrop_blur = Some(radius.max(gpui::px(0.0)));
-                r.backdrop_saturation = Some(saturation.max(0.0));
+            if let Animatable::Filters(filters) = v {
+                r.vn_backdrop_filter = Some(filters.functions);
+            }
+        }
+        Filter => {
+            if let Animatable::Filters(filters) = v {
+                r.vn_filter = Some(filters.functions);
             }
         }
         Fill | Stroke => r.text.color = color().or(r.text.color),
@@ -675,6 +727,10 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
         MarginRight => r.margin.right = length(),
         MarginBottom => r.margin.bottom = length(),
         MarginLeft => r.margin.left = length(),
+        Top => r.inset.top = length(),
+        Right => r.inset.right = length(),
+        Bottom => r.inset.bottom = length(),
+        Left => r.inset.left = length(),
         BorderTopLeftRadius => r.corner_radii.top_left = to_absolute(&v),
         BorderTopRightRadius => r.corner_radii.top_right = to_absolute(&v),
         BorderBottomRightRadius => r.corner_radii.bottom_right = to_absolute(&v),
@@ -776,10 +832,8 @@ fn clear(r: &mut StyleRefinement, p: &TransitionProperty) {
         Color => r.text.color = None,
         TextShadow => r.text.text_shadow = None,
         BoxShadow => r.box_shadow = None,
-        BackdropFilter => {
-            r.backdrop_blur = None;
-            r.backdrop_saturation = None;
-        }
+        BackdropFilter => r.vn_backdrop_filter = None,
+        Filter => r.vn_filter = None,
         // The whole line is one gpui field: without its colour, a removed line would paint a hairline
         // and a line the rung adds the text colour. One a rung does colour therefore snaps.
         TextDecorationColor => {}
@@ -807,6 +861,10 @@ fn clear(r: &mut StyleRefinement, p: &TransitionProperty) {
         MarginRight => r.margin.right = None,
         MarginBottom => r.margin.bottom = None,
         MarginLeft => r.margin.left = None,
+        Top => r.inset.top = None,
+        Right => r.inset.right = None,
+        Bottom => r.inset.bottom = None,
+        Left => r.inset.left = None,
         BorderTopLeftRadius => r.corner_radii.top_left = None,
         BorderTopRightRadius => r.corner_radii.top_right = None,
         BorderBottomRightRadius => r.corner_radii.bottom_right = None,
@@ -854,10 +912,8 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         }
         TextShadow => dst.text.text_shadow = src.text.text_shadow.clone(),
         BoxShadow => dst.box_shadow = src.box_shadow.clone(),
-        BackdropFilter => {
-            dst.backdrop_blur = src.backdrop_blur;
-            dst.backdrop_saturation = src.backdrop_saturation;
-        }
+        BackdropFilter => dst.vn_backdrop_filter = src.vn_backdrop_filter.clone(),
+        Filter => dst.vn_filter = src.vn_filter.clone(),
         Fill | Stroke => {}
         BackgroundColor => dst.background = src.background.clone(),
         OutlineColor | OutlineWidth | OutlineOffset => dst.vn_outline = src.vn_outline,
@@ -879,6 +935,10 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         MarginRight => dst.margin.right = src.margin.right,
         MarginBottom => dst.margin.bottom = src.margin.bottom,
         MarginLeft => dst.margin.left = src.margin.left,
+        Top => dst.inset.top = src.inset.top,
+        Right => dst.inset.right = src.inset.right,
+        Bottom => dst.inset.bottom = src.inset.bottom,
+        Left => dst.inset.left = src.inset.left,
         BorderTopLeftRadius => dst.corner_radii.top_left = src.corner_radii.top_left,
         BorderTopRightRadius => dst.corner_radii.top_right = src.corner_radii.top_right,
         BorderBottomRightRadius => dst.corner_radii.bottom_right = src.corner_radii.bottom_right,
@@ -938,6 +998,9 @@ impl Hold {
     ) -> Slot {
         match (p, self.color) {
             (TransitionProperty::TextShadow, Some(color)) => slot_text_shadow(r, color),
+            (TransitionProperty::Filter, Some(color)) if extras.filter_url().is_none() => {
+                slot_filters(&r.vn_filter, color)
+            }
             _ => slot_inherited(r, p, inherited, extras),
         }
     }
@@ -987,6 +1050,10 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
         | MarginRight
         | MarginBottom
         | MarginLeft
+        | Top
+        | Right
+        | Bottom
+        | Left
         | BorderTopLeftRadius
         | BorderTopRightRadius
         | BorderBottomRightRadius
@@ -1016,7 +1083,10 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
         Shading => Some(Animatable::Effect(EffectSpec::NONE)),
         TextShadow => TextShadows::new(&[], gpui::black()).map(Animatable::TextShadows),
         BoxShadow => BoxShadows::new(&[]).map(Animatable::BoxShadows),
-        BackdropFilter => Some(Animatable::Backdrop(gpui::px(0.0), 1.0)),
+        BackdropFilter | Filter => Some(Animatable::Filters(FilterList {
+            functions: Vec::new(),
+            current: gpui::black(),
+        })),
         _ => None,
     }
 }
@@ -1037,7 +1107,7 @@ fn unify(a: Animatable, b: Animatable) -> Option<(Animatable, Animatable)> {
         }
         (Effect(_), Effect(_)) | (EffectFade(..), Effect(_)) => Some((a, b)),
         (Transform(_), Transform(_)) => Some((a, b)),
-        (Backdrop(..), Backdrop(..)) => Some((a, b)),
+        (Filters(x), Filters(y)) if x.interpolates_with(y) => Some((a, b)),
         (ObjectPosition(_), ObjectPosition(_)) => Some((a, b)),
         (CornerShape(_), CornerShape(_)) => Some((a, b)),
         (TextShadows(_), TextShadows(_)) => Some((a, b)),
@@ -1103,10 +1173,7 @@ fn lerp(from: Animatable, to: Animatable, t: f32) -> Animatable {
             lerp(Effect(if s >= 0.5 { y } else { x }), Effect(c), t)
         }
         (Transform(a), Transform(b)) => Transform(a.interpolate(b, t)),
-        (Backdrop(r1, s1), Backdrop(r2, s2)) => Backdrop(
-            gpui::Pixels::interpolate(r1, r2, t),
-            f32::interpolate(s1, s2, t),
-        ),
+        (Filters(a), Filters(b)) => Filters(a.lerp(b, t)),
         (ObjectPosition(a), ObjectPosition(b)) => ObjectPosition(gpui::ObjectPosition {
             x_fraction: f32::interpolate(a.x_fraction, b.x_fraction, t),
             x_offset: gpui::Pixels::interpolate(a.x_offset, b.x_offset, t),
@@ -1250,10 +1317,86 @@ struct TransitionClock {
     delay: Delay,
     duration: Duration,
     easing: Easing,
+    /// Set for a `spring()` over a value with parts; `duration` is then the time it settles in.
+    spring: Option<Box<SpringRun>>,
     started: bool,
 }
 
 impl TransitionClock {
+    /// `velocity` is what the value moves with now, per second; only a spring takes it over.
+    fn new<T: Parts>(
+        spec: &TransitionSpec,
+        now: Instant,
+        from: &T,
+        to: &T,
+        velocity: Vec<f32>,
+        device_scale: f32,
+    ) -> Self {
+        let mut clock = TransitionClock {
+            start: now,
+            delay: spec.delay,
+            duration: spec.easing.run_time(spec.duration),
+            easing: spec.easing,
+            spring: None,
+            started: false,
+        };
+        // The value stands still while a delay runs, so there is no speed left to carry over.
+        let velocity = if spec.delay.wait().is_zero() {
+            velocity
+        } else {
+            Vec::new()
+        };
+        if let Some((run, duration)) = SpringRun::start(spec, from, to, velocity, device_scale) {
+            clock.duration = duration;
+            clock.spring = Some(Box::new(run));
+        }
+        clock
+    }
+
+    /// The share of the way covered at `now`, past 1 where the curve overshoots.
+    fn fraction(&self, now: Instant) -> f32 {
+        let Some(active) = self.elapsed(now) else {
+            return 0.0;
+        };
+        if active >= self.duration {
+            return 1.0;
+        }
+        match &self.spring {
+            Some(run) => run.fraction(active),
+            None => self
+                .easing
+                .eval(active.as_secs_f32() / self.duration.as_secs_f32()),
+        }
+    }
+
+    fn value<T: Parts>(&self, from: &T, to: &T, now: Instant) -> T {
+        let mixed = T::mix(from, to, self.fraction(now));
+        match (&self.spring, self.elapsed(now)) {
+            (Some(run), Some(active)) if active < self.duration => {
+                run.carried(mixed, from, to, active)
+            }
+            _ => mixed,
+        }
+    }
+
+    /// Per part and second; empty while the value stands still.
+    fn velocity<T: Parts>(&self, from: &T, to: &T, now: Instant) -> Vec<f32> {
+        match self.elapsed(now) {
+            Some(active) if active < self.duration => match &self.spring {
+                Some(run) => run.velocity(from, to, active),
+                None => {
+                    let duration = self.duration.as_secs_f64();
+                    let rate = self.easing.slope(active.as_secs_f64() / duration) / duration;
+                    spring::differences(from, to)
+                        .into_iter()
+                        .map(|(a, b)| (rate * f64::from(b.value - a.value)) as f32)
+                        .collect()
+                }
+            },
+            _ => Vec::new(),
+        }
+    }
+
     pub fn end(&self) -> Instant {
         self.start + self.delay.end_after(self.duration).unwrap_or(self.duration)
     }
@@ -1313,22 +1456,10 @@ impl TransitionClock {
 }
 
 impl Track {
-    fn progress(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.clock.start);
-        let Some(running) = self.clock.delay.active(elapsed) else {
-            return 0.0;
-        };
-        if self.clock.duration.is_zero() {
-            return 1.0;
-        }
-        (running.as_secs_f32() / self.clock.duration.as_secs_f32()).clamp(0.0, 1.0)
-    }
-
     fn value(&self, now: Instant) -> Animatable {
         if now.saturating_duration_since(self.clock.start) < self.clock.delay.wait() {
             return self.from.clone();
         }
-        let progress = self.progress(now);
         match (&self.from, &self.to) {
             (Animatable::Display(gpui::Display::None), Animatable::Display(_))
             | (Animatable::ContentHidden(true), Animatable::ContentHidden(false)) => {
@@ -1343,18 +1474,18 @@ impl Track {
                 }
             }
             _ if self.property.is_discrete() => {
-                if self.clock.easing.eval(progress) < 0.5 {
+                if self.clock.fraction(now) < 0.5 {
                     self.from.clone()
                 } else {
                     self.to.clone()
                 }
             }
-            _ => lerp(
-                self.from.clone(),
-                self.to.clone(),
-                self.clock.easing.eval(progress),
-            ),
+            _ => self.clock.value(&self.from, &self.to, now),
         }
+    }
+
+    fn velocity(&self, now: Instant) -> Vec<f32> {
+        self.clock.velocity(&self.from, &self.to, now)
     }
 
     fn end(&self) -> Instant {
@@ -1399,10 +1530,17 @@ pub struct Animator {
     reduce_motion: bool,
     /// Nodes under `interpolate-size: allow-keywords`.
     keywords: HashSet<u32>,
+    /// The densest screen the document is on, `None` for 1.
+    device_scale: Option<f32>,
 }
 
+mod box_motion;
 mod custom;
+mod parts;
 mod script;
+mod spring;
+#[cfg(test)]
+mod spring_tests;
 pub use script::{
     script_keyframes, ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
 };
@@ -1435,6 +1573,11 @@ impl Animator {
             }
         }
         self.reduce_motion = reduce_motion;
+    }
+
+    /// Device pixels per CSS pixel: a spring has settled when what is left cannot be seen.
+    pub fn set_device_scale(&mut self, scale: f32) {
+        self.device_scale = Some(scale);
     }
 
     /// The node's inherited `interpolate-size`: whether `auto` sizes interpolate with lengths.
@@ -1488,12 +1631,13 @@ impl Animator {
 
         self.transition_variables(node, old, new, now);
         for spec in new.transitions.iter() {
-            if let TransitionProperty::Other(name) = &spec.property {
-                if name.starts_with("--") {
-                    continue;
-                }
-                self.warn_once(format!("transition of {name} not animatable yet"));
-            }
+            let name = match &spec.property {
+                TransitionProperty::Other(name) if name.starts_with("--") => continue,
+                TransitionProperty::Other(name) => name,
+                inset if inset.is_inset() && new.extras.anchor.is_none() => inset.name(),
+                _ => continue,
+            };
+            self.warn_once(format!("transition of {name} not animatable yet"));
         }
 
         if new.transitions.is_empty() {
@@ -1542,7 +1686,11 @@ impl Animator {
         };
         let mut tracks = self.nodes.remove(&node).unwrap_or_default();
         tracks.retain_mut(|t| {
-            if properties.contains(&t.property) {
+            if properties.contains(&t.property)
+                || (t.property.is_inset()
+                    && spec_for(&new.transitions, &t.property).is_some()
+                    && new.base.position == Some(gpui::Position::Absolute))
+            {
                 return true;
             }
             t.cancel(node, now, &mut self.events);
@@ -1553,22 +1701,88 @@ impl Animator {
             let Some(spec) = spec_for(&new.transitions, property) else {
                 continue;
             };
-            let from_slot = match tracks.iter().find(|t| t.property == *property) {
+            let track = tracks.iter().find(|t| t.property == *property);
+            let from_slot = match track {
                 Some(track) => Slot::Value(track.value(now)),
                 None => from(property),
+            };
+            let velocity = match (track, spec.easing) {
+                (Some(track), Easing::Spring(_)) => track.velocity(now),
+                _ => Vec::new(),
             };
             let to_slot = match self.states.get(&node) {
                 Some(hold) => hold.slot(&target, property, new.color, &new.extras),
                 None => slot_inherited(&target, property, new.color, &new.extras),
             };
 
-            let endpoints = self.endpoints(node, from_slot, to_slot, property);
-            self.retarget(node, now, &mut tracks, property, spec, endpoints);
+            if [&from_slot, &to_slot].contains(&&Slot::Opaque(Opaque::Anchor)) {
+                continue;
+            }
+            let shown = match &from_slot {
+                Slot::Value(value) if !velocity.is_empty() => Some(value.clone()),
+                _ => None,
+            };
+            let endpoints = match (&shown, &to_slot) {
+                // Passing its target at speed: a spring still has to turn around.
+                (Some(value), Slot::Value(to)) if value == to => {
+                    Endpoints::Pair(value.clone(), to.clone())
+                }
+                _ => self.endpoints(node, from_slot, to_slot, property),
+            };
+            let velocity = match (&shown, &endpoints) {
+                (Some(value), Endpoints::Pair(from, _)) => parts::convert(velocity, value, from),
+                _ => Vec::new(),
+            };
+            self.retarget(node, now, &mut tracks, property, spec, endpoints, velocity);
         }
 
         if !tracks.is_empty() {
             self.nodes.insert(node, tracks);
         }
+    }
+
+    pub fn transitions(&self, node: u32, property: &TransitionProperty) -> bool {
+        self.nodes
+            .get(&node)
+            .is_some_and(|tracks| tracks.iter().any(|t| t.property == *property))
+    }
+
+    /// Takes a length that read an anchor, before or now, from `from` px to `to` px through the
+    /// transition `cs` gives the property. True when one runs.
+    pub fn anchor_length(
+        &mut self,
+        node: u32,
+        cs: &ComputedStates,
+        property: &TransitionProperty,
+        (from, to): (f32, f32),
+        now: Instant,
+    ) -> bool {
+        let mut tracks = self.nodes.remove(&node).unwrap_or_default();
+        let running = tracks.iter().position(|t| t.property == *property);
+        match spec_for(&cs.transitions, property).filter(|_| !self.reduce_motion) {
+            Some(spec) => {
+                let track = running.map(|i| &tracks[i]);
+                let from = track.map_or(Animatable::Pixels(gpui::px(from)), |t| t.value(now));
+                let velocity = match (track, spec.easing) {
+                    (Some(track), Easing::Spring(_)) => track.velocity(now),
+                    _ => Vec::new(),
+                };
+                let to = Animatable::Pixels(gpui::px(to));
+                let velocity = parts::convert(velocity, &from, &from);
+                let endpoints = Endpoints::Pair(from, to);
+                self.retarget(node, now, &mut tracks, property, spec, endpoints, velocity);
+            }
+            None => {
+                if let Some(i) = running {
+                    tracks.remove(i).cancel(node, now, &mut self.events);
+                }
+            }
+        }
+        let runs = tracks.iter().any(|t| t.property == *property);
+        if !tracks.is_empty() {
+            self.nodes.insert(node, tracks);
+        }
+        runs
     }
 
     fn retarget(
@@ -1579,6 +1793,7 @@ impl Animator {
         property: &TransitionProperty,
         spec: &TransitionSpec,
         endpoints: Endpoints,
+        velocity: Vec<f32>,
     ) {
         if let Some(i) = tracks.iter().position(|t| t.property == *property) {
             if matches!(&endpoints, Endpoints::Pair(_, to) if &tracks[i].to == to) {
@@ -1587,14 +1802,15 @@ impl Animator {
             tracks.remove(i).cancel(node, now, &mut self.events);
         }
         if let Endpoints::Pair(from, to) = endpoints {
-            if from != to && !spec.is_instant() {
-                let mut clock = TransitionClock {
-                    start: now,
-                    delay: spec.delay,
-                    duration: spec.duration,
-                    easing: spec.easing,
-                    started: false,
-                };
+            if (from != to || !velocity.is_empty()) && !spec.is_instant() {
+                let mut clock = TransitionClock::new(
+                    spec,
+                    now,
+                    &from,
+                    &to,
+                    velocity,
+                    self.device_scale.unwrap_or(1.0),
+                );
                 self.events.push(clock.event(
                     node,
                     property.name(),
@@ -1716,10 +1932,12 @@ impl Animator {
         if let Some(target) = target {
             for p in &covered(&computed.transitions) {
                 let to = slot_of(target, p);
-                if *p == TransitionProperty::TextShadow
-                    && target.text.text_shadow.is_some()
-                    && target.text.color != base.text.color
-                {
+                let shadowed = match p {
+                    TransitionProperty::TextShadow => target.text.text_shadow.is_some(),
+                    TransitionProperty::Filter => target.vn_filter.is_some(),
+                    _ => false,
+                };
+                if shadowed && target.text.color != base.text.color {
                     color = target.text.color;
                 }
                 if matches!(
@@ -2204,25 +2422,47 @@ mod tests {
                 "transition: backdrop-filter 1s linear",
             )
         };
-        for (from, to, radius, saturation) in [
-            ("saturate(0)", "saturate(150%)", 0., 0.75),
+        for (from, to, half) in [
+            ("saturate(0)", "saturate(150%)", Some("saturate(0.75)")),
             (
                 "blur(4px) saturate(0)",
-                "saturate(1.5) blur(12px)",
-                8.,
-                0.75,
+                "blur(12px) saturate(1.5)",
+                Some("blur(8px) saturate(0.75)"),
             ),
-            ("blur(8px)", "saturate(0)", 4., 0.5),
-            ("saturate(2)", "none", 0., 1.5),
+            ("saturate(2)", "none", Some("saturate(1.5)")),
+            ("blur(8px)", "saturate(0)", None),
         ] {
             let mut animator = Animator::new();
             let start = t0();
             animator.on_computed(1, Some(&state(from)), &state(to), start);
-            let half = animator
+            let got = animator
                 .overlay_test(1, start + Duration::from_millis(500))
-                .unwrap();
-            assert_eq!(half.backdrop_blur, Some(px(radius)));
-            assert_eq!(half.backdrop_saturation, Some(saturation));
+                .and_then(|style| style.vn_backdrop_filter)
+                .map(|list| crate::filter_css(&list, gpui::black()));
+            assert_eq!(got.as_deref(), half, "{from} to {to}");
+        }
+    }
+
+    #[test]
+    fn a_filter_transitions_from_none_but_snaps_from_a_referenced_one() {
+        let computed = |filter: &str| {
+            let css = format!(".box {{ filter: {filter}; transition: filter 1s linear }}");
+            let node = crate::tests::box_node();
+            crate::Engine::compile(&css).compute(node, None, &crate::Env::default())
+        };
+        let to = computed("grayscale(1) brightness(2)");
+        for (from, half) in [
+            ("none", Some("grayscale(0.5) brightness(1.5)")),
+            ("url(#f)", None),
+        ] {
+            let mut animator = Animator::new();
+            let start = t0();
+            animator.on_computed(1, Some(&computed(from)), &to, start);
+            let got = animator
+                .overlay_test(1, start + Duration::from_millis(500))
+                .and_then(|style| style.vn_filter)
+                .map(|list| crate::filter_css(&list, gpui::black()));
+            assert_eq!(got.as_deref(), half, "from {from}");
         }
     }
 
@@ -2855,6 +3095,32 @@ mod tests {
         a.on_restyle(1, None, &cs, at(2000), &focus_fold, &focus_fold);
         a.on_state(1, &cs, None, at(2000));
         assert!(purple(mid(&a, 2500)));
+    }
+
+    #[test]
+    fn a_filter_shadow_in_the_current_color_has_the_one_of_its_state() {
+        use gpui::VnFilterFunction::DropShadow;
+        let style = |color, shadow| {
+            let mut r = StyleRefinement::default();
+            r.text.color = Some(color);
+            r.vn_filter = Some(vec![DropShadow(gpui::VnDropShadow {
+                color: shadow,
+                ..Default::default()
+            })]);
+            r
+        };
+        let css = "transition: filter 1s linear";
+        let mut cs = states(style(gpui::black(), Some(gpui::blue())), css);
+        cs.focus = Some(Rc::new(style(gpui::red(), None)));
+        let mut a = Animator::new();
+        a.on_state(1, &cs, focus_fold(&cs).as_ref(), t0());
+        let overlay = a.overlay(1, &cs.base, t0() + Duration::from_millis(500));
+        let filter = overlay.unwrap().vn_filter.unwrap();
+        let [DropShadow(shadow)] = filter[..] else {
+            panic!("{filter:?}");
+        };
+        let color = Rgba::from(shadow.color.unwrap());
+        assert!((color.r - 0.5).abs() < 1e-3 && (color.b - 0.5).abs() < 1e-3);
     }
 
     #[test]

@@ -19,7 +19,8 @@ import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 import { appSlot } from "./apps";
-import { mcpTools } from "./commands";
+import { mcpTools, num } from "./commands";
+import { follow, render, type Reply } from "./debug";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -75,7 +76,7 @@ function send(port: number, payload: string): Promise<string> {
 async function call(request: Record<string, unknown>) {
   const h = handshake();
   const line = await send(h.port, JSON.stringify({ token: h.token, ...request }));
-  return JSON.parse(line) as { ok?: boolean; data?: unknown; error?: string };
+  return JSON.parse(line) as Reply;
 }
 
 const TOOLS = mcpTools();
@@ -93,11 +94,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
   const args = (request.params.arguments ?? {}) as Record<string, unknown>;
   try {
-    const reply = await call(tool.build(args));
+    const wire = tool.build(args);
+    const debug = wire.cmd === "debug";
+    const reply = debug ? await follow(wire, call, num(args.timeoutMs) ?? 30_000) : await call(wire);
+    if (reply.pending) return { content: [{ type: "text", text: reply.error ?? "" }] };
     if (!reply.ok) {
       return { isError: true, content: [{ type: "text", text: reply.error ?? "unknown error" }] };
     }
-    return { content: [{ type: "text", text: JSON.stringify(reply.data, null, 2) }] };
+    return { content: [{ type: "text", text: debug ? render(reply.data) : JSON.stringify(reply.data, null, 2) }] };
   } catch (e) {
     return {
       isError: true,

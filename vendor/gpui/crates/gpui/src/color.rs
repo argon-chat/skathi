@@ -822,7 +822,7 @@ const VN_LIGHTNESS_OFF_ONE: f32 = 1.0 - f32::EPSILON / 2.0;
 
 /// vue-native fork: the most a channel above SDR white is kept at, sRGB-encoded: half-float's
 /// largest value, so a channel stays finite on every target.
-const VN_LIGHT_CEILING: f32 = 65504.0;
+pub(crate) const VN_LIGHT_CEILING: f32 = 65504.0;
 
 /// vue-native fork: light in units of SDR white, sRGB-encoded as the scene holds colours: the sRGB
 /// curve, extended past 1 (2.0 is 1.353). SDR white is exactly 1.0.

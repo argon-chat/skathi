@@ -109,20 +109,36 @@ defineProps<{ src: string; online: boolean }>();
 </script>
 
 <template>
-  <svg style="display: none">
-    <filter id="grayscale" color-interpolation-filters="sRGB">
-      <feColorMatrix type="matrix" values="0.2126 0.7152 0.0722 0 0 0.2126 0.7152 0.0722 0 0 0.2126 0.7152 0.0722 0 0 0 0 0 1 0" />
-    </filter>
-  </svg>
   <img :src="src" alt="" class="avatar" :class="{ offline: !online }" />
 </template>
 
 <style scoped>
+.avatar {
+  transition: filter 200ms;
+}
 .offline {
-  filter: url(#grayscale);
+  filter: grayscale(1) brightness(0.8);
 }
 </style>`,
-        note: "The app stylesheet can apply this matrix to the avatar. An SVG shape can also use `filter: grayscale(1)` in its own inline style.",
+        note: "The functions apply to everything the element paints: images, text, video and children.",
+      },
+      {
+        title: "Swap the red and blue of a preview",
+        lang: "vue",
+        code: `<template>
+  <svg style="display: none">
+    <filter id="swap" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0" />
+    </filter>
+  </svg>
+  <img src="./preview.png" alt="" class="preview" />
+</template>
+
+<style scoped>
+.preview {
+  filter: url(#swap);
+}
+</style>`,
       },
       {
         title: "Drop a shadow under an opaque floating panel",
@@ -137,9 +153,14 @@ defineProps<{ src: string; online: boolean }>();
     edgeCases: [
       "On a blurred box, the blur is drawn as the box's own shadow, so it replaces the element's `box-shadow`.",
       "`drop-shadow()` adds to `box-shadow`, so both draw. Without a color, it takes the element's `color`.",
+      "Functions apply in the order they are written, and a result above white is cut to white before the next one: on red, `brightness(2) grayscale(1)` gives a darker gray than `grayscale(1) brightness(2)`. While a window draws HDR, light above SDR white is scaled instead, up to the element's `dynamic-range-limit`.",
+      "`grayscale()` above `1` counts as `1`. `brightness(0)` is black and `brightness()` has no upper limit. A negative value drops the whole declaration, with an advisory.",
+      "Any value other than `none` makes a stacking context, and draws the element's text in grayscale antialiasing when it has a color function.",
+      "Transitions, keyframes and `el.animate()` interpolate two lists function by function when the shorter one names the same functions in the same order as the start of the longer one; `none` goes with any list. Other pairs, and `url()`, switch without interpolating. In keyframes, only the list next to a `url()` is drawn.",
+      "On an inline `<svg>`, `drop-shadow()` and the functions written before it change at once in a transition, and the ones after it interpolate.",
       "Only the first `blur()` and the first `drop-shadow()` apply; a second one is dropped with an advisory.",
       '`url(#id)` applies only when it is the only function in the list. The `<filter>` must hold one `feColorMatrix` with `type="matrix"`, 20 numbers and the `SourceGraphic` input; without `color-interpolation-filters="sRGB"`, the matrix runs in linear RGB, as in browsers.',
-      "`getComputedStyle(el).filter` reads `none` whatever you declare.",
+      "`getComputedStyle(el).filter` lists the functions that apply, in order.",
     ],
   },
   "backdrop-filter": {
@@ -174,11 +195,12 @@ defineProps<{ src: string; online: boolean }>();
     ],
     edgeCases: [
       "`saturate(0)` gives greyscale. `saturate(1)` preserves the original colors. `saturate(1.4)` and `saturate(140%)` both increase saturation by 40%.",
-      "Use `saturate()` alone for a sharp backdrop. In either order with `blur()`, saturation applies to the blurred pixels.",
-      "Transitions and keyframes interpolate both values. An omitted `saturate()` starts or ends at `1`, and an omitted `blur()` at `0px`.",
+      "Functions apply in the order they are written. `brightness(2) blur(8px)` cuts to white before it blurs, so small highlights spread less than with `blur(8px) brightness(2)`.",
+      "Use the color functions without `blur()` for a sharp backdrop.",
+      "Transitions, keyframes and `el.animate()` interpolate two lists function by function when the shorter one names the same functions in the same order as the start of the longer one; `none` goes with any list. Other pairs switch without interpolating.",
       "The filtered area follows the element's `border-radius` and position under a `transform`.",
       "Only the first `blur()` applies. A second blur or an unsupported function produces an advisory.",
-      "`getComputedStyle()` lists blur in pixels followed by saturation as a number. It omits unchanged components and returns `none` when both are neutral.",
+      "`getComputedStyle()` lists the functions that apply, in order, with blur in pixels and the others as numbers.",
     ],
   },
   isolation: {

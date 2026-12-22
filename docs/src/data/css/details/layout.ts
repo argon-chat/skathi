@@ -3,17 +3,20 @@ import type { Details } from "../../details";
 const advisory =
   "A declaration prints an advisory in `sk dev` and changes nothing, and `CSS.supports()` answers `false` for it.";
 
-const anchorWorkaround = {
-  title: "Instead: place a tooltip under its button from script",
-  lang: "ts" as const,
-  code: `function placeTooltip(button: HTMLElement, tooltip: HTMLElement) {
-  const box = button.getBoundingClientRect();
-  tooltip.style.position = "fixed";
-  tooltip.style.left = box.left + box.width / 2 + "px";
-  tooltip.style.top = box.bottom + 8 + "px";
-  tooltip.style.transform = "translateX(-50%)";
+const anchoredMenu = {
+  title: "Open a menu under its button",
+  lang: "css" as const,
+  code: `.trigger {
+  anchor-name: --trigger;
+}
+.menu {
+  position: fixed;
+  position-anchor: --trigger;
+  position-area: bottom span-right;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  min-width: anchor-size(width);
 }`,
-  note: "Call it again from a `ResizeObserver` or a `scroll` listener when the button can move.",
+  note: "[Menus and tooltips with CSS anchors](/guides/anchor-positioning/) builds on this one.",
 };
 
 export const details: Details = {
@@ -1002,7 +1005,103 @@ defineProps<{ message: string }>();
   "border-collapse": { edgeCases: [advisory] },
   "border-spacing": { edgeCases: [advisory] },
   "table-layout": { edgeCases: [advisory] },
-  "anchor-name": { examples: [anchorWorkaround], edgeCases: [advisory] },
-  "position-anchor": { examples: [anchorWorkaround], edgeCases: [advisory] },
-  "function-anchor": { examples: [anchorWorkaround] },
+  "anchor-name": {
+    examples: [anchoredMenu],
+    edgeCases: [
+      "An element with `display: none` is no anchor. A box that looks for it is placed by its other properties.",
+      "An `absolute` or `fixed` anchor must come before the box in the document, and a box's own containing block is never its anchor.",
+    ],
+  },
+  "anchor-scope": {
+    examples: [
+      {
+        title: "Give every row its own menu anchor",
+        lang: "css",
+        code: `.row {
+  anchor-scope: --row-actions;
+}
+.row .actions {
+  anchor-name: --row-actions;
+}
+.row .menu {
+  position: fixed;
+  position-anchor: --row-actions;
+  position-area: bottom span-left;
+}`,
+      },
+    ],
+  },
+  "position-anchor": { examples: [anchoredMenu] },
+  "position-area": {
+    examples: [
+      anchoredMenu,
+      {
+        title: "Pin a badge to a corner of its avatar",
+        lang: "css",
+        code: `.avatar::after {
+  content: "3";
+  position: absolute;
+  position-area: top right;
+  margin: 0 0 -8px -8px;
+}`,
+        note: "A `::before` or `::after` is anchored to its element without a name.",
+      },
+    ],
+  },
+  "position-try-fallbacks": { examples: [anchoredMenu] },
+  "position-try-order": {
+    examples: [
+      {
+        title: "Open a long list on the side with more room",
+        lang: "css",
+        code: `.listbox {
+  position: fixed;
+  position-anchor: --field;
+  position-area: bottom;
+  position-try: most-height flip-block;
+  max-height: 100%;
+  overflow-y: auto;
+}`,
+      },
+    ],
+  },
+  "position-visibility": {
+    examples: [
+      {
+        title: "Keep a popover open while its anchor is scrolled away",
+        lang: "css",
+        code: `.pinned-note {
+  position: fixed;
+  position-anchor: --row;
+  position-area: right;
+  position-visibility: always;
+}`,
+      },
+    ],
+  },
+  "function-anchor": {
+    examples: [
+      {
+        title: "Slide an underline to the selected tab",
+        lang: "css",
+        code: `.tab[aria-selected="true"] {
+  anchor-name: --selected;
+}
+.underline {
+  position: absolute;
+  top: anchor(--selected bottom);
+  left: anchor(--selected left);
+  width: anchor-size(--selected width);
+  height: 2px;
+  transition:
+    left 160ms ease,
+    width 160ms ease;
+}`,
+      },
+    ],
+    edgeCases: [
+      "A side in the other axis, such as `top: anchor(left)`, is treated as having no anchor: the fallback applies.",
+      "`getComputedStyle()` returns the used length in px.",
+    ],
+  },
 };

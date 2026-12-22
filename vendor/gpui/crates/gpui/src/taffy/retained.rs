@@ -487,6 +487,18 @@ pub(super) fn settle(engine: &mut TaffyLayoutEngine, window: &mut Window, cx: &m
     engine.retention.measured = measured;
 }
 
+/// The requested style of a node about to be laid out with another one.
+pub(super) fn replace_style(engine: &mut TaffyLayoutEngine, id: LayoutId) -> taffy::style::Style {
+    let requested = engine
+        .retention
+        .unstretched
+        .get(&id)
+        .unwrap_or_else(|| engine.taffy.style(id.into()).expect(EXPECT_MESSAGE))
+        .clone();
+    engine.retention.unstretched.insert(id, requested.clone());
+    requested
+}
+
 pub(super) fn stretch(
     engine: &mut TaffyLayoutEngine,
     id: LayoutId,

@@ -162,15 +162,26 @@ fn scale(s: &mut StyleRefinement, z: f32) {
         o.width *= z;
         o.offset *= z;
     }
-    for v in [
-        &mut s.text.letter_spacing,
-        &mut s.text.word_spacing,
-        &mut s.backdrop_blur,
-    ]
-    .into_iter()
-    .flatten()
+    for v in [&mut s.text.letter_spacing, &mut s.text.word_spacing]
+        .into_iter()
+        .flatten()
     {
         *v *= z;
+    }
+    for function in [&mut s.vn_filter, &mut s.vn_backdrop_filter]
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        match function {
+            gpui::VnFilterFunction::Blur(radius) => *radius *= z,
+            gpui::VnFilterFunction::DropShadow(shadow) => {
+                shadow.offset.x *= z;
+                shadow.offset.y *= z;
+                shadow.blur *= z;
+            }
+            _ => {}
+        }
     }
     if let Some(line) = &mut s.text.underline {
         line.thickness *= z;

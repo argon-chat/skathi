@@ -67,8 +67,12 @@ sockets = ["dep:sk-net"]
 
 # Compiles out the devtools protocol listener, the embedded inspector and the F12 key, which every
 # build includes otherwise (an app can also disable them at runtime). For a build that must prove
-# no `eval` transport was compiled in: `cargo build -p sk-app --features prod,no-devtools`.
+# no `eval` transport was compiled in:
+# `cargo build -p sk-app --no-default-features --features full,prod,no-devtools`.
 no-devtools = []
+# The JavaScript debugger of the devtools (`debug`), on Windows and macOS. In the default features and
+# not in `full`, so that a host without devtools can leave it out.
+debugger = ["dep:redjs"]
 
 # Accepted no-op, so command lines written against `--features prod,devtools` keep working.
 # `build.rs` fails the build if it is combined with `no-devtools`.
@@ -76,7 +80,9 @@ devtools = []
 
 # Web Audio (`AudioContext` & co) via sk-runtime. `--no-default-features` builds a host with no
 # audio, about 40 fewer crates.
-default = [
+default = ["full", "debugger"]
+# Every part of the host an app can use.
+full = [
     "audio", "spatial-audio", "storages", "clipboard", "indexeddb", "sqlite", "webgpu", "types", "lottie", "video",
     "hotkeys", "gamepad", "webview", "ffi", "process", "fs", "serial", "hid", "usb", "sockets", "tray", "notifications", "dialogs",
     "share", "webauthn", "media-session", "capture", "network", "badge", "power", "accessibility", "xdg-portal",
@@ -254,6 +260,10 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
 
 [build-dependencies]
 embed-resource = "=3.0.12"
+
+# `debugger`: the platforms whose window can be paused.
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+redjs = { path = "../../vendor/redjs/redjs", version = "0.14.0", default-features = false, features = ["debugger"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit"] }

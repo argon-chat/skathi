@@ -3,8 +3,9 @@
 //
 //   dist/vendor.js           IIFE: src/runtime.ts (src/dom.ts for an app without vue) + src/loader.ts.
 //   dist/modules/<enc>.js    registration for one ES module; <enc> is the id with "/" -> "__".
+//   dist/modules/<enc>.js.<hash>.map   the source map of one version of an app module, named in its body.
 //   dist/manifest.json       { rev, vendorRev, entry, appRoot, modules, deps }
-//   dist/changes.json        { rev, vendorRev, changed: [{ id, kind }] }
+//   dist/changes.json        { rev, vendorRev, changed: [{ id, kind }], history: [{ id, kind, rev }] }
 //
 // Module ids are workspace-relative POSIX paths. Change kind: script or <style> scoped/module/lang
 // shape changed -> "reload"; template -> "rerender" (state survives); <style> text only ->
@@ -19,17 +20,7 @@
 import type { BindingMetadata, SFCBlock, SFCDescriptor } from "vue/compiler-sfc";
 import { createRequire } from "module";
 import { basename, resolve, dirname, isAbsolute, join, relative, sep } from "path";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-  rmSync,
-} from "fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, rmSync } from "fs";
 
 import { installedV4, Tailwind4, needsV4 } from "./tailwind4";
 import { TW_ID, declaresUtilities, findConfig, generate as generateTailwind, needsTailwindPass } from "./tailwind";
@@ -76,7 +67,17 @@ import { FrameworkWarnings } from "./check/frameworks";
 import { diagnosticLine } from "./check/finding";
 import { SVELTE_SOURCE, compileSvelte } from "./svelte";
 import { packageMaps, packageSubpath } from "./package-maps";
-import { alignment, composeBundleMap, mapperOf, type Edit, type Mapper, type RawSourceMap } from "./sourcemap";
+import {
+  alignment,
+  applyEdits,
+  composeBundleMap,
+  decodeMappings,
+  encodeMappings,
+  mapperOf,
+  type Edit,
+  type Mapper,
+  type RawSourceMap,
+} from "./sourcemap";
 import {
   assetSettings,
   viteConfigFile,
@@ -89,7 +90,10 @@ import { collectAssets } from "./cli/assets";
 import { currentPlatform } from "./cli/platform";
 import { runtimeStamp } from "./cli/protocol";
 import { protectHapticPatterns } from "./haptic-patterns";
+import { writeAtomic } from "./atomic";
 import { SHADERS_DIR, shaderBackends, shaderImports } from "./effects/gpu-shader";
+import { type FileWatch, POLLS, watchFiles } from "./effects/watch";
+import { STARTUP_BUILT, STARTUP_FAILED, STARTUP_NO_COMPILER } from "./cli/dev-messages";
 
 const C = paint(colorEnabled(process.stdout));
 const styled = (rest: (text: string) => string) => (text: string) => {
@@ -408,12 +412,6 @@ const DEFINES: Record<string, string> = {
 const MODULE_DEFINES: Record<string, string> = { ...DEFINES };
 for (const key of ["import.meta", "import.meta.hot", "import.meta.url"]) delete MODULE_DEFINES[key];
 
-function writeAtomic(path: string, text: string) {
-  const tmp = path + ".tmp";
-  writeFileSync(tmp, text);
-  renameSync(tmp, path);
-}
-
 function ensureDirs() {
   mkdirSync(MODULES_DIR, { recursive: true });
 }
@@ -503,6 +501,8 @@ async function viteCss(text: string, from: string, label: string): Promise<strin
 
 /** How the text of the module being built that Bun was given maps back to its file, for the files a plugin compiled. */
 const MODULE_MAPS = new Map<string, Mapper>();
+/** The files of `MODULE_MAPS` as they were read. */
+const MODULE_TEXTS = new Map<string, string>();
 
 /** `MODULE_MAPS` of a file whose compiled text was rewritten once more. */
 function rewritten(file: string, before: string, after: string) {
@@ -616,6 +616,7 @@ async function compileVue(
   }
   if (captureCss) capturedCss = cssChunks.length ? pruneVendorPrefixes(cssChunks.join("\n")) : null;
 
+  MODULE_TEXTS.set(resolve(absPath), source);
   MODULE_MAPS.set(resolve(absPath), (line, column) => {
     const part = maps.findLast((m) => m.line <= line);
     return part ? part.lookup(line - part.line, column) : null;
@@ -650,12 +651,27 @@ const vuePlugin = {
 // importer-relative path.
 
 const SHAPE_NOTES = new Map<string, number>();
-let inlinedNow: Set<string> | null = null;
-const noteInlined = (abs: string) => void inlinedNow?.add(abs);
+/** Files a build read, each as it was before it was read: one that changed since makes the build stale. */
+type Inputs = Map<string, string>;
+let inlinedNow: Inputs | null = null;
 /** The files of the workers the module being built starts: an edit to one restarts the app, as Vite reloads it. */
-let workerInputsNow: Set<string> | null = null;
+let workerInputsNow: Inputs | null = null;
+
+/** A file's identity on disk, "" without one: an editor that saves by replacing the file changes it too. */
+const stateOf = (abs: string): string => {
+  try {
+    const s = statSync(abs);
+    return `${s.mtimeMs}:${s.size}:${s.ino}`;
+  } catch {
+    return "";
+  }
+};
+const noteInput = (inputs: Inputs | null, abs: string) => {
+  if (inputs && !inputs.has(abs)) inputs.set(abs, stateOf(abs));
+};
+const noteInlined = (abs: string) => noteInput(inlinedNow, abs);
 const noteScriptInput = (abs: string, kind: ScriptKind) =>
-  void (kind === "worklet" ? inlinedNow : workerInputsNow)?.add(abs);
+  noteInput(kind === "worklet" ? inlinedNow : workerInputsNow, abs);
 
 const DEV_ASSET_FILES = new Map<string, string>();
 let viteFiles = new Map<string, string>();
@@ -704,24 +720,30 @@ const DEV_SCRIPTS = {
   define: DEFINES,
   pending: new Map<string, { file: string; kind: ScriptKind }>(),
 };
-/** The folders of the app's `.slang` imports; a watch covers those outside the source root. */
-const SHADER_DIRS = new Set<string>();
-let watchShaderDir: ((dir: string) => void) | null = null;
-/** The `.slang` files the npm module being built compiles. */
-let npmShadersNow: Set<string> | null = null;
+/** Every file the app's shaders are made of, which may lie outside the source root. */
+let shaderWatch: FileWatch | null = null;
+/** The files of the shaders the npm module being built compiles. */
+let npmShadersNow: Inputs | null = null;
+/** This build found no compiler for a shader the app imports. */
+let compilerMissing = false;
+/** The files written for each shader and each worker or worklet, which the running app loads by path. */
+const loadedFiles = new Map<string, string[]>();
+const DEV_BLOBS = shaderBackends([]);
 const DEV_SHADERS = shaderImports({
   appRoot: SK_CONFIG_DIR,
   outDir: join(DIST, SHADERS_DIR),
-  ...shaderBackends([]),
+  ...DEV_BLOBS,
+  // DXC takes seconds over what Direct3D 12 runs, and the host has it do so at every start without blobs.
+  background: WATCH && process.platform === "win32" && !DEV_BLOBS.asked ? ["dxil"] : [],
   advisory: devAdvise,
   depends: (abs: string) => {
     noteInlined(abs);
-    npmShadersNow?.add(abs);
-    const dir = dirname(abs);
-    if (SHADER_DIRS.has(dir)) return;
-    SHADER_DIRS.add(dir);
-    watchShaderDir?.(dir);
+    noteInput(npmShadersNow, abs);
+    shaderWatch?.add(abs);
   },
+  built: ({ key }, { wgsl, json, blobs }) =>
+    loadedFiles.set(`shader ${key}`, [wgsl, json, ...blobs.map((b) => b.path)]),
+  noCompiler: () => (compilerMissing = true),
 });
 const shapesOptions = (dev: boolean) => ({
   conditions: SVELTE_CONDITIONS,
@@ -742,6 +764,7 @@ const DEV_SHAPES = {
   sourceLoaded: (file: string, source: string, transformed: string) => {
     if (source === transformed) return;
     const back = alignment(source, transformed);
+    MODULE_TEXTS.set(resolve(file), source);
     MODULE_MAPS.set(resolve(file), (line, column) => {
       const at = back(line, column);
       return at && { source: resolve(file), ...at };
@@ -770,7 +793,9 @@ const appModulePlugin = {
     });
     build.onLoad({ filter: SVELTE_SOURCE }, async (args: Bun.OnLoadArgs) => {
       const id = toId(args.path);
-      const out = await compileSvelte(APP_ROOT, args.path, await Bun.file(args.path).text(), {
+      const source = await Bun.file(args.path).text();
+      MODULE_TEXTS.set(resolve(args.path), source);
+      const out = await compileSvelte(APP_ROOT, args.path, source, {
         dev: true,
         ...(TW4 && { style: (text: string) => viteCss(text, args.path, id) }),
         native: NATIVE_SVELTE,
@@ -861,6 +886,8 @@ const moduleBare = new Map<string, string[]>(); // app module id -> npm module i
 
 const cssModules = new Map<string, string>();
 const cssEmitted = new Map<string, string>();
+/** The sheets as of the last revision published. */
+let cssPublished = new Map<string, string>();
 
 function cssImportsOf(absPath: string, specs: string[], cssSpecs: Set<string>): string[] {
   const dir = dirname(absPath);
@@ -895,16 +922,16 @@ function cssImportsOf(absPath: string, specs: string[], cssSpecs: Set<string>): 
 const cssIds = () => Array.from(cssModules.keys());
 
 /**
- * Writes one CSS-only module script; true when the sheet moved. With a Tailwind config the sheet
+ * Writes one CSS-only module script when the sheet moved. With a Tailwind config the sheet
  * goes through Tailwind with itself as the entry, otherwise it is emitted byte-for-byte.
  */
-async function buildCssModule(id: string): Promise<boolean> {
+async function buildCssModule(id: string): Promise<void> {
   const abs = cssModules.get(id)!;
   let css = await viteCss(readFileSync(abs, "utf-8"), abs, id);
   say(`${stamp()} css ${id}: ${(css.length / 1024).toFixed(1)} KB`);
   css = pruneVendorPrefixes(css);
   moduleDeps.set(id, []);
-  if (cssEmitted.get(id) === css) return false;
+  if (cssEmitted.get(id) === css) return;
   cssEmitted.set(id, css);
   writeAtomic(
     join(MODULES_DIR, encId(id)),
@@ -917,15 +944,11 @@ async function buildCssModule(id: string): Promise<boolean> {
       defineModule(id, ""),
     ].join("\n"),
   );
-  return true;
 }
 
-async function syncCssModules(): Promise<string[]> {
-  const changed: string[] = [];
-  for (const id of cssIds()) {
-    if (await buildCssModule(id)) changed.push(id);
-  }
-  return changed;
+async function syncCssModules() {
+  for (const id of cssIds()) await buildCssModule(id);
+  for (const [id, css] of cssEmitted) if (cssPublished.get(id) !== css) markChanged(id, "css-only");
 }
 
 const appOwnsUtilities = () =>
@@ -934,19 +957,11 @@ const appOwnsUtilities = () =>
     return !!abs && declaresUtilities(readFileSync(abs, "utf-8"));
   });
 
-const moduleInlined = new Map<string, Map<string, number>>();
-const moduleWorkerInputs = new Map<string, Map<string, number>>();
+const moduleInlined = new Map<string, Inputs>();
+const moduleWorkerInputs = new Map<string, Inputs>();
 
-const mtimeOf = (abs: string) => {
-  try {
-    return statSync(abs).mtimeMs;
-  } catch {
-    return -1;
-  }
-};
-
-const moved = (files: Map<string, Map<string, number>>, abs: string): boolean => {
-  for (const [file, mtime] of files.get(abs) ?? []) if (mtimeOf(file) !== mtime) return true;
+const moved = (files: Map<string, Inputs>, key: string): boolean => {
+  for (const [file, state] of files.get(key) ?? []) if (stateOf(file) !== state) return true;
   return false;
 };
 const inlinedMoved = (abs: string) => moved(moduleInlined, abs);
@@ -954,6 +969,14 @@ const workerInputsMoved = (abs: string) => moved(moduleWorkerInputs, abs);
 
 /** Lines the dev loader puts before a module's body (`prepare` in packages/runtime/src/loader.ts). */
 const LOADER_LINES = 3;
+
+/** `body` with its dynamic imports as the dev loader calls them (`prepare` there), for the columns after them. */
+function dynamicImports(id: string, body: string, refs: ReturnType<typeof moduleReferences>): Edit[] {
+  let local = "__skBinding";
+  while (body.includes(local)) local += "_";
+  const text = `((specifier) => ${local}.importFrom(${J(id)}, specifier))`;
+  return refs.filter((ref) => ref.dynamic).map(({ start, end }) => ({ start, end, text }));
+}
 
 /** The map of one module as the loader evaluates it; its sources are absolute paths, which the devtools open. */
 function moduleMap(id: string, map: RawSourceMap, code: string, steps: Edit[][], output: string): string {
@@ -967,23 +990,57 @@ function moduleMap(id: string, map: RawSourceMap, code: string, steps: Edit[][],
     sourcePath: (source) => (existsSync(resolve(source)) ? resolve(source) : null),
     modules: MODULE_MAPS,
     sourceName: (path) => path.split(sep).join("/"),
-    readSource: () => null,
+    readSource: (path) => MODULE_TEXTS.get(path) ?? null,
   });
+  // Bun maps the indentation of a line to the end of the token before it, which would place code of the compiler there.
+  const lines = output.split("\n");
+  const tokens = decodeMappings(composed.mappings).map((segments, line) =>
+    segments.filter(([column]) => /\S/.test(lines[line]?.[column] ?? "")),
+  );
   return J({
     version: 3,
     file: composed.file,
     sources: composed.sources,
+    sourcesContent: composed.sourcesContent,
     names: [],
-    mappings: ";".repeat(LOADER_LINES) + composed.mappings,
+    mappings: ";".repeat(LOADER_LINES) + encodeMappings(tokens),
   });
 }
+
+/** How many versions of a module keep their map: code of an old one can run, or be paused, for long. */
+const KEPT_MAPS = 50;
+const moduleMapFiles = new Map<string, string[]>();
+
+/** Names the map in the module, where the debugger finds the one of the version it stopped in. */
+function writeModuleMap(id: string, body: string, map: string): string {
+  const name = `${encId(id)}.${Bun.hash(body).toString(16)}.map`;
+  writeAtomic(join(MODULES_DIR, name), map);
+  const kept = [...(moduleMapFiles.get(id) ?? []).filter((file) => file !== name), name];
+  for (const old of kept.splice(0, kept.length - KEPT_MAPS)) rmSync(join(MODULES_DIR, old), { force: true });
+  moduleMapFiles.set(id, kept);
+  return `${body}\n//# sourceMappingURL=${name}`;
+}
+
+/** Removes the maps of earlier runs. */
+function pruneModuleMaps() {
+  const day = Date.now() - 24 * 60 * 60 * 1000;
+  for (const name of readdirSync(MODULES_DIR)) {
+    const path = join(MODULES_DIR, name);
+    if (name.endsWith(".map") && statSync(path).mtimeMs < day) rmSync(path, { force: true });
+  }
+}
+
+const noteScripts = (built: { key: string; path: string }[]) => {
+  for (const { key, path } of built) loadedFiles.set(`script ${key}`, [path]);
+};
 
 async function buildModule(absPath: string, ids: Set<string>) {
   const id = toId(absPath);
   capturedCss = null;
   MODULE_MAPS.clear();
-  const inlined = (inlinedNow = new Set());
-  const workerInputs = (workerInputsNow = new Set());
+  MODULE_TEXTS.clear();
+  const inlined: Inputs = (inlinedNow = new Map());
+  const workerInputs: Inputs = (workerInputsNow = new Map());
   let result: Awaited<ReturnType<typeof Bun.build>>;
   try {
     result = await Bun.build({
@@ -996,7 +1053,7 @@ async function buildModule(absPath: string, ids: Set<string>) {
       plugins: [devShapesPlugin, devImports, appModulePlugin],
       define: MODULE_DEFINES,
     });
-    if (result.success) await bundleScripts(DEV_SHAPES, noteScriptInput);
+    if (result.success) noteScripts(await bundleScripts(DEV_SHAPES, noteScriptInput));
   } finally {
     inlinedNow = null;
     workerInputsNow = null;
@@ -1008,12 +1065,12 @@ async function buildModule(absPath: string, ids: Set<string>) {
     throw new Error(`module build failed: ${id}`);
   }
   checkAppModules(result.metafile!.inputs);
-  moduleInlined.set(absPath, new Map(Array.from(inlined, (f) => [f, mtimeOf(f)])));
-  moduleWorkerInputs.set(absPath, new Map(Array.from(workerInputs, (f) => [f, mtimeOf(f)])));
+  moduleInlined.set(absPath, inlined);
+  moduleWorkerInputs.set(absPath, workerInputs);
   const tagged: Edit[] = [];
   // Without Bun's debug ID, which moves with the source and would make an unchanged module look new.
   const code = (await result.outputs[0]!.text()).replace(/\n\/\/# debugId=\w+\s*$/, "");
-  const body = tagModuleNamespaces(code, tagged).code;
+  let body = tagModuleNamespaces(code, tagged).code;
   const refs = moduleReferences(body);
   const specs = refs.map((ref) => ref.spec).filter(Boolean);
   if (!APP_VUE && specs.includes("vue")) throw new Error(id + ": " + VUE_MISSING);
@@ -1033,15 +1090,16 @@ async function buildModule(absPath: string, ids: Set<string>) {
   moduleDeps.set(id, deps);
   moduleBare.set(id, bareOf(specs, cssSpecs));
 
+  const map = result.outputs.find((o) => o.kind === "sourcemap");
+  if (map) {
+    const raw = JSON.parse(await map.text()) as RawSourceMap;
+    const imports = dynamicImports(id, body, refs);
+    body = writeModuleMap(id, body, moduleMap(id, raw, code, [tagged, imports], applyEdits(body, imports)));
+  }
   const out: string[] = [`// Skathi module: ${id}`];
   if (capturedCss !== null) out.push(`__SK__.setCss(${J(id)}, ${J(capturedCss)});`);
   out.push(`__SK__.setDeps && __SK__.setDeps(${J(id)}, ${J(deps)});`);
   out.push(defineModule(id, body, refs));
-  const map = result.outputs.find((o) => o.kind === "sourcemap");
-  if (map) {
-    const raw = JSON.parse(await map.text()) as RawSourceMap;
-    writeAtomic(join(MODULES_DIR, encId(id) + ".map"), moduleMap(id, raw, code, [tagged], body));
-  }
   writeAtomic(join(MODULES_DIR, encId(id)), out.join("\n"));
 }
 
@@ -1060,17 +1118,18 @@ const npmBare = new Map<string, string[]>();
 const npmGroups = new Map<string, string[]>();
 /** npm id -> the group module it was last built as a member of, "" when built alone. */
 const npmShape = new Map<string, string>();
-/** npm id -> the `.slang` files its build compiled, by mtime: an edit to one builds the module again. */
-const npmShaders = new Map<string, Map<string, number>>();
+/** npm id -> the files of the shaders its build compiled: an edit to one builds the module again. */
+const npmShaders = new Map<string, Inputs>();
+/** npm id -> the files of the shaders its workers import. */
+const npmWorkerShaders = new Map<string, Inputs>();
 
 /** Runs an npm module build and records the shaders it compiled against the modules `ids` says it built. */
 async function withNpmShaders<T>(build: () => Promise<T>, ids: (result: T) => readonly string[]): Promise<T> {
-  const shaders = (npmShadersNow = new Set());
+  const shaders: Inputs = (npmShadersNow = new Map());
   try {
     const result = await build();
-    const seen = new Map(Array.from(shaders, (f) => [f, mtimeOf(f)] as const));
     for (const id of ids(result)) {
-      if (seen.size) npmShaders.set(id, seen);
+      if (shaders.size) npmShaders.set(id, shaders);
       else npmShaders.delete(id);
     }
     return result;
@@ -1420,12 +1479,19 @@ async function syncNpmModules(): Promise<{ added: string[]; regrouped: string[] 
         say(`${stamp()} npm ${id}: ${((npmBuilt.get(id) ?? 0) / 1024) | 0} KB in ${Date.now() - t0} ms`);
       }
     }
-    await bundleScripts(DEV_SHAPES);
+    const shaders: Inputs = (npmShadersNow = new Map());
+    noteScripts(await bundleScripts(DEV_SHAPES));
+    for (const id of owners) {
+      if (shaders.size) npmWorkerShaders.set(id, shaders);
+      else npmWorkerShaders.delete(id);
+    }
   } catch (e) {
     DEV_SCRIPTS.pending.clear();
     for (const id of owners) npmBuilt.delete(id);
     for (const id of regrouped) markChanged(id, "restart");
     throw e;
+  } finally {
+    npmShadersNow = null;
   }
 
   const wanted = wantedNpm();
@@ -1434,6 +1500,8 @@ async function syncNpmModules(): Promise<{ added: string[]; regrouped: string[] 
     npmBuilt.delete(id);
     npmBare.delete(id);
     npmShape.delete(id);
+    npmShaders.delete(id);
+    npmWorkerShaders.delete(id);
     moduleDeps.delete(id);
     try {
       rmSync(join(MODULES_DIR, encId(id)));
@@ -1457,6 +1525,7 @@ async function buildTailwind(): Promise<boolean> {
   moduleDeps.set(TW_ID, []);
   if (css === twCss) return false;
   twCss = css;
+  cssEmitted.set(TW_ID, css);
   writeAtomic(
     join(MODULES_DIR, encId(TW_ID)),
     [
@@ -1501,8 +1570,8 @@ function classify(prev: Blocks | undefined, next: Blocks): Kind | null {
   if (prev.src === next.src) return null;
   if (prev.script !== next.script || prev.styleShape !== next.styleShape) return "reload";
   if (prev.template !== next.template) return "rerender";
-  if (prev.styleText !== next.styleText) return "css-only";
-  return null; // whitespace between blocks etc.
+  // Else whitespace between the blocks, which moves the lines of the source map.
+  return "css-only";
 }
 
 function scanSources(dir: string, out: string[] = []): string[] {
@@ -1516,7 +1585,16 @@ function scanSources(dir: string, out: string[] = []): string[] {
   return out.sort();
 }
 
+/** The revisions this run published, which the log counts. */
 let rev = 0;
+/** The last one as the host compares it: above every earlier one, whichever builder of the folder published that. */
+let publishedRev = 0;
+function nextRevision() {
+  rev++;
+  publishedRev = Math.max(Date.now(), publishedRev + 1);
+}
+/** The start-up build is complete, and `sk dev` was told so. */
+let started = false;
 let vendorRev = 0; // content hash of vendor.js, set by buildVendor()
 
 function projectAssets(vite: Map<string, string>, imports: Map<string, string>): Record<string, string> {
@@ -1527,6 +1605,34 @@ function projectAssets(vite: Map<string, string>, imports: Map<string, string>):
   for (const [key, path] of vite) if (existsSync(path)) paths.set(key, path);
   for (const [key, path] of imports) if (existsSync(path)) paths.set(key, path);
   return Object.fromEntries([...paths].map(([key, path]) => [key, realpathSync(path)]));
+}
+
+/** The module files the published manifest names. */
+let publishedModules: string[] = [];
+
+/** Whether published output is gone: the running app loads it again at its next reload. */
+function outputLost(): boolean {
+  if (!publishedModules.length) return false;
+  // One listing per folder: this runs every second.
+  const wanted = new Map([
+    [MODULES_DIR, [...publishedModules]],
+    [DIST, ["manifest.json", "vendor.js"]],
+  ]);
+  for (const path of [...loadedFiles.values()].flat()) {
+    const names = wanted.get(dirname(path));
+    if (names) names.push(basename(path).toLowerCase());
+    else wanted.set(dirname(path), [basename(path).toLowerCase()]);
+  }
+  for (const [dir, names] of wanted) {
+    let present: Set<string>;
+    try {
+      present = new Set(readdirSync(dir).map((name) => name.toLowerCase()));
+    } catch {
+      return true;
+    }
+    if (names.some((name) => !present.has(name))) return true;
+  }
+  return false;
 }
 
 function writeManifest(files: string[]) {
@@ -1548,7 +1654,7 @@ function writeManifest(files: string[]) {
     join(DIST, "manifest.json"),
     JSON.stringify(
       {
-        rev,
+        rev: publishedRev,
         vendorRev,
         entry: toId(ENTRY_ABS),
         appRoot: appRootArg ? APP_ROOT : SK_CONFIG_DIR,
@@ -1577,12 +1683,31 @@ function writeManifest(files: string[]) {
       2,
     ) + "\n",
   );
+  publishedModules = ids.map((id) => encId(id).toLowerCase());
 }
 
+const isPublished = (id: string) => publishedModules.includes(encId(id).toLowerCase());
+
+/** Every change of this run, once per module and kind, with the revision that last had it. */
+const history = new Map<string, { id: string; kind: Kind; rev: number }>();
+
 function writeChanges(changed: { id: string; kind: Kind }[]) {
-  // Written LAST, and it is the file the host polls: once its mtime moves, every module script
-  // and the manifest are already on disk.
-  writeAtomic(join(DIST, "changes.json"), JSON.stringify({ rev, vendorRev, changed }) + "\n");
+  for (const { id, kind } of changed) {
+    const key = `${kind} ${id}`;
+    history.delete(key);
+    history.set(key, { id, kind, rev: publishedRev });
+  }
+  // Written LAST, and it is the file the host watches: once it is replaced, every module script
+  // and the manifest are already on disk. A host that missed a revision finds its changes in `history`.
+  writeAtomic(
+    join(DIST, "changes.json"),
+    JSON.stringify({
+      rev: publishedRev,
+      vendorRev,
+      changed,
+      history: [...history.values()].filter((c) => isPublished(c.id)),
+    }) + "\n",
+  );
 }
 
 const KIND_ORDER: readonly Kind[] = ["css-only", "rerender", "reload", "restart"];
@@ -1595,14 +1720,32 @@ function markChanged(id: string, kind: Kind) {
 
 const stamp = () => `[${new Date().toLocaleTimeString()}]`;
 
+/** What `next`, the module at `abs` as it is now, changes in the running app; null for nothing. */
+function changeOf(abs: string, next: Blocks): Kind | null {
+  if (workerInputsMoved(abs)) return "restart";
+  return inlinedMoved(abs) ? "reload" : classify(prevBlocks.get(abs), next);
+}
+
 async function fullBuild(reason: string) {
+  // The app keeps running unless vendor.js changed, so it still has to hear of what changed since the last revision.
+  if (started) {
+    for (const abs of scanSources(APP_SRC_DIR)) {
+      const kind = changeOf(abs, blocksOf(abs, readFileSync(abs, "utf8")));
+      if (kind) markChanged(toId(abs), kind);
+    }
+    for (const id of npmShaders.keys()) if (moved(npmShaders, id)) markChanged(id, "reload");
+    for (const id of npmWorkerShaders.keys()) if (moved(npmWorkerShaders, id)) markChanged(id, "restart");
+  }
   DEV_ASSET_FILES.clear();
   ensureDirs();
   const t0 = Date.now();
   const bytes = await buildVendor(); // also refreshes vendorRev
   const files = scanSources(APP_SRC_DIR);
   const ids = new Set(files.map(toId));
-  if (!rev) await refreshViteFiles(files);
+  if (!started) {
+    pruneModuleMaps();
+    await refreshViteFiles(files);
+  }
   prevBlocks.clear();
   moduleDeps.clear();
   moduleBare.clear();
@@ -1612,6 +1755,7 @@ async function fullBuild(reason: string) {
   npmGroups.clear();
   npmShape.clear();
   npmShaders.clear();
+  npmWorkerShaders.clear();
   npmHash.clear();
   appKeys.clear();
   pkgNameAt.clear();
@@ -1619,6 +1763,7 @@ async function fullBuild(reason: string) {
   cssEmitted.clear();
   moduleInlined.clear();
   moduleWorkerInputs.clear();
+  loadedFiles.clear();
   SHAPE_NOTES.clear();
   twCss = null; // ditto
   await buildTailwind();
@@ -1627,13 +1772,20 @@ async function fullBuild(reason: string) {
     await buildModule(abs, ids);
     prevBlocks.set(abs, blocksOf(abs, src));
   }
-  await syncNpmModules(); // needs every module's `require`s to be known first
+  const npm = await syncNpmModules(); // needs every module's `require`s to be known first
+  for (const id of npm.added) if (!isPublished(id)) markChanged(id, "reload");
   await syncCssModules(); // ditto: discovered while scanning each module's body
-  rev++;
+  nextRevision();
   writeManifest(files);
-  writeChanges([]);
-  if (rev > 1) scheduleViteRefresh(files);
+  const changed = Array.from(unpublished, ([id, kind]) => ({ id, kind })).filter((c) => isPublished(c.id));
+  writeChanges(started ? changed : []);
+  if (started) scheduleViteRefresh(files);
+  else {
+    started = true;
+    process.send?.(STARTUP_BUILT);
+  }
   unpublished.clear();
+  cssPublished = new Map(cssEmitted);
   const npmBytes = Array.from(npmBuilt.values()).reduce((a, b) => a + b, 0);
   say(
     `${stamp()} full build (${reason}): vendor ${(bytes / 1024) | 0} KB + ${files.length} modules` +
@@ -1647,6 +1799,10 @@ async function fullBuild(reason: string) {
   SHAPE_NOTES.clear(); // an incremental pass rebuilds one file: its counts would mislead
 }
 
+/** A bundle that fails says only that it did; its errors say why. */
+const failureText = (e: unknown): string =>
+  e instanceof AggregateError ? [e, ...(e.errors as unknown[])].map(String).join("\n") : String(e);
+
 async function incrementalBuild() {
   ensureDirs();
   const files = scanSources(APP_SRC_DIR);
@@ -1657,9 +1813,7 @@ async function incrementalBuild() {
     const src = await Bun.file(abs).text();
     const next = blocksOf(abs, src);
     const isNew = !prevBlocks.has(abs);
-    const kind = workerInputsMoved(abs)
-      ? "restart"
-      : (classify(prevBlocks.get(abs), next) ?? (inlinedMoved(abs) ? "reload" : null));
+    const kind = changeOf(abs, next);
     if (!kind) {
       prevBlocks.set(abs, next);
       continue;
@@ -1668,7 +1822,7 @@ async function incrementalBuild() {
     try {
       await buildModule(abs, ids);
     } catch (e) {
-      fail(`${stamp()} ${String(e)}`);
+      fail(`${stamp()} ${failureText(e)}`);
       return; // nothing is published; the app keeps running the last good build
     }
     prevBlocks.set(abs, next);
@@ -1690,10 +1844,13 @@ async function incrementalBuild() {
     structural = true;
   }
 
-  for (const id of Array.from(npmShaders.keys())) {
-    if (!moved(npmShaders, id)) continue;
+  for (const id of new Set([...npmShaders.keys(), ...npmWorkerShaders.keys()])) {
+    const restarts = moved(npmWorkerShaders, id);
+    if (!restarts && !moved(npmShaders, id)) continue;
     npmShaders.delete(id);
+    npmWorkerShaders.delete(id);
     npmBuilt.delete(id);
+    if (restarts) markChanged(id, "restart");
   }
   const npm = await syncNpmModules();
   for (const id of npm.added) markChanged(id, "reload");
@@ -1702,15 +1859,16 @@ async function incrementalBuild() {
 
   // Always re-run Tailwind: any content file can add a utility, and a stylesheet that went
   // through Tailwind is re-emitted on the same signal.
-  for (const id of await syncCssModules()) markChanged(id, "css-only");
+  await syncCssModules();
 
   if (!unpublished.size && !structural) return;
   const changed = Array.from(unpublished, ([id, kind]) => ({ id, kind }));
-  rev++;
+  nextRevision();
   writeManifest(files);
   writeChanges(changed);
   scheduleViteRefresh(files);
   unpublished.clear();
+  cssPublished = new Map(cssEmitted);
   say(
     `${stamp()} ${C.green(`rev ${rev}`)}: ` +
       (changed.map((c) => `${c.kind} ${c.id}`).join(", ") || "module set changed"),
@@ -1756,15 +1914,18 @@ function writeDevDiagnostics() {
   );
 }
 
-await fullBuild("startup").then(reportCss, (e) => {
-  console.error(e);
-  if (!WATCH) process.exit(1);
-});
-
-if (WATCH) {
+if (!WATCH) {
+  await fullBuild("startup").then(reportCss, (e) => {
+    console.error(e);
+    process.exit(1);
+  });
+} else {
   const { watch, watchFile, unwatchFile } = await import("fs");
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let vendorTouched = false;
+  /** Why the next pass builds everything: until one full build succeeds, the output is a previous run's. */
+  let full: string | null = "startup";
+  let passing = false;
+  let again = false;
   const polled = new Set<string>();
   const externalStyles = new Set<string>();
   function watchSources() {
@@ -1776,8 +1937,7 @@ if (WATCH) {
           watchFile(path, { interval: 500 }, () => schedule(false)("change", path));
         }
       }
-    // Recursive notifications can miss the first edit on macOS and edits on WSL mounts.
-    if (process.platform !== "darwin" && !process.env.WSL_INTEROP) return;
+    if (!POLLS) return;
     for (const file of polled) {
       if (prevBlocks.has(file)) continue;
       unwatchFile(file);
@@ -1796,37 +1956,61 @@ if (WATCH) {
       });
     }
   }
+  const build = async () => {
+    if (!full && outputLost()) full = "compiled output was deleted";
+    const reason = full;
+    full = null;
+    compilerMissing = false;
+    try {
+      if (reason) await fullBuild(reason);
+      else await incrementalBuild();
+    } catch (e) {
+      full ??= reason;
+      if (started) fail(`${stamp()} ${failureText(e)}`);
+      else {
+        console.error(e);
+        process.send?.(compilerMissing ? STARTUP_NO_COMPILER : STARTUP_FAILED);
+      }
+      return;
+    }
+    try {
+      watchSources();
+      reportCss();
+    } catch (e) {
+      fail(`${stamp()} ${failureText(e)}`);
+    }
+  };
+  /** One pass at a time: a pass collects what the module being built reads in shared state. */
+  const pass = async () => {
+    again = true;
+    if (passing) return;
+    passing = true;
+    while (again) {
+      again = false;
+      await build();
+      shaderWatch?.refresh();
+    }
+    passing = false;
+  };
   const schedule = (isRuntime: boolean) => (_evt: string, file: string | null) => {
     const name = String(file ?? "");
     if (name.endsWith(".tmp")) return;
-    if (isRuntime) vendorTouched = true;
+    // The output can be inside the source root, and each pass writes there.
+    if (!isRuntime && name && inside(resolve(APP_SRC_DIR, name), DIST)) return;
+    if (isRuntime) full ??= "runtime source changed";
     else if (name) TW4?.changed(resolve(APP_SRC_DIR, name));
     clearTimeout(timer);
-    timer = setTimeout(async () => {
-      const full = vendorTouched;
-      vendorTouched = false;
-      try {
-        if (full) await fullBuild("runtime source changed");
-        else await incrementalBuild();
-        watchSources();
-        reportCss();
-      } catch (e) {
-        fail(`${stamp()} ${String(e)}`);
-      }
-    }, 60);
+    timer = setTimeout(() => void pass(), 60);
   };
+  // Before the start-up build: an edit it did not see is built after it.
   watch(APP_SRC_DIR, { recursive: true }, schedule(false));
-  watchSources();
   watch(RUNTIME_SRC_DIR, { recursive: true }, schedule(true));
+  shaderWatch = watchFiles((file) => schedule(false)("change", file), {
+    covered: (dir) => inside(dir, APP_SRC_DIR),
+    onError: (e) => devAdvise(`cannot watch the app's shaders: ${String(e)}`),
+  });
+  await pass();
   const watched = [APP_SRC_DIR, RUNTIME_SRC_DIR];
-  watchShaderDir = (dir) => {
-    const rel = relative(APP_SRC_DIR, dir);
-    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) return;
-    watch(dir, { recursive: false }, (evt, file) => {
-      if (String(file ?? "").endsWith(".slang")) schedule(false)(evt, file);
-    });
-  };
-  for (const dir of SHADER_DIRS) watchShaderDir(dir);
   if (TW_CONFIG) {
     // The config lives outside the source tree: one non-recursive watch on its directory,
     // filtered to the config file.
@@ -1839,6 +2023,13 @@ if (WATCH) {
     watched.push(TW_CONFIG);
   }
   console.log(`${C.green("watching")} ${C.dim(watched.join(", "))}`);
+  // A restore can fail while the deletion is still going on, so it is tried a few times.
+  let restores = 0;
+  setInterval(() => {
+    if (passing) return;
+    if (!outputLost()) restores = 0;
+    else if (restores++ < 5) void pass();
+  }, 1000);
   // SK_OWNER_PID: exit once the process that started the watcher is gone, however it ended (the
   // host does the same, crates/sk-app/src/owner.rs).
   const owner = Number(process.env.SK_OWNER_PID);
