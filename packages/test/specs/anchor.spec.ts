@@ -190,6 +190,28 @@ test("a box shown again starts from where its anchor is", async () => {
   expect(await wrong("shown again", { box: [0, 240, 60, 30] })).toEqual([]);
 });
 
+test("a box keeps its place while a display transition still shows it or its anchor", async () => {
+  await show([
+    "stage",
+    STAGE,
+    [
+      "anchor",
+      "position: absolute; left: 100px; top: 200px; width: 100px; height: 40px; anchor-name: --a; transition: display 20s allow-discrete",
+    ],
+    [
+      "box",
+      "position: absolute; position-anchor: --a; position-area: bottom; width: 60px; height: 30px; transition: display 20s allow-discrete",
+    ],
+  ]);
+  const placed = { box: [120, 240, 60, 30] };
+  expect(await wrong("shown", placed)).toEqual([]);
+  for (const id of ["box", "anchor"]) {
+    await change([id, "display: none"]);
+    await Bun.sleep(100);
+    expect(await wrong(`${id} leaves`, placed)).toEqual([]);
+  }
+});
+
 test("a length that reads an anchor transitions when its anchor changes", async () => {
   await show([
     "stage",

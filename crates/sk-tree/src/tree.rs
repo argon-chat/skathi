@@ -3029,6 +3029,17 @@ pub fn animation_overlay(
     ANIMATOR.with(|a| a.borrow().overlay(id, base, now))
 }
 
+/// Whether `id` has a box as far as its own `display` goes: it is not `none`, or a transition still
+/// shows it.
+pub(crate) fn displayed(id: u32, style: &gpui::StyleRefinement) -> bool {
+    style.display != Some(gpui::Display::None)
+        || ANIMATOR.with(|a| {
+            a.borrow()
+                .display_at(id, crate::containers::layout_time())
+                .is_some()
+        })
+}
+
 /// Moves a length that reads an anchor to its new value, through its transition; true when one
 /// runs.
 pub(crate) fn transition_length(
