@@ -1,5 +1,5 @@
 use super::{err, json, REPLY_TIMEOUT};
-use crate::json::{Json, Raw};
+use crate::json::Json;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
@@ -189,6 +189,7 @@ pub(super) fn serve(socket: TcpStream) {
     } else {
         drop(connection);
     }
+    super::conditions::release();
     super::signal_reads();
     output.queue.lock().unwrap().eof = true;
     output.changed.notify_all();
@@ -382,6 +383,14 @@ thread_local! {
     static TREE_SEEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[derive(serde::Serialize)]
+struct LogPush {
+    event: &'static str,
+    entries: Vec<sk_devtools_proto::reply::LogEntry>,
+    next: u64,
+    dropped: u64,
+}
+
 /// Publishes committed changes on the foreground thread.
 pub fn broadcast_frame() {
     let Ok(mut subs) = SUBS.lock() else { return };
@@ -428,53 +437,21 @@ pub fn broadcast_frame() {
                 if sub.want & WANT_LOGS == 0 {
                     continue;
                 }
-                let mine: Vec<&sk_tree::log::Entry> =
-                    entries.iter().filter(|e| e.seq >= sub.cursor).collect();
+                let mine: Vec<_> = entries
+                    .iter()
+                    .filter(|e| e.seq >= sub.cursor)
+                    .map(super::console::entry)
+                    .collect();
                 if mine.is_empty() {
                     continue;
                 }
-                let payload = Json::obj(vec![
-                    ("event", Json::s("logs")),
-                    (
-                        "entries",
-                        Json::arr(
-                            mine.iter()
-                                .map(|e| {
-                                    Json::obj(vec![
-                                        ("seq", Json::n(e.seq as f64)),
-                                        ("at", Json::n(e.at_ms as f64)),
-                                        ("source", Json::s(&e.source)),
-                                        (
-                                            "objects",
-                                            e.objects.as_ref().map_or(Json::Null, |items| {
-                                                Json::arr(
-                                                    items
-                                                        .iter()
-                                                        .map(|n| Json::n(*n as f64))
-                                                        .collect(),
-                                                )
-                                            }),
-                                        ),
-                                        ("kind", Json::s(e.kind)),
-                                        ("text", Json::s(e.text.clone())),
-                                        (
-                                            "styles",
-                                            match &e.styles {
-                                                Some(runs) => Json::from(Raw(runs.clone())),
-                                                None => Json::Null,
-                                            },
-                                        ),
-                                    ])
-                                })
-                                .collect(),
-                        ),
-                    ),
-                    ("next", Json::n(next as f64)),
-                    ("dropped", Json::n(dropped as f64)),
-                ])
-                .to_json();
                 sub.cursor = next;
-                sub.output.event(payload);
+                sub.output.event(sk_devtools_proto::to_wire(&LogPush {
+                    event: "logs",
+                    entries: mine,
+                    next,
+                    dropped,
+                }));
             }
         }
     }

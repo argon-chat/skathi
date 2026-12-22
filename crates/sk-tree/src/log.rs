@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, TryLockError};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 const CAPACITY: usize = 500;
 
@@ -20,28 +20,55 @@ static NEXT_THREAD: AtomicU64 = AtomicU64::new(1);
 static FOREIGN_WAITING: AtomicBool = AtomicBool::new(false);
 
 struct Foreign {
-    objects: Option<Vec<usize>>,
-    source: String,
     at: Instant,
-    kind: &'static str,
-    text: String,
-    styles: Option<String>,
+    time: SystemTime,
+    line: Line,
 }
 
 static FOREIGN: Mutex<VecDeque<Foreign>> = Mutex::new(VecDeque::new());
 
-#[derive(Clone, Debug)]
-pub struct Entry {
+/// What is recorded; the ring adds the order and the time.
+#[derive(Clone, Debug, Default)]
+pub struct Line {
     pub objects: Option<Vec<usize>>,
     pub source: String,
-    pub seq: u64,
-    pub at_ms: u64,
     /// `log`, `warn`, `error`, `advisory`, `css`, `dev` or `js`: a coarse channel, not a severity.
     pub kind: &'static str,
     pub text: String,
     /// `console.log("%cA%cB", …)` style runs as the JSON the console tee built
-    /// (`[{"at":0,"css":"…"}]`, `at` an index into [`Entry::text`]), kept as text because the inspector re-parses it.
+    /// (`[{"at":0,"css":"…"}]`, `at` an index into [`Line::text`]), kept as text because the inspector re-parses it.
     pub styles: Option<String>,
+    /// The JS stack of the call.
+    pub stack: Option<String>,
+    /// `console.table` data as JSON.
+    pub table: Option<String>,
+    /// Opens a group: `open` or `collapsed`.
+    pub group: Option<&'static str>,
+    /// Open groups around a console line.
+    pub depth: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub seq: u64,
+    pub at_ms: u64,
+    pub time: SystemTime,
+    pub line: Line,
+}
+
+impl Line {
+    fn heap(&self) -> usize {
+        let text = |s: &Option<String>| s.as_ref().map_or(0, String::capacity);
+        self.source.capacity()
+            + self.text.capacity()
+            + text(&self.styles)
+            + text(&self.stack)
+            + text(&self.table)
+            + self
+                .objects
+                .as_ref()
+                .map_or(0, |v| v.capacity() * size_of::<usize>())
+    }
 }
 
 thread_local! {
@@ -121,79 +148,42 @@ pub fn mem_stats() -> (usize, usize) {
     take_foreign();
     RING.with(|r| {
         let r = r.borrow();
-        let bytes = r
-            .iter()
-            .map(|e| {
-                std::mem::size_of::<Entry>()
-                    + e.objects
-                        .as_ref()
-                        .map_or(0, |v| v.capacity() * size_of::<usize>())
-                    + e.source.capacity()
-                    + e.text.capacity()
-                    + e.styles.as_ref().map_or(0, String::capacity)
-            })
-            .sum();
+        let bytes = r.iter().map(|e| size_of::<Entry>() + e.line.heap()).sum();
         (r.len(), bytes)
     })
 }
 
 pub fn record(kind: &'static str, text: impl Into<String>) {
-    record_styled(kind, text, None)
-}
-
-pub fn record_styled(kind: &'static str, text: impl Into<String>, styles: Option<String>) {
     if !is_enabled() {
         return;
     }
-    record_from("main", kind, text, styles, None)
+    record_line(Line {
+        source: "main".into(),
+        kind,
+        text: text.into(),
+        ..Line::default()
+    })
 }
 
-pub fn record_from(
-    source: &str,
-    kind: &'static str,
-    text: impl Into<String>,
-    styles: Option<String>,
-    objects: Option<Vec<usize>>,
-) {
+pub fn record_line(line: Line) {
     if !is_enabled() {
         return;
     }
+    let (at, time) = (Instant::now(), SystemTime::now());
     if !owns_ring() {
-        let line = Foreign {
-            source: source.into(),
-            objects,
-            at: Instant::now(),
-            kind,
-            text: text.into(),
-            styles,
-        };
         let mut queue = FOREIGN.lock().unwrap_or_else(PoisonError::into_inner);
         if queue.len() == CAPACITY {
             queue.pop_front();
         }
-        queue.push_back(line);
+        queue.push_back(Foreign { at, time, line });
         FOREIGN_WAITING.store(true, Ordering::Release);
         return;
     }
     take_foreign();
-    push(
-        Instant::now(),
-        source.into(),
-        kind,
-        text.into(),
-        styles,
-        objects,
-    );
+    push(at, time, line);
 }
 
-fn push(
-    at: Instant,
-    source: String,
-    kind: &'static str,
-    text: String,
-    styles: Option<String>,
-    objects: Option<Vec<usize>>,
-) {
+fn push(at: Instant, time: SystemTime, line: Line) {
     // The seq is given here, on the ring's thread, so a reader past it never misses a line queued earlier.
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let at_ms = START
@@ -201,13 +191,10 @@ fn push(
         .map(|t| at.saturating_duration_since(t).as_millis() as u64)
         .unwrap_or(0);
     let entry = Entry {
-        source,
-        objects,
         seq,
         at_ms,
-        kind,
-        text,
-        styles,
+        time,
+        line,
     };
     RING.with(|r| {
         let mut r = r.borrow_mut();
@@ -232,15 +219,8 @@ fn take_foreign() {
     FOREIGN_WAITING.store(false, Ordering::Release);
     let waiting = std::mem::take(&mut *queue);
     drop(queue);
-    for line in waiting {
-        push(
-            line.at,
-            line.source,
-            line.kind,
-            line.text,
-            line.styles,
-            line.objects,
-        );
+    for Foreign { at, time, line } in waiting {
+        push(at, time, line);
     }
 }
 
@@ -280,7 +260,7 @@ mod tests {
         let (entries, _) = super::since(from);
         let seen: Vec<&str> = entries
             .iter()
-            .map(|e| e.text.as_str())
+            .map(|e| e.line.text.as_str())
             .filter(|t| *t == THERE || *t == HERE)
             .collect();
         assert_eq!(seen, [THERE, HERE]);

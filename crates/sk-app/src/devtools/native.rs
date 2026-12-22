@@ -107,9 +107,13 @@ impl<'a> Scope<'a> {
         }
     }
     pub fn forward(&self, args: &HostArgs) -> Result<Value> {
-        let f = self.slot(args.callee(), "original");
         let values: Vec<_> = (0..args.argc()).map(|i| args.arg(i)).collect();
-        self.c.call(f, args.this(), &values).map(|v| self.keep(v))
+        self.forward_with(args, &values)
+    }
+    /// Calls what the callee wraps, with other arguments.
+    pub fn forward_with(&self, args: &HostArgs, values: &[Value]) -> Result<Value> {
+        let f = self.slot(args.callee(), "original");
+        self.c.call(f, args.this(), values).map(|v| self.keep(v))
     }
     fn key(&self, name: &'static str) -> *mut c_void {
         KEYS.with(|keys| {

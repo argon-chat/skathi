@@ -2,6 +2,7 @@
 //! each held for the connection that asked for it last and undone when that closes, like the
 //! keep-awake hold.
 
+use super::hold::Hold;
 use gpui::{px, size, Window};
 use sk_devtools_proto::reply::{Emulation, Viewport};
 use std::cell::RefCell;
@@ -22,7 +23,7 @@ enum Held {
 
 #[derive(Default)]
 struct State {
-    holds: Vec<(Held, Weak<()>)>,
+    holds: Vec<(Held, Hold)>,
     /// The window and its content size before the first emulated one.
     resized: Option<(u64, gpui::Size<gpui::Pixels>)>,
     /// The size asked for; the window takes it a frame or more later.
@@ -55,7 +56,7 @@ fn hold(held: Held, connection: Option<&Weak<()>>) {
     STATE.with_borrow_mut(|s| {
         s.holds.retain(|(other, _)| *other != held);
         s.holds
-            .extend(connection.map(|connection| (held, connection.clone())));
+            .extend(connection.map(|connection| (held, Hold::of(connection))));
     });
 }
 
@@ -279,13 +280,13 @@ fn snapshot(host: &mut super::Host<'_>) -> Emulation {
 
 /// Undoes what a connection held once it is gone.
 pub(super) fn sweep(host: &mut super::Host<'_>) {
-    release(host, |connection| connection.strong_count() == 0);
+    release(host, Hold::ended);
 }
 
-/// Undoes what the connections `of` picks hold. A ratio that stays keeps its hold, for the next try.
-fn release(host: &mut super::Host<'_>, of: impl Fn(&Weak<()>) -> bool) {
+/// Undoes what the holds `of` picks are for. A ratio that stays keeps its hold, for the next try.
+fn release(host: &mut super::Host<'_>, of: impl Fn(&Hold) -> bool) {
     let held: Vec<Held> = STATE.with_borrow(|s| {
-        let held = s.holds.iter().filter(|(_, connection)| of(connection));
+        let held = s.holds.iter().filter(|(_, hold)| of(hold));
         held.map(|(held, _)| *held).collect()
     });
     for held in held {

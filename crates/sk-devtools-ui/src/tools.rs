@@ -22,7 +22,7 @@ pub const SECTIONS: &[&str] = &[
     "Effects",
     "GPU shaders",
 ];
-pub const NET_TABS: &[&str] = &["Headers", "Timing", "Request", "Response"];
+pub const NET_TABS: &[&str] = &["Headers", "Timing", "Request", "Response", "Messages"];
 pub const COLUMNS: &[&str] = &[
     "Name",
     "Status",
@@ -201,12 +201,17 @@ impl Inspector {
         let mut choices = std::collections::BTreeSet::from(["main".to_owned()]);
         choices.extend(array(self.tools.get("sources")).iter().map(text));
         choices.extend(self.model.logs.iter().map(|l| l.source.clone()));
-        choices.extend(self.model.requests.iter().filter_map(|row| match row {
-            sk_devtools_proto::network::Entry::Row(row) => {
-                Some(sk_devtools_client::source(row).into())
-            }
-            _ => None,
-        }));
+        choices.extend(
+            self.net_model()
+                .requests
+                .iter()
+                .filter_map(|row| match row {
+                    sk_devtools_proto::network::Entry::Row(row) => {
+                        Some(sk_devtools_client::source(row).into())
+                    }
+                    _ => None,
+                }),
+        );
         std::iter::once("All sources".into())
             .chain(choices)
             .collect()
@@ -217,7 +222,10 @@ impl Inspector {
             self.client.request(json!({"cmd":"sources"}))
         }
         match self.panel {
-            2 => self.send_tool(json!({"cmd":"net_cache","op":"stats"})),
+            2 => {
+                self.send_tool(json!({"cmd":"net_cache","op":"stats"}));
+                self.load_traffic()
+            }
             3 => {
                 self.client.request(json!({"cmd":"perf"}));
                 self.send_tool(json!({"cmd":"trace","op":"recording-status"}))
@@ -288,8 +296,13 @@ impl Inspector {
                     self.tools.data.remove("net_detail");
                     self.tools.tab = 0;
                     self.tools.format = 0;
+                    self.traffic.close();
                 }
                 self.tools.detail = seq;
+                if let Some(detail) = self.archived_detail(seq) {
+                    self.tools.data.insert("net_detail".into(), detail);
+                    return;
+                }
             }
             ("trace", "recording-start") => {
                 self.recording_started();
@@ -346,7 +359,7 @@ impl Inspector {
         if cmd == "trace" && op == "frames" {
             self.tools.waiting = false
         }
-        if (cmd == "net_detail" && req["seq"].as_u64() != self.tools.detail)
+        if (cmd == "net_detail" && (req["seq"].as_u64() != self.tools.detail || self.archived()))
             || (cmd == "trace" && op == "frame" && req["frameId"].as_u64() != self.tools.frame)
             || (cmd == "indexeddb"
                 && req["database"].is_string()
@@ -394,6 +407,10 @@ impl Inspector {
             }
             "issues" => {
                 self.issues_reply(data);
+                return true;
+            }
+            "net_har" => {
+                self.har_reply(req, &data);
                 return true;
             }
             "force-state" => {
@@ -647,7 +664,7 @@ impl Inspector {
 pub fn owner(req: &Value) -> Option<usize> {
     Some(match req["cmd"].as_str()? {
         "sources" => 1,
-        "net_detail" | "net_cache" => 2,
+        "net_detail" | "net_cache" | "net_conditions" | "net_har" => 2,
         "trace" => 3,
         "mem" | "allocations" => 4,
         "storage" | "indexeddb" | "screenshot" | "permissions" | "power" | "dialog"

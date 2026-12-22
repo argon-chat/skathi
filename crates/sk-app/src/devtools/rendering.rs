@@ -2,6 +2,7 @@
 //! it took, drawn over the inspected window, each for the connection that asked for it last. The quads
 //! join the frame as it is presented, so they are in no layout, recording or hit test of the app.
 
+use super::hold::Hold;
 use gpui::{point, px, rgba, size, Bounds, Hsla, Quad, ScaledPixels, VnPresent, Window};
 use sk_devtools_proto::reply::Rendering;
 use std::cell::RefCell;
@@ -75,8 +76,8 @@ struct Painter {
 
 #[derive(Default)]
 struct State {
-    /// The connection behind each of [`Toggles::slots`] that is on.
-    owners: [Option<Weak<()>>; 5],
+    /// For each of [`Toggles::slots`] that is on.
+    holds: [Hold; 5],
     window: Option<u64>,
     painter: Rc<RefCell<Painter>>,
 }
@@ -103,10 +104,14 @@ pub(super) fn command(
         .target(|window, _| window.window_handle().window_id().as_u64())
         .ok_or("the target window is unavailable")?;
     STATE.with_borrow_mut(|s| {
-        for ((slot, owner), value) in on.slots().into_iter().zip(&mut s.owners).zip(asked) {
+        for ((slot, hold), value) in on.slots().into_iter().zip(&mut s.holds).zip(asked) {
             if let Some(value) = value {
                 *slot = value;
-                *owner = value.then(|| connection.clone());
+                *hold = if value {
+                    Hold::of(connection)
+                } else {
+                    Hold::NONE
+                };
             }
         }
     });
@@ -160,14 +165,13 @@ fn snapshot() -> Rendering {
 /// Undoes what a connection held once it is gone.
 pub(super) fn sweep(host: &mut super::Host<'_>) {
     let left = STATE.with_borrow_mut(|s| {
-        let gone = |owner: &Option<Weak<()>>| owner.as_ref().is_some_and(|o| o.strong_count() == 0);
-        if !s.owners.iter().any(gone) {
+        if !s.holds.iter().any(Hold::ended) {
             return None;
         }
         let mut on = s.painter.borrow().on;
-        for (slot, owner) in on.slots().into_iter().zip(&mut s.owners) {
-            if gone(owner) {
-                (*slot, *owner) = (false, None);
+        for (slot, hold) in on.slots().into_iter().zip(&mut s.holds) {
+            if hold.ended() {
+                (*slot, *hold) = (false, Hold::NONE);
             }
         }
         Some((s.window?, on))

@@ -18,6 +18,34 @@ test("the debug ID is the UUID the host derives from the script's SHA-256", () =
   expect(debugIdOf(new TextEncoder().encode("console.log(1);\n"))).toBe("b603d946-eb2b-496c-a4ec-f65c223daff6");
 });
 
+test("sk dev writes a map beside each module, counted from the text the loader evaluates", () => {
+  const dist = join(out, "dev");
+  const r = Bun.spawnSync(["bun", "build.ts", join(FIXTURE, "src", "main.ts"), dist], { cwd: PKG_DIR });
+  if (r.exitCode !== 0) throw new Error(r.stdout.toString() + r.stderr.toString());
+  const { modules } = JSON.parse(readFileSync(join(dist, "manifest.json"), "utf8")) as { modules: string[] };
+  for (const [file, token] of [
+    ["App.vue", "sk-map-vue-token"],
+    ["Widget.svelte", "sk-map-svelte-token"],
+    ["counter.svelte.ts", "sk-map-rune-token"],
+    ["plain.ts", "sk-map-plain-token"],
+  ] as const) {
+    const id = modules.find((m) => m.endsWith(`/${file}`))!;
+    const path = join(dist, "modules", id.split("/").join("__") + ".js");
+    let body = "";
+    const registry = { setCss() {}, setDeps() {}, defineModule: (_id: string, text: string) => (body = text) };
+    new Function("__SK__", readFileSync(path, "utf8"))(registry);
+    const lines = body.split("\n");
+    const line = lines.findIndex((text) => text.includes(token));
+    const map = JSON.parse(readFileSync(path + ".map", "utf8")) as RawSourceMap;
+    const origin = mapperOf(map, (source) => resolve(source!))(line + 3, lines[line]!.indexOf(token));
+    const source = join(FIXTURE, "src", file);
+    const expected = readFileSync(source, "utf8")
+      .split("\n")
+      .findIndex((text) => text.includes(token));
+    expect(origin && { source: origin.source, line: origin.line }).toEqual({ source, line: expected });
+  }
+});
+
 /** The fixture as a Vite app: its own config and the packages Vite resolves from the app. */
 function viteApp(): string {
   const app = join(out, "vite-app");

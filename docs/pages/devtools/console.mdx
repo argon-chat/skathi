@@ -16,6 +16,24 @@ You click **Save** and nothing happens. Check the console for an uncaught except
 
 The console also shows `console.log`, `info`, `warn`, `error` and `debug` calls, including `%c` styling, CSS and runtime warnings and [performance advisories](/guides/performance-advisories/). Expand an object to inspect its fields.
 
+## From an error to its source
+
+An error shows its stack below the message, and each frame names the function and the line you wrote in the `.vue`, `.svelte` or `.ts` file. Click a frame to open it in your editor, or right-click it to copy the location. Frames of the runtime and the engine are folded away; **Show internal frames** brings them back.
+
+Warnings, errors and failed assertions also link to the line that logged them, at the right of the message. Expand one to see the whole call stack. `console.trace` shows its stack at once.
+
+Links open VS Code. Choose Cursor, Windsurf or a custom URL under **Editor** in [Settings](/devtools/overview/#settings). Links need a build with source maps, which `sk dev` makes; in a packaged app frames keep their position in the bundle.
+
+## Tables, groups and timers
+
+`console.table` draws a table. Click a column header to sort by it, again to reverse the order and once more to go back to the original order. Choose **Show all** under a long or wide table for the rest of it.
+
+A table shows an object in a cell by its first few values, and a getter as `(getter)`: drawing it runs none of your code. It holds up to 1000 rows, 64 columns and 512 KB, and says how many rows there were.
+
+`console.group` and `console.groupCollapsed` fold the messages up to the matching `console.groupEnd`. Each worker and isolate has its own groups. Finding text or choosing a level looks inside closed groups as well.
+
+`console.count`, `console.time` and `console.assert` report as they do in a browser. Counts and timers appear in the inspector only, not in the terminal.
+
 ## Ask the app
 
 When a worker or isolate is available, the source menu appears. Choose **All sources** to see messages together. Expressions run on the main thread in this mode. Choose a worker or isolate to see its messages and evaluate JavaScript in its own context. The source selection carries over to [Network](/devtools/network-and-storage/).
@@ -40,3 +58,9 @@ Under `sk dev`, `__SK__.importModule("src/stores/counter.ts")` returns a promise
 ## Cut through the noise
 
 Open **All levels** and choose **warn** or **error**, or press **Ctrl+F** to find text. Drag over messages to select their text and copy it with **Ctrl+C**, or right-click one and choose **Copy message**. The console follows new messages while it is scrolled to the end; scroll up to read and it stays where you left it. **Ctrl+L** clears the console.
+
+The clock in the toolbar shows when each message was logged.
+
+## Keep messages across a restart
+
+Reloading the app empties the console. Turn on **Preserve log** to keep earlier messages, with a line where the app started over. It also keeps them when `console.clear()` runs, which otherwise removes the messages of the worker or isolate that called it. Under `sk dev` they outlast the app itself: stop it, start it again, and the console opens with the messages of the last run. A hot update never empties the console.

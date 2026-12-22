@@ -386,8 +386,9 @@ fn disarm(js: &Scope, target: Value) {
 #[cfg(feature = "indexeddb")]
 fn delete_unused(js: &Scope, name: &str) -> Result<Database, String> {
     use sk_runtime::redjs::webapi::indexeddb::server;
+    let units: Vec<u16> = name.encode_utf16().collect();
     // SAFETY: the scope's context is live and this is its thread.
-    let deleted = unsafe { server::delete_unused(js.c.raw(), name) }
+    let deleted = unsafe { server::delete_unused(js.c.raw(), &units) }
         .recv_timeout(std::time::Duration::from_secs(2))
         .map_err(|_| "Emptied, but deleting it timed out.")??;
     Ok(if deleted {

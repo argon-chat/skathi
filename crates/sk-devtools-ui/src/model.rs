@@ -76,19 +76,6 @@ impl Inspector {
     pub fn selected_node(&self) -> Option<&Tree> {
         find(self.root()?, self.selected?)
     }
-    pub fn lines(&self) -> Vec<&LogEntry> {
-        self.model
-            .logs
-            .iter()
-            .filter(|l| {
-                (self.level.is_empty()
-                    || l.kind == self.level
-                    || (self.level == "error" && l.kind == "exception"))
-                    && (self.source.is_empty() || l.source == self.source)
-                    && (self.filter.is_empty() || l.text.to_lowercase().contains(&self.filter))
-            })
-            .collect()
-    }
     pub fn state(&self, w: &Window, cx: &App) -> Value {
         let rows: Vec<_> = self
             .rows()
@@ -144,6 +131,8 @@ impl Inspector {
         state["heap"] = self.heap_state();
         state["scroll"] = self.scrolls.state();
         state["selection"] = self.selected_text().into();
+        state["console"] = self.logs_state();
+        state["traffic"] = self.traffic_state();
         state
     }
     pub fn switch(&mut self, id: u64) {
@@ -181,7 +170,7 @@ impl Inspector {
         }
     }
     pub fn has(&self, feature: &str) -> bool {
-        self.features.iter().any(|f| f == feature)
+        self.target.features.iter().any(|f| f == feature)
     }
     /// The overlays are on the inspected window, one at a time.
     fn move_overlays(&mut self) {
@@ -303,13 +292,16 @@ impl Inspector {
     }
     pub fn event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Connected(version, features) => {
+            Event::Connected(target) => {
+                let version = target.version;
                 self.version = version;
-                self.features = features;
+                self.target = target;
                 self.offline = None;
                 self.disabled = false;
-                self.model = Model::default();
+                let kept = std::mem::take(&mut self.model);
+                self.connect_logs(kept);
                 self.tools = Tools::default();
+                self.traffic.disconnected();
                 self.source.clear();
                 self.load_panel();
                 self.expanded.clear();
@@ -378,6 +370,7 @@ impl Inspector {
                     self.ingest(&stream, data)
                 }
                 if stream == "perf" {
+                    self.poll_frames();
                     if let Some(start) = self.tools.lease
                         && start.elapsed().as_secs() >= 4
                     {
@@ -397,6 +390,19 @@ impl Inspector {
             }
             Event::Reply { request, result } => {
                 let cmd = request["cmd"].as_str().unwrap_or_default();
+                if cmd == "stack" {
+                    if let Ok(data) = result {
+                        self.stack_reply(&request, data);
+                        cx.notify()
+                    }
+                    return;
+                }
+                if cmd == "net_frames" {
+                    if self.frames_reply(&request, result) {
+                        cx.notify()
+                    }
+                    return;
+                }
                 if cmd != "screenshot"
                     && request["window"].is_number()
                     && request["window"].as_u64() != self.window
@@ -526,6 +532,7 @@ impl Inspector {
                 rows.iter()
                     .any(|n| n["id"].as_u64() == self.style_node().map(u64::from))
             });
+        let since = self.model.next_log;
         let update = match self.model.ingest(stream, data) {
             Ok(update) => update,
             Err(e) => {
@@ -574,13 +581,18 @@ impl Inspector {
                     self.reconcile(true)
                 }
             }
-            Update::None if stream == "logs" => self.stick_logs(),
+            Update::None if stream == "logs" => {
+                self.logged(since..self.model.next_log);
+                self.stick_logs()
+            }
             _ => {}
         }
     }
     pub fn log(&mut self, kind: &str, text: String) {
+        let seq = self.next_local();
         self.model.log(LogEntry {
-            seq: self.local_seq,
+            seq,
+            time: logs::now(),
             objects: Some(
                 if kind == "result" && (text.starts_with('{') || text.starts_with('[')) {
                     vec![0]
@@ -594,11 +606,10 @@ impl Inspector {
                 self.source.clone()
             },
             kind: kind.into(),
-            at: 0,
-            styles: None,
             text,
+            ..Default::default()
         });
-        self.local_seq -= 1;
+        self.logged(seq..seq + 1);
         if kind == "input" {
             self.scrolls.get(LOGS).scroll_to_bottom()
         } else {

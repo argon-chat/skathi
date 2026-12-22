@@ -556,14 +556,47 @@ fn install_fetch(js: &Scope, isolated: bool) {
     });
 }
 
-fn size(js: &Scope, v: Value) -> f64 {
-    if js.c.kind(v) == 5 {
-        return js.text(v).encode_utf16().count() as f64;
+fn frame(js: &Scope, rid: u64, sent: bool, data: Value) {
+    let mut frame = Frame {
+        sent,
+        at: now_ms(),
+        size: 0,
+        text: js.c.kind(data) == 5,
+        bytes: Vec::new(),
+        read: true,
+    };
+    let mut blob = false;
+    if frame.text {
+        let text = js.text(data);
+        frame.size = text.len();
+        frame.bytes = cap_line(text, FRAME_CAP).into_bytes();
+    // SAFETY: the view is copied before anything can reenter JSC.
+    } else if let Some(view) = unsafe { redjs::webapi::util::bufferish(js.c.raw(), data.0) } {
+        frame.size = view.len();
+        frame.bytes = view[..view.len().min(FRAME_CAP)].to_vec();
+    } else {
+        blob = true;
+        frame.read = false;
+        frame.size = js.get(data, "size").as_number().unwrap_or_default() as usize;
     }
-    js.get(v, "byteLength")
-        .as_number()
-        .or_else(|| js.get(v, "size").as_number())
-        .unwrap_or_default()
+    let small = frame.size <= SMALL_BLOB;
+    let n = with_ring(|ring| ring.frame(rid, frame));
+    let (Some(n), true) = (n, blob && small) else {
+        return;
+    };
+    if let Ok(p) = js.call(data, "arrayBuffer", &[]) {
+        let done = js.callback("blob", 1, move |js, args| {
+            // SAFETY: as above.
+            if let Some(view) = unsafe { redjs::webapi::util::bufferish(js.c.raw(), args.arg(0).0) }
+            {
+                let bytes = view[..view.len().min(FRAME_CAP)].to_vec();
+                with_ring(|ring| ring.fill_frame(rid, n, bytes, true));
+            }
+            Ok(Value::undefined())
+        });
+        let fail = js.callback("blobError", 1, |_, _| Ok(Value::undefined()));
+        let _ = js.call(p, "then", &[done, fail]);
+    }
 }
 
 fn socket(js: &Scope, ws: Value, arguments: Value, proto: Value) {
@@ -599,8 +632,7 @@ fn socket(js: &Scope, ws: Value, arguments: Value, proto: Value) {
             let mut row = json!({"kind":"ws","url":url,"at":now_ms(),"phase":event});
             if event == "message" {
                 received.fetch_add(1, Ordering::Relaxed);
-                let bytes = size(js, js.get(e, "data"));
-                with_ring(|r| r.ws_count(cap.id, true, bytes, now_ms()));
+                frame(js, cap.id, false, js.get(e, "data"));
                 return Ok(Value::undefined());
             }
             if event != "open" {
@@ -649,10 +681,9 @@ fn install_socket(js: &Scope) -> JsResult<()> {
         let result = js.forward(args)?;
         let ws = args.this();
         if let Some(id) = js.slot(ws, "socket").as_number() {
-            let bytes = size(js, args.arg(0));
             let sent = js.slot(ws, "sent").as_number().unwrap_or_default();
             js.attach(ws, "sent", Value::number(sent + 1.));
-            with_ring(|r| r.ws_count(id as u64, false, bytes, now_ms()));
+            frame(js, id as u64, true, args.arg(0));
         }
         Ok(result)
     })?;

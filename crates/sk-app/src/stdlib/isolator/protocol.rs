@@ -690,17 +690,16 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
             }
             Frame::Console(level, line) => {
                 #[cfg(sk_devtools)]
-                sk_tree::log::record_from(
-                    &format!("isolate:{}", e.id),
-                    match level {
+                sk_tree::log::record_line(sk_tree::log::Line {
+                    source: format!("isolate:{}", e.id),
+                    kind: match level {
                         2 => "warn",
                         3 => "error",
                         _ => "log",
                     },
-                    &line,
-                    None,
-                    None,
-                );
+                    text: line.clone(),
+                    ..Default::default()
+                });
                 let name = e.name.escape_debug();
                 let line = line.escape_debug();
                 let line = format!("[isolate {name}] {line}");
