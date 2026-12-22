@@ -40,6 +40,7 @@ pub use siblings::SiblingValues;
 pub mod snap;
 mod spring;
 mod text_box;
+pub mod timeline;
 mod transition;
 mod vars;
 pub mod view_transition;
@@ -56,8 +57,8 @@ use parcel_selectors::matching::matches_selector;
 use parcel_selectors::parser::Component;
 
 pub use animator::{
-    script_keyframes, strip_transitioned, AnimEvent, AnimEventKind, Animator, ScriptClock,
-    ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
+    script_keyframes, strip_transitioned, AnimEvent, AnimEventKind, Animator, Moved, ScriptClock,
+    ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming, ScrollKey,
 };
 pub use corner_shape::to_css as corner_shape_css;
 pub use dynamic_range::{DynamicRangeLimit, CONSTRAINED_HEADROOM};
@@ -1936,7 +1937,12 @@ impl Engine {
             .iter()
             .map(|css| {
                 engine.uses_sibling_functions |= siblings::contains_function(css);
-                media::repair_lists(css, &mut engine.diagnostics)
+                match media::repair_lists(css, &mut engine.diagnostics) {
+                    std::borrow::Cow::Borrowed(css) => timeline::complete_ranges(css),
+                    std::borrow::Cow::Owned(css) => {
+                        timeline::complete_ranges(&css).into_owned().into()
+                    }
+                }
             })
             .collect();
         let parsed: Vec<_> = sources.iter().map(|css| parse_author_sheet(css)).collect();
@@ -2249,6 +2255,7 @@ impl Engine {
                 keyframes::Keyframe {
                     outline: extras.outline,
                     offset: step.offset,
+                    range: step.range,
                     easing: step.easing,
                     style: Rc::new(style),
                     dynamic: None,
@@ -4546,23 +4553,27 @@ impl Engine {
             }
             let style = Rc::new(style);
             for selector in &frame.selectors {
+                let mut range = None;
                 let offset = match selector {
                     KeyframeSelector::From => 0.0,
                     KeyframeSelector::To => 1.0,
                     KeyframeSelector::Percentage(p) => p.0,
                     KeyframeSelector::TimelineRangePercentage(_) => {
-                        mapper::once(
-                            &mut self.diagnostics,
-                            format!(
-                                "a named timeline range in @keyframes {name} is not supported                                  (v1) — that keyframe was dropped"
-                            ),
-                        );
-                        continue;
+                        use lightningcss::traits::ToCss as _;
+                        range = selector
+                            .to_css_string(Default::default())
+                            .ok()
+                            .and_then(|text| timeline::RangeOffset::from_css(&text));
+                        if range.is_none() {
+                            continue;
+                        }
+                        0.0
                     }
                 };
                 steps.push(keyframes::Keyframe {
                     outline,
                     offset: offset.clamp(0.0, 1.0),
+                    range,
                     easing,
                     style: style.clone(),
                     dynamic: dynamic.clone(),

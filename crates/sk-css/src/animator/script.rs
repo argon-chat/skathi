@@ -532,6 +532,7 @@ pub fn script_keyframes(
         steps.push(Keyframe {
             outline: extras.outline,
             offset: frame.offset,
+            range: None,
             easing: frame.easing,
             style: Rc::new(style),
             dynamic: None,

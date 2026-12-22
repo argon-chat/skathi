@@ -67,6 +67,10 @@ thread_local! {
     /// The focused and pointer-capturing nodes and their ancestors.
     static PINNED: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
     static BLOCKED: RefCell<IdMap<(u64, bool)>> = RefCell::new(IdMap::default());
+    /// How far a scroll-driven transform puts a node from its layout, at the size it had.
+    static DISPLACED: RefCell<IdMap<((f32, f32), f32)>> = RefCell::new(IdMap::default());
+    /// The same for a node and everything in it: how far outside its box it may paint.
+    static REACH: RefCell<IdMap<f32>> = RefCell::new(IdMap::default());
 }
 
 fn enabled() -> bool {
@@ -108,6 +112,8 @@ pub(crate) fn begin_frame(window: &Window, now: std::time::Instant) {
             moving.clear();
             crate::tree::moving_paths(now, &mut hot);
             crate::tree::moving_nodes(now, &mut moving);
+            measure_reach(window, now, k);
+            crate::tree::scroll_displaced(&mut moving);
         })
     });
     let held =
@@ -126,7 +132,76 @@ pub(crate) fn begin_frame(window: &Window, now: std::time::Instant) {
     });
 }
 
+/// A scroll moved `id`'s animation.
+pub(crate) fn forget_displacement(id: u32) {
+    DISPLACED.with(|m| m.borrow_mut().remove(&id));
+}
+
+fn measure_reach(window: &Window, now: std::time::Instant, k: WinKey) {
+    REACH.with(|m| m.borrow_mut().clear());
+    let mut nodes = HashSet::new();
+    crate::tree::scroll_displaced(&mut nodes);
+    if nodes.is_empty() {
+        DISPLACED.with(|m| m.borrow_mut().clear());
+        return;
+    }
+    crate::tree::read_tree(|t| {
+        for id in nodes {
+            let distance = displacement(t, id, window, now, k).unwrap_or(f32::INFINITY);
+            REACH.with(|m| {
+                let mut m = m.borrow_mut();
+                let mut cur = id;
+                while cur != 0 {
+                    let reach = m.entry(cur).or_insert(0.0);
+                    if *reach >= distance {
+                        break;
+                    }
+                    *reach = distance;
+                    cur = t.node(cur).map_or(0, |n| n.parent);
+                }
+            });
+        }
+    });
+}
+
+fn displacement(
+    t: &Tree,
+    id: u32,
+    window: &Window,
+    now: std::time::Instant,
+    k: WinKey,
+) -> Option<f32> {
+    use gpui::Refineable as _;
+    let (x, y, w, h) = windows::peek(k, |w| w.prev_rect(id)).flatten()?;
+    let known = DISPLACED.with(|m| m.borrow().get(&id).copied());
+    if let Some((_, distance)) = known.filter(|(size, _)| *size == (w, h)) {
+        return Some(distance);
+    }
+    let cs = t.node(id)?.computed.as_ref()?;
+    let overlay = crate::tree::animation_overlay(id, &cs.base, now)?;
+    let mut style = gpui::Style::default();
+    style.refine(&cs.base);
+    style.refine(&overlay);
+    let bounds = Bounds {
+        origin: gpui::point(gpui::px(x), gpui::px(y)),
+        size: gpui::size(gpui::px(w), gpui::px(h)),
+    };
+    let matrix = style.transform_matrix(bounds, window.scale_factor());
+    let (x1, y1, w1, h1) = crate::render::rect_of(window.transformed_bounds(matrix, bounds));
+    let distance = [x1 - x, y1 - y, x1 + w1 - x - w, y1 + h1 - y - h]
+        .into_iter()
+        .map(f32::abs)
+        .fold(0.0, f32::max);
+    DISPLACED.with(|m| m.borrow_mut().insert(id, ((w, h), distance)));
+    Some(distance)
+}
+
+fn reach(id: u32) -> f32 {
+    REACH.with(|m| m.borrow().get(&id).copied().unwrap_or(0.0))
+}
+
 pub(crate) fn gc(live: &dyn Fn(u32) -> bool) {
+    DISPLACED.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
     ENTRIES.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
     OFFSETS.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
     BLOCKED.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
@@ -673,8 +748,9 @@ pub(crate) fn column(
         let top = w.prev_rect(first.id)?.1 - first.rect.1 + view.shift.1;
         Some((column, top))
     })?;
-    let overscan =
-        ((clip[2] - clip[0]).max(clip[3] - clip[1]) * OVERSCAN_FRACTION).max(MIN_OVERSCAN);
+    let overscan = ((clip[2] - clip[0]).max(clip[3] - clip[1]) * OVERSCAN_FRACTION)
+        .max(MIN_OVERSCAN)
+        + reach(id);
     let start = column
         .rows
         .partition_point(|r| r.rect.1 + r.rect.3 + top < clip[1] - overscan);
@@ -715,7 +791,7 @@ pub(crate) fn placeholder(
         return None;
     }
     let overscan = (clip[2] - clip[0]).max(clip[3] - clip[1]).min(1.0e6) * OVERSCAN_FRACTION;
-    let overscan = overscan.max(MIN_OVERSCAN);
+    let overscan = overscan.max(MIN_OVERSCAN) + reach(id);
     let (x, y) = (x + view.shift.0, y + view.shift.1);
     let outside = x + width < clip[0] - overscan
         || x > clip[2] + overscan
