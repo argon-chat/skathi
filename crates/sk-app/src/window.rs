@@ -2018,8 +2018,8 @@ fn publish_viewport(s: &Snapshot) {
     JsRuntime::with(|rt| unsafe {
         sk_runtime::redjs::ffi::redjs_dom_set_viewport(
             rt.raw(),
-            s.inner_width as i32,
-            s.inner_height as i32,
+            s.inner_width.round() as i32,
+            s.inner_height.round() as i32,
             outer_w.round() as i32,
             outer_h.round() as i32,
             f64::from(s.scale),
@@ -2088,8 +2088,8 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
         unsafe {
             sk_runtime::redjs::ffi::redjs_dom_resize(
                 ctx,
-                s.inner_width as i32,
-                s.inner_height as i32,
+                s.inner_width.round() as i32,
+                s.inner_height.round() as i32,
                 s.scale as f64,
             )
         };

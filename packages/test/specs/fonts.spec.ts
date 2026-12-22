@@ -151,9 +151,10 @@ describe("FontFace from script", () => {
   test(
     "an ArrayBuffer face loads at once, joins the set, and an element naming it takes it",
     async () => {
-      expect(await width("#script")).not.toBe(PIXEL);
-      const r = await run("script");
+      const { fallback, ...r } = await run("script");
       expect(r).toEqual({ first: "loading", status: "loaded", has: true, size: 5, check: true });
+      expect(fallback).toBeGreaterThan(0);
+      expect(fallback).not.toBe(PIXEL);
       expect(
         await until(
           () => width("#script"),
@@ -167,9 +168,11 @@ describe("FontFace from script", () => {
   test(
     "a face added later shapes the text that names it anew, and no other",
     async () => {
-      expect(await width("#joined")).not.toBe(PIXEL);
       await app.send("trace", { op: "start" });
-      expect(await run("joined")).toBe("loaded");
+      const { fallback, status } = await run("joined");
+      expect(status).toBe("loaded");
+      expect(fallback).toBeGreaterThan(0);
+      expect(fallback).not.toBe(PIXEL);
       expect(
         await until(
           () => width("#joined"),
@@ -197,7 +200,12 @@ describe("FontFace from script", () => {
     "the app logged nothing broken, and no missing-font advisory for a declared family",
     async () => {
       expect(await status("SK Unused")).toBe("unloaded");
-      const { entries } = await app.logs(0);
+      // `Nowhere` came with `SK Joined` and after `SK Script`: once it is advised, theirs would be too.
+      const { entries } = await until(
+        () => app.logs(0),
+        (l) => l.entries.some((e) => e.text.includes("`font-family: Nowhere`")),
+      );
+      expect(entries.some((e) => e.text.includes("`font-family: Nowhere`"))).toBe(true);
       expect(
         entries.filter((e) => e.text.includes("missing-font") || /no font installed for `font-family: SK/.test(e.text)),
       ).toEqual([]);
