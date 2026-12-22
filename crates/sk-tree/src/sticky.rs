@@ -24,7 +24,7 @@ pub(crate) struct Area {
 }
 
 impl Area {
-    fn of(r: Rect) -> Self {
+    pub(crate) fn of(r: Rect) -> Self {
         Area {
             left: r.0,
             top: r.1,
@@ -33,16 +33,16 @@ impl Area {
         }
     }
 
-    fn width(&self) -> f32 {
+    pub(crate) fn width(&self) -> f32 {
         self.right - self.left
     }
 
-    fn height(&self) -> f32 {
+    pub(crate) fn height(&self) -> f32 {
         self.bottom - self.top
     }
 
     /// `by` is top, right, bottom, left.
-    fn deflate(self, by: [f32; 4]) -> Self {
+    pub(crate) fn deflate(self, by: [f32; 4]) -> Self {
         Area {
             left: self.left + by[3],
             top: self.top + by[0],
@@ -51,7 +51,7 @@ impl Area {
         }
     }
 
-    fn moved(self, (dx, dy): (f32, f32)) -> Self {
+    pub(crate) fn moved(self, (dx, dy): (f32, f32)) -> Self {
         Area {
             left: self.left + dx,
             top: self.top + dy,
@@ -225,6 +225,11 @@ pub(crate) fn gc(live: &dyn Fn(u32) -> bool) {
     STUCK.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
 }
 
+/// How far the box was shifted when it was last prepainted.
+pub(crate) fn shift_of(id: u32) -> (f32, f32) {
+    STUCK.with(|m| m.borrow().get(&id).map_or((0.0, 0.0), |s| s.shift))
+}
+
 /// How far the sticky boxes at or above `id` moved since they were painted, given `moved(n)`: how
 /// far scrolling moved node `n`'s box since then.
 pub(crate) fn unpainted(id: u32, moved: impl Fn(u32) -> (f32, f32)) -> (f32, f32) {
@@ -312,11 +317,6 @@ pub(crate) fn travels(
         }
     });
     (held, travels)
-}
-
-/// How far the box is shifted from where flow puts it, as last prepainted.
-pub(crate) fn shift_of(id: u32) -> (f32, f32) {
-    STUCK.with(|m| m.borrow().get(&id).map_or((0.0, 0.0), |s| s.shift))
 }
 
 pub(crate) fn wrap(id: u32, spec: Option<Spec>, inner: AnyElement) -> AnyElement {

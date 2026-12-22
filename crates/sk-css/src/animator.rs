@@ -283,6 +283,8 @@ impl BoxShadows {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Opaque {
     Auto,
+    /// Known only once the box is placed; [`Animator::anchor_length`] takes it from there.
+    Anchor,
     Fraction(f32),
     Calc(f32, f32),
     NonSolidFill,
@@ -340,6 +342,7 @@ fn slot_length(v: Option<Length>) -> Slot {
     match v {
         None => Slot::Missing,
         Some(Length::Auto) => Slot::Opaque(Opaque::Auto),
+        pending if crate::anchor::is_pending(pending) => Slot::Opaque(Opaque::Anchor),
         Some(Length::Definite(d)) => slot_definite(Some(d)),
         Some(c @ Length::VnCalcSize(_)) => Slot::Value(Animatable::Size(SizeForm::of(c))),
     }
@@ -474,6 +477,10 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
         MarginRight => slot_length(r.margin.right),
         MarginBottom => slot_length(r.margin.bottom),
         MarginLeft => slot_length(r.margin.left),
+        Top => slot_length(r.inset.top),
+        Right => slot_length(r.inset.right),
+        Bottom => slot_length(r.inset.bottom),
+        Left => slot_length(r.inset.left),
         BorderTopLeftRadius => slot_absolute(r.corner_radii.top_left),
         BorderTopRightRadius => slot_absolute(r.corner_radii.top_right),
         BorderBottomRightRadius => slot_absolute(r.corner_radii.bottom_right),
@@ -720,6 +727,10 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
         MarginRight => r.margin.right = length(),
         MarginBottom => r.margin.bottom = length(),
         MarginLeft => r.margin.left = length(),
+        Top => r.inset.top = length(),
+        Right => r.inset.right = length(),
+        Bottom => r.inset.bottom = length(),
+        Left => r.inset.left = length(),
         BorderTopLeftRadius => r.corner_radii.top_left = to_absolute(&v),
         BorderTopRightRadius => r.corner_radii.top_right = to_absolute(&v),
         BorderBottomRightRadius => r.corner_radii.bottom_right = to_absolute(&v),
@@ -850,6 +861,10 @@ fn clear(r: &mut StyleRefinement, p: &TransitionProperty) {
         MarginRight => r.margin.right = None,
         MarginBottom => r.margin.bottom = None,
         MarginLeft => r.margin.left = None,
+        Top => r.inset.top = None,
+        Right => r.inset.right = None,
+        Bottom => r.inset.bottom = None,
+        Left => r.inset.left = None,
         BorderTopLeftRadius => r.corner_radii.top_left = None,
         BorderTopRightRadius => r.corner_radii.top_right = None,
         BorderBottomRightRadius => r.corner_radii.bottom_right = None,
@@ -920,6 +935,10 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         MarginRight => dst.margin.right = src.margin.right,
         MarginBottom => dst.margin.bottom = src.margin.bottom,
         MarginLeft => dst.margin.left = src.margin.left,
+        Top => dst.inset.top = src.inset.top,
+        Right => dst.inset.right = src.inset.right,
+        Bottom => dst.inset.bottom = src.inset.bottom,
+        Left => dst.inset.left = src.inset.left,
         BorderTopLeftRadius => dst.corner_radii.top_left = src.corner_radii.top_left,
         BorderTopRightRadius => dst.corner_radii.top_right = src.corner_radii.top_right,
         BorderBottomRightRadius => dst.corner_radii.bottom_right = src.corner_radii.bottom_right,
@@ -1031,6 +1050,10 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
         | MarginRight
         | MarginBottom
         | MarginLeft
+        | Top
+        | Right
+        | Bottom
+        | Left
         | BorderTopLeftRadius
         | BorderTopRightRadius
         | BorderBottomRightRadius
@@ -1614,12 +1637,13 @@ impl Animator {
 
         self.transition_variables(node, old, new, now);
         for spec in new.transitions.iter() {
-            if let TransitionProperty::Other(name) = &spec.property {
-                if name.starts_with("--") {
-                    continue;
-                }
-                self.warn_once(format!("transition of {name} not animatable yet"));
-            }
+            let name = match &spec.property {
+                TransitionProperty::Other(name) if name.starts_with("--") => continue,
+                TransitionProperty::Other(name) => name,
+                inset if inset.is_inset() && new.extras.anchor.is_none() => inset.name(),
+                _ => continue,
+            };
+            self.warn_once(format!("transition of {name} not animatable yet"));
         }
 
         if new.transitions.is_empty() {
@@ -1668,7 +1692,11 @@ impl Animator {
         };
         let mut tracks = self.nodes.remove(&node).unwrap_or_default();
         tracks.retain_mut(|t| {
-            if properties.contains(&t.property) {
+            if properties.contains(&t.property)
+                || (t.property.is_inset()
+                    && spec_for(&new.transitions, &t.property).is_some()
+                    && new.base.position == Some(gpui::Position::Absolute))
+            {
                 return true;
             }
             t.cancel(node, now, &mut self.events);
@@ -1693,6 +1721,9 @@ impl Animator {
                 None => slot_inherited(&target, property, new.color, &new.extras),
             };
 
+            if [&from_slot, &to_slot].contains(&&Slot::Opaque(Opaque::Anchor)) {
+                continue;
+            }
             let shown = match &from_slot {
                 Slot::Value(value) if !velocity.is_empty() => Some(value.clone()),
                 _ => None,
@@ -1714,6 +1745,50 @@ impl Animator {
         if !tracks.is_empty() {
             self.nodes.insert(node, tracks);
         }
+    }
+
+    pub fn transitions(&self, node: u32, property: &TransitionProperty) -> bool {
+        self.nodes
+            .get(&node)
+            .is_some_and(|tracks| tracks.iter().any(|t| t.property == *property))
+    }
+
+    /// Takes a length that read an anchor, before or now, from `from` px to `to` px through the
+    /// transition `cs` gives the property. True when one runs.
+    pub fn anchor_length(
+        &mut self,
+        node: u32,
+        cs: &ComputedStates,
+        property: &TransitionProperty,
+        (from, to): (f32, f32),
+        now: Instant,
+    ) -> bool {
+        let mut tracks = self.nodes.remove(&node).unwrap_or_default();
+        let running = tracks.iter().position(|t| t.property == *property);
+        match spec_for(&cs.transitions, property).filter(|_| !self.reduce_motion) {
+            Some(spec) => {
+                let track = running.map(|i| &tracks[i]);
+                let from = track.map_or(Animatable::Pixels(gpui::px(from)), |t| t.value(now));
+                let velocity = match (track, spec.easing) {
+                    (Some(track), Easing::Spring(_)) => track.velocity(now),
+                    _ => Vec::new(),
+                };
+                let to = Animatable::Pixels(gpui::px(to));
+                let velocity = parts::convert(velocity, &from, &from);
+                let endpoints = Endpoints::Pair(from, to);
+                self.retarget(node, now, &mut tracks, property, spec, endpoints, velocity);
+            }
+            None => {
+                if let Some(i) = running {
+                    tracks.remove(i).cancel(node, now, &mut self.events);
+                }
+            }
+        }
+        let runs = tracks.iter().any(|t| t.property == *property);
+        if !tracks.is_empty() {
+            self.nodes.insert(node, tracks);
+        }
+        runs
     }
 
     fn retarget(
