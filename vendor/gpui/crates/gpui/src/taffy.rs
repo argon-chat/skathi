@@ -77,7 +77,7 @@ trait Measure: Any {
 fn replace_measure_in_place<K, F>(
     context: &mut KeyedContext,
     mut key: K,
-    reuse: fn(&mut K, &mut K) -> bool,
+    reuse: impl FnOnce(&mut K, &mut K) -> bool,
     baseline: &impl Fn(&K) -> Option<Pixels>,
     measure: F,
 ) -> Result<bool, (K, F)>
@@ -424,7 +424,7 @@ impl TaffyLayoutEngine {
         scale_factor: f32,
         baseline: impl Fn(&K) -> Option<Pixels>,
         key: K,
-        reuse: fn(&mut K, &mut K) -> bool,
+        reuse: impl FnOnce(&mut K, &mut K) -> bool,
         measure: F,
     ) -> LayoutId
     where

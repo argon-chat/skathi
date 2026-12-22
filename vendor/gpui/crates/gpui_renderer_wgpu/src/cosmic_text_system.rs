@@ -5,9 +5,9 @@ use cosmic_text::{
 };
 use gpui::{
     Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId,
-    FontMetrics, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph, MissingGlyphSink, Pixels,
-    PlatformTextSystem, RenderGlyphParams, ShapedGlyph, ShapedRun, SharedString, Size,
-    TextRenderingMode, point, size,
+    FontLanguage, FontMetrics, FontRun, GenericFamily, GlyphId, IsZero as _, LineLayout,
+    MissingGlyph, MissingGlyphSink, Pixels, PlatformTextSystem, RenderGlyphParams, ShapedGlyph,
+    ShapedRun, SharedString, Size, TextRenderingMode, point, size,
 };
 use std::collections::HashMap;
 
@@ -67,6 +67,23 @@ struct CosmicTextSystemState {
     /// vue-native fork: variable fonts instanced at a coordinate set, by the default instance's font
     /// and the coordinates.
     instances: HashMap<(FontId, SmallVec<[(u32, u32); 4]>), FontId>,
+    /// vue-native fork: the fonts of generic families, each its own id, as the characters its face
+    /// lacks go to the fonts the desktop prefers for the request.
+    generics: FxHashMap<FontId, GenericRequest>,
+    generic_ids: FxHashMap<(FontId, GenericRequest), FontId>,
+    generic_fallbacks: FxHashMap<(GenericRequest, char), Option<FontId>>,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    sorted_fonts: FxHashMap<GenericRequest, Option<crate::fontconfig::SortedFonts>>,
+    system_fonts: bool,
+}
+
+/// What the desktop's choice of fonts for a generic family depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct GenericRequest {
+    family: GenericFamily,
+    language: FontLanguage,
+    weight: u16,
+    style: gpui::FontStyle,
 }
 
 const WGHT: swash::Tag = gpui::WGHT;
@@ -177,6 +194,12 @@ impl CosmicTextSystem {
             shaped_lines: 0,
             lists: gpui::FontLists::default(),
             instances: HashMap::default(),
+            generics: FxHashMap::default(),
+            generic_ids: FxHashMap::default(),
+            generic_fallbacks: FxHashMap::default(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            sorted_fonts: FxHashMap::default(),
+            system_fonts: true,
         }))
     }
 
@@ -199,6 +222,12 @@ impl CosmicTextSystem {
             shaped_lines: 0,
             lists: gpui::FontLists::default(),
             instances: HashMap::default(),
+            generics: FxHashMap::default(),
+            generic_ids: FxHashMap::default(),
+            generic_fallbacks: FxHashMap::default(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            sorted_fonts: FxHashMap::default(),
+            system_fonts: false,
         }))
     }
 }
@@ -208,8 +237,15 @@ impl PlatformTextSystem for CosmicTextSystem {
         self.0.write().add_fonts(fonts)
     }
 
-    fn set_composed_families(&self, families: Vec<(SharedString, gpui::FamilyComposer)>) {
-        self.0.write().lists.set_composed_families(families);
+    fn set_composed_families(
+        &self,
+        families: Vec<(SharedString, gpui::FamilyComposer)>,
+        changed: Option<&[SharedString]>,
+    ) {
+        self.0
+            .write()
+            .lists
+            .set_composed_families(families, changed);
     }
 
     fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
@@ -365,6 +401,171 @@ impl CosmicTextSystemState {
     }
 
     fn plain_font_id(&mut self, font: &Font) -> Result<FontId> {
+        let Some(family) = GenericFamily::named(&font.family) else {
+            return self.named_font_id(font);
+        };
+        let request = GenericRequest {
+            family,
+            language: font.language,
+            weight: ((font.weight.0 / 100.).round() * 100.).clamp(1., 1000.) as u16,
+            style: font.style,
+        };
+        let named = |family: SharedString| Font {
+            family,
+            ..font.clone()
+        };
+        let system_ui = SharedString::from(GenericFamily::SystemUi.name());
+        let family = self
+            .generic_family_name(request)
+            .unwrap_or_else(|| system_ui.clone());
+        let font_id = self
+            .named_font_id(&named(family))
+            .or_else(|_| self.named_font_id(&named(system_ui)))?;
+        if !self.system_fonts {
+            return Ok(font_id);
+        }
+        if let Some(&generic_id) = self.generic_ids.get(&(font_id, request)) {
+            return Ok(generic_id);
+        }
+        let generic_id = gpui::FontListHost::alias_font(self, font_id);
+        self.generic_ids.insert((font_id, request), generic_id);
+        self.generics.insert(generic_id, request);
+        Ok(generic_id)
+    }
+
+    /// The installed family a generic one is drawn with; `None` for the system UI font's.
+    fn generic_family_name(&mut self, request: GenericRequest) -> Option<SharedString> {
+        if request.family == GenericFamily::SystemUi || !self.system_fonts {
+            return None;
+        }
+        // Text is drawn wholly with a font made for its language only when that shares its
+        // ideographs with others, as browsers draw it.
+        let request = GenericRequest {
+            language: match request.language.cjk() {
+                Some(_) => request.language,
+                None => FontLanguage::default(),
+            },
+            ..request
+        };
+        if let Some(face) = self
+            .system_fallback_face(request, None)
+            .and_then(|id| self.font_system.db().face(id))
+            && let Some((family, _)) = face.families.first()
+        {
+            return Some(family.clone().into());
+        }
+        let db = self.font_system.db();
+        let configured = match request.family {
+            GenericFamily::Serif => db.family_name(&Family::Serif),
+            GenericFamily::Monospace => db.family_name(&Family::Monospace),
+            _ => db.family_name(&Family::SansSerif),
+        };
+        self.has_family(configured)
+            .then(|| configured.to_owned().into())
+    }
+
+    /// The face the desktop prefers for `request`, of those with a glyph for `character` when
+    /// given.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn system_fallback_face(
+        &mut self,
+        request: GenericRequest,
+        character: Option<char>,
+    ) -> Option<cosmic_text::fontdb::ID> {
+        use cosmic_text::fontdb::Source;
+        let sorted = self.sorted_fonts.entry(request).or_insert_with(|| {
+            crate::fontconfig::SortedFonts::new(
+                request.family,
+                request.language,
+                request.weight,
+                request.style,
+            )
+        });
+        let db = self.font_system.db();
+        sorted.as_ref()?.faces(character).find_map(|(path, index)| {
+            db.faces()
+                .find(|face| {
+                    face.index == index
+                        && match &face.source {
+                            Source::File(file) | Source::SharedFile(file, _) => file == path,
+                            Source::Binary(_) => false,
+                        }
+                })
+                .map(|face| face.id)
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    fn system_fallback_face(
+        &mut self,
+        _: GenericRequest,
+        _: Option<char>,
+    ) -> Option<cosmic_text::fontdb::ID> {
+        None
+    }
+
+    /// `runs` with the characters a generic family's face lacks in runs of the fonts the desktop
+    /// prefers for them. cosmic-text's own fallback goes by neither the family nor the text's
+    /// language; it keeps emoji, and what the desktop has no font for.
+    fn split_generic_runs<'a>(
+        &mut self,
+        text: &str,
+        runs: Cow<'a, [FontRun]>,
+    ) -> Cow<'a, [FontRun]> {
+        if text.is_ascii()
+            || !runs
+                .iter()
+                .any(|run| self.generics.contains_key(&run.font_id))
+        {
+            return runs;
+        }
+        let mut out: Vec<FontRun> = Vec::with_capacity(runs.len() + 2);
+        let mut offset = 0;
+        for run in runs.iter() {
+            let piece = &text[offset..offset + run.len];
+            offset += run.len;
+            let Some(&request) = self.generics.get(&run.font_id) else {
+                out.push(*run);
+                continue;
+            };
+            let start = out.len();
+            for c in piece.chars() {
+                let previous = out[start..].last().map(|run| run.font_id);
+                let font_id = match previous {
+                    Some(previous) if gpui::continues_cluster(c) => previous,
+                    _ if c.is_ascii()
+                        || charmap_covers(&self.loaded_fonts, run.font_id, c)
+                        || !takes_system_fallback(c) =>
+                    {
+                        run.font_id
+                    }
+                    _ => self.generic_fallback(request, c).unwrap_or(run.font_id),
+                };
+                match out[start..].last_mut() {
+                    Some(last) if last.font_id == font_id => last.len += c.len_utf8(),
+                    _ => out.push(FontRun {
+                        len: c.len_utf8(),
+                        font_id,
+                        ..*run
+                    }),
+                }
+            }
+        }
+        Cow::Owned(out)
+    }
+
+    fn generic_fallback(&mut self, request: GenericRequest, c: char) -> Option<FontId> {
+        if let Some(&font_id) = self.generic_fallbacks.get(&(request, c)) {
+            return font_id;
+        }
+        let font_id = self
+            .system_fallback_face(request, Some(c))
+            .and_then(|id| self.font_id_for_cosmic_id(id, Weight(request.weight)).ok());
+        self.generic_fallbacks.insert((request, c), font_id);
+        font_id
+    }
+
+    fn named_font_id(&mut self, font: &Font) -> Result<FontId> {
         let key = FontKey::new(
             font.family.clone(),
             font.features.clone(),
@@ -957,6 +1158,7 @@ impl CosmicTextSystemState {
         let font_runs = self.lists.split_runs(text, font_runs, |id, ch| {
             charmap_covers(loaded_fonts, id, ch)
         });
+        let font_runs = self.split_generic_runs(text, font_runs);
         if contains_paragraph_separator(text) {
             self.layout_line_with_separators(text, font_size, &font_runs)
         } else {
@@ -1536,6 +1738,18 @@ fn glyph_top(
         .build()
         .scale_outline(glyph)
         .map_or(0.0, |outline| outline.bounds().max.y.max(0.0))
+}
+
+/// Whether a character no listed font has is looked for among the desktop's fonts: one that is
+/// drawn, and not an emoji.
+fn takes_system_fallback(c: char) -> bool {
+    use swash::text::Codepoint as _;
+    !(c.is_control()
+        || c.is_whitespace()
+        || c.is_emoji()
+        || c.is_extended_pictographic()
+        || matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{FEFF}'))
 }
 
 fn charmap_covers(loaded_fonts: &[LoadedFont], id: FontId, ch: char) -> bool {
@@ -2532,8 +2746,10 @@ mod tests {
                 descriptors: Default::default(),
             }]
         });
-        text_system
-            .set_composed_families(vec![("VN Digits".into(), digits), ("VN Wide".into(), wide)]);
+        text_system.set_composed_families(
+            vec![("VN Digits".into(), digits), ("VN Wide".into(), wide)],
+            None,
+        );
         Ok(text_system)
     }
 
@@ -3082,7 +3298,7 @@ mod tests {
                 },
             }]
         });
-        text_system.set_composed_families(vec![("Flex Web".into(), composer)]);
+        text_system.set_composed_families(vec![("Flex Web".into(), composer)], None);
         let web = |font: Font| Font {
             family: "Flex Web".into(),
             ..font
@@ -3104,5 +3320,135 @@ mod tests {
             )?,
         );
         Ok(())
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+mod generic_family_tests {
+    use super::*;
+    use gpui::px;
+
+    const GENERIC: [GenericFamily; 4] = [
+        GenericFamily::SansSerif,
+        GenericFamily::Serif,
+        GenericFamily::Monospace,
+        GenericFamily::SystemUi,
+    ];
+
+    fn generic(family: GenericFamily, language: &str) -> Font {
+        Font {
+            language: FontLanguage::parse(language),
+            ..gpui::font(family.name())
+        }
+    }
+
+    fn layout(system: &CosmicTextSystem, text: &str, font: &Font) -> LineLayout {
+        let font_id = system.font_id(font).unwrap();
+        let run = FontRun {
+            len: text.len(),
+            font_id,
+            tracking: px(0.),
+            word_spacing: px(0.),
+        };
+        system.layout_line(text, px(16.), &[run])
+    }
+
+    /// The font each glyph of `text` is drawn with; none may be missing.
+    fn drawn(system: &CosmicTextSystem, text: &str, font: &Font) -> Vec<FontId> {
+        layout(system, text, font)
+            .runs
+            .iter()
+            .flat_map(|run| {
+                assert!(
+                    run.glyphs.iter().all(|glyph| glyph.id != GlyphId(0)),
+                    "{font:?} {text}"
+                );
+                run.glyphs.iter().map(|_| run.font_id)
+            })
+            .collect()
+    }
+
+    fn installed(system: &CosmicTextSystem, c: char) -> bool {
+        let mut state = system.0.write();
+        let ids: Vec<_> = state.font_system.db().faces().map(|face| face.id).collect();
+        ids.into_iter().any(|id| {
+            state
+                .font_system
+                .get_font(id, Weight::NORMAL)
+                .is_some_and(|font| font.as_swash().charmap().map(c) != 0)
+        })
+    }
+
+    #[test]
+    fn a_generic_family_draws_every_script_an_installed_font_has() {
+        let system = CosmicTextSystem::new("IBM Plex Sans");
+        if !installed(&system, 'a') {
+            return;
+        }
+        for (language, c) in [
+            ("en", 'a'),
+            ("el", '\u{03B1}'),
+            ("ru", '\u{0434}'),
+            ("hy", '\u{0561}'),
+            ("ar", '\u{0639}'),
+            ("he", '\u{05E9}'),
+            ("th", '\u{0E01}'),
+            ("hi", '\u{0915}'),
+            ("ka", '\u{10D0}'),
+            ("ja", '\u{3042}'),
+            ("ko", '\u{D55C}'),
+            ("zh-CN", '\u{8FD9}'),
+            ("zh-TW", '\u{9019}'),
+        ] {
+            if !installed(&system, c) {
+                continue;
+            }
+            for family in GENERIC {
+                for language in [language, ""] {
+                    drawn(&system, &format!("a{c}"), &generic(family, language));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_monospace_family_has_one_advance() {
+        let system = CosmicTextSystem::new("IBM Plex Sans");
+        let mono = generic(GenericFamily::Monospace, "");
+        let id = system.font_id(&mono).unwrap();
+        let monospaced = {
+            let state = system.0.read();
+            let id = state.loaded_font(id).font.id();
+            state.font_system.db().face(id).unwrap().monospaced
+        };
+        // A system may have no fixed-width font at all.
+        if monospaced {
+            let width = |text| layout(&system, text, &mono).width;
+            assert_eq!(width("i"), width("m"));
+        }
+    }
+
+    #[test]
+    fn ideographs_are_drawn_with_a_font_of_the_texts_language() {
+        let system = CosmicTextSystem::new("IBM Plex Sans");
+        for language in ["ja", "ko", "zh-CN", "zh-TW"] {
+            let sample = FontLanguage::parse(language).cjk().unwrap().sample();
+            if !installed(&system, sample) {
+                continue;
+            }
+            for family in GENERIC {
+                let font = generic(family, language);
+                let id = drawn(&system, "\u{5B57}", &font)[0];
+                assert!(
+                    system.glyph_for_char(id, sample).is_some(),
+                    "{font:?} {:?}",
+                    system
+                        .0
+                        .read()
+                        .font_match_properties(id)
+                        .map(|p| p.primary_family_name)
+                );
+            }
+        }
     }
 }

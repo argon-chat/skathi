@@ -672,9 +672,11 @@ pub(crate) fn load(id: u32) {
 }
 
 pub(crate) fn set_in_set(id: u32, on: bool) {
+    let mut back = false;
     FONTS.with(|f| {
         let mut f = f.borrow_mut();
         if let Some(x) = f.faces.iter_mut().find(|x| x.id == id && !x.css) {
+            back = on && !x.in_set && x.registered;
             if x.registered && !on {
                 crate::render::warn_compat(
                     "font:delete-registered",
@@ -689,7 +691,7 @@ pub(crate) fn set_in_set(id: u32, on: bool) {
         }
         f.choice.clear();
     });
-    if publish_waiting() {
+    if publish_waiting() || back {
         FONTS.with(|f| {
             f.borrow_mut()
                 .changed_since
@@ -1093,12 +1095,8 @@ fn start_wanted(cx: &mut App) -> bool {
 thread_local! {
     /// Web fonts handed to the text system since boot: `(faces, bytes)`; DirectWrite keeps its own copy.
     static REGISTERED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-    static EPOCH: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Changes whenever the text system's fonts do: text shaped under another epoch is stale.
-pub(crate) fn epoch() -> u64 {
-    EPOCH.get()
+    /// The composed families the text system was last given.
+    static COMPOSED: RefCell<Vec<Composition>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Devtools `mem`: (faces declared, loaded and waiting, bytes waiting, registered since boot, bytes registered).
@@ -1118,6 +1116,8 @@ pub(crate) fn mem_stats() -> (usize, usize, usize, u64, u64) {
 
 fn register_finished(cx: &mut App) {
     let finished: Vec<Done> = FONTS.with(|f| std::mem::take(&mut *f.borrow().done.lock().unwrap()));
+    // Those keeping the family names of their files, which any text may name.
+    let mut named: Vec<Cow<'static, [u8]>> = Vec::new();
     let mut fresh: Vec<Cow<'static, [u8]>> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     FONTS.with(|f| {
@@ -1169,22 +1169,31 @@ fn register_finished(cx: &mut App) {
                 }
             });
             let (bytes, registered_as) = registration(bytes, x.id);
+            if registered_as.is_some() {
+                fresh.push(Cow::Owned(bytes));
+            } else {
+                named.push(Cow::Owned(bytes));
+            }
             x.registered_as = registered_as;
-            fresh.push(Cow::Owned(bytes));
             names.push(x.desc.family.clone());
             x.registered = true;
         }
         f.events.extend(events);
     });
-    if fresh.is_empty() {
+    if names.is_empty() {
         return;
     }
-    let bytes: u64 = fresh.iter().map(|b| b.len() as u64).sum();
-    REGISTERED.with(|r| r.set((r.get().0 + fresh.len() as u64, r.get().1 + bytes)));
-    crate::perf::note_fonts(fresh.len() as u32, bytes);
+    let bytes: u64 = fresh.iter().chain(&named).map(|b| b.len() as u64).sum();
+    REGISTERED.with(|r| r.set((r.get().0 + names.len() as u64, r.get().1 + bytes)));
+    crate::perf::note_fonts(names.len() as u32, bytes);
     // DirectWrite copies the bytes (an in-memory font file reference without an owner), so nothing
     // has to outlive this call.
-    if let Err(e) = cx.text_system().add_fonts(fresh) {
+    let fonts = cx.text_system();
+    let mut added = fonts.add_unnamed_fonts(fresh);
+    if !named.is_empty() {
+        added = added.and(fonts.add_fonts(named));
+    }
+    if let Err(e) = added {
         crate::render::warn_compat(
             "font:add",
             &format!(
@@ -1194,7 +1203,6 @@ fn register_finished(cx: &mut App) {
         );
         return;
     }
-    EPOCH.set(EPOCH.get() + 1);
     FONTS.with(|f| {
         f.borrow_mut()
             .changed_since
@@ -1203,20 +1211,26 @@ fn register_finished(cx: &mut App) {
 }
 
 fn refresh_font_source(cx: &mut App) {
-    EPOCH.set(EPOCH.get() + 1);
     let text_system = cx.text_system().clone();
     let limited = range_limited();
     let composed = compositions();
-    text_system.set_composed_families(
+    let changed = COMPOSED.with(|last| {
+        let mut last = last.borrow_mut();
+        let changed = changed_families(&last, &composed);
+        last.clone_from(&composed);
+        changed
+    });
+    text_system.update_composed_families(
         composed
             .iter()
             .map(|c| {
-                (
-                    gpui::SharedString::from(c.family.clone()),
-                    c.composer.clone(),
-                )
+                let faces = c.faces.clone();
+                let composer: gpui::FamilyComposer =
+                    Arc::new(move |font: &gpui::Font| compose(&faces, font));
+                (gpui::SharedString::from(c.family.clone()), composer)
             })
             .collect(),
+        &changed,
     );
     sk_css::set_composed_font_families(composed.iter().map(|c| {
         (
@@ -1236,9 +1250,26 @@ fn refresh_font_source(cx: &mut App) {
     });
 }
 
+/// A face of a composed family and the family it is registered under, once it is.
+type RegisteredFace = (Descriptors, Option<String>);
+
+#[derive(Clone, PartialEq)]
 struct Composition {
     family: String,
-    composer: gpui::FamilyComposer,
+    faces: Arc<Vec<RegisteredFace>>,
+}
+
+/// The families only one of the two has, or that they draw with other faces.
+fn changed_families(before: &[Composition], after: &[Composition]) -> Vec<gpui::SharedString> {
+    let gone = before.iter().filter(|c| !after.contains(c));
+    let come = after.iter().filter(|c| !before.contains(c));
+    let mut changed: Vec<_> = gone
+        .chain(come)
+        .map(|c| gpui::SharedString::from(c.family.to_lowercase()))
+        .collect();
+    changed.sort();
+    changed.dedup();
+    changed
 }
 
 fn compositions() -> Vec<Composition> {
@@ -1265,20 +1296,21 @@ fn compositions() -> Vec<Composition> {
             {
                 continue;
             }
-            let faces: Vec<(Descriptors, Option<String>)> = of_family
-                .iter()
-                .map(|y| (y.desc.clone(), y.registered_as.clone()))
-                .collect();
             out.push(Composition {
                 family: family.clone(),
-                composer: Arc::new(move |font: &gpui::Font| compose(&faces, font)),
+                faces: Arc::new(
+                    of_family
+                        .iter()
+                        .map(|y| (y.desc.clone(), y.registered_as.clone()))
+                        .collect(),
+                ),
             });
         }
         out
     })
 }
 
-fn compose(faces: &[(Descriptors, Option<String>)], font: &gpui::Font) -> Vec<gpui::ComposedFace> {
+fn compose(faces: &[RegisteredFace], font: &gpui::Font) -> Vec<gpui::ComposedFace> {
     let descs: Vec<&Descriptors> = faces.iter().map(|x| &x.0).collect();
     let italic = !matches!(font.style, gpui::FontStyle::Normal);
     best_matching_width(&descs, font.width.0, font.weight.0, italic)
@@ -2157,11 +2189,14 @@ mod tests {
         } else {
             gpui::FontStyle::Normal
         };
-        (c.composer)(&gpui::Font {
-            weight: gpui::FontWeight(weight),
-            style,
-            ..Default::default()
-        })
+        compose(
+            &c.faces,
+            &gpui::Font {
+                weight: gpui::FontWeight(weight),
+                style,
+                ..Default::default()
+            },
+        )
         .into_iter()
         .map(|face| {
             FONTS.with(|f| {
@@ -2201,7 +2236,7 @@ mod tests {
             composed_urls(&c[0], 700.0, false),
             vec!["latin.woff2", "cyr.woff2"]
         );
-        let faces = (c[0].composer)(&gpui::Font::default());
+        let faces = compose(&c[0].faces, &gpui::Font::default());
         assert_eq!(&*faces[0].ranges, &[(0, 0xFF), (0x2000, 0x206F)]);
         assert!(faces[1].covers('Ж') && !faces[1].covers('a'));
         for (asked, drawn) in [(600.0, 600.0), (900.0, 800.0), (100.0, 200.0)] {
@@ -2209,7 +2244,7 @@ mod tests {
                 weight: gpui::FontWeight(asked),
                 ..Default::default()
             };
-            let faces = (c[0].composer)(&font);
+            let faces = compose(&c[0].faces, &font);
             assert_eq!(faces.len(), 2);
             for face in faces {
                 assert_eq!(
@@ -2220,6 +2255,26 @@ mod tests {
             }
         }
         assert!(is_face_family(&faces[0].family) && !is_face_family("Manrope Variable"));
+    }
+
+    #[test]
+    fn only_a_family_whose_faces_changed_is_one_to_resolve_again() {
+        note_sheet(FAMILY);
+        let none = compositions();
+        register(&["r.ttf"]);
+        let one = compositions();
+        assert_eq!(changed_families(&none, &one), vec!["sk"]);
+        assert!(changed_families(&one, &compositions()).is_empty());
+        register(&["u.ttf"]);
+        let two = compositions();
+        assert_eq!(changed_families(&one, &two), vec!["unused"]);
+        register(&["b.ttf"]);
+        assert_eq!(changed_families(&two, &compositions()), vec!["sk"]);
+        note_sheet("");
+        assert_eq!(
+            changed_families(&two, &compositions()),
+            vec!["sk", "unused"]
+        );
     }
 
     #[test]
@@ -2268,7 +2323,7 @@ mod tests {
                 weight: gpui::FontWeight(weight),
                 ..Default::default()
             };
-            let faces = (w.composer)(&font);
+            let faces = compose(&w.faces, &font);
             let face = faces.first().unwrap();
             let url = FONTS.with(|f| {
                 let f = f.borrow();
@@ -2304,7 +2359,7 @@ mod tests {
             width: gpui::FontWidth(150.0),
             ..Default::default()
         };
-        let member = (w.composer)(&oblique)[0].member(&oblique);
+        let member = compose(&w.faces, &oblique)[0].member(&oblique);
         assert_eq!(member.oblique_angle, gpui::ObliqueAngle(10.0));
         assert_eq!(
             sk_css::font_variations_css(&member.variations),

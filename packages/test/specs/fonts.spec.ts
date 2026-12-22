@@ -1,7 +1,7 @@
 // Faces load lazily, when text drawn with them asks, so the widths also say when a face arrived.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { launch } from "../src/index";
+import { LINUX, launch } from "../src/index";
 
 const app = await launch({
   app: "packages/test/fixtures/fonts/src/main.ts",
@@ -165,6 +165,27 @@ describe("FontFace from script", () => {
   );
 
   test(
+    "a face added later shapes the text that names it anew, and no other",
+    async () => {
+      expect(await width("#joined")).not.toBe(PIXEL);
+      await app.send("trace", { op: "start" });
+      expect(await run("joined")).toBe("loaded");
+      expect(
+        await until(
+          () => width("#joined"),
+          (w) => w === PIXEL,
+        ),
+      ).toBe(PIXEL);
+      await sleep(200);
+      const report: { frames: { text?: { shapes: number } }[] } = await app.send("trace", { op: "stop", frames: true });
+      const shapes = report.frames.reduce((sum, frame) => sum + (frame.text?.shapes ?? 0), 0);
+      expect(shapes).toBeGreaterThan(0);
+      expect(shapes).toBeLessThan(12);
+    },
+    T,
+  );
+
+  test(
     "a face whose file is not there is an error, and its load() rejects",
     async () => {
       expect(await run("missing")).toEqual({ name: "NetworkError", status: "error" });
@@ -185,6 +206,36 @@ describe("FontFace from script", () => {
     },
     T,
   );
+});
+
+describe("generic families", () => {
+  const widths = async (text: string) =>
+    (await app.eval(
+      `[...document.querySelectorAll(${JSON.stringify(`.generic.${text}`)})].map((el) => el.getBoundingClientRect().width)`,
+    )) as number[];
+
+  test("monospace has one advance and the others do not", async () => {
+    const [narrow, wide] = [await widths("iiii"), await widths("WWWW")];
+    expect(narrow.length).toBe(4);
+    expect(narrow.map((w, i) => w === wide[i])).toEqual([true, false, false, false]);
+  });
+
+  test("scripts a Latin web face lacks are drawn by the generic family after it", async () => {
+    await until(
+      () => status("SK Pixel"),
+      (s) => s === "loaded",
+    );
+    const [listed, alone] = [await widths("after-web"), await widths("alone")];
+    expect(alone.length).toBe(16);
+    expect(Math.min(...alone)).toBeGreaterThan(8);
+    expect(listed).toEqual(alone);
+  });
+
+  // The CI images of Linux have no Japanese font.
+  test.skipIf(LINUX)("lang chooses the font of sans-serif and serif, and not of system-ui", async () => {
+    const [ja, en] = [await widths("ja"), await widths("en")];
+    expect(ja.slice(1).map((w, i) => w === en[i + 1])).toEqual([false, false, true]);
+  });
 });
 
 describe("text that no installed face covers", () => {

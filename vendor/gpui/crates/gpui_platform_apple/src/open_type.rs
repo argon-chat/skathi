@@ -15,29 +15,29 @@ use core_text::font_descriptor::{
     kCTFontTraitsAttribute, kCTFontWeightTrait,
 };
 use core_text::{
-    font::{CTFont, cascade_list_for_languages},
+    font::{CTFont, cascade_list_for_languages, new_from_descriptor, new_from_name},
     font_descriptor::{
         CTFontDescriptor, CTFontDescriptorCreateWithAttributes, kCTFontCascadeListAttribute,
         kCTFontFeatureSettingsAttribute,
     },
 };
 use font_kit::font::Font as FontKitFont;
-use gpui::{FontFallbacks, FontFeatures};
+use gpui::{CjkLanguage, FontFallbacks, FontFeatures, FontLanguage};
 use objc2_core_text::{kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue};
 
 pub fn apply_features_and_fallbacks(
     font: &mut FontKitFont,
     features: &FontFeatures,
     fallbacks: Option<&FontFallbacks>,
+    language: FontLanguage,
 ) -> anyhow::Result<()> {
     unsafe {
         let mut keys = vec![kCTFontFeatureSettingsAttribute];
         let mut values = vec![generate_feature_array(features)];
-        if let Some(fallbacks) = fallbacks
-            && !fallbacks.fallback_list().is_empty()
-        {
+        let fallbacks = fallbacks.map_or(&[][..], |fallbacks| fallbacks.fallback_list());
+        if !fallbacks.is_empty() || !language.is_unknown() {
             keys.push(kCTFontCascadeListAttribute);
-            values.push(generate_fallback_array(fallbacks, font));
+            values.push(generate_fallback_array(fallbacks, font, language));
         }
         let attrs = CFDictionaryCreate(
             kCFAllocatorDefault,
@@ -102,13 +102,17 @@ fn generate_feature_array(features: &FontFeatures) -> CFMutableArrayRef {
     }
 }
 
-fn generate_fallback_array(fallbacks: &FontFallbacks, font: &mut FontKitFont) -> CFMutableArrayRef {
+fn generate_fallback_array(
+    fallbacks: &[String],
+    font: &mut FontKitFont,
+    language: FontLanguage,
+) -> CFMutableArrayRef {
     unsafe {
         let symbolic_traits = font.native_font().symbolic_traits();
         let all_traits = font.native_font().all_traits();
 
         let fallback_array = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
-        for user_fallback in fallbacks.fallback_list() {
+        for user_fallback in fallbacks {
             let name = CFString::from(user_fallback.as_str());
 
             let traits_keys = [kCTFontWeightTrait, kCTFontSlantTrait];
@@ -149,17 +153,54 @@ fn generate_fallback_array(fallbacks: &FontFallbacks, font: &mut FontKitFont) ->
             CFRelease(fallback_desc as _);
         }
 
-        append_system_fallbacks(fallback_array, &font.native_font());
+        append_system_fallbacks(fallback_array, &font.native_font(), language);
         fallback_array
     }
 }
 
-fn append_system_fallbacks(fallback_array: CFMutableArrayRef, font: &CTFont) {
+/// The family Core Text itself falls back to from `family` for text in `language`.
+pub fn family_for_cjk(family: &str, language: FontLanguage, cjk: CjkLanguage) -> Option<String> {
+    let font = new_from_name(family, 16.0).ok()?;
+    let languages = CFArray::from_CFTypes(&[CFString::new(&language.tag())]);
+    let mut sample = [0; 2];
+    let sample = cjk.sample().encode_utf16(&mut sample);
+    cascade_list_for_languages(&font, &languages)
+        .iter()
+        .map(|desc| new_from_descriptor(&desc, 16.0))
+        .find(|font| {
+            let mut glyphs = [0; 2];
+            // SAFETY: `glyphs` has room for a glyph for each of the `sample.len()` units.
+            unsafe {
+                font.get_glyphs_for_characters(
+                    sample.as_ptr(),
+                    glyphs.as_mut_ptr(),
+                    sample.len() as isize,
+                )
+            }
+        })
+        .map(|font| font.family_name())
+}
+
+fn append_system_fallbacks(
+    fallback_array: CFMutableArrayRef,
+    font: &CTFont,
+    language: FontLanguage,
+) {
     unsafe {
         let preferred_languages: CFArray<CFString> =
             CFArray::wrap_under_create_rule(CFLocaleCopyPreferredLanguages());
+        let mut languages = Vec::new();
+        if !language.is_unknown() {
+            languages.push(CFString::new(&language.tag()));
+        }
+        languages.extend(
+            preferred_languages
+                .iter()
+                .map(|language| (*language).clone()),
+        );
 
-        let default_fallbacks = cascade_list_for_languages(font, &preferred_languages);
+        let default_fallbacks =
+            cascade_list_for_languages(font, &CFArray::from_CFTypes(&languages));
 
         for desc in default_fallbacks
             .iter()

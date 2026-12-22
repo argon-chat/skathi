@@ -44,6 +44,9 @@ unicode-segmentation = { workspace = true }
 font-kit = { workspace = true, optional = true }
 wgpu = { workspace = true, features = ["std", "vulkan", "wgsl", "naga-ir"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+libloading = "0.8"
+
 [target.'cfg(not(any(target_os = "linux", target_os = "freebsd")))'.dependencies]
 wgpu = { workspace = true, features = ["dx12", "metal"] }
 

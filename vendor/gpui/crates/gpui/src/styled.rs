@@ -728,6 +728,7 @@ pub trait Styled: Sized {
             width,
             oblique_angle,
             variations,
+            language,
         } = font;
 
         let text_style = self.text_style();
@@ -738,6 +739,7 @@ pub trait Styled: Sized {
         text_style.font_width = Some(width);
         text_style.font_oblique_angle = Some(oblique_angle);
         text_style.font_variations = Some(variations);
+        text_style.font_language = Some(language);
         text_style.font_fallbacks = fallbacks;
 
         self

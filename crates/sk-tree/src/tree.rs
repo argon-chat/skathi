@@ -2082,7 +2082,7 @@ impl Tree {
         &self,
         engine: &sk_css::Engine,
         id: u32,
-        (parent_vars, parent_inert, parent_text, parent_radii): (
+        (parent_vars, parent_inert, mut parent_text, parent_radii): (
             &std::rc::Rc<sk_css::Vars>,
             bool,
             Inherited,
@@ -2093,6 +2093,10 @@ impl Tree {
         diagnostics: &mut Vec<String>,
     ) -> (sk_css::ComputedStates, sk_css::InheritedRadii) {
         let n = self.node(id).expect("cascade_one on a live node");
+        let language = self.prop(id, "lang").map(gpui::FontLanguage::parse);
+        if let Some(language) = language {
+            parent_text.font.language = language;
+        }
         #[cfg(test)]
         self.cascade_count.set(self.cascade_count.get() + 1);
         let reported = diagnostics.len();
@@ -2120,6 +2124,9 @@ impl Tree {
         }
         crate::containers::note_percentage_style(self, id, states.percentage_sizing);
         crate::containers::note_viewport_reader(id, reads_viewport);
+        if language.is_some() {
+            std::rc::Rc::make_mut(&mut states.base).text.font_language = language;
+        }
         // `None` = nothing declared, so inherit; an explicit `pointer-events: auto` opts a
         // descendant back in (reka's `data-[state=open]:pointer-events-auto` overlay).
         let inert = states.extras.pointer_events_none.unwrap_or(parent_inert);
@@ -6611,6 +6618,58 @@ mod tests {
             assert_eq!(computed.size.width, rem2, "the sheet's 2rem, pass {pass}");
             assert_eq!(computed.size.height, rem2, "the inline 2rem, pass {pass}");
         }
+    }
+
+    #[test]
+    fn lang_is_the_language_of_the_fonts_below_it() {
+        use gpui::FontLanguage;
+        set_stylesheet(".generic { font-family: serif }".into());
+        let (outer, inner, leaf, lang) = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let lang = t.intern("lang");
+            let mut make = |parent: u32| {
+                let e = t.create_element(div);
+                t.insert(e, parent, 0);
+                e
+            };
+            let outer = make(root);
+            let inner = make(outer);
+            let leaf = make(inner);
+            t.set_class(leaf, "generic");
+            (outer, inner, leaf, lang)
+        });
+        let set = |id: u32, value: Option<&str>| {
+            with_tree(|t| t.set_prop(id, lang, value.map(str::to_owned)));
+        };
+        let expect = |outer_tag: &str, below_tag: &str| {
+            crate::tree::flush_pending_style();
+            read_tree(|t| {
+                let states = |id: u32| t.node(id).unwrap().computed.as_ref().unwrap();
+                for (id, tag) in [(outer, outer_tag), (inner, below_tag), (leaf, below_tag)] {
+                    assert_eq!(states(id).computed_font.language, FontLanguage::parse(tag));
+                }
+                assert_eq!(states(leaf).base.text.font_language, None);
+            });
+        };
+        restyle_all();
+        expect("", "");
+        set(outer, Some("ja"));
+        expect("ja", "ja");
+        set(inner, Some("zh-Hant"));
+        expect("ja", "zh-Hant");
+        set(inner, Some(""));
+        expect("ja", "");
+        set(inner, None);
+        set(outer, Some("ko"));
+        expect("ko", "ko");
+        read_tree(|t| {
+            let states = t.node(outer).unwrap().computed.as_ref().unwrap();
+            assert_eq!(
+                states.base.text.font_language,
+                Some(FontLanguage::parse("ko"))
+            );
+        });
     }
 
     #[test]

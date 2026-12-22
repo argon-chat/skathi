@@ -5,6 +5,7 @@ mod font_fallbacks;
 mod font_features;
 mod font_list;
 mod font_variations;
+mod generic_family;
 mod line;
 mod line_layout;
 mod line_wrapper;
@@ -22,6 +23,7 @@ pub use font_fallbacks::*;
 pub use font_features::*;
 pub use font_list::*;
 pub use font_variations::*;
+pub use generic_family::*;
 pub use line::*;
 pub use line_layout::*;
 pub use line_wrapper::*;
@@ -285,9 +287,23 @@ pub struct TextSystem {
     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<CharWidthCache>>>,
     fallback_font_stack: SmallVec<[Font; 2]>,
     font_generation: Arc<AtomicUsize>,
+    /// vue-native fork: advances with `font_generation` when any line may be shaped anew, and
+    /// not when only the fonts naming some families changed: those resolve to new ids.
+    line_generation: Arc<AtomicUsize>,
+    font_changes: Mutex<FontChanges>,
     missing_glyph_reporter: Arc<MissingGlyphReporter>,
     missing_glyph_receiver: Mutex<Option<MissingGlyphReceiver>>,
 }
+
+/// The families each recent font generation changed.
+#[derive(Default)]
+struct FontChanges {
+    families: VecDeque<(usize, Vec<SharedString>)>,
+    /// The last generation whose families are not known: any font may have changed in it.
+    all: usize,
+}
+
+const MAX_FONT_CHANGES: usize = 64;
 
 #[derive(Clone)]
 enum CachedFont {
@@ -322,6 +338,8 @@ impl TextSystem {
                 font("Arial"), // macOS, Windows
             ],
             font_generation: Arc::default(),
+            line_generation: Arc::default(),
+            font_changes: Mutex::default(),
             missing_glyph_reporter: Arc::new(MissingGlyphReporter {
                 generation: missing_glyph_generation.clone(),
                 sender,
@@ -350,9 +368,16 @@ impl TextSystem {
     /// Layouts already in progress may complete against the previous font set.
     pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.platform_text_system.add_fonts(fonts)?;
-        self.font_ids_by_font.write().clear();
         self.missing_glyph_reporter.reset();
-        self.font_generation.fetch_add(1, Ordering::Release);
+        self.fonts_changed(None);
+        Ok(())
+    }
+
+    /// vue-native fork: [`Self::add_fonts`] for fonts of families nothing names yet, such as the
+    /// faces of a composed family: no font resolves differently, so no layout is invalidated.
+    pub fn add_unnamed_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        self.platform_text_system.add_fonts(fonts)?;
+        self.missing_glyph_reporter.reset();
         Ok(())
     }
 
@@ -365,9 +390,67 @@ impl TextSystem {
     /// Cached font resolution and line layouts are invalidated, as by
     /// [`Self::add_fonts`].
     pub fn set_composed_families(&self, families: Vec<(SharedString, FamilyComposer)>) {
-        self.platform_text_system.set_composed_families(families);
-        self.font_ids_by_font.write().clear();
-        self.font_generation.fetch_add(1, Ordering::Release);
+        self.platform_text_system
+            .set_composed_families(families, None);
+        self.fonts_changed(None);
+    }
+
+    /// vue-native fork: [`Self::set_composed_families`] when only the families in `changed`
+    /// appeared, went or draw with other faces: text whose fonts name none of them keeps its
+    /// layout.
+    pub fn update_composed_families(
+        &self,
+        families: Vec<(SharedString, FamilyComposer)>,
+        changed: &[SharedString],
+    ) {
+        self.platform_text_system
+            .set_composed_families(families, Some(changed));
+        if !changed.is_empty() {
+            self.fonts_changed(Some(changed));
+        }
+    }
+
+    /// Starts a font generation in which the fonts naming one of `families`, or any font, may
+    /// resolve anew.
+    fn fonts_changed(&self, families: Option<&[SharedString]>) {
+        let mut changes = self.font_changes.lock();
+        let generation = self.font_generation.load(Ordering::Acquire) + 1;
+        match families {
+            Some(families) => {
+                self.font_ids_by_font
+                    .write()
+                    .retain(|font, _| !font.names_any(families));
+                changes.families.push_back((generation, families.to_vec()));
+                if changes.families.len() > MAX_FONT_CHANGES
+                    && let Some((oldest, _)) = changes.families.pop_front()
+                {
+                    changes.all = oldest;
+                }
+            }
+            None => {
+                self.font_ids_by_font.write().clear();
+                changes.families.clear();
+                changes.all = generation;
+                self.line_generation.fetch_add(1, Ordering::Release);
+            }
+        }
+        self.font_generation.store(generation, Ordering::Release);
+    }
+
+    /// Whether one of `fonts` may resolve otherwise than it did in `generation`.
+    pub(crate) fn changed_since<'a>(
+        &self,
+        generation: usize,
+        mut fonts: impl Iterator<Item = &'a Font>,
+    ) -> bool {
+        let changes = self.font_changes.lock();
+        generation < changes.all
+            || fonts.any(|font| {
+                changes
+                    .families
+                    .iter()
+                    .any(|(changed, families)| *changed > generation && font.names_any(families))
+            })
     }
 
     /// Takes the receiver for missing-glyph reports.
@@ -588,9 +671,14 @@ impl TextSystem {
             let gap = (m.line_gap.max(0.0) * em).round();
             // WebKit and Blink on macOS grow these three families' ascent to match the metrics of
             // their Windows counterparts.
-            if cfg!(target_os = "macos")
-                && matches!(font.family.as_ref(), "Times" | "Helvetica" | "Courier")
-            {
+            let grown = match GenericFamily::named(&font.family) {
+                Some(GenericFamily::SansSerif | GenericFamily::Serif) => {
+                    font.language.cjk().is_none()
+                }
+                Some(_) => false,
+                None => matches!(font.family.as_ref(), "Times" | "Helvetica" | "Courier"),
+            };
+            if cfg!(target_os = "macos") && grown {
                 ascent += ((ascent + descent) * 0.15 + 0.5).floor();
             }
             Pixels(ascent + descent + gap)
@@ -921,7 +1009,7 @@ impl WindowTextSystem {
         Self {
             line_layout_cache: LineLayoutCache::new(
                 text_system.clone(),
-                text_system.font_generation.clone(),
+                text_system.line_generation.clone(),
             ),
             font_runs_buffer: Cell::default(),
             layout_spans_buffer: Cell::default(),
@@ -1769,6 +1857,7 @@ pub struct Font {
     /// The font family name.
     ///
     /// The special name ".SystemUIFont" is used to identify the system UI font, which varies based on platform.
+    /// [`GenericFamily::name`] gives those of the other generic families.
     pub family: SharedString,
 
     /// The font features to use.
@@ -1791,6 +1880,9 @@ pub struct Font {
 
     /// Axis coordinates set explicitly, CSS `font-variation-settings`.
     pub variations: FontVariations,
+
+    /// The language of the text, which generic families and font fallback go by.
+    pub language: FontLanguage,
 }
 
 impl Default for Font {
@@ -1810,6 +1902,7 @@ pub fn font(family: impl Into<SharedString>) -> Font {
         width: FontWidth::default(),
         oblique_angle: ObliqueAngle::default(),
         variations: FontVariations::default(),
+        language: FontLanguage::default(),
     }
 }
 
@@ -1824,6 +1917,20 @@ impl Font {
     pub fn italic(mut self) -> Self {
         self.style = FontStyle::Italic;
         self
+    }
+
+    /// Whether the font or one of its fallbacks names one of `families`, in any case.
+    pub(crate) fn names_any(&self, families: &[SharedString]) -> bool {
+        let named = |name: &str| {
+            families.iter().any(|family| {
+                family.eq_ignore_ascii_case(name) || family.to_lowercase() == name.to_lowercase()
+            })
+        };
+        named(&self.family)
+            || self
+                .fallbacks
+                .as_ref()
+                .is_some_and(|fallbacks| fallbacks.fallback_list().iter().any(|name| named(name)))
     }
 }
 

@@ -58,7 +58,8 @@ pub(crate) struct ShapeKey {
     font_size: Pixels,
     runs: Vec<TextRun>,
     wrap_width: Option<Pixels>,
-    font_epoch: u64,
+    /// What the fonts of `runs` resolve to, which a font loaded later can change.
+    font_ids: Vec<gpui::FontId>,
     line_box: gpui::LineBoxRules,
 }
 
@@ -84,7 +85,12 @@ impl TextElement {
         runs: Vec<TextRun>,
         wrap_width: Option<Pixels>,
         line_box: gpui::LineBoxRules,
+        fonts: &gpui::WindowTextSystem,
     ) -> ShapeKey {
+        let font_ids = runs
+            .iter()
+            .map(|run| fonts.resolve_font(&run.font))
+            .collect();
         ShapeKey {
             revision: state.revision(),
             justify: self.options.text_align == TextAlign::Justify,
@@ -93,7 +99,7 @@ impl TextElement {
             font_size: self.options.font_size,
             runs,
             wrap_width,
-            font_epoch: self.options.font_epoch,
+            font_ids,
             line_box,
         }
     }
@@ -140,7 +146,9 @@ impl Element for TextElement {
             let (display, key, cache) = self.state.update(cx, |state, _| {
                 let (display, placeholder) = self.display(state);
                 let runs = runs(display.len(), text_style.color, None, &text_style);
-                let key = self.key(state, placeholder, runs, None, text_style.line_box());
+                let line_box = text_style.line_box();
+                let fonts = window.text_system();
+                let key = self.key(state, placeholder, runs, None, line_box, fonts);
                 (display, key, state.measure_cache())
             });
             let layout =
@@ -252,7 +260,9 @@ impl Element for TextElement {
                 self.options.text_color
             };
             let runs = runs(display.len(), color, marked_range, &text_style);
-            let key = self.key(state, placeholder, runs, wrap_width, text_style.line_box());
+            let line_box = text_style.line_box();
+            let fonts = window.text_system();
+            let key = self.key(state, placeholder, runs, wrap_width, line_box, fonts);
             let reuse = state.shaped_key() == Some(&key);
             (display, is_placeholder, key, reuse)
         });

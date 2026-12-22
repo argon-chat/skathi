@@ -407,7 +407,6 @@ pub(crate) fn build<V: 'static>(
         lines,
         gutter,
         wrap: wraps(node),
-        font_epoch: crate::fonts::epoch(),
     };
 
     let mask = node.listeners;

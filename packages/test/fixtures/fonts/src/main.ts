@@ -48,6 +48,12 @@ const scenarios: Record<string, () => Promise<unknown>> = {
       })(),
     };
   },
+  async joined() {
+    const face = new FontFace("SK Joined", await (await fetch!("/src/fonts/PressStart2P-Regular.ttf")).arrayBuffer());
+    await face.loaded;
+    fonts.add(face);
+    return face.status;
+  },
   async late() {
     const late = face("SK Late")!;
     const before = late.status;
@@ -90,6 +96,24 @@ createApp({
       probe("script", { fontFamily: "'SK Script', serif" }),
       probe("plain", { fontFamily: "serif" }),
       showLate.value ? probe("late") : null,
+      ...["monospace", "sans-serif", "serif", "system-ui"].map((fontFamily) =>
+        h("div", { class: "row" }, [
+          ...["iiii", "WWWW"].map((text) => h("div", { class: `probe generic ${text}`, style: { fontFamily } }, text)),
+          h("div", { class: "probe generic ja", lang: "ja", style: { fontFamily } }, "WWWWiiii"),
+          h("div", { class: "probe generic en", lang: "en", style: { fontFamily } }, "WWWWiiii"),
+          ...["Հայերեն", "עברית", "العربية", "ไทย"].flatMap((text) => [
+            h("div", { class: "probe generic after-web", style: { fontFamily: `'SK Pixel', ${fontFamily}` } }, text),
+            h("div", { class: "probe generic alone", style: { fontFamily } }, text),
+          ]),
+        ]),
+      ),
+      h("div", { class: "row", style: { overflow: "hidden" } }, [
+        h("div", { id: "joined", class: "probe", style: { fontFamily: "'Nowhere', 'SK Joined', serif" } }, TEXT),
+        h("input", { id: "joined-input", value: TEXT, style: { fontFamily: "'SK Joined', serif" } }),
+        ...Array.from({ length: 40 }, (_, i) =>
+          h("div", { class: "probe", style: { fontFamily: "serif" } }, `row ${i}`),
+        ),
+      ]),
       h("div", { class: "unused" }),
     ]),
 }).mount();

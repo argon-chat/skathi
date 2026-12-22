@@ -273,8 +273,6 @@ pub struct TextInputOptions {
     pub masked: bool,
     /// HTML `maxlength`, in UTF-16 code units.
     pub max_length: Option<usize>,
-    /// Bumped by the caller when installed fonts change, so cached shaping is redone.
-    pub font_epoch: u64,
 }
 
 impl Default for TextInputOptions {
@@ -299,7 +297,6 @@ impl Default for TextInputOptions {
             inert: false,
             masked: false,
             max_length: None,
-            font_epoch: 0,
         }
     }
 }

@@ -1,14 +1,16 @@
 //! vue-native fork: CSS `font-family` lists and composed families, for a platform text system
 //! whose own fallback knows neither. Each character is drawn with the first family of the list
 //! whose face covers it (its `unicode-range`) and has a glyph for it; one no family draws goes to
-//! the first family's face, whose platform fallback takes it, and a character no font at all has
-//! is that face's glyph 0.
+//! the list's first generic family, else to the first family's face, whose platform fallback takes
+//! it, and a character no font at all has is that face's glyph 0.
 
 use std::{borrow::Cow, sync::Arc};
 
 use crate::support::collections::FxHashMap;
 
-use crate::{ComposedFace, FamilyComposer, Font, FontFallbacks, FontId, FontRun, SharedString};
+use crate::{
+    ComposedFace, FamilyComposer, Font, FontFallbacks, FontId, FontRun, GenericFamily, SharedString,
+};
 
 use super::split_by_face_with;
 
@@ -19,11 +21,19 @@ pub struct FontList {
     pub faces: Vec<ComposedFace>,
     /// `faces[i]`'s font.
     pub ids: Vec<FontId>,
-    /// What draws a character no member draws: the next family of the list, else `primary`.
+    /// What draws a character no member draws: the next family of the list, else the face that
+    /// stands for this one (CSS's first available font).
     pub rest: FontId,
-    /// The face that stands for the family (CSS's first available font), which draws a character
-    /// no family of the list has a glyph for, by the platform's own fallback.
-    pub primary: FontId,
+    /// What draws a character no family of the list has a glyph for, by the platform's own
+    /// fallback: the first generic family, else the face that stands for the first family.
+    pub fallback: FontId,
+}
+
+/// What a font resolved to, and the first generic family it names.
+#[derive(Clone, Copy)]
+struct Resolved {
+    font_id: FontId,
+    generic: Option<FontId>,
 }
 
 /// The platform side of [`resolve_listed_font`].
@@ -40,18 +50,26 @@ pub trait FontListHost {
 #[derive(Default)]
 pub struct FontLists {
     composed: FxHashMap<String, FamilyComposer>,
-    resolved: FxHashMap<Font, Option<FontId>>,
+    resolved: FxHashMap<Font, Option<Resolved>>,
     lists: FxHashMap<FontId, Arc<FontList>>,
 }
 
 impl FontLists {
-    /// Replaces the composed families; fonts already resolved resolve again.
-    pub fn set_composed_families(&mut self, families: Vec<(SharedString, FamilyComposer)>) {
+    /// Replaces the composed families; fonts already resolved resolve again when they name one of
+    /// `changed`, or all when it is `None`.
+    pub fn set_composed_families(
+        &mut self,
+        families: Vec<(SharedString, FamilyComposer)>,
+        changed: Option<&[SharedString]>,
+    ) {
         self.composed = families
             .into_iter()
             .map(|(family, composer)| (family.to_lowercase(), composer))
             .collect();
-        self.resolved.clear();
+        match changed {
+            Some(changed) => self.resolved.retain(|font, _| !font.names_any(changed)),
+            None => self.resolved.clear(),
+        }
     }
 
     /// Forgets the fonts resolved so far, for a font set that changed.
@@ -94,15 +112,20 @@ impl FontLists {
 /// installed family followed by others is a list of that family alone. When the family does not
 /// resolve, the rest of the list stands for it.
 pub fn resolve_listed_font(host: &mut impl FontListHost, font: &Font) -> Option<FontId> {
-    resolve(host, font, 0)
+    resolve(host, font, 0).map(|resolved| resolved.font_id)
 }
 
-fn resolve(host: &mut impl FontListHost, font: &Font, depth: usize) -> Option<FontId> {
+fn resolve(host: &mut impl FontListHost, font: &Font, depth: usize) -> Option<Resolved> {
+    let is_generic = GenericFamily::named(&font.family).is_some();
     if !host.font_lists().takes(font) {
-        return host.plain_font(font);
+        let font_id = host.plain_font(font)?;
+        return Some(Resolved {
+            font_id,
+            generic: is_generic.then_some(font_id),
+        });
     }
-    if let Some(&font_id) = host.font_lists().resolved.get(font) {
-        return font_id;
+    if let Some(&resolved) = host.font_lists().resolved.get(font) {
+        return resolved;
     }
     // Only a list that names itself goes this deep.
     if depth > 16 {
@@ -145,9 +168,15 @@ fn resolve(host: &mut impl FontListHost, font: &Font, depth: usize) -> Option<Fo
         .iter()
         .position(|face| face.covers(' '))
         .map(|i| ids[i]);
-    let font_id = match spacer.or(next).or_else(|| ids.first().copied()) {
+    let generic = ids
+        .first()
+        .copied()
+        .filter(|_| is_generic)
+        .or_else(|| next.and_then(|next| next.generic));
+    let next_id = next.map(|next| next.font_id);
+    let resolved = match spacer.or(next_id).or_else(|| ids.first().copied()) {
         Some(primary) if !ids.is_empty() => {
-            let rest = next.unwrap_or(primary);
+            let rest = next_id.unwrap_or(primary);
             let font_id = host.alias_font(primary);
             host.font_lists().lists.insert(
                 font_id,
@@ -155,15 +184,15 @@ fn resolve(host: &mut impl FontListHost, font: &Font, depth: usize) -> Option<Fo
                     faces,
                     ids,
                     rest,
-                    primary,
+                    fallback: generic.unwrap_or(primary),
                 }),
             );
-            Some(font_id)
+            Some(Resolved { font_id, generic })
         }
-        other => other,
+        _ => next,
     };
-    host.font_lists().resolved.insert(font.clone(), font_id);
-    font_id
+    host.font_lists().resolved.insert(font.clone(), resolved);
+    resolved
 }
 
 /// The first family of `font.fallbacks`, with the others as its own.
@@ -180,7 +209,7 @@ fn next_family(font: &Font) -> Option<Font> {
 /// `runs` with every run of a listed font replaced by runs of its members, split by character
 /// ([`split_by_face_with`]): a member draws a character its range covers and its face has a glyph
 /// for. A character no member draws goes to the list's `rest`, split again if that is a list too,
-/// and one no font of the list draws to the first list's `primary`. Pieces of one run that land in
+/// and one no font of the list draws to the first list's `fallback`. Pieces of one run that land in
 /// the same font are one run; runs are never merged across the runs given, which may differ in
 /// spacing.
 pub fn split_font_runs<'a>(
@@ -200,13 +229,13 @@ pub fn split_font_runs<'a>(
             text: &str,
             run: &FontRun,
             font_id: FontId,
-            primary: Option<FontId>,
+            fallback: Option<FontId>,
             depth: usize,
             out: &mut Vec<FontRun>,
         ) {
             match (self.list_of)(font_id) {
                 Some(list) if depth < 16 => {
-                    let primary = primary.unwrap_or(list.primary);
+                    let fallback = fallback.unwrap_or(list.fallback);
                     let mut at = 0;
                     let pieces = split_by_face_with(text, list.faces.len(), |i, c| {
                         list.faces[i].covers(c) && (self.has_glyph)(list.ids[i], c)
@@ -221,20 +250,20 @@ pub fn split_font_runs<'a>(
                                 ..*run
                             }),
                             None => {
-                                self.split(piece, run, list.rest, Some(primary), depth + 1, out)
+                                self.split(piece, run, list.rest, Some(fallback), depth + 1, out)
                             }
                         }
                     }
                 }
                 // The last family of a list draws what it has glyphs for.
-                _ if primary.is_some_and(|primary| primary != font_id) => {
-                    let primary = primary.unwrap_or(font_id);
+                _ if fallback.is_some_and(|fallback| fallback != font_id) => {
+                    let fallback = fallback.unwrap_or(font_id);
                     for (len, face) in
                         split_by_face_with(text, 1, |_, c| (self.has_glyph)(font_id, c))
                     {
                         out.push(FontRun {
                             len,
-                            font_id: if face.is_some() { font_id } else { primary },
+                            font_id: if face.is_some() { font_id } else { fallback },
                             ..*run
                         });
                     }
@@ -295,6 +324,7 @@ mod tests {
                     }),
                     ("Kana", |c| ('\u{3040}'..='\u{30FF}').contains(&c)),
                     ("Digits", |c| c.is_ascii_digit()),
+                    (GenericFamily::Serif.name(), |c| c.is_ascii()),
                 ],
                 aliases: Vec::new(),
                 lists: FontLists::default(),
@@ -396,6 +426,49 @@ mod tests {
     }
 
     #[test]
+    fn a_character_no_family_has_goes_to_the_generic_one() {
+        let mut host = Host::new();
+        let serif = GenericFamily::Serif.name();
+        for list in [&["Kana", serif][..], &[serif, "Kana"], &["Missing", serif]] {
+            let font = resolve_listed_font(&mut host, &listed("Digits", list)).unwrap();
+            assert_eq!(
+                host.split("1a\u{0561}", font),
+                vec![
+                    ("1".into(), host.id("Digits")),
+                    ("a\u{0561}".into(), host.id(serif)),
+                ],
+                "{list:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_changed_family_resolves_only_the_fonts_that_name_it_again() {
+        let mut host = Host::new();
+        let fonts = [
+            listed("Latin", &["Han"]),
+            listed("Latin", &["LATER", "Han"]),
+        ];
+        let before = fonts
+            .clone()
+            .map(|font| resolve_listed_font(&mut host, &font).unwrap());
+        assert_eq!(host.split("か", before[1])[0].1, host.id("Latin"));
+        let kana: FamilyComposer = Arc::new(|_: &Font| {
+            vec![ComposedFace {
+                family: "Kana".into(),
+                ranges: Arc::from([]),
+                descriptors: Default::default(),
+            }]
+        });
+        host.lists
+            .set_composed_families(vec![("Later".into(), kana)], Some(&["Later".into()]));
+        let after = fonts.map(|font| resolve_listed_font(&mut host, &font).unwrap());
+        assert_eq!(after[0], before[0]);
+        assert_ne!(after[1], before[1]);
+        assert_eq!(host.split("か", after[1])[0].1, host.id("Kana"));
+    }
+
+    #[test]
     fn a_composed_face_draws_only_what_its_range_covers_and_it_has_a_glyph_for() {
         let mut host = Host::new();
         let digits: FamilyComposer = Arc::new(|_: &Font| {
@@ -413,7 +486,7 @@ mod tests {
             ]
         });
         host.lists
-            .set_composed_families(vec![("Web".into(), digits)]);
+            .set_composed_families(vec![("Web".into(), digits)], None);
         let font = resolve_listed_font(&mut host, &listed("Web", &["Latin"])).unwrap();
         // No member covers U+0020, so the next family stands for the composed one.
         assert_eq!(host.real(font), host.id("Latin"));
@@ -454,7 +527,7 @@ mod tests {
             ]
         });
         host.lists
-            .set_composed_families(vec![("Web".into(), subsets)]);
+            .set_composed_families(vec![("Web".into(), subsets)], None);
         for (asked, drawn) in [(600.0, 600.0), (200.0, 300.0)] {
             host.asked.clear();
             let font = Font {

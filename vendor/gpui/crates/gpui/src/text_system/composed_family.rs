@@ -62,6 +62,7 @@ impl ComposedFace {
                 d.oblique.map(|(a, b)| (a.0, b.0)),
             )),
             variations: d.variations.overridden_by(&font.variations),
+            language: font.language,
         }
     }
 

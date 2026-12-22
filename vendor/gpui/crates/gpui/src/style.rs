@@ -10,11 +10,11 @@ use crate::support::collections::FxHashSet;
 use crate::{
     AbsoluteLength, App, Background, BackgroundTag, BorderStyle, Bounds, ContentMask, CornerShape,
     CornerShapes, Corners, CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges,
-    EdgesRefinement, EffectCrossFade, EffectSpec, Font, FontFallbacks, FontFeatures, FontStyle,
-    FontVariations, FontWeight, FontWidth, GridLocation, Hsla, Length, ObliqueAngle, Pixels, Point,
-    PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, TransformLength,
-    TransformSpec, TransformationMatrix, VnClipOutline, VnFillRule, VnPathVerb, Window, black, phi,
-    point, px, quad, rems, size,
+    EdgesRefinement, EffectCrossFade, EffectSpec, Font, FontFallbacks, FontFeatures, FontLanguage,
+    FontStyle, FontVariations, FontWeight, FontWidth, GridLocation, Hsla, Length, ObliqueAngle,
+    Pixels, Point, PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun,
+    TransformLength, TransformSpec, TransformationMatrix, VnClipOutline, VnFillRule, VnPathVerb,
+    Window, black, phi, point, px, quad, rems, size,
 };
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
@@ -1487,6 +1487,9 @@ pub struct TextStyle {
     /// Variation axis coordinates, CSS `font-variation-settings`
     pub font_variations: FontVariations,
 
+    /// The language of the text, which generic families and font fallback go by
+    pub font_language: FontLanguage,
+
     /// The background color of the text
     pub background_color: Option<Hsla>,
 
@@ -1575,6 +1578,7 @@ impl Default for TextStyle {
             font_width: FontWidth::default(),
             font_oblique_angle: ObliqueAngle::default(),
             font_variations: FontVariations::default(),
+            font_language: FontLanguage::default(),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -1672,6 +1676,7 @@ impl TextStyle {
             width: self.font_width,
             oblique_angle: self.font_oblique_angle,
             variations: self.font_variations.clone(),
+            language: self.font_language,
         }
     }
 
@@ -1693,6 +1698,7 @@ impl TextStyle {
                 width: self.font_width,
                 oblique_angle: self.font_oblique_angle,
                 variations: self.font_variations.clone(),
+                language: self.font_language,
             },
             color: self.color,
             background_color: self.background_color,

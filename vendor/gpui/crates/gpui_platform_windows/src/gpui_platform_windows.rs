@@ -10,6 +10,7 @@ mod dispatcher;
 mod display;
 mod drag_source;
 mod events;
+mod font_fallback;
 mod frame_pacing;
 mod haptics;
 mod keyboard;

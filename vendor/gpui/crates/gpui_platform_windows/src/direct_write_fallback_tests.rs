@@ -1,10 +1,63 @@
 use super::DirectWriteTextSystem;
 use anyhow::Result;
 use gpui::{
-    ComposedFace, FamilyComposer, Font, FontFallbacks, FontId, GlyphId, TextRun, TextSystem,
-    WindowTextSystem, px,
+    ComposedFace, FamilyComposer, Font, FontFallbacks, FontId, FontLanguage, GenericFamily,
+    GlyphId, TextRun, TextSystem, WindowTextSystem, px,
 };
 use std::sync::Arc;
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+};
+
+const GENERIC: [GenericFamily; 4] = [
+    GenericFamily::SansSerif,
+    GenericFamily::Serif,
+    GenericFamily::Monospace,
+    GenericFamily::SystemUi,
+];
+
+const SCRIPTS: [(&str, char); 14] = [
+    ("en", 'a'),
+    ("el", '\u{03B1}'),
+    ("ru", '\u{0434}'),
+    ("hy", '\u{0561}'),
+    ("ar", '\u{0639}'),
+    ("he", '\u{05E9}'),
+    ("th", '\u{0E01}'),
+    ("hi", '\u{0915}'),
+    ("ta", '\u{0B95}'),
+    ("ka", '\u{10D0}'),
+    ("ja", '\u{3042}'),
+    ("ko", '\u{D55C}'),
+    ("zh-CN", '\u{8FD9}'),
+    ("zh-TW", '\u{9019}'),
+];
+
+fn generic(family: GenericFamily, language: &str) -> Font {
+    Font {
+        language: FontLanguage::parse(language),
+        ..font(family.name())
+    }
+}
+
+/// Whether any installed family has a glyph for `c`.
+fn installed(platform: &DirectWriteTextSystem, c: char) -> bool {
+    let state = platform.state.read();
+    let collection = &state.system_font_collection;
+    (0..unsafe { collection.GetFontFamilyCount() }).any(|i| unsafe {
+        collection
+            .GetFontFamily(i)
+            .and_then(|family| {
+                family.GetFirstMatchingFont(
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                )
+            })
+            .and_then(|font| font.HasCharacter(c as u32))
+            .is_ok_and(|has| has.as_bool())
+    })
+}
 
 fn font(family: &str) -> Font {
     Font {
@@ -109,5 +162,84 @@ fn a_character_no_family_has_is_the_first_familys_missing_glyph() -> Result<()> 
     );
     assert_eq!(drawn[0].1, segoe);
     assert_eq!(drawn[1], ('\u{10FFFD}', segoe, GlyphId(0)));
+    Ok(())
+}
+
+#[test]
+fn a_generic_family_draws_every_script_an_installed_font_has() -> Result<()> {
+    let platform = DirectWriteTextSystem::new()?;
+    let scripts = SCRIPTS.map(|(language, c)| (language, c, installed(&platform, c)));
+    let (_, window) = text_systems()?;
+    for family in GENERIC {
+        for (language, c, installed) in scripts {
+            if !installed {
+                continue;
+            }
+            // Alone, and behind a family without the character.
+            for language in [language, ""] {
+                let alone = generic(family, language);
+                let listed = Font {
+                    fallbacks: Some(FontFallbacks::from_fonts(vec![family.name().into()])),
+                    ..generic(family, language)
+                };
+                let listed = Font {
+                    family: "VN Han".into(),
+                    ..listed
+                };
+                for font in [alone, listed] {
+                    let drawn = drawn_with(&window, &format!("a{c}"), &font);
+                    assert!(
+                        drawn.iter().all(|&(_, _, glyph)| glyph != GlyphId(0)),
+                        "{font:?} {c}: {drawn:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_generic_families_are_different_fonts() -> Result<()> {
+    let (_, window) = text_systems()?;
+    let advances = |family| {
+        ["i", "m"].map(|text| {
+            let runs = [TextRun {
+                len: 1,
+                font: generic(family, ""),
+                ..Default::default()
+            }];
+            window.shape_line(text.into(), px(16.0), &runs, None).width
+        })
+    };
+    let [sans, serif, mono, _] = GENERIC.map(advances);
+    assert_eq!(mono[0], mono[1]);
+    assert!(sans[0] < sans[1] && serif[0] < serif[1]);
+    assert_ne!(sans, serif);
+    Ok(())
+}
+
+#[test]
+fn ideographs_are_drawn_with_a_font_of_the_texts_language() -> Result<()> {
+    let platform = DirectWriteTextSystem::new()?;
+    let (text_system, window) = text_systems()?;
+    let han = '\u{5B57}';
+    for language in ["ja", "ko", "zh-CN", "zh-TW", "zh-HK"] {
+        let sample = FontLanguage::parse(language).cjk().unwrap().sample();
+        if !installed(&platform, sample) {
+            continue;
+        }
+        for family in GENERIC {
+            let font = generic(family, language);
+            let drawn = drawn_with(&window, &han.to_string(), &font);
+            assert!(
+                text_system.has_glyph(drawn[0].1, sample),
+                "{font:?}: {drawn:?}"
+            );
+            if family != GenericFamily::SystemUi {
+                assert_eq!(drawn_with(&window, "a", &font)[0].1, drawn[0].1, "{font:?}");
+            }
+        }
+    }
     Ok(())
 }

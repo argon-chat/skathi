@@ -100,18 +100,10 @@ struct FontInfo {
     /// vue-native fork: the face is a variable font instanced at the coordinates asked for, which
     /// only its axis values name to DirectWrite.
     instanced: bool,
-    /// vue-native fork: set for a font of a composed family
-    /// ([`gpui::FamilyComposer`]). Such a font is never shaped itself: a run
-    /// of it is split into runs of its members first
-    /// ([`DirectWriteState::split_composed_runs`]). Everything else about the
-    /// font — metrics, the fields above — is the face that stands for the
-    /// family, CSS's "first available font".
-    composite: Option<Arc<Composite>>,
+    /// vue-native fork: the language DirectWrite's fallback and shaping go by, when it is not the
+    /// user's.
+    locale: Option<HSTRING>,
 }
-
-/// vue-native fork: the members of a composed family's font, as resolved for
-/// its weight and style.
-type Composite = FontList;
 
 pub(crate) struct DirectWriteTextSystem {
     components: DirectWriteComponents,
@@ -150,8 +142,8 @@ struct DirectWriteState {
     /// glyph is DRAWN from the same optical size it was MEASURED at.
     optical_faces: HashMap<(FontId, u32), IDWriteFontFace5>,
     layout_line_scratch: Vec<u16>,
-    /// vue-native fork: the composed families, by lowercase family name.
-    composed: HashMap<String, FamilyComposer>,
+    /// vue-native fork: composed families and `font-family` lists.
+    lists: FontLists,
     tab_intervals: FxHashMap<(FontId, Pixels), Pixels>,
     glyph_utf16_starts_scratch: Vec<usize>,
     run_order_scratch: Vec<(f32, usize)>,
@@ -214,7 +206,7 @@ impl DirectWriteTextSystem {
                 font_info_cache: HashMap::default(),
                 optical_faces: HashMap::default(),
                 layout_line_scratch: Vec::new(),
-                composed: HashMap::default(),
+                lists: FontLists::default(),
                 tab_intervals: FxHashMap::default(),
                 glyph_utf16_starts_scratch: Vec::new(),
                 run_order_scratch: Vec::new(),
@@ -229,8 +221,15 @@ impl PlatformTextSystem for DirectWriteTextSystem {
         self.state.write().add_fonts(&self.components, fonts)
     }
 
-    fn set_composed_families(&self, families: Vec<(SharedString, FamilyComposer)>) {
-        self.state.write().set_composed_families(families);
+    fn set_composed_families(
+        &self,
+        families: Vec<(SharedString, FamilyComposer)>,
+        changed: Option<&[SharedString]>,
+    ) {
+        self.state
+            .write()
+            .lists
+            .set_composed_families(families, changed);
     }
 
     fn all_font_names(&self) -> Vec<String> {
@@ -239,13 +238,21 @@ impl PlatformTextSystem for DirectWriteTextSystem {
 
     fn font_id(&self, font: &Font) -> Result<FontId> {
         let lock = self.state.upgradable_read();
-        if let Some(font_id) = lock.font_to_font_id.get(font) {
-            Ok(*font_id)
-        } else {
-            RwLockUpgradableReadGuard::upgrade(lock)
-                .select_and_cache_font(&self.components, font)
-                .with_context(|| format!("Failed to select font: {:?}", font))
+        let listed = lock.lists.takes(font);
+        if !listed && let Some(font_id) = lock.font_to_font_id.get(font) {
+            return Ok(*font_id);
         }
+        let mut state = RwLockUpgradableReadGuard::upgrade(lock);
+        let font_id = if listed {
+            let mut host = ListHost {
+                state: &mut state,
+                components: &self.components,
+            };
+            resolve_listed_font(&mut host, font)
+        } else {
+            state.select_and_cache_font(&self.components, font)
+        };
+        font_id.with_context(|| format!("Failed to select font: {:?}", font))
     }
 
     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
@@ -321,27 +328,57 @@ impl PlatformTextSystem for DirectWriteTextSystem {
     }
 }
 
+/// vue-native fork: resolves `font-family` lists and composed families.
+struct ListHost<'a> {
+    state: &'a mut DirectWriteState,
+    components: &'a DirectWriteComponents,
+}
+
+impl FontListHost for ListHost<'_> {
+    fn plain_font(&mut self, font: &Font) -> Option<FontId> {
+        match self.state.font_to_font_id.get(font) {
+            Some(&font_id) => Some(font_id),
+            None => self.state.select_and_cache_font(self.components, font),
+        }
+    }
+
+    fn alias_font(&mut self, of: FontId) -> FontId {
+        let font_id = FontId(self.state.fonts.len());
+        let info = self.state.fonts[of.0].clone();
+        self.state.fonts.push(info);
+        font_id
+    }
+
+    fn font_lists(&mut self) -> &mut FontLists {
+        &mut self.state.lists
+    }
+}
+
 impl DirectWriteState {
     fn select_and_cache_font(
         &mut self,
         components: &DirectWriteComponents,
         font: &Font,
     ) -> Option<FontId> {
-        if let Some(composer) = self.composed.get(&font.family.to_lowercase()).cloned() {
-            let font_id = self.select_composed_font(components, font, &composer)?;
-            self.font_to_font_id.insert(font.clone(), font_id);
-            return Some(font_id);
-        }
-        if font
-            .fallbacks
-            .as_ref()
-            .is_some_and(|fallbacks| !fallbacks.fallback_list().is_empty())
-        {
-            let font_id = self.select_listed_font(components, font)?;
-            self.font_to_font_id.insert(font.clone(), font_id);
-            return Some(font_id);
-        }
         let select_font = |this: &mut DirectWriteState, font: &Font| -> Option<FontId> {
+            let named;
+            let font = match GenericFamily::named(&font.family) {
+                Some(generic) => {
+                    named = Font {
+                        family: crate::font_fallback::generic_family(
+                            generic,
+                            font.language,
+                            &components.factory,
+                            &this.system_font_collection,
+                            &components.locale,
+                            &components.system_ui_font_name,
+                        ),
+                        ..font.clone()
+                    };
+                    &named
+                }
+                None => font,
+            };
             let info = [&this.custom_font_collection, &this.system_font_collection]
                 .into_iter()
                 .find_map(|font_collection| unsafe {
@@ -413,146 +450,14 @@ impl DirectWriteState {
             font_resource,
             has_optical_size,
             instanced: false,
-            composite: None,
+            locale: None,
         });
         Some(font_id)
-    }
-
-    /// `font`'s id, resolved now if it has not been yet.
-    fn resolve_font(&mut self, components: &DirectWriteComponents, font: &Font) -> Option<FontId> {
-        match self.font_to_font_id.get(font) {
-            Some(&font_id) => Some(font_id),
-            None => self.select_and_cache_font(components, font),
-        }
-    }
-
-    /// vue-native fork: replaces the composed families. Every font that was
-    /// of one (or is now) resolves again; the fonts of the members, each a
-    /// family of one file, stay as they are.
-    fn set_composed_families(&mut self, families: Vec<(SharedString, FamilyComposer)>) {
-        self.composed = families
-            .into_iter()
-            .map(|(family, composer)| (family.to_lowercase(), composer))
-            .collect();
-        let fonts = &self.fonts;
-        let composed = &self.composed;
-        self.font_to_font_id.retain(|font, font_id| {
-            fonts[font_id.0].composite.is_none()
-                && !composed.contains_key(&font.family.to_lowercase())
-        });
-    }
-
-    /// vue-native fork: the font of a composed family for `font`'s weight and
-    /// style. Its members are the faces the composer names, each resolved as
-    /// the family it is registered under, with `font`'s weight, style and
-    /// features. The face that stands for the family (its metrics, CSS's first
-    /// available font) is the first member that covers U+0020, else the next
-    /// family of `font.fallbacks`, else the first member. `None` when there is
-    /// none of those.
-    fn select_composed_font(
-        &mut self,
-        components: &DirectWriteComponents,
-        font: &Font,
-        composer: &FamilyComposer,
-    ) -> Option<FontId> {
-        let mut faces = Vec::new();
-        let mut ids = Vec::new();
-        for face in composer(font) {
-            // A member is a family of one file; one named as the family
-            // itself would resolve to this very font.
-            if face.family.eq_ignore_ascii_case(&font.family) {
-                continue;
-            }
-            let member = face.member(font);
-            if let Some(font_id) = self.resolve_font(components, &member) {
-                faces.push(face);
-                ids.push(font_id);
-            }
-        }
-        let next = self.resolve_next_family(components, font);
-        let spacer = faces
-            .iter()
-            .position(|face| face.covers(' '))
-            .map(|i| ids[i]);
-        let stands_for = spacer.or(next).or_else(|| ids.first().copied())?;
-        let rest = next.unwrap_or(stands_for);
-        let mut info = self.fonts[stands_for.0].clone();
-        info.composite = Some(Arc::new(Composite {
-            faces,
-            ids,
-            rest,
-            primary: stands_for,
-        }));
-        let font_id = FontId(self.fonts.len());
-        self.fonts.push(info);
-        Some(font_id)
-    }
-
-    /// vue-native fork: the font of an installed family followed by `font.fallbacks`, as CSS's
-    /// `font-family` list draws it: each character with the first family that has a glyph for
-    /// it, and one no family has with this family, by DirectWrite's own fallback. A family of the
-    /// list may be composed. When this family does not resolve, the rest of the list stands
-    /// for it.
-    fn select_listed_font(
-        &mut self,
-        components: &DirectWriteComponents,
-        font: &Font,
-    ) -> Option<FontId> {
-        let own = Font {
-            fallbacks: None,
-            ..font.clone()
-        };
-        let own = self.resolve_font(components, &own);
-        let next = self.resolve_next_family(components, font);
-        let (Some(own), Some(next)) = (own, next) else {
-            return own.or(next);
-        };
-        let mut info = self.fonts[own.0].clone();
-        info.composite = Some(Arc::new(Composite {
-            faces: vec![ComposedFace {
-                family: font.family.clone(),
-                ranges: Arc::from([]),
-                descriptors: Default::default(),
-            }],
-            ids: vec![own],
-            rest: next,
-            primary: own,
-        }));
-        let font_id = FontId(self.fonts.len());
-        self.fonts.push(info);
-        Some(font_id)
-    }
-
-    /// vue-native fork: the first family of `font.fallbacks`, with the others as its own.
-    fn resolve_next_family(
-        &mut self,
-        components: &DirectWriteComponents,
-        font: &Font,
-    ) -> Option<FontId> {
-        let (first, rest) = font.fallbacks.as_ref()?.fallback_list().split_first()?;
-        let next = Font {
-            family: first.clone().into(),
-            features: font.features.clone(),
-            fallbacks: (!rest.is_empty()).then(|| FontFallbacks::from_fonts(rest.to_vec())),
-            ..font.clone()
-        };
-        self.resolve_font(components, &next)
     }
 
     /// vue-native fork: whether `font_id`'s face has a glyph for `c`.
     fn has_glyph(&self, font_id: FontId, c: char) -> bool {
         unsafe { self.fonts[font_id.0].font_face.HasCharacter(c as u32) }.as_bool()
-    }
-
-    /// vue-native fork: `runs` with every run of a composed or listed font replaced by runs of
-    /// its members ([`gpui::split_font_runs`]).
-    fn split_composed_runs(&self, text: &str, runs: &[FontRun]) -> Vec<FontRun> {
-        split_font_runs(
-            text,
-            runs,
-            |font_id| self.fonts[font_id.0].composite.as_deref(),
-            |font_id, c| self.has_glyph(font_id, c),
-        )
     }
 
     fn add_fonts(
@@ -665,6 +570,7 @@ impl DirectWriteState {
             ref family,
             ref features,
             ref fallbacks,
+            language,
             weight,
             style,
             width,
@@ -675,12 +581,7 @@ impl DirectWriteState {
         system_font_collection: &IDWriteFontCollection1,
         system_ui_font_name: &SharedString,
     ) -> Option<FontInfo> {
-        const SYSTEM_UI_FONT_NAME: &str = ".SystemUIFont";
-        let family = if family == SYSTEM_UI_FONT_NAME {
-            system_ui_font_name
-        } else {
-            gpui::font_name_with_fallbacks_shared(&family, &system_ui_font_name)
-        };
+        let family = gpui::font_name_with_fallbacks_shared(&family, &system_ui_font_name);
         let fontset = unsafe { collection.GetFontSet().log_err()? };
         let font_family_h = HSTRING::from(family.as_str());
         let font = unsafe {
@@ -725,7 +626,7 @@ impl DirectWriteState {
                     font_resource,
                     has_optical_size,
                     instanced,
-                    composite: None,
+                    locale: (!language.is_unknown()).then(|| HSTRING::from(language.tag())),
                 };
                 Some(font_info)
             });
@@ -899,16 +800,10 @@ impl DirectWriteState {
     ) -> Result<LineLayout> {
         // vue-native fork: a composed family's run becomes runs of the faces
         // that draw its characters, before DirectWrite picks any font.
-        let composed_runs;
-        let font_runs = if font_runs
-            .iter()
-            .any(|run| self.fonts[run.font_id.0].composite.is_some())
-        {
-            composed_runs = self.split_composed_runs(text, font_runs);
-            &composed_runs[..]
-        } else {
-            font_runs
-        };
+        let font_runs = self
+            .lists
+            .split_runs(text, font_runs, |font_id, c| self.has_glyph(font_id, c));
+        let font_runs = &*font_runs;
         if font_runs.is_empty() {
             return Ok(LineLayout {
                 font_size,
@@ -950,7 +845,7 @@ impl DirectWriteState {
                         font_info.font_face.GetStyle(),
                         font_info.font_face.GetStretch(),
                         font_size.as_f32(),
-                        &components.locale,
+                        font_info.locale.as_ref().unwrap_or(&components.locale),
                     )?
                     .cast()?;
                 if let Some(ref fallbacks) = font_info.fallbacks {
@@ -1025,6 +920,10 @@ impl DirectWriteState {
                 text_layout.SetFontWeight(font_info.font_face.GetWeight(), text_range)?;
                 text_layout.SetFontStretch(font_info.font_face.GetStretch(), text_range)?;
                 text_layout.SetTypography(&font_info.features, text_range)?;
+                if font_info.locale != self.fonts[font_runs[0].font_id.0].locale {
+                    let locale = font_info.locale.as_ref().unwrap_or(&components.locale);
+                    text_layout.SetLocaleName(locale, text_range)?;
+                }
                 // …and once axes are in play, the two calls above are INERT:
                 // axis matching stops consulting a range's weight and style, so
                 // this run would silently shape at the FIRST run's weight. It
@@ -2476,7 +2375,7 @@ const fn make_direct_write_tag(tag_name: &str) -> DWRITE_FONT_FEATURE_TAG {
 }
 
 #[inline]
-fn get_name(string: IDWriteLocalizedStrings, locale: &HSTRING) -> Result<String> {
+pub(crate) fn get_name(string: IDWriteLocalizedStrings, locale: &HSTRING) -> Result<String> {
     let mut locale_name_index = 0u32;
     let mut exists = BOOL(0);
     unsafe { string.FindLocaleName(locale, &mut locale_name_index, &mut exists as _)? };

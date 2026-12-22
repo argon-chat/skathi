@@ -2678,19 +2678,14 @@ fn note_font_miss(asked: String, used: Option<String>) {
 }
 
 fn generic_family(g: &lightningcss::properties::font::GenericFontFamily) -> Option<String> {
+    use gpui::GenericFamily;
     use lightningcss::properties::font::GenericFontFamily as G;
     let candidates: &[&str] = match g {
-        G::SystemUI | G::UISansSerif => return Some(".SystemUIFont".into()),
-        G::SansSerif => &["Arial", "Helvetica", "Liberation Sans"],
-        G::Serif => &["Times New Roman", "Times", "Liberation Serif"],
+        G::SystemUI | G::UISansSerif => &[],
+        G::SansSerif => return Some(GenericFamily::SansSerif.name().into()),
+        G::Serif => return Some(GenericFamily::Serif.name().into()),
+        G::Monospace | G::UIMonospace => return Some(GenericFamily::Monospace.name().into()),
         G::Emoji => &["Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji"],
-        G::Monospace | G::UIMonospace => &[
-            "Consolas",
-            "Menlo",
-            "DejaVu Sans Mono",
-            "Liberation Mono",
-            "Courier New",
-        ],
         G::Cursive => &["Comic Sans MS"],
         G::Fantasy => &["Impact"],
         _ => return None,
@@ -2699,7 +2694,7 @@ fn generic_family(g: &lightningcss::properties::font::GenericFontFamily) -> Opti
         candidates
             .iter()
             .find(|c| font_installed(c) != Some(false))
-            .map_or(".SystemUIFont", |c| *c)
+            .map_or(GenericFamily::SystemUi.name(), |c| *c)
             .into(),
     )
 }
@@ -11126,7 +11121,7 @@ mod tests {
         assert_eq!(style.text.font_family.as_deref(), Some("Segoe UI"));
         assert_eq!(
             style.text.font_fallbacks.unwrap().fallback_list(),
-            &["Consolas", "Segoe UI Emoji"]
+            &[".Monospace", "Segoe UI Emoji"]
         );
     }
 
@@ -11149,7 +11144,7 @@ mod tests {
                  \"Liberation Mono\", \"Courier New\", monospace"
             )
             .as_deref(),
-            Some("Consolas")
+            Some(".Monospace")
         );
         assert_eq!(
             family(
@@ -11159,15 +11154,10 @@ mod tests {
             .as_deref(),
             Some(".SystemUIFont")
         );
-        assert_eq!(
-            family("font-family: monospace").as_deref(),
-            Some("Consolas")
-        );
-        assert_eq!(family("font-family: sans-serif").as_deref(), Some("Arial"));
-        assert_eq!(
-            family("font-family: serif").as_deref(),
-            Some(".SystemUIFont")
-        );
+        for generic in ["monospace", "sans-serif", "serif", "system-ui"] {
+            let named = family(&format!("font-family: {generic}")).unwrap();
+            assert!(gpui::GenericFamily::named(&named).is_some(), "{generic}");
+        }
         assert_eq!(
             family("font-family: Roboto, Helvetica").as_deref(),
             Some("Roboto")
@@ -11200,11 +11190,11 @@ mod tests {
         set_composed_font_families([("Mix".to_string(), true), ("SK PUA".to_string(), false)]);
         assert_eq!(
             font("font-family: Mix, \"Segoe UI\", sans-serif"),
-            some("Mix", "Segoe UI|Arial")
+            some("Mix", "Segoe UI|.SansSerif")
         );
         assert_eq!(
             font("font-family: \"SK PUA\", Nowhere, mix, sans-serif"),
-            some("SK PUA", "Mix|Arial")
+            some("SK PUA", "Mix|.SansSerif")
         );
         assert_eq!(
             font("font-family: Nowhere, \"SK PUA\", Mix"),
@@ -11265,7 +11255,7 @@ mod tests {
         );
         assert_eq!(
             web("font-family: sans-serif, \"SK Web\"").as_deref(),
-            Some("[Arial]|SK Web")
+            Some("[.SansSerif]|SK Web")
         );
         assert_eq!(
             web("font-family: \"SK Half\", \"SK Web\"").as_deref(),

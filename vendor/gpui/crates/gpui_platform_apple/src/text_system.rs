@@ -34,10 +34,10 @@ use font_kit::{
 };
 use gpui::support::collections::FxHashMap;
 use gpui::{
-    Bounds, DevicePixels, Font, FontFallbacks, FontFeatures, FontId, FontMetrics, FontRun,
-    FontStyle, FontWeight, GlyphId, LineLayout, Pixels, PlatformTextSystem, RenderGlyphParams,
-    Result, ShapedGlyph, ShapedGlyphs, ShapedRun, SharedString, Size, TextRenderingMode, point, px,
-    size, swap_rgba_pa_to_bgra,
+    Bounds, DevicePixels, Font, FontFallbacks, FontFeatures, FontId, FontLanguage, FontMetrics,
+    FontRun, FontStyle, FontWeight, GenericFamily, GlyphId, LineLayout, Pixels, PlatformTextSystem,
+    RenderGlyphParams, Result, ShapedGlyph, ShapedGlyphs, ShapedRun, SharedString, Size,
+    TextRenderingMode, point, px, size, swap_rgba_pa_to_bgra,
 };
 use objc2_core_text::{CTParagraphStyle, CTParagraphStyleSetting, CTParagraphStyleSpecifier};
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
@@ -56,7 +56,7 @@ use {
     std::sync::OnceLock,
 };
 
-use crate::open_type::apply_features_and_fallbacks;
+use crate::open_type::{apply_features_and_fallbacks, family_for_cjk};
 
 #[allow(non_upper_case_globals)]
 const kCGImageAlphaOnly: u32 = 7;
@@ -69,6 +69,7 @@ struct FontKey {
     font_family: SharedString,
     font_features: FontFeatures,
     font_fallbacks: Option<FontFallbacks>,
+    font_language: FontLanguage,
 }
 
 struct TabParagraphStyle(CFType);
@@ -189,9 +190,13 @@ impl PlatformTextSystem for AppleTextSystem {
         }
     }
 
-    fn set_composed_families(&self, families: Vec<(SharedString, gpui::FamilyComposer)>) {
+    fn set_composed_families(
+        &self,
+        families: Vec<(SharedString, gpui::FamilyComposer)>,
+        changed: Option<&[SharedString]>,
+    ) {
         let mut state = self.0.write();
-        state.lists.set_composed_families(families);
+        state.lists.set_composed_families(families, changed);
         let AppleTextSystemState {
             lists,
             font_selections,
@@ -325,6 +330,7 @@ impl gpui::FontListHost for AppleTextSystemState {
     fn alias_font(&mut self, of: FontId) -> FontId {
         let font_id = FontId(self.fonts.len());
         self.fonts.push(self.fonts[of.0].clone());
+        self.has_color_glyphs.push(self.is_emoji(of));
         if let Some(name) = self.postscript_names_by_font_id.get(&of).cloned() {
             self.postscript_names_by_font_id.insert(font_id, name);
         }
@@ -345,12 +351,15 @@ impl AppleTextSystemState {
             font_family: font.family.clone(),
             font_features: font.features.clone(),
             font_fallbacks: font.fallbacks.clone(),
+            font_language: font.language,
         };
         let candidates = if let Some(font_ids) = self.font_ids_by_font_key.get(&font_key) {
             font_ids.as_slice()
         } else {
-            let font_ids =
-                self.load_family(&font.family, &font.features, font.fallbacks.as_ref())?;
+            let font_ids = match GenericFamily::named(&font.family) {
+                Some(generic) => self.load_generic_family(generic, font)?,
+                None => self.load_family(&font.family, font)?,
+            };
             self.font_ids_by_font_key.insert(font_key.clone(), font_ids);
             self.font_ids_by_font_key[&font_key].as_ref()
         };
@@ -413,6 +422,7 @@ impl AppleTextSystemState {
         // SAFETY: `instance` is a valid CTFont, retained by the font-kit font.
         self.fonts
             .push(unsafe { FontKitFont::from_native_font(&instance) });
+        self.has_color_glyphs.push(self.is_emoji(font_id));
         let name = instance.postscript_name();
         self.instance_ids
             .entry(name.clone())
@@ -444,12 +454,31 @@ impl AppleTextSystemState {
         Ok(())
     }
 
-    fn load_family(
+    /// The families Core Text's own cascades start from. One of ideographs is drawn in the font
+    /// of that cascade its language has, Latin included, except where that would lose the
+    /// interface's font or the fixed width.
+    fn load_generic_family(
         &mut self,
-        name: &str,
-        features: &FontFeatures,
-        fallbacks: Option<&FontFallbacks>,
+        generic: GenericFamily,
+        font: &Font,
     ) -> Result<SmallVec<[FontId; 4]>> {
+        let family = match generic {
+            GenericFamily::SansSerif => "Helvetica",
+            GenericFamily::Serif => "Times",
+            GenericFamily::Monospace => return self.load_family("Menlo", font),
+            GenericFamily::SystemUi => return self.load_family(generic.name(), font),
+        };
+        if let Some(cjk) = font.language.cjk()
+            && let Some(localized) = family_for_cjk(family, font.language, cjk)
+            && let Ok(font_ids) = self.load_family(&localized, font)
+            && !font_ids.is_empty()
+        {
+            return Ok(font_ids);
+        }
+        self.load_family(family, font)
+    }
+
+    fn load_family(&mut self, name: &str, asked: &Font) -> Result<SmallVec<[FontId; 4]>> {
         let name = gpui::font_name_with_fallbacks(name, ".AppleSystemUIFont");
 
         let mut font_ids = SmallVec::new();
@@ -466,7 +495,12 @@ impl AppleTextSystemState {
         for font in family.fonts() {
             let mut font = font.load()?;
 
-            apply_features_and_fallbacks(&mut font, features, fallbacks)?;
+            apply_features_and_fallbacks(
+                &mut font,
+                &asked.features,
+                asked.fallbacks.as_ref(),
+                asked.language,
+            )?;
             // This block contains a precautionary fix to guard against loading fonts
             // that might cause panics due to `.unwrap()`s up the chain.
             {
@@ -1627,6 +1661,70 @@ mod tests {
         assert_eq!(glyphs("لا", &[(helvetica, 2), (times, 2)]).len(), 2);
     }
 
+    const GENERIC: [&str; 4] = [".SansSerif", ".Serif", ".Monospace", ".SystemUIFont"];
+
+    fn generic(family: &str, language: &str) -> Font {
+        Font {
+            language: FontLanguage::parse(language),
+            ..font(family.to_string())
+        }
+    }
+
+    #[test]
+    fn a_generic_family_draws_every_script() {
+        let fonts = AppleTextSystem::new();
+        for family in GENERIC {
+            for (language, text) in [
+                ("en", "Aé"),
+                ("ru", "Жы"),
+                ("el", "Ωλ"),
+                ("hy", "Աբ"),
+                ("ar", "شب"),
+                ("he", "שב"),
+                ("th", "กข"),
+                ("ja", "あ漢"),
+                ("ko", "한글"),
+                ("zh-Hans", "这汉"),
+                ("zh-Hant", "這漢"),
+            ] {
+                for asked in [language, ""] {
+                    let drawn = drawn_with(&fonts, text, &generic(family, asked));
+                    assert!(!drawn.is_empty(), "{family} {language}");
+                    for (character, font_id, glyph, _) in drawn {
+                        assert_ne!(glyph, GlyphId(0), "{family} {asked:?} {character}");
+                        let name = fonts.0.read().fonts[font_id.0].postscript_name();
+                        assert_ne!(name.as_deref(), Some("LastResort"), "{family} {character}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ideographs_are_drawn_with_a_font_of_the_texts_language() {
+        let fonts = AppleTextSystem::new();
+        for family in GENERIC {
+            let mut names = ["ja", "zh-Hans", "zh-Hant"].map(|language| {
+                let font_id = drawn_with(&fonts, "直", &generic(family, language))[0].1;
+                fonts.0.read().fonts[font_id.0].postscript_name()
+            });
+            names.sort();
+            assert!(
+                names.windows(2).all(|pair| pair[0] != pair[1]),
+                "{family}: {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_generic_families_are_different_fonts() {
+        let fonts = AppleTextSystem::new();
+        let advance = |family: &str, text| drawn_with(&fonts, text, &generic(family, "en"))[1].3;
+        assert_eq!(advance(".Monospace", "il"), advance(".Monospace", "Wl"));
+        assert_ne!(advance(".Serif", "il"), advance(".Serif", "Wl"));
+        assert_ne!(advance(".Serif", "Wl"), advance(".SansSerif", "Wl"));
+    }
+
     fn lilex_lists() -> AppleTextSystem {
         let fonts = AppleTextSystem::new();
         fonts
@@ -1648,7 +1746,10 @@ mod tests {
                 descriptors: Default::default(),
             }]
         });
-        fonts.set_composed_families(vec![("VN Digits".into(), digits), ("VN Wide".into(), wide)]);
+        fonts.set_composed_families(
+            vec![("VN Digits".into(), digits), ("VN Wide".into(), wide)],
+            None,
+        );
         fonts
     }
 
@@ -1951,7 +2052,7 @@ mod tests {
                 },
             }]
         });
-        fonts.set_composed_families(vec![("VF Web".into(), composer)]);
+        fonts.set_composed_families(vec![("VF Web".into(), composer)], None);
         let width = |family: &str, weight: f32| {
             let mut asked = font(family.to_string());
             asked.weight = FontWeight(weight);
@@ -2083,7 +2184,7 @@ mod tests {
                 },
             }]
         });
-        fonts.set_composed_families(vec![("Flex Web".into(), composer)]);
+        fonts.set_composed_families(vec![("Flex Web".into(), composer)], None);
         let web = |asked: Font| Font {
             family: "Flex Web".into(),
             ..asked

@@ -331,7 +331,7 @@ fn a_variable_font_is_drawn_at_the_weight_asked_for() -> Result<()> {
             },
         }]
     });
-    ts.set_composed_families(vec![("VF Web".into(), composer)]);
+    ts.set_composed_families(vec![("VF Web".into(), composer)], None);
     let width = |family: &str, weight: f32| {
         width_of(
             &ts,
@@ -475,7 +475,7 @@ fn each_axis_of_a_variable_font_follows_the_font_asked_for() -> Result<()> {
             },
         }]
     });
-    ts.set_composed_families(vec![("Flex Web".into(), composer)]);
+    ts.set_composed_families(vec![("Flex Web".into(), composer)], None);
     let web = |font: Font| Font {
         family: "Flex Web".into(),
         ..font

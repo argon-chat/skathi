@@ -1090,6 +1090,7 @@ fn refine_font(parent: &gpui::Font, refinement: &gpui::TextStyleRefinement) -> g
             .font_variations
             .clone()
             .unwrap_or_else(|| parent.variations.clone()),
+        language: refinement.font_language.unwrap_or(parent.language),
     }
 }
 

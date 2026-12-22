@@ -1311,6 +1311,27 @@ mod tests {
         });
     }
     #[test]
+    fn check_waits_only_for_web_faces() {
+        sk_runtime::testing::on_js_thread(|| {
+            JsRuntime::with(|rt| {
+                setup(rt);
+                fonts::note_sheet(
+                    r#"@font-face{font-family:CheckWeb;src:url(web.ttf);unicode-range:U+0-FF}
+            @font-face{font-family:Arial;src:url(arial.ttf);unicode-range:U+400-4FF}"#,
+                );
+                js(
+                    rt,
+                    r#"for(const f of ['Helvetica','"Times New Roman"','serif','system-ui','Helvetica, monospace'])fassert(fontSet.check('16px '+f));
+            fassert(!fontSet.check('16px Helvetica, CheckWeb')&&fontSet.check('16px Helvetica, CheckWeb','\u0416'));
+            fassert(fontSet.check('16px arial')&&!fontSet.check('16px arial','\u0416'));
+            globalThis.checkWeb=[...fontSet][0];checkWeb.load();"#,
+                );
+                complete(rt, "checkWeb", Status::Loaded);
+                js(rt, "fassert(fontSet.check('16px Helvetica, CheckWeb'));");
+            })
+        });
+    }
+    #[test]
     fn matching_and_load_use_native_family_and_unicode_ranges() {
         sk_runtime::testing::on_js_thread(|| {
             JsRuntime::with(|rt| {

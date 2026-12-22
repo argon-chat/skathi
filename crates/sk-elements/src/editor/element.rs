@@ -702,18 +702,18 @@ impl PlanCtx<'_> {
 }
 
 /// A hash of the styles line heights depend on, so a change measures them afresh.
-fn styles_hash(opts: &EditorOptions, text_style: &TextStyle) -> u64 {
+fn styles_hash(opts: &EditorOptions, text_style: &TextStyle, base: &Font, window: &Window) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    opts.font_epoch.hash(&mut h);
-    text_style.font_family.hash(&mut h);
-    text_style.font_weight.hash(&mut h);
+    let fonts = window.text_system();
+    fonts.resolve_font(base).hash(&mut h);
     f32::from(text_style.letter_spacing).to_bits().hash(&mut h);
     f32::from(text_style.word_spacing).to_bits().hash(&mut h);
     (text_style.text_align == TextAlign::Justify).hash(&mut h);
     text_style.line_box().hash(&mut h);
     let run = |r: &RunStyle, h: &mut std::collections::hash_map::DefaultHasher| {
-        r.font_family.hash(h);
-        r.font_weight.hash(h);
+        if r.font_family.is_some() || r.font_weight.is_some() || r.font_style.is_some() {
+            fonts.resolve_font(&styled_font(base, r)).hash(h);
+        }
         r.font_size.map(|s| f32::from(s).to_bits()).hash(h);
     };
     let mut lines: Vec<_> = opts.lines.iter().collect();
@@ -918,7 +918,7 @@ impl Element for EditorElement {
             tab_size: text_style.tab_size,
             lines: self.options.lines.clone(),
             wrap: self.options.wrap,
-            styles: styles_hash(&self.options, &text_style),
+            styles: styles_hash(&self.options, &text_style, &base, window),
         });
 
         let mut style = Style::default();

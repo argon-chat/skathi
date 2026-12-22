@@ -3221,10 +3221,14 @@ fn advise_missing_font() {
 }
 
 pub(crate) fn warn_missing_font(family: &str, used: Option<&str>) {
-    let used = match used {
-        Some(".SystemUIFont") => "the platform UI font".to_string(),
-        Some(u) => format!("`{u}`, the first installed family in the list"),
-        None => "the platform default (nothing in the list is installed)".to_string(),
+    use gpui::GenericFamily as Generic;
+    let used = match (used.and_then(Generic::named), used) {
+        (Some(Generic::SystemUi), _) => "the platform UI font".to_string(),
+        (Some(Generic::SansSerif), _) => "the platform's `sans-serif` font".to_string(),
+        (Some(Generic::Serif), _) => "the platform's `serif` font".to_string(),
+        (Some(Generic::Monospace), _) => "the platform's `monospace` font".to_string(),
+        (None, Some(u)) => format!("`{u}`, the first installed family in the list"),
+        (None, None) => "the platform default (nothing in the list is installed)".to_string(),
     };
     warn_compat(
         &format!("missing-font:{family}"),
@@ -6911,7 +6915,6 @@ fn build_input<V: 'static>(
             .as_ref()
             .is_some_and(|cs| cs.extras.pointer_events_none == Some(true)),
         max_length: crate::text_control::max_length(t, id),
-        font_epoch: crate::fonts::epoch(),
     };
 
     let mask = pointer_mask(node);

@@ -210,7 +210,6 @@ pub struct EditorOptions {
     /// Lines break to fit the width (`white-space: pre-wrap` and the other wrapping values);
     /// otherwise they scroll sideways.
     pub wrap: bool,
-    pub font_epoch: u64,
 }
 
 impl Default for EditorOptions {
@@ -232,7 +231,6 @@ impl Default for EditorOptions {
             lines: Rc::default(),
             gutter: GutterStyle::default(),
             wrap: true,
-            font_epoch: 0,
         }
     }
 }

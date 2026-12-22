@@ -720,15 +720,22 @@ pub(crate) struct TextMeasure {
 impl TextMeasure {
     /// Takes over the lines `previous` measured, so a text element that hasn't changed
     /// since the last frame can paint without being measured again.
-    fn reuse_measurement(&mut self, previous: &mut TextMeasure) -> bool {
+    fn reuse_measurement(&mut self, previous: &mut TextMeasure, fonts: &crate::TextSystem) -> bool {
         if self.text != previous.text
             || self.rules != previous.rules
             || self.font_size != previous.font_size
             || self.line_height != previous.line_height
             || self.scale_factor != previous.scale_factor
-            || self.font_generation != previous.font_generation
             || self.runs != previous.runs
             || self.text_style != previous.text_style
+            || (self.font_generation != previous.font_generation
+                && fonts.changed_since(
+                    previous.font_generation,
+                    self.runs
+                        .iter()
+                        .map(|run| &run.font)
+                        .chain([&self.text_style.font()]),
+                ))
         {
             return false;
         }
@@ -991,7 +998,7 @@ impl TextLayout {
                 )
             },
             measure,
-            TextMeasure::reuse_measurement,
+            |key, previous| key.reuse_measurement(previous, &text_system),
             TextMeasure::measure,
         )
     }
@@ -1691,7 +1698,7 @@ mod tests {
             // as one measuring from scratch.
             let next_layout = TextLayout::default();
             let mut next = next_layout.measurement(text.clone(), None, window);
-            assert!(next.reuse_measurement(&mut measure));
+            assert!(next.reuse_measurement(&mut measure, window.text_system()));
             assert_eq!(next.min_content.get(), Some(min_size));
             assert_eq!(painted_height(&next_layout), Some(wide_size.height));
             for space in [narrow, wide, unconstrained] {
@@ -1724,8 +1731,59 @@ mod tests {
             assert_eq!(painted_height(&next_layout), Some(narrow_size.height));
 
             let mut changed = TextLayout::default().measurement("Other text".into(), None, window);
-            assert!(!changed.reuse_measurement(&mut next));
+            assert!(!changed.reuse_measurement(&mut next, window.text_system()));
             assert!(changed.min_content.get().is_none());
+        });
+    }
+
+    #[crate::test]
+    fn a_font_load_measures_only_the_text_that_names_it_again(cx: &mut crate::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let measured = |families: &[&str], window: &mut Window, cx: &mut App| {
+                let mut measure = TextLayout::default().measurement("abc".into(), None, window);
+                let (first, rest) = families.split_first().unwrap();
+                measure.text_style.font_family = first.to_string().into();
+                measure.text_style.font_fallbacks = Some(crate::FontFallbacks::from_fonts(
+                    rest.iter().map(|family| family.to_string()).collect(),
+                ));
+                measure.runs = vec![measure.text_style.to_run(3)];
+                measure.measure(
+                    Size::default(),
+                    Size::new(
+                        crate::AvailableSpace::MaxContent,
+                        crate::AvailableSpace::MaxContent,
+                    ),
+                    true,
+                    window,
+                    cx,
+                );
+                measure
+            };
+            let families: [&[&str]; 3] = [&["Later"], &["Arial", "later"], &["Arial"]];
+            let load = |window: &mut Window, family: &str| {
+                let family = SharedString::from(family.to_owned());
+                window
+                    .text_system()
+                    .update_composed_families(Vec::new(), &[family]);
+            };
+            for (list, reused) in families.into_iter().zip([false, false, true]) {
+                let mut before = measured(list, window, cx);
+                load(window, "Other");
+                let mut after = measured(list, window, cx);
+                assert!(after.reuse_measurement(&mut before, window.text_system()));
+                load(window, "Later");
+                let mut later = measured(list, window, cx);
+                assert_eq!(
+                    later.reuse_measurement(&mut after, window.text_system()),
+                    reused,
+                    "{list:?}"
+                );
+            }
+            let mut before = measured(&["Arial"], window, cx);
+            window.text_system().add_fonts(Vec::new()).unwrap();
+            let mut after = measured(&["Arial"], window, cx);
+            assert!(!after.reuse_measurement(&mut before, window.text_system()));
         });
     }
 

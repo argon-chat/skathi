@@ -1425,7 +1425,7 @@ pub(crate) struct LineLayoutCache {
     text_system: Arc<TextSystem>,
     /// vue-native fork: [`Self::asked_extent`] by font and size.
     asked_extents: RefCell<FxHashMap<(FontId, u32), (Pixels, Pixels)>>,
-    /// Advances when [`TextSystem::add_fonts`] successfully changes the font database.
+    /// Advances when cached lines may be stale, as after [`TextSystem::add_fonts`].
     font_generation: Arc<AtomicUsize>,
     /// Records the generation represented by both frame caches.
     cached_font_generation: AtomicUsize,

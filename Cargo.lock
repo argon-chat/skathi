@@ -7614,6 +7614,7 @@ dependencies = [
  "harfrust 0.5.2",
  "image",
  "itertools 0.14.0",
+ "libloading",
  "log",
  "naga",
  "parking_lot",
