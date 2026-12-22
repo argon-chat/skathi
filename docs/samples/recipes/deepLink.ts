@@ -19,7 +19,7 @@ export function handleDeepLinks(go: (url: URL) => void): void {
     try {
       appLaunch.registerProtocol(SCHEME);
     } catch {
-      // Not on this platform yet: the app works without links.
+      // Linux, or a macOS bundle that does not declare the scheme: the app works without links.
     }
   }
   route(appLaunch.url, go);

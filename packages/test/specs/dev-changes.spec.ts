@@ -1,11 +1,11 @@
-// `sk dev` can publish two builds before the host looks: the app applies the changes of both, each once.
+// The host applies what `sk dev` publishes: two builds at once, and one while the app is idle or minimised.
 
 import { afterAll, test } from "bun:test";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineModule } from "../../cli/esm";
 import { registration } from "../../cli/test/registration";
-import { expect, launch } from "../src/index";
+import { expect, launch, WINDOWS } from "../src/index";
 
 const FIXTURE = "packages/test/fixtures/dev-changes/src";
 const idOf = (name: string) => `${FIXTURE}/${name}.ts`;
@@ -41,3 +41,42 @@ test("changes published faster than the host looks for them all apply once", asy
   publish("b", "b2", "b3");
   await expect(app.locator("#log")).toHaveText("a1 b1 a2 b2 b3");
 }, 30_000);
+
+// No frame is due before the change has long been applied: only the published build can wake the app.
+const idle = async () => {
+  for (;;) {
+    const state = (await app.send("perf")).idle as { onDemand: boolean; waitMs: number | null } | null;
+    if (state && (state.onDemand || (state.waitMs ?? 0) > 60_000)) return;
+    await Bun.sleep(50);
+  }
+};
+
+test("an idle app applies a change without being touched", async () => {
+  await idle();
+  publish("a", "a2", "a3");
+  await expect(app.locator("#log")).toHaveText("a1 b1 a2 b2 b3 a3", { timeout: 3_000 });
+  await idle();
+  publish("a", "a3", "a4");
+  await expect(app.locator("#log")).toHaveText("a1 b1 a2 b2 b3 a3 a4", { timeout: 3_000 });
+}, 30_000);
+
+test("a change published after the output was deleted applies", async () => {
+  await idle();
+  const frames = async () => (await app.send("perf")).frames as number;
+  const before = await frames();
+  rmSync(join(app.slotDir, "changes.json"));
+  while ((await frames()) === before) await Bun.sleep(50);
+  publish("b", "b3", "b4");
+  await expect(app.locator("#log")).toHaveText("a1 b1 a2 b2 b3 a3 a4 b4", { timeout: 3_000 });
+}, 30_000);
+
+test.if(WINDOWS)(
+  "a minimised app applies a change too",
+  async () => {
+    await app.eval("__sk_window_verb('minimize'); 0");
+    while (!(await app.eval("document.hidden"))) await Bun.sleep(50);
+    publish("b", "b4", "b5");
+    await expect(app.locator("#log")).toHaveText("a1 b1 a2 b2 b3 a3 a4 b4 b5", { timeout: 3_000 });
+  },
+  30_000,
+);
