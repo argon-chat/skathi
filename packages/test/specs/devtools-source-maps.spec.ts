@@ -2,7 +2,7 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { launch, LINUX, REPO, WORK_DIR, type SkApp } from "../src/index";
 
 const T = 60_000;
@@ -43,6 +43,50 @@ const total = ref(0);
     </p>
     <p v-for="item in items" :key="item">{{ item }}</p>
   </main>
+</template>
+`,
+};
+
+/** Two files of one name, and a package that is busy without calling the app. */
+const PACKAGED = {
+  "../package.json": `{ "name": "dt-maps-packaged", "private": true }`,
+  "../node_modules/spinner/package.json": `{ "name": "spinner", "version": "1.0.0", "type": "module", "exports": "./index.js" }`,
+  "../node_modules/spinner/index.js": `export function spin(n) {
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    sum += i % 7;
+  }
+  return sum;
+}
+`,
+  "main.ts": VUE["main.ts"],
+  "index.ts": `export function run(): string {
+  const here = "src";
+  return here;
+}
+Object.assign(globalThis, { index: 1 });
+`,
+  "lib/index.ts": `export function run(): string {
+  const here = "lib";
+  return here;
+}
+Object.assign(globalThis, { lib: 1 });
+`,
+  "App.vue": `<script setup lang="ts">
+import { ref } from "vue";
+import { spin } from "spinner";
+import { run } from "./index";
+import { run as runLib } from "./lib/index";
+
+const out = ref<number | string>(0);
+function busy(): void {
+  out.value = spin(60000);
+  out.value = run() + runLib();
+}
+</script>
+
+<template>
+  <button class="busy" @click="busy()">Busy</button>
 </template>
 `,
 };
@@ -105,7 +149,6 @@ class Edited {
     readonly name: string,
     readonly files: Record<string, string>,
   ) {
-    mkdirSync(join(this.dir, "src"));
     writeFileSync(join(this.dir, "sk.config.json"), JSON.stringify({ name }));
     for (const [file, text] of Object.entries(files)) this.write(file, text);
   }
@@ -113,6 +156,7 @@ class Edited {
     return join(this.dir, "src", file);
   }
   write(file: string, text: string): void {
+    mkdirSync(dirname(this.path(file)), { recursive: true });
     writeFileSync(this.path(file), text);
   }
   read(file: string): string {
@@ -326,11 +370,15 @@ describe.skipIf(LINUX)("source maps in the debugger", () => {
         vue.click(".buy");
         await vue.pause();
 
+        const modules = join(vue.app.slotDir, "modules");
+        const files = readdirSync(modules).filter((name) => name.includes("price.ts"));
+        const module = files.find((name) => name.endsWith("price.ts.js"))!;
         vue.write("price.ts", PRICE.replace("export function", "console.log(1);\n\nexport function"));
-        const module = readdirSync(join(vue.app.slotDir, "modules")).find((name) => name.endsWith("price.ts.js"))!;
         await vue.until("the build", async () =>
-          readFileSync(join(vue.app.slotDir, "modules", module), "utf8").includes("console.log(1)"),
+          readFileSync(join(modules, module), "utf8").includes("console.log(1)"),
         );
+        // As the builder does with the oldest ones.
+        for (const map of files.filter((name) => name.endsWith(".map"))) rmSync(join(modules, map));
         const { frames } = await vue.debug<{ frames: { place: Place }[] }>("stack");
         expect(frames[0]!.place).toMatchObject({ line, outdated: true });
         const source = await vue.debug<{ text: string; outdated: boolean }>("source");
@@ -367,6 +415,65 @@ describe.skipIf(LINUX)("source maps in the debugger", () => {
         expect(set.places[0]!.unmapped).toBeTruthy();
         vue.click(".buy");
         expect(await vue.pause()).toMatchObject({ breakpoint: set.breakpoint, place: { line: generated } });
+      },
+      T,
+    );
+  });
+
+  describe("of an app with a package and two files of one name", () => {
+    let many: Edited;
+    beforeAll(async () => {
+      many = new Edited("dt-maps-packaged", PACKAGED);
+      await many.start();
+    }, T);
+    afterEach(() => many.reset());
+    afterAll(() => many.stop());
+
+    test(
+      "a step into a busy package ends behind it",
+      async () => {
+        const line = many.line("App.vue", "spin(60000)");
+        await many.break("App.vue", line);
+        many.click(".busy");
+        await many.pause();
+        await many.debug("step", { kind: "into" });
+        expect(await many.pause()).toMatchObject({ reason: "step", function: "busy", place: { line: line + 1 } });
+      },
+      T,
+    );
+
+    test(
+      "a path that several files end with is refused",
+      async () => {
+        await many.debug("enable");
+        const at = (url: string) => many.debug<Breakpoint>("break", { url, line: 2 });
+        await expect(at("index.ts")).rejects.toThrow("src/lib/index.ts");
+        await expect(many.debug("source", { url: "index.ts" })).rejects.toThrow("src/lib/index.ts");
+        const one = await at("lib/index.ts");
+        expect(one.places.map((place) => place.module!.endsWith("src/lib/index.ts"))).toEqual([true]);
+        many.click(".busy");
+        expect(await many.pause()).toMatchObject({ breakpoint: one.breakpoint, place: one.places[0]! });
+      },
+      T,
+    );
+
+    test(
+      "two files saved one after the other during a pause both load after it",
+      async () => {
+        await many.break("App.vue", many.line("App.vue", "run()"));
+        many.click(".busy");
+        await many.pause();
+        const revision = (): string => readFileSync(join(many.app.slotDir, "changes.json"), "utf8");
+        for (const [file, name] of [
+          ["index.ts", "index"],
+          ["lib/index.ts", "lib"],
+        ] as const) {
+          const before = revision();
+          many.write(file, many.read(file).replace(`${name}: 1`, `${name}: 2`));
+          await many.until(`the build of ${file}`, async () => revision() !== before);
+        }
+        await many.debug("detach");
+        await many.until("both", async () => (await many.app.eval("index + lib")) === 4);
       },
       T,
     );

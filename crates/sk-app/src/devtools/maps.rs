@@ -4,35 +4,79 @@
 //! code of an old version finds its own. Nothing is read before something asks for a position.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 const DIRECTIVE: &str = "\n//# sourceMappingURL=";
 const MODULE: &str = "sk://dev/";
 
-/// The map each loaded module names, by the module's URL.
-static LOADED: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+/// How many versions of a module are remembered, as many as the builder keeps the maps of.
+const VERSIONS: usize = 50;
+
+/// By module id: the map each version names, and the generation that loaded it first.
+type Versions = HashMap<String, VecDeque<(u64, String)>>;
+static LOADED: Mutex<Option<Versions>> = Mutex::new(None);
 
 pub(crate) fn loaded(url: &str, code: &str) {
-    if let Some((_, name)) = code.rsplit_once(DIRECTIVE) {
-        let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
-        loaded
-            .get_or_insert_default()
-            .insert(url.to_owned(), name.trim_end().to_owned());
+    let Some((generation, id)) = version_of(url) else {
+        return;
+    };
+    let name = code.rsplit_once(DIRECTIVE).map_or("", |(_, name)| name);
+    let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    let loaded = loaded.get_or_insert_default();
+    if name.is_empty() && !loaded.contains_key(id) {
+        return;
+    }
+    let versions = loaded.entry(id.to_owned()).or_default();
+    if versions
+        .back()
+        .is_none_or(|(_, last)| last != name.trim_end())
+    {
+        versions.push_back((generation, name.trim_end().to_owned()));
+    }
+    if versions.len() > VERSIONS {
+        versions.pop_front();
     }
 }
 
 pub(super) fn name_of(url: &str) -> Option<String> {
+    let (generation, id) = version_of(url)?;
     let loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
-    loaded.as_ref()?.get(url).cloned()
+    let mut versions = loaded.as_ref()?.get(id)?.iter().rev();
+    let (_, name) = versions.find(|(first, _)| *first <= generation)?;
+    (!name.is_empty()).then(|| name.clone())
 }
 
-/// The module id in `sk://dev/<generation>/<id>`, the URL the dev loader gives a module.
-pub(super) fn module_of(url: &str) -> Option<&str> {
+/// The ids of the app's modules, also of those that have not loaded.
+pub(super) fn modules() -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        modules: Vec<String>,
+    }
+    let text = std::fs::read_to_string(crate::slot::path("manifest.json"));
+    let manifest = text.ok().and_then(|text| serde_json::from_str(&text).ok());
+    manifest.map_or_else(Vec::new, |manifest: Manifest| manifest.modules)
+}
+
+/// The parts of `sk://dev/<generation>/<module id>`, the URL the dev loader gives a module.
+fn version_of(url: &str) -> Option<(u64, &str)> {
     let (generation, id) = url.strip_prefix(MODULE)?.split_once('/')?;
     let plain = generation.bytes().all(|b| b.is_ascii_digit()) && !id.contains(['\\', ':']);
-    plain.then_some(id)
+    Some((generation.parse().ok().filter(|_| plain)?, id))
+}
+
+pub(super) fn module_of(url: &str) -> Option<&str> {
+    version_of(url).map(|(_, id)| id)
+}
+
+/// The text of a file as the builder reads it.
+pub(super) fn read_source(path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    })
 }
 
 /// Script of the runtime, not of the app.
@@ -60,7 +104,7 @@ impl Source {
         match self.compared.get() {
             Some((at, outdated)) if at == modified => outdated,
             _ => {
-                let outdated = std::fs::read_to_string(&self.file).is_ok_and(|now| now != *text);
+                let outdated = read_source(&self.file).is_some_and(|now| now != *text);
                 self.compared.set(Some((modified, outdated)));
                 outdated
             }
@@ -172,7 +216,10 @@ impl Map {
                 .into_iter()
                 .map(|file| Source {
                     file: file.unwrap_or_default(),
-                    text: texts.next().flatten(),
+                    text: texts.next().flatten().map(|text| {
+                        let plain = text.strip_prefix('\u{feff}').map(str::to_owned);
+                        plain.unwrap_or(text)
+                    }),
                     compared: Cell::new(None),
                 })
                 .collect(),
@@ -210,6 +257,38 @@ mod tests {
         assert_eq!(at(1, 39), Some((2, 2)));
         assert_eq!(at(2, 0), Some((1, 0)));
         assert!(decode("A?").is_none());
+    }
+
+    #[test]
+    fn a_version_keeps_its_map_and_old_ones_are_forgotten() {
+        let load = |generation: u64, map: &str| {
+            let code = format!("code{DIRECTIVE}{map}\n");
+            loaded(&format!("sk://dev/{generation}/versions/a.ts"), &code);
+        };
+        let name = |generation: u64| name_of(&format!("sk://dev/{generation}/versions/a.ts"));
+        load(1, "1.map");
+        load(2, "1.map");
+        load(5, "5.map");
+        assert_eq!(name(2).as_deref(), Some("1.map"));
+        assert_eq!(name(5).as_deref(), Some("5.map"));
+        for generation in 6..200 {
+            load(generation, &format!("{generation}.map"));
+        }
+        assert_eq!(name(5), None);
+        assert_eq!(name(199).as_deref(), Some("199.map"));
+        let known = LOADED.lock().unwrap();
+        assert_eq!(known.as_ref().unwrap()["versions/a.ts"].len(), VERSIONS);
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_no_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.ts");
+        std::fs::write(&path, "\u{feff}one();\n").unwrap();
+        let file = path.to_string_lossy().replace('\\', "/");
+        let map =
+            format!(r#"{{"sources":["{file}"],"sourcesContent":["one();\n"],"mappings":""}}"#);
+        assert!(!Map::parse(&map).unwrap().sources[0].outdated());
     }
 
     #[test]

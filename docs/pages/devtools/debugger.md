@@ -31,7 +31,7 @@ bunx sk ctl debug source src/cart.ts --limit 30
 bunx sk ctl debug source                   # around the selected frame, during a pause
 ```
 
-A module is named by its path from the folder `sk dev` runs in, the end of that path, or its absolute path. `debug scripts` lists what has loaded. A breakpoint may come before its module: it waits for it.
+A module is named by its path from the folder `sk dev` runs in, its absolute path, or the end of its path if no other module ends the same way. `debug scripts` lists what has loaded. A breakpoint may come before its module: it waits for it.
 
 | Command                                 | What it does                                                             |
 | --------------------------------------- | ------------------------------------------------------------------------ |
@@ -54,7 +54,7 @@ A command that leads to a pause, such as the `click` above, says so at once and 
 
 ### Edits while you debug
 
-A breakpoint moves with its line when a hot update changes the file. If you delete the line, the breakpoint stays without a place, and `debug` says so.
+A breakpoint moves with its line when a hot update changes the file. If the line is gone, or it is not clear which one it became, the breakpoint stays without a place, and `debug` says so.
 
 A paused app keeps the version it runs. The stack and `debug source` show that version, with a note that the file was edited since. The new version loads after the resume, and the breakpoint is in it.
 

@@ -15,7 +15,7 @@ use sk_devtools_proto::debug as proto;
 use sk_devtools_proto::request::{Debug, Eval};
 use sk_runtime::JsRuntime;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -33,7 +33,8 @@ const ABANDONED_TICK: Duration = Duration::from_millis(20);
 /// How long `stop` tries: an evaluation may be in native code.
 const LONGEST_STOP: Duration = Duration::from_secs(1);
 const LONGEST_CODE: usize = 160;
-/// How many places a step may pass over before the app just runs on.
+/// How many places a step may pass over before it leaves the calls it is in, and then before the app
+/// just runs on.
 const LONGEST_WALK: u32 = 50_000;
 
 #[derive(Clone)]
@@ -1242,8 +1243,9 @@ fn map_of(script: &engine::Script) -> Result<Rc<Map>, &'static str> {
     let path = path.ok_or("it has no source map")?;
     let written = maps::modified(&path);
     MAPS.with_borrow_mut(|known| {
+        // The builder removes old maps, and code that is still paused may need them.
         if let Some((at, map)) = known.get(name)
-            && *at == written
+            && (*at == written || (written.is_none() && map.is_ok()))
         {
             return map.clone();
         }
@@ -1252,6 +1254,8 @@ fn map_of(script: &engine::Script) -> Result<Rc<Map>, &'static str> {
             (_, None) => Err("its source map cannot be read"),
             (_, Some(map)) => Ok(Rc::new(map)),
         };
+        let live = debugger().map(|debugger| debugger.scripts());
+        known.retain(|name, _| live.iter().flatten().any(|s| s.source_map_url == *name));
         known.insert(name.clone(), (written, map.clone()));
         map
     })
@@ -1291,26 +1295,66 @@ fn loads_a_module(url: &str) -> bool {
             .is_some_and(|rest| rest.contains('/'))
 }
 
-/// Whether a script is the one a person means by `wanted`: its URL, that without `sk://`, the path
-/// of a module from the app's folder, the end of that, or its absolute path.
-fn named(url: &str, wanted: &str) -> bool {
-    if url == wanted {
-        return true;
-    }
+/// What a script is called whichever version it is: the id of a module, else its URL.
+fn name_of(url: &str) -> &str {
+    module_of(url).unwrap_or(url)
+}
+
+/// How well `wanted` tells the script of this [name](name_of): fully, by its absolute path, or by
+/// the end of its path from the app's folder.
+fn fits(name: &str, wanted: &str) -> Option<usize> {
     let wanted = wanted.replace('\\', "/");
     let wanted = wanted.trim_start_matches("./");
+    if let Some(short) = name.strip_prefix("sk://") {
+        return (!loads_a_module(name) && (name == wanted || short == wanted))
+            .then_some(usize::MAX);
+    }
     let ends = |long: &str, short: &str| {
         let rest = long.strip_suffix(short);
         rest.is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
     };
-    match module_of(url) {
-        Some(id) => {
-            let absolute = std::path::Path::new(wanted).is_absolute();
-            // The id of a file on another drive has its letter without the colon.
-            ends(id, wanted) || (absolute && ends(&wanted.replacen(':', "", 1), id))
-        }
-        None => !loads_a_module(url) && url.strip_prefix("sk://") == Some(wanted),
+    if name == wanted {
+        Some(usize::MAX)
+    } else if std::path::Path::new(wanted).is_absolute() {
+        // The id of a file on another drive has its letter without the colon.
+        ends(&wanted.replacen(':', "", 1), name).then_some(name.len())
+    } else {
+        ends(name, wanted).then_some(0)
     }
+}
+
+/// Whether a script is the one a person means by `wanted`: its URL, or what [`fits`] its name.
+fn named(url: &str, wanted: &str) -> bool {
+    url == wanted || fits(name_of(url), wanted).is_some()
+}
+
+/// The [name](name_of) of the one script that `wanted` means, if the app has it.
+fn resolve(names: impl Iterator<Item = String>, wanted: &str) -> Result<Option<String>, String> {
+    let names: BTreeSet<String> = names.collect();
+    let fitting = names.iter().filter_map(|n| Some((fits(n, wanted)?, n)));
+    let fitting: Vec<(usize, &String)> = fitting.collect();
+    let best = fitting.iter().map(|(how, _)| *how).max();
+    let mut found = fitting.iter().filter(|(how, _)| Some(*how) == best);
+    match (found.next(), found.next()) {
+        (Some((_, one)), None) => Ok(Some((*one).clone())),
+        (Some(_), Some(_)) => {
+            let some = fitting.iter().take(10);
+            let some: Vec<_> = some.map(|(_, n)| format!("`{n}`")).collect();
+            Err(format!(
+                "`{wanted}` is the end of {} paths, such as {}. Name more of the one you mean",
+                fitting.len(),
+                some.join(", ")
+            ))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn resolved(wanted: &str) -> Result<Option<String>, String> {
+    let loaded = debugger().map(|debugger| debugger.scripts());
+    let loaded = loaded.iter().flatten();
+    let loaded = loaded.map(|script| name_of(&script.url).to_owned());
+    resolve(loaded.chain(maps::modules()), wanted)
 }
 
 /// A place in a script, in the file it was written in if there is a map.
@@ -1373,6 +1417,8 @@ fn places(debugger: &Debugger, all: &[engine::Place]) -> Vec<proto::Place> {
 #[derive(Clone)]
 struct Target {
     url: String,
+    /// The [name](name_of) of the one it means, as soon as the app has such a script.
+    name: Option<String>,
     /// Only this script, not every version of the file.
     script: Option<engine::ScriptId>,
     /// The line is one of the code the app runs.
@@ -1385,18 +1431,19 @@ fn target(args: &Debug, op: &str) -> Result<Target, String> {
     let number = |n: Option<f64>| n.filter(|n| *n >= 1.0 && *n < f64::from(u32::MAX));
     let line = number(args.line).ok_or_else(|| format!("{op} needs a `line`, from 1"))? as u32;
     let column = number(args.column).map(|n| n as u32);
-    let (script, url) = match (&args.url, args.script) {
+    let (script, url, name) = match (&args.url, args.script) {
         (_, Some(id)) => {
             let id = engine::ScriptId(id as u32);
             let known = debugger().and_then(|d| d.script(id));
             let script = known.ok_or_else(|| format!("there is no script {}", id.0))?;
-            (Some(id), script.url.clone())
+            (Some(id), script.url.clone(), None)
         }
-        (Some(url), None) if !url.is_empty() => (None, url.clone()),
+        (Some(url), None) if !url.is_empty() => (None, url.clone(), resolved(url)?),
         _ => return Err(format!("{op} needs a `url` or a `script`")),
     };
     Ok(Target {
         url,
+        name,
         script,
         generated: args.generated == Some(true),
         line,
@@ -1406,9 +1453,10 @@ fn target(args: &Debug, op: &str) -> Result<Target, String> {
 
 impl Target {
     fn is_for(&self, script: &engine::Script) -> bool {
-        match self.script {
-            Some(id) => id == script.id,
-            None => named(&script.url, &self.url),
+        match (self.script, &self.name) {
+            (Some(id), _) => id == script.id,
+            (_, Some(name)) => name_of(&script.url) == name,
+            _ => named(&script.url, &self.url),
         }
     }
 
@@ -1452,12 +1500,12 @@ impl Target {
 }
 
 fn set_breakpoint(args: Debug, owner: Owner) -> Result<proto::Reply, String> {
-    let target = target(&args, "break")?;
     let blank = |text: &String| text.trim().is_empty();
     if args.log.as_ref().is_some_and(blank) {
         return Err("`log` needs an expression".into());
     }
     let debugger = attach()?;
+    let target = target(&args, "break").inspect_err(|_| settle())?;
     let scripts: Vec<_> = debugger
         .scripts()
         .into_iter()
@@ -1471,7 +1519,7 @@ fn set_breakpoint(args: Debug, owner: Owner) -> Result<proto::Reply, String> {
             let map = map_of(script).ok()?;
             let own = own_source(&map, module_of(&script.url)?);
             let source = map.sources.get(own as usize)?;
-            Some(std::fs::read_to_string(&source.file).ok()?.into())
+            Some(maps::read_source(&source.file)?.into())
         });
     let number = LAST_ID.get() + 1;
     LAST_ID.set(number);
@@ -1560,6 +1608,9 @@ fn bind(debugger: &Debugger, number: u32, script: &engine::Script, update: bool)
     };
     entry.ids.extend(ids);
     entry.newest = Some(script.id);
+    if entry.target.script.is_none() && script.url != entry.target.url {
+        entry.target.name = Some(name_of(&script.url).to_owned());
+    }
     entry.wire.note = note;
     if let (Some(line), Some(now)) = (followed, now)
         && (update || text.is_none())
@@ -1639,6 +1690,8 @@ struct Walk {
     depth: u32,
     /// The last stop was in a call from there.
     deeper: bool,
+    /// It went on too long in calls: it leaves them and goes into none.
+    leaving: bool,
     left: u32,
 }
 
@@ -1657,6 +1710,7 @@ impl Walk {
                 .and_then(|map| lines::written(&map, at)),
             depth: page.total,
             deeper: false,
+            leaving: false,
             left: LONGEST_WALK,
         })
     }
@@ -1669,6 +1723,7 @@ impl Walk {
         let inside = self.kind == Resume::Into && page.total >= self.depth;
         let returned = std::mem::replace(&mut self.deeper, page.total > self.depth);
         let next = match script.filter(|script| !library(script)) {
+            _ if self.leaving && page.total > self.depth => Resume::Out,
             // Into it, for the function of the app that it may call.
             None if inside => Resume::Into,
             None => Resume::Out,
@@ -1697,12 +1752,18 @@ impl Walk {
                 }
             }
         };
-        self.left = self.left.saturating_sub(1);
-        Some(if self.left == 0 {
-            Resume::Continue
-        } else {
-            next
-        })
+        self.left -= 1;
+        if self.left > 0 {
+            return Some(next);
+        }
+        if self.kind != Resume::Into {
+            return Some(Resume::Continue);
+        }
+        self.kind = Resume::Over;
+        self.leaving = true;
+        self.left = LONGEST_WALK;
+        let deeper = page.total > self.depth;
+        Some(if deeper { Resume::Out } else { Resume::Over })
     }
 }
 
@@ -1727,8 +1788,12 @@ fn source(args: &Debug) -> Result<proto::Source, String> {
     let script = match (&args.url, args.script) {
         (_, Some(id)) => debugger.script(engine::ScriptId(id as u32)),
         (Some(url), None) => {
-            let scripts = debugger.scripts();
-            scripts.into_iter().rfind(|s| named(&s.url, url))
+            let name = resolved(url)?;
+            let mut scripts = debugger.scripts().into_iter();
+            scripts.rfind(|s| match &name {
+                Some(name) => name_of(&s.url) == name,
+                None => named(&s.url, url),
+            })
         }
         (None, None) => PAUSE
             .with_borrow(Clone::clone)
@@ -2122,6 +2187,32 @@ mod tests {
         assert!(!named(module, "pp.vue"));
         assert!(!named("sk://src/App.vue", "src/App.vue"));
         assert!(named("sk://app.prod.js", "app.prod.js"));
+    }
+
+    #[test]
+    fn a_name_means_one_script_or_none() {
+        let modules = [
+            "src/index.ts",
+            "src/lib/index.ts",
+            "index.ts",
+            "src/App.vue",
+        ];
+        let of = |wanted: &str, all: &[&str]| resolve(all.iter().map(|m| m.to_string()), wanted);
+        assert_eq!(
+            of("index.ts", &modules).unwrap().as_deref(),
+            Some("index.ts")
+        );
+        assert!(of("index.ts", &modules[..2]).is_err());
+        let one = of("lib/index.ts", &modules).unwrap();
+        assert_eq!(one.as_deref(), Some("src/lib/index.ts"));
+        let absolute = if cfg!(windows) {
+            "C:/app/src/lib/index.ts"
+        } else {
+            "/app/src/lib/index.ts"
+        };
+        let one = of(absolute, &modules).unwrap();
+        assert_eq!(one.as_deref(), Some("src/lib/index.ts"));
+        assert_eq!(of("other.ts", &modules).unwrap(), None);
     }
 
     #[test]

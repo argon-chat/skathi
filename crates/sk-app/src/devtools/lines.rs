@@ -102,10 +102,12 @@ impl Code {
         start.map_or(self.text.len(), |start| start + column as usize)
     }
 
-    /// Reads the brackets of the code once. The stops are among the places it answers for.
+    /// Reads the brackets of the code once, up to the last of `places`.
     fn within(&self, places: impl Iterator<Item = Generated>) -> BTreeMap<Generated, Within> {
         const CONTROL: [&str; 7] = ["if", "for", "await", "while", "switch", "catch", "with"];
-        let places: BTreeSet<Generated> = places.chain(self.stops.iter().copied()).collect();
+        let mut places: BTreeSet<Generated> = places.collect();
+        let end = places.last().copied().unwrap_or_default();
+        places.extend(self.stops.iter().take_while(|stop| **stop <= end));
         let mut waiting = places.iter().copied().peekable();
         let mut found: Vec<Within> = Vec::with_capacity(places.len());
         let mut levels = vec![Level::new(b'{', 0, 0)];
@@ -203,6 +205,10 @@ impl Code {
                 _ => {}
             }
             last = c;
+            // What comes next tells whether the last ones are in the head of a function.
+            if waiting.peek().is_none() && matches!(c, b';' | b'{') {
+                break;
+            }
         }
         places.into_iter().zip(found).collect()
     }
@@ -223,10 +229,13 @@ impl Code {
             .filter_map(|&stop| Some((written(map, stop)?, stop)))
             .filter(|(at, _)| at.source == source && at.line >= line)
             .collect();
+        let last = written.iter().map(|(at, _)| at.line).min();
+        written.retain(|(at, _)| Some(at.line) == last);
         let tokens: Vec<(u32, Generated)> = (0..)
             .zip(&map.lines)
             .flat_map(|(at, segments)| segments.iter().map(move |s| (*s, (at, s[0]))))
             .filter(|([_, from, of, _], _)| *from == source && *of >= line)
+            .filter(|([_, _, of, _], _)| last.is_none_or(|last| *of <= last))
             .map(|([_, _, of, _], at)| (of, at))
             .collect();
         let lines: BTreeSet<u32> = written
@@ -234,10 +243,10 @@ impl Code {
             .map(|(at, _)| at.line)
             .chain(tokens.iter().map(|(of, _)| *of))
             .collect();
-        let within = self.within(tokens.iter().map(|(_, at)| *at));
+        let asked = tokens.iter().map(|(_, at)| *at);
+        let within = self.within(asked.chain(written.iter().map(|(_, at)| *at)));
         for of in lines {
-            if written.iter().any(|(at, _)| at.line == of) {
-                written.retain(|(at, _)| at.line == of);
+            if last == Some(of) {
                 return Some(match column.filter(|_| of == line) {
                     Some(column) => at_column(&written, column),
                     None => first_of_each(&within, &written),
@@ -295,27 +304,128 @@ fn at_column(all: &[(Origin, Generated)], column: u32) -> Vec<Generated> {
         .collect()
 }
 
-/// The characters of `code` that are not in a string.
+/// The characters of `code` outside of strings, regular expressions and comments. What a template
+/// string inserts comes in parentheses.
 fn outside_strings(code: &[u16]) -> impl Iterator<Item = (usize, u8)> + '_ {
-    let mut quote = None;
+    #[derive(Clone, Copy)]
+    enum Inside {
+        Code,
+        Quote(u8),
+        Regex { class: bool },
+        Block { from: usize },
+        Line,
+    }
+    let at = |i: usize| {
+        let c = code.get(i).copied().unwrap_or_default();
+        u8::try_from(c).unwrap_or(b'_')
+    };
+    let mut inside = Inside::Code;
     let mut escaped = false;
-    code.iter().enumerate().filter_map(move |(i, &c)| {
-        let c = u8::try_from(c).unwrap_or(b'_');
-        if let Some(open) = quote {
-            if !std::mem::take(&mut escaped) {
-                escaped = c == b'\\';
-                // A quote in a regular expression has no partner.
-                if c == open || (c == b'\n' && open != b'`') {
-                    quote = None;
-                }
-            }
+    let mut dollar = false;
+    // The braces open in each `${`.
+    let mut inserted: Vec<u32> = Vec::new();
+    // Of the last word, the end too.
+    let (mut word, mut last) = (0, 0);
+    (0..code.len()).filter_map(move |i| {
+        let c = at(i);
+        if std::mem::take(&mut escaped) {
             return None;
         }
-        if matches!(c, b'"' | b'\'' | b'`') {
-            quote = Some(c);
+        let dollar = std::mem::replace(&mut dollar, c == b'$');
+        match inside {
+            Inside::Code => {}
+            Inside::Quote(b'`') if dollar && c == b'{' => {
+                inserted.push(0);
+                inside = Inside::Code;
+                last = i;
+                return Some((i, b'('));
+            }
+            Inside::Quote(open) => {
+                escaped = c == b'\\';
+                if c == open || (c == b'\n' && open != b'`') {
+                    inside = Inside::Code;
+                }
+                return None;
+            }
+            Inside::Regex { class } => {
+                escaped = c == b'\\';
+                match c {
+                    b'[' => inside = Inside::Regex { class: true },
+                    b']' => inside = Inside::Regex { class: false },
+                    b'/' if !class => inside = Inside::Code,
+                    b'\n' => inside = Inside::Code,
+                    _ => {}
+                }
+                last = i;
+                return None;
+            }
+            Inside::Block { from } => {
+                if c == b'/' && at(i - 1) == b'*' && i > from + 2 {
+                    inside = Inside::Code;
+                }
+                return None;
+            }
+            Inside::Line => {
+                if c == b'\n' {
+                    inside = Inside::Code;
+                }
+                return None;
+            }
         }
-        Some((i, c))
+        if c.is_ascii_whitespace() {
+            return Some((i, c));
+        }
+        let mut told = c;
+        match c {
+            b'"' | b'\'' | b'`' => inside = Inside::Quote(c),
+            b'/' if at(i + 1) == b'*' => {
+                inside = Inside::Block { from: i };
+                return None;
+            }
+            b'/' if at(i + 1) == b'/' => {
+                inside = Inside::Line;
+                return None;
+            }
+            b'/' if !ends_value(&code[word..code.len().min(last + 1)]) => {
+                inside = Inside::Regex { class: false };
+                return None;
+            }
+            b'{' => {
+                if let Some(open) = inserted.last_mut() {
+                    *open += 1;
+                }
+            }
+            b'}' => match inserted.last_mut() {
+                Some(0) => {
+                    inserted.pop();
+                    inside = Inside::Quote(b'`');
+                    told = b')';
+                }
+                Some(open) => *open -= 1,
+                None => {}
+            },
+            _ => {}
+        }
+        if !is_word(c) || last + 1 != i || !is_word(at(last)) {
+            word = i;
+        }
+        last = i;
+        Some((i, told))
     })
+}
+
+/// Whether a slash after this divides, and begins no regular expression.
+fn ends_value(code: &[u16]) -> bool {
+    const BEFORE: [&str; 13] = [
+        "return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do",
+        "await", "yield",
+    ];
+    let text = String::from_utf16_lossy(code);
+    match text.bytes().last() {
+        Some(b')' | b']' | b'}' | b'"' | b'\'' | b'`' | b'/') => true,
+        Some(c) => (is_word(c) || !c.is_ascii()) && !BEFORE.contains(&text.as_str()),
+        None => false,
+    }
 }
 
 fn is_word(c: u8) -> bool {
@@ -329,8 +439,7 @@ fn is_over(rest: &[u16]) -> bool {
     next.is_none_or(|c| c == b'}' || is_word(c))
 }
 
-/// Where line `at` of `old` is in `new`: moved with the text around it, else the nearest line that
-/// says the same, else the same one if it was only rewritten. None if it is gone.
+/// Where line `at` of `old` is in `new`. None if it is gone, or if several lines could be it.
 pub(super) fn follow(old: &str, new: &str, at: u32) -> Option<u32> {
     if old == new {
         return Some(at);
@@ -338,24 +447,143 @@ pub(super) fn follow(old: &str, new: &str, at: u32) -> Option<u32> {
     let lines = |text| -> Vec<&str> { str::lines(text).map(str::trim).collect() };
     let (old, new) = (lines(old), lines(new));
     let line = at as usize;
-    let same = |(a, b): &(&&str, &&str)| a == b;
-    let head = old.iter().zip(&new).take_while(same).count();
-    if line < head {
-        return Some(at);
+    let text = *old.get(line)?;
+    let kept = kept(&old, &new);
+    let once = |lines: &[&str], text: &str| lines.iter().filter(|line| **line == text).count() == 1;
+
+    // How much of what is above line `line` of `old` is above line `i` of `new` too.
+    let run = |line: usize, i: usize| {
+        let above = old[..line].iter().rev().zip(new[..i].iter().rev());
+        let above = above.take_while(|(a, b)| a == b);
+        let above = above.filter(|(a, _)| a.contains(char::is_alphanumeric));
+        above.take(50).count()
+    };
+    // A line that no other surely became, and that has the most of it.
+    let pairs = kept
+        .iter()
+        .enumerate()
+        .filter(|(from, _)| old[*from] == text);
+    let sure = pairs.filter_map(|(from, to)| to.filter(|&to| run(from, to) > 0));
+    let taken: BTreeSet<usize> = sure.collect();
+    let free = (0..new.len()).filter(|i| new[*i] == text && !taken.contains(i));
+    let mut free: Vec<(usize, usize)> = free.map(|i| (run(line, i), i)).collect();
+    free.sort_unstable_by(|a, b| b.cmp(a));
+    let moved = match free[..] {
+        [(run, i)] if run > 0 && !text.is_empty() => Some(i),
+        [(run, i), (next, _), ..] if run > next && !text.is_empty() => Some(i),
+        _ => None,
+    };
+
+    // Between the nearest lines around it that surely stayed.
+    let tells = |i: usize| {
+        let words = old[i].contains(char::is_alphanumeric);
+        kept[i].is_some_and(|to| {
+            words && (run(i, to) > 0 || (once(&old, old[i]) && once(&new, old[i])))
+        })
+    };
+    let above = (0..line).rev().find(|&i| tells(i));
+    let below = (line + 1..old.len()).find(|&i| tells(i));
+    let of = |i: Option<usize>| i.and_then(|i| kept[i]);
+    let before = above.map_or(0, |i| i + 1)..below.unwrap_or(old.len());
+    let now = of(above).map_or(0, |i| i + 1)..of(below).unwrap_or(new.len());
+    if let Some(to) = kept[line]
+        && (moved.is_none() || run(line, to) > 0)
+        && (above.or(below).is_some() || (once(&old, text) && once(&new, text)))
+        && once(&old[before], text)
+        && once(&new[now], text)
+    {
+        return Some(to as u32);
     }
+    if let Some(to) = moved {
+        return Some(to as u32);
+    }
+    // The first line of what moved, such as the head of a function.
+    if once(&old, text) && once(&new, text) {
+        let to = new.iter().position(|other| *other == text)?;
+        let next = |lines: &[&str]| {
+            lines
+                .iter()
+                .find(|line| !line.is_empty())
+                .map(|l| l.to_string())
+        };
+        let below = next(&old[line + 1..]);
+        let words = below.as_ref()?.contains(char::is_alphanumeric);
+        return (words && below == next(&new[to + 1..])).then_some(to as u32);
+    }
+    // Rewritten where it was, with as many lines as before.
+    let (first, last) = (
+        (0..line).rev().find(|&i| kept[i].is_some()),
+        (line + 1..old.len()).find(|&i| kept[i].is_some()),
+    );
+    let start = first.map_or(0, |i| i + 1);
+    let new_start = of(first).map_or(0, |i| i + 1);
+    let size = last.unwrap_or(old.len()) - start;
+    let same_size = of(last).unwrap_or(new.len()).checked_sub(new_start) == Some(size);
+    (same_size && size <= 3 && !new.contains(&text)).then(|| (new_start + line - start) as u32)
+}
+
+/// Where each line of `old` went, by the shortest edit (Myers). Past [`LONGEST_EDIT`] only what the
+/// two begin and end with is looked at.
+fn kept(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+    const LONGEST_EDIT: usize = 1500;
+    let mut kept = vec![None; old.len()];
+    let same = |(a, b): &(&&str, &&str)| a == b;
+    let head = old.iter().zip(new).take_while(same).count();
     let short = old.len().min(new.len()) - head;
     let ends = old.iter().rev().zip(new.iter().rev());
     let tail = ends.take(short).take_while(same).count();
-    if line >= old.len() - tail {
-        return Some((line + new.len() - old.len()) as u32);
+    for i in 0..head {
+        kept[i] = Some(i);
     }
-    let text = old[line];
-    let changed = head..new.len() - tail;
-    changed
-        .filter(|&i| !text.is_empty() && new[i] == text)
-        .min_by_key(|i| i.abs_diff(line))
-        .or_else(|| (old.len() == new.len()).then_some(line))
-        .map(|i| i as u32)
+    for i in 1..=tail {
+        kept[old.len() - i] = Some(new.len() - i);
+    }
+    let (a, b) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    let (n, m) = (a.len() as isize, b.len() as isize);
+    // The furthest line of `a` on each diagonal, for each length of the edit.
+    let mut steps: Vec<Vec<isize>> = Vec::new();
+    let get = |step: &[isize], k: isize| step[(k + step.len() as isize / 2) as usize];
+    let down = |step: &[isize], d: isize, k: isize| {
+        k == -d || (k != d && get(step, k - 1) < get(step, k + 1))
+    };
+    let length = (0..=(a.len() + b.len()).min(LONGEST_EDIT) as isize).find(|&d| {
+        let mut step = vec![-1; 2 * d as usize + 3];
+        for k in (-d..=d).step_by(2) {
+            let mut x = match steps.last() {
+                None => 0,
+                Some(last) if down(last, d, k) => get(last, k + 1),
+                Some(last) => get(last, k - 1) + 1,
+            };
+            while x < n && x - k < m && a[x as usize] == b[(x - k) as usize] {
+                x += 1;
+            }
+            step[(k + d + 1) as usize] = x;
+            if x >= n && x - k >= m {
+                steps.push(step);
+                return true;
+            }
+        }
+        steps.push(step);
+        false
+    });
+    let Some(length) = length else { return kept };
+    let (mut x, mut y) = (n, m);
+    for d in (0..=length).rev() {
+        let k = x - y;
+        let (from_x, from_y) = if d == 0 {
+            (0, 0)
+        } else {
+            let last = &steps[d as usize - 1];
+            let k = if down(last, d, k) { k + 1 } else { k - 1 };
+            (get(last, k), get(last, k) - k)
+        };
+        while x > from_x && y > from_y {
+            (x, y) = (x - 1, y - 1);
+            kept[head + x as usize] = Some(head + y as usize);
+        }
+        (x, y) = (from_x, from_y);
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -454,6 +682,21 @@ mod tests {
         // A bracket without a partner does not outlive its block.
         assert_eq!(inside("(a) => { !b(/\\(/) } !c(?d)"), [(0, Some(1))]);
         assert_eq!(inside("!b(/\"/);\n!c(?d)"), [(0, Some(1))]);
+        // A regular expression, a comment, and code in a template string.
+        let handlers = |text| inside(&format!("!list({text}, () => ?a, () => ?b)"));
+        for text in [
+            "/[`/]/g",
+            "a / b",
+            "x.replace(/`/, y / 2)",
+            "/* ` */ 1",
+            "`${a(`{`)}`",
+        ] {
+            assert_eq!(handlers(text), [(1, None), (2, None)], "{text}");
+        }
+        assert_eq!(
+            inside("!f(`${list(() => { !b(?c); })} (`, ?d)"),
+            [(1, Some(1)), (0, Some(0))]
+        );
     }
 
     #[test]
@@ -502,7 +745,40 @@ mod tests {
         assert_eq!(follow(old, "a\nb\n}\nc2\n}\n", 3), Some(3));
         assert_eq!(follow(old, "a\nb\n}\n}\n", 3), None);
         assert_eq!(follow("a\r\nb\r\n", "new\na\nb\n", 1), Some(2));
-        // Moved past another edit.
-        assert_eq!(follow("a\nb\nc\nd\n", "a2\nc\nb\nd2\n", 2), Some(1));
+    }
+
+    #[test]
+    fn a_line_does_not_move_to_another_function() {
+        let one = "function one() {\n  count += 1;\n}\n\n";
+        let two = "function two() {\n  log();\n  count += 1;\n}\n\n";
+        let (old, line) = (format!("{one}{two}end();\n"), 6);
+        assert_eq!(
+            follow(&old, &format!("a\nb\n{one}{two}start();\n"), line),
+            Some(8)
+        );
+        assert_eq!(follow(&old, &format!("{two}{one}end();\n"), line), Some(2));
+        assert_eq!(follow(&old, &format!("a\n{one}finish();\n"), line), None);
+        let head = 4;
+        assert_eq!(follow(&old, &format!("{two}{one}end();\n"), head), Some(0));
+        let rewritten = two.replace("log();", "log(1);\n  log(2);");
+        assert_eq!(
+            follow(&old, &format!("{one}{rewritten}finish();\n"), line),
+            Some(7)
+        );
+        // Two alike, and nothing to tell which.
+        let three = "function three() {\n  count += 1;\n  count += 1;\n}\n";
+        assert_eq!(
+            follow(&format!("{one}{two}"), &format!("a\n{three}"), line),
+            None
+        );
+    }
+
+    #[test]
+    fn a_large_edit_is_compared_quickly() {
+        let old: String = (0..20_000).map(|i| format!("old{i}();\n")).collect();
+        let new: String = (0..20_000).map(|i| format!("new{i}();\n")).collect();
+        let started = std::time::Instant::now();
+        assert_eq!(follow(&old, &new, 10_000), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 }
