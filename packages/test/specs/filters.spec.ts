@@ -18,7 +18,7 @@ async function capture() {
   const shot = readPng(await app.screenshot());
   const scale = shot.width / 600;
   const boxes = new Map<string, { x: number; y: number }>();
-  return async (id: string, dx = 30, dy = 30): Promise<Rgb> => {
+  return async (id: string, dx: number, dy: number): Promise<Rgb> => {
     let box = boxes.get(id);
     if (!box) {
       const read: { x: number; y: number } = await app.eval(
@@ -32,7 +32,7 @@ async function capture() {
   };
 }
 
-async function shows(at: Awaited<ReturnType<typeof capture>>, id: string, want: Rgb, dx?: number, dy?: number) {
+async function shows(at: Awaited<ReturnType<typeof capture>>, id: string, want: Rgb, dx = 30, dy = 30) {
   const got = await at(id, dx, dy);
   const off = Math.max(...got.map((v, i) => Math.abs(v - want[i]!)));
   expect(off, `${id} at ${dx},${dy}: ${got} instead of ${want}`).toBeLessThanOrEqual(3);
@@ -42,6 +42,7 @@ const computed = (id: string, property: "filter" | "backdropFilter"): Promise<st
   app.eval(`getComputedStyle(document.getElementById("${id}")).${property}`);
 
 test.skipIf(!SCREENSHOTS)("a filter applies its functions in order to all the element paints", async () => {
+  await app.eval(`document.getElementById("image").decode()`);
   const at = await capture();
   await shows(at, "bright-gray", gray(54));
   await shows(at, "gray-bright", gray(108));
@@ -135,7 +136,7 @@ test.skipIf(!SCREENSHOTS)("a filter covers a video's frames", async () => {
   const deadline = Date.now() + 15_000;
   for (;;) {
     const at = await capture();
-    const [plain, filtered] = [await at("video"), await at("gray-video")];
+    const [plain, filtered] = [await at("video", 30, 30), await at("gray-video", 30, 30)];
     const spread = (c: Rgb) => Math.max(...c) - Math.min(...c);
     if (spread(plain) > 20) {
       const luma = plain[0] * 0.2126 + plain[1] * 0.7152 + plain[2] * 0.0722;
