@@ -1,9 +1,10 @@
 //! Dev boot and the file-based HMR transport (no HTTP server or WebSocket: the JS engine has
 //! neither, and the host can read files).
 //!
-//! changes.json is written last by the watcher and is the only file polled: once its mtime moves,
-//! every module script and the manifest are on disk. Each changed module script is re-evaluated
-//! (registering its new ES module source and CSS), then the changes go to
+//! changes.json is written last by the watcher and is the only file looked at: once it is replaced,
+//! every module script and the manifest are on disk. `crate::dev_watch` wakes the host for it; the
+//! frames an app draws anyway look as well, in case the system reports nothing. Each changed module
+//! script is re-evaluated (registering its new ES module source and CSS), then the changes go to
 //! `__SK__.hmrApply`, which decides rerender / reload / css-only per entry.
 //!
 //! `sk dev` writes [`EFFECTS_CHANGED`] after it recompiled the app's shaders; the new `--shading`
@@ -13,6 +14,7 @@
 
 use sk_runtime::JsRuntime;
 
+use crate::dev_watch::{stamp, Stamp};
 use crate::json;
 
 #[cfg(test)]
@@ -64,7 +66,10 @@ mod tests {
     }
 }
 
-const POLL_EVERY_FRAMES: u32 = 30;
+const LOOK_EVERY_FRAMES: u32 = 30;
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+/// Until a build that could not be applied yet is tried again.
+const RETRY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// `{"dir": "<compiled effects>"}`, written by `sk dev` after the effect files.
 const EFFECTS_CHANGED: &str = "effects-changed.json";
@@ -75,10 +80,6 @@ pub(crate) fn dist(rel: &str) -> std::path::PathBuf {
 
 fn module_path(id: &str) -> std::path::PathBuf {
     dist("modules").join(format!("{}.js", id.replace('/', "__")))
-}
-
-fn mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 struct Manifest {
@@ -134,12 +135,12 @@ fn read_manifest() -> Option<Manifest> {
 }
 
 thread_local! {
-    static CHANGES_STAMP: std::cell::Cell<Option<std::time::SystemTime>> =
+    static CHANGES_STAMP: std::cell::Cell<Option<Stamp>> =
         const { std::cell::Cell::new(None) };
     /// The build revision the page runs.
     static REV: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
     static VENDOR_REV: std::cell::Cell<f64> = const { std::cell::Cell::new(-1.0) };
-    static EFFECTS_STAMP: std::cell::Cell<Option<std::time::SystemTime>> =
+    static EFFECTS_STAMP: std::cell::Cell<Option<Stamp>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -371,8 +372,9 @@ fn changes_since(changes: &json::Json, seen: f64) -> Vec<json::Json> {
 }
 
 pub fn boot(rt: &JsRuntime) {
+    crate::dev_watch::start(dist(""), &["changes.json", EFFECTS_CHANGED]);
     // Before the build is read: one published meanwhile is a change to the page.
-    CHANGES_STAMP.with(|s| s.set(mtime(&dist("changes.json"))));
+    CHANGES_STAMP.with(|s| s.set(stamp(&dist("changes.json"))));
     let Some(manifest) = read_manifest() else {
         return;
     };
@@ -426,19 +428,23 @@ fn cold_restart(rt: &JsRuntime) {
 /// `sk dev` deletes the one of a previous run.
 fn poll_effects() {
     let path = dist(EFFECTS_CHANGED);
-    let current = mtime(&path);
+    let current = stamp(&path);
     if current.is_none() || EFFECTS_STAMP.with(|s| s.replace(current)) == current {
         return;
     }
-    let dir = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| json::parse(&text))
-        .and_then(|message| {
-            message
-                .get("dir")
-                .and_then(json::Json::as_str)
-                .map(str::to_string)
-        });
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if text.trim().is_empty() {
+        // Created and not written yet.
+        EFFECTS_STAMP.with(|s| s.set(None));
+        look_again();
+        return;
+    }
+    let dir = json::parse(&text).and_then(|message| {
+        message
+            .get("dir")
+            .and_then(json::Json::as_str)
+            .map(str::to_string)
+    });
     let Some(dir) = dir else {
         eprintln!(
             "[dev] {} names no effects directory. Keeping the current CSS effects and finalColor.",
@@ -457,42 +463,49 @@ fn poll_effects() {
     }
 }
 
-// A covered or hidden window can stop drawing while the watcher keeps publishing edits.
-pub fn poll_background() {
-    use std::time::{Duration, Instant};
-    thread_local! {
-        static NEXT: std::cell::Cell<Instant> = std::cell::Cell::new(Instant::now());
-    }
-    NEXT.with(|next| {
-        let now = Instant::now();
-        if now >= next.get() {
-            next.set(now + Duration::from_millis(500));
-            poll_frame(0);
-        }
-        sk_runtime::frames::wake_at(next.get());
-    });
+fn look_again() {
+    crate::dev_watch::put_back();
+    sk_runtime::frames::wake_at(std::time::Instant::now() + RETRY);
 }
 
 pub fn poll_frame(frame_no: u32) {
-    if frame_no % POLL_EVERY_FRAMES != 0 {
-        return;
+    if crate::dev_watch::take() || frame_no % LOOK_EVERY_FRAMES == 0 {
+        look();
     }
+}
+
+// A covered or hidden window can stop drawing while the watcher keeps publishing edits.
+pub fn poll_background() {
+    use std::time::Instant;
+    thread_local! {
+        static NEXT: std::cell::Cell<Instant> = std::cell::Cell::new(Instant::now());
+    }
+    let now = Instant::now();
+    if crate::dev_watch::take() || now >= NEXT.with(std::cell::Cell::get) {
+        NEXT.with(|next| next.set(now + LOOK_EVERY));
+        look();
+    }
+}
+
+fn look() {
     poll_effects();
     let changes_path = dist("changes.json");
-    let current = mtime(&changes_path);
+    let current = stamp(&changes_path);
     let moved = CHANGES_STAMP.with(|s| {
         let prev = s.get();
-        if prev == current {
+        // Deleted output is built again, and what comes back is a change to the page.
+        if prev == current || current.is_none() {
             return None;
         }
-        let changed = prev.is_some() && current.is_some();
         s.set(current);
-        changed.then_some(prev)
+        prev.is_some().then_some(prev)
     });
     let Some(previous) = moved else {
         return;
     };
     let Ok(text) = std::fs::read_to_string(&changes_path) else {
+        CHANGES_STAMP.with(|s| s.set(previous));
+        look_again();
         return;
     };
     let Some(changes) = json::parse(&text) else {
@@ -516,6 +529,7 @@ pub fn poll_frame(frame_no: u32) {
         }
         if !crate::stdlib::isolator::terminate_for_reload(rt.ctx()) {
             CHANGES_STAMP.with(|s| s.set(previous));
+            look_again();
             return;
         }
         if restart {
