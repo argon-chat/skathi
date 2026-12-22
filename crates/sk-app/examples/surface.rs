@@ -1007,6 +1007,8 @@ mod feedback {
         shown: u64,
         /// When each `SurfaceEvent::DeviceLost` arrived.
         lost: Arc<Mutex<Vec<u64>>>,
+        /// When each `SurfaceEvent::DeviceReady` arrived, and the device's generation then.
+        ready: Arc<Mutex<Vec<(u64, u64)>>>,
         _watch: FrameWatch,
         _changes: SurfaceWatch,
     }
@@ -1055,10 +1057,15 @@ mod feedback {
         });
         let lost = Arc::new(Mutex::new(Vec::new()));
         let losing = lost.clone();
-        let changes = surface.on_change(move |_, e| {
-            if matches!(e, SurfaceEvent::DeviceLost) {
-                losing.lock().unwrap().push(monotonic_ns());
+        let ready = Arc::new(Mutex::new(Vec::new()));
+        let readying = ready.clone();
+        let changes = surface.on_change(move |s, e| match e {
+            SurfaceEvent::DeviceLost => losing.lock().unwrap().push(monotonic_ns()),
+            SurfaceEvent::DeviceReady => {
+                let generation = s.d3d12_device().map_or(0, |d| d.generation());
+                readying.lock().unwrap().push((monotonic_ns(), generation));
             }
+            _ => {}
         });
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
@@ -1175,6 +1182,7 @@ mod feedback {
             surface,
             shown,
             lost,
+            ready,
             _watch: watch,
             _changes: changes,
         };
@@ -1210,6 +1218,7 @@ mod feedback {
         summary["error"] = produced.error.into();
         summary["visibleLate"] = visible_late.into();
         summary["lostAt"] = json!(*run.lost.lock().unwrap());
+        summary["readyAt"] = json!(*run.ready.lock().unwrap());
         let began: HashMap<u64, u64> = produced
             .attempts
             .iter()

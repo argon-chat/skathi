@@ -353,12 +353,15 @@ impl SurfaceDisplay {
 pub enum SurfaceEvent {
     /// The size, scale or visibility changed.
     Changed(SurfaceInfo),
-    /// The renderer's device was removed or recreated; the frame is gone and GPU resources must be
-    /// dropped, and made again once there is a device.
+    /// The renderer's device is gone, and the GPU frame with it: drop every texture, fence and
+    /// device of it. Once per replacement; [`Self::DeviceReady`] follows.
     DeviceLost,
     /// The display became known, changed (headroom, SDR white, refresh rate), the window switched
     /// to or from HDR output, or the largest element moved to another one.
     DisplayChanged(SurfaceDisplay),
+    /// The device that replaces the lost one can be fetched, and its generation is final: make GPU
+    /// resources again.
+    DeviceReady,
 }
 
 /// Frame counters, for a producer that wants to know whether its frames are seen.
@@ -1331,7 +1334,7 @@ impl SurfaceHandle {
         }
     }
 
-    /// The renderer replaced its device: a GPU frame and its texture are gone.
+    /// Lets go of a GPU frame and everything held on the lost device.
     pub(crate) fn device_lost(&self) {
         #[cfg(windows)]
         {
@@ -1354,7 +1357,6 @@ impl SurfaceHandle {
             }
             st.metal.forget();
         }
-        self.notify(SurfaceEvent::DeviceLost);
     }
 }
 
@@ -1984,8 +1986,8 @@ static REMOVED: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 const REMOVED_DEVICE: &str = "the renderer's GPU device was removed; it makes a new one once \
                               nothing references the old one, so drop every texture, fence and \
-                              device you have from it, and get them again on the next \
-                              SurfaceEvent::DeviceLost";
+                              device you have from it, and get them again on \
+                              SurfaceEvent::DeviceReady";
 
 #[cfg(windows)]
 fn removed() -> bool {
@@ -1993,20 +1995,37 @@ fn removed() -> bool {
 }
 
 /// The renderer's device was removed: every surface lets go of everything it holds on it, frames
-/// still waiting drop, and producers hear [`SurfaceEvent::DeviceLost`]. GPU presents are refused
-/// until [`device_changed`] reports the new device.
+/// still waiting drop, and producers hear [`SurfaceEvent::DeviceLost`], once however often this is
+/// called. GPU presents are refused until [`device_changed`] reports the new device.
 #[cfg(windows)]
 pub(crate) fn device_removed() {
-    REMOVED.store(true, Ordering::Release);
+    let repeated = REMOVED.swap(true, Ordering::AcqRel);
     shared::release_all();
     forget_gpu();
+    if !repeated {
+        notify_all(SurfaceEvent::DeviceLost);
+    }
 }
 
-/// The renderer recreated its device: every surface drops its GPU frame and texture.
+/// The renderer has a new device: every surface drops what it held on the old one, and producers
+/// hear [`SurfaceEvent::DeviceReady`], after a [`SurfaceEvent::DeviceLost`] if no removal sent one.
 pub(crate) fn device_changed() {
-    #[cfg(windows)]
-    REMOVED.store(false, Ordering::Release);
+    // While presents are still refused, so that no frame of the new device is dropped with the old.
     forget_gpu();
+    #[cfg(windows)]
+    let lost = REMOVED.swap(false, Ordering::AcqRel);
+    #[cfg(not(windows))]
+    let lost = false;
+    if !lost {
+        notify_all(SurfaceEvent::DeviceLost);
+    }
+    notify_all(SurfaceEvent::DeviceReady);
+}
+
+fn notify_all(event: SurfaceEvent) {
+    for surface in all() {
+        surface.notify(event);
+    }
 }
 
 fn forget_gpu() {
@@ -2104,7 +2123,7 @@ mod tests {
         };
         s.set_info(info);
         s.set_info(info);
-        s.device_lost();
+        s.notify(SurfaceEvent::DeviceLost);
         drop(watch);
         s.set_info(SurfaceInfo::default());
         assert_eq!(
