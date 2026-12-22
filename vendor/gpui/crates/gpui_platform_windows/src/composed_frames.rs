@@ -12,7 +12,7 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
     QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
 };
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LUID, POINT};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND, LUID, POINT};
 use windows::Win32::Graphics::DirectComposition::{
     COMPOSITION_FRAME_ID_CONFIRMED, COMPOSITION_FRAME_ID_CREATED, COMPOSITION_FRAME_ID_TYPE,
     COMPOSITION_FRAME_STATS, COMPOSITION_TARGET_ID, COMPOSITION_TARGET_STATS,
@@ -28,6 +28,10 @@ use windows::core::{HRESULT, s, w};
 
 /// Frames looked back over at most; Windows keeps 300.
 const LOOKBACK: u64 = 64;
+/// Frames before the ones asked for, that a completion then may be of.
+const EARLIER: u64 = 8;
+/// Refreshes a frame takes to its completion at most.
+const COMPLETION: i64 = 4;
 /// Displays a frame may be for.
 const TARGETS: usize = 16;
 
@@ -97,6 +101,25 @@ pub(crate) struct DisplayFrames {
     pub(crate) composed: Vec<Composed>,
     /// A vblank of the display and its refresh period.
     pub(crate) clock: Option<(i64, i64)>,
+    pub(crate) primary: PrimaryFrames,
+}
+
+/// When DWM's frames completed on the primary display, as swap chains' statistics are stamped.
+#[derive(Clone, Debug)]
+pub(crate) struct PrimaryFrames {
+    /// Completions from here on are all in `shown`; `i64::MAX` while the display is not known.
+    pub(crate) from: i64,
+    /// The completion, and when DWM had presented the frame.
+    pub(crate) shown: Vec<(i64, i64)>,
+}
+
+impl Default for PrimaryFrames {
+    fn default() -> Self {
+        Self {
+            from: i64::MAX,
+            shown: Vec::new(),
+        }
+    }
 }
 
 /// The newest DWM frame's ID, to read [`WindowDisplay::frames`] from; 0 where there are none.
@@ -116,14 +139,26 @@ fn frame_id(api: &Api, kind: COMPOSITION_FRAME_ID_TYPE) -> u64 {
 struct Display {
     monitor: HMONITOR,
     source: Option<(LUID, u32)>,
+    looked_up: i64,
+    /// DWM's frames were for other displays only: idle, or no longer named by `source`.
+    absent: bool,
 }
 
 impl Display {
-    fn set(&mut self, monitor: HMONITOR) {
-        if monitor == self.monitor {
+    /// Whether to look the display up at `now`: a new one, or one that was not found at most
+    /// once in `again`.
+    fn due(&self, monitor: HMONITOR, now: i64, again: i64) -> bool {
+        monitor != self.monitor
+            || (self.source.is_none() || self.absent) && now - self.looked_up >= again
+    }
+
+    fn set(&mut self, monitor: HMONITOR, now: i64, again: i64) {
+        if !self.due(monitor, now, again) {
             return;
         }
         self.monitor = monitor;
+        self.looked_up = now;
+        self.absent = false;
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
         // SAFETY: a sized struct.
@@ -176,29 +211,30 @@ pub(crate) struct WindowDisplay {
 }
 
 impl WindowDisplay {
-    /// Looks up where `hwnd` is now.
-    pub(crate) fn follow(&mut self, hwnd: HWND) {
+    /// Looks up where `hwnd` is `now`; a display it could not find again after `again` ticks.
+    pub(crate) fn follow(&mut self, hwnd: HWND, now: i64, again: i64) {
         if api().is_none() {
             return;
         }
         // SAFETY: any window handle, live or not, and any point answer with a monitor.
         unsafe {
-            self.own
-                .set(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
-            self.primary
-                .set(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY));
+            let own = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            self.own.set(own, now, again);
+            let primary = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            self.primary.set(primary, now, again);
         }
     }
 
     /// DWM's frames from `since` on; `None` where Windows does not tell.
-    pub(crate) fn frames(&self, since: u64) -> Option<DisplayFrames> {
+    pub(crate) fn frames(&mut self, since: u64) -> Option<DisplayFrames> {
         let api = api()?;
         self.own.source?;
         let last = frame_id(api, COMPOSITION_FRAME_ID_CONFIRMED);
-        let mut found = false;
+        let (mut any, mut found, mut found_primary) = (false, false, false);
         let mut frames = DisplayFrames::default();
         let mut last_synced = 0;
-        for id in since.max(last.saturating_sub(LOOKBACK))..=last {
+        let first = since.saturating_sub(EARLIER);
+        for id in first.max(last.saturating_sub(LOOKBACK))..=last {
             let mut stats = COMPOSITION_FRAME_STATS::default();
             let mut targets = [COMPOSITION_TARGET_ID::default(); TARGETS];
             let mut count = 0;
@@ -216,6 +252,17 @@ impl WindowDisplay {
                 continue;
             }
             let targets = &targets[..TARGETS.min(count as usize)];
+            any |= !targets.is_empty();
+            let primary = self.primary.stats(api, id, targets);
+            found_primary |= primary.is_some();
+            let from = stats.startTime as i64 + COMPLETION * stats.framePeriod as i64;
+            if self.primary.source.is_some() {
+                frames.primary.from = frames.primary.from.min(from);
+            }
+            if let Some(p) = primary.filter(|p| p.completedStats.time != 0) {
+                let completed = (p.completedStats.time as i64, p.presentTime as i64);
+                frames.primary.shown.push(completed);
+            }
             let Some(own) = self.own.stats(api, id, targets) else {
                 continue;
             };
@@ -226,18 +273,14 @@ impl WindowDisplay {
             }
             if own.presentTime != 0 {
                 let shown_at = shown(&own, stats.targetTime as i64);
-                let synced = self
-                    .primary
-                    .stats(api, id, targets)
-                    .filter(|p| p.presentTime != 0)
-                    .and_then(|p| {
-                        let raw = p.completedStats.time as i64;
-                        let alone = raw == 0
-                            || raw != last_synced
-                                && p.completedStats.presentCount == p.presentedStats.presentCount;
-                        last_synced = raw;
-                        alone.then_some(raw)
-                    });
+                let synced = primary.filter(|p| p.presentTime != 0).and_then(|p| {
+                    let raw = p.completedStats.time as i64;
+                    let alone = raw == 0
+                        || raw != last_synced
+                            && p.completedStats.presentCount == p.presentedStats.presentCount;
+                    last_synced = raw;
+                    alone.then_some(raw)
+                });
                 frames.composed.push(Composed {
                     start: stats.startTime as i64,
                     presented: own.presentTime as i64,
@@ -248,36 +291,47 @@ impl WindowDisplay {
                 });
             }
         }
+        self.own.absent = any && !found;
+        self.primary.absent = any && !found_primary;
         found.then_some(frames)
     }
 }
 
+fn active_paths() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
+    // The displays can change between the two calls.
+    for _ in 0..4 {
+        let (mut paths, mut modes) = (0, 0);
+        // SAFETY: writes the two counts.
+        let sized =
+            unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) };
+        if sized != ERROR_SUCCESS {
+            return None;
+        }
+        let mut path = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+        let mut mode = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+        // SAFETY: arrays as long as their counts say.
+        let queried = unsafe {
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut paths,
+                path.as_mut_ptr(),
+                &mut modes,
+                mode.as_mut_ptr(),
+                None,
+            )
+        };
+        if queried == ERROR_INSUFFICIENT_BUFFER {
+            continue;
+        }
+        path.truncate(paths as usize);
+        return (queried == ERROR_SUCCESS).then_some(path);
+    }
+    None
+}
+
 /// The adapter and source that scan out the GDI display `name`.
 fn source_of(name: &[u16; 32]) -> Option<(LUID, u32)> {
-    let (mut paths, mut modes) = (0, 0);
-    // SAFETY: writes the two counts.
-    let sized =
-        unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) };
-    if sized != ERROR_SUCCESS {
-        return None;
-    }
-    let mut path = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
-    let mut mode = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
-    // SAFETY: arrays as long as their counts say.
-    let queried = unsafe {
-        QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut paths,
-            path.as_mut_ptr(),
-            &mut modes,
-            mode.as_mut_ptr(),
-            None,
-        )
-    };
-    if queried != ERROR_SUCCESS {
-        return None;
-    }
-    path.iter().take(paths as usize).find_map(|p| {
+    active_paths()?.iter().find_map(|p| {
         let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
         source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
         source.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
@@ -295,6 +349,24 @@ mod tests {
     use windows::Win32::Graphics::DirectComposition::COMPOSITION_STATS;
 
     use super::*;
+
+    #[test]
+    fn a_display_not_found_is_looked_up_again_after_a_while() {
+        let monitor = HMONITOR(1 as _);
+        let known = |source, absent| Display {
+            monitor,
+            source,
+            looked_up: 5_000,
+            absent,
+        };
+        let source = Some((LUID::default(), 1));
+        assert!(!known(source, false).due(monitor, 9_000, 1_000));
+        assert!(known(source, false).due(HMONITOR(2 as _), 5_001, 1_000));
+        for lost in [known(None, false), known(source, true)] {
+            assert!(!lost.due(monitor, 5_999, 1_000));
+            assert!(lost.due(monitor, 6_000, 1_000));
+        }
+    }
 
     #[test]
     fn a_completion_of_a_later_present_leaves_the_frame_on_the_refresh_it_was_composed_for() {

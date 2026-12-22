@@ -7,12 +7,14 @@
 //! primary display too, and so does DWM composing no further frame for the window's display.
 //! Failing both, the present is estimated.
 //!
-//! Without DWM's frames (Windows 10, a window that flips straight to its display) the swap chain's
-//! frame statistics are used alone. They name the last present shown (`PresentCount`, as
-//! `GetLastPresentCount` numbers them) and the refresh it was first shown on
-//! (`PresentRefreshCount`), against a refresh and its QPC time (`SyncRefreshCount`,
-//! `SyncQPCTime`). For a composed window those are the primary display's refreshes, whichever
-//! display it is on, and are updated only when DWM composes for the primary display.
+//! Without DWM's frames (Windows 10), and while the window flips straight to its display on a plane
+//! of its own and DWM's frames there are of other windows, the swap chain's frame statistics are
+//! used alone. They name the last present shown (`PresentCount`, as `GetLastPresentCount` numbers
+//! them) and the refresh it was first shown on (`PresentRefreshCount`), against a refresh and its
+//! QPC time (`SyncRefreshCount`, `SyncQPCTime`). For a composed window those are the primary
+//! display's refreshes, whichever display it is on, and are updated only when DWM composes for the
+//! primary display, with the completion of its frame there. That tells the two kinds of window
+//! apart; DXGI has no `IDXGISwapChainMedia`, which would, for a Direct3D 12 swap chain.
 //!
 //! Both are read every refresh while feedback is wanted: by the vsync thread, or
 //! once DWM has composed the refresh (`set_feedback_after_composition`). DWM
@@ -35,10 +37,12 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{Interface, Owned};
 
-use crate::composed_frames::{Composed, DisplayFrames, WindowDisplay, newest_frame};
+use crate::composed_frames::{Composed, PrimaryFrames, WindowDisplay, newest_frame};
 
 /// Refreshes a present may wait for statistics before the swap chain is taken to have none.
 const PROBE_REFRESHES: i64 = 8;
+/// Refreshes past its estimated one a present waits for a DWM frame that may hold it.
+const FRAME_REFRESHES: i64 = 2;
 const KEPT_VBLANKS: usize = 16;
 const KEPT_DELAYS: usize = 8;
 /// DWM decides what a frame holds around the time it says the frame started. Presents ready this
@@ -67,7 +71,7 @@ pub(crate) struct Stats {
     sync_qpc: i64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Poll {
     now: i64,
     period: i64,
@@ -75,6 +79,7 @@ pub(crate) struct Poll {
     stats: Option<Stats>,
     /// DWM's frames for the window's display, where Windows tells.
     composed: Option<Vec<Composed>>,
+    primary: PrimaryFrames,
     /// [`LATCH_MARGIN`] in ticks.
     margin: i64,
 }
@@ -106,6 +111,10 @@ pub(crate) struct Decoder {
     /// For the last presents shown exactly, how many refreshes after the first vblank following
     /// their GPU work: 1 where DWM composes them, 0 where they flip straight to the display.
     delays: VecDeque<i64>,
+    /// Whether the last statistics were of a present flipped without DWM.
+    direct: bool,
+    /// The start of the last DWM frame a present was shown with.
+    credited: Option<i64>,
 }
 
 fn newer(a: u32, b: u32) -> bool {
@@ -144,6 +153,8 @@ impl Decoder {
                 .back()
                 .is_none_or(|(r, _)| *r != s.sync_refresh)
             {
+                // Once per sample: later the present it names is no longer pending.
+                self.direct = flips_directly(&s, pending, &poll).unwrap_or(self.direct);
                 self.vblanks.push_back((s.sync_refresh, s.sync_qpc));
                 self.on_screen.push_back((s.sync_qpc, s.present_count));
                 if self.vblanks.len() > KEPT_VBLANKS {
@@ -153,7 +164,8 @@ impl Decoder {
             }
         }
         let mut theirs = false;
-        if let Some(frames) = &poll.composed {
+        let composed = poll.composed.as_ref().filter(|_| !self.direct);
+        if let Some(frames) = composed {
             while let Some(outcome) = self.composed(pending, &poll, frames) {
                 if let Some(front) = pending.pop_front() {
                     out.push((front.present, outcome));
@@ -178,8 +190,8 @@ impl Decoder {
         }
         // Statistics can lag far behind (DWM updates a composed window's only now and then): a
         // present they have not shown a refresh after it would have been is estimated.
-        let grace = if poll.composed.is_some() {
-            PROBE_REFRESHES * period
+        let grace = if composed.is_some() {
+            FRAME_REFRESHES * period
         } else if self.mode == Mode::Estimated {
             0
         } else {
@@ -193,7 +205,7 @@ impl Decoder {
     /// What became of the oldest pending present by DWM's frames for its display; `None` while
     /// they do not tell yet.
     fn composed(
-        &self,
+        &mut self,
         pending: &VecDeque<Pending>,
         poll: &Poll,
         frames: &[Composed],
@@ -215,7 +227,8 @@ impl Decoder {
             });
             let (held, certain) = holds(front, frame, on_screen, last, poll)?;
             sure &= certain;
-            if !held {
+            // Two presents racing one frame were not both shown with it.
+            if !held || (!certain && self.credited == Some(frame.start)) {
                 continue;
             }
             if on_screen.is_some_and(|count| newer(count, front.count)) {
@@ -229,6 +242,7 @@ impl Decoder {
                 }
                 sure &= certain;
             }
+            self.credited = Some(frame.start);
             return Some(Outcome::Displayed {
                 at,
                 refresh: frame.refresh,
@@ -381,6 +395,23 @@ impl Decoder {
     }
 }
 
+/// Whether the present `s` names was flipped to the display without DWM, where that can be told.
+fn flips_directly(s: &Stats, pending: &VecDeque<Pending>, poll: &Poll) -> Option<bool> {
+    if s.sync_qpc < poll.primary.from {
+        return None;
+    }
+    let frame = poll.primary.shown.iter().filter(|f| f.0 == s.sync_qpc);
+    let Some(presented) = frame.map(|f| f.1).max() else {
+        return Some(true);
+    };
+    match pending.iter().find(|p| p.count == s.present_count) {
+        // DWM was done with the frame by then: both only reached the display together.
+        Some(p) if p.queued > presented => Some(true),
+        Some(p) => (p.done? <= presented + poll.margin).then_some(false),
+        None => (s.present_refresh == s.sync_refresh).then_some(false),
+    }
+}
+
 /// Whether `frame`, shown with the present `on_screen` if that is known, had taken `p` or one
 /// after it, and whether that is certain. `last` when DWM has composed nothing for the display
 /// since. `None` while waiting may still tell.
@@ -512,19 +543,21 @@ fn sample(chain: &mut Chain, (now, vblank, period): (i64, i64, i64)) -> Vec<(u64
             .is_none_or(|f| unsafe { f.GetCompletedValue() } >= value)
     };
     // After the statistics: a present they name was in a frame DWM had confirmed by then.
-    chain.display.follow(HWND(chain.hwnd as _));
+    chain.display.follow(HWND(chain.hwnd as _), now, *FREQUENCY);
     let since = chain.pending.front().map_or(0, |p| p.since);
     let frames = chain.display.frames(since);
     let (vblank, period) = frames
         .as_ref()
         .and_then(|f| f.clock)
         .unwrap_or((vblank, period));
+    let (composed, primary) = frames.map(|f| (f.composed, f.primary)).unzip();
     let poll = Poll {
         now,
         period,
         vblank,
         stats,
-        composed: frames.map(|DisplayFrames { composed, .. }| composed),
+        composed,
+        primary: primary.unwrap_or_default(),
         margin: *FREQUENCY / LATCH_MARGIN,
     };
     chain.decoder.decode(&mut chain.pending, poll, done)
@@ -784,6 +817,7 @@ mod tests {
                 sync_qpc: sync as i64 * P,
             }),
             composed: None,
+            primary: PrimaryFrames::default(),
             margin: 0,
         }
     }
@@ -980,6 +1014,7 @@ mod tests {
             vblank: now - now % P,
             stats: None,
             composed: None,
+            primary: PrimaryFrames::default(),
             margin: 0,
         };
         let mut q = VecDeque::from([pending(1, 1, 100 * P + 100)]);
@@ -1011,6 +1046,7 @@ mod tests {
                 sync_qpc: qpc,
             }),
             composed: None,
+            primary: PrimaryFrames::default(),
             margin: 0,
         };
         let mut q = VecDeque::from([pending(1, 1, 9_500)]);
@@ -1057,6 +1093,7 @@ mod tests {
             vblank: now - now % P,
             stats: None,
             composed: Some(composed.to_vec()),
+            primary: PrimaryFrames::default(),
             margin: 50,
         }
     }
@@ -1208,6 +1245,73 @@ mod tests {
     }
 
     #[test]
+    fn two_presents_racing_one_frame_do_not_share_its_vblank() {
+        let mut d = Decoder::default();
+        let mut q = VecDeque::from([finished(1, 9_900, 10_070), finished(2, 10_000, 10_120)]);
+        let frames = [frame(10_100, Some(11_300)), frame(11_100, Some(12_300))];
+        assert_eq!(
+            d.decode(&mut q, by_frames(15_000, &frames), |_| true),
+            [(1, at(11_300, false)), (2, at(12_300, false))]
+        );
+    }
+
+    #[test]
+    fn statistics_stamped_with_a_frame_that_could_hold_the_present_are_dwms() {
+        let read = |shown: &[(i64, i64)]| Poll {
+            primary: PrimaryFrames {
+                from: 5_000,
+                shown: shown.to_vec(),
+            },
+            margin: 50,
+            ..poll(12, 1, 12)
+        };
+        let q = VecDeque::from([finished(1, 9_500, 9_700)]);
+        let direct = |poll: Poll| flips_directly(&poll.stats.unwrap(), &q, &poll);
+        assert_eq!(direct(read(&[(12_000, 10_100)])), Some(false));
+        assert_eq!(direct(read(&[(12_000, 9_400)])), Some(true));
+        assert_eq!(direct(read(&[(12_000, 9_600)])), None);
+        assert_eq!(direct(read(&[(11_000, 9_100)])), Some(true));
+        // From before the frames looked at.
+        let mut early = read(&[]);
+        early.primary.from = 12_500;
+        assert_eq!(direct(early), None);
+    }
+
+    /// DWM composes for other windows on every refresh while this one flips on a plane of its own.
+    #[test]
+    fn dwms_frames_do_not_time_a_window_that_flips_without_it() {
+        for every in [1, 3] {
+            let mut d = Decoder::default();
+            let mut q = VecDeque::new();
+            let mut out = Vec::new();
+            for refresh in 10..40_u32 {
+                let count = (refresh - 10) / every + 1;
+                let on = 10 + (count - 1) * every;
+                let vblank = refresh as i64 * P;
+                if on == refresh {
+                    q.push_back(finished(count as u64, vblank - 700, vblank - 600));
+                }
+                let mut read = poll(refresh, count, on);
+                read.margin = 50;
+                let starts = (vblank - 8 * P..=vblank).step_by(P as usize);
+                let shown = |start: i64| (start + 2 * P <= vblank).then_some(start + 2 * P);
+                read.composed = Some(starts.clone().map(|s| frame(s, shown(s))).collect());
+                read.primary = PrimaryFrames {
+                    from: 0,
+                    shown: starts.filter_map(|s| Some((shown(s)?, s + 100))).collect(),
+                };
+                out.extend(d.decode(&mut q, read.clone(), |_| true));
+                assert!(d.decode(&mut q, read, |_| true).is_empty());
+                assert!(d.direct);
+            }
+            let expected: Vec<_> = (0..30 / every)
+                .map(|n| ((n + 1) as u64, shown((10 + n * every) as i64, true)))
+                .collect();
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
     fn a_present_dwm_composes_no_frame_for_is_the_swap_chains_to_tell() {
         let mut d = Decoder::default();
         let mut q = VecDeque::from([finished(1, 9_500, 9_700)]);
@@ -1222,7 +1326,7 @@ mod tests {
         // Nor does the swap chain: estimated in the end.
         q.push_back(finished(2, 10_500, 10_700));
         assert!(d.decode(&mut q, flipped(12, 1), |_| true).is_empty());
-        let out = d.decode(&mut q, flipped(30, 1), |_| true);
+        let out = d.decode(&mut q, flipped(14, 1), |_| true);
         assert!(matches!(
             out[..],
             [(2, Outcome::Displayed { exact: false, .. })]
