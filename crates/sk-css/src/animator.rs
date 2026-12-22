@@ -12,6 +12,7 @@ use gpui::{
     Rems, StyleRefinement, TransformSpec,
 };
 
+pub use self::box_motion::BoxMotion;
 use self::parts::Parts;
 use self::spring::SpringRun;
 use crate::keyframes::{AnimationSpec, FillMode, Keyframes, Phase, PlayState};
@@ -1496,6 +1497,7 @@ pub struct Animator {
     scroll_rev: u64,
 }
 
+mod box_motion;
 mod custom;
 mod parts;
 mod script;

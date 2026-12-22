@@ -2163,6 +2163,33 @@ const transitions = section("Transitions and animations", [
       related: ["function-calc-size", "transition", "height"],
     },
   ),
+  nativeProp("layout-transition", "Moves an element to the box a new layout gives it, instead of putting it there.", {
+    since: "Unreleased",
+    skathiOnly: true,
+    values: [
+      v("none", OK, "The initial value: the element is drawn where layout puts it."),
+      v(
+        "<time> <timing-function>? <delay>?",
+        OK,
+        "How the element gets there, as in `transition`: `300ms`, `300ms ease-out`, `400ms spring(0.3) 50ms`. The timing function is `ease` when left out. `spring(<mass> <stiffness> <damping>)` needs no time.",
+      ),
+    ],
+    notes: [
+      "Not inherited. Layout is final at once and siblings do not reflow while the element moves: only the drawing is on its way, so a move costs no style or layout work per frame.",
+      "Works for whatever moves the box: a keyed `v-for` or `each` that reorders, an item added or removed before it, a changed flex, grid or block layout, and another parent in the same update.",
+      "A change during a move goes on from where the element is drawn, and `spring()` keeps its speed.",
+      "A new size changes the box without stretching it: borders, radii, shadows and the clip follow the size on screen, while the content is already laid out for the final one.",
+      "Scrolling is not a move, and an ancestor that moves takes the element along. A nested element with its own `layout-transition` moves relative to that ancestor.",
+      "`getBoundingClientRect()` and hit testing report what is drawn, as they do for a `transform`. `offsetLeft`, `offsetWidth`, `clientWidth` and `ResizeObserver` report the layout.",
+    ],
+    limitations: [
+      "An element that appears has no box to come from and does not move, also after `display: none`. One that is removed goes at once.",
+      "Text and inline boxes inside a line do not move on their own; put the declaration on a block, flex item or grid item.",
+      "It starts no transition events.",
+    ],
+    aliases: ["FLIP", "layout animation", "list reorder animation", "TransitionGroup move", "animate:flip"],
+    related: ["transition", "function-spring", "feature-view-transitions", "transform"],
+  }),
   nativeSh(
     "animation",
     "Runs `@keyframes` animations on an element, setting every animation property in one declaration.",

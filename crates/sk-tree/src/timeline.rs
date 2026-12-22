@@ -54,6 +54,8 @@ thread_local! {
     static CHASED: Cell<u32> = const { Cell::new(0) };
     /// Nodes painted differently since the last build or replay.
     static MOVED: RefCell<HashSet<u32>> = RefCell::default();
+    /// Nodes laid out differently since the last frame on screen.
+    static REFLOWED: RefCell<HashSet<u32>> = RefCell::default();
 }
 
 pub(crate) fn active() -> bool {
@@ -67,6 +69,15 @@ pub(crate) fn unmeasured() -> bool {
 
 pub(crate) fn take_moved() -> HashSet<u32> {
     MOVED.take()
+}
+
+/// Adds the nodes whose layout the scroll has changed since the last frame on screen.
+pub(crate) fn reflowed(out: &mut HashSet<u32>) {
+    REFLOWED.with_borrow(|set| out.extend(set));
+}
+
+pub(crate) fn forget_reflowed() {
+    REFLOWED.with_borrow_mut(HashSet::clear);
 }
 
 /// The nearest scroll container of `id`, and whether a `position: fixed` box between them keeps
@@ -397,6 +408,10 @@ pub(crate) fn sample() -> bool {
     }
     tree::sample_scrolled_inheritance();
     MOVED.with_borrow_mut(|set| set.extend(moved.iter().map(|&(node, _)| node)));
+    REFLOWED.with_borrow_mut(|set| {
+        let laid_out = moved.iter().filter(|(_, moved)| *moved == Moved::Layout);
+        set.extend(laid_out.map(|&(node, _)| node));
+    });
     if !windows::any_secondary() {
         return true;
     }

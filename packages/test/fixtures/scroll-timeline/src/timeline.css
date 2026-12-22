@@ -140,6 +140,22 @@
   animation-timeline: --strip;
 }
 
+#pushed {
+  left: 760px;
+  top: 200px;
+  width: 40px;
+}
+#growing {
+  height: 100px;
+  animation: grow linear;
+  animation-timeline: --page;
+}
+#follower {
+  height: 20px;
+  background: orange;
+  layout-transition: 2s linear;
+}
+
 #ranged {
   left: 660px;
   top: 200px;

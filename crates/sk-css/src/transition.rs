@@ -798,6 +798,66 @@ impl TimingFunction {
     }
 }
 
+/// `layout-transition`: how an element moves to the box a new layout gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutTransition {
+    pub duration: Duration,
+    pub easing: Easing,
+    pub delay: Delay,
+}
+
+impl LayoutTransition {
+    pub(crate) fn as_transition(&self) -> TransitionSpec {
+        TransitionSpec {
+            property: TransitionProperty::All,
+            duration: self.duration,
+            delay: self.delay,
+            easing: self.easing,
+            allow_discrete: false,
+        }
+    }
+}
+
+/// `none | <time> <timing-function>? <delay>?`; a spring that sets its own duration needs no time.
+pub(crate) fn parse_layout_transition(
+    value: &str,
+    diagnostics: &mut Vec<String>,
+) -> Option<Option<LayoutTransition>> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Some(None);
+    }
+    let mut input = lightningcss_parser::ParserInput::new(value);
+    let mut input = lightningcss_parser::Parser::new(&mut input);
+    let (mut duration, mut delay, mut easing) = (None, None, None);
+    while !input.is_exhausted() {
+        if easing.is_none() {
+            if let Ok(found) = input.try_parse(TimingFunction::parse) {
+                easing = Some(found.resolve(diagnostics));
+                continue;
+            }
+        }
+        let slot = if duration.is_none() {
+            &mut duration
+        } else {
+            &mut delay
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(input.try_parse(Time::parse).ok()?);
+    }
+    let easing = easing.unwrap_or(Easing::Ease);
+    if duration.is_none() && easing.run_time(Duration::ZERO).is_zero() {
+        return None;
+    }
+    let what = "layout-transition";
+    Some(Some(LayoutTransition {
+        duration: duration.map_or(Duration::ZERO, |t| duration_of(&t, what, diagnostics)),
+        easing,
+        delay: delay.map_or(Delay::ZERO, |t| delay_of(&t, what, diagnostics)),
+    }))
+}
+
 /// A `*-timing-function` list with a `spring()` in it.
 pub(crate) fn parse_easings(p: &Property, diagnostics: &mut Vec<String>) -> Option<Vec<Easing>> {
     let value = crate::mapper::value_text(p)?;

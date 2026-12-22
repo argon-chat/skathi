@@ -778,7 +778,7 @@ impl Tree {
         false
     }
 
-    fn animation_attached(&self, id: u32) -> bool {
+    pub(crate) fn animation_attached(&self, id: u32) -> bool {
         if crate::view_transition::is_pseudo(id) {
             return true;
         }
@@ -3347,7 +3347,10 @@ pub fn animating() -> bool {
     let now = std::time::Instant::now();
     ANIMATOR.with(|a| {
         let a = a.borrow();
-        read_tree(|t| a.moving_nodes(now).any(|id| t.animation_attached(id)))
+        read_tree(|t| {
+            a.moving_nodes(now).any(|id| t.animation_attached(id))
+                || !crate::layout_move::moving(t).is_empty()
+        })
     })
 }
 
@@ -3357,7 +3360,7 @@ pub(crate) fn moving_paths(now: std::time::Instant, out: &mut std::collections::
     ANIMATOR.with(|a| {
         let a = a.borrow();
         read_tree(|t| {
-            for id in a.moving_nodes(now) {
+            for id in a.moving_nodes(now).chain(crate::layout_move::moving(t)) {
                 if !t.animation_attached(id) {
                     continue;
                 }
@@ -3379,7 +3382,8 @@ pub(crate) fn moving_nodes(now: std::time::Instant, out: &mut std::collections::
                 a.borrow()
                     .moving_nodes(now)
                     .filter(|&id| t.animation_attached(id)),
-            )
+            );
+            out.extend(crate::layout_move::moving(t));
         });
     });
 }

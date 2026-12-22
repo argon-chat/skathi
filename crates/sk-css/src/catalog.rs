@@ -337,6 +337,7 @@ pub const CATALOG: &[Entry] = &[
     e("justify-content", Partial, &["center", "space-between", "normal"], &["left"], "Physical left and right alignment are not supported"),
     e("justify-items", Supported, &["normal", "center"], &[], ""),
     e("justify-self", Supported, &["auto", "center"], &[], ""),
+    e("layout-transition", Supported, &["none", "300ms", "300ms ease-out 100ms", "400ms spring(0.3)", "spring(1 170 26)"], &[], "Moves an element to the box a new layout gives it"),
     e("left", Supported, &["auto", "10px"], &[], ""),
     e("letter-spacing", Supported, &["normal", "1px"], &[], ""),
     e("lighting-color", Unsupported, &[], &["red"], ""),

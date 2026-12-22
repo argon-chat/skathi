@@ -129,6 +129,17 @@ describe("the frame that scrolls draws the new value", () => {
   );
 
   test(
+    "for a box with a layout-transition that another one pushes",
+    async () => {
+      const got: number[] = await run(`const out = [], y = () => $('#follower').getBoundingClientRect().y;
+        for (const top of [850, 1700, 340]) out.push(await after(() => { $('#port').scrollTop = top }, y));
+        return out;`);
+      [350, 400, 320].forEach((want, i) => expect(got[i]).toBeCloseTo(want, 0));
+    },
+    T,
+  );
+
+  test(
     "for scrollers inside each other",
     async () => {
       // #inner covers 100..600 of #outer, #deep all 300 of #inner.

@@ -24,6 +24,7 @@ createApp({
       ]),
       h("div", { id: "strip" }, [h("div", { id: "red" }), h("div", { id: "lime" })]),
       h("div", { id: "dot" }),
+      h("div", { id: "pushed" }, [h("div", { id: "growing" }), h("div", { id: "follower" })]),
       h("div", {
         id: "ranged",
         onAnimationstart: note,
