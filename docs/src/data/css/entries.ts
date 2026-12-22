@@ -1856,8 +1856,8 @@ const effects = section("Effects", [
     values: [
       v("blur()", PART, "On a box with no children and a solid background."),
       v("drop-shadow()", PART, "On a box with an opaque solid background, and on inline `<svg>`."),
-      v("brightness()", OK),
-      v("grayscale()", OK),
+      v("brightness()", OK, undefined, "Unreleased"),
+      v("grayscale()", OK, undefined, "Unreleased"),
       v("url(#id)", OK, "To an SVG `feColorMatrix`: one filter, in the same document."),
       ...["contrast()", "invert()", "sepia()", "saturate()", "hue-rotate()", "opacity()"].map((f) =>
         v(f, PART, SVG_FILTER),
@@ -1884,8 +1884,8 @@ const effects = section("Effects", [
     values: [
       v("none", OK),
       v("blur()", OK),
-      v("brightness()", OK),
-      v("grayscale()", OK),
+      v("brightness()", OK, undefined, "Unreleased"),
+      v("grayscale()", OK, undefined, "Unreleased"),
       v("saturate()", OK, undefined, "0.13.0"),
     ],
     limitations: [

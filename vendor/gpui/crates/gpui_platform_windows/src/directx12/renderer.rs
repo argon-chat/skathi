@@ -5806,7 +5806,7 @@ mod tests {
 
     fn saturate(scene: &mut Scene, rect: &mut BackdropBlurRect, factor: Option<f32>) {
         let list = factor.map(gpui::VnFilterFunction::Saturate);
-        scene.vn_set_backdrop_filter(rect, &gpui::VnBackdropFilter::new(list.as_slice()));
+        scene.vn_set_backdrop_filter(rect, &gpui::VnBackdropFilter::new(list.as_slice(), &[]));
     }
 
     #[::core::prelude::v1::test]

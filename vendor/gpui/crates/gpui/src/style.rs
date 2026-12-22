@@ -2768,12 +2768,8 @@ impl Style {
         window: &Window,
     ) -> Option<Box<crate::VnFilterLayers>> {
         if !self.vn_filter.is_empty() {
-            // Gpui casts the shadow of the border box, which is the element's only when the box
-            // is opaque.
-            let casts = (self.background.as_ref())
-                .and_then(|fill| fill.color()?.as_solid())
-                .is_some_and(|color| color.a >= 0.99);
             let light = window.vn_filter_light();
+            let casts = self.vn_casts_filter_shadow();
             return crate::VnFilterLayers::new(&self.vn_filter, element, casts, light)
                 .map(Box::new);
         }
@@ -2784,6 +2780,17 @@ impl Style {
                 inner: None,
             })
         })
+    }
+
+    /// Whether a `drop-shadow()` is painted. Gpui casts the shadow of the border box, which is the
+    /// element's only when the box is opaque and whole.
+    fn vn_casts_filter_shadow(&self) -> bool {
+        (self.vn_filter.iter())
+            .any(|function| matches!(function, crate::VnFilterFunction::DropShadow(_)))
+            && !self.vn_mask_ring
+            && (self.background.as_ref())
+                .and_then(|fill| fill.color()?.as_solid())
+                .is_some_and(|color| color.a >= 0.99)
     }
 
     fn vn_reads_backdrop(&self, effects: &[Option<(EffectSpec, f32)>; 2]) -> bool {
@@ -2808,6 +2815,7 @@ impl Style {
                 && self.vn_mask.is_none()
                 && (has_children
                     || !self.box_shadow.is_empty()
+                    || self.vn_casts_filter_shadow()
                     || self.vn_paints_overlapping_quads())
         })
     }
@@ -2851,7 +2859,7 @@ impl Style {
                 bounds,
                 corner_radii,
                 self.vn_corner_shapes,
-                &crate::VnBackdropFilter::new(&self.vn_backdrop_filter),
+                &crate::VnBackdropFilter::new(&self.vn_backdrop_filter, &self.vn_filter),
                 Hsla::transparent_black(),
             );
         }
@@ -5350,6 +5358,11 @@ mod vn_clip_path_tests {
                     1,
                     "the backdrop is the page under the filter"
                 );
+                // `brightness(0.5) grayscale(1) brightness(2)`, none but the last of which clips.
+                let backdrop = &scene.backdrop_blur_rects[0];
+                let gain = scene.vn_clip_segments[backdrop.vn_filter_records()][0];
+                assert_eq!(backdrop.vn_filter_records().len(), 5);
+                assert!((gain[0] - 0.2126).abs() < 1e-4, "{gain:?}");
 
                 // The shadow lies between the layer of what precedes it and that of what follows.
                 let casting = holding(Hsla::green());
@@ -5363,6 +5376,42 @@ mod vn_clip_path_tests {
                     )
                 });
                 assert!(shadows);
+            })
+            .unwrap();
+    }
+
+    /// A faded box that casts a filter's shadow, and one a mask leaves only the ring of.
+    struct Casting;
+
+    impl Render for Casting {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let casting = |color| {
+                let mut element = div().size(px(40.)).bg(color);
+                element.style().vn_filter = Some(vec![crate::VnFilterFunction::DropShadow(
+                    crate::VnDropShadow {
+                        offset: point(px(4.), px(4.)),
+                        ..Default::default()
+                    },
+                )]);
+                element
+            };
+            let mut ring = casting(Hsla::green()).p(px(2.));
+            ring.style().vn_mask_ring = Some(true);
+            div().child(casting(Hsla::red()).opacity(0.5)).child(ring)
+        }
+    }
+
+    #[gpui::test]
+    fn a_filter_shadow_fades_with_its_box_and_is_not_cast_by_a_ring(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| Casting);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scene = &window.rendered_frame.scene;
+                assert_eq!(scene.vn_layers.len(), 1);
+                assert_eq!(scene.vn_layers[0].opacity, 0.5);
+                assert_eq!(scene.shadows.len(), 1);
+                assert_eq!(scene.shadows[0].color.a, 1.);
             })
             .unwrap();
     }

@@ -1,5 +1,6 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { launch, readPng, SCREENSHOTS } from "../src/index";
+import { requires, videoBridge } from "./_capabilities";
 
 setDefaultTimeout(30_000);
 
@@ -76,8 +77,9 @@ test.skipIf(!SCREENSHOTS)("a backdrop filter applies its functions in order", as
   await shows(at, "backdrop-bright-gray", gray(54));
   await shows(at, "backdrop-gray-bright", gray(108));
   await shows(at, "backdrop-blur", [77, 153, 230]);
-  await shows(at, "both", gray(0), 15, 30);
-  await shows(at, "both", [102, 204, 255], 45, 30);
+  // The filter covers the element's backdrop too.
+  await shows(at, "both", gray(54), 15, 30);
+  await shows(at, "both", gray(186), 45, 30);
 });
 
 test.skipIf(!SCREENSHOTS)("a filtered child keeps the edge of the rounded corner that cuts it", async () => {
@@ -136,7 +138,7 @@ test("CSS.supports() and the computed style agree with what is drawn", async () 
   }
 });
 
-test.skipIf(!SCREENSHOTS)("a filter covers a video's frames", async () => {
+requires(await videoBridge(), test.skipIf(!SCREENSHOTS))("a filter covers a video's frames", async () => {
   const deadline = Date.now() + 15_000;
   for (;;) {
     const at = await capture();

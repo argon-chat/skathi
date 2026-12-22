@@ -131,7 +131,7 @@ impl Page {
                 self.quad(line, [0.; 3], 1.);
             }
         }
-        let filter = VnBackdropFilter::new(list);
+        let filter = VnBackdropFilter::new(list, &[]);
         let mut rect = BackdropBlurRect {
             bounds,
             content_mask: ContentMask::rect(bounds),

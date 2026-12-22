@@ -5504,15 +5504,15 @@ mod vn_color_group_tests {
             content_mask: ContentMask::rect(rectangle()),
             ..Default::default()
         };
-        scene.vn_set_backdrop_filter(&mut rect, &crate::VnBackdropFilter::new(&list));
+        scene.vn_set_backdrop_filter(&mut rect, &crate::VnBackdropFilter::new(&list, &[]));
         scene.insert_primitive(rect);
         let records = scene.vn_clip_segments[rect.vn_filter_records()].to_vec();
         assert_eq!(records.len(), 2 * VN_COLOR_STAGE_RECORDS);
         // Rects share a blur only when they name the same records.
         let mut other = rect;
-        let gray = crate::VnBackdropFilter::new(&[Grayscale(1.)]);
+        let gray = crate::VnBackdropFilter::new(&[Grayscale(1.)], &[]);
         scene.vn_set_backdrop_filter(&mut other, &gray);
-        scene.vn_set_backdrop_filter(&mut other, &crate::VnBackdropFilter::new(&list));
+        scene.vn_set_backdrop_filter(&mut other, &crate::VnBackdropFilter::new(&list, &[]));
         assert_eq!(other.vn_blur_key(), rect.vn_blur_key());
         let operations = 0..scene.len();
         scene.finish();

@@ -1010,16 +1010,17 @@ fn computed_with(
             Some(names) => names.join(" "),
             None => "none".into(),
         },
-        "filter" => match cs.extras.filter_url() {
-            Some(url) => format!("url(\"{url}\")"),
-            None => {
-                let list = (overlay.as_ref().and_then(|style| style.vn_filter.as_ref()))
-                    .or(cs.base.vn_filter.as_ref());
-                list.map_or("none".into(), |list| {
+        "filter" => {
+            let animated = overlay.as_ref().and_then(|style| style.vn_filter.as_ref());
+            // As it is painted: a list that runs over a `url()` replaces it.
+            let runs = animated.is_some_and(|list| !list.is_empty());
+            match cs.extras.filter_url().filter(|_| !runs) {
+                Some(url) => format!("url(\"{url}\")"),
+                None => (animated.or(cs.base.vn_filter.as_ref())).map_or("none".into(), |list| {
                     sk_css::filter_css(list, current_color())
-                })
+                }),
             }
-        },
+        }
         "backdrop-filter" => {
             let list = (overlay.as_ref())
                 .and_then(|style| style.vn_backdrop_filter.as_ref())
@@ -1553,7 +1554,9 @@ mod tests {
                    backdrop-filter: blur(4px) saturate(0.5);
                    filter: grayscale(50%) drop-shadow(0 1px 2px) }
              .on { backdrop-filter: blur(12px) saturate(2); filter: none }
-             .url { filter: url(#f) }",
+             .url { filter: url(#f) }
+             @keyframes dim { from { filter: brightness(0.5) } to { filter: brightness(0) } }
+             .dim { filter: url(#f); animation: dim 1s paused }",
         ));
         tree::restyle_all();
         tree::with_tree(|t| t.set_class(id, "on"));
@@ -1566,6 +1569,9 @@ mod tests {
         tree::with_tree(|t| t.set_class(id, "url"));
         tree::flush_pending_style();
         assert_eq!(prop(id, "filter"), "url(\"#f\")");
+        tree::with_tree(|t| t.set_class(id, "dim"));
+        tree::flush_pending_style();
+        assert_eq!(prop(id, "filter"), "brightness(0.5)");
     }
 
     #[test]

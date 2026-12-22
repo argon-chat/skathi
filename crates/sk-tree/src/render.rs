@@ -1188,6 +1188,11 @@ fn inherited_light(t: &Tree, id: u32) -> f32 {
     limit.headroom(PAGE_LIGHT.with(Cell::get))
 }
 
+/// How bright `id` itself may paint on this window.
+pub(crate) fn own_light(t: &Tree, id: u32) -> f32 {
+    crate::inherit::dynamic_range_limit_in(t, id).headroom(PAGE_LIGHT.with(Cell::get))
+}
+
 pub fn set_repaint_all(f: fn(&mut App)) {
     REPAINT_ALL.with(|c| c.set(Some(f)));
 }
@@ -2228,9 +2233,6 @@ fn build_fullscreen<V: 'static>(
         .track_focus(&handle);
     document.style().text = text;
     document.style().vn_light_limit = Some(inherited_light(t, id));
-    if id != document_root {
-        crate::filter::apply_around(t, document_root, document.style());
-    }
     if let Some(root) = t.node(document_root) {
         let mask = root_mask(t, root) | (1 << tree::EV_KEYDOWN);
         document = bind_events(document, document_root, mask, None, false, true, cx);
@@ -2251,6 +2253,11 @@ fn build_fullscreen<V: 'static>(
             None,
         ))
         .into_any_element();
+    let element = if id == document_root {
+        element
+    } else {
+        crate::filter::around(t, document_root, now, element)
+    };
     probe_at(document_root, true, None, element)
 }
 
@@ -2327,10 +2334,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
         };
         let mut ancestor = t.node(id).map_or(0, |node| node.parent);
         while let Some(node) = t.node(ancestor) {
-            let mut layer = div().size_full();
-            if crate::filter::apply_around(t, ancestor, layer.style()) {
-                element = layer.child(element).into_any_element();
-            }
+            element = crate::filter::around(t, ancestor, now, element);
             ancestor = node.parent;
         }
         element
@@ -4467,7 +4471,7 @@ fn active_rung(
     }
 }
 
-fn refine_drawn_states(
+pub(crate) fn refine_drawn_states(
     style: &mut gpui::StyleRefinement,
     cs: &sk_css::ComputedStates,
     id: u32,
@@ -7885,6 +7889,37 @@ mod tests {
             );
             PAGE_LIGHT.with(|c| c.set(1.));
         });
+    }
+
+    #[test]
+    fn an_ancestors_filter_around_a_detached_subtree_is_the_one_drawn_now() {
+        let id = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let id = t.create_element(div);
+            t.insert(id, root, 0);
+            id
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            "div { transition: filter 1s linear 60s; filter: brightness(0.5);
+                   dynamic-range-limit: standard }
+             .on { filter: brightness(0) }",
+        ));
+        tree::restyle_all();
+        with_tree(|t| t.set_class(id, "on"));
+        tree::flush_pending_style();
+        PAGE_LIGHT.with(|c| c.set(16.));
+        let mut style = gpui::StyleRefinement::default();
+        let now = std::time::Instant::now();
+        assert!(with_tree(|t| crate::filter::apply_around(
+            t, id, now, &mut style
+        )));
+        PAGE_LIGHT.with(|c| c.set(1.));
+        assert_eq!(
+            style.vn_filter,
+            Some(vec![gpui::VnFilterFunction::Brightness(0.5)])
+        );
+        assert_eq!(style.vn_light_limit, Some(1.));
     }
 
     #[test]

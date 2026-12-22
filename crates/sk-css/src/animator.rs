@@ -1857,10 +1857,12 @@ impl Animator {
         if let Some(target) = target {
             for p in &covered(&computed.transitions) {
                 let to = slot_of(target, p);
-                if *p == TransitionProperty::TextShadow
-                    && target.text.text_shadow.is_some()
-                    && target.text.color != base.text.color
-                {
+                let shadowed = match p {
+                    TransitionProperty::TextShadow => target.text.text_shadow.is_some(),
+                    TransitionProperty::Filter => target.vn_filter.is_some(),
+                    _ => false,
+                };
+                if shadowed && target.text.color != base.text.color {
                     color = target.text.color;
                 }
                 if matches!(
@@ -3018,6 +3020,32 @@ mod tests {
         a.on_restyle(1, None, &cs, at(2000), &focus_fold, &focus_fold);
         a.on_state(1, &cs, None, at(2000));
         assert!(purple(mid(&a, 2500)));
+    }
+
+    #[test]
+    fn a_filter_shadow_in_the_current_color_has_the_one_of_its_state() {
+        use gpui::VnFilterFunction::DropShadow;
+        let style = |color, shadow| {
+            let mut r = StyleRefinement::default();
+            r.text.color = Some(color);
+            r.vn_filter = Some(vec![DropShadow(gpui::VnDropShadow {
+                color: shadow,
+                ..Default::default()
+            })]);
+            r
+        };
+        let css = "transition: filter 1s linear";
+        let mut cs = states(style(gpui::black(), Some(gpui::blue())), css);
+        cs.focus = Some(Rc::new(style(gpui::red(), None)));
+        let mut a = Animator::new();
+        a.on_state(1, &cs, focus_fold(&cs).as_ref(), t0());
+        let overlay = a.overlay(1, &cs.base, t0() + Duration::from_millis(500));
+        let filter = overlay.unwrap().vn_filter.unwrap();
+        let [DropShadow(shadow)] = filter[..] else {
+            panic!("{filter:?}");
+        };
+        let color = Rgba::from(shadow.color.unwrap());
+        assert!((color.r - 0.5).abs() < 1e-3 && (color.b - 0.5).abs() < 1e-3);
     }
 
     #[test]
