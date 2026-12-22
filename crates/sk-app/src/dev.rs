@@ -1,9 +1,10 @@
 //! Dev boot and the file-based HMR transport (no HTTP server or WebSocket: the JS engine has
 //! neither, and the host can read files).
 //!
-//! changes.json is written last by the watcher and is the only file polled: once its mtime moves,
-//! every module script and the manifest are on disk. Each changed module script is re-evaluated
-//! (registering its new ES module source and CSS), then the raw changes JSON goes to
+//! changes.json is written last by the watcher and is the only file looked at: once it is replaced,
+//! every module script and the manifest are on disk. `crate::dev_watch` wakes the host for it; the
+//! frames an app draws anyway look as well, in case the system reports nothing. Each changed module
+//! script is re-evaluated (registering its new ES module source and CSS), then the changes go to
 //! `__SK__.hmrApply`, which decides rerender / reload / css-only per entry.
 //!
 //! `sk dev` writes [`EFFECTS_CHANGED`] after it recompiled the app's shaders; the new `--shading`
@@ -13,6 +14,7 @@
 
 use sk_runtime::JsRuntime;
 
+use crate::dev_watch::{stamp, Stamp};
 use crate::json;
 
 #[cfg(test)]
@@ -41,9 +43,33 @@ mod tests {
         assert_eq!(super::app_dir_of(""), None);
         assert_eq!(super::app_dir_of("src/main.js"), None);
     }
+
+    #[test]
+    fn changes_of_a_build_the_poll_missed_are_applied_once() {
+        let changes = crate::json::parse(
+            r#"{"rev":4,"changed":[{"id":"b","kind":"rerender"}],"history":[
+                {"id":"a","kind":"css-only","rev":2},
+                {"id":"a","kind":"reload","rev":3},
+                {"id":"b","kind":"rerender","rev":4}]}"#,
+        )
+        .unwrap();
+        let kinds = |seen: f64| -> Vec<String> {
+            super::changes_since(&changes, seen)
+                .iter()
+                .map(|c| c.get("kind").unwrap().as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(kinds(2.0), ["reload", "rerender"]);
+        assert_eq!(kinds(3.0), ["rerender"]);
+        assert!(kinds(4.0).is_empty());
+        assert_eq!(kinds(9.0), ["css-only", "reload", "rerender"]);
+    }
 }
 
-const POLL_EVERY_FRAMES: u32 = 30;
+const LOOK_EVERY_FRAMES: u32 = 30;
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+/// Until a build that could not be applied yet is tried again.
+const RETRY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// `{"dir": "<compiled effects>"}`, written by `sk dev` after the effect files.
 const EFFECTS_CHANGED: &str = "effects-changed.json";
@@ -56,11 +82,8 @@ fn module_path(id: &str) -> std::path::PathBuf {
     dist("modules").join(format!("{}.js", id.replace('/', "__")))
 }
 
-fn mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
 struct Manifest {
+    rev: f64,
     vendor_rev: f64,
     entry: String,
     app_root: Option<std::path::PathBuf>,
@@ -91,6 +114,7 @@ fn read_manifest() -> Option<Manifest> {
                 .collect(),
             _ => Default::default(),
         },
+        rev: v.get("rev").and_then(json::Json::as_f64).unwrap_or(0.0),
         vendor_rev: v
             .get("vendorRev")
             .and_then(json::Json::as_f64)
@@ -111,10 +135,12 @@ fn read_manifest() -> Option<Manifest> {
 }
 
 thread_local! {
-    static CHANGES_STAMP: std::cell::Cell<Option<std::time::SystemTime>> =
+    static CHANGES_STAMP: std::cell::Cell<Option<Stamp>> =
         const { std::cell::Cell::new(None) };
+    /// The build revision the page runs.
+    static REV: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
     static VENDOR_REV: std::cell::Cell<f64> = const { std::cell::Cell::new(-1.0) };
-    static EFFECTS_STAMP: std::cell::Cell<Option<std::time::SystemTime>> =
+    static EFFECTS_STAMP: std::cell::Cell<Option<Stamp>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -332,10 +358,27 @@ fn eval_update(rt: &JsRuntime, script: &str, url: &str) -> Result<(), String> {
         })
 }
 
+/// The changes since the revision `seen`: a build published before the last poll leaves its own only in
+/// `history`. Revisions are times, so a lower one than `seen` is of another `sk dev` that published at the same
+/// moment, or of a clock set back: all its changes are applied rather than one missed.
+fn changes_since(changes: &json::Json, seen: f64) -> Vec<json::Json> {
+    let list = |key: &str| changes.get(key).and_then(json::Json::as_arr);
+    let Some(history) = list("history") else {
+        return list("changed").unwrap_or_default().to_vec();
+    };
+    let rev = |of: &json::Json| of.get("rev").and_then(json::Json::as_f64).unwrap_or(0.0);
+    let seen = if rev(changes) < seen { 0.0 } else { seen };
+    history.iter().filter(|c| rev(c) > seen).cloned().collect()
+}
+
 pub fn boot(rt: &JsRuntime) {
+    crate::dev_watch::start(dist(""), &["changes.json", EFFECTS_CHANGED]);
+    // Before the build is read: one published meanwhile is a change to the page.
+    CHANGES_STAMP.with(|s| s.set(stamp(&dist("changes.json"))));
     let Some(manifest) = read_manifest() else {
         return;
     };
+    REV.with(|r| r.set(manifest.rev));
     publish_asset_base(manifest.app_root.clone());
     sk_tree::set_dev_asset_files(manifest.asset_files);
     install_asset_provider(rt);
@@ -358,8 +401,6 @@ pub fn boot(rt: &JsRuntime) {
         crate::crash_window::entry_threw(&e);
     }
     VENDOR_REV.with(|v| v.set(manifest.vendor_rev));
-    CHANGES_STAMP.with(|s| s.set(mtime(&dist("changes.json"))));
-    EFFECTS_STAMP.with(|s| s.set(mtime(&dist(EFFECTS_CHANGED))));
 }
 
 pub fn reboot(rt: &JsRuntime) {
@@ -383,22 +424,27 @@ fn cold_restart(rt: &JsRuntime) {
     boot(rt);
 }
 
-/// Unlike `changes.json`, the message may first appear after boot: an app's first rebuild writes it.
+/// Unlike `changes.json`, the message may first appear after the start: an app's first rebuild writes it, and
+/// `sk dev` deletes the one of a previous run.
 fn poll_effects() {
     let path = dist(EFFECTS_CHANGED);
-    let current = mtime(&path);
+    let current = stamp(&path);
     if current.is_none() || EFFECTS_STAMP.with(|s| s.replace(current)) == current {
         return;
     }
-    let dir = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| json::parse(&text))
-        .and_then(|message| {
-            message
-                .get("dir")
-                .and_then(json::Json::as_str)
-                .map(str::to_string)
-        });
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if text.trim().is_empty() {
+        // Created and not written yet.
+        EFFECTS_STAMP.with(|s| s.set(None));
+        look_again();
+        return;
+    }
+    let dir = json::parse(&text).and_then(|message| {
+        message
+            .get("dir")
+            .and_then(json::Json::as_str)
+            .map(str::to_string)
+    });
     let Some(dir) = dir else {
         eprintln!(
             "[dev] {} names no effects directory. Keeping the current CSS effects and finalColor.",
@@ -417,42 +463,49 @@ fn poll_effects() {
     }
 }
 
-// A covered or hidden window can stop drawing while the watcher keeps publishing edits.
-pub fn poll_background() {
-    use std::time::{Duration, Instant};
-    thread_local! {
-        static NEXT: std::cell::Cell<Instant> = std::cell::Cell::new(Instant::now());
-    }
-    NEXT.with(|next| {
-        let now = Instant::now();
-        if now >= next.get() {
-            next.set(now + Duration::from_millis(500));
-            poll_frame(0);
-        }
-        sk_runtime::frames::wake_at(next.get());
-    });
+fn look_again() {
+    crate::dev_watch::put_back();
+    sk_runtime::frames::wake_at(std::time::Instant::now() + RETRY);
 }
 
 pub fn poll_frame(frame_no: u32) {
-    if frame_no % POLL_EVERY_FRAMES != 0 {
-        return;
+    if crate::dev_watch::take() || frame_no % LOOK_EVERY_FRAMES == 0 {
+        look();
     }
+}
+
+// A covered or hidden window can stop drawing while the watcher keeps publishing edits.
+pub fn poll_background() {
+    use std::time::Instant;
+    thread_local! {
+        static NEXT: std::cell::Cell<Instant> = std::cell::Cell::new(Instant::now());
+    }
+    let now = Instant::now();
+    if crate::dev_watch::take() || now >= NEXT.with(std::cell::Cell::get) {
+        NEXT.with(|next| next.set(now + LOOK_EVERY));
+        look();
+    }
+}
+
+fn look() {
     poll_effects();
     let changes_path = dist("changes.json");
-    let current = mtime(&changes_path);
+    let current = stamp(&changes_path);
     let moved = CHANGES_STAMP.with(|s| {
         let prev = s.get();
-        if prev == current {
+        // Deleted output is built again, and what comes back is a change to the page.
+        if prev == current || current.is_none() {
             return None;
         }
-        let changed = prev.is_some() && current.is_some();
         s.set(current);
-        changed.then_some(prev)
+        prev.is_some().then_some(prev)
     });
     let Some(previous) = moved else {
         return;
     };
     let Ok(text) = std::fs::read_to_string(&changes_path) else {
+        CHANGES_STAMP.with(|s| s.set(previous));
+        look_again();
         return;
     };
     let Some(changes) = json::parse(&text) else {
@@ -469,32 +522,37 @@ pub fn poll_frame(frame_no: u32) {
     }
     JsRuntime::with(|rt| {
         let restart = VENDOR_REV.with(|v| v.get()) != vendor_rev;
-        let ids: Vec<String> = changes
-            .get("changed")
-            .and_then(json::Json::as_arr)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|c| c.get("id").and_then(json::Json::as_str).map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !restart && ids.is_empty() {
+        let fresh = changes_since(&changes, REV.with(|r| r.get()));
+        let rev = changes.get("rev").and_then(json::Json::as_f64);
+        if !restart && fresh.is_empty() {
             return;
         }
         if !crate::stdlib::isolator::terminate_for_reload(rt.ctx()) {
             CHANGES_STAMP.with(|s| s.set(previous));
+            look_again();
             return;
         }
         if restart {
             cold_restart(rt);
             return;
         }
-        for id in &ids {
+        REV.with(|r| r.set(rev.unwrap_or(0.0)));
+        let mut ids: Vec<&str> = Vec::new();
+        for id in fresh
+            .iter()
+            .filter_map(|c| c.get("id").and_then(json::Json::as_str))
+        {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        for id in ids {
             // After the first frame, so boot accounting has closed and this
             // label is never charged.
             eval_logged(rt, &module_path(id), &format!("sk://{id}"), "hmr");
         }
-        if let Err(e) = eval_update(rt, &format!("__SK__.hmrApply({text});"), "sk://hmr.js") {
+        let update = json::Json::obj(vec![("changed", json::Json::arr(fresh))]).to_json();
+        if let Err(e) = eval_update(rt, &format!("__SK__.hmrApply({update});"), "sk://hmr.js") {
             eprintln!("[dev] hmrApply: {e}");
         }
     });

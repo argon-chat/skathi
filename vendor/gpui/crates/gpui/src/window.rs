@@ -2238,6 +2238,8 @@ pub struct Window {
     /// down is recorded under (0 = record nothing). See
     /// [`Frame::vn_tagged_hitboxes`].
     vn_hitbox_tag: u32,
+    vn_drawn_size: Option<(LayoutId, Size<Pixels>)>,
+    vn_laid_out: Option<(Bounds<Pixels>, Size<Pixels>)>,
     /// vue-native fork: no element has prepainted yet under the tag that
     /// [`Window::with_hitbox_tag`] set, so the next one is the tagged node's
     /// own. See [`Window::note_tagged_transform`].
@@ -3784,6 +3786,8 @@ impl Window {
             vn_present_overlay: None,
             element_transform: TransformationMatrix::unit(),
             vn_hitbox_tag: 0,
+            vn_drawn_size: None,
+            vn_laid_out: None,
             vn_tag_fresh: false,
             vn_tag_transform: None,
             vn_tag_every_hitbox: false,
@@ -10681,6 +10685,44 @@ impl Window {
             .element_offset()
             .map(|v| vn_snap_offset(v, scale_factor));
         bounds
+    }
+
+    /// vue-native fork: the element laid out as `layout_id` prepaints and paints inside `f` as if
+    /// layout had given it `size`. Its children keep their places, and it scrolls by the size it
+    /// was laid out at.
+    pub fn vn_with_drawn_size<R>(
+        &mut self,
+        layout_id: LayoutId,
+        size: Size<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.vn_drawn_size.replace((layout_id, size));
+        let result = f(self);
+        self.vn_drawn_size = previous;
+        self.vn_laid_out = None;
+        result
+    }
+
+    #[inline]
+    pub(crate) fn vn_drawn_bounds(
+        &mut self,
+        layout_id: LayoutId,
+        bounds: Bounds<Pixels>,
+    ) -> Bounds<Pixels> {
+        match self.vn_drawn_size {
+            Some((id, size)) if id == layout_id => {
+                let drawn = Bounds::new(bounds.origin, size);
+                self.vn_laid_out = Some((drawn, bounds.size));
+                drawn
+            }
+            _ => bounds,
+        }
+    }
+
+    /// The size layout gave the element that is about to prepaint at `drawn`, if it is another one.
+    pub(crate) fn vn_take_laid_out(&mut self, drawn: Bounds<Pixels>) -> Option<Size<Pixels>> {
+        let (bounds, size) = self.vn_laid_out.take()?;
+        (bounds == drawn).then_some(size)
     }
 
     /// This method should be called during `prepaint`. You can use
