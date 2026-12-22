@@ -1,7 +1,7 @@
 // The app's CSS effects and finalColor hook ship as WGSL and any native shaders for the target.
 // `sk build` puts them into the payload as `sk/effects/*`. `sk dev` points the host at dist/.sk-dev/effects.
 
-import { statSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import {
   appEffectFiles,
@@ -17,6 +17,7 @@ import {
   type AppEffects,
 } from "../effects/compile";
 import { resolveCompiler, type ShaderCompiler } from "../effects/redslangc";
+import { writeAtomic } from "../atomic";
 import { hasPath, hasPathIn, watchFiles, watchFolder } from "../effects/watch";
 import { ConfigError } from "./config";
 import type { Platform } from "./platform";
@@ -188,7 +189,7 @@ export function watchAppEffects(options: {
   };
 }
 
-/// The dev host polls this beside the HMR changes.json: `{"dir": "<compiled effects>"}`.
+/// The dev host watches this beside the HMR changes.json: `{"dir": "<compiled effects>"}`.
 export const EFFECTS_CHANGED = "effects-changed.json";
 
 /// `sk dev`'s shader watch. A good build of a `started` app goes to a host that reloads effects in place as the
@@ -216,7 +217,7 @@ export function devEffectsWatch(options: {
       options.onBuilt?.();
       if (!options.started) options.log(`effects built (${names})`);
       else if (options.inPlace) {
-        writeFileSync(join(options.dist, EFFECTS_CHANGED), `${JSON.stringify({ dir: options.out })}\n`);
+        writeAtomic(join(options.dist, EFFECTS_CHANGED), `${JSON.stringify({ dir: options.out })}\n`);
         options.log(`effects rebuilt (${names}) — reloaded in the running app`);
       } else {
         options.log(`effects rebuilt (${names}) — restarting the app`);

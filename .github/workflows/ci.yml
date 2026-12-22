@@ -289,6 +289,9 @@ jobs:
       - if: runner.os == 'Windows'
         name: Power request lifetime
         run: cargo test --locked -p sk-desktop --target ${{ matrix.target }} powercfg_lists_the_live_request -- --ignored
+      - if: runner.os == 'macOS'
+        name: Default app of a URL scheme
+        run: cargo test --locked -p sk-desktop --target ${{ matrix.target }} --test protocol_macos -- --ignored --test-threads=1
       # Reuse the workspace test binaries. These measure sk-app itself, independent of the window and edition.
       - if: runner.os != 'Windows'
         name: Isolate, pool, worker and worklet lifetimes
@@ -345,11 +348,6 @@ jobs:
         name: Debugger pause
         run: cargo test --locked -p skathi-gpui --lib --target ${{ matrix.target }} pause::tests
       - if: runner.os == 'Windows'
-        name: Debugger pause loop
-        run: >-
-          cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
-          pause::tests -- --test-threads=1
-      - if: runner.os == 'Windows'
         name: Offscreen D3D12 renderer tests
         env:
           SK_D3D12_TEST_EFFECTS_DIR: ${{ runner.temp }}/renderer-test-effects
@@ -360,6 +358,13 @@ jobs:
           directx12:: -- --include-ignored --test-threads=1 --nocapture
           --skip native_live_resize --skip popup_renderers_share_pipelines --skip native_faded_cards_frame_cost
           --skip native_renderer_startup_cost
+      - if: runner.os == 'Windows'
+        name: Debugger pause loop
+        # After the renderer tests: once these have shown windows, DWM on the runner stops taking the
+        # frames of a composition chain without a visual, and the renderer test that has one hangs.
+        run: >-
+          cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
+          pause::tests -- --test-threads=1
       - if: runner.os == 'macOS'
         name: macOS platform regressions
         run: |

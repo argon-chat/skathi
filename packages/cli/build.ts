@@ -1638,7 +1638,7 @@ function writeChanges(changed: { id: string; kind: Kind }[]) {
     history.delete(key);
     history.set(key, { id, kind, rev: publishedRev });
   }
-  // Written LAST, and it is the file the host polls: once its mtime moves, every module script
+  // Written LAST, and it is the file the host watches: once it is replaced, every module script
   // and the manifest are already on disk. A host that missed a revision finds its changes in `history`.
   writeAtomic(
     join(DIST, "changes.json"),
