@@ -37,7 +37,7 @@ pub struct SpanRow {
     pub site: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
     Span(usize),
     Frame(usize),
@@ -910,6 +910,7 @@ impl Inspector {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scrolls.get("tracks"))
             .cursor(CursorStyle::Arrow)
             .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| {
                 let hit = v.timeline.hit(e.position);

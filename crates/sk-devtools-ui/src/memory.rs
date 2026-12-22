@@ -103,18 +103,18 @@ impl Inspector {
                     .line_height(px(26.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if value.is_some() { t.text } else { t.subtle })
-                    .child(value.map_or("—".into(), bytes)),
+                    .child(self.selectable(value.map_or("—".into(), bytes))),
             )
             .child(
                 div()
                     .text_size(px(11.))
                     .text_color(t.subtle)
                     .truncate()
-                    .child(if value.is_some() {
+                    .child(self.selectable(if value.is_some() {
                         note
                     } else {
                         "Not reported on this platform".into()
-                    }),
+                    })),
             )
     }
     fn section(&self, title: &str, aside: Option<String>) -> Div {
@@ -129,7 +129,9 @@ impl Inspector {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.to_owned()),
             )
-            .when_some(aside, |r, a| r.child(div().text_color(t.subtle).child(a)))
+            .when_some(aside, |r, a| {
+                r.child(div().text_color(t.subtle).child(self.selectable(a)))
+            })
     }
     fn sort_head(
         &self,
@@ -296,12 +298,16 @@ impl Inspector {
                                 .rounded(px(2.))
                                 .bg(color_of(c)),
                         )
-                        .child(div().flex_none().child(text(&c["label"])))
                         .child(
                             div()
-                                .truncate()
-                                .text_color(t.subtle)
-                                .child(text(&c["note"]).replace('—', "")),
+                                .flex_none()
+                                .child(self.selectable(text(&c["label"])).on_button()),
+                        )
+                        .child(
+                            div().truncate().text_color(t.subtle).child(
+                                self.selectable(text(&c["note"]).replace('—', ""))
+                                    .on_button(),
+                            ),
                         ),
                 )
                 .child(
@@ -311,7 +317,7 @@ impl Inspector {
                         .px_1()
                         .text_right()
                         .font_family(t.mono)
-                        .child(bytes(n)),
+                        .child(self.selectable(bytes(n)).on_button()),
                 )
                 .child(
                     row()
@@ -340,7 +346,10 @@ impl Inspector {
                                 .text_right()
                                 .font_family(t.mono)
                                 .text_color(t.muted)
-                                .child(format!("{:.1}%", n / total * 100.)),
+                                .child(
+                                    self.selectable(format!("{:.1}%", n / total * 100.))
+                                        .on_button(),
+                                ),
                         ),
                 )
                 .child(
@@ -351,7 +360,10 @@ impl Inspector {
                         .text_right()
                         .font_family(t.mono)
                         .text_color(t.muted)
-                        .child(c["residentBytes"].as_f64().map_or("—".into(), bytes)),
+                        .child(
+                            self.selectable(c["residentBytes"].as_f64().map_or("—".into(), bytes))
+                                .on_button(),
+                        ),
                 );
             if items.is_empty() {
                 line = line.cursor_default();
@@ -377,7 +389,7 @@ impl Inspector {
                                     } else {
                                         t.text
                                     })
-                                    .child(text(&item["label"])),
+                                    .child(self.selectable(text(&item["label"]))),
                             )
                             .child(
                                 div()
@@ -387,7 +399,9 @@ impl Inspector {
                                     .text_right()
                                     .font_family(t.mono)
                                     .text_color(t.muted)
-                                    .child(bytes(item["bytes"].as_f64().unwrap_or_default())),
+                                    .child(self.selectable(bytes(
+                                        item["bytes"].as_f64().unwrap_or_default(),
+                                    ))),
                             )
                             .child(div().w(px(216.)).flex_none()),
                     )
@@ -407,9 +421,9 @@ impl Inspector {
                         div()
                             .text_size(px(11.))
                             .text_color(t.muted)
-                            .child(k.to_owned()),
+                            .child(self.selectable(k.to_owned())),
                     )
-                    .child(div().font_family(t.mono).child(v)),
+                    .child(div().font_family(t.mono).child(self.selectable(v))),
             )
         }
         grid
@@ -428,8 +442,8 @@ impl Inspector {
                         row()
                             .justify_between()
                             .text_color(t.muted)
-                            .child(format!("{} used", bytes(size)))
-                            .child(format!("{} capacity", bytes(capacity))),
+                            .child(self.selectable(format!("{} used", bytes(size))))
+                            .child(self.selectable(format!("{} capacity", bytes(capacity)))),
                     )
                     .child(
                         div().h(px(8.)).rounded(px(4.)).bg(t.hover).child(
@@ -484,7 +498,7 @@ impl Inspector {
                             .w(px(84.))
                             .text_right()
                             .font_family(t.mono)
-                            .child(v.map_or("—".into(), bytes)),
+                            .child(self.selectable(v.map_or("—".into(), bytes))),
                     )
             };
             out = out.child(
@@ -504,12 +518,12 @@ impl Inspector {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child("Last garbage collection"),
                             )
-                            .child(div().text_color(t.subtle).child(format!(
+                            .child(div().text_color(t.subtle).child(self.selectable(format!(
                                 "{} ms · freed {} of JS heap and {} private",
                                 text(&gc["ms"]),
                                 bytes(gc["freedJscHeapBytes"].as_f64().unwrap_or_default()),
                                 bytes(gc["freedPrivateBytes"].as_f64().unwrap_or_default())
-                            ))),
+                            )))),
                     )
                     .child(bar("Before", before, t.series[3].opacity(0.55)))
                     .child(bar("After", after, t.series[3])),
@@ -626,7 +640,7 @@ impl Inspector {
                 .text_right()
                 .font_family(t.mono)
                 .text_color(color)
-                .child(bytes(v))
+                .child(self.selectable(bytes(v)))
         };
         for s in rows.iter().take(200) {
             let d = delta(s);
@@ -649,7 +663,7 @@ impl Inspector {
                                     .truncate()
                                     .font_family(t.mono)
                                     .text_size(px(11.))
-                                    .child(s.site.clone()),
+                                    .child(self.selectable(s.site.clone())),
                             )
                             .when(s.classes > 1, |r| {
                                 r.child(
@@ -657,7 +671,7 @@ impl Inspector {
                                         .flex_none()
                                         .text_color(t.subtle)
                                         .text_size(px(11.))
-                                        .child(format!("{} sizes", s.classes)),
+                                        .child(self.selectable(format!("{} sizes", s.classes))),
                                 )
                             }),
                     )
@@ -677,7 +691,7 @@ impl Inspector {
                                 } else {
                                     t.subtle
                                 })
-                                .child(format!(
+                                .child(self.selectable(format!(
                                     "{}{}",
                                     if d > 0. {
                                         "+"
@@ -687,7 +701,7 @@ impl Inspector {
                                         ""
                                     },
                                     bytes(d.abs())
-                                )),
+                                ))),
                         )
                     })
                     .child(num(s.allocated, 88., t.muted))
@@ -700,7 +714,7 @@ impl Inspector {
                             .text_right()
                             .font_family(t.mono)
                             .text_color(t.muted)
-                            .child(format!("{:.0}", s.count)),
+                            .child(self.selectable(format!("{:.0}", s.count))),
                     ),
             )
         }
@@ -908,13 +922,8 @@ impl Inspector {
                 ),
             )
             .child(self.allocations(a, cx));
-        fill().child(bar).child(
-            div()
-                .id("memory")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(body),
-        )
+        fill()
+            .child(bar)
+            .child(self.scroll("memory", div().child(body)))
     }
 }

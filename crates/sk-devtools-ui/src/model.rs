@@ -101,11 +101,15 @@ impl Inspector {
             })
             .collect();
         let popovers: Vec<_> = self.menu.iter().map(|m| format!("{m:?}")).collect();
-        let style_heights: Vec<_> = (0..self.style_scroll.children_count())
-            .filter_map(|i| self.style_scroll.bounds_for_item(i))
+        let styles = self
+            .scrolls
+            .find(panels::SIDE_AREAS[self.side])
+            .unwrap_or_default();
+        let style_heights: Vec<_> = (0..styles.children_count())
+            .filter_map(|i| styles.bounds_for_item(i))
             .map(|bounds| f32::from(bounds.size.height))
             .collect();
-        json!({
+        let mut state = json!({
             "tools":self.tools.state(), "source":self.source, "objects":self.objects,
             "network":self.network_rows().iter().map(|r|r.seq).collect::<Vec<_>>(),
             "samples":self.model.perf.len(),
@@ -132,7 +136,10 @@ impl Inspector {
             },
             "input": self.shared.core.borrow().doc().text(), "field": self.field.read(cx).text(),
             "editorFocused": self.editor.focus_handle(cx).is_focused(w)
-        })
+        });
+        state["scroll"] = self.scrolls.state();
+        state["selection"] = self.selected_text().into();
+        state
     }
     pub fn switch(&mut self, id: u64) {
         if self.window != Some(id) {
@@ -192,7 +199,9 @@ impl Inspector {
         self.errors[0] = None;
         self.details();
         if let Some(i) = self.rows().iter().position(|(n, _)| n.id == id) {
-            self.tree_scroll.scroll_to_item(i)
+            self.scrolls
+                .item(TREE, &format!("{:?}", self.window))
+                .scroll_to_item(i)
         }
     }
     pub fn details(&self) {
@@ -517,9 +526,7 @@ impl Inspector {
                     self.reconcile(true)
                 }
             }
-            Update::None if stream == "logs" && self.selection.anchor.is_none() => {
-                self.log_scroll.scroll_to_bottom()
-            }
+            Update::None if stream == "logs" => self.stick_logs(),
             _ => {}
         }
     }
@@ -544,7 +551,11 @@ impl Inspector {
             text,
         });
         self.local_seq -= 1;
-        self.log_scroll.scroll_to_bottom();
+        if kind == "input" {
+            self.scrolls.get(LOGS).scroll_to_bottom()
+        } else {
+            self.stick_logs()
+        }
     }
 }
 

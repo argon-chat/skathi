@@ -119,6 +119,7 @@ impl Inspector {
         let mut nav = column()
             .id("app-nav")
             .overflow_y_scroll()
+            .track_scroll(&self.scrolls.get("app-nav"))
             .w(px(196.))
             .h_full()
             .bg(t.bar)
@@ -168,11 +169,7 @@ impl Inspector {
                 .child(*label),
             )
         }
-        let mut content = div()
-            .id(("section", section))
-            .flex_1()
-            .min_h_0()
-            .overflow_scroll();
+        let mut content = div();
         let data = |k: &str| self.tools.get(k);
         let mut bar = self
             .toolbar()
@@ -259,7 +256,13 @@ impl Inspector {
                                     Some(edit),
                                     cx,
                                 )
-                                .child(div().w(px(240.)).flex_none().truncate().child(key))
+                                .child(
+                                    div()
+                                        .w(px(240.))
+                                        .flex_none()
+                                        .truncate()
+                                        .child(self.selectable(key)),
+                                )
                                 .child(
                                     div()
                                         .flex_1()
@@ -268,7 +271,7 @@ impl Inspector {
                                         .font_family(t.mono)
                                         .text_size(px(11.))
                                         .text_color(t.muted)
-                                        .child(value),
+                                        .child(self.selectable(value)),
                                 ),
                                 "Double-click to edit · right-click for more",
                             ),
@@ -312,14 +315,12 @@ impl Inspector {
                                         .child(
                                             icon(Icon::Database).size(px(14.)).text_color(t.subtle),
                                         )
-                                        .child(text(&entry["name"])),
+                                        .child(self.selectable(text(&entry["name"])).on_button()),
                                 )
                                 .child(
-                                    div()
-                                        .w(px(96.))
-                                        .flex_none()
-                                        .text_color(t.muted)
-                                        .child(text(&entry["version"])),
+                                    div().w(px(96.)).flex_none().text_color(t.muted).child(
+                                        self.selectable(text(&entry["version"])).on_button(),
+                                    ),
                                 ),
                             )
                         }
@@ -366,14 +367,14 @@ impl Inspector {
                                         .child(
                                             icon(Icon::Layers).size(px(14.)).text_color(t.subtle),
                                         )
-                                        .child(text(&s["name"])),
+                                        .child(self.selectable(text(&s["name"])).on_button()),
                                 )
                                 .child(
                                     div()
                                         .w(px(96.))
                                         .flex_none()
                                         .text_color(t.muted)
-                                        .child(text(&s["count"])),
+                                        .child(self.selectable(text(&s["count"])).on_button()),
                                 )
                                 .child(
                                     div()
@@ -448,7 +449,7 @@ impl Inspector {
                                         .truncate()
                                         .font_family(t.mono)
                                         .text_size(px(11.))
-                                        .child(text(&key["preview"])),
+                                        .child(self.selectable(text(&key["preview"]))),
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(self.object(
@@ -492,14 +493,18 @@ impl Inspector {
                                         .child(
                                             icon(Icon::Window).size(px(14.)).text_color(t.subtle),
                                         )
-                                        .child(div().truncate().child(win.title.clone())),
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .child(self.selectable(win.title.clone())),
+                                        ),
                                 )
                                 .child(
                                     div()
                                         .w(px(120.))
                                         .flex_none()
                                         .text_color(t.muted)
-                                        .child(win.kind.clone()),
+                                        .child(self.selectable(win.kind.clone())),
                                 )
                                 .child(
                                     div()
@@ -507,7 +512,10 @@ impl Inspector {
                                         .flex_none()
                                         .font_family(t.mono)
                                         .text_size(px(11.))
-                                        .child(format!("{} × {}", win.viewport.w, win.viewport.h)),
+                                        .child(self.selectable(format!(
+                                            "{} × {}",
+                                            win.viewport.w, win.viewport.h
+                                        ))),
                                 )
                                 .child(self.tip(
                                     self.icon_button(
@@ -560,7 +568,7 @@ impl Inspector {
                                             .flex_1()
                                             .font_family(t.mono)
                                             .text_size(px(11.))
-                                            .child(name.clone()),
+                                            .child(self.selectable(name.clone())),
                                     )
                                     .child(div().w(px(140.)).flex_none().child(self.labeled(
                                         Icon::Terminal,
@@ -593,7 +601,11 @@ impl Inspector {
                                             .flex_1()
                                             .min_w_0()
                                             .gap_2()
-                                            .child(div().truncate().child(text(&v["name"])))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .child(self.selectable(text(&v["name"]))),
+                                            )
                                             .child(
                                                 div()
                                                     .text_color(t.subtle)
@@ -615,7 +627,7 @@ impl Inspector {
                                             } else {
                                                 t.muted
                                             })
-                                            .child(text(&v["state"])),
+                                            .child(self.selectable(text(&v["state"]))),
                                     )
                                     .child(
                                         div()
@@ -629,11 +641,11 @@ impl Inspector {
                                                     .map(text)
                                                     .collect::<Vec<_>>()
                                                     .join(", ");
-                                                if m.is_empty() {
+                                                self.selectable(if m.is_empty() {
                                                     "—".into()
                                                 } else {
                                                     m
-                                                }
+                                                })
                                             }),
                                     ),
                             )
@@ -656,7 +668,7 @@ impl Inspector {
                             .gap_3()
                             .border_b_1()
                             .border_color(t.border.opacity(0.6))
-                            .child(div().w(px(220.)).flex_none().child(text(&s["name"])))
+                            .child(div().w(px(220.)).flex_none().child(self.selectable(text(&s["name"]))))
                             .child(div().flex_1().child(self.badge(
                                 state.clone(),
                                 match state.as_str() {
@@ -717,15 +729,20 @@ impl Inspector {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .child(text(&h["reason"])),
+                                        .child(self.selectable(text(&h["reason"]))),
                                 )
-                                .child(div().w(px(120.)).flex_none().child(text(&h["level"])))
+                                .child(
+                                    div()
+                                        .w(px(120.))
+                                        .flex_none()
+                                        .child(self.selectable(text(&h["level"]))),
+                                )
                                 .child(
                                     div()
                                         .w(px(120.))
                                         .flex_none()
                                         .text_color(t.muted)
-                                        .child(text(&h["owner"])),
+                                        .child(self.selectable(text(&h["owner"]))),
                                 )
                                 .child(
                                     div()
@@ -733,7 +750,9 @@ impl Inspector {
                                         .flex_none()
                                         .font_family(t.mono)
                                         .text_size(px(11.))
-                                        .child(format!("{} ms", text(&h["heldMs"]))),
+                                        .child(
+                                            self.selectable(format!("{} ms", text(&h["heldMs"]))),
+                                        ),
                                 ),
                         )
                     }
@@ -788,7 +807,7 @@ impl Inspector {
                                     .child(
                                         div()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child(text(&d["what"])),
+                                            .child(self.selectable(text(&d["what"]))),
                                     ),
                             );
                         for (k, v) in d.as_object().into_iter().flatten() {
@@ -803,15 +822,11 @@ impl Inspector {
                                             .w(px(120.))
                                             .flex_none()
                                             .text_color(t.muted)
-                                            .child(k.clone()),
+                                            .child(self.selectable(k.clone())),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(flat(v).unwrap_or_else(|| "—".into())),
-                                    ),
+                                    .child(div().flex_1().min_w_0().truncate().child(
+                                        self.selectable(flat(v).unwrap_or_else(|| "—".into())),
+                                    )),
                             )
                         }
                         content = content.child(card.child(actions));
@@ -941,7 +956,7 @@ impl Inspector {
                                     .truncate()
                                     .font_family(t.mono)
                                     .text_size(px(11.))
-                                    .child(text(&v["value"])),
+                                    .child(self.selectable(text(&v["value"])).on_button()),
                             ),
                         )
                     }
@@ -1057,9 +1072,24 @@ impl Inspector {
                 "Refresh",
             ))
         }
+        let tools = &self.tools;
+        let (area, item) = match section {
+            2 if !tools.store.is_empty() => (
+                "app-records",
+                json!([tools.database, tools.store]).to_string(),
+            ),
+            2 if !tools.database.is_empty() => ("app-stores", tools.database.clone()),
+            9 => ("app-Effects", text(&data("node")["id"])),
+            _ => ("", String::new()),
+        };
+        let area = if area.is_empty() {
+            format!("app-{}", SECTIONS[section])
+        } else {
+            area.to_owned()
+        };
         let body = match empty {
             Some((glyph, title, message)) => self.empty(glyph, title, message),
-            None => fill().child(content),
+            None => fill().child(self.scroll_item(area, &item, content)),
         };
         row()
             .flex_1()
@@ -1116,11 +1146,11 @@ impl Inspector {
     fn shader_field(&self, b: &Value, field: &Value, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let req = |op: &str| json!({"cmd":"shaders","op":op,"binding":b["binding"],"field":field["name"]});
-        let mut line = row()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .child(div().w(px(152.)).child(text(&field["name"])));
+        let mut line = row().px_3().py_1().gap_2().child(
+            div()
+                .w(px(152.))
+                .child(self.selectable(text(&field["name"]))),
+        );
         let v = &field["value"];
         let range = &field["range"];
         if field["color"] == true {
