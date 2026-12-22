@@ -2763,6 +2763,7 @@ impl Tree {
                         }
                         let layout =
                             newly_attached || old.is_none_or(|old| !same_geometry(&old, &states));
+                        crate::anchor::note_computed(id, &states.extras);
                         if let Some(n) = self.node_mut(id) {
                             if layout {
                                 n.layout_style_rev = computed_rev;
@@ -3025,6 +3026,21 @@ pub fn animation_overlay(
     now: std::time::Instant,
 ) -> Option<gpui::StyleRefinement> {
     ANIMATOR.with(|a| a.borrow().overlay(id, base, now))
+}
+
+/// Moves a length that reads an anchor to its new value, through its transition; true when one
+/// runs.
+pub(crate) fn transition_length(
+    id: u32,
+    cs: &sk_css::ComputedStates,
+    field: sk_css::anchor::Field,
+    lengths: (f32, f32),
+    now: std::time::Instant,
+) -> bool {
+    ANIMATOR.with(|a| {
+        a.borrow_mut()
+            .anchor_length(id, cs, &field.transition(), lengths, now)
+    })
 }
 
 pub(crate) fn animated_outline(

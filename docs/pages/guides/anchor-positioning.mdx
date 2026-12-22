@@ -1,0 +1,72 @@
+---
+title: Menus and tooltips with CSS anchors
+label: Anchor positioning
+description: Place a menu, a tooltip or a highlight against another element with CSS alone, and keep it there while the page scrolls and resizes.
+section: Guides
+group: Windows
+order: 5
+---
+
+import Sample from "../../src/components/Sample.astro";
+
+CSS anchor positioning places an out-of-flow box against another element, its anchor. The box follows the anchor through scrolling, resizing and layout changes in the same frame, with no script and no `getBoundingClientRect()`. It works for boxes inside the window. A menu that must reach past the window's edge needs its own window: use [`SkContextMenu`](/elements/sk-context-menu/).
+
+It takes three steps: name the anchor with [`anchor-name`](/css/anchor-name/), take the box out of the flow with `position: absolute` or `fixed`, and point it at the name with [`position-anchor`](/css/position-anchor/).
+
+## A menu under its button
+
+<Sample src="anchor-positioning/SortMenu" focus="css" />
+
+- [`position-area`](/css/position-area/) cuts the window into nine cells around the button. `bottom span-right` is the row under it, from its left edge to the window's right edge, and the menu sits at the edge nearest the button.
+- [`anchor-size(width)`](/css/function-anchor-size/) makes the menu at least as wide as the button.
+- `max-height: 100%` is the height of the area, so a long menu scrolls instead of leaving the window.
+- `position: fixed` takes the menu out of every scroll container and clip around the button.
+- [`anchor-scope`](/css/anchor-scope/) keeps the name inside the component. Without it, two of these menus on a page would both use the last button.
+
+## One tooltip for a toolbar
+
+A name can move. Here the hovered button takes it, and one tooltip serves every button:
+
+<Sample src="anchor-positioning/ToolbarTooltip" focus="css" />
+
+`position-area: bottom` centers the tooltip under its button. Near the window's edge it slides along until it fits.
+
+A `::before` or `::after` needs no name: the element it belongs to is its anchor.
+
+```css
+.badge-host::after {
+  content: "3";
+  position: absolute;
+  position-area: top right;
+}
+```
+
+## Line up single edges
+
+Use [`anchor()`](/css/function-anchor/) in `top`, `right`, `bottom`, `left` and `inset` to line up one edge at a time, alone or in `calc()`. This underline slides between tabs, because a transition also runs when the anchor changes:
+
+```css
+.tab[aria-selected="true"] {
+  anchor-name: --selected;
+}
+.underline {
+  position: absolute;
+  top: anchor(--selected bottom);
+  left: anchor(--selected left);
+  width: anchor-size(--selected width);
+  height: 2px;
+  transition:
+    left 160ms ease,
+    width 160ms ease;
+}
+```
+
+The second argument is a fallback for when there is no anchor: `left: anchor(--selected left, 0px)`.
+
+## Which element an anchor name finds
+
+- An anchor in the flow can be anywhere in the document. One that is `absolute` or `fixed`, or inside such an element, must come before the box.
+- The anchor cannot be the box's own containing block, the nearest ancestor with a `position` for an `absolute` box. Remove `position: relative` from the button, or use `position: fixed`.
+- When several elements have the name, the box takes its nearest ancestor with it, or else the last one in the document.
+- An element with `display: none` is no anchor. The box is then placed by its other properties.
+- Only the default anchor, the one in `position-anchor`, carries the box along when it scrolls. A box that reads another element by name in `anchor()` stays where that element was when the box appeared.

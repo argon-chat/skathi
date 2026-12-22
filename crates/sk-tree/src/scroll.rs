@@ -25,6 +25,9 @@ use crate::render;
 use crate::tree;
 
 pub(crate) fn scroll_parent(t: &tree::Tree, id: u32) -> u32 {
+    if let Some(block) = crate::anchor::block_for_scroll(id) {
+        return block;
+    }
     if t.node(id)
         .and_then(|n| n.computed.as_ref())
         .is_some_and(|c| c.extras.fixed == Some(true))
@@ -377,7 +380,8 @@ fn shift_with(id: u32, planned: &[(u32, Point<Pixels>)]) -> (f32, f32) {
     let moved = |node| scrolled_since_build(node, planned);
     let (dx, dy) = moved(id);
     let (sx, sy) = crate::sticky::unpainted(id, moved);
-    (dx + sx, dy + sy)
+    let (ax, ay) = crate::anchor::unpainted(id, moved);
+    (dx + sx + ax, dy + sy + ay)
 }
 
 fn scrolled_since_build(id: u32, planned: &[(u32, Point<Pixels>)]) -> (f32, f32) {

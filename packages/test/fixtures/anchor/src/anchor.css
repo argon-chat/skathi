@@ -1,0 +1,48 @@
+* {
+  box-sizing: border-box;
+}
+
+#tip::after {
+  content: "";
+  position: absolute;
+  position-area: top;
+  width: 30px;
+  height: 20px;
+  background: rgb(255 0 0);
+}
+
+#still::after {
+  content: "";
+  position: fixed;
+  position-anchor: --far;
+  position-area: top;
+  width: 30px;
+  height: 20px;
+  background: rgb(255 0 0);
+}
+
+#glide {
+  animation: glide 600ms linear infinite alternate;
+}
+
+@keyframes glide {
+  to {
+    transform: translateX(300px);
+  }
+}
+
+#button:hover {
+  anchor-name: --hovered;
+}
+
+#mark {
+  position: absolute;
+  top: anchor(bottom);
+  left: anchor(left);
+  width: anchor-size(width);
+  height: 4px;
+  position-anchor: --one;
+  transition:
+    left 400ms linear,
+    width 400ms linear;
+}

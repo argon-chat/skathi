@@ -8,6 +8,7 @@
 
 #[cfg(not(all(feature = "lottie", feature = "video")))]
 mod absent;
+mod anchor;
 mod aria;
 mod bgimage;
 mod cache;

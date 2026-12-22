@@ -346,6 +346,7 @@ impl gpui::Element for BoundsProbe {
         // prepainted.
         let ancestors = window.element_transform();
         record_bounds(self.id, bounds, ancestors, window);
+        crate::anchor::note_clip(self.id, window);
         if let Some(size) = window.vn_unrounded_layout_size(*layout) {
             let size = (f32::from(size.width), f32::from(size.height));
             let lanes = window.grid_lane_tracks(*layout);
@@ -447,6 +448,7 @@ pub(crate) fn gc_node_state() {
     crate::cull::gc(&live);
     crate::scroll::gc(&live);
     crate::sticky::gc(&live);
+    crate::anchor::gc(&live);
     img_src::gc(live);
     crate::lottie::gc(live);
     crate::video::gc(live);
@@ -1994,6 +1996,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
     }
     reset_bounds(win);
     crate::sticky::begin_frame(win);
+    crate::anchor::begin_frame(win);
     crate::iframe::drawing(win);
     crate::layer::drawing(win);
     windows::of(win, |w| {
@@ -2254,6 +2257,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
     windows::set_painted_root(win, id);
     reset_bounds(win);
     crate::sticky::begin_frame(win);
+    crate::anchor::begin_frame(win);
     crate::iframe::drawing(win);
     crate::layer::drawing(win);
     crate::aria::reset_frame();
@@ -2452,6 +2456,17 @@ fn build_node<V: 'static>(
     let sticky = (extras.sticky == Some(true) && id != root)
         .then(|| crate::sticky::spec(t, node, root))
         .flatten();
+    let anchored = node
+        .computed
+        .as_ref()
+        .filter(|cs| cs.extras.anchor.is_some() && id != root)
+        .and_then(|cs| {
+            let of = crate::anchor::Positioned {
+                node: id,
+                pseudo: crate::anchor::Pseudo::None,
+            };
+            crate::anchor::spec(t, of, &cs.base, &extras, win)
+        });
     let split = Cell::new(false);
     if node.kind == Kind::Element && synthetic_inline_item(t, node) {
         crate::vertical_align::note_line_item(t, id, node, window);
@@ -2494,6 +2509,7 @@ fn build_node<V: 'static>(
         // and the hit test follows the paint (`Stacking`).
         Kind::Element if t.name(node.tag) == "img" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
@@ -2505,6 +2521,7 @@ fn build_node<V: 'static>(
         #[cfg(feature = "lottie")]
         Kind::Element if t.name(node.tag) == "lottie" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
@@ -2516,6 +2533,7 @@ fn build_node<V: 'static>(
         #[cfg(feature = "video")]
         Kind::Element if t.name(node.tag) == "video" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
@@ -2527,6 +2545,7 @@ fn build_node<V: 'static>(
         #[cfg(not(all(feature = "lottie", feature = "video")))]
         Kind::Element if crate::absent::is_absent(t.name(node.tag)) => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
@@ -2537,6 +2556,7 @@ fn build_node<V: 'static>(
         ),
         Kind::Element if t.name(node.tag) == "iframe" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
@@ -2548,6 +2568,7 @@ fn build_node<V: 'static>(
         #[cfg(feature = "lottie")]
         Kind::Element if t.name(node.tag) == "sk-sticker" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
@@ -2558,6 +2579,7 @@ fn build_node<V: 'static>(
         ),
         Kind::Element if t.name(node.tag) == "sk-layer" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
@@ -2568,6 +2590,7 @@ fn build_node<V: 'static>(
         ),
         Kind::Element if t.name(node.tag) == "sk-surface" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
@@ -2578,6 +2601,7 @@ fn build_node<V: 'static>(
         ),
         Kind::Element if t.name(node.tag) == "canvas" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
@@ -2590,6 +2614,7 @@ fn build_node<V: 'static>(
         // its children must not also become taffy nodes (see crate::svg).
         Kind::Element if t.name(node.tag) == "svg" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
@@ -2600,6 +2625,7 @@ fn build_node<V: 'static>(
         ),
         Kind::Element => stack_box(
             own,
+            anchored,
             &split,
             id == root,
             &stacking,
@@ -3007,7 +3033,14 @@ fn build_node<V: 'static>(
                         }
                         if let Some(pb) = before {
                             crate::fonts::want_for_pseudo(t, id, &pb, cx.text_system());
-                            kids.push(pseudo_element(id, &pb, case, &stacking, own_display));
+                            kids.push(pseudo_element(
+                                id,
+                                crate::anchor::Pseudo::Before,
+                                &pb,
+                                case,
+                                &stacking,
+                                own_display,
+                            ));
                         }
                         if is_file_input {
                             let dark = crate::scheme::declared(t, id, window) == Some(true);
@@ -3179,7 +3212,14 @@ fn build_node<V: 'static>(
                         }
                         if let Some(pb) = after {
                             crate::fonts::want_for_pseudo(t, id, &pb, cx.text_system());
-                            kids.push(pseudo_element(id, &pb, case, &stacking, own_display));
+                            kids.push(pseudo_element(
+                                id,
+                                crate::anchor::Pseudo::After,
+                                &pb,
+                                case,
+                                &stacking,
+                                own_display,
+                            ));
                         }
                         // The overlay scrollbar and its wheel routing. Last child: its hitboxes sit above
                         // the content's and its capture-phase wheel listener registers after the
@@ -3842,6 +3882,7 @@ fn advise_drop_shadow_shape(id: u32, at: impl FnOnce() -> String) {
 /// a leaf.
 fn pseudo_element(
     owner: u32,
+    pseudo: crate::anchor::Pseudo,
     pb: &sk_css::PseudoBox,
     parent_case: Option<sk_css::TextTransform>,
     stacking: &Stacking,
@@ -3866,7 +3907,17 @@ fn pseudo_element(
     if entered.negative {
         note_negative_z();
     }
-    stack(entered.own, &pb.extras, e)
+    let anchored = pb.extras.anchor.as_ref().and_then(|_| {
+        tree::read_tree(|t| {
+            let of = crate::anchor::Positioned {
+                node: owner,
+                pseudo,
+            };
+            let win = windows::window_of_node_in(t, owner);
+            crate::anchor::spec(t, of, &pb.style, &pb.extras, win)
+        })
+    });
+    stack(entered.own, anchored, &pb.extras, e)
 }
 
 /// The marker box an `<li>` gets from the `list-style-type` in force: inherited, so the nearest
@@ -4369,6 +4420,33 @@ fn pointer_mask(node: &crate::tree::Node) -> tree::Listeners {
     }
 }
 
+/// The style of the element in the states it is drawn in, before `zoom` and with no animation.
+pub(crate) fn resting_style(cs: &sk_css::ComputedStates, id: u32) -> gpui::StyleRefinement {
+    let mut style = (*cs.base).clone();
+    refine_rungs(&mut style, cs, id, |key, state| {
+        tree::read_tree(|t| crate::live_state::drawn_focus_holds(t, key, state))
+    });
+    style
+}
+
+/// [`resting_style`] with what animates; `None` when nothing does.
+pub(crate) fn animated_style(
+    cs: &sk_css::ComputedStates,
+    id: u32,
+) -> Option<gpui::StyleRefinement> {
+    use gpui::Refineable as _;
+    let mut style = (*cs.base).clone();
+    style.refine(&tree::animation_overlay(
+        id,
+        &cs.base,
+        crate::containers::layout_time(),
+    )?);
+    refine_rungs(&mut style, cs, id, |key, state| {
+        tree::read_tree(|t| crate::live_state::drawn_focus_holds(t, key, state))
+    });
+    Some(style)
+}
+
 fn apply_computed_style<E>(
     mut e: E,
     cs: &sk_css::ComputedStates,
@@ -4465,6 +4543,16 @@ fn refine_drawn_states(
     if let Some(overlay) = tree::animation_overlay(id, &cs.base, now) {
         style.refine(&overlay);
     }
+    refine_rungs(style, cs, id, focus_holds);
+}
+
+fn refine_rungs(
+    style: &mut gpui::StyleRefinement,
+    cs: &sk_css::ComputedStates,
+    id: u32,
+    focus_holds: impl Fn(u32, sk_css::Interaction) -> bool,
+) {
+    use gpui::Refineable as _;
     if let Some((anchor, rung)) = &cs.group_hover {
         if tree::is_hovered(*anchor as u32) {
             style.refine(&tree::painted_rung(cs, rung));
@@ -4842,7 +4930,15 @@ fn split_in_flow(kids: Vec<AnyElement>, keep: usize, inside: &Stacking) -> Vec<A
         .collect()
 }
 
-fn stack(key: Option<std::rc::Rc<[u128]>>, extras: &sk_css::Extras, el: AnyElement) -> AnyElement {
+fn stack(
+    key: Option<std::rc::Rc<[u128]>>,
+    anchored: Option<crate::anchor::Spec>,
+    extras: &sk_css::Extras,
+    el: AnyElement,
+) -> AnyElement {
+    if let Some(spec) = anchored {
+        return crate::anchor::wrap(spec, key, el);
+    }
     match key {
         Some(key) => gpui::deferred(el)
             .with_stack_key(key)
@@ -4858,6 +4954,7 @@ fn stack(key: Option<std::rc::Rc<[u128]>>, extras: &sk_css::Extras, el: AnyEleme
 
 fn stack_box(
     own: Option<std::rc::Rc<[u128]>>,
+    anchored: Option<crate::anchor::Spec>,
     split: &Cell<bool>,
     is_root: bool,
     inside: &Stacking,
@@ -4865,7 +4962,7 @@ fn stack_box(
     el: AnyElement,
 ) -> AnyElement {
     let own = own.or_else(|| (split.get() && !is_root).then(|| inside.key.clone()));
-    stack(own, extras, el)
+    stack(own, anchored, extras, el)
 }
 
 /// Claims the key event gpui is dispatching for one DOM event: `true` for the first caller. gpui

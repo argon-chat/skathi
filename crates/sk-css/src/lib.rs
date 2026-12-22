@@ -8,6 +8,7 @@
 //! - Selectors the matcher cannot run (`:has()`, unflattened nesting, `:nth-child(.. of S)`) panic
 //!   inside parcel_selectors, so they are probed and rejected at compile time with a diagnostic.
 
+pub mod anchor;
 mod animator;
 mod calc_size;
 pub mod catalog;
@@ -948,6 +949,8 @@ struct RuleEntry {
     normal_extras: Extras,
     important_extras: Extras,
     has_extras: [bool; 2],
+    /// A declaration belongs to anchor positioning.
+    anchors: bool,
     normal_custom: Option<Rc<Decls>>,
     important_custom: Option<Rc<Decls>>,
     normal_dynamic: Option<Rc<Decls>>,
@@ -1025,8 +1028,19 @@ impl RuleEntry {
         [c.normal_extras != empty, c.important_extras != empty]
     }
 
+    fn anchors(c: &mapper::Converted) -> bool {
+        [&c.normal_extras, &c.important_extras]
+            .iter()
+            .any(|x| x.anchor.is_some())
+            || [&c.normal_dynamic, &c.important_dynamic]
+                .into_iter()
+                .flatten()
+                .any(|decls| decls.iter().any(|(name, v)| anchor::declares(name, v)))
+    }
+
     fn set_declarations(&mut self, c: &mapper::Converted) {
         self.has_extras = Self::has_extras(c);
+        self.anchors = Self::anchors(c);
         self.normal = c.normal.clone();
         self.important = c.important.clone();
         self.normal_transitions = c.normal_transitions.clone();
@@ -2717,6 +2731,7 @@ impl Engine {
                         normal_animation_patch: converted.normal_animation_patch.clone(),
                         important_animation_patch: converted.important_animation_patch.clone(),
                         has_extras: RuleEntry::has_extras(&converted),
+                        anchors: RuleEntry::anchors(&converted),
                         normal_extras: converted.normal_extras.clone(),
                         important_extras: converted.important_extras.clone(),
                         normal_custom: converted.normal_custom.clone(),
@@ -3142,7 +3157,9 @@ impl Engine {
                 );
                 let custom = D::CASCADE_STATE
                     && rule.pseudo.is_none()
-                    && (rule.normal_custom.is_some() || rule.important_custom.is_some());
+                    && (rule.normal_custom.is_some()
+                        || rule.important_custom.is_some()
+                        || rule.anchors);
                 if stateful && (generated || custom) {
                     let watchers = if generated {
                         &mut generated_dependencies
@@ -3785,6 +3802,14 @@ impl Engine {
                 }
                 let radius_inherit = extras.radius_inherit;
                 let svg_before = state_rule.then(|| svg_base(&extras));
+                let anchor_before =
+                    (r.anchors && inactive_custom.contains(&index_of(r))).then(|| {
+                        (
+                            extras.anchor.clone(),
+                            extras.align_self,
+                            extras.justify_self,
+                        )
+                    });
                 if r.has_extras[usize::from(important_pass)] {
                     extras.refine(if important_pass {
                         &r.important_extras
@@ -3797,6 +3822,9 @@ impl Engine {
                 }
                 if let Some(before) = svg_before {
                     keep_base_svg_paint(&mut extras, before, diagnostics);
+                }
+                if let Some(before) = anchor_before {
+                    (extras.anchor, extras.align_self, extras.justify_self) = before;
                 }
                 let half = r.half(important_pass);
                 if half.is_empty() {

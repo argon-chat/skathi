@@ -163,7 +163,10 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
         return false;
     }
     let base = &cs.base;
-    if base.position == Some(gpui::Position::Absolute) || cs.extras.may_defer() {
+    if base.position == Some(gpui::Position::Absolute)
+        || cs.extras.may_defer()
+        || crate::anchor::places_pseudo(cs)
+    {
         return true;
     }
     let inset = &base.inset;
@@ -453,6 +456,11 @@ impl windows::WindowState {
                 }
             }
         }
+    }
+
+    /// How many boxes this frame has placed so far.
+    pub(crate) fn placed_count(&self) -> usize {
+        self.bounds.len() + self.runs.len()
     }
 
     pub(crate) fn rect(&self, id: u32) -> Option<Rect> {
