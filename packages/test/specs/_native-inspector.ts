@@ -10,6 +10,14 @@ export interface InspectorState {
   rows: { id: number; label: string; text: string; kind: string; depth: number }[];
   settings: { open: boolean; internal: boolean; awake: boolean; awakeHolds: string[] | null };
   perf: { live: boolean; frames: number; spans: number; view: [number, number] | null };
+  recording: {
+    file: string | null;
+    samples: number;
+    saving: boolean;
+    loading: boolean;
+    failed: boolean | null;
+    notice: string | null;
+  };
   network: number[];
   samples: number;
   errors: (string | null)[];

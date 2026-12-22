@@ -3,6 +3,8 @@
 // Rust toolchain. Every command and option is declared once here; help.ts lays the help out.
 
 import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   Command,
   CommanderError,
@@ -27,7 +29,7 @@ import {
   type Variant,
 } from "./config";
 import { createCommand } from "./create";
-import { dev } from "./dev";
+import { dev, devHost } from "./dev";
 import { helpFormat, section } from "./help";
 import {
   addHost,
@@ -706,6 +708,33 @@ export function cli(run: Run): Command {
     .argument("[args...]")
     .helpOption(false)
     .allowUnknownOption();
+
+  program
+    .command("recording")
+    .summary("Open a saved Performance recording in the inspector")
+    .description("Opens a recording that the inspector's Performance panel saved. No app has to be running.")
+    .argument("<file>")
+    .option("--exe <workload>", "Open it with this dev workload instead of the cached one")
+    .action(async (file, o) => {
+      const path = resolve(file);
+      if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new ConfigError(`no recording at ${path}`);
+      const progress = progressFor(process.stderr, errColor);
+      const exe = await devHost({
+        exe: o.exe,
+        log: (line) => console.error(line),
+        onBytes: (done, total) => progress.bytes(done, total),
+      }).finally(() => progress.end());
+      const child = spawn(exe, ["--devtools", "--recording", path], {
+        stdio: "ignore",
+        windowsHide: true,
+        detached: process.platform !== "win32",
+      });
+      await new Promise<void>((started, failed) => {
+        child.once("spawn", started);
+        child.once("error", failed);
+      });
+      child.unref();
+    });
 
   program.command("isolates").summary("List the running app’s isolates, grants, partition usage and shared pools");
 

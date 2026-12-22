@@ -1,6 +1,6 @@
 ---
 title: Performance and memory
-description: Read live frame and memory counters, record an interaction, inspect a frame's flame chart and track native allocations.
+description: Read live frame and memory counters, record an interaction, save it to a file, inspect a frame's flame chart and track native allocations.
 section: Devtools
 order: 4
 ---
@@ -44,6 +44,18 @@ Read the **Main thread** flame chart from left to right. A wider span took longe
 - **Call tree** shows which calls led to that work. Expand a row and compare **Total time** with **Self time** to follow an expensive child call.
 
 If layout dominates a frame, check how much of the tree changed size. The [performance advisories](/guides/performance-advisories/) in Console can help identify unnecessary renders.
+
+### Save a recording
+
+After **Stop**, **Save recording** writes the recording to a `.json.gz` file. It holds the frames with their spans, the markers and the monitor's readings taken during the recording. **Open recording** shows such a file in any inspector. The app's own recording is kept, and comes back when you close the file.
+
+A file opens without a running app too:
+
+```sh
+sk recording hello-performance.json.gz
+```
+
+Span names can contain function names and file paths from the app. Keep that in mind when you share a file.
 
 ## Memory
 

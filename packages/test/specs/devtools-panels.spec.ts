@@ -1,4 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { launch } from "../src/index";
 import { controls } from "./_native-inspector";
 
@@ -73,6 +76,56 @@ test("Performance records a marker and opens a frame", async () => {
   await ui.wait((s) => !!s.tools.data.frame?.spans.length);
   expect((await ui.key("escape")).tools.data.frame).toBeUndefined();
 }, 40000);
+
+test("a recording is saved, opened beside the live one and opened without an app", async () => {
+  const path = join(inspector.slotDir, "saved.json.gz");
+  await panel("Performance");
+  await tool({ cmd: "trace", op: "recording-start" });
+  await ui.wait((s) => s.tools.data.trace?.recording === true && s.recording.samples > 0);
+  await tool({ cmd: "trace", op: "mark", label: "Saved" });
+  await target.eval('document.querySelector(".mark").classList.toggle("trace-saved");0');
+  await Bun.sleep(250);
+  await tool({ cmd: "trace", op: "recording-stop" });
+  const live = await ui.wait(
+    (s) => s.tools.data.trace?.recording === false && s.perf.frames > 0 && s.perf.spans > 0 && s.recording.samples > 0,
+  );
+  await ui.action("recording", { op: "save", path });
+  expect((await ui.wait((s) => s.recording.failed !== null)).recording.failed).toBe(false);
+
+  const saved = JSON.parse(gunzipSync(readFileSync(path)).toString());
+  expect(saved.frames).toHaveLength(live.perf.frames);
+  const frames: { spanCount: number; marks?: string[] }[] = saved.frames;
+  expect(frames.some((f) => f.marks?.includes("Saved"))).toBe(true);
+  expect(saved.spans).toHaveLength(frames.reduce((n, f) => n + f.spanCount, 0));
+  expect(saved.samples).toHaveLength(live.recording.samples);
+
+  await ui.action("recording", { op: "open", path });
+  const opened = await ui.wait((s) => s.recording.file !== null);
+  expect(opened.perf.frames).toBe(live.perf.frames);
+  expect((await ui.action("recording", { op: "close" })).recording.file).toBeNull();
+  expect((await ui.state()).perf.frames).toBe(live.perf.frames);
+
+  const damaged = join(inspector.slotDir, "damaged.json.gz");
+  writeFileSync(damaged, readFileSync(path).subarray(0, 400));
+  const newer = join(inspector.slotDir, "newer.json.gz");
+  writeFileSync(newer, gzipSync(JSON.stringify({ ...saved, version: saved.version + 1, frames: "changed" })));
+  for (const file of [damaged, newer]) {
+    await ui.action("recording", { op: "open", path: file });
+    const refused = await ui.wait((s) => !s.recording.loading && s.recording.failed === true);
+    expect(refused.recording.file).toBeNull();
+    expect(refused.perf.frames).toBe(live.perf.frames);
+  }
+
+  const viewer = await launch({ app: "devtools", inspector: "standalone", args: ["--recording", path] });
+  try {
+    const alone = await controls(viewer).wait((s) => s.recording.file !== null);
+    expect(alone.panel).toBe("Performance");
+    expect(alone.perf.frames).toBe(live.perf.frames);
+    expect(alone.recording.samples).toBe(live.recording.samples);
+  } finally {
+    await viewer.close();
+  }
+}, 60000);
 
 test("Memory keeps allocation snapshots available independently of region support", async () => {
   await panel("Memory");

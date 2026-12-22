@@ -164,6 +164,51 @@ test.skipIf(!WINDOWS || !process.env.CI)(
 );
 
 test.skipIf(!WINDOWS || !process.env.CI)(
+  "native inspector saved recording images",
+  async () => {
+    const app = await launch({ app: "hello", label: "dt-review-recording" });
+    const inspector = await launch({ app: "devtools", inspector: app });
+    const path = join(inspector.slotDir, "hello-performance.json.gz");
+    try {
+      const ui = controls(inspector);
+      await ui.action("panel", { panel: "Performance" });
+      await ui.action("tool", { request: { cmd: "trace", op: "recording-start" } });
+      await ui.wait((s) => s.tools.data.trace?.recording === true);
+      await app.eval(BUSY);
+      await ui.wait((s) => s.recording.samples > 3);
+      await ui.action("tool", { request: { cmd: "trace", op: "mark", label: "Menu opened" } });
+      await Bun.sleep(400);
+      await ui.action("tool", { request: { cmd: "trace", op: "recording-stop" } });
+      await ui.wait((s) => s.tools.data.trace?.recording === false && s.perf.spans > 0);
+      await ui.action("perf", { op: "timeline" });
+      await ui.action("recording", { op: "save", path });
+      await ui.wait((s) => s.recording.failed === false);
+      await Bun.sleep(150);
+      await inspector.screenshot(join(ARTIFACTS_DIR, "native-inspector", "Performance-saved.png"));
+    } finally {
+      await app.close();
+    }
+    const viewer = await launch({ app: "devtools", inspector: "standalone", args: ["--recording", path] });
+    try {
+      const ui = controls(viewer);
+      await ui.wait((s) => s.recording.file !== null);
+      for (const theme of ["light", "dark"]) {
+        await ui.palette(`${theme} theme`);
+        for (const op of ["timeline", "monitor"]) {
+          await ui.action("perf", { op });
+          await Bun.sleep(300);
+          await viewer.screenshot(join(ARTIFACTS_DIR, "native-inspector", `Recording-${op}-${theme}.png`));
+        }
+      }
+    } finally {
+      await viewer.close();
+      await inspector.close();
+    }
+  },
+  60000,
+);
+
+test.skipIf(!WINDOWS || !process.env.CI)(
   "native inspector components, issues, editing and emulation images",
   async () => {
     const app = await launch({

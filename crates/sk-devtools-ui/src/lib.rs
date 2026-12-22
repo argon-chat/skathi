@@ -10,6 +10,7 @@ mod model;
 mod network;
 mod panels;
 mod performance;
+mod recording;
 mod settings;
 #[cfg(all(test, windows))]
 mod tests;
@@ -81,6 +82,7 @@ const COMMANDS: &[(&str, Action)] = &[
         "Toggle classes",
         Action::Editing(editing::EditOp::Bar(true)),
     ),
+    ("Open recording", Action::Rec(recording::RecOp::Open)),
     ("Pinia stores", Action::Comp(components::CompOp::View(true))),
 ];
 
@@ -119,8 +121,25 @@ impl Default for Hooks {
     }
 }
 
-pub fn run(target: PathBuf, slot: PathBuf, window: Option<u64>, hooks: Hooks) {
-    let (client, events) = Client::connect(target);
+/// What the inspector starts with. Without a `target` it is only a viewer for recordings.
+pub struct Launch {
+    pub target: Option<PathBuf>,
+    pub recording: Option<PathBuf>,
+    pub slot: PathBuf,
+    pub window: Option<u64>,
+    pub hooks: Hooks,
+}
+
+pub fn run(launch: Launch) {
+    let Launch {
+        target,
+        recording,
+        slot,
+        window,
+        hooks,
+    } = launch;
+    let standalone = target.is_none();
+    let (client, events) = target.map_or_else(Client::detached, Client::connect);
     let calls = control::listen(slot.clone())
         .map_err(|e| eprintln!("Cannot start inspector controls: {e}"))
         .ok();
@@ -155,7 +174,18 @@ pub fn run(target: PathBuf, slot: PathBuf, window: Option<u64>, hooks: Hooks) {
             };
             let open = cx.open_window(options, move |w, cx| {
                 (hooks.mark)("windowCreated");
-                let entity = cx.new(|cx| Inspector::new(client, window, slot, hooks, w, cx));
+                let entity = cx.new(|cx| {
+                    let mut v = Inspector::new(client, window, slot, hooks, w, cx);
+                    v.standalone = standalone;
+                    if standalone || recording.is_some() {
+                        v.panel = 3;
+                        v.timeline.live = false;
+                    }
+                    if let Some(path) = recording {
+                        v.rec_op(recording::RecOp::Load(path), cx);
+                    }
+                    v
+                });
                 let view = entity.downgrade();
                 w.spawn(cx, async move |cx| {
                     while let Ok(event) = events.recv().await {
@@ -243,6 +273,8 @@ struct Inspector {
     frames: u64,
     painted: bool,
     window: Option<u64>,
+    /// No app to connect to.
+    standalone: bool,
     offline: Option<String>,
     disabled: bool,
     errors: [Option<String>; 8],
@@ -273,6 +305,7 @@ struct Inspector {
     anchor: (f32, f32),
     editor_focused: bool,
     timeline: timeline::Timeline,
+    recordings: recording::Recordings,
     menu_items: Vec<(String, Action)>,
     memory: memory::MemoryView,
     writes: u32,
@@ -364,6 +397,7 @@ impl Inspector {
             frames: 0,
             painted: false,
             window,
+            standalone: false,
             offline: None,
             disabled: false,
             errors: Default::default(),
@@ -394,6 +428,7 @@ impl Inspector {
             anchor: (8., 72.),
             editor_focused: false,
             timeline: timeline::Timeline::default(),
+            recordings: Default::default(),
             menu_items: vec![],
             memory: memory::MemoryView::default(),
             writes: 0,

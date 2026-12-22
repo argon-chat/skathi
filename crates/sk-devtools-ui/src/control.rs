@@ -1,5 +1,6 @@
 use super::*;
 use crate::performance::PerfOp;
+use crate::recording::RecOp;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::mpsc;
@@ -160,6 +161,19 @@ impl Inspector {
                         w,
                         cx,
                     ),
+                    "recording" => {
+                        let path = || req["path"].as_str().map(PathBuf::from).ok_or("Pass a path");
+                        self.act(
+                            Action::Rec(match req["op"].as_str().unwrap_or_default() {
+                                "save" => RecOp::SaveTo(path()?),
+                                "open" => RecOp::Load(path()?),
+                                "close" => RecOp::Close,
+                                op => return Err(format!("Unknown recording op {op}")),
+                            }),
+                            w,
+                            cx,
+                        )
+                    }
                     "section" => {
                         self.act(Action::Section(index(SECTIONS, &req["section"])?), w, cx)
                     }

@@ -6974,6 +6974,7 @@ name = "sk-devtools-client"
 version = "0.14.2"
 dependencies = [
  "async-channel",
+ "flate2",
  "serde_json",
  "sk-devtools-proto",
  "tokio",

@@ -7,6 +7,7 @@ pub mod indexeddb;
 pub mod issues;
 pub mod memory;
 pub mod network;
+pub mod recording;
 pub mod reply;
 pub mod request;
 pub mod trace;

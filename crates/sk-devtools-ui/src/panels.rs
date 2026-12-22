@@ -601,10 +601,8 @@ impl Inspector {
             })
             .child(self.scroll("styles", &self.style_scroll, content.id("styles")))
     }
-    fn titlebar(&self, _w: &Window, cx: &Context<Self>) -> Div {
-        let t = self.theme;
-        let window = self
-            .model
+    pub fn window_title(&self) -> Option<String> {
+        self.model
             .windows
             .iter()
             .flat_map(|ws| &ws.windows)
@@ -616,7 +614,17 @@ impl Inspector {
                     win.title.clone()
                 }
             })
-            .unwrap_or_else(|| "Connecting…".into());
+    }
+    fn titlebar(&self, _w: &Window, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let window = self.window_title().unwrap_or_else(|| {
+            if self.standalone {
+                "No app"
+            } else {
+                "Connecting…"
+            }
+            .into()
+        });
         let mut bar = row()
             .h(px(36.))
             .gap_2()
@@ -997,6 +1005,11 @@ impl Render for Inspector {
         }
         main = main.child(match self.panel {
             _ if self.settings_open => self.settings_view(cx),
+            _ if self.standalone && self.panel != 3 => self.empty(
+                Icon::Window,
+                "No app is connected",
+                "This inspector shows saved recordings. Press F12 in a running app to inspect it.",
+            ),
             0 => row()
                 .flex_1()
                 .min_h_0()

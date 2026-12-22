@@ -40,6 +40,7 @@ pub enum Action {
     Escape,
     Perf(crate::performance::PerfOp),
     Mem(crate::memory::MemOp),
+    Rec(crate::recording::RecOp),
     RowMenu(Vec<(String, Action)>),
     Settings(bool),
     Setting(Setting),
@@ -501,6 +502,7 @@ impl Inspector {
             }
             Action::Perf(op) => self.perf_op(op),
             Action::Mem(op) => self.mem_op(op),
+            Action::Rec(op) => self.rec_op(op, cx),
             Action::RowMenu(items) => {
                 self.menu_items = items;
                 self.anchor = (self.mouse.0, self.mouse.1 + 4.);
