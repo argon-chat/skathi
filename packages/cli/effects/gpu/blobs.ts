@@ -5,9 +5,10 @@
 import { isRecord, list, sha256 } from "../common/text";
 import { ShaderCompilerError } from "../redslangc";
 import { type Backend, BACKEND } from "./backends";
+import { keptCodegen, runCodegen } from "./codegen";
 import { CAPABILITY_SHADER_MODEL, DEFAULT_SHADER_MODEL, DXIL_SHADER_MODELS } from "./features";
 import { codegenLayout, type NagaCheck } from "./naga";
-import { EMPTY_LAYOUT, PROBE_WGSL, redslangc, type RunResult } from "./reflection";
+import { EMPTY_LAYOUT, PROBE_WGSL, redslangc } from "./reflection";
 import type { BlobPipeline, CompiledShader, SetBlob, SetEntryPoint, SetReflection, ShaderSource } from "./types";
 import { vertexBufferLayout } from "./vertex";
 
@@ -40,10 +41,8 @@ const takesShaderModels = new Map<string, Promise<boolean>>();
 export function takesShaderModel(compiler: string): Promise<boolean> {
   let takes = takesShaderModels.get(compiler);
   if (!takes) {
-    const request = {
-      codegen: { wgsl: PROBE_WGSL, backends: ["dxil"], "shader-model": "6.5", layout: EMPTY_LAYOUT },
-    };
-    takes = redslangc(compiler, request)
+    const probe = { wgsl: PROBE_WGSL, backends: ["dxil"], "shader-model": "6.5", layout: EMPTY_LAYOUT };
+    takes = runCodegen(compiler, probe)
       .then((r) => isRecord(r.codegen) && r.codegen.ok === true)
       .catch(() => false);
     takesShaderModels.set(compiler, takes);
@@ -150,7 +149,22 @@ const sameFacts = (a: Json, b: Json) => {
   return rest(a) === rest(b);
 };
 
+export interface BlobOptions {
+  backends: readonly Backend[];
+  /** See {@link CompileOptions.asked}. */
+  asked: boolean;
+  /** The DXIL shader models to build, of those the set's features allow; all of them by default. */
+  models?: readonly string[];
+  /** `kept` builds nothing and takes only what an earlier run made; `idle` compiles at a low priority. */
+  run?: "kept" | "idle";
+}
+
+/** A `kept` build of something no earlier run made. */
+class NotKept extends Error {}
+
 class BlobBuild {
+  private readonly backends: readonly Backend[];
+  private readonly asked: boolean;
   readonly advisories: string[] = [];
   readonly blobs: CompiledShader["blobs"] = [];
   readonly listed: SetBlob[] = [];
@@ -165,9 +179,11 @@ class BlobBuild {
     private readonly compiler: string,
     private readonly s: ShaderSource,
     private readonly reflection: SetReflection,
-    private readonly backends: readonly Backend[],
-    private readonly asked: boolean,
-  ) {}
+    private readonly options: BlobOptions,
+  ) {
+    this.backends = options.backends;
+    this.asked = options.asked;
+  }
 
   private advise(line: string): void {
     this.advisories.push(line);
@@ -176,10 +192,11 @@ class BlobBuild {
   /** The requests that build the blobs: one with every backend, and one more per other DXIL shader model. */
   async requests(checked: NagaCheck): Promise<BlobRequest[]> {
     const dxil = this.backends.includes("dxil");
+    const { models: wanted, run } = this.options;
     const models = !dxil
       ? []
-      : (await takesShaderModel(this.compiler))
-        ? dxilShaderModels(checked)
+      : run === "kept" || (await takesShaderModel(this.compiler))
+        ? dxilShaderModels(checked).filter((m) => !wanted || wanted.includes(m))
         : [DEFAULT_SHADER_MODEL];
     const requests: BlobRequest[] = [];
     const main = this.backends.filter((b) => b !== "dxil" || models.includes(DEFAULT_SHADER_MODEL));
@@ -196,15 +213,19 @@ class BlobBuild {
 
   /** A request's output, or why it has none. */
   async run(codegen: Json, request: BlobRequest): Promise<Json | string> {
-    let result: RunResult;
+    const asked = {
+      ...codegen,
+      backends: request.backends,
+      ...(request.model ? { "shader-model": request.model } : {}),
+    };
+    if (this.options.run === "kept") {
+      const kept = keptCodegen(this.compiler, asked);
+      if (!kept) throw new NotKept();
+      return kept;
+    }
+    let result: Awaited<ReturnType<typeof runCodegen>>;
     try {
-      result = await redslangc(this.compiler, {
-        codegen: {
-          ...codegen,
-          backends: request.backends,
-          ...(request.model ? { "shader-model": request.model } : {}),
-        },
-      });
+      result = await runCodegen(this.compiler, asked, this.options.run === "idle");
     } catch (e) {
       if (!(e instanceof ShaderCompilerError)) throw e;
       return e.message;
@@ -407,8 +428,8 @@ class BlobBuild {
 }
 
 /**
- * Builds a blob per entry point for each of `backends` and lists them in the reflection. DXIL comes at each of
- * `DXIL_SHADER_MODELS` the set's features allow.
+ * Builds a blob per entry point for each of the backends and lists them in the reflection. DXIL comes at each of
+ * `DXIL_SHADER_MODELS` the set's features allow. Null when a `kept` build misses one.
  */
 export async function buildBlobs(
   compiler: string,
@@ -416,13 +437,12 @@ export async function buildBlobs(
   wgsl: string,
   reflection: SetReflection,
   checked: NagaCheck,
-  backends: readonly Backend[],
   vertexBuffers: Map<string, string[]>,
-  asked: boolean,
-): Promise<{ blobs: CompiledShader["blobs"]; advisories: string[] }> {
-  const build = new BlobBuild(compiler, s, reflection, backends, asked);
+  options: BlobOptions,
+): Promise<{ blobs: CompiledShader["blobs"]; advisories: string[] } | null> {
+  const build = new BlobBuild(compiler, s, reflection, options);
   const none = () => ({ blobs: [], advisories: build.advisories });
-  const vertex = vertexOptions(reflection, backends, vertexBuffers);
+  const vertex = vertexOptions(reflection, options.backends, vertexBuffers);
   const codegen = {
     wgsl,
     layout: codegenLayout(reflection),
@@ -432,7 +452,13 @@ export async function buildBlobs(
   };
   const requests = await build.requests(checked);
   if (!requests.length) return none();
-  const ran = await Promise.all(requests.map((r) => build.run(codegen, r)));
+  let ran: Array<Json | string>;
+  try {
+    ran = await Promise.all(requests.map((r) => build.run(codegen, r)));
+  } catch (e) {
+    if (e instanceof NotKept) return null;
+    throw e;
+  }
   const accepted = build.accept(requests, ran);
   if (typeof accepted === "string") {
     build.advisories.push(`${s.sourceName} has no precompiled blobs and runs from its WGSL: ${accepted}`);

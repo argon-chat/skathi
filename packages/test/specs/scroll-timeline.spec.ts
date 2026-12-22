@@ -259,6 +259,38 @@ test(
 );
 
 test(
+  "a subject that follows a scrolled anchor keeps its range",
+  async () => {
+    // #subject is at 170 of the 1000 in #pane, and #anchor scrolls in a box of its own there.
+    const got: number[] = await run(`const pane = document.createElement("div");
+      const add = (to, id, style) => {
+        const box = document.createElement("div");
+        box.id = id; box.style.cssText = style; to.append(box);
+        return box;
+      };
+      pane.id = "pane";
+      pane.style.cssText = "left: 440px; top: 400px; width: 200px; height: 200px; overflow-y: scroll; scrollbar-width: none";
+      add(pane, "gap", "height: 100px");
+      const list = add(pane, "list", "height: 100px; overflow-y: scroll; scrollbar-width: none");
+      add(list, "before", "height: 50px");
+      add(list, "anchor", "height: 20px; anchor-name: --a");
+      add(list, "after", "height: 230px");
+      add(pane, "rest", "height: 800px");
+      const tip = add(pane, "tip", "position: absolute; position-anchor: --a; top: anchor(bottom); left: 0; width: 50px");
+      add(tip, "subject", "height: 40px; animation: fade linear both; animation-timeline: view()");
+      $("#root").append(pane);
+      await frame(); await frame();
+      const y = () => tip.getBoundingClientRect().y - pane.getBoundingClientRect().y, out = [];
+      for (const top of [0, 30, 10]) out.push(...await after(() => { list.scrollTop = top }, () => [y(), opacity("#subject")]));
+      out.push(...await after(() => { pane.scrollTop = 90 }, () => [y(), opacity("#subject")]));
+      pane.remove();
+      return out;`);
+    [170, 0.125, 140, 0.125, 160, 0.125, 70, 0.5].forEach((want, i) => expect(got[i]).toBeCloseTo(want, 1));
+  },
+  T,
+);
+
+test(
   "events follow the scroll across the range, and there is no effect outside it",
   async () => {
     const got: [string[], number[]] = await run(`animationLog.length = 0; const seen = [];
@@ -374,6 +406,40 @@ describe("boxes that come and go", () => {
       expect(await rests()).toBe(true);
       await run(`$('#card3').style.animationName = '';`);
       await app.expectNoErrors();
+    },
+    T,
+  );
+
+  const FADE_IN = "from { height: 0; opacity: 0 }";
+  const GROW = "from { height: 50px }";
+  test.each([
+    [
+      "view()",
+      12,
+      `@keyframes fold { ${FADE_IN} } #folder > div { height: 80px; animation: fold linear both; \
+      animation-timeline: view(); animation-range: entry }`,
+    ],
+    [
+      "scroll()",
+      1,
+      `@keyframes fold { ${GROW} } #folder > div { height: 600px; animation: fold linear both; \
+      animation-timeline: scroll() }`,
+    ],
+  ])(
+    "an animation on %s that leaves nothing to scroll comes to rest",
+    async (_, count, css) => {
+      await run(`const sheet = document.createElement("style"), port = document.createElement("div");
+        globalThis.folding = sheet; port.id = "folder";
+        port.style.cssText = "left: 820px; top: 20px; width: 60px; height: 300px; overflow-y: scroll";
+        sheet.textContent = ${JSON.stringify(css)};
+        document.head.append(sheet);
+        for (let i = 0; i < ${count}; i++) port.append(document.createElement("div"));
+        $("#root").append(port); await frame();`);
+      try {
+        expect(await rests()).toBe(true);
+      } finally {
+        await run(`$("#folder").remove(); folding.remove()`);
+      }
     },
     T,
   );

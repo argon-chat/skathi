@@ -728,10 +728,13 @@ let npmShadersNow: Inputs | null = null;
 let compilerMissing = false;
 /** The files written for each shader and each worker or worklet, which the running app loads by path. */
 const loadedFiles = new Map<string, string[]>();
+const DEV_BLOBS = shaderBackends([]);
 const DEV_SHADERS = shaderImports({
   appRoot: SK_CONFIG_DIR,
   outDir: join(DIST, SHADERS_DIR),
-  ...shaderBackends([]),
+  ...DEV_BLOBS,
+  // DXC takes seconds over what Direct3D 12 runs, and the host has it do so at every start without blobs.
+  background: WATCH && process.platform === "win32" && !DEV_BLOBS.asked ? ["dxil"] : [],
   advisory: devAdvise,
   depends: (abs: string) => {
     noteInlined(abs);

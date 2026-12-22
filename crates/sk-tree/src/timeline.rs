@@ -21,8 +21,9 @@ use sk_css::{Attachment, Moved, ScrollKey};
 use crate::tree::{self, Tree};
 use crate::{render, scroll, sticky, windows};
 
-/// Frames in a row that may each move the next one's ranges before the page is left as it is: its
-/// layout then depends on what the animation does to it.
+/// Frames in a row that may each move a timeline's range for the next one. A layout that depends on
+/// what the animation does to it then keeps the range it was drawn with, until the page changes or
+/// the box scrolls.
 const MAX_CHASE: u32 = 8;
 
 /// The boxes a timeline is made of.
@@ -38,6 +39,16 @@ struct Binding {
     key: ScrollKey,
     source: Option<Source>,
     geometry: Option<TimelineGeometry>,
+    /// Where the scroller was at the last sample.
+    position: Option<f64>,
+    /// Frames in a row that left the range elsewhere than they drew it, [`MAX_CHASE`] to hold it.
+    chased: u32,
+}
+
+impl Binding {
+    fn release(&mut self) {
+        self.chased = self.chased.min(MAX_CHASE - 1);
+    }
 }
 
 #[derive(Default)]
@@ -51,7 +62,6 @@ thread_local! {
     static BINDINGS: RefCell<Bindings> = RefCell::default();
     /// [`render::layout_count`] when the boxes were last measured.
     static MEASURED_AT: Cell<u64> = const { Cell::new(u64::MAX) };
-    static CHASED: Cell<u32> = const { Cell::new(0) };
     /// Nodes painted differently since the last build or replay.
     static MOVED: RefCell<HashSet<u32>> = RefCell::default();
     /// Nodes laid out differently since the last frame on screen.
@@ -170,17 +180,14 @@ pub(crate) fn scroller_of(timeline: &ScriptTimeline) -> Option<u32> {
 /// A script's timeline where it is now, after the last layout.
 pub(crate) fn read(timeline: &ScriptTimeline) -> Option<TimelineSample> {
     let source = tree::read_tree(|t| source_of(t, timeline))?;
-    position(&source, measure(&source)?)
+    Some(sample_at(position(&source)?, measure(&source)?))
 }
 
-fn position(source: &Source, geometry: TimelineGeometry) -> Option<TimelineSample> {
-    let handle = render::scroll_handle_of(source.scroller)?;
-    let zoom = f64::from(crate::zoom::factor(source.scroller));
-    let at = -along(handle.offset(), source.horizontal) / zoom;
-    Some(TimelineSample {
-        scroll: at.clamp(0.0, geometry.max_scroll),
+fn sample_at(position: f64, geometry: TimelineGeometry) -> TimelineSample {
+    TimelineSample {
+        scroll: position.clamp(0.0, geometry.max_scroll),
         geometry,
-    })
+    }
 }
 
 fn declared(t: &Tree, id: u32, name: &str) -> Option<Declared> {
@@ -266,6 +273,26 @@ fn along(point: gpui::Point<gpui::Pixels>, horizontal: bool) -> f64 {
     f64::from(f32::from(if horizontal { point.x } else { point.y }))
 }
 
+/// How far scrolled anchors have moved the boxes at or above `id` inside `scroller`. Nothing for a
+/// box `scroller` does not scroll: following its anchor is how that one moves with the content.
+fn followed(id: u32, scroller: u32, horizontal: bool) -> f64 {
+    tree::read_tree(|t| {
+        let (mut cur, mut sum) = (id, 0.0);
+        for _ in 0..4096 {
+            if cur == scroller {
+                return sum;
+            }
+            if cur == 0 {
+                break;
+            }
+            let shift = crate::anchor::shift_of(cur);
+            sum += f64::from(if horizontal { shift.0 } else { shift.1 });
+            cur = scroll::scroll_parent(t, cur);
+        }
+        0.0
+    })
+}
+
 fn measure(source: &Source) -> Option<TimelineGeometry> {
     let Source {
         scroller,
@@ -298,6 +325,7 @@ fn measure(source: &Source) -> Option<TimelineGeometry> {
     };
     let scrolled = f64::from(scroll::drawn_at(scroller, horizontal)).clamp(0.0, max);
     let (held, mut travels) = sticky::travels(subject, scroller, horizontal, scrolled);
+    let held = held + followed(subject, scroller, horizontal);
     for travel in &mut travels {
         travel.from /= zoom;
         travel.length /= zoom;
@@ -367,17 +395,20 @@ fn bind(bindings: &mut Bindings) {
                         .as_ref()
                         .and_then(|timeline| source_of(t, timeline)),
                 };
-                let geometry = known
+                let known = known
                     .get(&key.node)
                     .into_iter()
                     .flatten()
-                    .find(|b| b.source == source)
-                    .and_then(|b| b.geometry);
-                Binding {
+                    .find(|b| b.source == source);
+                let mut binding = Binding {
                     key,
                     source,
-                    geometry,
-                }
+                    geometry: known.and_then(|b| b.geometry),
+                    position: known.and_then(|b| b.position),
+                    chased: known.map_or(0, |b| b.chased),
+                };
+                binding.release();
+                binding
             })
             .collect()
     });
@@ -385,23 +416,40 @@ fn bind(bindings: &mut Bindings) {
     MEASURED_AT.set(u64::MAX);
 }
 
-/// Measures the timelines of the last layout; `true` when one is not where it was.
-fn measure_all(bindings: &mut Bindings) -> bool {
+/// Measures the timelines of the last layout; `true` when one is not where it was. `last` is
+/// whether the frame draws that layout, so that a move is for the next one.
+fn measure_all(bindings: &mut Bindings, last: bool) -> bool {
     let slack = 1.0 / f64::from(tree::env().scale_factor.max(0.1)) + 1e-3;
     let mut moved = false;
     for binding in &mut bindings.list {
+        if binding.chased == MAX_CHASE {
+            continue;
+        }
         let next = binding.source.as_ref().and_then(measure);
         let same = match (&binding.geometry, &next) {
             (Some(a), Some(b)) => same_place(a, b, slack),
             (None, None) => true,
             _ => false,
         };
-        if !same {
-            binding.geometry = next;
-            moved = true;
+        if same {
+            continue;
         }
+        if last {
+            binding.chased += 1;
+            if binding.chased == MAX_CHASE {
+                continue;
+            }
+        }
+        binding.geometry = next;
+        moved = true;
     }
     moved
+}
+
+fn position(source: &Source) -> Option<f64> {
+    let handle = render::scroll_handle_of(source.scroller)?;
+    let zoom = f64::from(crate::zoom::factor(source.scroller));
+    Some(-along(handle.offset(), source.horizontal) / zoom)
 }
 
 /// Moves every scroll-driven animation to where its scroller is now. `true` when that changes what
@@ -417,13 +465,17 @@ pub(crate) fn sample() -> bool {
         bind(bindings);
         bindings
             .list
-            .iter()
+            .iter_mut()
             .filter_map(|binding| {
+                let at = binding.source.as_ref().and_then(position);
+                if binding.position != at {
+                    binding.position = at;
+                    binding.release();
+                }
                 let sample = binding
-                    .source
-                    .as_ref()
-                    .zip(binding.geometry)
-                    .and_then(|(source, geometry)| position(source, geometry));
+                    .geometry
+                    .zip(at)
+                    .map(|(geometry, at)| sample_at(at, geometry));
                 let moved = tree::sample_scroll(binding.key, sample);
                 (moved != Moved::No).then_some((binding.key.node, moved))
             })
@@ -481,26 +533,20 @@ pub(crate) fn after_layout(last: bool) -> bool {
     }
     let moved = BINDINGS.with_borrow_mut(|bindings| {
         bind(bindings);
-        measure_all(bindings)
+        measure_all(bindings, last)
     });
     MEASURED_AT.set(render::layout_count());
     let again = !last && sample();
-    if tree::anim_events_pending() {
+    if !again && !moved {
+        BINDINGS.with_borrow_mut(|bindings| {
+            let free = bindings.list.iter_mut().filter(|b| b.chased < MAX_CHASE);
+            free.for_each(|b| b.chased = 0);
+        });
+    }
+    if last && moved || tree::anim_events_pending() {
         sk_runtime::frames::wake();
     }
-    if !last {
-        if !again {
-            CHASED.set(0);
-        }
-        return again;
-    }
-    if !moved {
-        CHASED.set(0);
-    } else if CHASED.get() < MAX_CHASE {
-        CHASED.set(CHASED.get() + 1);
-        sk_runtime::frames::wake();
-    }
-    false
+    again
 }
 
 #[cfg(test)]

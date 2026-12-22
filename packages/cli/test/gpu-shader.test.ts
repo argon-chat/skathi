@@ -1,5 +1,14 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCheck, shaderFindings } from "../check";
@@ -20,6 +29,7 @@ import {
   unsignedDxil,
   vertexBufferLayout,
 } from "../effects/gpu-shader";
+import { prune } from "../effects/gpu/codegen";
 import { resolveCompiler, ShaderCompilerError } from "../effects/redslangc";
 import { defineShader } from "../../runtime/src/std/gpu";
 
@@ -338,6 +348,64 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       }
     },
   );
+
+  test.skipIf(!dxilBuilds || !shaderModels)(
+    "background blobs join a set after it is written, and the next run has them at once",
+    async () => {
+      const names = ["LOCALAPPDATA", "XDG_CACHE_HOME"] as const;
+      const before = names.map((n) => process.env[n]);
+      for (const n of names) process.env[n] = join(scratch, "cache");
+      try {
+        const appRoot = join(scratch, "background");
+        const file = write(join(appRoot, "tint.slang"), readFileSync(paired(), "utf8"));
+        const run = async (out: string) => {
+          const outDir = join(appRoot, out);
+          await slangImport({ appRoot, outDir, compiler: compiler!, background: ["dxil"] }, file);
+          return () => JSON.parse(readFileSync(join(outDir, "tint.json"), "utf8")) as SetReflection;
+        };
+        const built = async (set: () => SetReflection) => {
+          expect(set().blobs).toEqual([]);
+          for (let i = 0; i < 300 && !set().blobs.length; i++) await Bun.sleep(50);
+        };
+        const first = await run("first");
+        await built(first);
+        const { blobs } = first();
+        expect(new Set(blobs.map((b) => b.entryPoint))).toEqual(new Set(["v", "full", "shaded", "first", "shadedToo"]));
+        for (const b of blobs) {
+          const code = readFileSync(join(appRoot, "first", b.file));
+          expect(new Bun.CryptoHasher("sha256").update(code).digest("hex")).toBe(b.sha256);
+        }
+        const second = await run("second");
+        expect(second()).toEqual(first());
+
+        // An edit is a new shader: it runs from its WGSL until its own blobs are built.
+        write(file, readFileSync(file, "utf8").replace("i.color * i.uv.x", "i.color * i.uv.y"));
+        const edited = await run("second");
+        await built(edited);
+        expect(edited().blobs.find((b) => b.entryPoint === "full")!.sha256).not.toBe(
+          blobs.find((b) => b.entryPoint === "full")!.sha256,
+        );
+      } finally {
+        for (const [i, n] of names.entries()) {
+          const value = before[i];
+          if (value === undefined) delete process.env[n];
+          else process.env[n] = value;
+        }
+      }
+    },
+    30_000,
+  );
+
+  test("a full cache drops the translations unused for longest", () => {
+    const dir = join(scratch, "full-cache");
+    for (const [i, name] of ["old", "older", "new"].entries()) {
+      const path = write(join(dir, name), "x".repeat(100));
+      const used = new Date(Date.UTC(2020, 0, [2, 1, 3][i]!));
+      utimesSync(path, used, used);
+    }
+    prune(dir, 250);
+    expect(readdirSync(dir).sort()).toEqual(["new", "old"]);
+  });
 
   test("an entry point whose interface sk misreads against what redslangc reports gets no blobs", async () => {
     const c = await compile(join(FIXTURES, "scene.slang"));

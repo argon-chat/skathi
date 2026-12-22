@@ -28,6 +28,7 @@ use lightningcss::values::length::{
 };
 use lightningcss::values::percentage::DimensionPercentage;
 
+use crate::anchor::{AlignTo, SelfAlign};
 use crate::keyframes::{AnimationCollector, AnimationPatch, AnimationSpec};
 use crate::rgb_space::RgbSpace;
 use crate::transition::{Collector, TransitionSpec};
@@ -237,6 +238,10 @@ pub struct Extras {
     pub snap: crate::snap::SnapPatch,
     pub timelines: Option<Rc<crate::timeline::TimelinePatch>>,
     pub haptics: Option<Rc<crate::haptics::Haptics>>,
+    pub anchor: Option<Rc<crate::anchor::AnchorStyle>>,
+    /// `align-self` and `justify-self` as declared, for a box an anchor places.
+    pub align_self: Option<crate::anchor::SelfAlign>,
+    pub justify_self: Option<crate::anchor::SelfAlign>,
     /// `interpolate-size` as declared (`Some(true)` is `allow-keywords`); it inherits, so the
     /// renderer reads it through the ancestors.
     pub interpolate_size: Option<bool>,
@@ -765,7 +770,19 @@ impl Extras {
         }
     }
 
+    pub(crate) fn refine_anchor(&mut self, patch: &Rc<crate::anchor::AnchorStyle>) {
+        match &mut self.anchor {
+            Some(current) => Rc::make_mut(current).refine(patch),
+            None => self.anchor = Some(patch.clone()),
+        }
+    }
+
     pub(crate) fn refine(&mut self, other: &Extras) {
+        if let Some(patch) = &other.anchor {
+            self.refine_anchor(patch);
+        }
+        self.align_self = other.align_self.or(self.align_self);
+        self.justify_self = other.justify_self.or(self.justify_self);
         for (dst, src) in self.lane_templates.iter_mut().zip(&other.lane_templates) {
             if src.is_some() {
                 dst.clone_from(src)
@@ -1447,6 +1464,12 @@ fn channel(
             Channel::Static
         }
         Property::Unparsed(u) => match value_text(p) {
+            Some(v)
+                if !has_substitution(&u.value)
+                    && crate::anchor::takes(u.property_id.name(), &v) =>
+            {
+                Channel::Static
+            }
             Some(v) => Channel::Dynamic(u.property_id.name().to_string(), v),
             None => Channel::Static,
         },
@@ -3469,6 +3492,28 @@ fn lpa_length(v: &LengthPercentageOrAuto) -> Option<Length> {
     }
 }
 
+/// The length in px, percentages being of `basis`.
+pub(crate) fn lp_px(lp: &LengthPercentage, basis: f32) -> Option<f32> {
+    match lp {
+        DimensionPercentage::Dimension(v) => length_value_px(v),
+        DimensionPercentage::Percentage(p) => Some(p.0 * basis),
+        DimensionPercentage::Calc(c) => calc_px(c, &|v| lp_px(v, basis)),
+    }
+}
+
+/// Applies one declaration the caller has as text; false when it is not valid.
+pub(crate) fn apply_text(name: &str, value: &str, r: &mut StyleRefinement, x: &mut Extras) -> bool {
+    let mut refused = Vec::new();
+    match Property::parse_string(PropertyId::from(name), value, ParserOptions::default()) {
+        Ok(Property::Unparsed(u)) => apply_unparsed(&u, r, x, &mut refused) && refused.is_empty(),
+        Ok(p) => {
+            apply_property(&p, r, x, &mut refused);
+            refused.is_empty()
+        }
+        Err(_) => false,
+    }
+}
+
 fn intrinsic_size(basis: gpui::VnSizeBasis) -> Length {
     Length::VnCalcSize(gpui::VnCalcSize {
         basis,
@@ -3541,6 +3586,23 @@ fn gap_definite(v: &lightningcss::properties::align::GapValue) -> Option<Definit
     match v {
         GapValue::LengthPercentage(lp) => lp_definite(lp),
         GapValue::Normal => None,
+    }
+}
+
+fn self_align(
+    v: &SelfPosition,
+    overflow: &Option<lightningcss::properties::align::OverflowPosition>,
+) -> SelfAlign {
+    use lightningcss::properties::align::OverflowPosition;
+    SelfAlign {
+        to: match self_position(v) {
+            gpui::AlignItems::Center => AlignTo::Center,
+            gpui::AlignItems::FlexEnd => AlignTo::End,
+            _ => AlignTo::Start,
+        },
+        safe: overflow
+            .as_ref()
+            .map(|o| matches!(o, OverflowPosition::Safe)),
     }
 }
 
@@ -6217,6 +6279,12 @@ fn apply_with_interpolation(
         AlignSelf(v, _) => {
             use lightningcss::properties::align::AlignSelf as A;
             r.vn_align_self_auto = Some(matches!(v, A::Auto));
+            x.align_self = Some(match v {
+                A::Auto | A::Normal => SelfAlign::plain(AlignTo::Normal),
+                A::Stretch => SelfAlign::plain(AlignTo::Stretch),
+                A::BaselinePosition(_) => SelfAlign::plain(AlignTo::Start),
+                A::SelfPosition { value, overflow } => self_align(value, overflow),
+            });
             r.align_self = Some(match v {
                 A::Auto | A::Normal | A::Stretch => gpui::AlignItems::Stretch,
                 A::BaselinePosition(_) => gpui::AlignItems::Baseline,
@@ -7195,8 +7263,16 @@ fn apply_with_interpolation(
             }
         }
         JustifySelf(v) => {
-            r.vn_justify_self_auto = Some(matches!(v, J::Auto));
             use lightningcss::properties::align::JustifySelf as J;
+            r.vn_justify_self_auto = Some(matches!(v, J::Auto));
+            x.justify_self = Some(match v {
+                J::Auto | J::Normal => SelfAlign::plain(AlignTo::Normal),
+                J::Stretch => SelfAlign::plain(AlignTo::Stretch),
+                J::BaselinePosition(_) => SelfAlign::plain(AlignTo::Start),
+                J::SelfPosition { value, overflow } => self_align(value, overflow),
+                J::Left { overflow } => self_align(&SelfPosition::Start, overflow),
+                J::Right { overflow } => self_align(&SelfPosition::End, overflow),
+            });
             match v {
                 J::Auto | J::Normal | J::Stretch => {
                     r.vn_justify_self = Some(gpui::AlignSelf::Stretch)
@@ -8084,6 +8160,14 @@ fn apply_with_interpolation(
                     }));
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
+                if let Some(property) = crate::anchor::property(&name.0) =>
+            {
+                let value = value_text(p).unwrap_or_default();
+                if let Err(why) = crate::anchor::apply(property, &value, x) {
+                    once(diagnostics, why);
+                }
+            }
+            lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if crate::haptics::property(&name.0) =>
             {
                 match crate::haptics::declaration(&name.0, &value_text(p).unwrap_or_default()) {
@@ -8768,6 +8852,17 @@ fn apply_unparsed(
     }
     if let Some(done) = apply_calc_size(u, r, diagnostics) {
         return done;
+    }
+    if let Some(text) = value_text(&Property::Unparsed(u.clone()))
+        .filter(|text| crate::anchor::takes(u.property_id.name(), text))
+    {
+        return match crate::anchor::apply_value(u.property_id.name(), &text, r, x) {
+            Ok(()) => true,
+            Err(why) => {
+                once(diagnostics, why);
+                true
+            }
+        };
     }
     let reset = initial_inset_sides(u.property_id.name(), &u.value);
     if reset != 0 {
@@ -9476,6 +9571,9 @@ fn overflow_keyword(axis: Option<Overflow>, declared: Option<OverflowKeyword>) -
 /// `top`, `right`, `bottom` and `left` apply to a positioned box only; taffy would offset a
 /// static one by them.
 pub(crate) fn drop_static_insets(r: &mut StyleRefinement, x: &Extras) {
+    if r.position != Some(gpui::Position::Absolute) {
+        crate::anchor::settle(r, x);
+    }
     if x.positioned != Some(true) {
         r.inset = Default::default();
     }

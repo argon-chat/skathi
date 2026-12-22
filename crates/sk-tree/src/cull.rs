@@ -265,6 +265,9 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
     {
         return true;
     }
+    if crate::anchor::places_pseudo(cs) {
+        return true;
+    }
     // A sticky box never leaves its parent, so an ancestor wholly outside the clip hides it too;
     // the box itself is refused in `placeholder`, where its shift can bring it into view.
     if cs.extras.sticky == Some(true) {
@@ -564,6 +567,11 @@ impl windows::WindowState {
                 }
             }
         }
+    }
+
+    /// How many boxes this frame has placed so far.
+    pub(crate) fn placed_count(&self) -> usize {
+        self.bounds.len() + self.runs.len()
     }
 
     pub(crate) fn rect(&self, id: u32) -> Option<Rect> {

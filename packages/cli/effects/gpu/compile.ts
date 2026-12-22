@@ -9,12 +9,12 @@ import { fail, type Problem, problemAt } from "../common/problem";
 import { sha256 } from "../common/text";
 import { ShaderCompilerError } from "../redslangc";
 import { checkFiltering, checkStageLimits, readGroups } from "./bindings";
-import { buildBlobs } from "./blobs";
+import { type BlobOptions, buildBlobs } from "./blobs";
 import type { Compilation } from "./context";
 import { declarations, descriptorOf } from "./descriptor";
 import { problemsOf } from "./diagnostics";
 import { readEntryPoints, setPass } from "./entry-points";
-import { GPU_FEATURES } from "./features";
+import { DXIL_SHADER_MODELS, GPU_FEATURES } from "./features";
 import { layoutEntry, LAYOUT_ENTRY } from "./layout-probe";
 import { libraryModules, shaderModules, sourceHash } from "./library";
 import { Locator } from "./locate";
@@ -206,11 +206,11 @@ export async function compileGpuShader(
   if (c.problems.length) fail(c.problems);
   if (needed.length) reflection.features = needed;
   const descriptor = descriptorOf(reflection);
-  const backends = options.backends ?? [];
-  const built = backends.length
-    ? await buildBlobs(compiler, s, output, reflection, checked, backends, vertexBuffers, options.asked === true)
-    : { blobs: [], advisories: [] };
-  return {
+  const blobs = (target: SetReflection, how: BlobOptions) =>
+    buildBlobs(compiler, s, output, target, checked, vertexBuffers, how);
+  const none = { blobs: [], advisories: [] };
+  const { backends = [], background = [] } = options;
+  const compiled: CompiledShader = {
     file: s.file,
     key: s.key,
     wgsl: output,
@@ -219,7 +219,21 @@ export async function compileGpuShader(
     dts: declarations(s.sourceName, descriptor, groups),
     modules,
     warnings,
-    ...built,
+    ...none,
     ...(unvalidated !== undefined ? { unvalidated } : {}),
   };
+  if (backends.length) {
+    return { ...compiled, ...(await blobs(reflection, { backends, asked: options.asked === true })) };
+  }
+  if (!background.length) return compiled;
+  // What has no blob runs from its WGSL, as under any sk dev, so its advisories are left to sk build.
+  const how = { backends: background, asked: false, models: DXIL_SHADER_MODELS.slice(-1) };
+  const kept = await blobs(reflection, { ...how, run: "kept" });
+  if (kept) return { ...compiled, blobs: kept.blobs };
+  const later = async () => {
+    const target = structuredClone(reflection);
+    const built = await blobs(target, { ...how, run: "idle" });
+    return { ...compiled, reflection: target, blobs: built?.blobs ?? [] };
+  };
+  return { ...compiled, later };
 }

@@ -2777,6 +2777,7 @@ impl Tree {
                         }
                         let layout =
                             newly_attached || old.is_none_or(|old| !same_geometry(&old, &states));
+                        crate::anchor::note_computed(id, &states.extras);
                         if let Some(n) = self.node_mut(id) {
                             if layout {
                                 n.layout_style_rev = computed_rev;
@@ -3039,6 +3040,37 @@ pub fn animation_overlay(
     now: std::time::Instant,
 ) -> Option<gpui::StyleRefinement> {
     ANIMATOR.with(|a| a.borrow().overlay(id, base, now))
+}
+
+/// Whether `id` has a box as far as its own `display` goes: it is not `none`, or a transition still
+/// shows it.
+pub(crate) fn displayed(id: u32, style: &gpui::StyleRefinement) -> bool {
+    style.display != Some(gpui::Display::None)
+        || ANIMATOR.with(|a| {
+            a.borrow()
+                .display_at(id, crate::containers::layout_time())
+                .is_some()
+        })
+}
+
+/// Moves a length that reads an anchor to its new value, through its transition; true when one
+/// runs.
+pub(crate) fn transition_length(
+    id: u32,
+    cs: &sk_css::ComputedStates,
+    field: sk_css::anchor::Field,
+    lengths: (f32, f32),
+    now: std::time::Instant,
+) -> bool {
+    ANIMATOR.with(|a| {
+        a.borrow_mut()
+            .anchor_length(id, cs, &field.transition(), lengths, now)
+    })
+}
+
+/// Whether [`transition_length`] has a transition of `field` running.
+pub(crate) fn length_runs(id: u32, field: sk_css::anchor::Field) -> bool {
+    ANIMATOR.with(|a| a.borrow().transitions(id, &field.transition()))
 }
 
 pub(crate) fn animated_outline(

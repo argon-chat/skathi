@@ -899,23 +899,95 @@ const layout = section("Layout", [
   prop("table-layout", NO, "Sets the algorithm used to size a table's cells, rows and columns.", {
     related: ["border-collapse", "border-spacing"],
   }),
-  prop("anchor-name", NO, "Names an element as an anchor that other positioned elements can be placed against.", {
-    workaround: "Position from script with `getBoundingClientRect()`.",
-    related: ["position-anchor", "function-anchor"],
+  nativeProp("anchor-name", "Names an element as an anchor that other positioned elements can be placed against.", {
+    notes: [
+      "When several elements have the name, a box takes its nearest ancestor with it, or else the last one in the document.",
+    ],
+    limitations: ["A `::before` or `::after` cannot be an anchor."],
+    related: ["position-anchor", "anchor-scope", "position-area", "function-anchor"],
     aliases: ["anchor positioning"],
   }),
-  prop("position-anchor", NO, "Sets the default anchor element of a positioned element.", {
-    workaround: "Position from script with `getBoundingClientRect()`.",
-    related: ["anchor-name", "function-anchor"],
+  nativeProp("anchor-scope", "Keeps anchor names from being seen outside an element, or found outside it.", {
+    notes: ["Set it on the root of a component that is on the page more than once."],
+    related: ["anchor-name", "position-anchor"],
+    aliases: ["anchor positioning"],
+  }),
+  nativeProp("position-anchor", "Sets the default anchor element of a positioned element.", {
+    values: [
+      v("normal", OK, "The implicit anchor when `position-area` is set, or none."),
+      v("auto", OK, "The implicit anchor: for `::before` and `::after`, the element they belong to."),
+      v("match-parent", OK, "The default anchor of the parent."),
+    ],
+    notes: [
+      "The box follows its default anchor through scrolling, in the same frame. An anchor it only names in `anchor()` moves it when the layout changes, not when a scroll container between them scrolls.",
+    ],
+    related: ["anchor-name", "position-area", "position-visibility", "function-anchor"],
+    aliases: ["anchor positioning"],
+  }),
+  nativeProp("position-area", "Places a positioned element in a cell or a span of cells around its default anchor.", {
+    notes: [
+      "The cells are the containing block of the box: `max-height: 100%` is the height of the area, and the insets, `auto` margins and self-alignment work inside it.",
+      "The box sits at the edge nearest the anchor, and centers on it across the other axis. `align-self` and `justify-self` change that.",
+      "A box too large for its area slides towards the inside of the containing block. `safe` and `unsafe` in the self-alignment change that.",
+      "Logical keywords are " + FLOW_RELATIVE.charAt(0).toLowerCase() + FLOW_RELATIVE.slice(1),
+    ],
+    related: ["position-anchor", "anchor-name", "position-try-fallbacks", "align-self", "justify-self"],
+    aliases: ["anchor positioning", "inset-area"],
+  }),
+  nativeProp("position-try-fallbacks", "Lists other positions for a positioned element that does not fit in its own.", {
+    values: [
+      v("flip-block, flip-inline, flip-start", OK, "Mirrors the box over its anchor, or over the diagonal."),
+      v("flip-x, flip-y", OK, "The same as `flip-inline` and `flip-block`."),
+      v("a dashed name", OK, "The position a `@position-try` rule describes, alone or with flips."),
+      v("a position area", OK, "The box in another `position-area`."),
+    ],
+    notes: [
+      "The box takes the first position in which its margin box fits, and keeps it until it no longer fits. Scrolling back and forth around an edge does not make it jump.",
+      "When it fits nowhere, it stays in the position it has and slides inside its containing block.",
+      "The position is chosen in the frame that draws it. `getComputedStyle()` gives the insets and `position-area` in use.",
+    ],
+    related: ["at-position-try", "position-try-order", "position-try", "position-area", "position-visibility"],
+    aliases: ["anchor positioning", "flip-block", "flip-inline", "flip-start"],
+  }),
+  nativeProp("position-try-order", "Sorts the positions a positioned element tries by the room they have.", {
+    notes: ["The element's own position is sorted with the others."],
+    related: ["position-try-fallbacks", "position-try"],
+    aliases: ["anchor positioning"],
+  }),
+  nativeSh("position-try", "Sets `position-try-order` and `position-try-fallbacks` in one declaration.", {
+    related: ["position-try-order", "position-try-fallbacks", "at-position-try"],
+    aliases: ["anchor positioning"],
+  }),
+  nativeProp("position-visibility", "Hides a positioned element whose anchor cannot be seen, or that does not fit.", {
+    values: [
+      v("anchors-visible", OK, "The default: hidden while its default anchor is scrolled or clipped out of view."),
+      v("anchors-valid", OK, "Hidden while it has no default anchor."),
+      v("no-overflow", OK, "Hidden while it fits in none of its positions."),
+      v("always", OK),
+    ],
+    notes: ["A hidden box takes no pointer events, and hides the boxes anchored to it."],
+    related: ["position-anchor", "position-try-fallbacks", "visibility"],
     aliases: ["anchor positioning"],
   }),
   fn(
     "anchor()",
-    NO,
+    OK,
     "Returns a position on an anchor element's edges, for the inset properties of a positioned element.",
     {
-      workaround: "Position from script with `getBoundingClientRect()`.",
-      related: ["anchor-name", "position-anchor", "function-anchor-size"],
+      values: [
+        v("top, right, bottom, left", OK),
+        v("inside, outside", OK, "The anchor's edge on the property's own side, or across from it."),
+        v("start, end, self-start, self-end, center", OK),
+        v("percentages", OK, "From the anchor's start edge to its end edge."),
+      ],
+      notes: [
+        "`anchor(--name bottom)` reads a named anchor, `anchor(bottom)` the one in `position-anchor`.",
+        "The second argument is used when there is no such anchor. Without it the property is `auto`, and a margin is 0.",
+        "Works in `calc()` and the other math functions.",
+        "Transitions of an inset that reads an anchor run when the anchor or its position changes.",
+      ],
+      limitations: ["Not applied in `@keyframes` and `element.animate()`."],
+      related: ["anchor-name", "position-anchor", "position-area", "function-anchor-size"],
       aliases: ["anchor positioning"],
     },
   ),
@@ -3133,6 +3205,15 @@ const atRules = section("At-rules", [
     ],
     related: ["haptic", "haptic-intensity", "haptic-sharpness"],
   }),
+  at("@position-try", OK, "Describes another position for an anchored element, for `position-try-fallbacks`.", {
+    notes: [
+      "Sets insets, margins, sizes, `align-self`, `justify-self`, `position-anchor` and `position-area`. Other properties and `!important` are dropped, with an advisory.",
+      "`var()` reads the variables of the element that uses the rule.",
+      "When several rules have the name, the last one in the strongest layer applies, as with `@keyframes`.",
+    ],
+    related: ["position-try-fallbacks", "position-try-order", "position-area"],
+    aliases: ["anchor positioning"],
+  }),
   at("@keyframes", OK, "Defines the intermediate steps of a CSS animation.", {
     aliases: ["-webkit-keyframes"],
     related: ["animation", "feature-web-animations"],
@@ -3574,8 +3655,15 @@ const valuesAndUnits = section("Values and units", [
     ],
     related: ["function-calc", "interpolate-size", "width", "height", "flex-basis"],
   }),
-  fn("anchor-size()", NO, "Returns a size of an anchor element, for sizing a positioned element.", {
-    related: ["function-anchor", "anchor-name"],
+  fn("anchor-size()", OK, "Returns a size of an anchor element, for sizing a positioned element.", {
+    notes: [
+      "Works in `width`, `height`, their `min-*` and `max-*`, the insets and the margins of an `absolute` or `fixed` box.",
+      "`anchor-size(--name width)` names the anchor and the size. Without a name it reads the one in `position-anchor`; without a size, the one of the property's own axis.",
+      "The second argument is used when there is no such anchor. Without it the property is `auto`, and a margin is 0.",
+    ],
+    limitations: ["Not applied in `@keyframes` and `element.animate()`."],
+    related: ["function-anchor", "anchor-name", "position-anchor"],
+    aliases: ["anchor positioning"],
   }),
 ]);
 

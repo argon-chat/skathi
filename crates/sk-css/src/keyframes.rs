@@ -267,8 +267,9 @@ impl Keyframes {
         {
             if step.offset <= progress {
                 before = Some(step);
-            } else {
+            } else if after.is_none_or(|a| a.offset == step.offset) {
                 after = Some(step);
+            } else {
                 break;
             }
         }
@@ -596,7 +597,7 @@ impl AnimationDeclarations {
                 | "animation-range"
                 | "animation-range-start"
                 | "animation-range-end"
-        ) && (!self.deferred.is_empty()
+        ) && (!self.deferred.is_empty() && !attachment(name)
             || matches!(p, P::Unparsed(u) if crate::mapper::has_substitution(&u.value)))
         {
             if let Some(value) = crate::mapper::value_text(p) {
@@ -612,15 +613,15 @@ impl AnimationDeclarations {
             let mut parsed = self.clone();
             let (valid, by_element) =
                 crate::mapper::noting_font_units(|| parsed.take_attachment(name, &value));
-            if by_element {
-                self.deferred.push((name.to_owned(), value));
-            } else if valid {
-                *self = parsed;
-            } else {
+            if !valid {
                 crate::mapper::once(
                     diagnostics,
                     format!("invalid '{name}: {value}' — the declaration was dropped"),
                 );
+            } else if by_element || !self.deferred.is_empty() {
+                self.deferred.push((name.to_owned(), value));
+            } else {
+                *self = parsed;
             }
             return true;
         }

@@ -79,6 +79,13 @@ pub enum TransitionProperty {
     /// Excluded from `all`: a custom property is not an animatable property without an `@property`
     /// registration.
     Shading,
+    /// The insets run only for a box an anchor places ([`Animator::anchor_length`]).
+    ///
+    /// [`Animator::anchor_length`]: crate::Animator::anchor_length
+    Top,
+    Right,
+    Bottom,
+    Left,
     All,
     Other(Rc<str>),
 }
@@ -161,6 +168,10 @@ impl TransitionProperty {
         ]
     }
 
+    pub fn is_inset(&self) -> bool {
+        matches!(self, Self::Top | Self::Right | Self::Bottom | Self::Left)
+    }
+
     pub fn is_discrete(&self) -> bool {
         Self::discrete().contains(self)
     }
@@ -225,6 +236,10 @@ impl TransitionProperty {
             Scale => "scale",
             Transform => "transform",
             Shading => "--shading",
+            Top => "top",
+            Right => "right",
+            Bottom => "bottom",
+            Left => "left",
             All => "all",
             Other(name) => name,
         }
@@ -338,6 +353,7 @@ pub fn covered(specs: &[TransitionSpec]) -> Vec<TransitionProperty> {
                 }
             }
             TransitionProperty::Other(_) => {}
+            p if p.is_inset() => {}
             p => {
                 if !out.contains(p) {
                     out.push(p.clone());
@@ -1029,6 +1045,13 @@ fn expand(id: &PropertyId) -> Expansion {
         // lightningcss parses an unknown property id — including a custom property — into
         // `PropertyId::Custom`, whose `name()` keeps the leading dashes.
         "--shading" => one(Shading),
+        "top" | "inset-block-start" => one(Top),
+        "right" | "inset-inline-end" => one(Right),
+        "bottom" | "inset-block-end" => one(Bottom),
+        "left" | "inset-inline-start" => one(Left),
+        "inset" => Expansion::Props(vec![Top, Right, Bottom, Left]),
+        "inset-block" => Expansion::Props(vec![Top, Bottom]),
+        "inset-inline" => Expansion::Props(vec![Left, Right]),
         other => one(Other(Rc::from(other))),
     }
 }
