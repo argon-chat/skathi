@@ -50,6 +50,7 @@ pub fn set_decisions_file(path: Option<std::path::PathBuf>) {
 }
 
 /// Forgets the stored answer for `name` (or every prompting capability when `None`); returns the names forgotten.
+/// An error if they are forgotten in this run only.
 pub fn reset(name: Option<&str>) -> Result<Vec<&'static str>, String> {
     let cap = match name {
         None => None,
@@ -66,11 +67,13 @@ pub fn reset(name: Option<&str>) -> Result<Vec<&'static str>, String> {
             ));
         }
     }
-    Ok(backend()
-        .reset(cap)
-        .into_iter()
-        .map(Capability::web_name)
-        .collect())
+    let forgotten = backend().reset(cap);
+    if let Some(why) = backend().unsaved() {
+        return Err(format!(
+            "the answers are forgotten for this run only: {why}"
+        ));
+    }
+    Ok(forgotten.into_iter().map(Capability::web_name).collect())
 }
 
 pub fn describe_json() -> String {

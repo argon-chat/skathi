@@ -1299,8 +1299,10 @@ fn run(
             reply.map_or_else(err, ok)
         }
         Command::ForceState(a) => {
-            emulation::note_forced(&connection);
             let reply = edit::force(a);
+            if reply.is_ok() {
+                emulation::note_forced(&connection);
+            }
             let _ = host.target(|window, _| window.refresh());
             reply.map_or_else(err, ok)
         }

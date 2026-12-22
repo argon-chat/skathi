@@ -719,6 +719,33 @@ fn a_heap_snapshot_is_only_awaited_from_the_connection_that_was_asked() {
 }
 
 #[test]
+fn an_overlay_switched_twice_before_a_reply_is_off() {
+    shell(|ui| {
+        connected(ui, 1);
+        ui.update(|v, _, _| v.target.features.push("rendering".into()));
+        let paint = |ui: &mut Shell| ui.update(|v, _, _| v.tools.get("rendering")["paint"] == true);
+        let reply = |ui: &mut Shell, request: Value, paint: bool| {
+            let result = Ok(json!({"paint": paint}));
+            ui.update(|v, _, cx| v.event(Event::Reply { request, result }, cx))
+        };
+        let set = |on: bool| json!({"cmd":"rendering","paint":on});
+        ui.act(Action::Overlay("paint"));
+        assert!(paint(ui));
+        // Asked before the switch, or by it: neither knows the second one.
+        reply(ui, json!({"cmd":"rendering"}), false);
+        assert!(paint(ui));
+        ui.act(Action::Overlay("paint"));
+        assert!(!paint(ui));
+        reply(ui, set(true), true);
+        assert!(!paint(ui));
+        reply(ui, set(false), false);
+        assert!(!paint(ui));
+        reply(ui, json!({"cmd":"rendering"}), true);
+        assert!(paint(ui));
+    });
+}
+
+#[test]
 fn important_layer_reversal_and_inline_styles() {
     let rule = |order, layer| {
         json!({"order":order,"selector":"div","specificity":1,"state":"base","layer":layer,
@@ -833,14 +860,15 @@ fn what_destroys_data_is_confirmed_first() {
         })
         .unwrap();
 
-    // Enter works the focused control of the dialog.
+    // Back from the end: Clear, Cancel, and the last checkbox, which Enter unticks.
     cx.run_until_parked();
-    let before = handle
-        .update(&mut cx, |v, w, cx| v.state(w, cx)["confirm"].take())
+    cx.simulate_keystrokes(handle.into(), "shift-tab shift-tab shift-tab enter");
+    handle
+        .update(&mut cx, |v, w, cx| {
+            assert_eq!(v.menu, Some(Menu::Confirm));
+            let request = v.state(w, cx)["confirm"]["request"].take();
+            assert_eq!(request["permissions"], false);
+            assert_eq!(request["caches"], true);
+        })
         .unwrap();
-    cx.simulate_keystrokes(handle.into(), "tab enter");
-    let after = handle
-        .update(&mut cx, |v, w, cx| v.state(w, cx)["confirm"].take())
-        .unwrap();
-    assert_ne!(before, after);
 }

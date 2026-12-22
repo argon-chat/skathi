@@ -331,6 +331,11 @@ impl AppConsent {
         self.shared.lock_store().path().map(|p| p.to_path_buf())
     }
 
+    /// Why the stored answers are not what they are in this run.
+    pub fn unsaved(&self) -> Option<String> {
+        self.shared.lock_store().unsaved()
+    }
+
     pub fn reset(&self, cap: Option<Capability>) -> Vec<Capability> {
         let caps: Vec<Capability> = match cap {
             Some(c) => vec![c],

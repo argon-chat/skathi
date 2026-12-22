@@ -34,8 +34,8 @@ pub(super) struct PresentOverlay {
     overlay: VnPresentOverlay,
     /// The last frame's primitives, ordered by hash; `None` before the first.
     last: Option<Vec<Ink>>,
-    /// The tiles overwritten in place since the last frame.
-    pub(super) written: Vec<AtlasTile>,
+    /// The tiles overwritten in place, each with the frame that first showed its pixels.
+    written: Vec<(AtlasTile, u64)>,
     frame: u64,
 }
 
@@ -104,9 +104,10 @@ impl Window {
                 changed = vn_changed(last, &ink);
             }
             state.last = Some(ink);
-        }
-        if !overlay_only {
-            state.written.clear();
+            state.written.retain(|(tile, _)| {
+                scene.polychrome_sprites.iter().any(|s| s.tile == *tile)
+                    || scene.vn_underlays.iter().any(|u| u.tile == *tile)
+            });
         }
         let quads = (state.overlay.paint)(&VnPresent {
             scene,
@@ -129,15 +130,31 @@ impl Window {
         if before != Some(after) {
             return TileWrite::Placed;
         }
-        if let Some(overlay) = &mut self.vn_present_overlay {
-            overlay.written.push(after);
+        if let Some(state) = &mut self.vn_present_overlay
+            && state.overlay.track_changes
+        {
+            let frame = state.frame + 1;
+            match state.written.iter_mut().find(|(tile, _)| *tile == after) {
+                Some((_, shown)) => *shown = frame,
+                None => state.written.push((after, frame)),
+            }
         }
         TileWrite::InPlace
     }
 }
 
 /// A hash of what each primitive draws, with the device pixels it can touch.
-fn vn_ink(scene: &Scene, effects_run: bool, written: &[AtlasTile], frame: u64, out: &mut Vec<Ink>) {
+fn vn_ink(
+    scene: &Scene,
+    effects_run: bool,
+    written: &[(AtlasTile, u64)],
+    frame: u64,
+    out: &mut Vec<Ink>,
+) {
+    let pixels = |tile: AtlasTile| {
+        let written = written.iter().find(|(other, _)| *other == tile);
+        written.map_or(0, |(_, frame)| *frame)
+    };
     fn hash<T: Copy>(kind: u8, items: &[T], salt: u64) -> u64 {
         // SAFETY: `T` is a `repr(C)` instance of 4-byte fields with no padding, which the renderers
         // upload through the same view.
@@ -200,13 +217,8 @@ fn vn_ink(scene: &Scene, effects_run: bool, written: &[AtlasTile], frame: u64, o
     for sprite in &scene.polychrome_sprites {
         let mut sprite = *sprite;
         sprite.order = 0;
-        let salt = if written.contains(&sprite.tile) {
-            frame
-        } else {
-            0
-        };
         push(
-            hash(7, &[sprite], salt),
+            hash(7, &[sprite], pixels(sprite.tile)),
             sprite.transformation.transform_bounds(sprite.bounds),
             &sprite.content_mask,
         );
@@ -221,7 +233,22 @@ fn vn_ink(scene: &Scene, effects_run: bool, written: &[AtlasTile], frame: u64, o
         if !effects_run {
             quad.time = 0.;
         }
-        push(hash(8, &[quad], 0), quad.bounds, &quad.content_mask);
+        let colors = hash(8, scene.vn_effect_quad_colors(&quad), 0);
+        quad.pad = 0;
+        push(hash(8, &[quad], colors), quad.bounds, &quad.content_mask);
+    }
+    for underlay in &scene.vn_underlays {
+        let mut underlay = *underlay;
+        underlay.order = 0;
+        let mask = ContentMask {
+            bounds: underlay.clip,
+            ..Default::default()
+        };
+        push(
+            hash(11, &[underlay], pixels(underlay.tile)),
+            underlay.bounds,
+            &mask,
+        );
     }
     for path in &scene.paths {
         let (bounds, paint, curves) = path.vn_ink();
@@ -304,6 +331,42 @@ mod tests {
         );
         assert!(vn_changed(&[gone, kept, kept], &[gone, kept, kept]).is_empty());
         assert_eq!(vn_changed(&[kept, kept], &[kept]), vec![kept.1]);
+    }
+
+    #[test]
+    fn pixels_written_in_place_change_one_frame() {
+        let tile = AtlasTile {
+            texture_id: crate::AtlasTextureId {
+                index: 0,
+                kind: crate::AtlasTextureKind::Polychrome,
+            },
+            tile_id: crate::TileId(1),
+            padding: 0,
+            bounds: Bounds::default(),
+        };
+        let mut scene = Scene::default();
+        scene.vn_underlays.push(crate::VnUnderlay {
+            order: 0,
+            sampling: 0,
+            tile,
+            bounds: rect(0., 0., 50., 50.),
+            clip: rect(0., 0., 20., 50.),
+            corner_radii: Default::default(),
+            content: rect(0., 0., 50., 50.),
+            opacity: 1.,
+            flags: 0,
+            key: [0; 2],
+            pad: [0; 2],
+        });
+        let ink = |written: &[(AtlasTile, u64)], frame| {
+            let mut out = Vec::new();
+            vn_ink(&scene, false, written, frame, &mut out);
+            out
+        };
+        let shown = [(tile, 2)];
+        let shape = rect(0., 0., 20., 50.);
+        assert_eq!(vn_changed(&ink(&[], 1), &ink(&shown, 2)), vec![shape]);
+        assert!(vn_changed(&ink(&shown, 2), &ink(&shown, 3)).is_empty());
     }
 
     #[test]

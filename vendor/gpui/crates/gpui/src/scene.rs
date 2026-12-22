@@ -2092,6 +2092,13 @@ impl Scene {
         self.effect_colors.extend_from_slice(colors);
     }
 
+    /// vue-native fork: the colors of [`Self::set_effect_colors`].
+    pub fn vn_effect_quad_colors(&self, quad: &EffectQuad) -> &[[f32; 4]] {
+        let count = ((quad.flags & EFFECT_COLORS_MASK) >> 8) as usize;
+        let start = quad.pad as usize;
+        self.effect_colors.get(start..start + count).unwrap_or(&[])
+    }
+
     fn replay_colors(&mut self, quad: &mut EffectQuad, prev: &Scene) {
         let count = ((quad.flags & EFFECT_COLORS_MASK) >> 8) as usize;
         if count > 0 {

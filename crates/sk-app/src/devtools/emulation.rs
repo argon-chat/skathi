@@ -218,15 +218,18 @@ fn set_dpr(host: &mut super::Host<'_>, dpr: Option<f32>) -> Result<(), String> {
 }
 
 /// Sets the ratio of a window and of the popups that hang from it: whether it took it, `None` for a
-/// window that is gone.
+/// window that is gone. A popup that stays at an overridden ratio counts as its owner staying there.
 fn scale_window(host: &mut super::Host<'_>, id: u64, dpr: Option<f32>) -> Option<bool> {
-    let done = host.window(id, |window, _| window.vn_set_scale_override(dpr));
+    let mut done = host.window(id, |window, _| window.vn_set_scale_override(dpr));
     if done == Some(true) {
         let popups = sk_tree::popup_windows();
         let mut owners = vec![id];
         while let Some(owner) = owners.pop() {
             for (popup, _, _) in popups.iter().filter(|p| p.1 == owner && p.0 != owner) {
-                host.window(*popup, |window, _| window.vn_set_scale_override(dpr));
+                let took = host.window(*popup, |window, _| window.vn_set_scale_override(dpr));
+                if took == Some(false) && dpr.is_none() {
+                    done = Some(false);
+                }
                 owners.push(*popup);
             }
         }

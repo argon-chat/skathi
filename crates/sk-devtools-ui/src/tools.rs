@@ -84,8 +84,8 @@ fn sets_overlays(req: &Value) -> bool {
 }
 
 pub struct Tools {
-    /// The last request that switched overlays: replies to earlier ones are out of date.
-    pub overlays: Value,
+    /// The requests to switch overlays without a reply: until the last, replies are out of date.
+    pub overlays: u32,
     pub net: Network,
     pub detail: Option<u64>,
     pub tab: usize,
@@ -109,7 +109,7 @@ pub struct Tools {
 impl Default for Tools {
     fn default() -> Self {
         Self {
-            overlays: Value::Null,
+            overlays: 0,
             net: Network::default(),
             detail: None,
             tab: 0,
@@ -337,14 +337,14 @@ impl Inspector {
             }
             ("rendering", _) if sets_overlays(&req) => {
                 // A second toggle or a switch of the window may come before the reply.
-                if let Some(Value::Object(shown)) = self.tools.data.get_mut("rendering") {
-                    for (name, ..) in OVERLAYS {
-                        if req[name].is_boolean() {
-                            shown.insert(name.into(), req[name].clone());
-                        }
+                let shown = self.tools.data.entry("rendering".into());
+                let shown = shown.or_insert_with(|| json!({}));
+                for (name, ..) in OVERLAYS {
+                    if req[name].is_boolean() {
+                        shown[name] = req[name].clone();
                     }
                 }
-                self.tools.overlays = req.clone();
+                self.tools.overlays += 1;
             }
             _ => {}
         }
@@ -369,7 +369,10 @@ impl Inspector {
             return true;
         }
         let overlays = cmd == "rendering" && sets_overlays(req);
-        if overlays && *req != self.tools.overlays {
+        if overlays {
+            self.tools.overlays = self.tools.overlays.saturating_sub(1);
+        }
+        if cmd == "rendering" && self.tools.overlays > 0 && result.is_ok() {
             return true;
         }
         let mut data = match result {
