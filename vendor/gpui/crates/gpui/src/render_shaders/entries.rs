@@ -33,6 +33,8 @@ pub(super) const HLSL: &[&str] = &[
     "backdrop_linear_fragment",
     "blur_rect_vertex",
     "blur_rect_fragment",
+    "backdrop_filter_vertex",
+    "backdrop_filter_fragment",
     "vn_layer_vertex",
     "vn_layer_fragment",
     "vn_underlay_vertex",
@@ -69,6 +71,9 @@ pub(super) const METAL: &[&str] = &[
     "blur_rect_vertex",
     "blur_rect_fragment",
     "blur_rect_extended_fragment",
+    "backdrop_filter_vertex",
+    "backdrop_filter_fragment",
+    "backdrop_filter_extended_fragment",
     "vn_layer_vertex",
     "vn_layer_fragment",
     "vn_underlay_vertex",
@@ -112,6 +117,9 @@ pub(super) const WGSL: &[&str] = &[
     "blur_rect_vertex",
     "blur_rect_fragment",
     "blur_rect_extended_fragment",
+    "backdrop_filter_vertex",
+    "backdrop_filter_fragment",
+    "backdrop_filter_extended_fragment",
     "vn_layer_vertex",
     "vn_layer_fragment",
     "vn_underlay_vertex",
@@ -123,6 +131,7 @@ pub(super) const WGSL: &[&str] = &[
     "glow_fragment",
 ];
 
+#[rustfmt::skip]
 pub(super) const METAL_PAIRS: &[(&str, &str)] = &[
     ("quad_vertex", "quad_fragment"),
     ("shadow_vertex", "shadow_fragment"),
@@ -141,6 +150,8 @@ pub(super) const METAL_PAIRS: &[(&str, &str)] = &[
     ("backdrop_pass_vertex", "vn_light_limit_fragment"),
     ("blur_rect_vertex", "blur_rect_fragment"),
     ("blur_rect_vertex", "blur_rect_extended_fragment"),
+    ("backdrop_filter_vertex", "backdrop_filter_fragment"),
+    ("backdrop_filter_vertex", "backdrop_filter_extended_fragment"),
     ("vn_layer_vertex", "vn_layer_fragment"),
     ("vn_underlay_vertex", "vn_underlay_fragment"),
     ("surface_vertex", "surface_fragment"),

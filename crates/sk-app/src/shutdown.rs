@@ -68,6 +68,8 @@ pub fn begin(why: &'static str) {
     if BEGAN.set((Instant::now(), why)).is_err() {
         return;
     }
+    #[cfg(sk_devtools)]
+    crate::devtools::debugger::quitting();
     let hidden = hide_windows();
     if let Ok(mut h) = HIDDEN.lock() {
         *h = hidden;

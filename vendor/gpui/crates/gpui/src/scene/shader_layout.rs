@@ -5,7 +5,7 @@ use crate::{DevicePixels, LinearColorStop};
 
 /// SHA-256 of the renderer's instance records, frame uniforms and binding slots.
 pub const RENDER_SHADER_LAYOUT_HASH: &str =
-    "4d90f6edeae4585470dfcccc256407d9d8134aee48549fadc35ff3bec60dc760";
+    "7a004b78ba74187ab5f728d73ea0341da4bcfcfc9210cfdefcd97b71d3d1c5f5";
 
 const fn check_renderer_record_layout() {
     use std::mem::{align_of, offset_of, size_of};
@@ -200,10 +200,10 @@ const fn check_renderer_record_layout() {
     assert!(offset_of!(PathTile, curves_top_left) == 40);
     assert!(offset_of!(PathTile, curves_bottom_right) == 48);
 
-    assert!(size_of::<BackdropBlurRect>() == 128);
+    assert!(size_of::<BackdropBlurRect>() == 136);
     assert!(align_of::<BackdropBlurRect>() == 4);
     assert!(offset_of!(BackdropBlurRect, order) == 0);
-    assert!(offset_of!(BackdropBlurRect, saturation) == 4);
+    assert!(offset_of!(BackdropBlurRect, filter_start) == 4);
     assert!(offset_of!(BackdropBlurRect, bounds) == 8);
     assert!(offset_of!(BackdropBlurRect, content_mask) == 24);
     assert!(offset_of!(BackdropBlurRect, corner_radii) == 72);
@@ -211,6 +211,8 @@ const fn check_renderer_record_layout() {
     assert!(offset_of!(BackdropBlurRect, opacity) == 92);
     assert!(offset_of!(BackdropBlurRect, tint) == 96);
     assert!(offset_of!(BackdropBlurRect, corner_shapes) == 112);
+    assert!(offset_of!(BackdropBlurRect, filter_before) == 128);
+    assert!(offset_of!(BackdropBlurRect, filter_after) == 132);
 
     assert!(size_of::<EffectQuad>() == 264);
     assert!(align_of::<EffectQuad>() == 4);
@@ -230,7 +232,7 @@ const fn check_renderer_record_layout() {
     assert!(offset_of!(EffectQuad, backdrop_reach) == 256);
     assert!(offset_of!(EffectQuad, pad) == 260);
 
-    assert!(size_of::<VnLayer>() == 240);
+    assert!(size_of::<VnLayer>() == 172);
     assert!(align_of::<VnLayer>() == 4);
     assert!(offset_of!(VnLayer, order) == 0);
     assert!(offset_of!(VnLayer, group) == 4);
@@ -238,14 +240,16 @@ const fn check_renderer_record_layout() {
     assert!(offset_of!(VnLayer, segment_count) == 12);
     assert!(offset_of!(VnLayer, fill_rule) == 16);
     assert!(offset_of!(VnLayer, pad) == 20);
-    assert!(offset_of!(VnLayer, color_matrix) == 32);
-    assert!(offset_of!(VnLayer, bounds) == 112);
-    assert!(offset_of!(VnLayer, content_mask) == 128);
-    assert!(offset_of!(VnLayer, snapshot) == 176);
-    assert!(offset_of!(VnLayer, flags) == 184);
-    assert!(offset_of!(VnLayer, opacity) == 188);
-    assert!(offset_of!(VnLayer, source_rect) == 192);
-    assert!(offset_of!(VnLayer, source_transform) == 208);
+    assert!(offset_of!(VnLayer, filter_start) == 32);
+    assert!(offset_of!(VnLayer, filter_count) == 36);
+    assert!(offset_of!(VnLayer, filter_light) == 40);
+    assert!(offset_of!(VnLayer, bounds) == 44);
+    assert!(offset_of!(VnLayer, content_mask) == 60);
+    assert!(offset_of!(VnLayer, snapshot) == 108);
+    assert!(offset_of!(VnLayer, flags) == 116);
+    assert!(offset_of!(VnLayer, opacity) == 120);
+    assert!(offset_of!(VnLayer, source_rect) == 124);
+    assert!(offset_of!(VnLayer, source_transform) == 140);
 
     assert!(size_of::<VnTextBackground>() == 276);
     assert!(align_of::<VnTextBackground>() == 4);

@@ -167,6 +167,7 @@ fn modules() -> impl Iterator<Item = ShaderModule> {
         ShaderModule::BlurDownsample,
         ShaderModule::BlurUpsample,
         ShaderModule::BlurRect,
+        ShaderModule::BackdropFilter,
         ShaderModule::Underline,
         ShaderModule::PathTile,
         ShaderModule::MonochromeSprite,
@@ -310,6 +311,7 @@ fn packed_sm51_stages_match_the_renderer_interface() -> Result<()> {
     let programs = Programs::for_adapter(false, false);
     let source = Texture(slot::SRV_TEXTURE);
     let clamp = Sampler(slot::SAMPLER_CLAMP);
+    let segments = Structured(slot::SRV_SEGMENTS, size_of::<[f32; 4]>());
     let atlas = [source, Sampler(slot::SAMPLER_ATLAS)];
     for module in modules() {
         let (stride, extra): (_, &[Binding]) = match module {
@@ -323,7 +325,11 @@ fn packed_sm51_stages_match_the_renderer_interface() -> Result<()> {
             BackdropLinear => (None, &[source]),
             BlurRect => (
                 Some(size_of::<gpui::BackdropBlurRect>()),
-                &[source, clamp, Texture(slot::SRV_PAGE)],
+                &[source, clamp, Texture(slot::SRV_PAGE), segments],
+            ),
+            BackdropFilter => (
+                Some(size_of::<gpui::BackdropBlurRect>()),
+                &[source, clamp, segments],
             ),
             PathTile => (
                 Some(size_of::<gpui::PathTile>()),
@@ -338,7 +344,7 @@ fn packed_sm51_stages_match_the_renderer_interface() -> Result<()> {
                     source,
                     clamp,
                     Texture(slot::SRV_MASK),
-                    Structured(slot::SRV_SEGMENTS, size_of::<[f32; 4]>()),
+                    segments,
                     Structured(
                         slot::SRV_TEXT_BACKGROUNDS,
                         size_of::<gpui::VnTextBackground>(),

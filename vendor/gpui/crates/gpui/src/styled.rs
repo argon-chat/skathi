@@ -760,7 +760,7 @@ pub trait Styled: Sized {
     /// Blurs everything already painted behind this element's border box,
     /// clipped to its corner radii — CSS `backdrop-filter: blur(<length>)`.
     fn backdrop_blur(mut self, radius: impl Into<crate::Pixels>) -> Self {
-        self.style().backdrop_blur = Some(radius.into());
+        self.style().vn_backdrop_filter = Some(vec![crate::VnFilterFunction::Blur(radius.into())]);
         self
     }
 

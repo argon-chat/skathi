@@ -1884,7 +1884,10 @@ fn open_now(
                 );
                 // The OS keeps an owner disabled under its modal dialog, so the X closes the dialog first.
                 window.on_window_should_close(cx, |window, cx| {
-                    crate::dialogs::may_close_now(window.window_handle(), cx)
+                    let closing = crate::dialogs::may_close_now(window.window_handle(), cx);
+                    #[cfg(sk_devtools)]
+                    crate::devtools::debugger::close_answered(closing);
+                    closing
                 });
                 window
                     .observe_window_activation(|window, cx| report_state(window, cx))
@@ -2414,6 +2417,9 @@ fn on_window_closed(id: WindowId, cx: &mut App) {
             unsafe { sk_runtime::redjs::ffi::redjs_unprotect(rt.raw(), popout.on_close) };
         });
     }
+    // The window is gone, but the app goes on.
+    #[cfg(sk_devtools)]
+    crate::devtools::debugger::close_answered(false);
     if popout.on_event != 0 {
         // SAFETY: as `on_close` above: protected once at open, unprotected once here.
         JsRuntime::with(|rt| unsafe {

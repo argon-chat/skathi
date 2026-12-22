@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { EXE_SUFFIX, REPO, TARGET, WINDOWS } from "../src/index";
+import { EXE_SUFFIX, packagedSlot, REPO, TARGET, WINDOWS } from "../src/index";
+import { readHandshake, Wire } from "../src/wire";
 
 const EXE = join(REPO, "target", TARGET, "debug", "examples", `embed${EXE_SUFFIX}`);
 const PAYLOAD = join(REPO, "packages", "test", "fixtures", "embed", "dist", "debug", ".sk", "app.skpk");
@@ -114,6 +115,43 @@ test.skipIf(!WINDOWS)(
     expect(stdout).toContain("entry-throws fixture: startup failed on purpose");
   },
   180_000,
+);
+
+test.skipIf(!WINDOWS)(
+  "an embedded app cannot be paused: `debug` is refused and a `debugger` statement does nothing",
+  async () => {
+    // Built by the first test.
+    expect(existsSync(EXE)).toBe(true);
+    const child = Bun.spawn([EXE, PAYLOAD], {
+      cwd: REPO,
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "ignore",
+      windowsHide: true,
+      env: { ...process.env, SK_WINDOW_FOCUS: "never" },
+    });
+    let wire: Wire | undefined;
+    try {
+      const until = Date.now() + 30_000;
+      while (!wire) {
+        try {
+          wire = new Wire(readHandshake(packagedSlot("sk-test-embed", child.pid)));
+        } catch (e) {
+          if (Date.now() > until) throw e;
+          await Bun.sleep(50);
+        }
+      }
+      expect((await wire.send("ping")).features).not.toContain("debug");
+      for (const op of ["enable", "pause", "status"])
+        expect(await wire.send("debug", { op }).catch((e) => e)).toBeInstanceOf(Error);
+      expect((await wire.send("eval", { js: "debugger; 1" })).value).toBe(1);
+    } finally {
+      wire?.close();
+      child.kill();
+      await child.exited;
+    }
+  },
+  60_000,
 );
 
 test.skipIf(!WINDOWS)("sk types writes the declarations the embedding program gives for its native modules", () => {

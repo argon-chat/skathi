@@ -82,16 +82,6 @@ pub enum UserSelect {
     All,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DropShadow {
-    pub dx: f32,
-    pub dy: f32,
-    /// The Gaussian's **sigma**, px. `drop-shadow()`'s third length and gpui's `blur_radius` are
-    /// both sigmas, so it transfers 1:1 (a `box-shadow` blur is twice the sigma and is halved).
-    pub blur: f32,
-    pub color: Option<gpui::Hsla>,
-}
-
 /// Which corners' `border-*-radius` is `inherit`, in cascade order. `border-radius` does not
 /// inherit, so `inherit` asks for the PARENT's computed radius, which the mapper cannot know.
 /// The high four bits are the corners' `corner-*-shape`.
@@ -136,7 +126,6 @@ pub struct Extras {
     pub window_drag: Option<WindowDrag>,
     pub window_control: Option<WindowControl>,
     pub fixed: Option<bool>,
-    pub drop_shadow: Option<DropShadow>,
     /// Whether `sticky` diverges depends on whether an ancestor scrolls, which only the renderer
     /// knows (`advise_out_of_flow`).
     pub sticky: Option<bool>,
@@ -207,10 +196,7 @@ pub struct Extras {
     /// text property is folded), so targets are recorded and substituted after the cascade.
     pub current_color: CurrentColorTargets,
     pub current_color_overrides: CurrentColorTargets,
-    /// `filter: blur()` radius in px. Exact only for a solid, contentless leaf box (the "glow
-    /// blob"), which the renderer repaints as its own shadow.
-    pub blur: Option<f32>,
-    pub filter_url: Option<Rc<str>>,
+    pub filter_url: Option<Option<Rc<str>>>,
     pub scrollbar_width: Option<ScrollbarWidth>,
     pub clone_decoration: Option<bool>,
     pub zoom: Option<f32>,
@@ -882,9 +868,7 @@ impl Extras {
             self.content = None;
             self.content_none = true;
         }
-        if other.blur.is_some() {
-            self.blur = other.blur;
-            self.drop_shadow = other.drop_shadow;
+        if other.filter_url.is_some() {
             self.filter_url = other.filter_url.clone();
         }
         if other.background_clip_text.is_some() {
@@ -2297,7 +2281,7 @@ pub fn parse_inline_style(body: &str, diagnostics: &mut Vec<String>) -> InlineSt
     }
 }
 
-fn color(c: &CssColor) -> Option<Hsla> {
+pub(crate) fn color(c: &CssColor) -> Option<Hsla> {
     let [r, g, b, a] = srgb(c)?;
     Some(gpui::Rgba { r, g, b, a }.into())
 }
@@ -5012,7 +4996,7 @@ pub fn css_above_white(c: Hsla) -> Option<String> {
     })
 }
 
-fn css_rgb(c: Hsla) -> String {
+pub(crate) fn css_rgb(c: Hsla) -> String {
     if let Some(above) = css_above_white(c) {
         return above;
     }
@@ -7595,7 +7579,7 @@ fn apply_with_interpolation(
             };
             r.mouse_cursor = Some(mapped);
         }
-        Filter(list, _) => apply_filter(list, x, diagnostics),
+        Filter(list, _) => apply_filter(list, r, x, diagnostics),
         BackdropFilter(list, _) => apply_backdrop_filter(list, r, diagnostics),
         Custom(c) => match &c.name {
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
@@ -9330,150 +9314,72 @@ pub fn transform_css(spec: TransformSpec) -> String {
     parts.join(" ")
 }
 
-pub fn backdrop_filter_css(radius: gpui::Pixels, saturation: f32) -> String {
-    match (radius > px(0.0), saturation != 1.0) {
-        (true, true) => format!("blur({}px) saturate({saturation})", f32::from(radius)),
-        (true, false) => format!("blur({}px)", f32::from(radius)),
-        (false, true) => format!("saturate({saturation})"),
-        (false, false) => "none".into(),
-    }
-}
-
 fn apply_backdrop_filter(
     list: &lightningcss::properties::effects::FilterList,
     r: &mut StyleRefinement,
     diagnostics: &mut Vec<String>,
 ) {
-    use lightningcss::properties::effects::{Filter, FilterList};
+    use lightningcss::properties::effects::FilterList;
 
-    let filters = match list {
-        FilterList::None => {
-            r.backdrop_blur = Some(px(0.0));
-            r.backdrop_saturation = Some(1.0);
-            return;
-        }
-        FilterList::Filters(filters) => filters,
+    let FilterList::Filters(filters) = list else {
+        r.vn_backdrop_filter = Some(Vec::new());
+        return;
     };
-
-    let mut blur_radius = None;
-    let mut saturation = None;
-    let mut others = Vec::new();
-    for filter in filters.iter() {
-        match filter {
-            Filter::Blur(length) => match css_length_px(length) {
-                Some(radius) if blur_radius.is_none() => blur_radius = Some(radius.max(0.0)),
-                Some(_) => others.push("a second blur()"),
-                None => others.push("blur() with a non-absolute length"),
-            },
-            Filter::Brightness(_) => others.push("brightness()"),
-            Filter::Contrast(_) => others.push("contrast()"),
-            Filter::Grayscale(_) => others.push("grayscale()"),
-            Filter::HueRotate(_) => others.push("hue-rotate()"),
-            Filter::Invert(_) => others.push("invert()"),
-            Filter::Opacity(_) => others.push("opacity()"),
-            Filter::Saturate(value) => {
-                let factor: f32 = value.into();
-                if factor >= 0.0 {
-                    saturation = Some(saturation.unwrap_or(1.0) * factor);
-                } else {
-                    others.push("saturate() with a negative factor");
-                }
-            }
-            Filter::Sepia(_) => others.push("sepia()"),
-            Filter::DropShadow(_) => others.push("drop-shadow()"),
-            Filter::Url(_) => others.push("url() SVG filters"),
-        }
+    let mapped = crate::filter::map(filters, true);
+    if mapped.invalid {
+        return negative_filter("backdrop-filter", diagnostics);
     }
-
-    if blur_radius.is_some() || saturation.is_some() {
-        r.backdrop_blur = Some(px(blur_radius.unwrap_or(0.0)));
-        r.backdrop_saturation = Some(saturation.unwrap_or(1.0));
+    if !mapped.list.is_empty() {
+        r.vn_backdrop_filter = Some(mapped.list);
     }
-    if !others.is_empty() {
+    if !mapped.dropped.is_empty() {
         once(
             diagnostics,
             format!(
-                "backdrop-filter: only blur() and saturate() are supported — dropped {}",
-                others.join(", ")
+                "backdrop-filter: only blur(), brightness(), grayscale() and saturate() are \
+                 supported — dropped {}",
+                mapped.dropped.join(", ")
             ),
         );
     }
+}
+
+fn negative_filter(property: &str, diagnostics: &mut Vec<String>) {
+    once(
+        diagnostics,
+        format!("`{property}`: a function takes no negative value; the declaration was dropped"),
+    );
 }
 
 fn apply_filter(
     list: &lightningcss::properties::effects::FilterList,
+    r: &mut StyleRefinement,
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) {
-    use lightningcss::properties::effects::{Filter, FilterList};
+    use lightningcss::properties::effects::FilterList;
 
-    let filters = match list {
-        FilterList::None => {
-            x.blur = Some(0.0);
-            x.drop_shadow = None;
-            x.filter_url = None;
-            return;
-        }
-        FilterList::Filters(filters) => filters,
+    let mapped = match list {
+        FilterList::None => Default::default(),
+        FilterList::Filters(filters) => crate::filter::map(filters, false),
     };
-
-    let mut blur_radius = None;
-    let mut drop_shadow = None;
-    let mut filter_url = None;
-    let mut others = Vec::new();
-    for filter in filters.iter() {
-        match filter {
-            Filter::Blur(length) => match css_length_px(length) {
-                Some(radius) if blur_radius.is_none() => blur_radius = Some(radius.max(0.0)),
-                Some(_) => others.push("a second blur()"),
-                None => others.push("blur() with a non-absolute length"),
-            },
-            Filter::Brightness(_) => others.push("brightness()"),
-            Filter::Contrast(_) => others.push("contrast()"),
-            Filter::Grayscale(_) => others.push("grayscale()"),
-            Filter::HueRotate(_) => others.push("hue-rotate()"),
-            Filter::Invert(_) => others.push("invert()"),
-            Filter::Opacity(_) => others.push("opacity()"),
-            Filter::Saturate(_) => others.push("saturate()"),
-            Filter::Sepia(_) => others.push("sepia()"),
-            Filter::DropShadow(shadow) => match drop_shadow_of(shadow) {
-                Some(s) if drop_shadow.is_none() => drop_shadow = Some(s),
-                Some(_) => others.push("a second drop-shadow()"),
-                None => others.push("drop-shadow() with a non-absolute length"),
-            },
-            Filter::Url(url) if filters.len() == 1 && url.url.starts_with('#') => {
-                filter_url = Some(Rc::from(url.url.as_ref()));
-            }
-            Filter::Url(_) => others.push("external or chained url() SVG filters"),
-        }
+    if mapped.invalid {
+        return negative_filter("filter", diagnostics);
     }
-
-    x.blur = Some(blur_radius.unwrap_or(0.0));
-    x.drop_shadow = drop_shadow;
-    x.filter_url = filter_url;
-
-    if !others.is_empty() {
+    r.vn_filter = Some(mapped.list);
+    x.filter_url = Some(mapped.url);
+    if !mapped.dropped.is_empty() {
         once(
             diagnostics,
             format!(
-                "`filter`: supported functions are blur(), drop-shadow(), and a single \
-                 same-document SVG feColorMatrix URL. Blur and drop-shadow require the \
-                 painted shape described by the render-side advisory — dropped {}",
-                others.join(", ")
+                "`filter`: supported functions are blur(), brightness(), drop-shadow(), \
+                 grayscale(), and a single same-document SVG feColorMatrix URL. Blur and \
+                 drop-shadow require the painted shape described by the render-side advisory — \
+                 dropped {}",
+                mapped.dropped.join(", ")
             ),
         );
     }
-}
-
-fn drop_shadow_of(shadow: &lightningcss::properties::effects::DropShadow) -> Option<DropShadow> {
-    Some(DropShadow {
-        dx: css_length_px(&shadow.x_offset)?,
-        dy: css_length_px(&shadow.y_offset)?,
-        blur: css_length_px(&shadow.blur)?.max(0.0),
-        // `None` here is `currentColor` — the CSS default for the function's colour argument, and
-        // the one value `color()` cannot flatten.
-        color: color(&shadow.color),
-    })
 }
 
 const SIDE_TOP: u8 = 1;
@@ -9674,6 +9580,11 @@ pub(crate) fn compute_overflow(r: &mut StyleRefinement, x: &mut Extras) {
 impl Extras {
     pub const CONTAIN_WIDTH: u8 = 1;
     pub const CONTAIN_HEIGHT: u8 = 2;
+
+    /// The SVG filter `filter: url(#id)` names.
+    pub fn filter_url(&self) -> Option<&Rc<str>> {
+        self.filter_url.as_ref()?.as_ref()
+    }
 
     pub fn overflow_names(&self, base: &StyleRefinement) -> [&'static str; 2] {
         let name = |k: OverflowKeyword| match k {
@@ -11500,59 +11411,21 @@ mod tests {
     }
 
     #[test]
-    fn referenced_color_filter_is_replaced_by_later_none_in_one_rule_or_cascade() {
-        let (mut referenced, diagnostics) = extras("filter:url('#color-matrix')");
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        assert_eq!(referenced.filter_url.as_deref(), Some("#color-matrix"));
-        referenced.refine(&extras("filter:none").0);
-        assert!(referenced.filter_url.is_none());
-        assert!(extras("filter:url('#color-matrix'); filter:none")
-            .0
-            .filter_url
-            .is_none());
-        assert!(extras("filter:drop-shadow(1px 2px red); filter:none")
-            .0
-            .drop_shadow
-            .is_none());
-    }
-
-    #[test]
-    fn backdrop_filter_keeps_blur_and_saturation_in_either_order() {
-        for (value, radius, saturation) in [
-            ("saturate(0)", 0., 0.),
-            ("saturate(140%)", 0., 1.4),
-            ("blur(14px) saturate(1.4)", 14., 1.4),
-            ("saturate(140%) blur(14px)", 14., 1.4),
-            ("saturate(50%) saturate(1.5)", 0., 0.75),
-            ("saturate(0); backdrop-filter: blur(6px)", 6., 1.),
-            ("blur(6px); backdrop-filter: saturate(2)", 0., 2.),
-            ("blur(6px) saturate(0); backdrop-filter: none", 0., 1.),
-        ] {
-            let r = clean(&format!("backdrop-filter: {value}"));
-            assert_eq!(r.backdrop_blur, Some(px(radius)), "{value}");
-            assert_eq!(r.backdrop_saturation, Some(saturation), "{value}");
+    fn a_referenced_filter_is_replaced_by_a_later_value_in_one_rule_or_cascade() {
+        for later in ["none", "grayscale(1)"] {
+            let (mut referenced, diagnostics) = extras("filter:url('#color-matrix')");
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            assert_eq!(
+                referenced.filter_url().map(|url| &**url),
+                Some("#color-matrix")
+            );
+            referenced.refine(&extras(&format!("filter:{later}")).0);
+            assert_eq!(referenced.filter_url(), None);
+            let rule = format!("filter:url('#color-matrix'); filter:{later}");
+            assert_eq!(extras(&rule).0.filter_url(), None);
         }
-        let (r, diagnostics) = map("backdrop-filter: blur(8px) contrast(2) saturate(50%)");
-        assert!(!diagnostics.is_empty());
-        assert_eq!(r.backdrop_blur, Some(px(8.)));
-        assert_eq!(r.backdrop_saturation, Some(0.5));
-    }
-
-    #[test]
-    fn a_blur_is_recorded_even_beside_other_filters() {
-        let (x, d) = extras("filter: blur(64px)");
-        assert_eq!(x.blur, Some(64.0));
-        assert!(
-            d.is_empty(),
-            "a lone blur() is implemented, not advised: {d:?}"
-        );
-
-        assert_eq!(extras("filter: none").0.blur, Some(0.0));
-
-        assert_eq!(extras("filter: blur(8px)  ").0.blur, Some(8.0));
-
-        let (x, _) = extras("filter: blur(4px) grayscale(1)");
-        assert_eq!(x.blur, Some(4.0), "the blur still lands");
+        let r = clean("filter:grayscale(1); filter:url('#color-matrix')");
+        assert_eq!(r.vn_filter, Some(Vec::new()));
     }
 
     #[test]
@@ -12233,28 +12106,6 @@ mod tests {
         assert_eq!(r.text.font_size, Some(px(14.0).into()));
         assert_eq!(r.text.font_weight, Some(gpui::FontWeight(600.0)));
         assert!(matches!(r.background, Some(gpui::Fill::Color(_))));
-    }
-
-    #[test]
-    fn drop_shadow_parses_into_extras_and_says_nothing() {
-        let (_, x, d) = map_full("filter: drop-shadow(2px 4px 6px rgb(0 0 0 / 0.5))");
-        assert!(
-            d.is_empty(),
-            "the shape gpui can draw exactly must not advise: {d:?}"
-        );
-        let s = x.drop_shadow.expect("drop-shadow() reached Extras");
-        assert_eq!((s.dx, s.dy, s.blur), (2.0, 4.0, 6.0));
-        assert!(s.color.is_some(), "an explicit colour is flattened here");
-
-        // No colour argument is `currentColor`, which only the renderer can resolve — so the mapper
-        // records `None` rather than guessing black.
-        let (_, x, d) = map_full("filter: drop-shadow(1px 2px 3px)");
-        assert!(d.is_empty(), "{d:?}");
-        assert_eq!(x.drop_shadow.map(|s| s.color), Some(None));
-
-        let (_, x, _) =
-            map_full("filter: drop-shadow(1px 1px 1px red) drop-shadow(2px 2px 2px blue)");
-        assert!(x.drop_shadow.is_some(), "the first one is still honoured");
     }
 
     #[test]

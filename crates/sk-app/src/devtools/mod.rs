@@ -6,6 +6,11 @@ mod connection;
 pub(crate) use connection::broadcast_frame;
 mod conditions;
 mod console;
+#[cfg(sk_debugger)]
+pub(crate) mod debugger;
+#[cfg(not(sk_debugger))]
+#[path = "debugger_stub.rs"]
+pub(crate) mod debugger;
 mod diff;
 mod edit;
 mod effects;
@@ -15,6 +20,10 @@ mod heap;
 mod hold;
 pub(crate) use heap::Taking as HeapSnapshotRequest;
 mod issues;
+#[cfg(sk_debugger)]
+mod lines;
+#[cfg_attr(not(sk_debugger), allow(dead_code))]
+pub(crate) mod maps;
 mod native;
 mod rendering;
 mod shaders;
@@ -244,6 +253,7 @@ fn stop_listener() {
     leases::clear();
     indexeddb::cancel();
     site_data::cancel();
+    debugger::revoke();
     picker::stop();
     trace::cancel_recording();
     allocations::cancel_recording();
@@ -551,37 +561,64 @@ fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: 
             };
             return heap::command(args, reply);
         }
+        Ok(Command::Debug(args)) => match debugger::hear(args, generation, &connection, &reply) {
+            debugger::Heard::Answer(text) => text,
+            debugger::Heard::Later => return,
+            debugger::Heard::Queue => return enqueue(parsed, generation, connection, reply),
+        },
         Ok(Command::CaptureHeartbeat(_)) => {
             leases::refresh();
             ok(wire::Heartbeat { renewed: true })
         }
-        _ => {
-            let mut queue = QUEUE.lock().unwrap();
-            if !enabled() || generation != ACCEPT_GEN.load(Ordering::SeqCst) {
-                reply.send(err("the app revoked this devtools session"));
-                return;
-            }
-            let job = Job {
-                generation,
-                connection,
-                req: parsed,
-                reply,
-            };
-            let first = queue.is_empty();
-            let read = job.read();
-            queue.push_back(job);
-            drop(queue);
-            if first {
-                if read {
-                    signal_reads();
-                } else {
-                    sk_runtime::frames::wake();
-                }
-            }
-            return;
-        }
+        _ => return enqueue(parsed, generation, connection, reply),
     };
     reply.send(text);
+}
+
+fn enqueue(
+    req: Result<Request, String>,
+    generation: u64,
+    connection: std::sync::Weak<()>,
+    reply: Destination,
+) {
+    let mut queue = QUEUE.lock().unwrap();
+    if !live(generation) {
+        reply.send(err(REVOKED));
+        return;
+    }
+    let job = Job {
+        generation,
+        connection,
+        req,
+        reply,
+    };
+    let first = queue.is_empty();
+    let read = job.read();
+    queue.push_back(job);
+    drop(queue);
+    if first {
+        if read {
+            signal_reads();
+        } else {
+            sk_runtime::frames::wake();
+        }
+    }
+    if debugger::paused().is_some() {
+        debugger::wake();
+    }
+}
+
+const REVOKED: &str = "the app revoked this devtools session";
+
+fn live(generation: u64) -> bool {
+    enabled() && generation == ACCEPT_GEN.load(Ordering::SeqCst)
+}
+
+/// What the app can do, for the features of `ping` and of a subscription.
+fn features() -> Vec<String> {
+    let debug = debugger::available().then_some(proto::debug::FEATURE);
+    let all = proto::FEATURES.iter().copied().chain(debug);
+    all.map(str::to_owned).collect()
 }
 
 fn err(msg: impl Into<String>) -> String {
@@ -589,6 +626,8 @@ fn err(msg: impl Into<String>) -> String {
         ok: false,
         error: msg.into(),
         unavailable: false,
+        paused: None,
+        pending: false,
     })
 }
 /// The command exists, but this app or build cannot serve it.
@@ -597,6 +636,8 @@ fn unavailable(msg: impl Into<String>) -> String {
         ok: false,
         error: msg.into(),
         unavailable: true,
+        paused: None,
+        pending: false,
     })
 }
 fn ok(data: impl serde::Serialize) -> String {
@@ -727,10 +768,11 @@ fn read_next(window: &mut Window, cx: &mut App) -> bool {
         cx,
         target: None,
     };
+    debugger::sweep();
     clear_expired(&mut host);
     emulation::sweep(&mut host);
     rendering::sweep(&mut host);
-    components::watch(connection::wants_components());
+    debugger::hushed(|| components::watch(connection::wants_components()));
     heap::sweep();
     if NEXT_WAVE.get() {
         return false;
@@ -755,8 +797,10 @@ fn read_next(window: &mut Window, cx: &mut App) -> bool {
         }
         execute(&mut host, job);
     }
-    connection::windows(&mut host);
-    connection::broadcast_frame();
+    debugger::hushed(|| {
+        connection::windows(&mut host);
+        connection::broadcast_frame();
+    });
     !QUEUE.lock().unwrap().is_empty()
 }
 
@@ -796,7 +840,12 @@ pub fn pump(window: &mut Window, cx: &mut App) {
     clear_expired(&mut host);
     connection::windows(&mut host);
     if let Some(p) = PENDING.with(|p| p.borrow_mut().take()) {
-        let pending = resume_pending(&mut host, p);
+        let reply = p.reply.clone();
+        let command = match p.input {
+            ScriptedInput::Text(_) => "type",
+            ScriptedInput::Key(_) => "key",
+        };
+        let pending = debugger::running(&reply, command, || resume_pending(&mut host, p));
         PENDING.with(|p| *p.borrow_mut() = pending);
         sk_runtime::frames::wake_at(std::time::Instant::now());
         return;
@@ -824,12 +873,24 @@ fn execute(host: &mut Host<'_>, job: Job) {
         req,
         reply,
     } = job;
-    if !enabled() || generation != ACCEPT_GEN.load(Ordering::SeqCst) {
-        reply.send(err("the app revoked this devtools session"));
+    if !live(generation) {
+        reply.send(err(REVOKED));
         return;
     }
     let response = match req {
-        Ok(req) => run(host, req, &reply, generation, connection),
+        Ok(req) => {
+            let command = req.command.metadata().name;
+            // Reading for the devtools runs script of theirs, and getters of the app.
+            let reads = req.command.schedule() != request::Schedule::Pump;
+            debugger::running(&reply, command, || {
+                let run = || run(host, req, &reply, generation, connection);
+                if reads {
+                    debugger::hushed(run)
+                } else {
+                    run()
+                }
+            })
+        }
         Err(message) => Outcome::Done(err(message)),
     };
     match response {
@@ -904,6 +965,42 @@ fn resume_pending(host: &mut Host<'_>, mut p: Pending) -> Option<Pending> {
     None
 }
 
+/// The commands that need neither a window nor gpui's state, which a pause has locked.
+fn without_window(command: Command) -> Result<String, Command> {
+    Ok(match command {
+        Command::Ping(_) => ok(wire::Ping {
+            proto: Some(proto::PROTO),
+            features: features(),
+            pid: std::process::id(),
+            started: Some(*STARTED),
+            root: sk_tree::devtools::root_id(),
+            entry_error: crate::crash_window::entry_error(),
+        }),
+        Command::Sources(_) => ok(sources::list()),
+        Command::Logs(a) => cmd_logs(a.since),
+        Command::Net(a) => cmd_net(a.since),
+        Command::NetDetail(a) => match a.seq {
+            None => err("net_detail needs a `seq` — a row's `seq` from `net`"),
+            Some(seq) => cmd_net_detail(seq),
+        },
+        Command::Perf(_) => ok(perf_data()),
+        Command::Issues(_) => ok(issues::snapshot()),
+        other => return Err(other),
+    })
+}
+
+/// The next command in the queue whose session still stands.
+#[cfg(sk_debugger)]
+fn take_job() -> Option<Job> {
+    loop {
+        let job = QUEUE.lock().unwrap().pop_front()?;
+        if live(job.generation) {
+            return Some(job);
+        }
+        job.reply.send(err(REVOKED));
+    }
+}
+
 fn run(
     host: &mut Host<'_>,
     req: Request,
@@ -913,15 +1010,11 @@ fn run(
 ) -> Outcome {
     let window_arg = req.window.map(|w| w as u64);
     host.target = window_arg;
-    let text = match req.command {
-        Command::Ping(_) => ok(wire::Ping {
-            proto: Some(proto::PROTO),
-            features: proto::FEATURES.iter().map(|s| s.to_string()).collect(),
-            pid: std::process::id(),
-            started: Some(*STARTED),
-            root: sk_tree::devtools::root_id(),
-            entry_error: crate::crash_window::entry_error(),
-        }),
+    let command = match without_window(req.command) {
+        Ok(text) => return Outcome::Done(text),
+        Err(command) => command,
+    };
+    let text = match command {
         Command::Query(a) => match a.selector {
             None => err("query needs a `selector`"),
             Some(sel) => cmd_query(&sel, a.quiet.unwrap_or(false), a.ids.unwrap_or(false)),
@@ -1092,7 +1185,6 @@ fn run(
             return Outcome::Background;
         }
         Command::Shaders(a) => shaders::command(a).map_or_else(err, ok),
-        Command::Sources(_) => ok(sources::list()),
         Command::Eval(a) => match a.js {
             Some(js)
                 if a.source
@@ -1105,14 +1197,10 @@ fn run(
             None => err("eval needs `js`"),
             Some(js) => cmd_eval(host, &js, a.node),
         },
-        Command::Logs(a) => cmd_logs(a.since),
-        Command::Net(a) => cmd_net(a.since),
-        Command::NetDetail(a) => match a.seq {
-            None => err("net_detail needs a `seq` — a row's `seq` from `net`"),
-            Some(seq) => cmd_net_detail(seq),
-        },
+        Command::Debug(a) => {
+            debugger::command(a, &connection).map_or_else(err, |(data, _)| ok(data))
+        }
         Command::NetCache(a) => cmd_net_cache(a.op.as_deref()),
-        Command::Perf(_) => ok(perf_data()),
         Command::Heap(a) => match a.op.as_deref() {
             Some("take") => {
                 heap::take(a.source, reply.clone(), generation, connection);
@@ -1292,7 +1380,6 @@ fn run(
             effects::command(host, a.op.as_deref(), a.node, a.value.as_deref()).map_or_else(err, ok)
         }
         Command::Components(a) => components::command(a).map_or_else(err, ok),
-        Command::Issues(_) => ok(issues::snapshot()),
         Command::DomEdit(a) => {
             let reply = edit::command(a);
             let _ = host.target(|window, _| window.refresh());
@@ -1352,6 +1439,13 @@ fn run(
         Command::Isolates(_)
         | Command::IndexedDb(_)
         | Command::Allocations(_)
+        | Command::Ping(_)
+        | Command::Sources(_)
+        | Command::Logs(_)
+        | Command::Net(_)
+        | Command::NetDetail(_)
+        | Command::Perf(_)
+        | Command::Issues(_)
         | Command::Stack(_)
         | Command::NetConditions(_)
         | Command::NetFrames(_)

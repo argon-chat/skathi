@@ -133,6 +133,10 @@ pub(super) struct MetalBackdrop {
     blur_downsample: Pipeline,
     blur_upsample: Pipeline,
     blur_rect: Pipeline,
+    rect_library: Library,
+    /// vue-native fork: the first blur level of a snapshot whose colours are
+    /// filtered ahead of the blur, built on the first request for one.
+    backdrop_filter: Option<Pipeline>,
     /// vue-native fork: built on the first `BackdropEncoding::Linear` request,
     /// so a window without one never compiles them.
     linear_passes: Option<LinearPasses>,
@@ -428,10 +432,9 @@ impl MetalRenderer {
         let blur_rects = &draw.scene.backdrop_blur_rects[range.clone()];
         let (start, instances) = (range.start, &draw.instances.backdrop_blur_rects);
         let viewport_size = draw.viewport_size;
-        for group in backdrop_groups(blur_rects, |rect| {
-            (rect.effective_kernel_levels() as usize, rect.bounds)
-        }) {
-            let request = BackdropRequest::blur_rects(&blur_rects[group.clone()]);
+        for group in backdrop_groups(blur_rects, |rect| (rect.vn_blur_key(), rect.bounds)) {
+            let request =
+                BackdropRequest::blur_rects(&blur_rects[group.clone()], start + group.start);
             let Some(union) = request.samples else {
                 continue;
             };
@@ -455,6 +458,7 @@ impl MetalRenderer {
                 viewport_size,
                 None,
             )?;
+            bind_backdrop_filters(&encoder, draw);
             state.draw_instances(
                 &encoder,
                 &state.blur_rect,
@@ -628,6 +632,10 @@ impl MetalRenderer {
         } else {
             None
         };
+        let prefilter = match request.prefilter {
+            Some(rect) => Some((state.backdrop_filter(&self.device)?.clone(), rect as usize)),
+            None => None,
+        };
         let targets = state.ensure_targets(
             &self.device,
             width,
@@ -795,6 +803,42 @@ impl MetalRenderer {
             Ok(())
         };
 
+        let filter_pass = |pipeline: &Pipeline,
+                           instance: usize,
+                           source: &Texture,
+                           destination: &Texture|
+         -> Result<()> {
+            let rect = region.scale_down(1).intersect(PixelRect::of(destination));
+            if rect.is_empty() {
+                return Ok(());
+            }
+            let encoder = render_pass(command_buffer, destination, MTLLoadAction::Load)?;
+            encoder.setScissorRect(MTLScissorRect {
+                x: rect.left as usize,
+                y: rect.top as usize,
+                width: (rect.right - rect.left) as usize,
+                height: (rect.bottom - rect.top) as usize,
+            });
+            bind_backdrop_filters(&encoder, draw);
+            state.draw_instances(
+                &encoder,
+                pipeline,
+                &draw.instances.backdrop_blur_rects,
+                None,
+                draw.viewport_size,
+                Some(&BackdropTextures {
+                    processed: source.clone(),
+                    original: raw.clone(),
+                    page: targets.snapshot.clone(),
+                }),
+                [None, None],
+                None,
+                instance..instance + 1,
+            );
+            encoder.endEncoding();
+            Ok(())
+        };
+
         let (source, levels, downsample, upsample) = if let Some((pass, down, up)) = &linear_passes
         {
             let copy = targets
@@ -825,7 +869,10 @@ impl MetalRenderer {
         let processed = if kernel_levels == 0 {
             source
         } else {
-            blur_pass(downsample, source, &levels[0], 1)?;
+            match &prefilter {
+                Some((pipeline, rect)) => filter_pass(pipeline, *rect, source, &levels[0])?,
+                None => blur_pass(downsample, source, &levels[0], 1)?,
+            }
             for level in 1..kernel_levels {
                 blur_pass(downsample, &levels[level - 1], &levels[level], level + 1)?;
             }
@@ -839,6 +886,30 @@ impl MetalRenderer {
             original: raw.clone(),
             page: targets.snapshot.clone(),
         })
+    }
+}
+
+/// The colour stages the blur rect stages read. They declare the buffer even
+/// when no rect has a stage, so any buffer stands in for it then.
+fn bind_backdrop_filters(
+    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    draw: &GroupDraw<'_>,
+) {
+    let filters =
+        (draw.instances.backdrop_filters.as_ref()).unwrap_or(&draw.instances.backdrop_blur_rects);
+    // SAFETY: The binding is at an aligned offset, a rect with stages indexes
+    // within it, and Metal retains the buffer.
+    unsafe {
+        encoder.setVertexBuffer_offset_atIndex(
+            Some(&filters.buffer),
+            filters.offset,
+            BackdropInputIndex::Segments as usize,
+        );
+        encoder.setFragmentBuffer_offset_atIndex(
+            Some(&filters.buffer),
+            filters.offset,
+            BackdropInputIndex::Segments as usize,
+        );
     }
 }
 
@@ -927,19 +998,19 @@ impl From<Bounds<DevicePixels>> for PixelRect {
     }
 }
 
-/// Splits a batch into runs that share a kernel depth and do not overlap.
-fn backdrop_groups<T>(
+/// Splits a batch into runs that share a blur and do not overlap.
+fn backdrop_groups<T, K: PartialEq>(
     primitives: &[T],
-    key: impl Fn(&T) -> (usize, Bounds<ScaledPixels>),
+    key: impl Fn(&T) -> (K, Bounds<ScaledPixels>),
 ) -> Vec<Range<usize>> {
     let mut groups = Vec::new();
     let mut group_start = 0;
     while group_start < primitives.len() {
-        let (kernel_levels, _) = key(&primitives[group_start]);
+        let (blur, _) = key(&primitives[group_start]);
         let mut group_end = group_start + 1;
         while group_end < primitives.len() {
-            let (candidate_levels, candidate_bounds) = key(&primitives[group_end]);
-            if candidate_levels != kernel_levels
+            let (candidate_blur, candidate_bounds) = key(&primitives[group_end]);
+            if candidate_blur != blur
                 || primitives[group_start..group_end]
                     .iter()
                     .any(|previous| key(previous).1.intersects(&candidate_bounds))
@@ -1098,6 +1169,8 @@ impl MetalBackdrop {
             blur_downsample,
             blur_upsample,
             blur_rect,
+            rect_library,
+            backdrop_filter: None,
             linear_passes: None,
             frame_copy,
             vn_underlay,
@@ -1179,6 +1252,32 @@ impl MetalBackdrop {
                     app_effect_pipeline(&device, &vertex, format, effect)
                 })
             });
+    }
+
+    fn backdrop_filter(&mut self, device: &ProtocolObject<dyn MTLDevice>) -> Result<&Pipeline> {
+        if self.backdrop_filter.is_none() {
+            let function = |name: &str| {
+                self.rect_library
+                    .newFunctionWithName(&NSString::from_str(name))
+                    .with_context(|| format!("locating function {name}"))
+            };
+            let fragment = if self.format == LINEAR_FORMAT {
+                "backdrop_filter_extended_fragment"
+            } else {
+                "backdrop_filter_fragment"
+            };
+            self.backdrop_filter = Some(backdrop_pipeline(
+                device,
+                "backdrop_filter",
+                &*function("backdrop_filter_vertex")?,
+                &*function(fragment)?,
+                self.format,
+                Blend::Off,
+            )?);
+        }
+        self.backdrop_filter
+            .as_ref()
+            .context("missing backdrop filter pass")
     }
 
     fn linear_passes(&mut self, device: &ProtocolObject<dyn MTLDevice>) -> Result<&LinearPasses> {

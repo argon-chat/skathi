@@ -92,6 +92,7 @@ fn module_name(module: ShaderModule) -> &'static str {
         ShaderModule::BlurDownsample => "blur_downsample",
         ShaderModule::BlurUpsample => "blur_upsample",
         ShaderModule::BlurRect => "blur_rect",
+        ShaderModule::BackdropFilter => "backdrop_filter",
         ShaderModule::Underline => "underline",
         ShaderModule::PathTile => "path_tile",
         ShaderModule::MonochromeSprite => "monochrome_sprite",
@@ -945,6 +946,7 @@ fn module_blend(module: ShaderModule) -> Blend {
         ShaderModule::BlurDownsample
         | ShaderModule::BlurUpsample
         | ShaderModule::BlurRect
+        | ShaderModule::BackdropFilter
         | ShaderModule::BackdropLinear => Blend::Replace,
         ShaderModule::VnLayer => Blend::Premultiplied,
         ShaderModule::VnUnderlay => Blend::DestinationOver,

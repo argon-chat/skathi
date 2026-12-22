@@ -3,7 +3,7 @@ title: Turning devtools off and release builds
 label: Release builds
 description: Turn the devtools listener off in a build that has it, at startup or at runtime, and what a published build without devtools leaves out.
 section: Devtools
-order: 9
+order: 10
 ---
 
 The app’s local listener serves both the native inspector and [scripts](/devtools/scripting/). Opening the inspector starts another process of the app’s executable with `--devtools`. Closing the inspector leaves the app listening for the next connection.
@@ -28,7 +28,7 @@ F12 in an app with devtools off prints why nothing opened, once, to the terminal
 
 `appDevtools` still exists in that build, so code that calls it does not need a check. `appDevtools.available` is `false`, `isEnabled()` returns `false`, and `open()` returns `false` and prints an advisory.
 
-On Windows x64 and macOS arm64, `sk publish --aot` with `"publishJit": false` and `"publishDevtools": true` uses the `aot-nojit-devtools` workload. The native inspector runs from the app's executable. Console expressions run in the app's interpreter. See [Ship without the JIT](/guides/aot/#ship-without-the-jit).
+On Windows x64 and macOS arm64, `sk publish --aot` with `"publishJit": false` and `"publishDevtools": true` uses the `aot-nojit-devtools` workload. The native inspector runs from the app's executable. Console expressions run in the app's interpreter, and it has no [debugger](/devtools/debugger/). See [Ship without the JIT](/guides/aot/#ship-without-the-jit).
 
 ### Embedded hosts
 

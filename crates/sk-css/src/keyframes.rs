@@ -16,6 +16,8 @@ pub struct Keyframe {
     pub easing: Option<Easing>,
     pub style: Rc<StyleRefinement>,
     pub outline: crate::mapper::OutlinePatch,
+    /// `filter` is a `url()`, which interpolates with no list of functions.
+    pub filter_url: bool,
     /// `var()`-composed declarations: the block is document-scoped but custom properties are per
     /// element, so they are substituted by `Engine::keyframes_for` when a run starts.
     pub dynamic: Option<Rc<crate::mapper::Decls>>,
@@ -920,6 +922,7 @@ mod tests {
             steps: vec![
                 Keyframe {
                     outline: Default::default(),
+                    filter_url: false,
                     offset: 0.0,
                     easing: None,
                     style: Rc::new(zero),
@@ -928,6 +931,7 @@ mod tests {
                 },
                 Keyframe {
                     outline: Default::default(),
+                    filter_url: false,
                     offset: 0.5,
                     easing: None,
                     style: Rc::new(mid),
@@ -936,6 +940,7 @@ mod tests {
                 },
                 Keyframe {
                     outline: Default::default(),
+                    filter_url: false,
                     offset: 1.0,
                     easing: None,
                     style: Rc::new(one),
