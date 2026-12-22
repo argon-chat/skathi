@@ -1033,7 +1033,7 @@ impl RuleEntry {
     fn anchors(c: &mapper::Converted) -> bool {
         [&c.normal_extras, &c.important_extras]
             .iter()
-            .any(|x| x.anchor.is_some())
+            .any(|x| x.anchor.is_some() || x.align_self.is_some() || x.justify_self.is_some())
             || [&c.normal_dynamic, &c.important_dynamic]
                 .into_iter()
                 .flatten()
@@ -3879,9 +3879,12 @@ impl Engine {
                 if let Some(before) = svg_before {
                     keep_base_svg_paint(&mut extras, before, diagnostics);
                 }
-                if let Some(before) = anchor_before {
-                    (extras.anchor, extras.align_self, extras.justify_self) = before;
-                }
+                let keep_anchor = |extras: &mut Extras| {
+                    if let Some(before) = &anchor_before {
+                        (extras.anchor, extras.align_self, extras.justify_self) = before.clone();
+                    }
+                };
+                keep_anchor(&mut extras);
                 let half = r.half(important_pass);
                 if half.is_empty() {
                     continue;
@@ -3923,6 +3926,7 @@ impl Engine {
                         keep_base_radius_inherit(&mut extras, radius_inherit, diagnostics);
                     }
                     keep_base_svg_paint(&mut extras, svg_before, diagnostics);
+                    keep_anchor(&mut extras);
                     over_later_buckets!(half, home, need);
                     continue;
                 }
@@ -3981,6 +3985,7 @@ impl Engine {
                 if let Some(before) = svg_before {
                     keep_base_svg_paint(&mut extras, before, diagnostics);
                 }
+                keep_anchor(&mut extras);
                 match rung {
                     None => over_state_buckets!(half),
                     Some(index) => over_later_buckets!(half, Slot::Own(index), need),
@@ -4295,12 +4300,21 @@ impl Engine {
         }
         mapper::compute_overflow(&mut base, &mut extras);
         mapper::apply_size_containment(&mut base, &extras);
-        mapper::drop_static_insets(&mut base, &extras);
+        let drop_static_insets = |style: &mut StyleRefinement, extras: &Extras| {
+            if extras.anchor.is_none() {
+                return mapper::drop_static_insets(style, extras);
+            }
+            let _line = mapper::LineScope::enter(line_basis, font_size);
+            mapper::with_font_face(&computed_font, || {
+                mapper::with_font_basis(font_size, || mapper::drop_static_insets(style, extras))
+            })
+        };
+        drop_static_insets(&mut base, &extras);
         self.resolve_position_options(&mut extras, &vars, env, diagnostics);
         let mut pseudo_box = |(mut style, mut extras): (StyleRefinement, Extras)| {
             let content = extras.content.clone()?;
             mapper::compute_overflow(&mut style, &mut extras);
-            mapper::drop_static_insets(&mut style, &extras);
+            drop_static_insets(&mut style, &extras);
             self.resolve_position_options(&mut extras, &vars, env, diagnostics);
             Some(Rc::new(PseudoBox {
                 content,
@@ -9856,6 +9870,23 @@ mod tests {
             0,
         );
         assert_eq!(s.hover.as_ref().and_then(|r| r.opacity), Some(0.5));
+    }
+
+    #[test]
+    fn a_state_rule_moves_an_anchored_box_only_in_its_state() {
+        let sheet = ".btn { --to: --b; position: absolute; position-area: bottom; top: anchor(--a bottom) }
+            .btn:hover { justify-self: end; align-self: anchor-center; top: anchor(var(--to) bottom) }";
+        let read = |hovered: &[usize]| {
+            let x = live_state(sheet, hovered, 0).extras;
+            let mut names = Vec::new();
+            let value = x.anchor.as_ref().and_then(|a| a.value(anchor::Field::Top));
+            value
+                .unwrap()
+                .each_name(&mut |name| names.push(name.to_string()));
+            (names, x.justify_self.is_some(), x.align_self.is_some())
+        };
+        assert_eq!(read(&[]), (vec!["--a".to_string()], false, false));
+        assert_eq!(read(&[2]), (vec!["--b".to_string()], true, true));
     }
 
     #[test]

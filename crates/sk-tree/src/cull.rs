@@ -157,16 +157,16 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
     {
         return true;
     }
+    if crate::anchor::places_pseudo(cs) {
+        return true;
+    }
     // A sticky box never leaves its parent, so an ancestor wholly outside the clip hides it too;
     // the box itself is refused in `placeholder`, where its shift can bring it into view.
     if cs.extras.sticky == Some(true) {
         return false;
     }
     let base = &cs.base;
-    if base.position == Some(gpui::Position::Absolute)
-        || cs.extras.may_defer()
-        || crate::anchor::places_pseudo(cs)
-    {
+    if base.position == Some(gpui::Position::Absolute) || cs.extras.may_defer() {
         return true;
     }
     let inset = &base.inset;

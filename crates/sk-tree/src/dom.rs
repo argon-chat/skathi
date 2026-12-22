@@ -336,7 +336,14 @@ pub(crate) fn computed_for(id: u32, name: &str, pseudo: &str) -> Option<String> 
     if matches!(
         name,
         "width" | "height" | "top" | "bottom" | "left" | "right" | "inset" | "transform-origin"
-    ) {
+    ) || (["margin", "min-", "max-"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        && tree::read_tree(|t| {
+            let computed = t.node(id).and_then(|n| n.computed.as_ref());
+            computed.is_some_and(|cs| cs.extras.anchor.is_some())
+        }))
+    {
         current_bounds(id);
     }
     tree::read_tree(|t| {
@@ -494,6 +501,11 @@ fn anchored_value(
     pseudo: bool,
 ) -> Option<String> {
     use sk_css::anchor::{alignment_css, is_pending, Field};
+    match name {
+        "align-self" => return alignment_css(cs.extras.align_self).map(str::to_owned),
+        "justify-self" => return alignment_css(cs.extras.justify_self).map(str::to_owned),
+        _ => {}
+    }
     cs.extras.anchor.as_ref()?;
     let field = match name {
         "top" => Field::Top,
@@ -508,10 +520,15 @@ fn anchored_value(
         "min-height" => Field::MinHeight,
         "max-width" => Field::MaxWidth,
         "max-height" => Field::MaxHeight,
-        "align-self" => return alignment_css(cs.extras.align_self).map(str::to_owned),
-        "justify-self" => return alignment_css(cs.extras.justify_self).map(str::to_owned),
         _ => return None,
     };
+    if field.is_size_bound() && !pseudo {
+        let now = std::time::Instant::now();
+        let running = tree::animation_overlay(id, &cs.base, now);
+        if running.is_some_and(|style| field.of(&style).is_some()) {
+            return None;
+        }
+    }
     let used = crate::anchor::used(id, field).filter(|_| !pseudo);
     if used.is_none() && is_pending(field.of(&cs.base)) {
         return Some(

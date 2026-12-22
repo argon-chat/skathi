@@ -4423,10 +4423,32 @@ fn pointer_mask(node: &crate::tree::Node) -> tree::Listeners {
 /// The style of the element in the states it is drawn in, before `zoom` and with no animation.
 pub(crate) fn resting_style(cs: &sk_css::ComputedStates, id: u32) -> gpui::StyleRefinement {
     let mut style = (*cs.base).clone();
-    refine_rungs(&mut style, cs, id, |key, state| {
-        tree::read_tree(|t| crate::live_state::drawn_focus_holds(t, key, state))
-    });
+    refine_held(&mut style, cs, id, |rung| rung.clone());
     style
+}
+
+/// Folds in the bucket of every state the element is drawn in, also the ones gpui applies itself.
+fn refine_held(
+    style: &mut gpui::StyleRefinement,
+    cs: &sk_css::ComputedStates,
+    id: u32,
+    rung_of: impl Fn(&std::rc::Rc<gpui::StyleRefinement>) -> std::rc::Rc<gpui::StyleRefinement>,
+) {
+    use gpui::Refineable as _;
+    use sk_css::Interaction;
+    let inert = cs.extras.pointer_events_none == Some(true);
+    for (key, state, rung) in cs.rungs(id.into()) {
+        let holds = tree::read_tree(|t| match state {
+            Interaction::Hover => tree::is_hovered(key as u32),
+            Interaction::Active => {
+                !inert && crate::live_state::HeldStates::take(t).holds(key as u32, state)
+            }
+            _ => crate::live_state::drawn_focus_holds(t, key as u32, state),
+        });
+        if holds {
+            style.refine(&rung_of(rung));
+        }
+    }
 }
 
 /// [`resting_style`] with what animates; `None` when nothing does.
@@ -4441,9 +4463,7 @@ pub(crate) fn animated_style(
         &cs.base,
         crate::containers::layout_time(),
     )?);
-    refine_rungs(&mut style, cs, id, |key, state| {
-        tree::read_tree(|t| crate::live_state::drawn_focus_holds(t, key, state))
-    });
+    refine_held(&mut style, cs, id, |rung| tree::painted_rung(cs, rung));
     Some(style)
 }
 

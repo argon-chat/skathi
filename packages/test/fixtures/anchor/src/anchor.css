@@ -58,3 +58,11 @@
     left 400ms linear,
     width 400ms linear;
 }
+
+#keyed {
+  left: 0;
+}
+
+#keyed:focus {
+  left: 80px;
+}

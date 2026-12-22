@@ -152,8 +152,10 @@ test("the box follows an anchor whose transform animates", async () => {
     const left = (id) => document.getElementById(id).getBoundingClientRect().left;
     if (seen.push([left("glide"), left("box")]) < 40) requestAnimationFrame(look);
   })(), 0)`);
-  await Bun.sleep(900);
+  const deadline = Date.now() + 10_000;
+  while ((await app.eval("seen.length")) < 40 && Date.now() < deadline) await Bun.sleep(50);
   const seen: [number, number][] = await app.eval("seen");
+  expect(seen.length).toBe(40);
   expect(new Set(seen.map(([glide]) => glide)).size).toBeGreaterThan(10);
   expect(seen.filter(([glide, box]) => Math.abs(box - glide - 20) > 0.51)).toEqual([]);
 });
@@ -228,6 +230,44 @@ test("a box keeps its place while a display transition still shows it or its anc
     await Bun.sleep(100);
     expect(await wrong(`${id} leaves`, placed)).toEqual([]);
   }
+});
+
+test("a focused box is placed by its :focus rule, and a plain length after anchor() scrolls", async () => {
+  await show([
+    "stage",
+    STAGE,
+    ["anchor", "position: absolute; left: 100px; top: 200px; width: 100px; height: 40px; anchor-name: --a"],
+    ["keyed", "position: absolute; top: anchor(--a bottom); width: 60px; height: 30px"],
+    [
+      "port",
+      "position: absolute; left: 300px; top: 0; width: 100px; height: 100px; overflow: scroll",
+      ["far", "position: absolute; top: anchor(--a bottom); top: 1500px; width: 10px; height: 10px"],
+    ],
+  ]);
+  expect(await wrong("shown", { keyed: [0, 240, 60, 30] })).toEqual([]);
+  expect(await app.eval('document.getElementById("port").scrollHeight')).toBe(1510);
+  await app.eval('(document.getElementById("keyed").tabIndex = 0, document.getElementById("keyed").focus(), 0)');
+  expect(await wrong("focused", { keyed: [80, 240, 60, 30] })).toEqual([]);
+});
+
+test("a box follows an anchor that follows another, also before the next frame", async () => {
+  const beside = "position-area: bottom; width: 60px; height: 30px";
+  await show([
+    "stage",
+    STAGE,
+    [
+      "port",
+      "position: absolute; left: 0; top: 0; width: 300px; height: 400px; overflow: scroll",
+      ["long", "height: 3000px; padding-top: 300px", ["anchor", "width: 100px; height: 40px; anchor-name: --a"]],
+    ],
+    ["second", `position: fixed; position-anchor: --a; anchor-name: --b; ${beside}`],
+    ["third", `position: fixed; position-anchor: --b; ${beside}`],
+  ]);
+  expect(await wrong("shown", { third: [20, 370, 60, 30] })).toEqual([]);
+  const tops = await app.eval(`(document.getElementById("port").scrollTo(0, 100),
+    ["second", "third"].map((id) => document.getElementById(id).getBoundingClientRect().top))`);
+  expect(tops).toEqual([240, 270]);
+  expect(await wrong("scrolled", { second: [20, 240, 60, 30], third: [20, 270, 60, 30] })).toEqual([]);
 });
 
 test("a length that reads an anchor transitions when its anchor changes", async () => {
@@ -310,6 +350,25 @@ test("position-visibility hides a box with its anchor, and takes it from under t
   await change(["box", "height: 200px"]);
   await Bun.sleep(60);
   expect(await app.eval("document.elementFromPoint(150, 500)?.id")).toBe("stage");
+});
+
+test("getComputedStyle lays out before it reads a margin or a size bound, and gives a running one", async () => {
+  await show([
+    "stage",
+    STAGE,
+    ["anchor", "position: absolute; left: 100px; top: 200px; width: 100px; height: 40px; anchor-name: --a"],
+    ["box", "position: absolute; position-anchor: --a; margin-left: anchor-size(width); max-width: anchor-size(width)"],
+    ["slow", "position: absolute; min-width: anchor-size(--a width); transition: min-width 20s linear"],
+  ]);
+  const get = (id: string, name: string) => `getComputedStyle(document.getElementById("${id}"))["${name}"]`;
+  expect(await wrong("shown", { slow: [0, 0, 100, 0] })).toEqual([]);
+  const wider = (await app.eval(`(document.getElementById("anchor").style.width = "300px",
+    [${get("box", "margin-left")}, ${get("box", "max-width")}])`)) as string[];
+  expect(wider).toEqual(["300px", "300px"]);
+  await Bun.sleep(200);
+  const running = parseFloat((await app.eval(get("slow", "min-width"))) as string);
+  expect(running).toBeGreaterThan(100);
+  expect(running).toBeLessThan(290);
 });
 
 test("getComputedStyle gives the used lengths and the declared properties", async () => {

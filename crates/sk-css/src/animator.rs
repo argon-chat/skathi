@@ -1668,7 +1668,9 @@ impl Animator {
         let mut tracks = self.nodes.remove(&node).unwrap_or_default();
         tracks.retain_mut(|t| {
             if properties.contains(&t.property)
-                || (t.property.is_inset() && spec_for(&new.transitions, &t.property).is_some())
+                || (t.property.is_inset()
+                    && spec_for(&new.transitions, &t.property).is_some()
+                    && crate::anchor::places(new))
             {
                 return true;
             }

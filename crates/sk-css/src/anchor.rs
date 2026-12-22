@@ -56,6 +56,13 @@ impl Field {
         matches!(self, Self::Top | Self::Right | Self::Bottom | Self::Left)
     }
 
+    pub fn is_size_bound(self) -> bool {
+        matches!(
+            self,
+            Self::MinWidth | Self::MinHeight | Self::MaxWidth | Self::MaxHeight
+        )
+    }
+
     pub fn is_margin(self) -> bool {
         self as u8 >= Self::MarginTop as u8
     }
@@ -1359,7 +1366,7 @@ pub fn property(name: &str) -> Option<&'static str> {
 
 /// Whether a declaration left for the cascade could set an anchor style.
 pub(crate) fn declares(name: &str, value: &str) -> bool {
-    property(name).is_some() || takes(name, value)
+    property(name).is_some() || align_axes(name).is_some() || takes(name, value)
 }
 
 fn names(text: &str) -> Option<Rc<[Name]>> {
@@ -1567,6 +1574,40 @@ fn apply_alignment(
     Err(format!("`{name}: {text}` is not valid"))
 }
 
+/// Whether an anchor places the box, or it has other positions to try. One that only names its
+/// default anchor stays an ordinary out-of-flow box.
+pub fn places(cs: &crate::ComputedStates) -> bool {
+    let x = &cs.extras;
+    x.anchor.is_some()
+        && (places_style(&cs.base, x)
+            || (cs.base.position == Some(gpui::Position::Absolute)
+                && cs.rungs(0).any(|(_, _, rung)| reads_length(rung, x))))
+}
+
+/// [`places`] for a box without states.
+pub fn places_style(style: &StyleRefinement, x: &crate::Extras) -> bool {
+    let Some(anchor) = x.anchor.as_deref() else {
+        return false;
+    };
+    let centers = |a: Option<SelfAlign>| a.is_some_and(|a| a.to == AlignTo::AnchorCenter);
+    style.position == Some(gpui::Position::Absolute)
+        && (anchor.area.flatten().is_some()
+            || !anchor.options.is_empty()
+            || anchor.visibility.is_some_and(|v| v.no_overflow)
+            || reads_length(style, x)
+            || (anchor.position_anchor.is_some()
+                && (centers(x.align_self) || centers(x.justify_self))))
+}
+
+/// An expression a later plain length replaced is still in `x`, so the length decides.
+fn reads_length(style: &StyleRefinement, x: &crate::Extras) -> bool {
+    x.anchor.as_deref().is_some_and(|anchor| {
+        FIELDS
+            .into_iter()
+            .any(|f| is_pending(f.of(style)) && anchor.value(f).is_some())
+    })
+}
+
 /// Resolves the pending lengths of a box in flow, which no anchor can place.
 pub(crate) fn settle(r: &mut StyleRefinement, x: &crate::Extras) {
     let Some(anchor) = x
@@ -1637,6 +1678,30 @@ mod tests {
         assert!(is_pending(field.of(&r)), "{name}: {value}");
         let value = x.anchor.unwrap().value(field).unwrap().clone();
         value.resolve(1000., &mut |q| answer(field, q))
+    }
+
+    #[test]
+    fn a_plain_length_after_an_anchor_leaves_an_ordinary_box() {
+        for (css, placed) in [
+            ("position: absolute; top: anchor(--a bottom)", true),
+            (
+                "position: absolute; top: anchor(--a bottom); top: 9px",
+                false,
+            ),
+            ("position: absolute; top: 9px; position-area: top", true),
+            ("position: relative; top: anchor(--a bottom)", false),
+        ] {
+            let (style, x) = extras(css);
+            assert_eq!(places_style(&style, &x), placed, "{css}");
+        }
+    }
+
+    #[test]
+    fn a_fallback_in_em_is_of_the_boxs_own_font() {
+        let engine =
+            crate::Engine::compile(".box { font-size: 32px; width: anchor-size(width, 2em) }");
+        let cs = engine.compute(crate::tests::box_node(), None, &crate::Env::default());
+        assert_eq!(cs.base.size.width, Some(gpui::px(64.).into()));
     }
 
     #[test]
