@@ -226,7 +226,7 @@ declare module "svelte/elements" {
   }
 }
 
-/** `<SkWindow>`'s events as Svelte callback props: `onopen`, `onclose`, `onfocus`, `onblur`, `onresize`, `onshow`, `onhide`. */
+/** `<SkWindow>`'s events as Svelte callback props: `onopen`, `onclose`, `onerror`, `onfocus`, `onblur`, `onresize`, `onshow`, `onhide`. */
 export type SkWindowCallbacks = { [K in keyof SkWindowEvents as `on${K}`]?: SkWindowEvents[K] | undefined };
 
 /** `<SkWindow>`'s props in Svelte. Other attributes, `class` and `style` land on the root `div.sk-window-root`. */

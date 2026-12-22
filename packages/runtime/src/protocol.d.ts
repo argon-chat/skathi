@@ -330,8 +330,8 @@ declare function __sk_media_events(id: SkNodeId): string;
 
 /**
  * Moves the node's PAINT into a new OS window. `options` is JSON: `<SkWindow>`'s props, verbatim. `onClose` fires
- * however the window closed; `onEvent` gets `("open" | "focus" | "blur" | "resize" | "show" | "hide", detailJson)`,
- * e.g. `("open", '{"windowId":N}')`, `("resize", '{"width":W,"height":H,"scale":S}')`.
+ * however the window closed; `onEvent` gets `("open" | "error" | "focus" | "blur" | "resize" | "show" | "hide", detailJson)`,
+ * e.g. `("open", '{"windowId":N}')`, `("error", '{"message":"…"}')` when no window could be made, `("resize", '{"width":W,"height":H,"scale":S}')`.
  * Returns `undefined`: the open is DEFERRED by one effect cycle (it cannot nest in the primary window's update).
  */
 declare function __sk_window_open(

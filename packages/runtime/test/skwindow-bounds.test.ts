@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createRenderer, h, nextTick, ref } from "@vue/runtime-core";
 import { SkWindow } from "../src/skwindow-vue";
-import type { SkWindowRect } from "../src/skwindow";
+import { createSkWindowPopout, type SkWindowEvents, type SkWindowRect } from "../src/skwindow";
 
 const globals = globalThis as Record<string, unknown>;
 const original = new Map<string, unknown>();
@@ -17,19 +17,9 @@ afterEach(() => {
   original.clear();
 });
 
-test("SkWindow applies live and pre-open bounds without remounting or activating", async () => {
-  const opened: unknown[] = [];
-  const changed: Array<Record<string, unknown>> = [];
-  const closed: number[] = [];
-  let event: (kind: string, data: string) => void = () => {};
-  set("__sk_window_open", (id: number, options: string, _close: unknown, onEvent: typeof event) => {
-    opened.push([id, JSON.parse(options)]);
-    event = onEvent;
-  });
-  set("__sk_window_set_options", (_id: number, options: string) => changed.push(JSON.parse(options)));
-  set("__sk_window_close", (id: number) => closed.push(id));
+function createHostRenderer() {
   let id = 0;
-  const renderer = createRenderer<object, { children: object[] }>({
+  return createRenderer<object, { children: object[] }>({
     createElement: () => ({ __skId: ++id, children: [] }),
     createText: () => ({}),
     createComment: () => ({}),
@@ -41,6 +31,20 @@ test("SkWindow applies live and pre-open bounds without remounting or activating
     parentNode: () => null,
     nextSibling: () => null,
   });
+}
+
+test("SkWindow applies live and pre-open bounds without remounting or activating", async () => {
+  const opened: unknown[] = [];
+  const changed: Array<Record<string, unknown>> = [];
+  const closed: number[] = [];
+  let event: (kind: string, data: string) => void = () => {};
+  set("__sk_window_open", (id: number, options: string, _close: unknown, onEvent: typeof event) => {
+    opened.push([id, JSON.parse(options)]);
+    event = onEvent;
+  });
+  set("__sk_window_set_options", (_id: number, options: string) => changed.push(JSON.parse(options)));
+  set("__sk_window_close", (id: number) => closed.push(id));
+  const renderer = createHostRenderer();
   const bounds = ref({ x: 10, y: 20, width: 300, height: 180 });
   const component = ref<InstanceType<typeof SkWindow> | null>(null);
   const verbs: string[] = [];
@@ -125,4 +129,54 @@ test("SkWindow applies live and pre-open bounds without remounting or activating
   expect(handle.getBounds()).toBeNull();
   expect(focuses).toHaveLength(1);
   expect(closed).toHaveLength(1);
+});
+
+test("a refused SkWindow emits error once and unmounts without closing a window", () => {
+  let event: (kind: string, data: string) => void = () => {};
+  const closed: number[] = [];
+  set("__sk_window_open", (_id: number, _options: string, _close: unknown, onEvent: typeof event) => {
+    event = onEvent;
+  });
+  set("__sk_window_close", (id: number) => closed.push(id));
+  const heard: string[] = [];
+  const app = createHostRenderer().createApp({
+    render: () =>
+      h(SkWindow, {
+        onOpen: () => heard.push("open"),
+        onClose: () => heard.push("close"),
+        onError: (message: string) => {
+          heard.push(message);
+          app.unmount();
+        },
+      }),
+  });
+  app.mount({ children: [] });
+  event("error", '{"message":"no window"}');
+  expect(heard).toEqual(["no window"]);
+  expect(closed).toHaveLength(0);
+});
+
+test("a pop-out can open again after the host refused it", () => {
+  const opened: number[] = [];
+  let event: (kind: string, data: string) => void = () => {};
+  set("__sk_window_open", (id: number, _options: string, _close: unknown, onEvent: typeof event) => {
+    opened.push(id);
+    event = onEvent;
+  });
+  const heard: string[] = [];
+  const on = new Proxy({} as SkWindowEvents, {
+    get: (_, kind) => () => void heard.push(String(kind)),
+  });
+  const state = { windowId: 0, maximized: false, minimized: false, width: 0, height: 0, scale: 1 };
+  const popout = createSkWindowPopout(() => ({}), on, state);
+  const node = { __skId: 5 };
+  popout.open(node);
+  popout.open(node);
+  expect(opened).toEqual([5]);
+  event("error", '{"message":"no window"}');
+  popout.open(node);
+  expect(opened).toEqual([5, 5]);
+  event("open", '{"windowId":7}');
+  expect(state.windowId).toBe(7);
+  expect(heard).toEqual(["error", "open"]);
 });

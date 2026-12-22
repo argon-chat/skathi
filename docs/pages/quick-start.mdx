@@ -182,7 +182,7 @@ Skathi renders both frameworks into one element tree with the same renderer, so 
 
 - **The `app*` objects are the same.** `appWindow`, `appTray`, `appHotkeys`, `appStorage` and the rest come from `skathi:app` in every framework, and `appWindow` reads are reactive in markup, `$derived` and `$effect`.
 - **Mount with `mount(App)`.** Pass `props` as in Svelte's own `mount`. The target defaults to the document root. A later `mount(Component, { target })`, for example into a pop-out window, is unmounted together with the app when the dev host reloads the app.
-- **`<SkWindow>` takes callback props and bindings.** Events are `onopen`, `onclose`, `onfocus`, `onblur`, `onresize`, `onshow` and `onhide`. `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale` read its values, and `bind:this` gives `mapFromMain()`. The [pop-out guide](/guides/pop-out-windows/) has both versions of every example.
+- **`<SkWindow>` takes callback props and bindings.** Events are `onopen`, `onclose`, `onerror`, `onfocus`, `onblur`, `onresize`, `onshow` and `onhide`. `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale` read its values, and `bind:this` gives `mapFromMain()`. The [pop-out guide](/guides/pop-out-windows/) has both versions of every example.
 - **There is no `<Teleport>`.** Put a pop-out's content in the `<SkWindow>` children, or `mount` a component into the element `bind:el` gives you.
 - **Transitions are Svelte's.** Svelte runs `transition:`, `in:` and `out:` through `element.animate()`, which the host supports. Vue's `<Transition>` and `<TransitionGroup>` are part of the Vue entry only.
 - **Type checking uses `svelte-check`** instead of `vue-tsc`, through `bun run typecheck`.

@@ -4509,7 +4509,7 @@ const popouts = section("Pop-out windows", [
       "Focus is per window: an `<input>` in the pop-out keeps its focus while the main window keeps its own.",
       "All pop-outs close when the main window closes. A pop-out cannot cancel its own close.",
       "It follows `appWindow.theme`.",
-      "In Svelte, the props keep their camelCase names, the events are the callback props `onopen`, `onclose`, `onfocus`, `onblur`, `onresize`, `onmove`, `onshow` and `onhide`, and the exposed values are read with `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale`. `bind:this` gives `focus()`, `getBounds()` and `mapFromMain()`.",
+      "In Svelte, the props keep their camelCase names, the events are the callback props `onopen`, `onclose`, `onerror`, `onfocus`, `onblur`, `onresize`, `onmove`, `onshow` and `onhide`, and the exposed values are read with `bind:el`, `bind:windowId`, `bind:width`, `bind:height` and `bind:scale`. `bind:this` gives `focus()`, `getBounds()` and `mapFromMain()`.",
     ],
     examples: [
       {
@@ -5314,7 +5314,7 @@ ${SK_IMPORT}
 </template>`,
       },
     ],
-    related: ["sk-window-window-id", "sk-window-event-close"],
+    related: ["sk-window-window-id", "sk-window-event-close", "sk-window-event-error"],
   },
   {
     slug: "sk-window-event-close",
@@ -5349,7 +5349,46 @@ const detached = ref(false);
 </template>`,
       },
     ],
-    related: ["sk-window", "sk-window-event-open"],
+    related: ["sk-window", "sk-window-event-open", "sk-window-event-error"],
+  },
+  {
+    slug: "sk-window-event-error",
+    name: "<SkWindow @error>",
+    kind: "event",
+    summary: "Fires when the pop-out's OS window could not be opened.",
+    platforms: all(OK),
+    syntax: '<SkWindow @error="(message: string) => void" />',
+    params: [{ name: "message", type: "string", description: "Why the system refused the window, for a log." }],
+    notes: [
+      "It fires instead of `open`, and no `close` follows. The content paints in the main window again.",
+      "To try again, mount the component again, for example with a new `:key`.",
+      "Unmounting the component before the window has opened is not an error.",
+      "In Svelte, it is the `onerror` callback prop.",
+    ],
+    examples: [
+      {
+        title: "Put the panel back in the dock",
+        lang: "vue",
+        code: `<script setup lang="ts">
+import { ref } from "vue";
+${SK_IMPORT}
+
+const detached = ref(false);
+function failed(message: string) {
+  console.warn("The panel stays docked:", message);
+  detached.value = false;
+}
+</script>
+
+<template>
+  <SkWindow v-if="detached" title="Layers" @close="detached = false" @error="failed">
+    <LayersPanel />
+  </SkWindow>
+  <aside v-else><LayersPanel /></aside>
+</template>`,
+      },
+    ],
+    related: ["sk-window-event-open", "sk-window-event-close"],
   },
   {
     slug: "sk-window-event-focus",

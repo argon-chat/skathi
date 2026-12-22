@@ -94,6 +94,8 @@ const component = /*@__PURE__*/ defineComponent({
     open: (_windowId: number) => true,
     /** The window closed: by the user or the OS, or because the component unmounts (then synchronously, before it does). */
     close: () => true,
+    /** The window could not be opened, so neither `open` nor `close` fires; the content paints in the main window again. */
+    error: (_message: string) => true,
     focus: () => true,
     blur: () => true,
     maximize: () => true,
@@ -121,6 +123,7 @@ const component = /*@__PURE__*/ defineComponent({
       {
         open: (windowId) => emit("open", windowId),
         close: () => emit("close"),
+        error: (message) => emit("error", message),
         focus: () => emit("focus"),
         blur: () => emit("blur"),
         maximize: () => emit("maximize"),
