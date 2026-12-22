@@ -426,7 +426,7 @@ fn css_value(v: Animatable, current: impl FnOnce() -> Hsla) -> Option<String> {
         Animatable::Pixels(p) => format!("{}px", p.as_f32()),
         Animatable::Rems(r) => format!("{}rem", r.0),
         Animatable::Transform(t) => crate::transform_css(t),
-        Animatable::Backdrop(radius, saturation) => crate::backdrop_filter_css(radius, saturation),
+        Animatable::Filters(filters) => crate::filter_css(&filters.functions, filters.current),
         Animatable::Overflow(o) => match o {
             gpui::Overflow::Visible => "visible",
             gpui::Overflow::Clip => "clip",
@@ -994,7 +994,7 @@ mod tests {
             offset: 1.0,
             easing: None,
             decls: vec![
-                ("filter".into(), "blur(4px)".into()),
+                ("float".into(), "left".into()),
                 ("opacity".into(), "0.5".into()),
                 ("display".into(), "none".into()),
             ],
@@ -1002,7 +1002,7 @@ mod tests {
         let (k, notes) = script_keyframes(&f, &crate::Vars::default(), &crate::Env::default());
         assert_eq!(
             notes.ignored,
-            vec!["filter".to_string(), "display".to_string()]
+            vec!["float".to_string(), "display".to_string()]
         );
         assert_eq!(k.steps[0].style.opacity, Some(0.5));
         assert_eq!(k.steps[0].style.display, None);

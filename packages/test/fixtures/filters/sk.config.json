@@ -1,0 +1,10 @@
+{
+  "name": "sk-test-filters",
+  "window": {
+    "title": "CSS filters",
+    "width": 600,
+    "height": 340,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

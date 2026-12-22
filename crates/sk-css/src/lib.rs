@@ -20,6 +20,7 @@ mod dynamic_range;
 mod element;
 #[cfg(test)]
 mod em_tests;
+mod filter;
 mod font_axes;
 mod functions;
 pub mod haptics;
@@ -76,6 +77,7 @@ pub fn css_string(value: &str) -> String {
     out
 }
 
+pub use filter::filter_css;
 pub use mapper::css_above_white;
 pub use mapper::COLOR_SCHEME;
 
@@ -104,8 +106,8 @@ pub use mapper::{
     INITIAL_REM_BASIS, INITIAL_VIEWPORT_BASIS,
 };
 pub use mapper::{
-    backdrop_filter_css, box_shadow_css, parse_color, parse_color_in, rotate_css, scale_css,
-    set_composed_font_families, text_shadow_css, transform_css, translate_css,
+    box_shadow_css, parse_color, parse_color_in, rotate_css, scale_css, set_composed_font_families,
+    text_shadow_css, transform_css, translate_css,
 };
 pub use mapper::{svg_length_text, svg_user_length};
 pub use media::{
@@ -8919,13 +8921,16 @@ mod tests {
             states[2].extras.stroke.expect("stroke computed").as_attr(),
             "rgba(219,232,255,0.169)"
         );
-        let shadow = states[2].extras.drop_shadow.expect("drop-shadow computed");
-        assert_eq!((shadow.dx, shadow.dy, shadow.blur), (0.0, 18.0, 30.0));
+        let filter = states[2].base.vn_filter.as_deref();
+        assert_eq!(
+            filter_css(filter.expect("drop-shadow computed"), gpui::black()),
+            "drop-shadow(rgba(0, 0, 0, 0.451) 0px 18px 30px)"
+        );
         let engine = Engine::compile(
             ".btn { filter: drop-shadow(0 1px 2px #000) } .page .btn { filter: none }",
         );
         let states = cascade(&engine, &themed_doc(), &Env::default());
-        assert_eq!(states[2].extras.drop_shadow, None);
+        assert_eq!(states[2].base.vn_filter, Some(Vec::new()));
     }
 
     #[test]
@@ -10474,8 +10479,10 @@ mod tests {
         let half = a
             .overlay(1, &cs.base, now + Duration::from_millis(500))
             .unwrap();
-        assert_eq!(half.backdrop_blur, Some(gpui::px(6.)));
-        assert_eq!(half.backdrop_saturation, Some(1.4));
+        assert_eq!(
+            filter_css(&half.vn_backdrop_filter.unwrap(), gpui::black()),
+            "saturate(1.4) blur(6px)"
+        );
     }
 
     #[test]

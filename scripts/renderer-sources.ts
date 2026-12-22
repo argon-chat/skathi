@@ -38,7 +38,7 @@ export function rendererStages(primitive: string, backend: Backend): { vertex: s
     const shared =
       (primitive === "effects" && stages.module === "effects") ||
       (primitive === "blur" && (program.wgpu?.module === "blur" || program.name === "vn_light_limit")) ||
-      (primitive === "blur_rect" && program.name === "blur_rect_extended");
+      (primitive === "blur_rect" && /^(blur_rect|backdrop_filter)(_extended)?$/.test(program.name));
     if (program.name !== primitive && !shared) return [];
     const { vertex, fragment } = backend === "hlsl" ? stages : (program.metal ?? program.d3d12 ?? stages);
     return [{ vertex, fragment }];
@@ -54,7 +54,15 @@ export async function rendererShaderRequest(compiler: string, primitive: Primiti
   const name = primitive.endsWith("_sprite") ? "sprites.slang" : `${primitive}.slang`;
   // Metal's monochrome glyph pipeline clips the interpolated distance in the fragment stage.
   const softClip = target === "wgsl" || (target === "metal" && primitive === "monochrome_sprite");
-  const includes = ["common.slang", "layout.slang", "paint.slang", "corners.slang", "atlas.slang", "backdrop.slang"];
+  const includes = [
+    "common.slang",
+    "layout.slang",
+    "paint.slang",
+    "corners.slang",
+    "atlas.slang",
+    "backdrop.slang",
+    "filter.slang",
+  ];
   if (primitive === "blur" && backend === "metal") includes.push("hdr_output.slang");
   const file = Object.fromEntries(includes.map((name) => [name, source(name)]));
   file["records.slang"] = (await reflectRendererLayout(compiler)).decoders;

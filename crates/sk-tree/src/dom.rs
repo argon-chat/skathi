@@ -513,6 +513,7 @@ fn computed_with(
                 | "max-width"
                 | "max-height"
                 | "backdrop-filter"
+                | "filter"
                 | "color"
                 | "background-color"
                 | "box-shadow"
@@ -995,7 +996,7 @@ fn computed_with(
                 },
             }
         }
-        "perspective" | "filter" => "none".into(),
+        "perspective" => "none".into(),
         "will-change" => "auto".into(),
         "contain" => "none".into(),
         "container-type" => match cs.extras.container_type.unwrap_or(0) {
@@ -1008,18 +1009,24 @@ fn computed_with(
             Some(names) => names.join(" "),
             None => "none".into(),
         },
-        "backdrop-filter" => sk_css::backdrop_filter_css(
-            overlay
-                .as_ref()
-                .and_then(|style| style.backdrop_blur)
-                .or(cs.base.backdrop_blur)
-                .unwrap_or_default(),
-            overlay
-                .as_ref()
-                .and_then(|style| style.backdrop_saturation)
-                .or(cs.base.backdrop_saturation)
-                .unwrap_or(1.0),
-        ),
+        "filter" => match cs.extras.filter_url() {
+            Some(url) => format!("url(\"{url}\")"),
+            None => {
+                let list = (overlay.as_ref().and_then(|style| style.vn_filter.as_ref()))
+                    .or(cs.base.vn_filter.as_ref());
+                list.map_or("none".into(), |list| {
+                    sk_css::filter_css(list, current_color())
+                })
+            }
+        },
+        "backdrop-filter" => {
+            let list = (overlay.as_ref())
+                .and_then(|style| style.vn_backdrop_filter.as_ref())
+                .or(cs.base.vn_backdrop_filter.as_ref());
+            list.map_or("none".into(), |list| {
+                sk_css::filter_css(list, gpui::black())
+            })
+        }
         // reka-ui's `Presence` reads `animationName` to decide whether to wait for `animationend`, so
         // this must be the truth or an exit animation never plays or never finishes.
         "animation-name" if cs.animations.is_empty() => "none".into(),
@@ -1512,7 +1519,7 @@ mod tests {
     }
 
     #[test]
-    fn computed_backdrop_filter_reads_the_running_transition() {
+    fn computed_filters_read_the_running_transition() {
         let id = tree::with_tree(|t| {
             let root = t.create_root();
             let div = t.intern("div");
@@ -1521,13 +1528,23 @@ mod tests {
             id
         });
         tree::set_engine(sk_css::Engine::compile(
-            "div { backdrop-filter: blur(4px) saturate(0.5); transition: backdrop-filter 1s linear 60s }
-             .on { backdrop-filter: blur(12px) saturate(2) }",
+            "div { color: red; transition: backdrop-filter 1s linear 60s, filter 1s linear 60s;
+                   backdrop-filter: blur(4px) saturate(0.5);
+                   filter: grayscale(50%) drop-shadow(0 1px 2px) }
+             .on { backdrop-filter: blur(12px) saturate(2); filter: none }
+             .url { filter: url(#f) }",
         ));
         tree::restyle_all();
         tree::with_tree(|t| t.set_class(id, "on"));
         tree::flush_pending_style();
         assert_eq!(prop(id, "backdrop-filter"), "blur(4px) saturate(0.5)");
+        assert_eq!(
+            prop(id, "filter"),
+            "grayscale(0.5) drop-shadow(rgb(255, 0, 0) 0px 1px 2px)"
+        );
+        tree::with_tree(|t| t.set_class(id, "url"));
+        tree::flush_pending_style();
+        assert_eq!(prop(id, "filter"), "url(\"#f\")");
     }
 
     #[test]

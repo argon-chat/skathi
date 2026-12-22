@@ -40,6 +40,9 @@ pub struct BackdropRequest {
     pub underlays: bool,
     /// What the blurred texture holds.
     pub encoding: BackdropEncoding,
+    /// The blur rect in the scene whose [`BackdropBlurRect::filter_before`] stages
+    /// the snapshot goes through on its way into the first pyramid level.
+    pub prefilter: Option<u32>,
 }
 
 impl BackdropRequest {
@@ -50,6 +53,7 @@ impl BackdropRequest {
             samples: None,
             underlays: false,
             encoding: quad.backdrop_encoding(),
+            prefilter: None,
         }
     }
 
@@ -59,8 +63,9 @@ impl BackdropRequest {
         self.encoding == BackdropEncoding::Linear && self.kernel_levels > 0
     }
 
-    /// Blur rects composite only their own bounds.
-    pub fn blur_rects(rects: &[BackdropBlurRect]) -> Self {
+    /// Blur rects composite only their own bounds. `first` is the scene's index
+    /// of the first of them.
+    pub fn blur_rects(rects: &[BackdropBlurRect], first: usize) -> Self {
         Self {
             kernel_levels: rects
                 .first()
@@ -71,6 +76,10 @@ impl BackdropRequest {
                 .reduce(|union, bounds| union.union(&bounds)),
             underlays: false,
             encoding: BackdropEncoding::Frame,
+            prefilter: rects
+                .first()
+                .filter(|rect| rect.filter_before > 0)
+                .map(|_| first as u32),
         }
     }
 
@@ -90,6 +99,7 @@ impl BackdropRequest {
             encoding: quads
                 .first()
                 .map_or(BackdropEncoding::Frame, EffectQuad::backdrop_encoding),
+            prefilter: None,
         }
     }
 

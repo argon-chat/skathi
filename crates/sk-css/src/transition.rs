@@ -23,6 +23,7 @@ pub enum TransitionProperty {
     TextShadow,
     BoxShadow,
     BackdropFilter,
+    Filter,
     /// Used value is the element's `color`: gpui tints SVG sprites with one colour; `fill: none` is
     /// a discrete endpoint.
     Fill,
@@ -80,7 +81,7 @@ pub enum TransitionProperty {
     Other(Rc<str>),
 }
 
-pub const ANIMATABLE_COUNT: usize = 48;
+pub const ANIMATABLE_COUNT: usize = 49;
 
 impl TransitionProperty {
     /// By value: the enum carries an `Rc`, so it is neither `Sync` nor const-promotable.
@@ -98,6 +99,7 @@ impl TransitionProperty {
             TextShadow,
             BoxShadow,
             BackdropFilter,
+            Filter,
             Fill,
             Stroke,
             Width,
@@ -175,6 +177,7 @@ impl TransitionProperty {
             TextShadow => "text-shadow",
             BoxShadow => "box-shadow",
             BackdropFilter => "backdrop-filter",
+            Filter => "filter",
             Fill => "fill",
             Stroke => "stroke",
             Width => "width",
@@ -824,6 +827,7 @@ fn expand(id: &PropertyId) -> Expansion {
         "text-shadow" => one(TextShadow),
         "box-shadow" => one(BoxShadow),
         "backdrop-filter" => one(BackdropFilter),
+        "filter" => one(Filter),
         "fill" => one(Fill),
         "stroke" => one(Stroke),
         "width" => one(Width),
@@ -1242,7 +1246,7 @@ mod tests {
     fn covered_expands_all_and_skips_unsupported() {
         let s = specs("transition: all 1s, transform 1s");
         assert_eq!(covered(&s).len(), ANIMATABLE_COUNT);
-        let s = specs("transition: filter 1s");
+        let s = specs("transition: cursor 1s");
         assert!(covered(&s).is_empty());
         let s = specs("transition: transform 1s");
         assert_eq!(covered(&s), vec![TransitionProperty::Transform]);

@@ -12,6 +12,7 @@ use gpui::{
     Rems, StyleRefinement, TransformSpec,
 };
 
+use crate::filter::FilterList;
 use crate::keyframes::{AnimationSpec, FillMode, Keyframes, Phase, PlayState};
 use crate::transition::{covered, spec_for, Delay, Easing, TransitionProperty, TransitionSpec};
 use crate::ComputedStates;
@@ -39,7 +40,7 @@ enum Animatable {
     CornerShape(gpui::CornerShape),
     TextShadows(TextShadows),
     BoxShadows(BoxShadows),
-    Backdrop(Pixels, f32),
+    Filters(FilterList),
     /// A sizing length with a `calc-size()` or an intrinsic keyword on one side.
     Size(SizeForm),
 }
@@ -291,6 +292,8 @@ enum Opaque {
     LongTextShadowList,
     /// A `box-shadow` list longer than [`MAX_ANIMATED_BOX_SHADOWS`].
     LongBoxShadowList,
+    /// `filter: url(#id)`, which interpolates with no list of functions.
+    ReferencedFilter,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -357,6 +360,15 @@ fn slot_text_shadow(r: &StyleRefinement, current: Hsla) -> Slot {
     }
 }
 
+fn slot_filters(list: &Option<Vec<gpui::VnFilterFunction>>, current: Hsla) -> Slot {
+    list.as_ref().map_or(Slot::Missing, |list| {
+        Slot::Value(Animatable::Filters(FilterList {
+            functions: list.clone(),
+            current,
+        }))
+    })
+}
+
 fn slot_box_shadow(r: &StyleRefinement) -> Slot {
     match &r.box_shadow {
         None => Slot::Missing,
@@ -385,6 +397,7 @@ fn keyframe_slot(step: &crate::Keyframe, p: &TransitionProperty, base: &StyleRef
         }
         TransitionProperty::BoxShadow => slot_box_shadow(r),
         TransitionProperty::TextShadow => slot_text_shadow(r, current()),
+        TransitionProperty::Filter => slot_filters(&r.vn_filter, current()),
         _ => slot_of(r, p),
     }
 }
@@ -438,13 +451,8 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
         ),
         TextShadow => slot_text_shadow(r, r.text.color.unwrap_or_else(gpui::black)),
         BoxShadow => slot_box_shadow(r),
-        BackdropFilter => match (r.backdrop_blur, r.backdrop_saturation) {
-            (None, None) => Slot::Missing,
-            (radius, saturation) => Slot::Value(Animatable::Backdrop(
-                radius.unwrap_or_default(),
-                saturation.unwrap_or(1.0),
-            )),
-        },
+        BackdropFilter => slot_filters(&r.vn_backdrop_filter, gpui::black()),
+        Filter => slot_filters(&r.vn_filter, r.text.color.unwrap_or_else(gpui::black)),
         // A refinement carries no SVG paint; `slot_inherited` answers these from the node's
         // `Extras`.
         Fill | Stroke => Slot::Missing,
@@ -555,6 +563,11 @@ fn slot_inherited(
         },
         BoxShadow => slot_box_shadow(r),
         TextShadow => slot_text_shadow(r, r.text.color.or(inherited).unwrap_or_else(gpui::black)),
+        Filter if extras.filter_url().is_some() => Slot::Opaque(Opaque::ReferencedFilter),
+        Filter => slot_filters(
+            &r.vn_filter,
+            r.text.color.or(inherited).unwrap_or_else(gpui::black),
+        ),
         _ => slot_of(r, p),
     }
 }
@@ -655,9 +668,13 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
             }
         }
         BackdropFilter => {
-            if let Animatable::Backdrop(radius, saturation) = v {
-                r.backdrop_blur = Some(radius.max(gpui::px(0.0)));
-                r.backdrop_saturation = Some(saturation.max(0.0));
+            if let Animatable::Filters(filters) = v {
+                r.vn_backdrop_filter = Some(filters.functions);
+            }
+        }
+        Filter => {
+            if let Animatable::Filters(filters) = v {
+                r.vn_filter = Some(filters.functions);
             }
         }
         Fill | Stroke => r.text.color = color().or(r.text.color),
@@ -776,10 +793,8 @@ fn clear(r: &mut StyleRefinement, p: &TransitionProperty) {
         Color => r.text.color = None,
         TextShadow => r.text.text_shadow = None,
         BoxShadow => r.box_shadow = None,
-        BackdropFilter => {
-            r.backdrop_blur = None;
-            r.backdrop_saturation = None;
-        }
+        BackdropFilter => r.vn_backdrop_filter = None,
+        Filter => r.vn_filter = None,
         // The whole line is one gpui field: without its colour, a removed line would paint a hairline
         // and a line the rung adds the text colour. One a rung does colour therefore snaps.
         TextDecorationColor => {}
@@ -854,10 +869,8 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         }
         TextShadow => dst.text.text_shadow = src.text.text_shadow.clone(),
         BoxShadow => dst.box_shadow = src.box_shadow.clone(),
-        BackdropFilter => {
-            dst.backdrop_blur = src.backdrop_blur;
-            dst.backdrop_saturation = src.backdrop_saturation;
-        }
+        BackdropFilter => dst.vn_backdrop_filter = src.vn_backdrop_filter.clone(),
+        Filter => dst.vn_filter = src.vn_filter.clone(),
         Fill | Stroke => {}
         BackgroundColor => dst.background = src.background.clone(),
         OutlineColor | OutlineWidth | OutlineOffset => dst.vn_outline = src.vn_outline,
@@ -938,6 +951,9 @@ impl Hold {
     ) -> Slot {
         match (p, self.color) {
             (TransitionProperty::TextShadow, Some(color)) => slot_text_shadow(r, color),
+            (TransitionProperty::Filter, Some(color)) if extras.filter_url().is_none() => {
+                slot_filters(&r.vn_filter, color)
+            }
             _ => slot_inherited(r, p, inherited, extras),
         }
     }
@@ -1016,7 +1032,10 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
         Shading => Some(Animatable::Effect(EffectSpec::NONE)),
         TextShadow => TextShadows::new(&[], gpui::black()).map(Animatable::TextShadows),
         BoxShadow => BoxShadows::new(&[]).map(Animatable::BoxShadows),
-        BackdropFilter => Some(Animatable::Backdrop(gpui::px(0.0), 1.0)),
+        BackdropFilter | Filter => Some(Animatable::Filters(FilterList {
+            functions: Vec::new(),
+            current: gpui::black(),
+        })),
         _ => None,
     }
 }
@@ -1037,7 +1056,7 @@ fn unify(a: Animatable, b: Animatable) -> Option<(Animatable, Animatable)> {
         }
         (Effect(_), Effect(_)) | (EffectFade(..), Effect(_)) => Some((a, b)),
         (Transform(_), Transform(_)) => Some((a, b)),
-        (Backdrop(..), Backdrop(..)) => Some((a, b)),
+        (Filters(x), Filters(y)) if x.interpolates_with(y) => Some((a, b)),
         (ObjectPosition(_), ObjectPosition(_)) => Some((a, b)),
         (CornerShape(_), CornerShape(_)) => Some((a, b)),
         (TextShadows(_), TextShadows(_)) => Some((a, b)),
@@ -1103,10 +1122,7 @@ fn lerp(from: Animatable, to: Animatable, t: f32) -> Animatable {
             lerp(Effect(if s >= 0.5 { y } else { x }), Effect(c), t)
         }
         (Transform(a), Transform(b)) => Transform(a.interpolate(b, t)),
-        (Backdrop(r1, s1), Backdrop(r2, s2)) => Backdrop(
-            gpui::Pixels::interpolate(r1, r2, t),
-            f32::interpolate(s1, s2, t),
-        ),
+        (Filters(a), Filters(b)) => Filters(a.lerp(b, t)),
         (ObjectPosition(a), ObjectPosition(b)) => ObjectPosition(gpui::ObjectPosition {
             x_fraction: f32::interpolate(a.x_fraction, b.x_fraction, t),
             x_offset: gpui::Pixels::interpolate(a.x_offset, b.x_offset, t),
@@ -2204,25 +2220,47 @@ mod tests {
                 "transition: backdrop-filter 1s linear",
             )
         };
-        for (from, to, radius, saturation) in [
-            ("saturate(0)", "saturate(150%)", 0., 0.75),
+        for (from, to, half) in [
+            ("saturate(0)", "saturate(150%)", Some("saturate(0.75)")),
             (
                 "blur(4px) saturate(0)",
-                "saturate(1.5) blur(12px)",
-                8.,
-                0.75,
+                "blur(12px) saturate(1.5)",
+                Some("blur(8px) saturate(0.75)"),
             ),
-            ("blur(8px)", "saturate(0)", 4., 0.5),
-            ("saturate(2)", "none", 0., 1.5),
+            ("saturate(2)", "none", Some("saturate(1.5)")),
+            ("blur(8px)", "saturate(0)", None),
         ] {
             let mut animator = Animator::new();
             let start = t0();
             animator.on_computed(1, Some(&state(from)), &state(to), start);
-            let half = animator
+            let got = animator
                 .overlay_test(1, start + Duration::from_millis(500))
-                .unwrap();
-            assert_eq!(half.backdrop_blur, Some(px(radius)));
-            assert_eq!(half.backdrop_saturation, Some(saturation));
+                .and_then(|style| style.vn_backdrop_filter)
+                .map(|list| crate::filter_css(&list, gpui::black()));
+            assert_eq!(got.as_deref(), half, "{from} to {to}");
+        }
+    }
+
+    #[test]
+    fn a_filter_transitions_from_none_but_snaps_from_a_referenced_one() {
+        let computed = |filter: &str| {
+            let css = format!(".box {{ filter: {filter}; transition: filter 1s linear }}");
+            let node = crate::tests::box_node();
+            crate::Engine::compile(&css).compute(node, None, &crate::Env::default())
+        };
+        let to = computed("grayscale(1) brightness(2)");
+        for (from, half) in [
+            ("none", Some("grayscale(0.5) brightness(1.5)")),
+            ("url(#f)", None),
+        ] {
+            let mut animator = Animator::new();
+            let start = t0();
+            animator.on_computed(1, Some(&computed(from)), &to, start);
+            let got = animator
+                .overlay_test(1, start + Duration::from_millis(500))
+                .and_then(|style| style.vn_filter)
+                .map(|list| crate::filter_css(&list, gpui::black()));
+            assert_eq!(got.as_deref(), half, "from {from}");
         }
     }
 

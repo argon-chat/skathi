@@ -1,7 +1,7 @@
 //! Same-document SVG color filters over a rendered subtree.
 
 use crate::tree::{Kind, Tree};
-use gpui::VnColorMatrix;
+use gpui::{StyleRefinement, VnColorMatrix, VnDropShadow, VnFilterFunction};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -24,6 +24,39 @@ pub(crate) fn resolve(tree: &Tree, url: &str, target: u32) -> Option<VnColorMatr
             None
         }
     }
+}
+
+/// The `drop-shadow()` of a list, with its place in it.
+pub(crate) fn drop_shadow(list: &Option<Vec<VnFilterFunction>>) -> Option<(usize, VnDropShadow)> {
+    let mut functions = list.iter().flatten().enumerate();
+    functions.find_map(|(index, function)| match function {
+        VnFilterFunction::DropShadow(shadow) => Some((index, *shadow)),
+        _ => None,
+    })
+}
+
+/// Gives `style` what `id`'s filter does to colours, for descendants of `id` that are painted
+/// apart from it. Returns whether it does anything.
+pub(crate) fn apply_around(tree: &Tree, id: u32, style: &mut StyleRefinement) -> bool {
+    let Some(computed) = tree.node(id).and_then(|node| node.computed.as_ref()) else {
+        return false;
+    };
+    if let Some(url) = computed.extras.filter_url() {
+        style.vn_color_matrix = resolve(tree, url, id);
+        return style.vn_color_matrix.is_some();
+    }
+    let colors = |function: &VnFilterFunction| {
+        !matches!(
+            function,
+            VnFilterFunction::Blur(_) | VnFilterFunction::DropShadow(_)
+        )
+    };
+    let list: Vec<_> = (computed.base.vn_filter.iter().flatten().copied())
+        .filter(colors)
+        .collect();
+    let any = !list.is_empty();
+    style.vn_filter = any.then_some(list);
+    any
 }
 
 fn find_filter(tree: &Tree, name: &str) -> Option<u32> {
