@@ -1723,7 +1723,8 @@ mod tests {
         let advance = |family: &str, text| drawn_with(&fonts, text, &generic(family, "en"))[1].3;
         assert_eq!(advance(".Monospace", "il"), advance(".Monospace", "Wl"));
         assert_ne!(advance(".Serif", "il"), advance(".Serif", "Wl"));
-        assert_ne!(advance(".Serif", "Wl"), advance(".SansSerif", "Wl"));
+        // Times and Helvetica have a W of the same width.
+        assert_ne!(advance(".Serif", "il"), advance(".SansSerif", "il"));
     }
 
     fn lilex_lists() -> AppleTextSystem {

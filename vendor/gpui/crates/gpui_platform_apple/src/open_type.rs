@@ -202,9 +202,11 @@ fn append_system_fallbacks(
         let default_fallbacks =
             cascade_list_for_languages(font, &CFArray::from_CFTypes(&languages));
 
+        // The interface font names its fonts for a language by descriptors without a file, which
+        // Core Text resolves itself.
         for desc in default_fallbacks
             .iter()
-            .filter(|desc| desc.font_path().is_some())
+            .filter(|desc| !language.is_unknown() || desc.font_path().is_some())
         {
             CFArrayAppendValue(fallback_array, desc.as_concrete_TypeRef() as _);
         }
