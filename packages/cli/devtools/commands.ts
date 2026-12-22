@@ -379,6 +379,7 @@ export const COMMANDS: CommandSpec[] = [
     args: {
       width: { type: "number", description: "resize the window's content to this width, CSS px" },
       height: { type: "number", description: "and height" },
+      dpr: { type: "number", description: "render the window at this device pixel ratio, 0.25 to 5; 0 goes back to the display's" },
       cpu: { type: "number", description: "slow the app's main-thread work by this factor: 1 (off), 2, 4 or 6" },
       feature: { type: "string", description: "a media feature to override until the connection closes: prefers-color-scheme, prefers-reduced-motion or any `media` takes" },
       value: { type: "string", description: "its keyword, or system" },

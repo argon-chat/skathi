@@ -38,6 +38,9 @@ options
                    under %TEMP%\\skathi\\apps\\<name>
   --window <id>    which of the target's OS windows the command is about
                    (\`windows\` lists them; default: the primary one)
+  --hold           stay connected after the reply, until Ctrl+C or the host exits:
+                   what the command holds (\`emulate\`, \`awake\`, \`rendering\`)
+                   ends with its connection
   --timeout <ms>   client-side reply timeout (default ${DEFAULT_TIMEOUT_MS})
   --json           print the raw wire response instead of just \`data\`
 `;
@@ -86,7 +89,8 @@ function readHandshake(dir: string): Handshake {
   }
 }
 
-function send(port: number, payload: string, ms: number): Promise<string> {
+/** With `held` the connection outlives the reply; `held` settles when the host closes it. */
+function send(port: number, payload: string, ms: number, held?: (closed: Promise<void>) => void): Promise<string> {
   return new Promise((resolveReply, reject) => {
     const socket = connect({ host: "127.0.0.1", port });
     let buffer = "";
@@ -109,7 +113,12 @@ function send(port: number, payload: string, ms: number): Promise<string> {
     socket.on("data", (chunk) => {
       buffer += decoder.write(chunk);
       const nl = buffer.indexOf("\n");
-      if (nl >= 0) finish(() => resolveReply(buffer.slice(0, nl)));
+      if (nl < 0) return;
+      if (!held) return finish(() => resolveReply(buffer.slice(0, nl)));
+      clearTimeout(timer);
+      socket.removeAllListeners("data").resume();
+      held(new Promise((closed) => socket.on("close", () => closed())));
+      resolveReply(buffer.slice(0, nl));
     });
     socket.on("error", (e) =>
       finish(() =>
@@ -142,8 +151,14 @@ try {
 }
 
 let line: string;
+let closed: Promise<void> | undefined;
 try {
-  line = await send(handshake.port, JSON.stringify(request), timeoutMs);
+  line = await send(
+    handshake.port,
+    JSON.stringify(request),
+    timeoutMs,
+    flags.hold === true ? (until) => void (closed = until) : undefined,
+  );
 } catch (e) {
   die(String((e as Error).message));
 }
@@ -166,4 +181,5 @@ if (flags.json) {
 } else {
   console.error(reply.error ?? "unknown error");
 }
+if (reply.ok && !threw) await closed;
 process.exit(reply.ok && !threw ? 0 : 1);

@@ -1399,7 +1399,7 @@ fn native_units_per_css_pixel() -> f32 {
 
 fn css_to_window_scale(window: &Window) -> f32 {
     if cfg!(target_os = "windows") {
-        crate::window::primary_scale() / window.scale_factor()
+        crate::window::primary_scale() / window.vn_display_scale_factor()
     } else {
         1.0
     }
@@ -2224,7 +2224,7 @@ fn frame_drawn(id: u64, window: &Window, cx: &mut App) {
     let report = POPOUTS.with(|p| {
         let mut p = p.borrow_mut();
         let w = p.iter_mut().find(|w| w.id.as_u64() == id)?;
-        w.scale = window.scale_factor();
+        w.scale = window.vn_display_scale_factor();
         let size = window.viewport_size();
         w.viewport = (f32::from(size.width), f32::from(size.height));
         w.show.draw().then_some((w.id, w.show.epoch))

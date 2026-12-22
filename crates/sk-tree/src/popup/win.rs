@@ -49,11 +49,11 @@ pub(super) fn locate(
     placement: super::Placement,
 ) -> Result<(Place, Option<Rect>), &'static str> {
     let owner = hwnd(window).ok_or("the window has no HWND")?;
-    let (anchor, monitor) =
-        anchor(owner, window.scale_factor(), rect).ok_or("no monitor under the anchor")?;
+    let (anchor, monitor) = anchor(owner, window.vn_display_scale_factor(), rect)
+        .ok_or("no monitor under the anchor")?;
     let s = monitor.scale;
     let spot = super::frame_in(placement, anchor, monitor.work, gap, size, margin, s);
-    let bounds = super::in_owner(spot, rect, anchor, window.scale_factor());
+    let bounds = super::in_owner(spot, rect, anchor, window.vn_display_scale_factor());
     Ok((
         Place {
             spot,
@@ -69,7 +69,7 @@ pub(super) fn locate(
 
 pub(super) fn room(window: &Window, rect: Rect, gap: f32) -> Option<f32> {
     let owner = hwnd(window)?;
-    let (r, m) = anchor(owner, window.scale_factor(), rect)?;
+    let (r, m) = anchor(owner, window.vn_display_scale_factor(), rect)?;
     Some(super::room_in(r, m.work, gap, m.scale))
 }
 
@@ -193,7 +193,7 @@ pub(super) fn reveal_after_present(
     };
     let size = window
         .viewport_size()
-        .to_device_pixels(window.scale_factor());
+        .to_device_pixels(window.vn_display_scale_factor());
     let drawn = Drawn {
         submitted: window.vn_frames_submitted(),
         client: (size.width.0, size.height.0),

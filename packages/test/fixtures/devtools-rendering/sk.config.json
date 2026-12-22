@@ -1,0 +1,13 @@
+{
+  "$comment": "One of each thing the inspector's Rendering overlays mark, and a readout of the device pixel ratio the page sees.",
+
+  "name": "sk-test-devtools-rendering",
+
+  "window": {
+    "title": "Skathi — devtools rendering (fixture)",
+    "width": 480,
+    "height": 440,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

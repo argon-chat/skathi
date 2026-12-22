@@ -900,11 +900,12 @@ export const cli = {
   },
   emulate: {
     description:
-      "While this connection lasts: a window size, a slower main thread (CPU throttling) and media " +
-      "features such as prefers-color-scheme and prefers-reduced-motion. All of it is undone when " +
-      "the connection closes, or with --reset.",
+      "While this connection lasts: a window size, a device pixel ratio, a slower main thread (CPU " +
+      "throttling) and media features such as prefers-color-scheme and prefers-reduced-motion. All of " +
+      "it is undone when the connection closes, or with --reset; `sk ctl` stays connected with --hold.",
     usage: [
-      "  emulate --width 390 --height 844    resize the content",
+      "  emulate --width 390 --height 844 --hold    resize the content until Ctrl+C",
+      "  emulate --dpr 2                     render at two device pixels per CSS px (0: the display's)",
       "  emulate --cpu 4                     main-thread work 4x slower",
       "  emulate --feature prefers-color-scheme --value dark",
       "  emulate --reset                     undo all of it",
@@ -913,6 +914,7 @@ export const cli = {
       compact({
         width: num(flags.width),
         height: num(flags.height),
+        dpr: num(flags.dpr),
         cpu: num(flags.cpu),
         feature: stringFlag(flags.feature),
         value: stringFlag(flags.value),
@@ -974,6 +976,7 @@ export function bind(COMMANDS: CommandSpec[]) {
     const switches = new Set([
       "json",
       "help",
+      "hold",
       ...COMMANDS.flatMap((spec) =>
         Object.entries(spec.args)
           .filter(([, arg]) => arg.type === "boolean")

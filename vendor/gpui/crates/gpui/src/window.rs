@@ -2304,6 +2304,7 @@ pub struct Window {
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
+    vn_scale_override: Option<f32>,
     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
@@ -3740,6 +3741,7 @@ impl Window {
             modifiers,
             capslock,
             scale_factor,
+            vn_scale_override: None,
             bounds_observers: SingleSubscriberSet::new(),
             appearance,
             appearance_observers: SingleSubscriberSet::new(),
@@ -5013,13 +5015,7 @@ impl Window {
     /// the platform window, then notifies observers. Normally called automatically
     /// by the platform's resize callback, but exposed publicly for test infrastructure.
     pub fn bounds_changed(&mut self, cx: &mut App) {
-        let scale_factor = self.platform_window.scale_factor();
-        if self.scale_factor != scale_factor {
-            self.scale_factor = scale_factor;
-            if let Some(layout_engine) = self.layout_engine.as_mut() {
-                layout_engine.clear_layout_cache();
-            }
-        }
+        self.vn_update_scale_factor();
         self.viewport_size = self.platform_window.content_size();
         cx.sync_window_update_display(self);
         if !self.pointer_control.driven() {
@@ -5514,6 +5510,47 @@ impl Window {
     /// be rendered as two pixels on screen.
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
+    }
+
+    fn vn_update_scale_factor(&mut self) {
+        let scale_factor = self
+            .vn_scale_override
+            .unwrap_or_else(|| self.platform_window.scale_factor());
+        if self.scale_factor != scale_factor {
+            self.scale_factor = scale_factor;
+            if let Some(layout_engine) = self.layout_engine.as_mut() {
+                layout_engine.clear_layout_cache();
+            }
+        }
+    }
+
+    /// vue-native fork: renders the window at `scale` device pixels per logical pixel, shown at the
+    /// window's own size; `None` follows the display. False, and nothing changes, where the platform
+    /// cannot. Input and window geometry keep [`Self::vn_display_scale_factor`].
+    pub fn vn_set_scale_override(&mut self, scale: Option<f32>) -> bool {
+        if self.vn_scale_override == scale {
+            return true;
+        }
+        if !self.platform_window.vn_set_render_scale(scale) {
+            return false;
+        }
+        self.vn_scale_override = scale;
+        self.vn_update_scale_factor();
+        self.refresh();
+        true
+    }
+
+    /// vue-native fork: the scale [`Self::vn_set_scale_override`] set.
+    pub fn vn_scale_override(&self) -> Option<f32> {
+        self.vn_scale_override
+    }
+
+    /// vue-native fork: the scale of the window's display, for native window and screen coordinates.
+    pub fn vn_display_scale_factor(&self) -> f32 {
+        match self.vn_scale_override {
+            Some(_) => self.platform_window.scale_factor(),
+            None => self.scale_factor,
+        }
     }
 
     /// Overrides the display scale factor for tests.
@@ -11575,7 +11612,9 @@ impl Window {
                 (&event, self.vn_pointer_lock)
             {
                 let motion = crate::LockedMotionEvent {
-                    delta: self.vn_mouse_movement.map(|v| v.0 * self.scale_factor),
+                    delta: self
+                        .vn_mouse_movement
+                        .map(|v| v.0 * self.vn_display_scale_factor()),
                 };
                 tap(Some(&PlatformInput::LockedMotion(motion)), self, cx);
             }

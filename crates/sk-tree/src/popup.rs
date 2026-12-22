@@ -850,7 +850,8 @@ fn show(req: Request, window: &mut Window, cx: &mut App) {
     }
     let owner_bounds = window.bounds();
     let owner_handle = window.window_handle();
-    cx.defer(move |cx| apply(req, k, owner_handle, owner_bounds, place, cx));
+    let render_scale = window.vn_scale_override();
+    cx.defer(move |cx| apply(req, k, owner_handle, owner_bounds, render_scale, place, cx));
 }
 
 /// Falls back to in-window popups for the rest of the run.
@@ -873,6 +874,7 @@ fn apply(
     owner: WinKey,
     owner_handle: gpui::AnyWindowHandle,
     owner_bounds: Bounds<Pixels>,
+    render_scale: Option<f32>,
     place: plat::Place,
     cx: &mut App,
 ) {
@@ -937,7 +939,7 @@ fn apply(
             host.owner_bounds = owner_bounds;
             host.place = place;
             if let Some(content) = content.take() {
-                warm::show(host, content, cx);
+                warm::show(host, content, render_scale, cx);
             }
             return;
         }
@@ -1006,6 +1008,7 @@ fn apply(
     let initial_place = place;
     let opened = cx.open_window(options, move |window, cx| {
         let window_id = windows::key(window);
+        window.vn_set_scale_override(render_scale);
         cx.new(|cx| {
             if matches!(slot, Slot::Menu(_)) {
                 cx.on_release(move |_, _| crate::forget_window(window_id))

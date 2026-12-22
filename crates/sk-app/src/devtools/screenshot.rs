@@ -175,7 +175,7 @@ fn capture_print_window(host: &mut super::Host<'_>, path: &Path) -> Result<Shot,
             let RawWindowHandle::AppKit(h) = handle.as_raw() else {
                 return None;
             };
-            Some((h.ns_view.as_ptr(), window.scale_factor()))
+            Some((h.ns_view.as_ptr(), window.vn_display_scale_factor()))
         })
         .flatten()
         .ok_or_else(|| "no live gpui window (not inside a committed frame)".to_string())?;
@@ -280,7 +280,7 @@ fn capture_print_window(host: &mut super::Host<'_>, path: &Path) -> Result<Shot,
     let iconic = unsafe { IsIconic(hwnd) }.as_bool();
     let client_origin = client_origin(hwnd, &rect);
     let scale = host
-        .target(|window, _| window.scale_factor())
+        .target(|window, _| window.vn_display_scale_factor())
         .unwrap_or(1.0);
 
     // Top-down (negative height) 32-bit BGRA, so row 0 is the top row and no flip is needed.

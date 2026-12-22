@@ -93,7 +93,14 @@ export interface InspectorState {
       }[]
     | null;
   edit: { undo: number; forced: Record<string, string[]>; hov: boolean; cls: boolean; context: string[] };
-  emulation: { width: number; height: number; cpu: number; media: Record<string, string> } | null;
+  emulation: {
+    width: number;
+    height: number;
+    dpr?: number;
+    displayDpr?: number;
+    cpu: number;
+    media: Record<string, string>;
+  } | null;
 }
 
 export function controls(app: SkApp) {

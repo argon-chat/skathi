@@ -738,6 +738,12 @@ pub struct Emulation {
     /// The size to go back to, while one is emulated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resized_from: Option<Viewport>,
+    /// The window's device pixel ratio now; absent where it cannot be overridden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpr: Option<f32>,
+    /// The display's own, while one is emulated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_dpr: Option<f32>,
     pub cpu: f64,
     /// Media features the inspector overrides, by feature name.
     #[serde(default)]

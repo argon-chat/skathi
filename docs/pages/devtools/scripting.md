@@ -71,7 +71,11 @@ bunx sk ctl net                            # the requests, as in the Network tab
 | Rendering and emulation | `effects`, `emulate`, `media`                                                               |
 | Runtime                 | `ping`, `dialog`, `permissions`, `power`, `awake`                                           |
 
-Run `bunx sk ctl --help` for the arguments and options. The `power` command lists system power holds. The `awake` command reports what keeps the app drawing. An `awake` hold belongs to the connection that requested it, so use a persistent connection to keep it active.
+Run `bunx sk ctl --help` for the arguments and options. The `power` command lists system power holds. The `awake` command reports what keeps the app drawing. What `awake` and `emulate` set belongs to the connection that requested it. Add `--hold` to keep `sk ctl` connected, and what it set in place, until you press Ctrl+C:
+
+```sh
+bunx sk ctl emulate --dpr 2 --hold
+```
 
 ## Follow updates over TCP
 

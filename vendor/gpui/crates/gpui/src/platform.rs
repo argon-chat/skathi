@@ -1808,6 +1808,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// vue-native fork: [`crate::Window::vn_set_live_headroom`]. macOS (Metal), D3D12 and D3D11
     /// hold every channel of an HDR frame at it; the default does nothing.
     fn vn_set_live_headroom(&self, _headroom: Option<f32>) {}
+    /// vue-native fork: [`crate::Window::vn_set_scale_override`]. The surface is sized for `scale` and
+    /// shown at the window's own size; false where the platform cannot.
+    fn vn_set_render_scale(&self, _scale: Option<f32>) -> bool {
+        false
+    }
 
     // Linux specific methods
     fn inner_window_bounds(&self) -> WindowBounds {

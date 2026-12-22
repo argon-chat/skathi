@@ -533,6 +533,15 @@ impl Inspector {
                 path: serde_json::from_value(req["path"].clone()).unwrap_or_default(),
                 value: text,
             }),
+            Some("emulate") if req["dpr"].is_number() => {
+                match text.trim().replace(',', ".").parse::<f64>() {
+                    Ok(dpr) if dpr > 0. => self.send_tool(json!({"cmd":"emulate","dpr":dpr})),
+                    _ => {
+                        self.errors[5] =
+                            Some("Enter the ratio as a number, for example 1.25.".into())
+                    }
+                }
+            }
             Some("emulate") => {
                 let size: Vec<f64> = text
                     .split(['x', 'X', '×', ' ', ','])

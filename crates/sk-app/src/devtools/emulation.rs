@@ -1,5 +1,5 @@
-//! Settings → Emulation: media features, the window's size and a slower main thread, held for the
-//! connection that asked and undone when it closes, like the keep-awake hold.
+//! Settings → Emulation: media features, the window's size and pixel ratio, and a slower main thread,
+//! held for the connection that asked and undone when it closes, like the keep-awake hold.
 
 use gpui::{px, size, Window};
 use sk_devtools_proto::reply::{Emulation, Viewport};
@@ -17,6 +17,8 @@ struct State {
     resized: Option<(u64, gpui::Size<gpui::Pixels>)>,
     /// The size asked for; the window takes it a frame or more later.
     size: Option<(f32, f32)>,
+    /// The window drawn at another device pixel ratio.
+    scaled: Option<u64>,
     media: Vec<&'static str>,
     forced: bool,
 }
@@ -118,7 +120,66 @@ pub(super) fn command(
         (None, None) => {}
         _ => return Err("a size needs both `width` and `height`".into()),
     }
+    if let Some(dpr) = args.dpr {
+        set_dpr(host, (dpr != 0.).then_some(dpr as f32))?;
+    }
     Ok(snapshot(host))
+}
+
+const DPR_SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+/// The largest side of a window's surface, device px.
+const MAX_SURFACE: f32 = 16384.;
+
+fn set_dpr(host: &mut super::Host<'_>, dpr: Option<f32>) -> Result<(), String> {
+    let Some(dpr) = dpr else {
+        if let Some(id) = STATE.with(|s| s.borrow_mut().scaled.take()) {
+            scale_window(host, id, None);
+        }
+        return Ok(());
+    };
+    if !DPR_SUPPORTED {
+        return Err("the device pixel ratio cannot be overridden on this platform".into());
+    }
+    if !(0.25..=5.).contains(&dpr) {
+        return Err("dpr takes a ratio from 0.25 to 5, or 0 for the display's own".into());
+    }
+    let (id, viewport) = host
+        .target(|window, _| (window_id(window), window.viewport_size()))
+        .ok_or("the target window is unavailable")?;
+    let side = f32::from(viewport.width.max(viewport.height));
+    if side * dpr > MAX_SURFACE {
+        return Err(format!(
+            "the window is too large for a ratio of {dpr}: at its size the largest is {:.2}",
+            (MAX_SURFACE / side * 100.).floor() / 100.
+        ));
+    }
+    let before = STATE.with(|s| s.borrow_mut().scaled.replace(id));
+    if let Some(other) = before.filter(|w| *w != id) {
+        scale_window(host, other, None);
+    }
+    if !scale_window(host, id, Some(dpr)) {
+        STATE.with(|s| s.borrow_mut().scaled = before.filter(|w| *w == id));
+        return Err("the window cannot be drawn at that ratio; try a smaller one".into());
+    }
+    Ok(())
+}
+
+/// Sets the ratio of a window and of the popups that hang from it.
+fn scale_window(host: &mut super::Host<'_>, id: u64, dpr: Option<f32>) -> bool {
+    let done = host
+        .window(id, |window, _| window.vn_set_scale_override(dpr))
+        .unwrap_or(false);
+    if done {
+        let popups = sk_tree::popup_windows();
+        let mut owners = vec![id];
+        while let Some(owner) = owners.pop() {
+            for (popup, _, _) in popups.iter().filter(|p| p.1 == owner && p.0 != owner) {
+                host.window(*popup, |window, _| window.vn_set_scale_override(dpr));
+                owners.push(*popup);
+            }
+        }
+    }
+    done
 }
 
 const MEDIA: [&str; 7] = [
@@ -132,8 +193,16 @@ const MEDIA: [&str; 7] = [
 ];
 
 fn snapshot(host: &mut super::Host<'_>) -> Emulation {
-    let viewport = host
-        .target(|window, _| window.viewport_size())
+    let (viewport, dpr, display_dpr) = host
+        .target(|window, _| {
+            (
+                window.viewport_size(),
+                window.scale_factor(),
+                window
+                    .vn_scale_override()
+                    .map(|_| window.vn_display_scale_factor()),
+            )
+        })
         .unwrap_or_default();
     let asked = STATE.with(|s| s.borrow().size);
     let (width, height) = asked.unwrap_or((f32::from(viewport.width), f32::from(viewport.height)));
@@ -147,6 +216,8 @@ fn snapshot(host: &mut super::Host<'_>) -> Emulation {
         width,
         height,
         resized_from,
+        dpr: (DPR_SUPPORTED && dpr > 0.).then_some(dpr),
+        display_dpr,
         cpu: cpu_factor(),
         media: crate::media_preferences::overrides()
             .into_iter()
@@ -179,6 +250,9 @@ fn reset(host: &mut super::Host<'_>) {
     }
     if let Some((id, original)) = state.resized {
         host.window(id, |window, _| window.resize(original));
+    }
+    if let Some(id) = state.scaled {
+        scale_window(host, id, None);
     }
     host.target(|window, _| window.refresh());
 }

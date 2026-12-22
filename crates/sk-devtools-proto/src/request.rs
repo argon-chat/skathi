@@ -511,6 +511,7 @@ commands! {
     Emulate("emulate", Pump, true) -> reply::Emulation {
         width: f64 => "width", "resize the window's content to this width, CSS px", false;
         height: f64 => "height", "and height", false;
+        dpr: f64 => "dpr", "render the window at this device pixel ratio, 0.25 to 5; 0 goes back to the display's", false;
         cpu: f64 => "cpu", "slow the app's main-thread work by this factor: 1 (off), 2, 4 or 6", false;
         feature: String => "feature", "a media feature to override until the connection closes: prefers-color-scheme, prefers-reduced-motion or any `media` takes", false;
         value: String => "value", "its keyword, or system", false;

@@ -95,6 +95,7 @@ Scroll to **Emulation** in Settings to try a different environment while the app
 
 - `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-contrast` and the other media features reach the app's stylesheets and `matchMedia`, with its `change` events.
 - **Window size** resizes the app's content to a phone, tablet or desktop size, or one you type.
+- **Device pixel ratio** draws the window at 1, 1.5, 2 or 3 device pixels per CSS pixel, or a ratio you type from 0.25 to 5. `devicePixelRatio` and `resolution` media queries follow, and the window keeps its size: the result is scaled to fit the display. A ratio above the display's costs more GPU time and memory. Not available on Linux.
 - **CPU throttling** makes the app's script and frame work take 2, 4 or 6 times as long, to find what drops frames on a slower machine.
 
 <Shot
@@ -102,7 +103,7 @@ Scroll to **Emulation** in Settings to try a different environment while the app
   alt="Emulation overrides the app’s colour scheme to dark and slows script and frame work by a factor of four."
 />
 
-Use **system** to clear a media override, **Original** to restore the window size and **Off** to remove CPU throttling. The device pixel ratio follows the display the window is on. All emulation ends when the inspector disconnects.
+Use **system** to clear a media override, **Original** to restore the window size, **Display** to go back to the display's pixel ratio and **Off** to remove CPU throttling. All emulation ends when the inspector disconnects.
 
 ## More than one app or window
 
