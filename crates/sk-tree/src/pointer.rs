@@ -49,6 +49,9 @@ pub(crate) fn arm(window: &mut Window) {
     if !window.has_vn_touch_handler() {
         window.set_vn_touch_handler(Some(std::rc::Rc::new(crate::touch::handle)));
     }
+    if !window.has_vn_input_tap() {
+        window.set_vn_input_tap(Some(std::rc::Rc::new(crate::surface::input::tap)));
+    }
 }
 
 pub(crate) fn window_root(t: &Tree, window: &Window) -> u32 {
@@ -662,12 +665,24 @@ pub(crate) fn begin_menu_hover(window: windows::WinKey, position: Point<Pixels>)
 /// How often a page that keeps building frames under a still pointer has its hover resolved again.
 const STILL_POINTER_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// Is `p` in the popup of a control in this window?
+pub(crate) fn picker_covers(window: &Window, p: Point<Pixels>) -> bool {
+    crate::select::covers(window, p)
+        || crate::date_picker::covers(window, p)
+        || crate::color_picker::covers(window, p)
+}
+
+/// Is a control's popup open in this window? It takes the next press, wherever that is.
+pub(crate) fn picker_open(window: &Window) -> bool {
+    let k = windows::key(window);
+    crate::select::open_in(k).is_some()
+        || crate::date_picker::open_in(window)
+        || crate::color_picker::open_in(k)
+}
+
 pub(crate) fn resolve_hover(window: &mut Window, cx: &mut App) {
     let pos = window.mouse_position();
-    if crate::select::covers(window, pos)
-        || crate::date_picker::covers(window, pos)
-        || crate::color_picker::covers(window, pos)
-    {
+    if picker_covers(window, pos) {
         return;
     }
     let inside = window.vn_pointer_inside();

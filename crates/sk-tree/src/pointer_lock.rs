@@ -392,6 +392,7 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) {
             mode: mode(),
         })
     });
+    crate::surface::input::sync(window);
     deliver(notes, window, cx);
 }
 
@@ -417,6 +418,7 @@ pub fn intercept_escape(event: &KeystrokeEvent, window: &mut Window, cx: &mut Ap
     let Some(note) = released else {
         return;
     };
+    crate::surface::input::sync(window);
     crate::render::claim_key_event(window);
     cx.stop_propagation();
     deliver(vec![note], window, cx);
@@ -429,6 +431,7 @@ pub(crate) fn window_closed(window: WinKey) {
 /// The document went away: its requests are never answered.
 pub fn navigated() {
     with_state(State::navigated);
+    crate::surface::input::navigated();
     let abandoned: Vec<Settler> =
         PENDING.with(|p| p.borrow_mut().drain().map(|(_, s)| s).collect());
     if !abandoned.is_empty() {

@@ -915,6 +915,7 @@ pub fn frame_tick(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
 }
 
 fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
+    surface::input::sync(window);
     img::evict_pending(window, cx);
     effect_press::flush(window, cx);
     render::apply_pending_blur(window, cx);
@@ -981,6 +982,7 @@ pub fn window_frame_tick(window: &mut gpui::Window, cx: &mut gpui::App) {
 }
 
 fn window_content_tick(window: &mut gpui::Window, cx: &mut gpui::App) {
+    surface::input::sync(window);
     haptics::tick(window, cx);
     pointer::arm_hover_tick(window);
     img::evict_pending(window, cx);
@@ -1001,6 +1003,7 @@ pub fn forget_window(key: windows::WinKey) {
     windows::forget(key);
     render::sticker::forget_window(key);
     lottie::forget_window(key);
+    surface::input::window_closed(key);
     surface::node::forget_window(key);
     iframe::forget_window(key);
     layer::forget_window(key);

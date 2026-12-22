@@ -443,6 +443,7 @@ pub(crate) fn gc_node_state() {
     img_src::gc(live);
     crate::lottie::gc(live);
     crate::video::gc(live);
+    crate::surface::input::gc(live);
     crate::surface::node::gc(live);
     crate::iframe::gc(live);
     crate::layer::gc(live);
@@ -507,6 +508,12 @@ fn keeps_focus(t: &Tree, id: u32) -> bool {
         && could_take_focus(t, id)
         && t.node(id).is_some_and(shown)
         && !t.hidden_above(id)
+}
+
+/// Is `id` focused in `window`, and may it stay so?
+pub(crate) fn holds_focus(id: u32, window: &Window) -> bool {
+    FOCUS_HANDLES.with_borrow(|m| m.get(&id).is_some_and(|h| h.is_focused(window)))
+        && tree::read_tree(|t| keeps_focus(t, id))
 }
 
 fn reaches_painted_root(t: &Tree, id: u32) -> bool {
@@ -605,6 +612,7 @@ pub(crate) fn apply_pending_blur(window: &mut Window, cx: &mut App) {
     }
     window.blur(cx);
     set_focus_slot(k, 0);
+    crate::surface::input::sync(window);
     commit_input(pending, window, cx);
     js_dispatch_app(pending, tree::EV_BLUR, &EventPayload::default(), window, cx);
     // `:focus` rungs read the handle live, so repaint without waiting for a JS handler.
@@ -1292,6 +1300,7 @@ fn focus_transition_app(new_focus: u32, window: &mut Window, cx: &mut App) {
     if old == new_focus {
         return;
     }
+    crate::surface::input::sync(window);
     if old != 0 {
         set_focus_slot(k, 0);
         let payload = EventPayload {
@@ -1693,8 +1702,17 @@ fn input_button_label(t: &Tree, id: u32) -> Option<String> {
     Some(t.prop(id, "value").unwrap_or(default).to_string())
 }
 
+/// `<sk-surface nofocus>`: a press focuses what it would if the surface could not take focus.
+fn keeps_press_focus(t: &Tree, id: u32) -> bool {
+    t.node(id).is_some_and(|n| t.name(n.tag) == "sk-surface")
+        && t.prop(id, "nofocus").is_some_and(|v| v != "false")
+}
+
 fn default_tab_index(t: &Tree, id: u32) -> Option<isize> {
     let n = t.node(id)?;
+    if t.name(n.tag) == "sk-surface" {
+        return Some(-1);
+    }
     let focusable = match t.name(n.tag) {
         "button" | "select" | "iframe" | crate::editor::TAG => true,
         "input" => input_button_label(t, id).is_some(),
@@ -4567,7 +4585,7 @@ pub(crate) fn focus_synthetic_press(id: u32, window: &mut Window, cx: &mut App) 
         std::iter::successors(Some(id), |&at| t.node(at).map(|n| n.parent))
             .take(4096)
             .take_while(|&at| at != 0 && at != root)
-            .find(|&at| could_take_focus(t, at))
+            .find(|&at| could_take_focus(t, at) && !keeps_press_focus(t, at))
     });
     let handle = target
         .and_then(|at| focus_target_of(at, cx))
@@ -5238,6 +5256,7 @@ pub(crate) fn js_focus(id: u32, window: &mut Window, cx: &mut App) -> FocusAnswe
     }
     window.focus(&handle, cx);
     set_focus_slot(k, id);
+    crate::surface::input::sync(window);
     crate::log::record("dev", format!("[focus] el.focus() focused node {id}"));
     FocusAnswer::Moved {
         old: if old == id { 0 } else { old },
@@ -5256,6 +5275,7 @@ pub(crate) fn js_blur(id: u32, window: &mut Window, cx: &mut App) -> bool {
     }
     window.blur(cx);
     set_focus_slot(k, 0);
+    crate::surface::input::sync(window);
     true
 }
 
@@ -6437,10 +6457,14 @@ fn build_surface<V: 'static>(
 
     let reporter = gpui::canvas(
         move |bounds, window, _| {
+            let border_box = windows::here(window, |w| w.rect(id))
+                .map_or(bounds.origin, |(x, y, ..)| {
+                    gpui::point(gpui::px(x), gpui::px(y))
+                });
             crate::surface::node::note_painted(
                 id,
-                f32::from(bounds.size.width),
-                f32::from(bounds.size.height),
+                bounds,
+                border_box,
                 window.scale_factor(),
                 #[cfg(target_os = "macos")]
                 window.surface_frame_waker(),
@@ -6490,21 +6514,17 @@ fn build_surface<V: 'static>(
     d = d.child(reporter);
 
     let mask = pointer_mask(node);
-    let tab_index = tab_index_of(t, id);
-    let focusable = tab_index.is_some();
-    let styled_focus = node
-        .computed
-        .as_ref()
-        .is_some_and(|cs| cs.needs_focus_handle());
-    let handle = (focusable || styled_focus).then(|| focus_handle_for(id, tab_index, cx));
-    if let Some(h) = &handle {
-        d = d.track_focus(h);
-        if focusable {
-            watch_focus(id, h, window, cx);
-        }
+    let tab_index = tab_index_of(t, id).or_else(|| default_tab_index(t, id));
+    let handle = focus_handle_for(id, tab_index, cx);
+    d = d.track_focus(&handle);
+    watch_focus(id, &handle, window, cx);
+    let press_focuses = !keeps_press_focus(t, id);
+    if !press_focuses {
+        // gpui focuses a tracked handle on a press.
+        d = d.on_any_mouse_down(|_, window, _| window.prevent_default());
     }
-    let click_focus = handle.filter(|_| focusable);
-    bind_events(d, id, mask, click_focus, focusable, true, cx).into_any_element()
+    let click_focus = press_focuses.then_some(handle);
+    bind_events(d, id, mask, click_focus, press_focuses, true, cx).into_any_element()
 }
 
 #[cfg(feature = "video")]
@@ -8857,6 +8877,7 @@ mod tests {
             let editable = el(t, "div", root, &[("contenteditable", "true")]);
             let not_editable = el(t, "div", root, &[("contenteditable", "false")]);
             let div = el(t, "div", root, &[]);
+            let surface = el(t, "sk-surface", root, &[]);
             for (id, want, what) in [
                 (button, Some(0), "button"),
                 (select, Some(0), "select"),
@@ -8865,6 +8886,7 @@ mod tests {
                 (editable, Some(0), "contenteditable"),
                 (not_editable, None, "contenteditable=false"),
                 (div, None, "div"),
+                (surface, Some(-1), "sk-surface"),
             ] {
                 assert_eq!(default_tab_index(t, id), want, "{what}");
                 assert_eq!(could_take_focus(t, id), want.is_some(), "{what}");

@@ -19,6 +19,8 @@ mod d3d11;
 mod d3d12;
 mod display;
 pub(crate) mod feedback;
+pub(crate) mod input;
+mod key_code;
 #[cfg(target_os = "macos")]
 mod metal;
 pub(crate) mod node;
@@ -35,6 +37,8 @@ pub use d3d12::HalfFloatTarget;
 #[cfg(windows)]
 pub use d3d12::{D3D12Lease, D3D12Provider};
 pub use feedback::monotonic_ns;
+pub use input::{FocusScope, InputEvent, InputWatch, SurfaceInput, WheelUnit};
+pub use key_code::KeyCode;
 
 /// Has `changed` hear each window's display on the UI thread: when it is first known and when
 /// it changes, spaced as `SurfaceEvent::DisplayChanged` is. With `idle`, a shown window's
@@ -123,6 +127,7 @@ pub fn surface(name: &str) -> SurfaceHandle {
                 }),
                 watchers: Mutex::new(Vec::new()),
                 frames: Mutex::new(Vec::new()),
+                inputs: Mutex::default(),
             });
             lock(&shared.state).key = feedback::key(&shared);
             shared
@@ -454,6 +459,7 @@ pub(crate) struct Shared {
     state: Mutex<State>,
     watchers: Mutex<Vec<(u64, Watcher)>>,
     frames: Mutex<Vec<(u64, FrameCallback)>>,
+    inputs: Mutex<input::Inputs>,
 }
 
 impl Shared {

@@ -22,6 +22,8 @@
 //!   `published:<frame>` returned by a BGRA present, and `presented:<frame>` / `dropped:<frame>:<reason>`.
 //! - `<sk-layer name="plasma">` (Windows) shows a layer that draws: a DirectComposition visual
 //!   with a swap chain of its own, rendered with D3D11 at the display's rate.
+//! - `inputWatch(name)` listens to the surface's input twice, as `a` and `b`; `inputLog()` answers and
+//!   clears what they heard, with what `inputMark(text)` put in between; `inputUnwatch()` ends both.
 //! - `stats(name)` answers `{ presented, shown, width, height, visible, dynamicRangeLimit }`.
 //! - `feedbackStart(name, fps, paced, source, ring, width, height, pauseEvery)` and `feedbackStop(name)`: frames at `fps`
 //!   (`0` runs unthrottled, `-1` presents once per measured refresh) with `on_frame` listening.
@@ -55,8 +57,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use sk_app::embed::{
-    Builder, Call, FrameEvent, FrameWatch, Layer, LayerFrame, LayerHost, LayerPlacement,
-    SurfaceFormat, SurfaceHandle,
+    monotonic_ns, Builder, Call, FrameEvent, FrameWatch, InputEvent, InputWatch, Layer, LayerFrame,
+    LayerHost, LayerPlacement, SurfaceFormat, SurfaceHandle, SurfaceInput,
 };
 
 static LAYER_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -84,6 +86,49 @@ impl Layer for ProbeLayer {
 
     fn presented(&mut self) {
         LAYER_LOG.lock().unwrap().push("presented".into());
+    }
+}
+
+static INPUT_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static INPUT_WATCHES: Mutex<Vec<InputWatch>> = Mutex::new(Vec::new());
+
+fn heard(input: &SurfaceInput) -> String {
+    let side = |down: &bool| if *down { "down" } else { "up" };
+    let at = |x: f32, y: f32| format!("{},{}", x.round(), y.round());
+    let told = match &input.event {
+        InputEvent::Key {
+            down,
+            code,
+            key,
+            repeat,
+            modifiers,
+        } => {
+            let repeat = if *repeat { " repeat" } else { "" };
+            let shift = if modifiers.shift { " shift" } else { "" };
+            format!("key {} {code} {key}{repeat}{shift}", side(down))
+        }
+        InputEvent::PointerMove { position, .. } => format!("move {}", at(position.x, position.y)),
+        InputEvent::PointerButton {
+            down,
+            button,
+            position,
+            ..
+        } => format!(
+            "button {} {button} {}",
+            side(down),
+            at(position.x, position.y)
+        ),
+        InputEvent::PointerDelta { dx, dy } => format!("delta {}", at(*dx, *dy)),
+        InputEvent::Wheel { dx, dy, unit, .. } => format!("wheel {} {unit:?}", at(*dx, *dy)),
+        InputEvent::Focus { gained, scope } => format!("focus {gained} {scope:?}"),
+        InputEvent::PointerLock { granted } => format!("lock {granted}"),
+        other => format!("{other:?}"),
+    };
+    let age = monotonic_ns().checked_sub(input.time_ns);
+    if age.is_some_and(|ns| ns < 1_000_000_000) {
+        told
+    } else {
+        format!("{told} at a wrong time")
     }
 }
 
@@ -232,6 +277,34 @@ fn main() {
         })
         .function("layerLog", |call| {
             let told = std::mem::take(&mut *LAYER_LOG.lock().unwrap());
+            call.resolve(json!(told).to_string());
+        })
+        .function("inputWatch", |call| {
+            let surface = surface_of(&args_of(&call));
+            let watch = |who: &'static str| {
+                surface.on_input(move |input| {
+                    let told = format!("{who}: {}", heard(input));
+                    INPUT_LOG.lock().unwrap().push(told);
+                })
+            };
+            INPUT_WATCHES
+                .lock()
+                .unwrap()
+                .extend([watch("a"), watch("b")]);
+            call.resolve("true");
+        })
+        .function("inputUnwatch", |call| {
+            INPUT_WATCHES.lock().unwrap().clear();
+            call.resolve("true");
+        })
+        .function("inputMark", |call| {
+            let args = args_of(&call);
+            let text = args.first().and_then(Value::as_str).unwrap_or("");
+            INPUT_LOG.lock().unwrap().push(text.to_string());
+            call.resolve("true");
+        })
+        .function("inputLog", |call| {
+            let told = std::mem::take(&mut *INPUT_LOG.lock().unwrap());
             call.resolve(json!(told).to_string());
         })
         .function("pictureLog", |call| {

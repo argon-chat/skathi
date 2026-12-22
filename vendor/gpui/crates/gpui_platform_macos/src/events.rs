@@ -1,9 +1,9 @@
 use gpui::{
-    Capslock, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
-    NavigationDirection, PenAction, PenEvent, PenInput, PenSample, PinchEvent, Pixels,
-    PlatformInput, Point, PressureStage, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
-    px,
+    Capslock, KeyDownEvent, KeyUpEvent, Keystroke, LockedMotionEvent, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MousePressureEvent, MouseUpEvent, NavigationDirection, PenAction, PenEvent, PenInput,
+    PenSample, PinchEvent, Pixels, PlatformInput, Point, PressureStage, ScrollDelta, ScrollEvent,
+    ScrollSource, TouchPhase, point, px,
 };
 use std::{cell::Cell, collections::HashMap};
 
@@ -579,9 +579,28 @@ pub(crate) fn pen_sample(
 }
 
 /// When the hardware reported `event`: its `timestamp` and `systemUptime` share a clock.
-fn event_time(event: &NSEvent) -> Option<Instant> {
+pub(crate) fn event_time(event: &NSEvent) -> Option<Instant> {
     let age = NSProcessInfo::processInfo().systemUptime() - event.timestamp();
     Instant::now().checked_sub(Duration::from_secs_f64(age.max(0.0)))
+}
+
+/// What a mouse-moved or -dragged `event` moved the pointer: the device's motion without
+/// acceleration, or the cursor's in physical pixels where the event does not carry that.
+pub(crate) fn locked_motion(event: &NSEvent, scale: f32) -> LockedMotionEvent {
+    use objc2_core_graphics::{CGEvent, CGEventField};
+    let cg = event.CGEvent();
+    let read = |field| CGEvent::double_value_field(cg.as_deref(), field) as f32;
+    let raw = point(
+        read(CGEventField::EventUnacceleratedPointerMovementX),
+        read(CGEventField::EventUnacceleratedPointerMovementY),
+    );
+    LockedMotionEvent {
+        delta: if raw == Point::default() {
+            point(event.deltaX() as f32 * scale, event.deltaY() as f32 * scale)
+        } else {
+            raw
+        },
+    }
 }
 
 /// `input` as a [`PenEvent`] when a tablet's pen made it (a mouse event of the tablet-point

@@ -1023,6 +1023,14 @@ impl InputEvent for FileDropEvent {
 }
 impl MouseEvent for FileDropEvent {}
 
+/// vue-native fork: one report of the pointing device while [`Window::vn_lock_pointer`]'s lock is
+/// held, sent ahead of the mouse move it causes, if any.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LockedMotionEvent {
+    /// Device counts, or physical pixels where the platform only has the cursor's motion.
+    pub delta: Point<f32>,
+}
+
 /// An enum corresponding to all kinds of platform input events.
 #[derive(Clone, Debug)]
 pub enum PlatformInput {
@@ -1061,6 +1069,9 @@ pub enum PlatformInput {
     Touch(TouchEvent),
     /// Stylus input, dispatched as the mouse event it carries.
     Pen(PenEvent),
+    /// vue-native fork: the device's motion while the pointer is locked, for
+    /// [`Window::set_vn_input_tap`] alone.
+    LockedMotion(LockedMotionEvent),
 }
 
 impl PlatformInput {
@@ -1087,6 +1098,7 @@ impl PlatformInput {
                 PenAction::Move(e) => Some(e),
                 PenAction::Exited(e) => Some(e),
             },
+            PlatformInput::LockedMotion(_) => None,
         }
     }
 
@@ -1108,6 +1120,7 @@ impl PlatformInput {
             PlatformInput::FileDrop(_) | PlatformInput::ExternalDrop(..) => None,
             PlatformInput::Touch(_) => None,
             PlatformInput::Pen(_) => None,
+            PlatformInput::LockedMotion(_) => None,
         }
     }
 
@@ -1131,6 +1144,7 @@ impl PlatformInput {
             PlatformInput::FileDrop(_) | PlatformInput::ExternalDrop(..) => "file_drop",
             PlatformInput::Touch(_) => "touch",
             PlatformInput::Pen(_) => "pen",
+            PlatformInput::LockedMotion(_) => "locked_motion",
         }
     }
 

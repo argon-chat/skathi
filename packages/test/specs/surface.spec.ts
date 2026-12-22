@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -1246,3 +1246,186 @@ test(
   },
   T,
 );
+
+describe("a surface's input", () => {
+  let pads: SkApp;
+  let s = 1;
+  beforeAll(async () => {
+    pads = await launch({
+      app: "packages/test/fixtures/surface-input/src/main.ts",
+      exe: EXE,
+      window: [480, 300],
+      ...(WINDOWS ? { scale: 1.5 } : {}),
+      label: "surface-input",
+      env: { SK_POINTER_LOCK: "fake" },
+    });
+    s = Number(await pads.eval("devicePixelRatio"));
+  }, T);
+  afterAll(() => pads.close());
+
+  const mouse = (kind: string, x: number, y: number, button = 0) => pads.send("mouse", { x, y, kind, button });
+  const at = (x: number, y: number) => `${Math.round(x * s)},${Math.round(y * s)}`;
+  const active = () => pads.eval("active()");
+
+  /** What the first registration and the page heard of `run`; the second registration heard the same, in its turn. */
+  async function heard(run: () => Promise<unknown>): Promise<string[]> {
+    await callOn(pads, "inputLog");
+    await run();
+    await Bun.sleep(250);
+    const log = (await callOn(pads, "inputLog")) as string[];
+    const native = log.filter((line) => !line.startsWith("page: "));
+    for (let i = 0; i < native.length; i += 2) expect(native[i + 1]).toBe(native[i]!.replace("a: ", "b: "));
+    return log.filter((line) => !line.startsWith("b: ")).map((line) => line.replace("a: ", ""));
+  }
+  const listening = async (name: string, run: () => Promise<void>) => {
+    await callOn(pads, "inputWatch", name);
+    try {
+      await run();
+    } finally {
+      await callOn(pads, "inputUnwatch");
+    }
+  };
+
+  test(
+    "a press focuses the surface, and keys reach the embedder ahead of the page",
+    () =>
+      listening("pad", async () => {
+        const press = await heard(async () => {
+          await mouse("move", 30, 40);
+          await mouse("down", 30, 40);
+          await mouse("up", 30, 40);
+        });
+        expect(press).toEqual([
+          `move ${at(10, 20)}`,
+          `button down 0 ${at(10, 20)}`,
+          "focus true Element",
+          `button up 0 ${at(10, 20)}`,
+        ]);
+        expect(await active()).toBe("pad");
+        expect(await pads.eval("document.getElementById('pad').matches(':focus-visible')")).toBe(false);
+
+        const keys = await heard(async () => {
+          await pads.press("a", { action: "down" });
+          await pads.press("a", { action: "down", repeat: true });
+          await pads.press("a", { action: "up" });
+        });
+        expect(keys).toEqual([
+          "key down KeyA a",
+          "page: keydown KeyA",
+          "key down KeyA a repeat",
+          "page: keydown KeyA",
+          "key up KeyA a",
+        ]);
+
+        const wheel = await heard(() => pads.send("wheel", { x: 30, y: 40, dy: 60 }));
+        expect(wheel).toEqual([`wheel ${at(0, 60)} Pixel`]);
+      }),
+    T,
+  );
+
+  test(
+    "what is down comes up when focus leaves, and once only",
+    () =>
+      listening("pad", async () => {
+        await pads.eval("document.getElementById('pad').focus(); 0");
+        const left = await heard(async () => {
+          await pads.press("w", { action: "down" });
+          await mouse("move", 40, 40);
+          await mouse("down", 40, 40, 2);
+          await pads.eval("document.getElementById('field').focus(); 0");
+          await mouse("up", 40, 40, 2);
+          await pads.press("w", { action: "up" });
+        });
+        expect(left.filter((line) => !line.startsWith("page: ") && !line.startsWith("move "))).toEqual([
+          "key down KeyW w",
+          `button down 2 ${at(20, 20)}`,
+          "key up KeyW w",
+          `button up 2 ${at(20, 20)}`,
+          "focus false Element",
+        ]);
+      }),
+    T,
+  );
+
+  for (const [how, gone, back] of [
+    ["removed", "showPad(false)", "showPad(true)"],
+    ["display: none", "displayPad(false)", "displayPad(true)"],
+  ] as const) {
+    test(
+      `an element that goes (${how}) lets go of what is down`,
+      () =>
+        listening("pad", async () => {
+          await pads.eval("document.getElementById('pad').focus(); 0");
+          const log = await heard(async () => {
+            await pads.press("d", { action: "down" });
+            await pads.eval(`${gone}; 0`);
+          });
+          expect(log).toEqual(["key down KeyD d", "page: keydown KeyD", "key up KeyD d", "focus false Element"]);
+          await pads.press("d", { action: "up" });
+          await pads.eval(`${back}; 0`);
+          await until(
+            async () => (await pads.query("#pad")).nodes[0]?.bounds?.w ?? 0,
+            (w) => w > 0,
+          );
+        }),
+      T,
+    );
+  }
+
+  test(
+    "nofocus leaves focus where a press on a plain box puts it",
+    async () => {
+      await mouse("move", 180, 150);
+      await mouse("down", 180, 150);
+      await mouse("up", 180, 150);
+      expect(await active()).not.toBe("aside");
+      await pads.eval("document.getElementById('aside').focus(); 0");
+      expect(await active()).toBe("aside");
+    },
+    T,
+  );
+
+  test(
+    "positions are the content box's, scrolled and transformed",
+    () =>
+      listening("turned", async () => {
+        // Scrolled by 50, the 100 x 60 box is centred on (330, 100) and shown turned a quarter and 1.5 times as large.
+        await pads.eval("document.getElementById('scroller').scrollTop = 50; 0");
+        await Bun.sleep(200);
+        const centre = await heard(() => mouse("move", 330, 100));
+        expect(centre).toEqual([`move ${at(40, 22)}`]);
+        // 30 down on the screen is 20 along the box's own x axis; 15 to the right is 10 up its y axis.
+        const moved = await heard(() => mouse("move", 345, 130));
+        expect(moved).toEqual([`move ${at(60, 12)}`]);
+      }),
+    T,
+  );
+
+  // macOS CI: a locked pointer's moves never arrive.
+  test.skipIf(MACOS)(
+    "a locked pointer sends its motion, and a release lets go of the buttons first",
+    () =>
+      listening("pad", async () => {
+        await pads.eval("lock(); 0");
+        await mouse("move", 100, 60);
+        const taken = await heard(async () => {
+          await mouse("down", 100, 60);
+          await mouse("up", 100, 60);
+        });
+        expect(taken.at(-1)).toBe("lock true");
+        const motion = await heard(async () => {
+          await mouse("move", 5, 60);
+          await mouse("move", 35, 50);
+          await mouse("down", 35, 50, 2);
+        });
+        expect(motion.slice(-2)).toEqual([`delta ${at(30, -10)}`, `button down 2 ${at(80, 40)}`]);
+        const released = await heard(() => pads.press("Escape"));
+        expect(released.filter((line) => line.startsWith("button") || line.startsWith("lock"))).toEqual([
+          `button up 2 ${at(80, 40)}`,
+          "lock false",
+        ]);
+        await mouse("up", 35, 50, 2);
+      }),
+    T,
+  );
+});

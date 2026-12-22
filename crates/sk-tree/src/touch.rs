@@ -36,6 +36,11 @@ pub fn stamp_touch(at: Option<Instant>) {
     STAMP.with(|s| s.set(at));
 }
 
+/// The time [`stamp_touch`] gave the touch event being handled.
+pub(crate) fn stamped() -> Option<Instant> {
+    STAMP.with(Cell::get)
+}
+
 /// When the touch event being handled happened.
 fn event_now() -> Instant {
     EVENT_AT.with(Cell::get).unwrap_or_else(Instant::now)

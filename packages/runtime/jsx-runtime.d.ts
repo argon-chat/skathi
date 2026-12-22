@@ -58,7 +58,12 @@ interface SkElements {
   audio: MediaAttributes;
   video: MediaAttributes & { poster?: string | undefined; playsinline?: Booleanish | undefined };
   /** Shows the frames native code presents to the surface `name` (Rust: `skathi::surface(name)`). */
-  "sk-surface": ElementAttributes & SizeHints & { name?: string | undefined };
+  "sk-surface": ElementAttributes &
+    SizeHints & {
+      name?: string | undefined;
+      /** Present: a press does not focus the surface. */
+      nofocus?: Booleanish | undefined;
+    };
   /** Plays a Lottie animation (`.json` or `.lottie`). */
   lottie: ElementAttributes<{
     enterFrame: SkLottieFrameEvent;

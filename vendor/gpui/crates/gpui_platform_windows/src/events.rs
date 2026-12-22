@@ -199,6 +199,7 @@ impl WindowsWindowInner {
         if crate::frame_pacing::message_wants_frame(msg) {
             crate::frame_pacing::wake_frames();
         }
+        let outer = self.state.input_message.replace(is_input_message(msg));
         let handled = match msg {
             WM_MOUSEACTIVATE => self.handle_mouse_activate(handle, lparam),
             WM_CAPTURECHANGED => self.handle_capture_changed(lparam),
@@ -343,6 +344,7 @@ impl WindowsWindowInner {
             | WM_GPUI_INPUT_PANE => self.handle_gpui_events(handle, msg, wparam, lparam),
             _ => None,
         };
+        self.state.input_message.set(outer);
         if let Some(n) = handled {
             LRESULT(n)
         } else {
@@ -784,10 +786,8 @@ impl WindowsWindowInner {
         let held = MODIFIERKEYS_FLAGS(wparam.loword() as u32);
         self.reconcile_mouse_buttons(handle, held);
         let pressed_button = crate::mouse::pressed_buttons(held).next();
-        if let Some(moved) = self.state.pointer_lock.on_mouse_move(scale_factor) {
-            if moved {
-                self.deliver_locked_move(pressed_button);
-            }
+        if let Some(motion) = self.state.pointer_lock.on_mouse_move(scale_factor) {
+            self.deliver_locked_motion(motion, pressed_button);
             return Some(0);
         }
         self.restore_cursor_after_hide();
@@ -1019,25 +1019,35 @@ impl WindowsWindowInner {
     }
 
     fn handle_raw_input_msg(&self, lparam: LPARAM) -> Option<isize> {
-        if self.state.pointer_lock.on_raw_input(lparam) {
-            self.deliver_locked_move(pressed_button_from_keys());
-        }
+        let motion = self.state.pointer_lock.on_raw_input(lparam);
+        self.deliver_locked_motion(motion, pressed_button_from_keys());
         // `DefWindowProc` frees the input's buffer.
         None
     }
 
     /// A move while the pointer is locked: gpui pins it to the lock position and reads its
     /// motion from `take_pointer_motion`.
-    fn deliver_locked_move(&self, pressed_button: Option<MouseButton>) {
+    fn deliver_locked_motion(
+        &self,
+        motion: crate::pointer_lock::Motion,
+        pressed_button: Option<MouseButton>,
+    ) {
+        if motion.device.is_none() && !motion.moved {
+            return;
+        }
         let Some(mut func) = self.state.callbacks.input.take() else {
             return;
         };
-        let input = PlatformInput::MouseMove(MouseMoveEvent {
-            position: self.state.mouse_position.get().unwrap_or_default(),
-            pressed_button,
-            modifiers: current_modifiers(),
-        });
-        func(input);
+        if let Some(delta) = motion.device {
+            func(PlatformInput::LockedMotion(LockedMotionEvent { delta }));
+        }
+        if motion.moved {
+            func(PlatformInput::MouseMove(MouseMoveEvent {
+                position: self.state.mouse_position.get().unwrap_or_default(),
+                pressed_button,
+                modifiers: current_modifiers(),
+            }));
+        }
         self.state.callbacks.input.set(Some(func));
     }
 
@@ -1078,6 +1088,13 @@ impl WindowsWindowInner {
     // It's a known bug that you can't trigger `ctrl-shift-0`. See:
     // https://superuser.com/questions/1455762/ctrl-shift-number-key-combination-has-stopped-working-for-a-few-numbers
     pub(crate) fn handle_keydown_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        let outer = self.state.input_message.replace(true);
+        let result = self.dispatch_keydown(wparam, lparam);
+        self.state.input_message.set(outer);
+        result
+    }
+
+    fn dispatch_keydown(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let Some(input) = handle_key_event(
             wparam,
             lparam,
@@ -2733,6 +2750,28 @@ fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
 #[inline]
 fn is_virtual_key_pressed(vkey: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vkey.0 as i32) < 0 }
+}
+
+fn is_input_message(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_KEYFIRST..=WM_KEYLAST
+            | WM_MOUSEFIRST..=WM_MOUSELAST
+            | WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK
+            | WM_POINTERUPDATE..=WM_POINTERCAPTURECHANGED
+            | WM_INPUT
+    )
+}
+
+/// When the message being handled was posted, to the resolution of the system tick (10 to 16 ms).
+pub(crate) fn message_time() -> Option<std::time::Instant> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    // SAFETY: no arguments.
+    let (now, posted) = unsafe { (GetTickCount(), GetMessageTime() as u32) };
+    // A time after `now` wraps past `i32::MAX`.
+    let age = now.wrapping_sub(posted);
+    let age = if age > i32::MAX as u32 { 0 } else { age };
+    std::time::Instant::now().checked_sub(std::time::Duration::from_millis(age.into()))
 }
 
 #[inline]

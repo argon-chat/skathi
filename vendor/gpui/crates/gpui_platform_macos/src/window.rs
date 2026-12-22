@@ -3311,6 +3311,16 @@ impl PlatformWindow for MacWindow {
         self.0.lock().pointer_motion.take()
     }
 
+    fn input_time(&self) -> Option<std::time::Instant> {
+        let lock = self.0.lock();
+        // Taken while an event is delivered; between them the current event is an old one.
+        if lock.event_callback.is_some() {
+            return None;
+        }
+        let event = lock.native_window().currentEvent()?;
+        crate::events::event_time(&event)
+    }
+
     fn set_draws_while_occluded(&self, on: bool) {
         let mut state = self.0.lock();
         if std::mem::replace(&mut state.draws_while_occluded, on) == on {
@@ -4336,6 +4346,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
         )
     };
 
+    let mut locked_motion = None;
     if lock.pointer_locked
         && native_event_type != NSEventType::MouseEntered
         && matches!(event, Some(PlatformInput::MouseMove(_)))
@@ -4345,6 +4356,9 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
         let dy: f64 = unsafe { msg_send![native_event, deltaY] };
         let by = point(px(dx as f32), px(dy as f32));
         lock.pointer_motion = Some(lock.pointer_motion.map_or(by, |sum| sum + by));
+        // SAFETY: AppKit's event, alive during the call.
+        locked_motion = unsafe { native_event.cast::<objc2_app_kit::NSEvent>().as_ref() }
+            .map(|event| crate::events::locked_motion(event, lock.scale_factor()));
     }
 
     if let Some(mut event) = event {
@@ -4511,6 +4525,9 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
         let event = unsafe { crate::events::with_pen(native_event, event) };
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
+            if let Some(motion) = locked_motion {
+                callback(PlatformInput::LockedMotion(motion));
+            }
             if send_event {
                 callback(event);
             }

@@ -1420,6 +1420,7 @@ const graphics = section("Graphics and media", [
       "`object-fit` (default `contain`), `object-position`, `border-radius`, `overflow` clipping, transforms, opacity and z-order apply as on `<video>`. The box is 300 × 150 unless CSS sizes it.",
       "`surfaceresize` reports the painted content box in physical pixels (`width`, `height`, `devicePixelRatio`), so the producer can render at the size shown. `surfaceready` fires when the first frame shows, `surfacelost` when the frame goes (`reason`: `cleared` or `device`).",
       "`surfacedisplaychange` reports the screen's `headroom` and `potentialHeadroom` (1 is SDR white), `refreshRate`, `sdrWhiteNits`, `hdr` and `variableRefresh`. `hdrCapable` reports whether the display supports HDR, even when disabled, or `null` if unknown. `outputHdr` says whether the window draws HDR now.",
+      "A press focuses the surface unless it has the `nofocus` attribute, and `requestPointerLock()` works on it. The embedding program can hear its keys, pointer and wheel in Rust, ahead of the page.",
     ],
     limitations: [
       "On Linux frames are CPU only: its GPU path (dmabuf) is not there yet, and `surfacedisplaychange` does not fire.",

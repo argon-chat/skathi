@@ -174,6 +174,8 @@ declare module "svelte/elements" {
     "sk-surface": HTMLAttributes<HTMLElement> &
       SizeHints & {
         name?: string | undefined;
+        /** Present: a press does not focus the surface. */
+        nofocus?: boolean | undefined | null;
         onsurfaceresize?: ((event: SurfaceEvent) => void) | undefined;
         onsurfaceready?: ((event: SurfaceEvent) => void) | undefined;
         onsurfacelost?: ((event: SurfaceEvent) => void) | undefined;

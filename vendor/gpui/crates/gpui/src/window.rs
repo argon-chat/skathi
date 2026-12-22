@@ -1173,6 +1173,9 @@ pub type VnHitRefiner =
 /// vue-native fork: see [`Window::set_vn_touch_handler`].
 pub type VnTouchHandler = Rc<dyn Fn(&TouchEvent, &mut Window, &mut App) -> bool>;
 
+/// vue-native fork: see [`Window::set_vn_input_tap`].
+pub type VnInputTap = Rc<dyn Fn(Option<&PlatformInput>, &mut Window, &mut App)>;
+
 /// vue-native fork: how [`Window::vn_lock_pointer`] holds the pointer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum VnPointerLock {
@@ -2259,6 +2262,8 @@ pub struct Window {
     vn_pen: Option<crate::PenInput>,
     /// vue-native fork: see [`Window::set_vn_touch_handler`].
     vn_touch_handler: Option<VnTouchHandler>,
+    /// vue-native fork: see [`Window::set_vn_input_tap`].
+    vn_input_tap: Option<VnInputTap>,
     /// vue-native fork: see [`Window::vn_touch_mouse`].
     vn_touch_mouse: bool,
     /// vue-native fork: see [`Window::vn_cancel_press`].
@@ -3406,6 +3411,9 @@ impl Window {
                         }
                         window.modifiers = window.platform_window.modifiers();
                         window.capslock = window.platform_window.capslock();
+                        if let Some(tap) = window.vn_input_tap.clone() {
+                            tap(None, window, cx);
+                        }
                         window
                             .activation_observers
                             .clone()
@@ -3707,6 +3715,7 @@ impl Window {
             vn_mouse_movement: Point::default(),
             vn_pen: None,
             vn_touch_handler: None,
+            vn_input_tap: None,
             vn_touch_mouse: false,
             vn_cancelling_press: false,
             requested_autoscroll: None,
@@ -10788,6 +10797,29 @@ impl Window {
         self.vn_touch_handler.is_some()
     }
 
+    /// vue-native fork: shows the embedder every event this window dispatches, before the hit
+    /// test and any listener, and `None` when the window gains or loses activation. It only
+    /// observes.
+    pub fn set_vn_input_tap(&mut self, tap: Option<VnInputTap>) {
+        self.vn_input_tap = tap;
+    }
+
+    /// vue-native fork: is an input tap installed?
+    pub fn has_vn_input_tap(&self) -> bool {
+        self.vn_input_tap.is_some()
+    }
+
+    /// vue-native fork: when the system stamped the event being dispatched; `None` for an event
+    /// that did not come from it.
+    pub fn vn_input_time(&self) -> Option<Instant> {
+        self.platform_window.input_time()
+    }
+
+    /// vue-native fork: whether the input tap needs [`PlatformInput::LockedMotion`].
+    pub fn vn_want_locked_motion(&self, on: bool) {
+        self.platform_window.set_locked_motion(on);
+    }
+
     /// vue-native fork: the embedder says whether the mouse events it dispatches now stand for a
     /// finger. Widgets read [`Window::vn_touch_mouse`]: a finger dragging pans, it does not
     /// select text.
@@ -11405,6 +11437,18 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        if let PlatformInput::LockedMotion(_) = &event {
+            if self.vn_pointer_lock.is_some()
+                && let Some(tap) = self.vn_input_tap.clone()
+            {
+                tap(Some(&event), self, cx);
+            }
+            return DispatchEventResult {
+                propagate: true,
+                default_prevented: false,
+                drop_operation: None,
+            };
+        }
         let (event, offer) = match event {
             PlatformInput::ExternalDrop(event, offer) => {
                 (PlatformInput::FileDrop(event), Some(offer))
@@ -11516,7 +11560,8 @@ impl Window {
             }
             PlatformInput::KeyDown(_)
             | PlatformInput::KeyUp(_)
-            | PlatformInput::ModifiersChanged(_) => false,
+            | PlatformInput::ModifiersChanged(_)
+            | PlatformInput::LockedMotion(_) => false,
         };
 
         // Handlers may set this to false by calling `stop_propagation`.
@@ -11525,6 +11570,17 @@ impl Window {
         self.default_prevented = false;
 
         let event = self.vn_pin_to_pointer_lock(event);
+        if let Some(tap) = self.vn_input_tap.clone() {
+            if let (PlatformInput::MouseMove(_), Some((VnPointerLock::Simulated, _))) =
+                (&event, self.vn_pointer_lock)
+            {
+                let motion = crate::LockedMotionEvent {
+                    delta: self.vn_mouse_movement.map(|v| v.0 * self.scale_factor),
+                };
+                tap(Some(&PlatformInput::LockedMotion(motion)), self, cx);
+            }
+            tap(Some(&event), self, cx);
+        }
         let event = match event {
             // Track the mouse position with our own state, since accessing the platform
             // API for the mouse position can only occur on the main thread.
@@ -11639,7 +11695,9 @@ impl Window {
                 self.mouse_position = back.start_position;
                 PlatformInput::BackGesture(back)
             }
-            PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
+            PlatformInput::KeyDown(_)
+            | PlatformInput::KeyUp(_)
+            | PlatformInput::LockedMotion(_) => event,
         };
 
         if let Some(any_mouse_event) = event.mouse_event() {

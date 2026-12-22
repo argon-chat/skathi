@@ -87,14 +87,16 @@ pub mod __private {
     pub use super::module::private::*;
 }
 
+/// What [`InputEvent`] is made of.
+pub use gpui::{Modifiers, Point, SharedString};
 /// [`SurfaceInfo::dynamic_range_limit`]'s type.
 pub use sk_css::DynamicRangeLimit;
 pub use sk_tree::layer::{Composition, Layer, LayerFrame, LayerHost, Placement as LayerPlacement};
 pub use sk_tree::surface::{
-    monotonic_ns, surface, D3D11Device, D3D12Device, D3D12Fence, FrameDropReason, FrameEvent,
-    FramePrecision, FramePresent, FrameWatch, MetalDevice, MetalEvent, SharedTexture,
-    SurfaceDisplay, SurfaceError, SurfaceEvent, SurfaceFormat, SurfaceHandle, SurfaceInfo,
-    SurfaceStats, SurfaceWatch,
+    monotonic_ns, surface, D3D11Device, D3D12Device, D3D12Fence, FocusScope, FrameDropReason,
+    FrameEvent, FramePrecision, FramePresent, FrameWatch, InputEvent, InputWatch, KeyCode,
+    MetalDevice, MetalEvent, SharedTexture, SurfaceDisplay, SurfaceError, SurfaceEvent,
+    SurfaceFormat, SurfaceHandle, SurfaceInfo, SurfaceInput, SurfaceStats, SurfaceWatch, WheelUnit,
 };
 #[cfg(feature = "types")]
 pub use specta::{self, Type};

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, RenderImage, Window};
+use gpui::{App, Bounds, Pixels, Point, RenderImage, Window};
 
 use super::{display, feedback, Frame, SurfaceDisplay, SurfaceHandle, SurfaceInfo};
 use crate::live::{self, LiveTile, Shown};
@@ -26,6 +26,8 @@ struct Node {
     frame: Rc<Cell<u64>>,
     /// The content box, physical px, and the scale, from the last paint.
     painted: (u32, u32, f32),
+    /// From the border box's top left corner to the content box's, CSS px.
+    inset: Point<Pixels>,
     reported: (u32, u32),
     visible: bool,
     ready: bool,
@@ -65,6 +67,7 @@ fn new_node(surface: SurfaceHandle, win: WinKey, proxy: bool) -> Node {
         seen: 0,
         frame: Rc::new(Cell::new(0)),
         painted: (0, 0, 1.0),
+        inset: Point::default(),
         reported: (0, 0),
         visible: false,
         ready: false,
@@ -251,13 +254,15 @@ impl gpui::Element for HdrPicture {
 /// Called from the paint with the content box in window pixels.
 pub(crate) fn note_painted(
     id: u32,
-    width: f32,
-    height: f32,
+    bounds: Bounds<Pixels>,
+    border_box: Point<Pixels>,
     scale: f32,
     #[cfg(target_os = "macos")] waker: Option<gpui::SurfaceFrameWaker>,
 ) {
+    let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     NODES.with(|m| {
         if let Some(node) = m.borrow_mut().get_mut(&id) {
+            node.inset = bounds.origin - border_box;
             node.painted = (
                 (width * scale).round().max(0.0) as u32,
                 (height * scale).round().max(0.0) as u32,
@@ -275,6 +280,25 @@ pub(crate) fn note_painted(
             }
         }
     });
+}
+
+/// The elements of `window` whose surface's input somebody listens to.
+pub(super) fn listened(window: WinKey) -> Vec<(u32, SurfaceHandle)> {
+    NODES.with_borrow(|m| {
+        m.iter()
+            .filter(|(_, n)| n.window == window && !n.proxy && n.surface.input_epoch().is_some())
+            .map(|(&id, n)| (id, n.surface.clone()))
+            .collect()
+    })
+}
+
+/// The surface element `id` shows.
+pub(super) fn shown_by(id: u32) -> Option<SurfaceHandle> {
+    NODES.with_borrow(|m| m.get(&id).filter(|n| !n.proxy).map(|n| n.surface.clone()))
+}
+
+pub(super) fn inset(id: u32) -> Point<Pixels> {
+    NODES.with_borrow(|m| m.get(&id).map_or_else(Point::default, |n| n.inset))
 }
 
 fn attached(id: u32) -> bool {
@@ -1053,8 +1077,11 @@ mod tests {
         assert!(note_build(id, 7, "tests:node-a").is_none(), "no frame yet");
         note_painted(
             id,
-            100.5,
-            50.0,
+            Bounds::new(
+                Point::default(),
+                gpui::size(gpui::px(100.5), gpui::px(50.0)),
+            ),
+            Point::default(),
             1.5,
             #[cfg(target_os = "macos")]
             None,

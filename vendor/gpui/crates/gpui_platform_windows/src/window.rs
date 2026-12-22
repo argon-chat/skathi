@@ -99,6 +99,8 @@ pub struct WindowsWindowState {
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub(crate) mouse_position: Cell<Option<Point<Pixels>>>,
     pub(crate) pointer_lock: crate::pointer_lock::PointerLock,
+    /// An input message is being handled: `GetMessageTime` is when it happened.
+    pub(crate) input_message: Cell<bool>,
     pub(crate) pen: crate::pen::PenTracker,
     pub(crate) touch: crate::touch::TouchTracker,
     /// The placement read as `WM_DESTROY` arrived, once the window is being destroyed.
@@ -227,6 +229,7 @@ impl WindowsWindowState {
             a11y: RefCell::new(None),
             mouse_position: Cell::new(None),
             pointer_lock: Default::default(),
+            input_message: Cell::new(false),
             pen: Default::default(),
             touch: Default::default(),
             destroyed: Cell::new(None),
@@ -1744,6 +1747,18 @@ impl PlatformWindow for WindowsWindow {
 
     fn take_pointer_motion(&self) -> Option<Point<Pixels>> {
         self.state.pointer_lock.take_motion()
+    }
+
+    fn set_locked_motion(&self, on: bool) {
+        self.state.pointer_lock.want_raw(on);
+    }
+
+    fn input_time(&self) -> Option<std::time::Instant> {
+        self.state
+            .input_message
+            .get()
+            .then(crate::events::message_time)
+            .flatten()
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {

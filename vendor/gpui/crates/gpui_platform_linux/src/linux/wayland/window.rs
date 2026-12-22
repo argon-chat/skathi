@@ -2184,6 +2184,10 @@ impl PlatformWindow for WaylandWindow {
         self.borrow().active
     }
 
+    fn input_time(&self) -> Option<std::time::Instant> {
+        super::client::input_time()
+    }
+
     fn visibility(&self) -> WindowVisibility {
         self.borrow().visibility
     }

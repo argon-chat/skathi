@@ -138,6 +138,20 @@ pub(crate) fn follow(ev: &ScrollEvent, window: &mut Window, cx: &App) -> Result<
     Ok(())
 }
 
+/// Where [`follow`] will send `ev`, when it goes on with the gesture under way.
+pub(crate) fn target(ev: &ScrollEvent, window: &Window, cx: &App) -> Option<u32> {
+    windows::here(window, |w| {
+        let latch = w.wheel_latch.as_ref()?;
+        latch.gesture.next(ev, Instant::now())?;
+        let gone = tree::read_tree(|t| gone(t, &latch.path, pointer::window_root(t, window)));
+        let path = &latch.path[gone..];
+        let scrolls = |id: &u32| path.contains(id) && scroll::scrollable(*id, cx);
+        (gone == 0 || latch.boxes.iter().any(scrolls))
+            .then(|| path.first().copied())
+            .flatten()
+    })
+}
+
 /// Latches `gesture` to `path`, the target under the pointer and its ancestors.
 pub(crate) fn begin(path: Vec<u32>, gesture: Gesture, window: &mut Window) {
     let boxes = std::cell::RefCell::new(Vec::new());

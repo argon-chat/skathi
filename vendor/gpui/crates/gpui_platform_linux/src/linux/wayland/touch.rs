@@ -340,6 +340,14 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
         _: &QueueHandle<Self>,
     ) {
         super::touch_trace::record(&event);
+        if let wl_touch::Event::Down { time, .. }
+        | wl_touch::Event::Motion { time, .. }
+        | wl_touch::Event::Up { time, .. } = &event
+        {
+            FRAME_TIME.set(Some(*time));
+        }
+        let _time = matches!(event, wl_touch::Event::Frame)
+            .then(|| FRAME_TIME.take().map(InputTime::enter));
         let client = this.get_client();
         let mut state = client.borrow_mut();
         let events = match event {

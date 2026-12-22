@@ -93,6 +93,19 @@ pub fn observe_layout(cx: &gpui::App) {
     cx.on_keyboard_layout_change(|cx| publish(cx)).detach();
 }
 
+/// Where the key is on the keyboard, when it is a known place.
+pub(crate) fn position(key: &NativeKey) -> Option<KeyMappingCode> {
+    let mapping = match key.code {
+        NativeKeyCode::Windows(0) | NativeKeyCode::Evdev(0) | NativeKeyCode::Mac(0xffff) => {
+            return None
+        }
+        NativeKeyCode::Windows(v) => KeyMapping::Win(v),
+        NativeKeyCode::Evdev(v) => KeyMapping::Evdev(v),
+        NativeKeyCode::Mac(v) => KeyMapping::Mac(v),
+    };
+    KeyMap::from_key_mapping(mapping).ok()?.code
+}
+
 pub(super) struct Keyboard {
     key: String,
     code: String,
@@ -104,15 +117,7 @@ pub(super) struct Keyboard {
 impl Keyboard {
     pub(super) fn new(stroke: &Keystroke, native: Option<&NativeKey>, repeat: bool) -> Self {
         let code = native
-            .and_then(|n| match n.code {
-                NativeKeyCode::Windows(0)
-                | NativeKeyCode::Evdev(0)
-                | NativeKeyCode::Mac(0xffff) => None,
-                NativeKeyCode::Windows(v) => Some(KeyMapping::Win(v)),
-                NativeKeyCode::Evdev(v) => Some(KeyMapping::Evdev(v)),
-                NativeKeyCode::Mac(v) => Some(KeyMapping::Mac(v)),
-            })
-            .and_then(|mapping| KeyMap::from_key_mapping(mapping).ok()?.code)
+            .and_then(position)
             .map(|code| code.to_string())
             .unwrap_or_else(|| {
                 if native.is_some() {
@@ -143,6 +148,11 @@ impl Keyboard {
             repeat,
             modifiers: native.map_or(stroke.modifiers, |n| n.modifiers),
         }
+    }
+
+    /// The DOM's `key`, and the modifiers.
+    pub(crate) fn into_key(self) -> (String, gpui::Modifiers) {
+        (self.key, self.modifiers)
     }
 
     pub(super) fn dispatch(

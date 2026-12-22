@@ -273,7 +273,7 @@ thread_local! {
     static TYPED: RefCell<Typeahead> = RefCell::new(Typeahead::default());
 }
 
-fn open_in(k: WinKey) -> Option<u32> {
+pub(crate) fn open_in(k: WinKey) -> Option<u32> {
     OPEN.with(|o| {
         o.borrow()
             .as_ref()

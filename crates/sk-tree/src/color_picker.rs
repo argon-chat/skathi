@@ -401,7 +401,7 @@ pub(crate) fn request(id: u32) -> bool {
     true
 }
 
-fn open_in(k: WinKey) -> bool {
+pub(crate) fn open_in(k: WinKey) -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.window == k))
 }
 

@@ -203,6 +203,10 @@ pub use sk_app::embed::{
 pub use sk_app::embed::{specta, Type};
 pub use sk_app::embed::{Composition, Layer, LayerFrame, LayerHost, LayerPlacement};
 pub use sk_app::embed::{
+    FocusScope, InputEvent, InputWatch, KeyCode, Modifiers, Point, SharedString, SurfaceInput,
+    WheelUnit,
+};
+pub use sk_app::embed::{
     HidRule, NetworkRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule,
 };
 pub use sk_app::embed::{MetalDevice, MetalEvent, MetalFrameSource, SurfaceDisplay, SurfaceFormat};

@@ -98,9 +98,9 @@ impl Tool {
     }
 }
 
-/// The `Instant` of a frame's `time`: milliseconds with an unspecified base, which compositors
+/// The `Instant` of an event's `time`: milliseconds with an unspecified base, which compositors
 /// take from `CLOCK_MONOTONIC`, the clock `Instant` reads. A time that does not fit that is dropped.
-fn frame_instant(time: u32) -> Option<Instant> {
+pub(super) fn event_instant(time: u32) -> Option<Instant> {
     let mut now = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -246,7 +246,7 @@ impl Dispatch<zwp_tablet_tool_v2::ZwpTabletToolV2, ()> for WaylandClientStatePtr
             }
             let position = tool.position;
             let eraser = tool.eraser;
-            let time = frame_instant(time);
+            let time = event_instant(time);
             let (hovering, touching) = (tool.sample(false, time), tool.sample(true, time));
             let mut inputs = Vec::with_capacity(steps.len());
             for step in steps {

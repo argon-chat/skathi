@@ -1791,6 +1791,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn take_pointer_motion(&self) -> Option<Point<Pixels>> {
         None
     }
+    /// vue-native fork: whether a lock held now or later reports [`PlatformInput::LockedMotion`].
+    fn set_locked_motion(&self, _on: bool) {}
+    /// vue-native fork: when the system stamped the input event being delivered; `None` between
+    /// events and where it has no usable time.
+    fn input_time(&self) -> Option<Instant> {
+        None
+    }
     /// vue-native fork: [`crate::Window::set_draws_while_occluded`].
     fn set_draws_while_occluded(&self, _on: bool) {}
     /// vue-native fork: [`crate::Window::set_hdr_output`]. False where the renderer has no HDR

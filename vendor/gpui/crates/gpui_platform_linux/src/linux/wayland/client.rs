@@ -1,5 +1,5 @@
 use std::{
-    cell::{RefCell, RefMut},
+    cell::{Cell, RefCell, RefMut},
     hash::Hash,
     ops::Range,
     os::{
@@ -2441,6 +2441,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let _time = match &event {
+            wl_keyboard::Event::Key { time, .. } => Some(InputTime::enter(*time)),
+            _ => None,
+        };
         let client = this.get_client();
         let mut state = client.borrow_mut();
         match event {
@@ -2820,6 +2824,32 @@ fn utf8_byte_range_to_utf16_range(
     Some(start_utf16..end_utf16)
 }
 
+thread_local! {
+    static INPUT_TIME: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Of the last event in a group that a `frame` event ends and delivers.
+    static FRAME_TIME: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// The compositor's time of the event being delivered.
+pub(super) fn input_time() -> Option<Instant> {
+    INPUT_TIME.get()
+}
+
+struct InputTime;
+
+impl InputTime {
+    fn enter(time: u32) -> Self {
+        INPUT_TIME.set(tablet::event_instant(time));
+        Self
+    }
+}
+
+impl Drop for InputTime {
+    fn drop(&mut self) {
+        INPUT_TIME.set(None);
+    }
+}
+
 fn linux_button_to_gpui(button: u32) -> Option<MouseButton> {
     // These values are coming from <linux/input-event-codes.h>.
     const BTN_LEFT: u32 = 0x110;
@@ -2849,6 +2879,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let _time = match &event {
+            wl_pointer::Event::Motion { time, .. } | wl_pointer::Event::Button { time, .. } => {
+                Some(InputTime::enter(*time))
+            }
+            wl_pointer::Event::Axis { time, .. } => {
+                FRAME_TIME.set(Some(*time));
+                None
+            }
+            wl_pointer::Event::Frame => FRAME_TIME.take().map(InputTime::enter),
+            _ => None,
+        };
         let client = this.get_client();
         let mut state = client.borrow_mut();
 
