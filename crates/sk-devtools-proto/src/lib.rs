@@ -2,7 +2,9 @@
 
 pub mod allocations;
 pub mod components;
+pub mod console;
 pub mod effects;
+pub mod har;
 pub mod heap;
 pub mod indexeddb;
 pub mod issues;
@@ -34,6 +36,10 @@ pub const FEATURES: &[&str] = &[
     "dom-edit",
     "force-state",
     "emulate",
+    "stack",
+    "net-conditions",
+    "net-frames",
+    "net-har",
     "heap",
 ];
 

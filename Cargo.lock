@@ -6986,6 +6986,7 @@ dependencies = [
 name = "sk-devtools-proto"
 version = "0.14.2"
 dependencies = [
+ "jiff",
  "serde",
  "serde_json",
 ]
@@ -6999,6 +7000,7 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
  "image",
+ "jiff",
  "serde_json",
  "sk-css",
  "sk-devtools-client",

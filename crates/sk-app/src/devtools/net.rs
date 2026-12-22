@@ -33,6 +33,10 @@ const SET_COOKIE_LINES_CAP: usize = 32;
 /// One raw `Set-Cookie` line: a cookie is at most 4096 bytes of name + value, plus attributes.
 const WIRE_LINE_CAP: usize = 4096 + 512;
 const WIRE_COOKIES_CAP: usize = 16 * 1024;
+/// Per socket: messages kept, one message's preview, and all previews together.
+const FRAMES_CAP: usize = 500;
+const FRAME_CAP: usize = 16 * 1024;
+const FRAMES_BUDGET: usize = 1024 * 1024;
 
 const COOKIE_NOTE: &str = "reconstructed from the cookie jar: script never sees Set-Cookie (Fetch \
      forbids it, and redjs strips it before a Response exists), so these lines are what the jar \
@@ -102,6 +106,59 @@ struct WsCount {
     last_at: f64,
 }
 
+struct Frame {
+    sent: bool,
+    at: f64,
+    size: usize,
+    text: bool,
+    bytes: Vec<u8>,
+    /// Whether `bytes` came from the message; a Blob's follow later or not at all.
+    read: bool,
+}
+
+#[derive(Default)]
+struct Frames {
+    list: VecDeque<Frame>,
+    dropped: u64,
+    held: usize,
+}
+
+impl Frames {
+    fn drop_first(&mut self) {
+        if let Some(f) = self.list.pop_front() {
+            self.held -= f.bytes.len();
+            self.dropped += 1;
+        }
+    }
+
+    fn since(&self, since: u64) -> wire::Frames {
+        let skip = since.saturating_sub(self.dropped + 1) as usize;
+        let frames = self.list.iter().enumerate().skip(skip).map(|(i, f)| {
+            let (encoding, data) = encode(&f.bytes, "", f.text);
+            wire::Frame {
+                n: self.dropped + 1 + i as u64,
+                sent: f.sent,
+                at: f.at,
+                size: f.size as f64,
+                text: f.text,
+                body: f.read.then(|| wire::Body {
+                    evicted: false,
+                    encoding: Some(encoding.into()),
+                    data: Some(data),
+                    stored: f.bytes.len(),
+                    truncated: f.bytes.len() < f.size,
+                    meta: Default::default(),
+                }),
+            }
+        });
+        wire::Frames {
+            frames: frames.collect(),
+            next: self.dropped + 1 + self.list.len() as u64,
+            dropped: self.dropped,
+        }
+    }
+}
+
 struct Cookies {
     sent: Option<String>,
     set: Vec<String>,
@@ -124,6 +181,7 @@ struct Record {
     jar_before: Option<Vec<Print>>,
     cookies: Option<Cookies>,
     ws: Option<WsCount>,
+    frames: Frames,
     conn: Option<Conn>,
     /// The final hop's `Set-Cookie` lines as received; present exactly when `conn` is.
     wire_cookies: Option<Vec<String>>,
@@ -131,7 +189,9 @@ struct Record {
 
 impl Record {
     fn held(&self) -> usize {
-        self.req.as_ref().map_or(0, Body::held) + self.res.as_ref().map_or(0, Body::held)
+        self.req.as_ref().map_or(0, Body::held)
+            + self.res.as_ref().map_or(0, Body::held)
+            + self.frames.held
     }
 
     fn kind(&self) -> &str {
@@ -399,6 +459,14 @@ impl Ring {
             return;
         }
         for r in self.records.iter_mut() {
+            while r.frames.held > 0 {
+                let before = r.frames.held;
+                r.frames.drop_first();
+                self.held -= before - r.frames.held;
+                if self.held + need <= BODY_BUDGET {
+                    return;
+                }
+            }
             for slot in [&mut r.req, &mut r.res] {
                 if let Some(b) = slot {
                     if !b.evicted && !b.bytes.is_empty() {
@@ -415,18 +483,57 @@ impl Ring {
         }
     }
 
-    /// Counted, never kept: a chatty socket would evict every other row.
-    fn ws_count(&mut self, rid: u64, received: bool, bytes: f64, at: f64) {
-        let Some(i) = self.index_of(rid) else { return };
+    /// Kept with the socket and never as a row: a chatty socket would evict every other one. The
+    /// answer is the message's number.
+    fn frame(&mut self, rid: u64, frame: Frame) -> Option<u64> {
+        let i = self.index_of(rid)?;
         let w = self.records[i].ws.get_or_insert_with(WsCount::default);
-        if received {
-            w.received += 1;
-            w.received_bytes += bytes.max(0.0);
-        } else {
+        if frame.sent {
             w.sent += 1;
-            w.sent_bytes += bytes.max(0.0);
+            w.sent_bytes += frame.size as f64;
+        } else {
+            w.received += 1;
+            w.received_bytes += frame.size as f64;
         }
-        w.last_at = at;
+        w.last_at = frame.at;
+        self.records[i].frames.list.push_back(Frame {
+            bytes: Vec::new(),
+            ..frame
+        });
+        let frames = &self.records[i].frames;
+        let n = frames.dropped + frames.list.len() as u64;
+        self.fill_frame(rid, n, frame.bytes, frame.read);
+        Some(n)
+    }
+
+    fn fill_frame(&mut self, rid: u64, n: u64, bytes: Vec<u8>, read: bool) {
+        self.make_room(bytes.len());
+        let Some(i) = self.index_of(rid) else { return };
+        let frames = &mut self.records[i].frames;
+        let before = frames.held;
+        let slot = n
+            .checked_sub(frames.dropped + 1)
+            .and_then(|i| frames.list.get_mut(i as usize));
+        if let Some(f) = slot {
+            frames.held += bytes.len();
+            f.bytes = bytes;
+            f.read = read;
+        }
+        while frames.list.len() > FRAMES_CAP || frames.held > FRAMES_BUDGET {
+            frames.drop_first();
+        }
+        self.held = self.held - before + frames.held;
+    }
+
+    fn frames(&self, seq: u64, since: u64) -> Result<wire::Frames, String> {
+        let record = self
+            .by_seq
+            .get(&seq)
+            .and_then(|rid| self.index_of(*rid))
+            .map(|i| &self.records[i])
+            .filter(|r| r.kind() == "ws")
+            .ok_or_else(|| format!("network entry {seq} is not a WebSocket that was recorded"))?;
+        Ok(record.frames.since(since))
     }
 
     fn detail(&self, seq: u64) -> Result<wire::Detail, String> {
@@ -1076,6 +1183,47 @@ pub fn detail(seq: u64) -> Result<wire::Detail, String> {
     with_ring(|ring| ring.detail(seq))
 }
 
+pub fn frames(seq: u64, since: u64) -> Result<wire::Frames, String> {
+    with_ring(|ring| ring.frames(seq, since))
+}
+
+pub fn write_har(path: &str, sensitive: bool) -> Result<wire::Har, String> {
+    // A socket has a row per change; the last one of an exchange stands for it.
+    let seqs: Vec<u64> = with_ring(|ring| {
+        let last = |seq: &u64| {
+            ring.by_seq
+                .get(seq)
+                .and_then(|rid| ring.index_of(*rid))
+                .is_none_or(|i| ring.records[i].seqs.last() == Some(seq))
+        };
+        ring.entries
+            .iter()
+            .map(|(seq, _)| *seq)
+            .filter(last)
+            .collect()
+    });
+    let details: Vec<_> = seqs
+        .into_iter()
+        .filter_map(|seq| {
+            let mut detail = serde_json::to_value(detail(seq).ok()?).ok()?;
+            if let Ok(all) = frames(seq, 0) {
+                detail["ws"]["frames"] = serde_json::to_value(all.frames).ok()?;
+            }
+            Some(detail)
+        })
+        .collect();
+    let har = sk_devtools_proto::har::export(&details, env!("CARGO_PKG_VERSION"), sensitive);
+    let file = std::path::Path::new(path);
+    if !file.is_absolute() {
+        return Err("net_har takes an absolute path".into());
+    }
+    std::fs::write(file, har.to_string()).map_err(|e| format!("cannot write {path}: {e}"))?;
+    Ok(wire::Har {
+        path: path.into(),
+        entries: har["log"]["entries"].as_array().map_or(0, Vec::len),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1394,9 +1542,9 @@ mod tests {
         let mut ring = Ring::new();
         let rid = begun(&mut ring, "ws");
         let first = summary(&mut ring, Some(rid));
-        ring.ws_count(rid, false, 10.0, 1.0);
-        ring.ws_count(rid, true, 7.0, 2.0);
-        ring.ws_count(rid, true, 3.0, 3.0);
+        for (sent, text) in [(true, "0123456789"), (false, "seven b"), (false, "abc")] {
+            ring.frame(rid, frame(sent, text.into()));
+        }
         let last = summary(&mut ring, Some(rid));
         for seq in [first, last] {
             let d = detail(&ring, seq).unwrap();
@@ -1413,6 +1561,60 @@ mod tests {
                 Some(2)
             );
         }
+    }
+
+    fn frame(sent: bool, bytes: Vec<u8>) -> Frame {
+        Frame {
+            sent,
+            at: 1.,
+            size: bytes.len(),
+            text: false,
+            bytes,
+            read: true,
+        }
+    }
+
+    #[test]
+    fn a_socket_keeps_its_newest_messages_within_bounds() {
+        let mut ring = Ring::new();
+        let rid = begun(&mut ring, "ws");
+        let seq = summary(&mut ring, Some(rid));
+        for i in 0..FRAMES_CAP + 10 {
+            ring.frame(rid, frame(false, vec![i as u8]));
+        }
+        let all = ring.frames(seq, 0).unwrap();
+        assert_eq!((all.dropped, all.frames.len()), (10, FRAMES_CAP));
+        assert_eq!((all.frames[0].n, all.next), (11, FRAMES_CAP as u64 + 11));
+        assert_eq!(ring.frames(seq, all.next - 2).unwrap().frames.len(), 2);
+        assert!(ring.frames(seq, all.next).unwrap().frames.is_empty());
+
+        for _ in 0..FRAMES_BUDGET / FRAME_CAP + 5 {
+            ring.frame(rid, frame(true, vec![0; FRAME_CAP]));
+        }
+        assert!(ring.held <= FRAMES_BUDGET);
+        assert_eq!(ring.held, ring.records[0].held());
+
+        let mut late = frame(false, vec![]);
+        (late.size, late.read) = (3, false);
+        let n = ring.frame(rid, late).unwrap();
+        assert!(ring.frames(seq, n).unwrap().frames[0].body.is_none());
+        ring.fill_frame(rid, n, b"abc".to_vec(), true);
+        let read = ring.frames(seq, n).unwrap().frames.remove(0).body.unwrap();
+        assert_eq!(read.data.as_deref(), Some("abc"));
+        // Its number is long gone by the time a slow Blob has been read.
+        ring.fill_frame(rid, 1, b"abc".to_vec(), true);
+        assert_eq!(ring.held, ring.records[0].held());
+
+        for _ in 0..2 * BODY_BUDGET / BODY_CAP {
+            let rid = begun(&mut ring, "fetch");
+            summary(&mut ring, Some(rid));
+            ring.attach_body(rid, Which::Res, body(vec![b'a'; BODY_CAP], "{}"));
+        }
+        assert!(ring.held <= BODY_BUDGET);
+        assert_eq!(
+            ring.held,
+            ring.records.iter().map(Record::held).sum::<usize>()
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::{
-    allocations, components, effects, heap, indexeddb, issues, memory, network, reply, trace,
+    allocations, components, console, effects, heap, indexeddb, issues, memory, network, reply,
+    trace,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -402,6 +403,9 @@ commands! {
     Logs("logs", Read, true) -> reply::Logs {
         since: f64 => "since", SINCE, false;
     }
+    Stack("stack", Listener, true) -> console::Stack {
+        text: String => "text", "a stack as `Error.stack` or a log entry's `stack` gives it", true;
+    }
     Screenshot("screenshot", Pump, true) -> reply::Screenshot {
         path: String => "path", "output PNG path (default: <dist>/screenshots/<n>.png)", false;
         backend: String => "backend", "\"auto\" (default), \"render_to_image\" or \"print_window\"", false;
@@ -438,6 +442,23 @@ commands! {
     }
     NetCache("net_cache" | "net-cache", Read, true) -> network::CacheReply {
         op: String => "op", "\"stats\" (default) or \"clear\"", false;
+    }
+    NetFrames("net_frames" | "net-frames", Listener, true) -> network::Frames {
+        seq: f64 => "seq", "the `seq` of any of the socket's rows, from sk_net", true;
+        since: f64 => "since", "first message number to return (the `next` from the last call)", false;
+    }
+    NetConditions("net_conditions" | "net-conditions", Listener, true) -> network::Conditions {
+        preset: String => "preset", "none, offline, slow-3g or fast-3g; replaces the four below, keeps the blocked URLs", false;
+        offline: bool => "offline", "every request and connection fails and navigator.onLine is false", false;
+        latency: f64 => "latency", "ms before each request", false;
+        download: f64 => "download", "kbit/s for everything the app receives, 0 for no limit", false;
+        upload: f64 => "upload", "kbit/s for everything the app sends, 0 for no limit", false;
+        block: String => "block", "URL patterns to fail, separated by spaces; `*` is any text and a pattern matches anywhere in the URL; empty blocks nothing", false;
+        reset: bool => "reset", "undo all of it", false;
+    }
+    NetHar("net_har" | "net-har", Listener, true) -> network::Har {
+        path: String => "path", "absolute path of the .har file to write", true;
+        sensitive: bool => "sensitive", "include the values of cookies and of headers and URL parameters that carry credentials", false;
     }
     Storage("storage", Read, true) -> reply::Storage {
         area: String => "area", "\"local\" (default) or \"session\"", false;

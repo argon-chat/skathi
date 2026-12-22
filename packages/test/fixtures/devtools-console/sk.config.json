@@ -1,0 +1,13 @@
+{
+  "$comment": "Logs a table, groups, counts, a trace and an error from known lines, for the inspector's Console spec.",
+
+  "name": "sk-test-devtools-console",
+
+  "window": {
+    "title": "Skathi — devtools console (fixture)",
+    "width": 420,
+    "height": 200,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

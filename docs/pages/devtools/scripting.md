@@ -63,15 +63,15 @@ bunx sk ctl net                            # the requests, as in the Network tab
 | Components and issues   | `components`, `issues`                                                                      |
 | Input                   | `click`, `focus`, `type`, `ime`, `key`, `mouse`, `pen`, `touch`, `pinch`, `scroll`, `wheel` |
 | Drag and drop           | `drag-files`, `drag-document`                                                               |
-| JavaScript              | `eval`, `complete`, `logs`, `sources`, `isolates`                                           |
-| Network                 | `net`, `net_detail`, `net_cache`                                                            |
+| JavaScript              | `eval`, `complete`, `logs`, `stack`, `sources`, `isolates`                                  |
+| Network                 | `net`, `net_detail`, `net_frames`, `net_conditions`, `net_har`, `net_cache`                 |
 | Storage                 | `storage`, `indexeddb`                                                                      |
 | Performance and memory  | `perf`, `trace`, `mem`, `allocations`, `heap`                                               |
 | Windows                 | `windows`, `screenshot`, `raise`                                                            |
 | Rendering and emulation | `effects`, `emulate`, `media`                                                               |
 | Runtime                 | `ping`, `dialog`, `permissions`, `power`, `awake`                                           |
 
-Run `bunx sk ctl --help` for the arguments and options. The `power` command lists system power holds. The `awake` command reports what keeps the app drawing. An `awake` hold belongs to the connection that requested it, so use a persistent connection to keep it active.
+Run `bunx sk ctl --help` for the arguments and options. The `power` command lists system power holds. The `awake` command reports what keeps the app drawing. An `awake` hold belongs to the connection that requested it, so use a persistent connection to keep it active. The same goes for `emulate` and `net_conditions`.
 
 ## Find a leak from a script
 

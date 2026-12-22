@@ -1,7 +1,6 @@
 // What the JS engine provides, under the web's names. tsconfig omits lib.dom on purpose: a name
 // missing here must fail to type-check. Declare a symbol only if redjs really has it.
 
-// `count`, `time` and their kin exist but do nothing, so they are left out.
 interface Console {
   log(...args: unknown[]): void;
   info(...args: unknown[]): void;
@@ -15,6 +14,12 @@ interface Console {
   group(...args: unknown[]): void;
   groupCollapsed(...args: unknown[]): void;
   groupEnd(): void;
+  // Counts and timers report to the devtools console only; the terminal does not show them.
+  count(label?: string): void;
+  countReset(label?: string): void;
+  time(label?: string): void;
+  timeLog(label?: string, ...args: unknown[]): void;
+  timeEnd(label?: string): void;
   clear(): void;
 }
 declare var console: Console;

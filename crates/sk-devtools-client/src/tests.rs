@@ -1,4 +1,5 @@
 use super::*;
+use sk_devtools_proto::reply::LogEntry;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
@@ -64,7 +65,7 @@ fn scripted(
         std::fs::remove_file(dir.join("devtools.json")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     });
-    assert!(matches!(events.recv_blocking(),Ok(Event::Connected(p)) if p==proto));
+    assert!(matches!(events.recv_blocking(),Ok(Event::Connected(t)) if t.version==proto));
     (client, events, thread)
 }
 fn read(io: &mut BufReader<std::net::TcpStream>) -> Value {
@@ -137,7 +138,7 @@ fn reconnect_reads_a_new_handshake() {
     let mut io = BufReader::new(server.accept().unwrap().0);
     assert_eq!(read(&mut io)["cmd"], "ping");
     writeln!(io.get_mut(), "{}", json!({"ok":true,"data":{"proto":2}})).unwrap();
-    assert!(matches!(events.recv_blocking(), Ok(Event::Connected(2))));
+    assert!(matches!(events.recv_blocking(), Ok(Event::Connected(t)) if t.version == 2));
     std::fs::remove_file(dir.join("devtools.json")).unwrap();
     std::fs::remove_dir(dir).unwrap();
     drop(io);
@@ -145,6 +146,110 @@ fn reconnect_reads_a_new_handshake() {
         events.recv_blocking(),
         Ok(Event::Offline { disabled: true, .. })
     ));
+}
+
+#[test]
+fn an_app_that_starts_again_is_found_without_a_reconnect() {
+    let dir = std::env::temp_dir().join(format!("sk-client-again-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (_client, events) = Client::connect(dir.clone());
+    for pid in [7, 8] {
+        assert!(matches!(events.recv_blocking(), Ok(Event::Offline { .. })));
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::fs::write(
+            dir.join("devtools.json"),
+            json!({"port":port,"token":"test"}).to_string(),
+        )
+        .unwrap();
+        let mut io = BufReader::new(server.accept().unwrap().0);
+        read(&mut io);
+        let data = json!({"proto":2,"pid":pid,"features":["stack"]});
+        writeln!(io.get_mut(), "{}", json!({"ok":true,"data":data})).unwrap();
+        let Ok(Event::Connected(target)) = events.recv_blocking() else {
+            panic!("not connected")
+        };
+        assert_eq!(target.pid, pid);
+        assert!(target.has("stack"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_restart_empties_the_log_unless_it_is_preserved() {
+    for preserve in [false, true] {
+        let mut model = Model {
+            preserve,
+            ..Model::default()
+        };
+        let entries: Vec<_> = ["log", "reload", "log", "clear"]
+            .iter()
+            .enumerate()
+            .map(|(seq, kind)| json!({"seq":seq,"at":0,"kind":kind,"text":""}))
+            .collect();
+        model.ingest("logs", json!({"entries":entries})).unwrap();
+        assert_eq!(model.logs.len(), if preserve { 4 } else { 1 });
+    }
+}
+
+#[test]
+fn clearing_the_console_of_a_worker_leaves_the_others() {
+    let mut model = Model::default();
+    let line = |seq: u64, kind: &str, source: &str| json!({"seq":seq,"at":0,"kind":kind,"text":"x","source":source});
+    let entries = json!([
+        line(0, "log", "main"),
+        line(1, "log", "worker:1"),
+        line(2, "log", "isolate:2"),
+        line(3, "clear", "worker:1"),
+    ]);
+    model.ingest("logs", json!({"entries":entries})).unwrap();
+    let left: Vec<_> = model.logs.iter().map(|l| l.seq).collect();
+    assert_eq!(left, [0, 2, 3]);
+}
+
+#[test]
+fn a_journal_keeps_the_lines_of_earlier_runs() {
+    let dir = std::env::temp_dir().join(format!("sk-journal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = |text: &str| LogEntry {
+        text: text.into(),
+        ..LogEntry::default()
+    };
+    let texts = |entries: Vec<LogEntry>| entries.into_iter().map(|e| e.text).collect::<Vec<_>>();
+    let app = |pid: u64, started: Option<u64>| Target {
+        version: 2,
+        features: vec![],
+        pid,
+        started,
+    };
+    assert!(Journal::open(&dir, &app(1, None)).is_none());
+    std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+
+    let (mut journal, saved) = Journal::open(&dir, &app(1, None)).unwrap();
+    assert!(saved.earlier.is_empty() && saved.run.is_empty());
+    journal.append([&entry("a"), &entry("b")]);
+    drop(journal);
+    let saved = Journal::open(&dir, &app(1, None)).unwrap().1;
+    assert!(saved.earlier.is_empty() && saved.run.is_empty());
+
+    let (mut journal, _) = Journal::open(&dir, &app(1, Some(50))).unwrap();
+    journal.append([&entry("c"), &entry("d")]);
+    let (mut journal, saved) = Journal::open(&dir, &app(1, Some(50))).unwrap();
+    assert_eq!(texts(saved.run), ["c", "d"]);
+    journal.append([&entry("e")]);
+    // The same process id, given out again.
+    let (mut journal, saved) = Journal::open(&dir, &app(1, Some(60))).unwrap();
+    assert_eq!((texts(saved.earlier).len(), saved.run.len()), (3, 0));
+    for n in 0..5000 {
+        journal.append([&entry(&n.to_string())]);
+    }
+    let kept = texts(Journal::open(&dir, &app(3, None)).unwrap().1.earlier);
+    assert_eq!(kept.len(), MAX_LOGS);
+    assert_eq!(kept.last().unwrap(), "4999");
+    Journal::remove(&dir);
+    let saved = Journal::open(&dir, &app(1, Some(60))).unwrap().1;
+    assert!(saved.earlier.is_empty() && saved.run.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

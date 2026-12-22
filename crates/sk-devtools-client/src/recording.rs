@@ -74,7 +74,8 @@ pub fn read(path: &Path) -> Result<Recording, ReadError> {
     parse(File::open(path).map_err(ReadError::Io)?)
 }
 
-pub fn parse(mut source: impl Read) -> Result<Recording, ReadError> {
+/// The bytes of a file, unpacked when it is gzip, or an error once they are more than `most`.
+pub(crate) fn unpack(mut source: impl Read, most: u64) -> Result<Vec<u8>, ReadError> {
     let mut magic = Vec::new();
     source
         .by_ref()
@@ -83,21 +84,26 @@ pub fn parse(mut source: impl Read) -> Result<Recording, ReadError> {
         .map_err(ReadError::Io)?;
     let gzip = magic == [0x1f, 0x8b];
     let source = io::Cursor::new(magic).chain(source);
-    let mut json = Vec::new();
+    let mut out = Vec::new();
     if gzip {
         flate2::read::GzDecoder::new(source)
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut json)
+            .take(most + 1)
+            .read_to_end(&mut out)
             .map_err(|e| ReadError::Damaged(format!("the compressed data is broken ({e})")))?;
     } else {
         source
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut json)
+            .take(most + 1)
+            .read_to_end(&mut out)
             .map_err(ReadError::Io)?;
     }
-    if json.len() as u64 > MAX_BYTES {
+    if out.len() as u64 > most {
         return Err(ReadError::TooLarge);
     }
+    Ok(out)
+}
+
+pub fn parse(source: impl Read) -> Result<Recording, ReadError> {
+    let json = unpack(source, MAX_BYTES)?;
     let broken = |e: serde_json::Error| ReadError::Damaged(e.to_string());
     let header: Header = serde_json::from_slice(&json).map_err(|e| match e.classify() {
         // A cut-off recording still names its format at the start.

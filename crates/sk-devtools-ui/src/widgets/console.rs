@@ -211,7 +211,7 @@ impl Inspector {
         }
         content
     }
-    fn preview(&self, line: &LogEntry, cx: &Context<Self>) -> Div {
+    pub fn preview(&self, line: &LogEntry, cx: &Context<Self>) -> Div {
         let mut content = row().flex_wrap().min_w_0().flex_1().items_start().gap_x_1();
         let mut at = 0;
         let previews = match &line.objects {
@@ -308,6 +308,26 @@ impl Inspector {
             .when(several || !self.source.is_empty(), |r| {
                 r.child(self.dropdown(source, Action::Menu(Menu::Sources), cx))
             })
+            .child(self.divider())
+            .child(self.tip(
+                self.icon_toggle(
+                    Icon::Clock,
+                    "Show timestamps",
+                    self.settings.timestamps,
+                    Action::Setting(Setting::Timestamps),
+                    cx,
+                ),
+                "Show timestamps",
+            ))
+            .child(self.tip(
+                self.chip(
+                    "Preserve log",
+                    self.settings.preserve_log,
+                    Action::Setting(Setting::PreserveLog),
+                    cx,
+                ),
+                "Keep messages when the app reloads or starts again",
+            ))
             .child(div().flex_1())
             .when(self.selection.anchor.is_some(), |r| {
                 r.child(self.tip(
@@ -326,6 +346,8 @@ impl Inspector {
                     "input" => (t.text, Some(Icon::Prompt), None),
                     "result" => (t.text, Some(Icon::Result), None),
                     "info" => (t.text, Some(Icon::Info), None),
+                    "reload" => (t.muted, Some(Icon::Refresh), None),
+                    "clear" => (t.muted, Some(Icon::Ban), None),
                     _ => (t.text, None, None),
                 };
                 let selected = self.selection.contains(i);
@@ -388,7 +410,9 @@ impl Inspector {
                                 }))
                             }),
                     )
-                    .child(self.preview(line, cx))
+                    .children(self.log_time(line))
+                    .child(self.log_body(line, cx))
+                    .children(self.log_origin(line, cx))
                     .when(several && self.source.is_empty(), |r| {
                         r.child(
                             div()

@@ -251,6 +251,10 @@ impl Shell<'_> {
 }
 
 fn shell(run: impl FnOnce(&mut Shell)) {
+    shell_of(std::env::temp_dir().join("sk-missing-test-slot"), run)
+}
+
+fn shell_of(slot: PathBuf, run: impl FnOnce(&mut Shell)) {
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(11),
         None,
@@ -258,7 +262,7 @@ fn shell(run: impl FnOnce(&mut Shell)) {
     );
     cx.update(sk_elements::init);
     let handle = cx.open_window(size(px(1100.), px(700.)), |w, cx| {
-        let (client, _) = Client::connect(std::env::temp_dir().join("sk-missing-test-slot"));
+        let (client, _) = Client::connect(slot);
         let mut v = Inspector::new(client, None, PathBuf::new(), Hooks::default(), w, cx);
         v.version = 2;
         v
@@ -330,6 +334,192 @@ fn the_console_follows_new_lines_only_from_its_end() {
         assert_eq!(ui.at("logs"), 500.);
         ui.update(|v, _, _| v.log("input", "1".into()));
         assert_eq!(ui.at("logs"), ui.end("logs"));
+    });
+}
+
+fn connected(ui: &mut Shell, pid: u64) {
+    let target = Target {
+        version: 2,
+        features: vec!["stack".into()],
+        pid,
+        started: None,
+    };
+    ui.update(|v, _, cx| v.event(Event::Connected(target), cx));
+}
+fn texts(ui: &mut Shell) -> Vec<String> {
+    ui.update(|v, _, _| v.lines().iter().map(|l| l.text.clone()).collect())
+}
+
+#[test]
+fn groups_fold_by_source_and_searching_looks_inside_them() {
+    shell(|ui| {
+        ui.act(Action::Panel(1));
+        let line = |seq: u64, text: &str, depth: u32, group: Option<&str>, source: &str| json!({"seq":seq,"at":0,"kind":"log","text":text,"depth":depth,"group":group,"source":source});
+        ui.push(json!({"event":"logs","entries":[
+            line(0, "outer", 0, Some("open"), "main"),
+            line(1, "inner", 1, Some("collapsed"), "main"),
+            line(2, "deep", 2, None, "main"),
+            line(3, "worker", 3, None, "worker"),
+            line(4, "beside", 1, None, "main"),
+            line(5, "after", 0, None, "main"),
+        ]}));
+        assert_eq!(texts(ui), ["outer", "inner", "worker", "beside", "after"]);
+        ui.act(Action::Log(LogOp::Group(1)));
+        assert_eq!(texts(ui).len(), 6);
+        ui.act(Action::Log(LogOp::Group(0)));
+        assert_eq!(texts(ui), ["outer", "worker", "after"]);
+        ui.update(|v, _, _| v.filter = "deep".into());
+        assert_eq!(texts(ui), ["deep"]);
+    });
+}
+
+#[test]
+fn a_table_sorts_by_value_and_keeps_missing_cells_last() {
+    let cell = |kind: &str, text: &str| json!({"kind":kind,"text":text});
+    let row = |index: &str, value: Value| json!({"index":index,"cells":[value]});
+    let table = serde_json::from_value(json!({"columns":["n"],"total":4,"rows":[
+        row("0", cell("number", "10")), row("1", Value::Null),
+        row("2", cell("number", "9")), row("3", cell("string", "a")),
+    ]}))
+    .unwrap();
+    let order = |sort| -> Vec<String> {
+        let rows = logs::sorted(&table, sort);
+        rows.iter().map(|i| i.to_string()).collect()
+    };
+    assert_eq!(order(None), ["0", "1", "2", "3"]);
+    assert_eq!(order(Some((1, false))), ["2", "0", "3", "1"]);
+    assert_eq!(order(Some((1, true))), ["3", "0", "2", "1"]);
+    assert_eq!(order(Some((0, true))), ["3", "2", "1", "0"]);
+}
+
+#[test]
+fn a_large_table_draws_only_what_is_on_screen() {
+    shell(|ui| {
+        ui.act(Action::Panel(1));
+        let cell = |text: String| json!({"kind":"string","text":text});
+        let rows: Vec<Value> = (0..1000)
+            .map(|r| {
+                let cells: Vec<_> = (0..64).map(|c| cell(format!("cell {r}/{c}"))).collect();
+                json!({"index":r.to_string(),"cells":cells})
+            })
+            .collect();
+        let columns: Vec<_> = (0..64).map(|c| format!("c{c}")).collect();
+        let table = json!({"columns":columns,"rows":rows,"total":5000});
+        ui.push(json!({"event":"logs","entries":[
+            {"seq":0,"at":0,"kind":"log","text":"","depth":0,"table":table},
+        ]}));
+        let drawn = |ui: &mut Shell| {
+            let texts = ui.update(|v, _, _| v.texts.clone());
+            let n = texts
+                .borrow()
+                .shown()
+                .filter(|t| t.starts_with("cell "))
+                .count();
+            n
+        };
+        assert_eq!(drawn(ui), 200);
+        ui.act(Action::Log(LogOp::Rows(0)));
+        let started = std::time::Instant::now();
+        let all = drawn(ui);
+        println!("{all} cells in {:?}", started.elapsed());
+        assert!(all > 200 && all <= 64 * 30, "{all}");
+        ui.act(Action::Log(LogOp::Sort(0, 0)));
+        ui.act(Action::Log(LogOp::Sort(0, 0)));
+        ui.bounds("cell 999/0");
+    });
+}
+
+#[test]
+fn a_reopened_inspector_keeps_lines_the_app_no_longer_has() {
+    let slot = std::env::temp_dir().join(format!("sk-reopened-{}", std::process::id()));
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::write(slot.join("manifest.json"), "{}").unwrap();
+    shell_of(slot.clone(), |ui| {
+        let target = || Target {
+            version: 2,
+            features: vec![],
+            pid: 1,
+            started: Some(77),
+        };
+        let connect = |ui: &mut Shell| {
+            ui.update(|v, _, cx| {
+                v.model = Default::default();
+                v.logs = Default::default();
+                v.event(Event::Connected(target()), cx)
+            })
+        };
+        ui.update(|v, _, _| v.preserve_log(true));
+        connect(ui);
+        ui.push(logs(0..600));
+        connect(ui);
+        ui.push(logs(300..610));
+        let shown = texts(ui);
+        assert_eq!(shown.len(), 610);
+        assert_eq!(
+            (shown[0].as_str(), shown[609].as_str()),
+            ("line 0", "line 609")
+        );
+        connect(ui);
+        assert_eq!(texts(ui), shown);
+        ui.update(|v, _, _| v.preserve_log(false));
+    });
+    std::fs::remove_dir_all(slot).unwrap();
+}
+
+#[test]
+fn a_stack_frame_opens_its_source() {
+    shell(|ui| {
+        connected(ui, 1);
+        ui.act(Action::Panel(1));
+        let stack = "save@sk://dev/1/src/App.vue:9:3\nforEach@[native code]";
+        ui.push(json!({"event":"logs","entries":[
+            {"seq":0,"at":0,"kind":"error","text":format!("Error: no\n{stack}"),"depth":0}
+        ]}));
+        ui.bounds("src/App.vue:9:3");
+        ui.update(|v, _, cx| {
+            let place = json!({"file":"C:/my app/src/App.vue","line":4,"column":2});
+            let frames = json!([
+                {"function":"save","url":"sk://dev/1/src/App.vue","line":9,"column":3,"original":place},
+                {"function":"forEach","internal":true},
+            ]);
+            let request = json!({"cmd":"stack","text":stack});
+            let result = Ok(json!({"frames":frames}));
+            v.event(Event::Reply { request, result }, cx)
+        });
+        let link = ui.bounds("src/App.vue:4:2").center();
+        ui.cx.simulate_click(link, Default::default());
+        assert_eq!(
+            ui.cx.opened_url().as_deref(),
+            Some("vscode://file/C:/my%20app/src/App.vue:4:2")
+        );
+    });
+}
+
+#[test]
+fn a_preserved_log_outlives_the_app_and_a_plain_one_does_not() {
+    shell(|ui| {
+        for preserve in [false, true] {
+            ui.act(Action::Clear);
+            ui.update(|v, _, _| v.preserve_log(preserve));
+            connected(ui, 1);
+            ui.push(logs(0..2));
+            ui.update(|v, _, _| v.log("input", "1".into()));
+            let shown = texts(ui);
+            connected(ui, 1);
+            ui.push(logs(0..2));
+            if preserve {
+                assert_eq!(texts(ui), shown);
+            }
+            connected(ui, 2);
+            ui.push(logs(0..1));
+            let after = texts(ui);
+            if preserve {
+                assert_eq!(after[..3], shown[..]);
+                assert_eq!(after.len(), 5);
+            } else {
+                assert_eq!(after, ["line 0"]);
+            }
+        }
     });
 }
 
@@ -424,6 +614,59 @@ fn select_all_and_copy_follow_the_last_click() {
 }
 
 #[test]
+fn messages_arrive_in_parts_and_an_archive_stands_in_for_the_app() {
+    shell(|ui| {
+        ui.update(|v, _, _| v.target.features = vec!["net-frames".into()]);
+        ui.act(Action::Panel(2));
+        ui.push(json!({"event":"net","entries":[
+            {"seq":1,"kind":"ws","url":"ws://host/live","at":1,"ms":2}]}));
+        ui.act(Action::Send(json!({"cmd":"net_detail","seq":1})));
+        ui.act(Action::NetTab(traffic::FRAMES));
+        let frame = |n: u64, sent: bool| {
+            let body =
+                json!({"encoding":"utf8","data":format!("m{n}"),"stored":2,"truncated":false});
+            json!({"n":n,"sent":sent,"at":n,"size":2,"text":true,"body":body})
+        };
+        let mut answer = |since: u64, frames: Vec<Value>, next: u64| {
+            let request = json!({"cmd":"net_frames","seq":1,"since":since});
+            let result = Ok(json!({"frames":frames,"next":next,"dropped":0}));
+            ui.update(|v, _, cx| {
+                v.event(Event::Reply { request, result }, cx);
+                v.traffic_state()["frames"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| tools::text(&f["text"]))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(answer(0, vec![frame(1, true)], 2), ["m1"]);
+        assert_eq!(answer(0, vec![frame(1, true)], 2), ["m1"], "a late answer");
+        assert_eq!(answer(2, vec![frame(2, false)], 3), ["m1", "m2"]);
+
+        let har = json!({"log":{"entries":[{
+            "startedDateTime":"2026-01-02T03:04:05Z","time":5,
+            "request":{"method":"GET","url":"https://a.test/i"},
+            "response":{"status":200,"content":{"mimeType":"text/plain","text":"hello"}},
+        }]}});
+        ui.update(|v, _, _| {
+            v.show_archive("a.har".into(), sk_devtools_proto::har::import(&har));
+            assert_eq!(v.tools.detail, None);
+            assert_eq!(v.network_rows()[0].url, "https://a.test/i");
+        });
+        ui.act(Action::Send(json!({"cmd":"net_detail","seq":1})));
+        ui.act(Action::NetTab(3));
+        ui.bounds("hello");
+        ui.act(Action::Net(NetOp::Live));
+        ui.update(|v, _, _| {
+            v.show_archive("b.har".into(), Err("bad".into()));
+            assert_eq!(v.network_rows()[0].url, "ws://host/live");
+            assert!(v.errors[2].is_some());
+        });
+    });
+}
+
+#[test]
 fn a_page_of_records_that_does_not_load_leaves_the_cursor() {
     shell(|ui| {
         let page = |after: Value| json!({"cmd":"indexeddb","op":"records","database":"a/b","store":"c","after":after});
@@ -459,7 +702,7 @@ fn a_heap_snapshot_is_only_awaited_from_the_connection_that_was_asked() {
             reason: "Disconnected".into(),
         };
         let take = || Action::Heap(heap::HeapOp::Take);
-        event(ui, Event::Connected(2));
+        connected(ui, 1);
         ui.act(take());
         assert!(busy(ui));
         event(ui, offline());
@@ -467,10 +710,10 @@ fn a_heap_snapshot_is_only_awaited_from_the_connection_that_was_asked() {
         ui.act(take());
         assert!(!busy(ui));
 
-        event(ui, Event::Connected(2));
+        connected(ui, 1);
         ui.act(take());
         assert!(busy(ui));
-        event(ui, Event::Connected(2));
+        connected(ui, 1);
         assert!(!busy(ui));
     });
 }

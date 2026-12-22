@@ -85,6 +85,8 @@ declare global {
   var __sk_provide_module: (key: string, source: string) => void;
   var __sk_forget_module: (key: string) => void;
   var __sk_import_module: (key: string) => Promise<Namespace>;
+  /** Tells the devtools that the app starts over; a host from before it has none. */
+  var __sk_page_restarted: ((reason: string) => void) | undefined;
 }
 
 interface SkRegistry {
@@ -405,6 +407,7 @@ function prepare(id: ModuleId, added: ModuleId[]): string {
     offset = ref.end;
   }
   // A self-import supplies the live namespace without demanding any binding before initialization.
+  // The builder's source maps count these lines (LOADER_LINES in packages/cli/build.ts).
   const header = [
     `import ${local} from ${JSON.stringify(bridge())};`,
     `import * as ${self} from ${JSON.stringify(key)};`,
@@ -528,6 +531,7 @@ async function rootReload(): Promise<void> {
 /// Fallback for changes Vue's HMR record cannot take (the entry, importers reaching the entry, a
 /// module with no component export): drop the module cache and re-run the app, losing state.
 async function hardRestart(reason: string): Promise<void> {
+  globalThis.__sk_page_restarted?.(reason);
   log("hard restart (" + reason + ")");
   teardown();
   for (const id of Array.from(keys.keys())) {

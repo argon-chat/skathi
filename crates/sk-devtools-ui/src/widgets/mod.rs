@@ -325,6 +325,9 @@ impl Inspector {
                         !side && i == issues::ISSUES && self.issue_count() > 0,
                         |b| b.child(self.badge(self.issue_count().to_string(), t.warn)),
                     )
+                    .when(!side && i == 2 && self.conditioned(), |b| {
+                        b.child(icon(Icon::Warning).size(px(12.)).text_color(t.warn))
+                    })
                     .child(
                         div()
                             .absolute()

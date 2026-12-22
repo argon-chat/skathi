@@ -179,6 +179,10 @@ impl TextSelection {
         let f = self.fragments.iter().find(|f| f.text.as_ref() == text)?;
         Some(f.hitbox.bounds)
     }
+    #[cfg(test)]
+    pub fn shown(&self) -> impl Iterator<Item = &str> {
+        self.fragments.iter().map(|f| f.text.as_ref())
+    }
     pub fn dragging(&self) -> Option<&SharedString> {
         self.dragging.then_some(&self.area)
     }

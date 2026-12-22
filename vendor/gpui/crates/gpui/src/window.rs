@@ -1356,6 +1356,9 @@ pub(crate) struct DeferredDraw {
     /// vue-native fork: the light limit in force where the element was
     /// deferred FROM ([`Window::vn_with_light_limit`]).
     vn_light_limit: Option<f32>,
+    /// vue-native fork: [`Window::vn_hidden`] where the element was deferred
+    /// FROM: it is laid out and hit-tested, and not painted.
+    vn_hidden: bool,
     /// vue-native fork: the `clip-path` shapes in force where the element
     /// was deferred FROM, taken with the content mask (none when the draw
     /// escapes its ancestors' clips). Its prepaint re-enters them, and its
@@ -2201,6 +2204,10 @@ pub struct Window {
     /// vue-native fork: whether an element's own limit is in force, which a new base must not
     /// replace even when the two are the same number.
     vn_light_scoped: bool,
+    /// vue-native fork: whether an element being prepainted is
+    /// `Visibility::Hidden`. Its in-flow children go unpainted with it; a
+    /// draw deferred from inside it has to be told ([`DeferredDraw`]).
+    pub(crate) vn_hidden: bool,
     /// vue-native fork: the opacity the enclosing content-effect groups take
     /// off their content ([`Window::vn_with_effect_content`] paints it at 1 and
     /// composites the group at that opacity), multiplied. 1 outside any.
@@ -3694,6 +3701,7 @@ impl Window {
             vn_light_limit: None,
             vn_light_base: None,
             vn_light_scoped: false,
+            vn_hidden: false,
             vn_group_opacity: 1.0,
             vn_group_geometry: None,
             element_image_tint: Hsla::transparent_black(),
@@ -6490,6 +6498,7 @@ impl Window {
                     element_transform,
                     element_opacity,
                     light_limit,
+                    hidden,
                     content_mask,
                     vn_clip,
                     vn_scope,
@@ -6509,6 +6518,7 @@ impl Window {
                         deferred_draw.element_transform,
                         deferred_draw.element_opacity,
                         deferred_draw.vn_light_limit,
+                        deferred_draw.vn_hidden,
                         deferred_draw.content_mask,
                         deferred_draw.vn_clip.clone(),
                         deferred_draw.vn_scope.clone(),
@@ -6529,6 +6539,7 @@ impl Window {
                     }
                     let outer_light = self.vn_light_limit;
                     self.vn_put_light_limit(light_limit);
+                    let outer_hidden = mem::replace(&mut self.vn_hidden, hidden);
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                         self.with_rendered_view(current_view, |window| {
                             window.with_rem_size(Some(rem_size), |window| {
@@ -6562,6 +6573,7 @@ impl Window {
                         });
                     });
                     self.vn_put_light_limit(outer_light);
+                    self.vn_hidden = outer_hidden;
                     if a11y_parent.is_some() {
                         self.a11y.nodes.end_adopted();
                     }
@@ -6624,7 +6636,12 @@ impl Window {
         scope: Option<(f32, Option<Arc<crate::VnClipNode>>)>,
         cx: &mut App,
     ) {
+        let start = self.paint_index();
         let deferred_draw = &mut self.next_frame.deferred_draws[ix];
+        if deferred_draw.vn_hidden {
+            deferred_draw.paint_range = start.clone()..start;
+            return;
+        }
         self.element_id_stack
             .clone_from(&deferred_draw.element_id_stack);
         // vue-native fork: the text style too, as the prepaint side does.
@@ -6862,6 +6879,7 @@ impl Window {
                     vn_stack: deferred_draw.vn_stack.clone(),
                     element_opacity: deferred_draw.element_opacity,
                     vn_light_limit: deferred_draw.vn_light_limit,
+                    vn_hidden: deferred_draw.vn_hidden,
                     vn_clip: deferred_draw.vn_clip.clone(),
                     vn_scope: deferred_draw.vn_scope.clone(),
                     prepaint_range: deferred_draw.prepaint_range.clone(),
@@ -8285,6 +8303,7 @@ impl Window {
             vn_stack: stack_key,
             element_opacity: self.element_opacity,
             vn_light_limit: self.vn_light_limit,
+            vn_hidden: self.vn_hidden,
             vn_clip: if content_mask.is_some() {
                 self.vn_clip_stack.clone()
             } else {
@@ -10989,7 +11008,13 @@ impl Window {
         self.vn_pen.as_ref()
     }
 
-    fn vn_pin_to_pointer_lock(&mut self, mut event: PlatformInput) -> PlatformInput {
+    /// `event` at the lock's position, and for a locked move the platform did not measure (the
+    /// lock is simulated, or the move is scripted), its motion for the input tap.
+    fn vn_pin_to_pointer_lock(
+        &mut self,
+        mut event: PlatformInput,
+    ) -> (PlatformInput, Option<crate::LockedMotionEvent>) {
+        let mut unmeasured = None;
         let system = matches!(
             self.vn_pointer_lock,
             Some((VnPointerLock::System { .. }, _))
@@ -11000,13 +11025,20 @@ impl Window {
         }
         if let PlatformInput::MouseMove(mouse_move) = &event {
             let previous = self.vn_raw_mouse_position.replace(mouse_move.position);
-            let motion = system.then(|| self.platform_window.take_pointer_motion());
-            self.vn_mouse_movement = motion.flatten().unwrap_or_else(|| {
+            let measured = system
+                .then(|| self.platform_window.take_pointer_motion())
+                .flatten();
+            self.vn_mouse_movement = measured.unwrap_or_else(|| {
                 previous.map_or_else(Point::default, |previous| mouse_move.position - previous)
             });
+            if measured.is_none() {
+                unmeasured = Some(crate::LockedMotionEvent {
+                    delta: self.vn_mouse_movement.map(|v| v.0 * self.scale_factor),
+                });
+            }
         }
         let Some((_, anchor)) = self.vn_pointer_lock else {
-            return event;
+            return (event, None);
         };
         match &mut event {
             PlatformInput::MouseMove(e) => e.position = anchor,
@@ -11016,7 +11048,7 @@ impl Window {
             PlatformInput::MouseExited(e) => e.position = anchor,
             _ => {}
         }
-        event
+        (event, unmeasured)
     }
 
     /// vue-native fork: will this frame draw the window? `true` once anything
@@ -11569,14 +11601,9 @@ impl Window {
         // Handlers may set this to true by calling `prevent_default`.
         self.default_prevented = false;
 
-        let event = self.vn_pin_to_pointer_lock(event);
+        let (event, unmeasured) = self.vn_pin_to_pointer_lock(event);
         if let Some(tap) = self.vn_input_tap.clone() {
-            if let (PlatformInput::MouseMove(_), Some((VnPointerLock::Simulated, _))) =
-                (&event, self.vn_pointer_lock)
-            {
-                let motion = crate::LockedMotionEvent {
-                    delta: self.vn_mouse_movement.map(|v| v.0 * self.scale_factor),
-                };
+            if let Some(motion) = unmeasured {
                 tap(Some(&PlatformInput::LockedMotion(motion)), self, cx);
             }
             tap(Some(&event), self, cx);
@@ -18406,6 +18433,53 @@ mod vn_rounded_mask_tests {
             translation: [0., 0.],
         };
         assert!(!transform_mask(rotated, card, 1.).is_rounded());
+    }
+}
+
+/// vue-native fork: what the input tap hears of moves under `Window::vn_lock_pointer`.
+#[cfg(test)]
+mod vn_pointer_lock_tests {
+    use crate::{
+        Empty, MouseMoveEvent, PlatformInput, TestAppContext, VnPointerLock, point, px, size,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    #[gpui::test]
+    fn a_scripted_move_under_a_system_lock_tells_its_motion(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| Empty);
+        let platform = cx.test_window(window.into());
+        let motions = Rc::new(RefCell::new(Vec::new()));
+        let heard = motions.clone();
+        window
+            .update(cx, |_, window, cx| {
+                window.scale_factor = 2.;
+                window.set_vn_input_tap(Some(Rc::new(move |event, _, _| {
+                    if let Some(PlatformInput::LockedMotion(motion)) = event {
+                        heard.borrow_mut().push(motion.delta);
+                    }
+                })));
+                window
+                    .vn_lock_pointer(VnPointerLock::System { unadjusted: false })
+                    .unwrap();
+                let mut to = |x: f32, y: f32| {
+                    let event = MouseMoveEvent {
+                        position: point(px(x), px(y)),
+                        ..Default::default()
+                    };
+                    window.dispatch_event(PlatformInput::MouseMove(event), cx);
+                };
+                to(10., 10.);
+                to(40., 5.);
+                // The platform reports the motion of the moves it measures itself.
+                platform.set_pointer_motion(point(px(7.), px(7.)));
+                to(40., 5.);
+                to(41., 5.);
+            })
+            .unwrap();
+        assert_eq!(
+            *motions.borrow(),
+            [point(0., 0.), point(60., -10.), point(2., 0.)]
+        );
     }
 }
 

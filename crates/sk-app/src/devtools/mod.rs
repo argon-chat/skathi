@@ -4,6 +4,7 @@ mod allocations;
 mod components;
 mod connection;
 pub(crate) use connection::broadcast_frame;
+mod conditions;
 mod console;
 mod diff;
 mod edit;
@@ -16,6 +17,7 @@ mod issues;
 mod native;
 mod shaders;
 mod sources;
+mod stack;
 pub(crate) use net::{install as install_network, isolate_event};
 #[cfg(feature = "webgpu")]
 pub(crate) use shaders::loaded;
@@ -264,6 +266,12 @@ fn stop_listener() {
     sk_tree::log::record("dev", msg);
 }
 
+/// Taken at the first question for it, and the same from then on.
+static STARTED: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap_or_default().as_millis() as u64
+});
+
 struct AppDevtools;
 
 impl sk_runtime::app_devtools::DevtoolsHost for AppDevtools {
@@ -365,11 +373,12 @@ fn install_tees_once() {
     });
 }
 
-/// Puts a `kind: "reload"` marker (with `cause`) in the Network ring when the host reruns the
-/// app in the same JS realm. No-op while the tees are off.
+/// Puts a `kind: "reload"` marker (with `cause`) in the Network ring and the log when the host
+/// reruns the app in the same JS realm. No-op while the tees are off.
 pub fn mark_reload(cause: &str) {
     if TEES_INSTALLED.load(Ordering::SeqCst) {
         net::mark_reload(cause);
+        console::reloaded(cause);
     }
 }
 
@@ -507,6 +516,20 @@ fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: 
     let parsed = parse_request(&req);
     let text = match parsed.as_ref().map(|r| &r.command) {
         Ok(Command::IndexedDb(args)) => indexeddb::command(args).map_or_else(err, ok),
+        Ok(Command::Stack(args)) => stack::command(args).map_or_else(err, ok),
+        Ok(Command::NetConditions(args)) => {
+            conditions::command(args, &connection).map_or_else(err, ok)
+        }
+        Ok(Command::NetFrames(args)) => match args.seq {
+            Some(seq) => {
+                net::frames(seq as u64, args.since.unwrap_or(0.) as u64).map_or_else(err, ok)
+            }
+            None => err("net_frames needs a `seq` — a row's `seq` from `net`"),
+        },
+        Ok(Command::NetHar(args)) => match args.path.as_deref() {
+            Some(path) => net::write_har(path, args.sensitive == Some(true)).map_or_else(err, ok),
+            None => err("net_har needs a `path` for the file"),
+        },
         Ok(Command::Allocations(args)) => {
             let result = allocations::command_authenticated(args, generation);
             if result.is_ok() && args.op.as_deref() == Some("start") {
@@ -890,6 +913,7 @@ fn run(
             proto: Some(proto::PROTO),
             features: proto::FEATURES.iter().map(|s| s.to_string()).collect(),
             pid: std::process::id(),
+            started: Some(*STARTED),
             root: sk_tree::devtools::root_id(),
             entry_error: crate::crash_window::entry_error(),
         }),
@@ -1317,6 +1341,10 @@ fn run(
         Command::Isolates(_)
         | Command::IndexedDb(_)
         | Command::Allocations(_)
+        | Command::Stack(_)
+        | Command::NetConditions(_)
+        | Command::NetFrames(_)
+        | Command::NetHar(_)
         | Command::CaptureHeartbeat(_) => unreachable!(),
     };
     Outcome::Done(text)
@@ -2555,18 +2583,7 @@ fn cmd_logs(since: Option<f64>) -> String {
     let since = since.unwrap_or(0.0).max(0.0) as u64;
     let (entries, missed) = sk_tree::log::since(since);
     ok(wire::Logs {
-        entries: entries
-            .into_iter()
-            .map(|e| wire::LogEntry {
-                seq: e.seq,
-                source: e.source,
-                objects: e.objects,
-                at: e.at_ms,
-                kind: e.kind.into(),
-                text: e.text,
-                styles: e.styles.and_then(|s| serde_json::from_str(&s).ok()),
-            })
-            .collect(),
+        entries: entries.iter().map(console::entry).collect(),
         next: sk_tree::log::next_seq(),
         status: sk_tree::log::status(),
         dropped: (missed > 0).then_some(missed),

@@ -520,6 +520,103 @@ mod vn_stack_key_tests {
     }
 }
 
+/// vue-native fork: a draw deferred from inside a `Visibility::Hidden`
+/// element is no more painted than its in-flow children are.
+#[cfg(test)]
+mod vn_hidden_tests {
+    use crate::{
+        AnyElement, Context, Entity, StyleRefinement, TestAppContext, Window, canvas, deferred,
+        div, prelude::*, px, size,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    type Log = Rc<RefCell<Vec<&'static str>>>;
+
+    fn probe(name: &'static str, log: &Log) -> AnyElement {
+        let log = log.clone();
+        canvas(|_, _, _| (), move |_, _, _, _| log.borrow_mut().push(name))
+            .size(px(10.))
+            .into_any_element()
+    }
+
+    struct Page {
+        hidden: bool,
+        log: Log,
+        cached: Entity<Cached>,
+    }
+
+    struct Cached {
+        log: Log,
+    }
+
+    impl Render for Cached {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(deferred(probe("in a cached view", &self.log)))
+        }
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let log = &self.log;
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .when(self.hidden, |e| e.invisible())
+                        .child(probe("in flow", log))
+                        .child(deferred(
+                            div()
+                                .visible()
+                                .child(probe("deferred", log))
+                                .child(deferred(probe("nested", log))),
+                        ))
+                        .child(
+                            self.cached
+                                .clone()
+                                .cached(StyleRefinement::default().size(px(10.))),
+                        ),
+                )
+                .child(deferred(probe("outside", log)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_hidden_ancestor_hides_what_is_deferred_from_inside_it(cx: &mut TestAppContext) {
+        let log: Log = Default::default();
+        let view_log = log.clone();
+        let window = cx.open_window(size(px(200.), px(200.)), move |_, cx| Page {
+            hidden: true,
+            cached: cx.new(|_| Cached {
+                log: view_log.clone(),
+            }),
+            log: view_log,
+        });
+        let mut painted = |hidden: bool| {
+            cx.run_until_parked();
+            log.borrow_mut().clear();
+            window
+                .update(cx, |page, _, cx| {
+                    page.hidden = hidden;
+                    cx.notify();
+                })
+                .unwrap();
+            let mut names = log.borrow().clone();
+            names.sort_unstable();
+            names
+        };
+        let shown = [
+            "deferred",
+            "in a cached view",
+            "in flow",
+            "nested",
+            "outside",
+        ];
+        assert_eq!(painted(true), ["outside"]);
+        assert_eq!(painted(false), shown);
+        assert_eq!(painted(true), ["outside"]);
+    }
+}
+
 /// vue-native fork: a deferred element paints under the text style its
 /// ancestors set, as it is prepainted under it.
 #[cfg(test)]

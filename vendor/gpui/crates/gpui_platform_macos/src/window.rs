@@ -829,6 +829,8 @@ struct MacWindowState {
     press_click_counts: HashMap<MouseButton, usize>,
     document_drag: Option<crate::drag_source::Session>,
     synthetic_drag_counter: usize,
+    /// `synthetic_drag` is delivering a move, which no system event stands behind.
+    replaying_drag: bool,
     traffic_light_position: Option<Point<Pixels>>,
     native_titlebar_visible: bool,
     traffic_light_frames: Option<TrafficLightFrames>,
@@ -1537,6 +1539,7 @@ impl MacWindow {
                 press_click_counts: HashMap::new(),
                 document_drag: None,
                 synthetic_drag_counter: 0,
+                replaying_drag: false,
                 traffic_light_position: titlebar
                     .as_ref()
                     .and_then(|titlebar| titlebar.traffic_light_position),
@@ -3314,7 +3317,7 @@ impl PlatformWindow for MacWindow {
     fn input_time(&self) -> Option<std::time::Instant> {
         let lock = self.0.lock();
         // Taken while an event is delivered; between them the current event is an old one.
-        if lock.event_callback.is_some() {
+        if lock.event_callback.is_some() || lock.replaying_drag {
             return None;
         }
         let event = lock.native_window().currentEvent()?;
@@ -6301,9 +6304,12 @@ async fn synthetic_drag(
             break;
         }
         if let Some(mut callback) = lock.event_callback.take() {
+            lock.replaying_drag = true;
             drop(lock);
             callback(PlatformInput::MouseMove(event.clone()));
-            window_state.lock().event_callback = Some(callback);
+            let mut lock = window_state.lock();
+            lock.event_callback = Some(callback);
+            lock.replaying_drag = false;
         }
     }
 }

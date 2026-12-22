@@ -30,6 +30,9 @@ pub struct Ping {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     pub pid: u32,
+    /// Milliseconds since the epoch; with the process id it names one run of the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
     pub root: u32,
     pub entry_error: Option<String>,
 }
@@ -298,7 +301,7 @@ pub struct LogStyle {
     pub css: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -306,10 +309,25 @@ pub struct LogEntry {
     #[serde(default = "main_source", skip_serializing_if = "is_main_source")]
     pub source: String,
     pub seq: u64,
+    /// Milliseconds since the host started.
     pub at: u64,
+    /// The wall clock, in ms since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<f64>,
     pub kind: String,
     pub text: String,
     pub styles: Option<Vec<LogStyle>>,
+    /// Where `console.trace`, `error`, `warn` or `assert` was called.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<crate::console::Table>,
+    /// The entry opens a group: `open` or `collapsed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// How many groups of its source the entry is in; absent for lines the host wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

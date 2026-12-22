@@ -1,4 +1,12 @@
-import type { SkApp } from "../src/index";
+import type { LogEntry, SkApp } from "../src/index";
+
+export interface InspectorFrame {
+  function: string | null;
+  at: string;
+  internal: boolean;
+  /** What the editor is opened with. */
+  url: string | null;
+}
 
 export interface HeapGroup {
   name: string;
@@ -78,7 +86,22 @@ export interface InspectorState {
       shaders?: { bindings: { binding: number; fields: { name: string; value: number[] }[] }[] }[];
     };
   };
-  lines: { seq: number; source: string; text: string; kind: string; styles?: { css: string }[] }[];
+  lines: LogEntry[];
+  console: {
+    timestamps: boolean;
+    preserve: boolean;
+    editor: string;
+    /** By seq, for lines with a group, a stack or a table. */
+    lines: Record<string, { open?: boolean; stack?: InspectorFrame[]; caller?: InspectorFrame[]; rows?: string[] }>;
+  };
+  traffic: {
+    archive: { name: string; requests: number; cut: string[] } | null;
+    blocking: boolean;
+    notice: string | null;
+    conditions: { preset: string; latency: number; blocked: string[] } | null;
+    frame: number | null;
+    frames: { n: number; sent: boolean; size: number; text: string }[];
+  };
   popovers: string[];
   items: string[];
   search: boolean;

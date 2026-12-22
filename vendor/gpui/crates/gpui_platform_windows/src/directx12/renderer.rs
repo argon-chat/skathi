@@ -1164,6 +1164,7 @@ impl Renderer {
             DXGI_PRESENT(0)
         };
         let present_started = started.map(|_| Instant::now());
+        let presenting = crate::present_feedback::presenting();
         let result = {
             let _present = crate::profiling::span(self.hwnd.0 as usize, "wait", "D3D12 Present");
             unsafe {
@@ -1202,7 +1203,12 @@ impl Renderer {
         }
         if let Some(swap_chain) = &self.swap_chain {
             let (fence, _) = self.gpu.completion_point();
-            crate::present_feedback::presented(self.hwnd, swap_chain, Some((&fence, completed)));
+            crate::present_feedback::presented(
+                self.hwnd,
+                swap_chain,
+                Some((&fence, completed)),
+                presenting,
+            );
         }
         Ok(result.0 == 0)
     }
