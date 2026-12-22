@@ -26,7 +26,15 @@ createApp({
       h(
         "div",
         { id: "many" },
-        Array.from({ length: 1500 }, (_, i) => h("span", { id: `cell-${i}`, class: "quick" }, String(i))),
+        Array.from({ length: 30 }, (_, line) =>
+          h(
+            "div",
+            {},
+            Array.from({ length: 50 }, (_, i) =>
+              h("span", { id: `cell-${line * 50 + i}`, class: "quick" }, String(line * 50 + i)),
+            ),
+          ),
+        ),
       ),
     ]),
 }).mount("#app");

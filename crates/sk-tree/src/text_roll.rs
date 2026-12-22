@@ -25,6 +25,10 @@ use number::Match;
 /// The part of a row nobody sees a digit miss.
 const ROW_STEP: f32 = 0.005;
 
+/// From one digit to the next, in heights of the font: just clear of each other, so that a roll stays
+/// near its line.
+const PITCH: f32 = 0.6;
+
 /// How many children on either side of an element glide with it.
 const NEIGHBOURS: usize = 16;
 
@@ -55,6 +59,8 @@ struct Turn {
 
 struct Roll {
     win: WinKey,
+    /// The last frame that painted it.
+    painted: u64,
     /// One slot per character of the text.
     slots: Vec<Slot>,
     leaving: Vec<Slot>,
@@ -73,6 +79,7 @@ struct Change {
 /// A box beside a changed element.
 struct Glide {
     win: WinKey,
+    painted: u64,
     lead: u32,
     /// Where it was on screen, from its parent's box, until the next prepaint takes it.
     was: Option<(f32, f32)>,
@@ -149,7 +156,13 @@ pub(crate) fn begin_frame(t: &Tree, win: WinKey) {
         s.changes.clear();
         *s.frames.entry(win).or_default() += 1;
         let frame = s.frame(win);
-        s.glides.retain(|_, g| g.win != win || g.was.is_none());
+        // One that is not painted any more, hidden or without the property, would keep the window
+        // drawing until its time is up.
+        let shown = |of: WinKey, painted: u64| of != win || painted + 1 >= frame;
+        s.rolls.retain(|_, roll| shown(roll.win, roll.painted));
+        s.glides.retain(|_, g| {
+            shown(g.win, g.painted) && (g.win != win || g.was.is_none() && applies(t, g.lead))
+        });
         let due: Vec<u32> = s
             .pending
             .iter()
@@ -175,6 +188,7 @@ fn beside(t: &Tree, s: &mut State, win: WinKey, lead: u32) {
     let Some(at) = children.iter().position(|&id| id == lead) else {
         return;
     };
+    let frame = s.frame(win);
     let rect = |id| windows::peek(win, |w| w.rect(id)).flatten();
     let (Some(outer), Some(own)) = (rect(parent), rect(lead)) else {
         return;
@@ -192,11 +206,13 @@ fn beside(t: &Tree, s: &mut State, win: WinKey, lead: u32) {
         if let Some(place) = place {
             let glide = s.glides.entry(id).or_insert(Glide {
                 win,
+                painted: 0,
                 lead,
                 was: None,
                 x: None,
             });
             (glide.win, glide.lead, glide.was) = (win, lead, Some(place));
+            glide.painted = frame;
         }
     }
 }
@@ -413,6 +429,7 @@ impl Roll {
             .collect();
         Self {
             win,
+            painted: 0,
             slots,
             leaving: Vec::new(),
             edges: [start, start + f32::from(line.width)].map(Tween::length),
@@ -499,7 +516,7 @@ impl Roll {
     }
 
     fn motion(&self, line: &VnTextLine, start: f32, now: Instant, window: &Window) -> VnTextMotion {
-        let height = f32::from(line.font_height);
+        let height = f32::from(line.font_height) * PITCH;
         let mut motion = VnTextMotion {
             edges: [0, 1].map(|i| px(self.edges[i].value(now) - self.edges[i].target())),
             ..Default::default()
@@ -649,6 +666,7 @@ impl Element for Roller {
         let start = self.layout.vn_line_start(window).zip(left);
         let start = start.map(|(line, left)| f32::from(line) - left);
         let motion = with(|s| {
+            let frame = s.frame(win);
             let change = s.changes.remove(&self.key);
             let (Some(line), Some(start)) = (line, start) else {
                 s.rolls.remove(&self.key);
@@ -678,6 +696,7 @@ impl Element for Roller {
                 roll.win == win && roll.slots.len() == line.chars.len() && !roll.done(now)
             });
             let motion = motion.map(|roll| {
+                roll.painted = frame;
                 roll.settle(&line, start);
                 Rc::new(roll.motion(&line, start, now, window))
             });
@@ -747,6 +766,7 @@ impl State {
         let Some(glide) = self.glides.get_mut(&id) else {
             return 0.0;
         };
+        glide.painted = self.frames.get(&glide.win).copied().unwrap_or(0);
         if let Some(was) = glide.was.take() {
             let by = was.0 - place.0;
             // More than the text grew by is not its doing.
@@ -971,7 +991,10 @@ mod tests {
         // It comes back before it has left.
         turn(&mut roll, "99", "100", 0.0, at(250));
         assert!(roll.leaving.is_empty());
-        close(&rows(&roll.slots[0], at(250)), &[(Some('1'), 0.5)]);
+        close(
+            &rows(&roll.slots[0], at(250)),
+            &[(None, -0.5), (Some('1'), 0.5)],
+        );
     }
 
     #[test]

@@ -68,10 +68,12 @@ main {
   top: 380px;
   width: 620px;
   height: 160px;
-  display: flex;
-  flex-wrap: wrap;
   font-size: 4px;
   line-height: 6px;
+}
+#many div {
+  display: flex;
+  height: 5px;
 }
 #many span {
   width: 12px;
