@@ -271,11 +271,11 @@ jobs:
       - name: Tests
         run: cargo test --locked --workspace --exclude "skathi-gpui*" --target ${{ matrix.target }}
       - name: Generic font families
-        shell: bash
-        run: |
-          case "$RUNNER_OS" in Linux) fonts=wgpu ;; macOS) fonts=apple ;; Windows) fonts=windows ;; esac
-          cargo test --locked -p skathi-gpui -p "skathi-gpui-$fonts" --lib --target ${{ matrix.target }} -- \
-            generic_famil ideographs_ font_list
+        # Not in Git Bash on Windows, whose own `link` comes before MSVC's.
+        run: >-
+          cargo test --locked -p skathi-gpui
+          -p skathi-gpui-${{ runner.os == 'Linux' && 'wgpu' || runner.os == 'macOS' && 'apple' || 'windows' }}
+          --lib --target ${{ matrix.target }} -- generic_famil ideographs_ font_list
       # redjs's CI has no Windows job. Besides rjs_/redjs_, a COFF archive defines only the
       # compiler's COMDAT constants (__real@, __xmm@, __ymm@, ??_C@ string literals).
       - if: runner.os == 'Windows'
