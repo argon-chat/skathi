@@ -1,6 +1,8 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { dlopen, FFIType } from "bun:ffi";
 import { connect, type Socket } from "node:net";
+import { readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { launch, LINUX, REPO, type SkApp } from "../src/index";
@@ -17,8 +19,8 @@ if (LINUX) {
 } else {
   const T = 40_000;
   const LOGIC = "src/logic.ts";
-  const start = (label: string) =>
-    launch({ app: "packages/test/fixtures/devtools-debugger/src/main.ts", label, env: { SK_DEVTOOLS: "" } });
+  const start = (label: string, env: Record<string, string> = {}) =>
+    launch({ app: "packages/test/fixtures/devtools-debugger/src/main.ts", label, env: { SK_DEVTOOLS: "", ...env } });
   const app = await start("dt-debugger");
   afterAll(() => app.close());
 
@@ -310,6 +312,62 @@ if (LINUX) {
   );
 
   test(
+    "a step to a place the app never reaches ends with its session",
+    async () => {
+      const [a, b] = [client(), client()];
+      const line = await lineOf("add(order.count, 1)");
+      const caught = await lineOf('trail.push("survived")');
+      const strand = async (): Promise<void> => {
+        await a.debug("break", { url: LOGIC, line });
+        await click(a, ".handle");
+        await a.pause();
+        await a.debug("step", { kind: "to", url: LOGIC, line: caught });
+        await until("the click", async () => (await trail()).includes("handled 14"));
+        await a.debug("detach");
+      };
+      await b.debug("enable");
+      await strand();
+      expect((await click(b, ".survive")).ok).toBe(true);
+
+      await b.debug("detach");
+      await strand();
+      expect((await b.debug("status")).attached).toBe(false);
+      const lines = [line, line + 1, line + 2];
+      for (const each of lines) await b.debug("break", { url: LOGIC, line: each });
+      await click(b, ".handle");
+      for (const each of lines) {
+        expect((await b.pause()).place.line).toBe(each);
+        await b.debug("resume");
+      }
+    },
+    T,
+  );
+
+  test(
+    "script that hangs in the debugger ends with the last session",
+    async () => {
+      const endless = "(() => { for (;;) {} })()";
+      const evaluates = client();
+      await evaluates.debug("break", { url: LOGIC, line: await lineOf("add(order.count, 1)") });
+      await click(evaluates, ".handle");
+      await evaluates.pause();
+      void evaluates.debug("eval", { expression: endless });
+      await Bun.sleep(200);
+      evaluates.close();
+      await until("the click", async () => (await trail()).length === 1);
+
+      // Its connection stays, but its lease runs out.
+      const waits = client();
+      const at = { url: LOGIC, line: await lineOf("round ${i}") };
+      await waits.debug("break", { ...at, condition: endless, session: "leased", leaseMs: 1000 });
+      void click(waits, ".repeat");
+      await until("the loop", async () => (await trail()).length === 6);
+      expect(await app.send("debug", { op: "status" })).toMatchObject({ attached: false, breakpoints: [] });
+    },
+    T,
+  );
+
+  test(
     "a client that is gone takes its breakpoints along and the app goes on",
     async () => {
       const c = client();
@@ -318,7 +376,8 @@ if (LINUX) {
       await c.pause();
       c.close();
       await until("the click", async () => (await trail()).length === 1);
-      expect((await app.send("debug", { op: "status" })).attached).toBe(false);
+      const left = await app.send("debug", { op: "status" });
+      expect([left.attached, left.finished]).toEqual([false, undefined]);
     },
     T,
   );
@@ -403,12 +462,14 @@ if (LINUX) {
       const c = client();
       const line = await lineOf("add(order.count, 1)");
       await c.debug("break", { url: LOGIC, line });
+      const next = await c.debug("break", { url: LOGIC, line: line + 1 });
       await click(c, ".handle");
       const first = await c.pause();
       await app.eval("globalThis.old = true");
       await c.debug("eval", { expression: "location.reload()" });
       await until("the new page", async () => await app.eval("globalThis.old === undefined && !!globalThis.trail"));
       await until("the button", async () => (await app.query(".handle")).count === 1);
+      await c.debug("unbreak", { breakpoint: next.breakpoint });
       await click(c, ".handle");
       const second = await c.pause();
       expect(second.place.line).toBe(line);
@@ -445,13 +506,69 @@ if (LINUX) {
     T,
   );
 
+  test(
+    "an app that closes itself during a pause ends as it always does",
+    async () => {
+      // The host names the quit hooks that ran, and this adds one.
+      const hook = "SK_SHUTDOWN_DELAY_MS";
+      const own = await start("dt-debugger-quit", { [hook]: "1" });
+      try {
+        const c = client(own);
+        const line = await lineOf("add(order.count, 1)");
+        await c.debug("break", { url: LOGIC, line });
+        await c.debug("break", { url: LOGIC, line: line + 1 });
+        await click(c, ".handle");
+        await c.pause();
+        void c.debug("eval", { expression: "__SK_WINDOW__.appWindow.close()" });
+        await until("the end of the app", async () => own.child.exitCode !== null);
+        expect(own.child.exitCode).toBe(0);
+        expect(readFileSync(own.hostLog, "utf8")).toContain(hook);
+      } finally {
+        await own.close();
+      }
+    },
+    T,
+  );
+
   if (process.platform === "win32") {
+    const WM_CLOSE = 0x0010;
+    const user32 = dlopen("user32.dll", {
+      PostMessageW: { args: [FFIType.u64, FFIType.u32, FFIType.u64, FFIType.i64], returns: FFIType.i32 },
+    });
+    afterAll(() => user32.close());
+
+    test(
+      "nothing stops while a second window that was closed in a pause goes",
+      async () => {
+        const own = await start("dt-debugger-second");
+        try {
+          const c = client(own);
+          await click(c, ".open");
+          const window = await until("the second window", async () => {
+            const { windows } = await own.send("windows");
+            return windows.length === 2 && windows[1].id;
+          });
+          const path = join(tmpdir(), `sk-second-${process.pid}.png`);
+          const { hwnd } = await own.send("screenshot", { window, path, backend: "render_to_image" });
+          rmSync(path, { force: true });
+          await c.debug("break", { url: LOGIC, line: await lineOf('trail.push("closed")') });
+          await c.debug("break", { url: LOGIC, line: await lineOf("add(order.count, 1)") });
+          await click(c, ".handle");
+          await c.pause();
+          user32.symbols.PostMessageW(BigInt(hwnd), WM_CLOSE, 0n, 0n);
+          await until("the close", async () => (await own.eval("trail.join()")) === "handled 14,closed");
+          expect((await click(c, ".handle")).pending).toBe(true);
+          await c.pause();
+        } finally {
+          await own.close();
+        }
+      },
+      T,
+    );
+
     test(
       "closing the window during a pause ends the app",
       async () => {
-        const user32 = dlopen("user32.dll", {
-          PostMessageW: { args: [FFIType.u64, FFIType.u32, FFIType.u64, FFIType.i64], returns: FFIType.i32 },
-        });
         const own = await start("dt-debugger-close");
         try {
           const hwnd = await own.hwnd();
@@ -459,12 +576,10 @@ if (LINUX) {
           await c.debug("break", { url: LOGIC, line: await lineOf("add(order.count, 1)") });
           await click(c, ".handle");
           await c.pause();
-          const WM_CLOSE = 0x0010;
           user32.symbols.PostMessageW(hwnd, WM_CLOSE, 0n, 0n);
           await until("the end of the app", async () => own.child.exitCode !== null);
           expect(own.child.exitCode).toBe(0);
         } finally {
-          user32.close();
           await own.close();
         }
       },

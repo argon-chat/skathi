@@ -74,7 +74,7 @@ A pause stops the JavaScript of all the app's windows: input, timers, promises, 
 
 ## Sessions
 
-Breakpoints belong to a session, and the app resumes when the last session ends. `sk ctl` uses one named `ctl`, which ends with `debug detach` or five minutes after its last command. `--session <name>` keeps two scripts out of each other's way.
+Breakpoints belong to a session, and the app resumes when the last session ends. `sk ctl` uses one named `ctl`, which ends with `debug detach` or five minutes after the last `debug` command; `eval`, `logs` and the others do not extend it. `--session <name>` keeps two scripts out of each other's way.
 
 End a session when you are done. While the debugger is attached, `await` takes about five times as long, and as soon as something can stop, code runs without the optimizing compiler: a tight loop can take fifty times as long. Without a session the app runs at full speed. Opening the devtools does not attach the debugger.
 

@@ -557,7 +557,7 @@ fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: 
             };
             return heap::command(args, reply);
         }
-        Ok(Command::Debug(args)) => match debugger::hear(args, &connection, &reply) {
+        Ok(Command::Debug(args)) => match debugger::hear(args, generation, &connection, &reply) {
             debugger::Heard::Answer(text) => text,
             debugger::Heard::Later => return,
             debugger::Heard::Queue => return enqueue(parsed, generation, connection, reply),

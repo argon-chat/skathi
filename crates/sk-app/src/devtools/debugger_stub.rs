@@ -19,7 +19,7 @@ pub(super) enum Heard {
     Queue,
 }
 
-pub(super) fn hear(_: &Debug, _: &Weak<()>, _: &Destination) -> Heard {
+pub(super) fn hear(_: &Debug, _: u64, _: &Weak<()>, _: &Destination) -> Heard {
     Heard::Answer(super::unavailable(UNAVAILABLE))
 }
 

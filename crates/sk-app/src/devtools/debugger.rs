@@ -26,6 +26,8 @@ const NAMED_LEASE: Duration = Duration::from_secs(5 * 60);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 /// Pauses come back this long after a close request whose answer nobody reported.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
+/// How often a busy app is told that its last session is over.
+const ABANDONED_TICK: Duration = Duration::from_millis(20);
 /// How long `stop` tries: an evaluation may be in native code.
 const LONGEST_STOP: Duration = Duration::from_secs(1);
 const LONGEST_CODE: usize = 160;
@@ -89,7 +91,8 @@ struct Waiter {
     until: Instant,
 }
 
-/// What every thread may read. The UI thread alone changes sessions, breakpoints and the pause.
+/// What every thread may read. The UI thread alone ends sessions and changes breakpoints and the
+/// pause. Its lock may be held while taking [`REMOTE`]'s, never the other way round.
 struct Shared {
     sessions: Vec<Session>,
     breakpoints: Vec<Entry>,
@@ -136,7 +139,8 @@ thread_local! {
     static PAUSE: RefCell<Option<engine::Pause>> = const { RefCell::new(None) };
     static STEP: Cell<Option<Resume>> = const { Cell::new(None) };
     static SELECTED: Cell<u32> = const { Cell::new(0) };
-    static RUN_TO: Cell<Option<engine::BreakpointId>> = const { Cell::new(None) };
+    /// Where a `step` with `to` runs to, and whose it is.
+    static RUN_TO: RefCell<Option<(Owner, engine::BreakpointId)>> = const { RefCell::new(None) };
     static LAST_ID: Cell<u32> = const { Cell::new(0) };
     static QUIET: Cell<Quiet> = const { Cell::new(Quiet::No) };
     static HUSHED: Cell<u32> = const { Cell::new(0) };
@@ -184,6 +188,7 @@ pub(super) fn connection_ended() {
     let any = shared().sessions.iter().any(ended);
     if any {
         nudge();
+        watch_deadlines();
     }
 }
 
@@ -213,6 +218,21 @@ impl Shared {
                 *until = Instant::now() + *time;
             }
         }
+    }
+
+    fn end_sessions(&mut self, ended: impl Fn(&Session) -> bool) -> Vec<Owner> {
+        let sessions = std::mem::take(&mut self.sessions).into_iter();
+        let (ended, live) = sessions.partition::<Vec<_>, _>(|session| ended(session));
+        self.sessions = live;
+        if self.sessions.is_empty() {
+            self.finished = None;
+        }
+        ended.into_iter().map(|session| session.owner).collect()
+    }
+
+    /// Whether the app may be stuck in script that only a session wanted.
+    fn abandoned(&self, now: Instant) -> bool {
+        self.attached && !self.sessions.is_empty() && self.sessions.iter().all(|s| s.ended(now))
     }
 
     fn needs_engine(&self, session: &Session) -> bool {
@@ -267,6 +287,7 @@ fn watch_deadlines() {
 /// Answers the waits that are over and reports the sessions nobody renewed.
 fn deadlines() {
     let mut reported: Option<Instant> = None;
+    let mut abandoned = false;
     let mut shared = shared();
     loop {
         let now = Instant::now();
@@ -286,9 +307,14 @@ fn deadlines() {
             reported = over;
             nudge();
         }
+        // An app that is not busy ends the sessions within the first tick.
+        if std::mem::replace(&mut abandoned, shared.abandoned(now)) && abandoned {
+            interrupt();
+        }
         let next = leases()
             .filter(|until| *until > now)
             .chain(shared.waiters.iter().map(|waiter| waiter.until))
+            .chain(abandoned.then(|| now + ABANDONED_TICK))
             .min();
         shared = match next {
             Some(at) => {
@@ -297,6 +323,18 @@ fn deadlines() {
             }
             None => CHANGED.wait(shared).unwrap_or_else(PoisonError::into_inner),
         };
+    }
+}
+
+/// Gets the UI thread out of an evaluation or a condition, and then to its next look at the
+/// sessions: a condition in a loop would start over at once.
+fn interrupt() {
+    let remote = REMOTE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(remote) = remote.as_ref() {
+        if paused().is_none() {
+            remote.pause();
+        }
+        remote.stop_evaluation();
     }
 }
 
@@ -311,21 +349,31 @@ pub(super) fn sweep() {
         apply_quiet();
     }
     let now = Instant::now();
-    let ended: Vec<Owner> = {
+    let (ended, requested) = {
         let mut shared = shared();
         if shared.sessions.is_empty() && !STALE.load(Ordering::SeqCst) {
             return;
         }
-        let sessions = std::mem::take(&mut shared.sessions);
-        let (ended, live) = sessions
-            .into_iter()
-            .partition::<Vec<_>, _>(|s| s.ended(now));
-        shared.sessions = live;
-        ended.into_iter().map(|session| session.owner).collect()
+        (shared.end_sessions(|s| s.ended(now)), shared.requested)
     };
-    remove_breakpoints(|entry| ended.contains(&entry.owner));
+    if !ended.is_empty() {
+        forget(|owner| ended.contains(owner));
+        // What [`interrupt`] asked for.
+        if !requested && let Some(debugger) = debugger() {
+            debugger.cancel_pause();
+        }
+    }
     if STALE.swap(false, Ordering::SeqCst) || !ended.is_empty() {
         settle();
+    }
+}
+
+/// Removes what ended sessions left in the engine.
+fn forget(ended: impl Fn(&Owner) -> bool) {
+    remove_breakpoints(|entry| ended(&entry.owner));
+    let run_to = RUN_TO.with_borrow_mut(|to| to.take_if(|(owner, _)| ended(owner)));
+    if let (Some((_, id)), Some(debugger)) = (run_to, debugger()) {
+        debugger.remove_breakpoint(id);
     }
 }
 
@@ -375,6 +423,8 @@ fn detach() {
     if let Some(debugger) = DEBUGGER.take() {
         debugger.detach();
     }
+    // The next debugger counts its breakpoints from the start again.
+    RUN_TO.take();
     let mut shared = shared();
     shared.attached = false;
     shared.requested = false;
@@ -420,16 +470,13 @@ pub(super) fn hushed<R>(f: impl FnOnce() -> R) -> R {
 pub(super) fn revoke() {
     let waiters = {
         let mut shared = shared();
-        shared.sessions.clear();
-        shared.finished = None;
+        shared.end_sessions(|_| true);
         std::mem::take(&mut shared.waiters)
     };
     for waiter in waiters {
-        waiter
-            .reply
-            .send(err("the app revoked this devtools session"));
+        waiter.reply.send(err(super::REVOKED));
     }
-    remove_breakpoints(|_| true);
+    forget(|_| true);
     STALE.store(true, Ordering::SeqCst);
     if let Some(debugger) = debugger() {
         debugger.set_pause_on_exceptions(Exceptions::None);
@@ -441,7 +488,14 @@ pub(super) fn revoke() {
 
 // -- the end of a pause that something else than a command asks for -----------------------------------
 
-/// Whether the app is closing, once its handlers were asked.
+fn quiet(why: Quiet) {
+    if QUIET.get() == Quiet::No || why == Quiet::Quitting {
+        QUIET.set(why);
+    }
+    apply_quiet();
+}
+
+/// Whether the app or its window is closing, once its handlers were asked.
 pub(crate) fn close_answered(closing: bool) {
     if !closing && matches!(QUIET.get(), Quiet::Close(_)) {
         QUIET.set(Quiet::No);
@@ -449,15 +503,16 @@ pub(crate) fn close_answered(closing: bool) {
     }
 }
 
+/// The app closes. Its teardown needs the thread that is paused.
 pub(crate) fn quitting() {
-    QUIET.set(Quiet::Quitting);
-    apply_quiet();
+    quiet(Quiet::Quitting);
+    gpui::pause::request_end(PauseEnd::Resume);
 }
 
 /// `location.reload()`, which runs once script is off the stack.
 pub(crate) fn reload_requested() {
-    if paused().is_some() && QUIET.get() == Quiet::No {
-        QUIET.set(Quiet::Reload);
+    if paused().is_some() {
+        quiet(Quiet::Reload);
         gpui::pause::request_end(PauseEnd::Resume);
     }
 }
@@ -491,7 +546,12 @@ pub(super) fn finished(pause: u64, command: &'static str, text: &str) {
         command: command.into(),
         reply: serde_json::from_str(text).unwrap_or_default(),
     };
-    shared().finished = Some(finished.clone());
+    {
+        let mut shared = shared();
+        if !shared.sessions.is_empty() {
+            shared.finished = Some(finished.clone());
+        }
+    }
     announce(&proto::Event::Finished {
         context: MAIN.into(),
         finished,
@@ -587,7 +647,7 @@ impl engine::Handler for Host {
     fn paused(&self, pause: &engine::Pause) -> Resume {
         let number = pause.number();
         let debugger = pause.debugger();
-        let ran_to = RUN_TO.take();
+        let ran_to = RUN_TO.take().map(|(_, id)| id);
         if let Some(id) = ran_to {
             debugger.remove_breakpoint(id);
         }
@@ -644,8 +704,7 @@ impl engine::Handler for Host {
         match end {
             Ok(PauseEnd::Step) => STEP.take().unwrap_or(Resume::Over),
             Ok(PauseEnd::Close) => {
-                QUIET.set(Quiet::Close(Instant::now()));
-                apply_quiet();
+                quiet(Quiet::Close(Instant::now()));
                 let _ = std::thread::Builder::new()
                     .name("sk-debug-close".into())
                     .spawn(|| {
@@ -689,8 +748,8 @@ fn changed(debugger: &Debugger, id: engine::BreakpointId, f: impl FnOnce(&mut pr
 
 /// Answers what waits in the devtools' queue. The pause loop calls it, with gpui's state locked.
 fn answer() -> Option<PauseEnd> {
-    sweep();
     let end = loop {
+        sweep();
         if shared().sessions.is_empty() {
             break Some(PauseEnd::Disconnect);
         }
@@ -789,7 +848,12 @@ pub(super) enum Heard {
 }
 
 /// On the connection's thread: what needs no script, and what must reach an app that is busy in one.
-pub(super) fn hear(args: &Debug, connection: &Weak<()>, reply: &Destination) -> Heard {
+pub(super) fn hear(
+    args: &Debug,
+    generation: u64,
+    connection: &Weak<()>,
+    reply: &Destination,
+) -> Heard {
     if !available() {
         return Heard::Answer(super::unavailable(EMBEDDED));
     }
@@ -800,16 +864,19 @@ pub(super) fn hear(args: &Debug, connection: &Weak<()>, reply: &Destination) -> 
     }
     let owner = Owner::of(args, connection);
     let op = args.op.as_deref().unwrap_or("status");
+    // Under the lock [`revoke`] takes once the generation is over: nothing here outlives it.
+    let mut shared = shared();
+    if !super::live(generation) {
+        return Heard::Answer(err(super::REVOKED));
+    }
     match op {
         "status" => {
-            let mut shared = shared();
             shared.renew(&owner);
             Heard::Answer(super::ok(proto::Reply::State(shared.state())))
         }
         "wait" => {
             let time = args.timeout_ms.unwrap_or(f64::INFINITY).max(0.0);
             let time = LONGEST_WAIT.min(Duration::from_millis(time.min(1e9) as u64));
-            let mut shared = shared();
             shared.session(&owner);
             shared.renew(&owner);
             if shared.paused.is_some() {
@@ -824,7 +891,8 @@ pub(super) fn hear(args: &Debug, connection: &Weak<()>, reply: &Destination) -> 
             Heard::Later
         }
         "stop" => {
-            shared().renew(&owner);
+            shared.renew(&owner);
+            drop(shared);
             let stopped = stop_evaluation();
             Heard::Answer(super::ok(proto::Reply::Stopped(proto::Stopped { stopped })))
         }
@@ -832,7 +900,6 @@ pub(super) fn hear(args: &Debug, connection: &Weak<()>, reply: &Destination) -> 
         "pause" if paused().is_none() => {
             let remote = REMOTE.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(remote) = remote.as_ref() {
-                let mut shared = shared();
                 shared.session(&owner).enabled = true;
                 shared.renew(&owner);
                 shared.requested = true;
@@ -918,8 +985,8 @@ pub(super) fn command(args: Debug, connection: &Weak<()>) -> Result<Done, String
             state()
         }
         "detach" | "disable" => {
-            shared().sessions.retain(|session| session.owner != owner);
-            remove_breakpoints(|entry| entry.owner == owner);
+            shared().end_sessions(|session| session.owner == owner);
+            forget(|ended| *ended == owner);
             settle();
             let end = shared()
                 .sessions
@@ -982,7 +1049,7 @@ pub(super) fn command(args: Debug, connection: &Weak<()>) -> Result<Done, String
                 "into" => Resume::Into,
                 "out" => Resume::Out,
                 "to" => {
-                    run_to(&pause, args)?;
+                    run_to(&pause, args, owner)?;
                     let end = Some(PauseEnd::Resume);
                     return Ok((ending(end), end));
                 }
@@ -1242,7 +1309,7 @@ fn set_breakpoint(args: Debug, owner: Owner) -> Result<proto::Reply, String> {
     Ok(proto::Reply::Breakpoint(wire))
 }
 
-fn run_to(pause: &engine::Pause, mut args: Debug) -> Result<(), String> {
+fn run_to(pause: &engine::Pause, mut args: Debug, owner: Owner) -> Result<(), String> {
     if args.url.is_none() && args.script.is_none() {
         args.script = selected_script(pause).map(|script| f64::from(script.id.0));
     }
@@ -1258,7 +1325,7 @@ fn run_to(pause: &engine::Pause, mut args: Debug) -> Result<(), String> {
             target.url, target.line
         ));
     }
-    RUN_TO.set(Some(id));
+    RUN_TO.set(Some((owner, id)));
     Ok(())
 }
 
@@ -1655,6 +1722,22 @@ mod tests {
         assert!(!named(module, "pp.vue"));
         assert!(!named("sk://src/App.vue", "src/App.vue"));
         assert!(named("sk://app.prod.js", "app.prod.js"));
+    }
+
+    #[test]
+    fn a_command_of_a_revoked_connection_starts_no_session() {
+        let connection = std::sync::Arc::new(());
+        for op in ["wait", "pause"] {
+            let args = serde_json::from_value(serde_json::json!({ "op": op, "session": "late" }));
+            let heard = hear(
+                &args.unwrap(),
+                u64::MAX,
+                &std::sync::Arc::downgrade(&connection),
+                &Destination::unread(),
+            );
+            assert!(matches!(heard, Heard::Answer(_)), "{op}");
+            assert!(shared().sessions.is_empty(), "{op}");
+        }
     }
 
     #[test]

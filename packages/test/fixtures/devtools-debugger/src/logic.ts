@@ -46,6 +46,10 @@ export function repeat(): void {
   }
 }
 
+export function closed(): void {
+  trail.push("closed");
+}
+
 export function queue(): void {
   Promise.resolve().then(() => trail.push("job"));
   setTimeout(() => trail.push("timer"), 0);

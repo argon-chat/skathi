@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { SkWindow } from "@skathi-native/runtime";
-import { fail, handle, outer, queue, repeat, survive } from "./logic";
+import { closed, fail, handle, outer, queue, repeat, survive } from "./logic";
 
 const second = ref(false);
+
+function close(): void {
+  second.value = false;
+  closed();
+}
 </script>
 
 <template>
@@ -15,7 +20,7 @@ const second = ref(false);
     <button class="repeat" @click="repeat()">Repeat</button>
     <button class="queue" @click="queue()">Queue</button>
     <button class="open" @click="second = true">Open</button>
-    <SkWindow v-if="second" title="Second (fixture)" :bounds="{ width: 260, height: 140 }" @close="second = false">
+    <SkWindow v-if="second" title="Second (fixture)" :bounds="{ width: 260, height: 140 }" @close="close">
       <button class="inside" @click="handle(30)">Handle here</button>
     </SkWindow>
   </main>
