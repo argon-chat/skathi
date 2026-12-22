@@ -1,9 +1,13 @@
 //! Same-document SVG color filters over a rendered subtree.
 
 use crate::tree::{Kind, Tree};
-use gpui::{StyleRefinement, VnColorMatrix, VnDropShadow, VnFilterFunction};
+use gpui::{
+    AnyElement, IntoElement, ParentElement, StyleRefinement, Styled, VnColorMatrix, VnDropShadow,
+    VnFilterFunction,
+};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Instant;
 
 thread_local! {
     static FILTERS: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
@@ -35,27 +39,49 @@ pub(crate) fn drop_shadow(list: &Option<Vec<VnFilterFunction>>) -> Option<(usize
     })
 }
 
-/// Gives `style` what `id`'s filter does to colours, for descendants of `id` that are painted
-/// apart from it. Returns whether it does anything.
-pub(crate) fn apply_around(tree: &Tree, id: u32, style: &mut StyleRefinement) -> bool {
+/// `element`, painted apart from its ancestor `id`, with what the filter of `id` does to colours.
+pub(crate) fn around(tree: &Tree, id: u32, now: Instant, element: AnyElement) -> AnyElement {
+    let mut layer = gpui::div().size_full();
+    if apply_around(tree, id, now, layer.style()) {
+        layer.child(element).into_any_element()
+    } else {
+        element
+    }
+}
+
+/// Gives `style` what `id`'s filter, as drawn at `now`, does to colours. Returns whether it does
+/// anything.
+pub(crate) fn apply_around(
+    tree: &Tree,
+    id: u32,
+    now: Instant,
+    style: &mut StyleRefinement,
+) -> bool {
     let Some(computed) = tree.node(id).and_then(|node| node.computed.as_ref()) else {
         return false;
     };
-    if let Some(url) = computed.extras.filter_url() {
-        style.vn_color_matrix = resolve(tree, url, id);
+    let mut drawn = StyleRefinement {
+        vn_filter: computed.base.vn_filter.clone(),
+        ..Default::default()
+    };
+    crate::render::refine_drawn_states(&mut drawn, computed, id, now, |key, state| {
+        crate::live_state::focus_holds(tree, key, state)
+    });
+    let mut list = drawn.vn_filter.unwrap_or_default();
+    if list.is_empty() {
+        style.vn_color_matrix =
+            (computed.extras.filter_url()).and_then(|url| resolve(tree, url, id));
         return style.vn_color_matrix.is_some();
     }
-    let colors = |function: &VnFilterFunction| {
+    list.retain(|function| {
         !matches!(
             function,
             VnFilterFunction::Blur(_) | VnFilterFunction::DropShadow(_)
         )
-    };
-    let list: Vec<_> = (computed.base.vn_filter.iter().flatten().copied())
-        .filter(colors)
-        .collect();
+    });
     let any = !list.is_empty();
     style.vn_filter = any.then_some(list);
+    style.vn_light_limit = any.then(|| crate::render::own_light(tree, id));
     any
 }
 

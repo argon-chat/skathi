@@ -244,12 +244,20 @@ pub struct VnBackdropFilter {
 }
 
 impl VnBackdropFilter {
-    /// The first `blur()` counts. `drop-shadow()` does not apply to a backdrop here.
-    pub fn new(list: &[VnFilterFunction]) -> Self {
-        let blur = list
-            .iter()
-            .enumerate()
-            .find_map(|(index, function)| match function {
+    /// What an element with the `backdrop-filter` `list` and the `filter` `own` paints of its
+    /// backdrop, which its `filter` covers as it does the rest of the element. The first `blur()`
+    /// counts. `drop-shadow()` does not apply to a backdrop here.
+    pub fn new(list: &[VnFilterFunction], own: &[VnFilterFunction]) -> Self {
+        let joined;
+        let blurs = list.len();
+        let list = if own.is_empty() {
+            list
+        } else {
+            joined = [list, own].concat();
+            &joined
+        };
+        let blur =
+            (list[..blurs].iter().enumerate()).find_map(|(index, function)| match function {
                 VnFilterFunction::Blur(radius) if *radius > px(0.) => Some((index, *radius)),
                 _ => None,
             });
@@ -320,7 +328,7 @@ mod tests {
     fn only_a_function_that_clips_keeps_its_place_ahead_of_the_blur() {
         let blur = Blur(px(8.));
         let split = |list: &[VnFilterFunction]| {
-            let filter = VnBackdropFilter::new(list);
+            let filter = VnBackdropFilter::new(list, &[]);
             assert_eq!(filter.blur, px(8.));
             (filter.before.len(), filter.after.len())
         };
@@ -332,6 +340,9 @@ mod tests {
             (2, 1)
         );
         assert_eq!(split(&[blur, Brightness(1.)]), (0, 0));
+
+        let own = VnBackdropFilter::new(&[Brightness(2.)], &[blur, Grayscale(1.)]);
+        assert_eq!((own.blur, own.after.len()), (px(0.), 2));
     }
 
     #[test]

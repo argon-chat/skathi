@@ -1,12 +1,12 @@
 // The source map `prod.ts --source-map` writes beside the shipped bundle, and the debug ID that names both.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { debugIdOf } from "../debug-id";
 import { packageDir } from "../runtime-path";
-import { LineIndex, mapperOf, type RawSourceMap } from "../sourcemap";
+import { decodeMappings, LineIndex, mapperOf, type RawSourceMap } from "../sourcemap";
 
 const PKG_DIR = resolve(import.meta.dir, "..");
 const FIXTURE = join(import.meta.dir, "fixtures", "sourcemap-app");
@@ -18,7 +18,7 @@ test("the debug ID is the UUID the host derives from the script's SHA-256", () =
   expect(debugIdOf(new TextEncoder().encode("console.log(1);\n"))).toBe("b603d946-eb2b-496c-a4ec-f65c223daff6");
 });
 
-test("sk dev writes a map beside each module, counted from the text the loader evaluates", () => {
+test("sk dev names the map of each module in it, counted from the text the loader evaluates", () => {
   const dist = join(out, "dev");
   const r = Bun.spawnSync(["bun", "build.ts", join(FIXTURE, "src", "main.ts"), dist], { cwd: PKG_DIR });
   if (r.exitCode !== 0) throw new Error(r.stdout.toString() + r.stderr.toString());
@@ -36,14 +36,36 @@ test("sk dev writes a map beside each module, counted from the text the loader e
     new Function("__SK__", readFileSync(path, "utf8"))(registry);
     const lines = body.split("\n");
     const line = lines.findIndex((text) => text.includes(token));
-    const map = JSON.parse(readFileSync(path + ".map", "utf8")) as RawSourceMap;
+    const name = lines.at(-1)!.replace("//# sourceMappingURL=", "");
+    const map = JSON.parse(readFileSync(join(dirname(path), name), "utf8")) as RawSourceMap;
     const origin = mapperOf(map, (source) => resolve(source!))(line + 3, lines[line]!.indexOf(token));
     const source = join(FIXTURE, "src", file);
-    const expected = readFileSync(source, "utf8")
-      .split("\n")
-      .findIndex((text) => text.includes(token));
+    const text = readFileSync(source, "utf8");
+    const expected = text.split("\n").findIndex((line) => line.includes(token));
     expect(origin && { source: origin.source, line: origin.line }).toEqual({ source, line: expected });
+    expect(map.sourcesContent).toContain(text);
   }
+});
+
+test("a map of sk dev counts the columns after an import() as the loader calls it", () => {
+  const app = join(out, "dynamic-app");
+  mkdirSync(join(app, "src"), { recursive: true });
+  const text = 'export const after = import("./other").then(() => late());\nfunction late() {}\n';
+  writeFileSync(join(app, "package.json"), '{ "name": "dynamic-app" }');
+  writeFileSync(join(app, "src", "main.ts"), text);
+  writeFileSync(join(app, "src", "other.ts"), "export {};\n");
+  const dist = join(out, "dynamic");
+  const r = Bun.spawnSync(["bun", "build.ts", join(app, "src", "main.ts"), dist], { cwd: PKG_DIR });
+  if (r.exitCode !== 0) throw new Error(r.stdout.toString() + r.stderr.toString());
+  const modules = join(dist, "modules");
+  const name = readdirSync(modules).find((file) => file.includes("main.ts.js.") && file.endsWith(".map"))!;
+  const { mappings } = JSON.parse(readFileSync(join(modules, name), "utf8")) as RawSourceMap;
+  const late = decodeMappings(mappings)
+    .flat()
+    .filter(([, , line, column]) => line === 0 && column === text.indexOf("late()"));
+  expect(late.map(([column]) => column).at(0)).toBeGreaterThan(
+    text.indexOf("late()") + "__skBinding.importFrom".length,
+  );
 });
 
 /** The fixture as a Vite app: its own config and the packages Vite resolves from the app. */

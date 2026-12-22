@@ -47,7 +47,7 @@ const cells: Record<string, (props: Record<string, unknown>) => VNode> = {
   "backdrop-gray-bright": (at) => glass(at, "red", { style: "backdrop-filter:grayscale(1) brightness(2)" }),
   "backdrop-blur": (at) => glass(at, "blue", { style: "backdrop-filter:brightness(1.5) blur(4px)" }),
   both: (at) =>
-    glass(at, "blue", { style: "backdrop-filter:brightness(2);filter:brightness(0)" }, [
+    glass(at, "blue", { style: "backdrop-filter:brightness(2);filter:grayscale(1)" }, [
       h("div", { class: "red", style: "width:30px;height:60px" }),
     ]),
   "tw-both": (at) => h("div", { ...at, class: "cell blue grayscale brightness-50" }),

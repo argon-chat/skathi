@@ -1,5 +1,6 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { launch, readPng, SCREENSHOTS } from "../src/index";
+import { requires, videoBridge } from "./_capabilities";
 
 setDefaultTimeout(30_000);
 
@@ -18,7 +19,7 @@ async function capture() {
   const shot = readPng(await app.screenshot());
   const scale = shot.width / 600;
   const boxes = new Map<string, { x: number; y: number }>();
-  return async (id: string, dx = 30, dy = 30): Promise<Rgb> => {
+  return async (id: string, dx: number, dy: number): Promise<Rgb> => {
     let box = boxes.get(id);
     if (!box) {
       const read: { x: number; y: number } = await app.eval(
@@ -32,7 +33,7 @@ async function capture() {
   };
 }
 
-async function shows(at: Awaited<ReturnType<typeof capture>>, id: string, want: Rgb, dx?: number, dy?: number) {
+async function shows(at: Awaited<ReturnType<typeof capture>>, id: string, want: Rgb, dx = 30, dy = 30) {
   const got = await at(id, dx, dy);
   const off = Math.max(...got.map((v, i) => Math.abs(v - want[i]!)));
   expect(off, `${id} at ${dx},${dy}: ${got} instead of ${want}`).toBeLessThanOrEqual(3);
@@ -42,7 +43,12 @@ const computed = (id: string, property: "filter" | "backdropFilter"): Promise<st
   app.eval(`getComputedStyle(document.getElementById("${id}")).${property}`);
 
 test.skipIf(!SCREENSHOTS)("a filter applies its functions in order to all the element paints", async () => {
-  const at = await capture();
+  let at = await capture();
+  // `load` and `decode()` answer from the image's header, before its pixels can be drawn.
+  for (const deadline = Date.now() + 10_000; Date.now() < deadline; at = await capture()) {
+    if ((await at("image", 30, 30))[0] < 255) break;
+    await Bun.sleep(50);
+  }
   await shows(at, "bright-gray", gray(54));
   await shows(at, "gray-bright", gray(108));
   await shows(at, "black", gray(0));
@@ -71,8 +77,9 @@ test.skipIf(!SCREENSHOTS)("a backdrop filter applies its functions in order", as
   await shows(at, "backdrop-bright-gray", gray(54));
   await shows(at, "backdrop-gray-bright", gray(108));
   await shows(at, "backdrop-blur", [77, 153, 230]);
-  await shows(at, "both", gray(0), 15, 30);
-  await shows(at, "both", [102, 204, 255], 45, 30);
+  // The filter covers the element's backdrop too.
+  await shows(at, "both", gray(54), 15, 30);
+  await shows(at, "both", gray(186), 45, 30);
 });
 
 test.skipIf(!SCREENSHOTS)("a filtered child keeps the edge of the rounded corner that cuts it", async () => {
@@ -131,11 +138,11 @@ test("CSS.supports() and the computed style agree with what is drawn", async () 
   }
 });
 
-test.skipIf(!SCREENSHOTS)("a filter covers a video's frames", async () => {
+requires(await videoBridge(), test.skipIf(!SCREENSHOTS))("a filter covers a video's frames", async () => {
   const deadline = Date.now() + 15_000;
   for (;;) {
     const at = await capture();
-    const [plain, filtered] = [await at("video"), await at("gray-video")];
+    const [plain, filtered] = [await at("video", 30, 30), await at("gray-video", 30, 30)];
     const spread = (c: Rgb) => Math.max(...c) - Math.min(...c);
     if (spread(plain) > 20) {
       const luma = plain[0] * 0.2126 + plain[1] * 0.7152 + plain[2] * 0.0722;

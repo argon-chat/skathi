@@ -8,9 +8,21 @@
 BackdropBlurRect load_backdrop_blur_rect(uint index) { return blur_rects[index]; }
 #endif
 
+// A pass gets its stages' start and count and the first stage from the vertex stage: most rects
+// have no other, and a pixel then reads no buffer for it.
+float3x3 first_stage(uint2 stages) {
+    if (stages.y == 0u)
+        return float3x3(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    return color_stage_matrix(stages.x, 0u);
+}
+
 struct BlurRectVarying {
     float4 position : SV_Position;
     nointerpolation uint blur_rect_id : TEXCOORD0;
+    nointerpolation float3 stage_red : TEXCOORD2;
+    nointerpolation float3 stage_green : TEXCOORD3;
+    nointerpolation float3 stage_blue : TEXCOORD4;
+    nointerpolation uint2 stages : TEXCOORD5;
 };
 
 [shader("vertex")]
@@ -22,6 +34,11 @@ BlurRectVarying blur_rect_vertex(VertexIndices indices
     BlurRectVarying output;
     output.blur_rect_id = instance_index(indices);
     BackdropBlurRect rect = load_backdrop_blur_rect(output.blur_rect_id);
+    output.stages = uint2(color_stage_start(rect.filter_start, rect.filter_before), rect.filter_after);
+    float3x3 stage = first_stage(output.stages);
+    output.stage_red = stage[0];
+    output.stage_green = stage[1];
+    output.stage_blue = stage[2];
     float2 unit = unit_vertex(indices.vertex_id);
 #if defined(SK_D3D12) && !defined(SK_SOFT_CLIP)
     float2 position = rect.bounds.origin + unit * rect.bounds.size;
@@ -36,9 +53,9 @@ BlurRectVarying blur_rect_vertex(VertexIndices indices
     return output;
 }
 
-float4 filter_backdrop(float4 color, BackdropBlurRect rect, uint first, uint count, bool extended) {
-    float light = extended ? 65504.0 : 1.0;
-    return clamp_premultiplied(filter_premultiplied(color, rect.filter_start, first, count, light), extended);
+// No function a backdrop takes has a bias or changes alpha.
+float4 filter_backdrop(float4 color, float3x3 stage, bool extended) {
+    return clamp_premultiplied(float4(mul(stage, color.rgb), color.a), extended);
 }
 
 float4 composite_blur_rect(BlurRectVarying input, bool extended) {
@@ -53,8 +70,12 @@ float4 composite_blur_rect(BlurRectVarying input, bool extended) {
     float shape_alpha = saturate(0.5 - sdf);
     float4 original = sample_backdrop(backdrop_page, uv);
     float4 blurred = sample_backdrop(processed, uv);
-    if (rect.filter_after != 0u)
-        blurred = filter_backdrop(blurred, rect, rect.filter_before, rect.filter_after, extended);
+    if (input.stages.y != 0u) {
+        float3x3 stage = float3x3(input.stage_red, input.stage_green, input.stage_blue);
+        blurred = filter_backdrop(blurred, stage, extended);
+        for (uint i = 1u; i < input.stages.y; ++i)
+            blurred = filter_backdrop(blurred, color_stage_matrix(input.stages.x, i), extended);
+    }
     float4 tint = hsla_to_rgba(rect.tint);
     if (tint.a > 0.0) {
         float4 above = float4(tint.rgb * tint.a, tint.a);
@@ -80,7 +101,10 @@ float4 blur_rect_extended_fragment(BlurRectVarying input) : SV_Target {
 struct BackdropFilterVarying {
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
-    nointerpolation uint blur_rect_id : TEXCOORD1;
+    nointerpolation float3 stage_red : TEXCOORD2;
+    nointerpolation float3 stage_green : TEXCOORD3;
+    nointerpolation float3 stage_blue : TEXCOORD4;
+    nointerpolation uint2 stages : TEXCOORD5;
 };
 
 [shader("vertex")]
@@ -89,24 +113,37 @@ BackdropFilterVarying backdrop_filter_vertex(VertexIndices indices) {
     BackdropFilterVarying output;
     output.position = float4(unit * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
     output.uv = unit;
-    output.blur_rect_id = instance_index(indices);
+    BackdropBlurRect rect = load_backdrop_blur_rect(instance_index(indices));
+    output.stages = uint2(rect.filter_start, rect.filter_before);
+    float3x3 stage = first_stage(output.stages);
+    output.stage_red = stage[0];
+    output.stage_green = stage[1];
+    output.stage_blue = stage[2];
     return output;
 }
 
 // `blur_downsample_fragment`, with each tap going through the functions written before `blur()`.
 // A tap is the mean of two by two texels, the only mixing ahead of a function that clips.
 float4 filter_downsample(BackdropFilterVarying input, bool extended) {
-    BackdropBlurRect rect = load_backdrop_blur_rect(input.blur_rect_id);
     uint width, height;
     processed.GetDimensions(width, height);
     float2 texel = 1.0 / float2(width, height);
-    float4 color = 0.0;
-    for (uint tap = 0u; tap < 5u; ++tap) {
-        float2 offset = tap == 4u ? 0.0 : float2(tap & 1u, tap >> 1u) * 2.0 - 1.0;
-        float4 sampled = sample_backdrop(processed, input.uv + offset * texel);
-        color += (tap == 4u ? 0.5 : 0.125) * filter_backdrop(sampled, rect, 0u, rect.filter_before, extended);
+    float4 center = sample_backdrop(processed, input.uv);
+    float4 a = sample_backdrop(processed, input.uv - texel);
+    float4 b = sample_backdrop(processed, input.uv + float2(texel.x, -texel.y));
+    float4 c = sample_backdrop(processed, input.uv + float2(-texel.x, texel.y));
+    float4 d = sample_backdrop(processed, input.uv + texel);
+    float3x3 stage = float3x3(input.stage_red, input.stage_green, input.stage_blue);
+    for (uint i = 0u; i < input.stages.y; ++i) {
+        if (i != 0u)
+            stage = color_stage_matrix(input.stages.x, i);
+        center = filter_backdrop(center, stage, extended);
+        a = filter_backdrop(a, stage, extended);
+        b = filter_backdrop(b, stage, extended);
+        c = filter_backdrop(c, stage, extended);
+        d = filter_backdrop(d, stage, extended);
     }
-    return clamp_premultiplied(color, extended);
+    return center * 0.5 + (a + b + c + d) * 0.125;
 }
 
 [shader("fragment")]

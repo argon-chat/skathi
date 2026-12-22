@@ -57,18 +57,17 @@ pub struct Client {
     slot: PathBuf,
 }
 
-/// Waits for `reconnect`, or for an app that starts in the slot later. `false` when the client is gone.
-async fn wait(file: &Path, rx: &Receiver<Option<Value>>) -> bool {
-    let read = || std::fs::read(file).ok();
-    let last = read();
+/// Waits for `reconnect`, or for another handshake than the one that was `tried`: an app that starts
+/// again may write it at any moment. `false` when the client is gone.
+async fn wait(file: &Path, tried: Option<&[u8]>, rx: &Receiver<Option<Value>>) -> bool {
     loop {
         match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
             Ok(Ok(Some(_))) => {}
             Ok(Ok(None)) => return true,
             Ok(Err(_)) => return false,
             Err(_) => {
-                let now = read();
-                if now.is_some() && now != last {
+                let now = std::fs::read(file).ok();
+                if now.is_some() && now.as_deref() != tried {
                     return true;
                 }
             }
@@ -100,7 +99,9 @@ impl Client {
                     .unwrap();
                 loop {
                     let mut connected = false;
-                    match runtime.block_on(session(&file, &rx, &events, &mut connected)) {
+                    let mut tried = None;
+                    let handshake = std::fs::read(&file).map(|text| &*tried.insert(text));
+                    match runtime.block_on(session(handshake, &rx, &events, &mut connected)) {
                         Ok(true) => continue,
                         Ok(false) => break,
                         Err(error) => {
@@ -118,7 +119,7 @@ impl Client {
                             {
                                 break;
                             }
-                            if !runtime.block_on(wait(&file, &rx)) {
+                            if !runtime.block_on(wait(&file, tried.as_deref(), &rx)) {
                                 break;
                             }
                         }
@@ -149,12 +150,12 @@ impl Client {
 }
 
 async fn session(
-    file: &Path,
+    handshake: io::Result<&Vec<u8>>,
     rx: &Receiver<Option<Value>>,
     events: &Sender<Event>,
     connected: &mut bool,
 ) -> io::Result<bool> {
-    let handshake: Value = serde_json::from_slice(&std::fs::read(file)?)?;
+    let handshake: Value = serde_json::from_slice(handshake?)?;
     let port = handshake["port"]
         .as_u64()
         .and_then(|n| u16::try_from(n).ok())

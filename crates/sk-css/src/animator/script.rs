@@ -436,7 +436,7 @@ fn css_value(v: Animatable, current: impl FnOnce() -> Hsla) -> Option<String> {
         Animatable::Pixels(p) => format!("{}px", p.as_f32()),
         Animatable::Rems(r) => format!("{}rem", r.0),
         Animatable::Transform(t) => crate::transform_css(t),
-        Animatable::Filters(filters) => crate::filter_css(&filters.functions, filters.current),
+        Animatable::Filters(filters) => crate::filter_css(&filters.functions, current()),
         Animatable::Overflow(o) => match o {
             gpui::Overflow::Visible => "visible",
             gpui::Overflow::Clip => "clip",
@@ -805,6 +805,29 @@ mod tests {
             values
                 .iter()
                 .any(|(name, value)| name == "box-shadow" && value.starts_with("rgb(255, 0, 0)")),
+            "{values:?}"
+        );
+    }
+
+    #[test]
+    fn a_filter_shadow_without_a_colour_is_written_in_the_current_one() {
+        let (mut animator, start) = animator();
+        animator.script_set(
+            1,
+            7,
+            frames(&[
+                (0., "filter:drop-shadow(0 0 2px)"),
+                (1., "filter:drop-shadow(0 0 6px)"),
+            ]),
+            timing(1000.),
+        );
+        animator.script_clock(1, playing(0.));
+        let mut base = StyleRefinement::default();
+        base.text.color = Some(gpui::red());
+        let values = animator.script_values(1, &base, at(start, 500)).unwrap();
+        assert!(
+            values.iter().any(|(name, value)| name == "filter"
+                && value == "drop-shadow(rgb(255, 0, 0) 0px 0px 4px)"),
             "{values:?}"
         );
     }

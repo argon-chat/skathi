@@ -37,6 +37,18 @@ float4 color_stages(float4 color, uint start, uint first, uint count, float ligh
     return color;
 }
 
+uint color_stage_start(uint start, uint stage) {
+    return start + stage * COLOR_STAGE_ROWS * SEGMENT_STEP;
+}
+
+// The colour part of a stage that keeps alpha and has no bias: linear, so it applies to a
+// premultiplied colour as it is.
+float3x3 color_stage_matrix(uint start, uint stage) {
+    uint row = stage * COLOR_STAGE_ROWS;
+    return float3x3(
+        segment_record(start, row).rgb, segment_record(start, row + 1u).rgb, segment_record(start, row + 2u).rgb);
+}
+
 // Stages that keep alpha, over a premultiplied colour.
 float4 filter_premultiplied(float4 color, uint start, uint first, uint count, float light) {
     // HDR frames may hold light without alpha.

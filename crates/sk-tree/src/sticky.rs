@@ -255,6 +255,11 @@ pub(crate) fn unpainted(id: u32, moved: impl Fn(u32) -> (f32, f32)) -> (f32, f32
     (dx, dy)
 }
 
+/// How far the box is shifted from where flow puts it, as last prepainted.
+pub(crate) fn shift_of(id: u32) -> (f32, f32) {
+    STUCK.with(|m| m.borrow().get(&id).map_or((0.0, 0.0), |s| s.shift))
+}
+
 pub(crate) fn wrap(id: u32, spec: Option<Spec>, inner: AnyElement) -> AnyElement {
     match spec {
         Some(spec) => Sticky { id, spec, inner }.into_any_element(),

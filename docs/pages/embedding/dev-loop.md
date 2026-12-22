@@ -69,7 +69,7 @@ fn main() {
 }
 ```
 
-With a leading `--devtools`, `skathi::run_exe()` starts the inspector directly. Without `inspector_exe`, F12 says why nothing opened. The [devtools command line](/devtools/scripting/) (`sk ctl`) still connects. The `no-devtools` feature compiles both out.
+With a leading `--devtools`, `skathi::run_exe()` starts the inspector directly. Without `inspector_exe`, F12 says why nothing opened. The [devtools command line](/devtools/scripting/) (`sk ctl`) still connects, all of it but the [debugger](/devtools/debugger/#where-it-does-not-work). The `no-devtools` feature compiles both out.
 
 ## Logs and the allocator
 
