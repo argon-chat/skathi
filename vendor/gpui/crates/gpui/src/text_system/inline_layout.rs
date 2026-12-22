@@ -236,6 +236,8 @@ pub(crate) struct TextFragment {
     pub layout: Arc<WrappedLineLayout>,
     /// Its font's box.
     pub bounds: Bounds<Pixels>,
+    /// As wide as `bounds` and as tall as the line.
+    pub row: Bounds<Pixels>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1588,6 +1590,7 @@ impl Placer<'_> {
                         point(x, baseline - strut.ascent) + offset,
                         size(width, strut.ascent + strut.descent),
                     ),
+                    row: Bounds::new(point(x, top) + offset, size(width, height)),
                     layout: Arc::new(WrappedLineLayout {
                         unwrapped_layout: layout,
                         leading: strut.rules.leading,

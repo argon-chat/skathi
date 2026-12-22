@@ -298,6 +298,13 @@ pub(crate) fn prev_rect_of(id: u32) -> Option<Rect> {
     windows::peek(k, |w| w.prev_rect(id)).flatten()
 }
 
+/// The painted boxes of an inline box's lines, from the corner of the box around them; `None` for an
+/// element that has one box.
+pub(crate) fn line_rects_of(id: u32) -> Option<Box<[Rect]>> {
+    let k = windows::window_of_node(id);
+    windows::peek(k, |w| w.line_rects.get(&id).cloned()).flatten()
+}
+
 /// The previous frame's border-box size before snapping (see [`windows::WindowState::exact_sizes`]).
 pub(crate) fn prev_exact_size_of(id: u32) -> Option<(f32, f32)> {
     let k = windows::window_of_node(id);
@@ -312,6 +319,40 @@ struct BoundsProbe {
     root: bool,
     moves: Option<sk_css::LayoutTransition>,
     inner: AnyElement,
+    /// Set for an inline box: where its lines put it.
+    lines: Option<gpui::VnInlineFragments>,
+}
+
+impl BoundsProbe {
+    fn record_lines(
+        &self,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        matrix: gpui::TransformationMatrix,
+        window: &Window,
+    ) {
+        let Some(lines) = &self.lines else { return };
+        let lines = Some(lines.get())
+            .filter(|lines| lines.len() != 1)
+            .map(|lines| {
+                let painted = |b| rect_of(window.transformed_bounds(matrix, b));
+                let corner = painted(bounds);
+                lines
+                    .iter()
+                    .map(|&line| {
+                        let line = painted(line);
+                        (line.0 - corner.0, line.1 - corner.1, line.2, line.3)
+                    })
+                    .collect::<Box<[Rect]>>()
+            });
+        windows::here(window, |w| match lines {
+            Some(lines) => {
+                w.line_rects.insert(self.id, lines);
+            }
+            None => {
+                w.line_rects.remove(&self.id);
+            }
+        });
+    }
 }
 
 impl gpui::Element for BoundsProbe {
@@ -374,12 +415,16 @@ impl gpui::Element for BoundsProbe {
             None => (ancestors, bounds),
         };
         record_drawn(self.id, bounds, drawn, ancestors, window);
+        self.record_lines(bounds, ancestors, window);
         crate::anchor::note_clip(self.id, window);
         if let Some(size) = window.vn_unrounded_layout_size(*layout) {
             let size = (f32::from(size.width), f32::from(size.height));
             let lanes = window.grid_lane_tracks(*layout);
             windows::here(window, |w| {
                 w.exact_sizes.insert(self.id, size);
+                if self.lines.is_none() && !w.line_rects.is_empty() {
+                    w.line_rects.remove(&self.id);
+                }
                 if let Some(tracks) = lanes {
                     w.lanes.insert(self.id, tracks);
                 } else if !w.lanes.is_empty() {
@@ -458,6 +503,8 @@ impl gpui::Element for BoundsProbe {
 
 /// What moves a box away from where layout has it, besides scrolling and transforms.
 struct Placing {
+    /// Set for an inline box.
+    lines: Option<gpui::VnInlineFragments>,
     sticky: Option<crate::sticky::Spec>,
     moves: Option<sk_css::LayoutTransition>,
 }
@@ -465,7 +512,14 @@ struct Placing {
 /// The probe, shifted by `position: sticky` when the box has a [`crate::sticky::Spec`]: outside the
 /// probe, so rectangles and hit tests see where it is painted.
 fn placed(id: u32, by: Placing, root: bool, inner: AnyElement) -> AnyElement {
-    crate::sticky::wrap(id, by.sticky, probe_at(id, root, by.moves, inner))
+    let probe = BoundsProbe {
+        id,
+        root,
+        moves: by.moves,
+        inner,
+        lines: by.lines,
+    };
+    crate::sticky::wrap(id, by.sticky, probe.into_any_element())
 }
 
 pub(crate) fn probe_at(
@@ -479,6 +533,7 @@ pub(crate) fn probe_at(
         root,
         moves,
         inner,
+        lines: None,
     }
     .into_any_element()
 }
@@ -522,6 +577,7 @@ pub(crate) fn gc_node_state() {
         w.exact_sizes.retain(|&id, _| live(id));
         w.prev_exact_sizes.retain(|&id, _| live(id));
         w.lanes.retain(|&id, _| live(id));
+        w.line_rects.retain(|&id, _| live(id));
         w.focus_subs.retain(|&id, _| live(id));
         w.passive_wheels.retain(|(id, _)| live(*id));
         w.haptics.gc(&live);
@@ -2513,13 +2569,16 @@ fn build_node<V: 'static>(
         anchored.is_some(),
         windows::key(window),
     );
+    let inline_box = id != root
+        && id != crate::cache::boundary_root()
+        && crate::inline::is_inline_box(t, id, node);
+    let fragments = inline_box.then(gpui::VnInlineFragments::default);
     let placing = Placing {
+        lines: fragments.clone().filter(|_| t.name(node.tag) != "br"),
         sticky,
         moves: crate::layout_move::spec_of(&extras).filter(|_| {
             let display = node.computed.as_ref().and_then(|cs| cs.base.display);
-            id != root
-                && display != Some(gpui::Display::None)
-                && !crate::inline::is_inline_box(t, id, node)
+            id != root && display != Some(gpui::Display::None) && !inline_box
         }),
     };
     let split = Cell::new(false);
@@ -2717,10 +2776,7 @@ fn build_node<V: 'static>(
                     && !paints_children(t, node);
                 crate::mask::apply(d.style(), id, &extras, leaf);
                 align_control_content(d.style(), t, node);
-                let inline_box = id != root
-                    && id != crate::cache::boundary_root()
-                    && crate::inline::is_inline_box(t, id, node);
-                if inline_box {
+                if let Some(fragments) = fragments {
                     d.style().overflow = Default::default();
                     gpui::InteractiveElement::interactivity(&mut d).vn_inline_box =
                         Some(Box::new(gpui::VnInlineBox {
@@ -2728,7 +2784,7 @@ fn build_node<V: 'static>(
                             clone: extras.clone_decoration == Some(true),
                             positioned: extras.positioned == Some(true) || bg_stack.is_some(),
                             line_break: t.name(node.tag) == "br",
-                            ..Default::default()
+                            fragments,
                         }));
                 }
                 // The window is the root (`createApp().mount()`): the root element is the viewport and

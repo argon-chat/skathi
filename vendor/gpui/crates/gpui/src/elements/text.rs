@@ -700,6 +700,8 @@ struct PlacedText {
     range: Range<usize>,
     origin: Point<Pixels>,
     bounds: Bounds<Pixels>,
+    /// As wide as `bounds` and as tall as the line.
+    row: Bounds<Pixels>,
     line: WrappedLine,
 }
 
@@ -1100,6 +1102,7 @@ impl TextLayout {
                     range: fragment.range.clone(),
                     origin: fragment.origin + origin,
                     bounds: fragment.bounds + origin,
+                    row: fragment.row + origin,
                     line: WrappedLine {
                         layout: fragment.layout.clone(),
                         decoration_runs: crate::text_system::decoration_runs(runs, range),
@@ -1119,6 +1122,17 @@ impl TextLayout {
             size: None,
             bounds: None,
         });
+    }
+
+    /// What the text covers of each line of the [`crate::Paragraph`] that laid it out, as tall as the
+    /// line; nothing outside a paragraph.
+    pub fn paragraph_rows(&self) -> Vec<Bounds<Pixels>> {
+        let state = self.0.borrow();
+        state
+            .as_ref()
+            .and_then(|state| state.placed.as_ref())
+            .map(|(_, placed)| placed.iter().map(|piece| piece.row).collect())
+            .unwrap_or_default()
     }
 
     /// The boxes of the text's lines in the window, each as tall as its font.
@@ -1201,7 +1215,17 @@ impl TextLayout {
                 if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
                     piece
                         .line
-                        .paint_background(piece.origin, line_height, align, None, window, cx)
+                        .layout
+                        .unwrapped_layout
+                        .paint_background(
+                            piece.row.origin,
+                            piece.row.size.height,
+                            align,
+                            None,
+                            &piece.line.decoration_runs,
+                            window,
+                            cx,
+                        )
                         .log_err();
                 }
                 if matches!(pass, TextPaintPass::All | TextPaintPass::Foreground) {
@@ -1434,10 +1458,10 @@ fn placed_index(
         .iter()
         .filter(|piece| !piece.range.is_empty())
         .min_by_key(|piece| {
-            let bounds = piece.bounds;
+            let row = piece.row;
             (
-                distance(bounds.top(), bounds.bottom(), position.y),
-                distance(bounds.left(), bounds.right(), position.x),
+                distance(row.top(), row.bottom(), position.y),
+                distance(row.left(), row.right(), position.x),
             )
         });
     let Some(piece) = nearest else {
@@ -1445,7 +1469,7 @@ fn placed_index(
     };
     let within = point(position.x - piece.origin.x, line_height / 2.);
     match piece.line.index_for_position(within, line_height) {
-        Ok(index) if piece.bounds.contains(&position) => Ok(piece.range.start + index),
+        Ok(index) if piece.row.contains(&position) => Ok(piece.range.start + index),
         Ok(index) | Err(index) => Err(piece.range.start + index),
     }
 }

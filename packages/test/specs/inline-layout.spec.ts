@@ -1,5 +1,5 @@
 // Paragraphs of text and inline boxes, laid out as Chromium lays them out: `chromium.json` holds the bounding
-// boxes the fixture's `MEASURE` reads there. Then paragraphs that change, against ones built anew.
+// boxes the fixture's `MEASURE` reads there, and those of the lines of an element that is on several. Then paragraphs that change, against ones built anew.
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { launch } from "../src/index";
@@ -15,7 +15,7 @@ const app = await launch({
 afterAll(() => app.close());
 
 const T = 30_000;
-const expected: Record<string, Record<string, number[]>> = chromium;
+const expected: Record<string, Record<string, number[][]>> = chromium;
 const measure = async (): Promise<Boxes> => JSON.parse(String(await app.eval(MEASURE)));
 
 for (const until = Date.now() + 10_000; Date.now() < until; await Bun.sleep(50))
@@ -32,15 +32,68 @@ test(
     const wrong: string[] = [];
     for (const name of Object.keys(cases)) {
       for (const [key, want] of Object.entries(expected[name] ?? { missing: [] })) {
-        const box = got[name]?.[key]?.[0];
-        if (!box || want.some((v, i) => Math.abs(v - (box[i] ?? NaN)) > SNAP))
-          wrong.push(`${name} ${key}: ${JSON.stringify(want)} in Chromium, ${JSON.stringify(box)} here`);
+        const [box, ...lines] = got[name]?.[key] ?? [];
+        const boxes = box ? [box, ...(want.length > 1 ? lines : [])] : [];
+        const near = want.every((w, n) => w.every((v, i) => Math.abs(v - (boxes[n]?.[i] ?? NaN)) <= SNAP));
+        if (!near || boxes.length !== want.length || lines.length !== Math.max(want.length - 1, 1))
+          wrong.push(`${name} ${key}: ${JSON.stringify(want)} in Chromium, ${JSON.stringify([box, ...lines])} here`);
       }
     }
     expect(wrong).toEqual([]);
   },
   T,
 );
+
+describe("the lines of nested boxes", () => {
+  // "one two three four five" over "six seven eight": the `<b>` is "three four five six".
+  const NAME = "wraps-nested";
+  const at = async (x: number, y: number): Promise<[number, number]> => {
+    const [left = NaN, top = NaN] = JSON.parse(
+      String(
+        await app.eval(
+          `(() => { const r = document.getElementById("${NAME}").getBoundingClientRect(); return JSON.stringify([r.left, r.top]); })()`,
+        ),
+      ),
+    ) as number[];
+    return [left + x, top + y];
+  };
+
+  test(
+    "a point is in the element whose line it is on",
+    async () => {
+      const tag = async (x: number, y: number) => {
+        const [left, top] = await at(x, y);
+        return app.eval(`document.elementFromPoint(${left}, ${top})?.tagName`);
+      };
+      expect([await tag(60, 10), await tag(185, 10), await tag(15, 30)]).toEqual(["I", "U", "B"]);
+      expect([await tag(65, 30), await tag(125, 30)]).toEqual(["I", "P"]);
+    },
+    T,
+  );
+
+  async function drag(from: [number, number], to: [number, number]): Promise<string> {
+    const [a, b] = [await at(...from), await at(...to)];
+    const mouse = (kind: string, [x, y]: [number, number], extra = {}) => app.send("mouse", { x, y, kind, ...extra });
+    await mouse("down", a);
+    for (const t of [0.3, 0.6, 1]) {
+      await mouse("move", [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], { held: true });
+      await Bun.sleep(30);
+    }
+    await mouse("up", b);
+    await Bun.sleep(120);
+    return String(await app.eval("String(getSelection())"));
+  }
+
+  test(
+    "a drag selects from the text under it to the text under it",
+    async () => {
+      expect(await drag([41, 10], [88, 30])).toBe("two three four five six seven");
+      expect(await drag([41, 30], [88, 30])).toBe("seven");
+      expect(await drag([88, 38], [121, 2])).toBe("e four five six seven");
+    },
+    T,
+  );
+});
 
 describe("a paragraph that changes", () => {
   /** The boxes in the case after `change`, and those of the same content in new elements. */
