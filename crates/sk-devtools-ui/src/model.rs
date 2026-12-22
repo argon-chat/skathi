@@ -127,6 +127,7 @@ impl Inspector {
         state["scroll"] = self.scrolls.state();
         state["selection"] = self.selected_text().into();
         state["console"] = self.logs_state();
+        state["traffic"] = self.traffic_state();
         state
     }
     pub fn switch(&mut self, id: u64) {
@@ -269,6 +270,7 @@ impl Inspector {
                 let kept = std::mem::take(&mut self.model);
                 self.connect_logs(kept);
                 self.tools = Tools::default();
+                self.traffic.disconnected();
                 self.source.clear();
                 self.load_panel();
                 self.expanded.clear();
@@ -331,6 +333,7 @@ impl Inspector {
                     self.ingest(&stream, data)
                 }
                 if stream == "perf" {
+                    self.poll_frames();
                     if let Some(start) = self.tools.lease
                         && start.elapsed().as_secs() >= 4
                     {
@@ -353,6 +356,12 @@ impl Inspector {
                 if cmd == "stack" {
                     if let Ok(data) = result {
                         self.stack_reply(&request, data);
+                        cx.notify()
+                    }
+                    return;
+                }
+                if cmd == "net_frames" {
+                    if self.frames_reply(&request, result) {
                         cx.notify()
                     }
                     return;

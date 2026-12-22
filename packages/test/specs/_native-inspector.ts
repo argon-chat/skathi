@@ -58,6 +58,14 @@ export interface InspectorState {
     /** By seq, for lines with a group, a stack or a table. */
     lines: Record<string, { open?: boolean; stack?: InspectorFrame[]; caller?: InspectorFrame[]; rows?: string[] }>;
   };
+  traffic: {
+    archive: { name: string; requests: number } | null;
+    blocking: boolean;
+    notice: string | null;
+    conditions: { preset: string; latency: number; blocked: string[] } | null;
+    frame: number | null;
+    frames: { n: number; sent: boolean; size: number; text: string }[];
+  };
   popovers: string[];
   items: string[];
   search: boolean;

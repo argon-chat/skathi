@@ -148,6 +148,76 @@ pub struct Socket {
     pub meta: Fields,
 }
 
+/// One message of a WebSocket.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Frame {
+    /// Counts the connection's messages from 1.
+    pub n: u64,
+    pub sent: bool,
+    pub at: f64,
+    /// Bytes, however much of them `body` holds.
+    pub size: f64,
+    pub text: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Body>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Frames {
+    pub frames: Vec<Frame>,
+    pub next: u64,
+    /// The oldest messages, no longer kept.
+    pub dropped: u64,
+}
+
+/// The network the app is given while a devtools connection holds it. Rates are in kbit/s.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conditions {
+    /// `none`, `offline`, the id of one of [`PRESETS`] or `custom`.
+    pub preset: String,
+    pub offline: bool,
+    /// Milliseconds before each request.
+    pub latency: f64,
+    pub download: Option<f64>,
+    pub upload: Option<f64>,
+    pub blocked: Vec<String>,
+}
+
+pub struct Preset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub latency: f64,
+    pub download: f64,
+    pub upload: f64,
+}
+
+pub const PRESETS: [Preset; 2] = [
+    Preset {
+        id: "slow-3g",
+        label: "Slow 3G",
+        latency: 2000.,
+        download: 400.,
+        upload: 400.,
+    },
+    Preset {
+        id: "fast-3g",
+        label: "Fast 3G",
+        latency: 562.5,
+        download: 1440.,
+        upload: 675.,
+    },
+];
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Har {
+    pub path: String,
+    pub entries: usize,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {

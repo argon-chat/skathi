@@ -237,6 +237,36 @@ impl Inspector {
                         };
                         self.act(Action::Log(op), w, cx)
                     }
+                    "har" => {
+                        let path = || {
+                            let path = req["path"].as_str().ok_or("Pass a path")?;
+                            Ok::<_, String>(PathBuf::from(path))
+                        };
+                        let op = match req["op"].as_str().unwrap_or_default() {
+                            "export" => NetOp::Save {
+                                path: path()?,
+                                sensitive: req["sensitive"] == true,
+                            },
+                            "import" => NetOp::Load(path()?),
+                            "close" => NetOp::Live,
+                            op => return Err(format!("Unknown har op {op}")),
+                        };
+                        self.act(Action::Net(op), w, cx)
+                    }
+                    "block" => self.act(
+                        Action::Net(if req["on"] == false {
+                            NetOp::Unblock(text(&req["pattern"]))
+                        } else {
+                            NetOp::Block(text(&req["pattern"]))
+                        }),
+                        w,
+                        cx,
+                    ),
+                    "message" => self.act(
+                        Action::Net(NetOp::Frame(req["n"].as_u64().ok_or("Pass a number")?)),
+                        w,
+                        cx,
+                    ),
                     "object" => self.act(Action::Object(text(&req["path"])), w, cx),
                     "tool" => {
                         let command = &req["request"];

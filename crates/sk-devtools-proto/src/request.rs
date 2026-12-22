@@ -439,6 +439,23 @@ commands! {
     NetCache("net_cache" | "net-cache", Read, true) -> network::CacheReply {
         op: String => "op", "\"stats\" (default) or \"clear\"", false;
     }
+    NetFrames("net_frames" | "net-frames", Listener, true) -> network::Frames {
+        seq: f64 => "seq", "the `seq` of any of the socket's rows, from sk_net", true;
+        since: f64 => "since", "first message number to return (the `next` from the last call)", false;
+    }
+    NetConditions("net_conditions" | "net-conditions", Listener, true) -> network::Conditions {
+        preset: String => "preset", "none, offline, slow-3g or fast-3g; replaces the four below, keeps the blocked URLs", false;
+        offline: bool => "offline", "every request and connection fails and navigator.onLine is false", false;
+        latency: f64 => "latency", "ms before each request", false;
+        download: f64 => "download", "kbit/s for everything the app receives, 0 for no limit", false;
+        upload: f64 => "upload", "kbit/s for everything the app sends, 0 for no limit", false;
+        block: String => "block", "URL patterns to fail, separated by spaces; `*` is any text and a pattern matches anywhere in the URL; empty blocks nothing", false;
+        reset: bool => "reset", "undo all of it", false;
+    }
+    NetHar("net_har" | "net-har", Listener, true) -> network::Har {
+        path: String => "path", "absolute path of the .har file to write", true;
+        sensitive: bool => "sensitive", "include the values of cookies and of headers and URL parameters that carry credentials", false;
+    }
     Storage("storage", Read, true) -> reply::Storage {
         area: String => "area", "\"local\" (default) or \"session\"", false;
         op: String => "op", "\"list\" (default), \"set\", \"remove\" or \"clear\"", false;

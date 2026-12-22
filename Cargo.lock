@@ -6984,6 +6984,7 @@ dependencies = [
 name = "sk-devtools-proto"
 version = "0.14.2"
 dependencies = [
+ "jiff",
  "serde",
  "serde_json",
 ]

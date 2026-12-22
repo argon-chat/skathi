@@ -181,6 +181,7 @@ pub(super) fn serve(socket: TcpStream) {
         drop_sub(id);
     }
     drop(connection);
+    super::conditions::release();
     super::signal_reads();
     output.queue.lock().unwrap().eof = true;
     output.changed.notify_all();

@@ -134,16 +134,19 @@ pub fn sorted(table: &Table, sort: Option<(usize, bool)>) -> Vec<&TableRow> {
 }
 
 fn stamp(line: &LogEntry) -> String {
-    match line
-        .time
-        .and_then(|ms| Timestamp::from_millisecond(ms as i64).ok())
-    {
-        Some(t) => t
-            .to_zoned(TimeZone::system())
+    line.time
+        .and_then(clock)
+        .unwrap_or_else(|| format!("+{:.3} s", line.at as f64 / 1000.))
+}
+
+/// The local time of day, to the millisecond.
+pub fn clock(ms: f64) -> Option<String> {
+    let t = Timestamp::from_millisecond(ms as i64).ok()?;
+    Some(
+        t.to_zoned(TimeZone::system())
             .strftime("%H:%M:%S%.3f")
             .to_string(),
-        None => format!("+{:.3} s", line.at as f64 / 1000.),
-    }
+    )
 }
 
 impl Inspector {

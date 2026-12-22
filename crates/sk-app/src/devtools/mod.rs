@@ -4,6 +4,7 @@ mod allocations;
 mod components;
 mod connection;
 pub(crate) use connection::broadcast_frame;
+mod conditions;
 mod console;
 mod diff;
 mod edit;
@@ -507,6 +508,19 @@ fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: 
     let text = match parsed.as_ref().map(|r| &r.command) {
         Ok(Command::IndexedDb(args)) => indexeddb::command(args).map_or_else(err, ok),
         Ok(Command::Stack(args)) => stack::command(args).map_or_else(err, ok),
+        Ok(Command::NetConditions(args)) => {
+            conditions::command(args, &connection).map_or_else(err, ok)
+        }
+        Ok(Command::NetFrames(args)) => match args.seq {
+            Some(seq) => {
+                net::frames(seq as u64, args.since.unwrap_or(0.) as u64).map_or_else(err, ok)
+            }
+            None => err("net_frames needs a `seq` — a row's `seq` from `net`"),
+        },
+        Ok(Command::NetHar(args)) => match args.path.as_deref() {
+            Some(path) => net::write_har(path, args.sensitive == Some(true)).map_or_else(err, ok),
+            None => err("net_har needs a `path` for the file"),
+        },
         Ok(Command::Allocations(args)) => {
             let result = allocations::command_authenticated(args, generation);
             if result.is_ok() && args.op.as_deref() == Some("start") {
@@ -1300,6 +1314,9 @@ fn run(
         | Command::IndexedDb(_)
         | Command::Allocations(_)
         | Command::Stack(_)
+        | Command::NetConditions(_)
+        | Command::NetFrames(_)
+        | Command::NetHar(_)
         | Command::CaptureHeartbeat(_) => unreachable!(),
     };
     Outcome::Done(text)

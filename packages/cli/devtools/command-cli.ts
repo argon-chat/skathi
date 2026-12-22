@@ -654,6 +654,53 @@ export const cli = {
     usage: ["  net_cache [stats|clear]            the disk HTTP cache: counters, or empty it"],
     cli: (rest, flags) => compact({ op: rest[0] ?? (flags.op as string | undefined) }),
   },
+  net_frames: {
+    description:
+      "The messages of ONE WebSocket, asked for by the `seq` of any of its sk_net rows: number `n`, direction " +
+      "(`sent`), time, size in bytes and the first 16 KB as `body` (utf8 text, or base64 for binary). The newest " +
+      "500 per socket are kept, up to 1 MB; `dropped` counts the older ones. Page with `since`, starting from `next`.",
+    usage: ["  net_frames <seq> [--since N]        the messages of a WebSocket (`seq` from `net`)"],
+    cli: (rest, flags) => {
+      const seq = num(rest[0]) ?? num(flags.seq);
+      if (seq === undefined) die("net_frames needs the seq of a WebSocket row (from `net`): ctl net_frames 12");
+      return compact({ seq, since: num(flags.since) });
+    },
+  },
+  net_conditions: {
+    description:
+      "While this connection lasts: a slower or missing network and blocked URLs, for the app's fetch, " +
+      "XMLHttpRequest, EventSource, WebSocket and image loads. Bandwidth is shared by all of it. A blocked " +
+      "request fails without a connection. All of it is undone when the connection closes, or with --reset. " +
+      "Without arguments it reports what is set.",
+    usage: [
+      "  net_conditions [none|offline|slow-3g|fast-3g]   while this connection lasts",
+      "  net_conditions --latency 300 --download 2000 --upload 500   ms and kbit/s",
+      '  net_conditions --block "*/ads/* tracker.example"            fail these URLs',
+      "  net_conditions --reset",
+    ],
+    cli: (rest, flags) =>
+      compact({
+        preset: rest[0] ?? stringFlag(flags.preset),
+        offline: flags.offline === true ? true : undefined,
+        latency: num(flags.latency),
+        download: num(flags.download),
+        upload: num(flags.upload),
+        block: stringFlag(flags.block),
+        reset: flags.reset === true ? true : undefined,
+      }),
+  },
+  net_har: {
+    description:
+      "Write the recorded requests, with bodies, timing and WebSocket messages, to an HTTP Archive (.har) that " +
+      "browsers and other tools open. The values of cookies and of headers and URL parameters that carry " +
+      "credentials are left out unless `sensitive` is set; bodies and messages are written as they are.",
+    usage: ["  net_har <file.har> [--sensitive]    save the requests as an HTTP Archive"],
+    cli: (rest, flags) => {
+      const path = rest[0] ?? stringFlag(flags.path);
+      if (!path) die("net_har needs a file to write: ctl net_har requests.har");
+      return compact({ path: resolve(path), sensitive: flags.sensitive === true ? true : undefined });
+    },
+  },
   storage: {
     description:
       "localStorage / sessionStorage, read and written through the APP's own JS rather than the " +

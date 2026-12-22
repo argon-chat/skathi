@@ -98,8 +98,13 @@ impl Inspector {
     }
     /// Keeps the console at its end if it is there now, whatever is about to change its height.
     pub fn stick_logs(&self) {
-        let handle = self.scrolls.get(LOGS);
-        if at_bottom(&handle) {
+        self.scrolls.get(LOGS);
+        self.stick(LOGS)
+    }
+    pub fn stick(&self, area: &str) {
+        if let Some(handle) = self.scrolls.find(area)
+            && at_bottom(&handle)
+        {
             handle.scroll_to_bottom()
         }
     }

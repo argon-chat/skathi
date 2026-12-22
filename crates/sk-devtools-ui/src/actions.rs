@@ -47,6 +47,7 @@ pub enum Action {
     Comp(crate::components::CompOp),
     Issue(crate::issues::IssueOp),
     Log(LogOp),
+    Net(NetOp),
     Editing(crate::editing::EditOp),
     CopyPath,
     ScrollIntoView,
@@ -308,14 +309,21 @@ impl Inspector {
                 if let Some((_, req)) = self.tools.prompt.clone()
                     && matches!(
                         req["cmd"].as_str(),
-                        Some("dom-edit" | "components" | "emulate" | "editor")
+                        Some(
+                            "dom-edit"
+                                | "components"
+                                | "emulate"
+                                | "editor"
+                                | "net-custom"
+                                | "net-block"
+                        )
                     )
                 {
                     self.tools.prompt = None;
                     self.menu = None;
                     self.focus.focus(w, cx);
                     let text = self.field.read(cx).text().to_string();
-                    self.submit_special(req, text, cx);
+                    self.submit_special(req, text, w, cx);
                 } else if let Some((_, mut req)) = self.tools.prompt.take() {
                     let key = if req["cmd"] == "dialog" {
                         "paths"
@@ -347,7 +355,8 @@ impl Inspector {
             Action::Sort(i) => self.tools.net.sort(i),
             Action::NetTab(i) => {
                 self.tools.tab = i;
-                self.tools.format = 0
+                self.tools.format = 0;
+                self.poll_frames()
             }
             Action::Format(i) => self.tools.format = i,
             Action::CopyCurl => cx.write_to_clipboard(ClipboardItem::new_string(network::curl(
@@ -522,6 +531,7 @@ impl Inspector {
             Action::Comp(op) => self.comp_op(op),
             Action::Issue(op) => self.issue_op(op, cx),
             Action::Log(op) => self.log_op(op, cx),
+            Action::Net(op) => self.net_op(op, w, cx),
             Action::Editing(op) => self.edit_op(op, w, cx),
             Action::CopyPath => {
                 let text = self
@@ -539,8 +549,9 @@ impl Inspector {
         }
         cx.notify();
     }
-    fn submit_special(&mut self, req: Value, text: String, cx: &mut Context<Self>) {
+    fn submit_special(&mut self, req: Value, text: String, w: &mut Window, cx: &mut Context<Self>) {
         match req["cmd"].as_str() {
+            Some(cmd @ ("net-custom" | "net-block")) => self.net_prompt(cmd, text, w, cx),
             Some("editor") => self.log_op(LogOp::Editor(text.trim().to_owned()), cx),
             Some("components") => self.comp_op(crate::components::CompOp::Edit {
                 section: crate::tools::text(&req["section"]),

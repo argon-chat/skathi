@@ -1,4 +1,5 @@
 use super::*;
+use crate::traffic::FRAMES;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sk_devtools_client as client;
 use sk_devtools_proto::network::Row;
@@ -31,7 +32,7 @@ pub(super) fn curl(detail: &Value) -> String {
 }
 impl Inspector {
     pub fn network_rows(&self) -> Vec<&Row> {
-        self.tools.net.rows(&self.model, &self.source)
+        self.tools.net.rows(self.net_model(), &self.source)
     }
     pub fn network(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
@@ -64,17 +65,23 @@ impl Inspector {
                     cx,
                 ))
             })
+            .when(!self.archived(), |b| {
+                b.child(self.divider()).child(self.conditions_bar(cx))
+            })
             .child(div().flex_1())
-            .child(self.tip(
-                self.icon_button(
-                    Icon::Refresh,
+            .child(self.dropdown("HAR", Action::Net(NetOp::Archives), cx))
+            .when(!self.archived(), |b| {
+                b.child(self.tip(
+                    self.icon_button(
+                        Icon::Refresh,
+                        "Refresh cache figures",
+                        request("net_cache", "stats"),
+                        cx,
+                    ),
                     "Refresh cache figures",
-                    request("net_cache", "stats"),
-                    cx,
-                ),
-                "Refresh cache figures",
-            ));
-        if !cache.is_null() {
+                ))
+            });
+        if !cache.is_null() && !self.archived() {
             toolbar = toolbar.child(self.tip(
                 self.icon_button(
                     Icon::Trash,
@@ -176,7 +183,7 @@ impl Inspector {
         for r in &rows {
             let seq = r.seq as u64;
             let selected = self.tools.detail == Some(seq);
-            let url = r.url.clone();
+            let menu = self.request_menu(&r.url);
             let failed = r.error.is_some() || r.status.is_some_and(|s| s >= 400.);
             let mut line = row()
                 .w(px(width))
@@ -196,8 +203,7 @@ impl Inspector {
                     MouseButton::Right,
                     cx.listener(move |v, e: &MouseDownEvent, w, cx| {
                         v.mouse = (f32::from(e.position.x), f32::from(e.position.y));
-                        let copy = Action::CopyText(url.clone());
-                        v.act(Action::RowMenu(vec![("Copy URL".into(), copy)]), w, cx)
+                        v.act(Action::RowMenu(menu.clone()), w, cx)
                     }),
                 );
             for v in ticks.iter().skip(1) {
@@ -333,16 +339,16 @@ impl Inspector {
                 );
             table = table.child(line)
         }
-        let mut panel = fill().child(toolbar);
+        let mut panel = fill().child(toolbar).children(self.traffic_bars(cx));
         if rows.is_empty() {
             panel = panel.child(self.empty(
                 Icon::Globe,
-                if self.model.requests.is_empty() {
+                if self.net_model().requests.is_empty() {
                     "No requests yet"
                 } else {
                     "No requests match"
                 },
-                if self.model.requests.is_empty() {
+                if self.net_model().requests.is_empty() {
                     "Requests the app makes appear here as they start."
                 } else {
                     "Change the type filter, the source or the URL filter."
@@ -354,7 +360,9 @@ impl Inspector {
         if self.tools.detail.is_some() {
             panel = panel.child(self.network_detail(cx))
         }
-        let summary: String = if cache.is_null() {
+        let summary: String = if self.archived() {
+            String::new()
+        } else if cache.is_null() {
             "No disk cache".into()
         } else {
             format!(
@@ -452,7 +460,8 @@ impl Inspector {
         let t = self.theme;
         let d = self.tools.get("net_detail");
         let mut tabs = row().h_full();
-        for (i, label) in NET_TABS.iter().enumerate() {
+        let shown = self.net_tabs();
+        for (i, label) in shown.iter().map(|i| (*i, NET_TABS[*i])) {
             let selected = i == self.tools.tab;
             tabs = tabs.child(
                 self.clickable(
@@ -460,7 +469,7 @@ impl Inspector {
                     Action::NetTab(i),
                     cx,
                 )
-                .aria_label(*label)
+                .aria_label(label)
                 .role(Role::Tab)
                 .aria_selected(selected)
                 .relative()
@@ -468,7 +477,7 @@ impl Inspector {
                 .px_3()
                 .rounded(px(0.))
                 .text_color(if selected { t.text } else { t.muted })
-                .child(*label)
+                .child(label)
                 .child(
                     div()
                         .absolute()
@@ -490,7 +499,7 @@ impl Inspector {
             .border_color(t.border)
             .child(tabs)
             .child(div().flex_1())
-            .when(!d.is_null(), |r| {
+            .when(!d.is_null() && !shown.contains(&FRAMES), |r| {
                 r.child(self.labeled(Icon::Copy, "Copy as cURL", Action::CopyCurl, cx))
             })
             .child(self.tip(
@@ -531,13 +540,15 @@ impl Inspector {
                                     .map_or_else(|| text(&entry["error"]), |s| format!("{s:.0}")),
                             ),
                         )
-                        .child(self.pair("Type", text(&entry["kind"])))
-                        .child(
+                        .child(self.pair("Type", text(&entry["kind"])));
+                    body = if entry["kind"] == "ws" {
+                        body.child(self.socket_summary(&d["ws"]))
+                    } else {
+                        body.child(
                             self.header_list("Response headers", array(&d["response"]["headers"])),
                         )
-                        .child(
-                            self.header_list("Request headers", array(&d["request"]["headers"])),
-                        );
+                        .child(self.header_list("Request headers", array(&d["request"]["headers"])))
+                    };
                 }
                 1 => {
                     for (group, title) in [("timing", "Timing"), ("transport", "Transport")] {
@@ -593,27 +604,33 @@ impl Inspector {
                         }
                     }
                 }
+                FRAMES => {}
                 tab => {
                     body = body.child(self.body(
                         &d[if tab == 2 { "request" } else { "response" }]["body"],
+                        format!("{:?}/{tab}", self.tools.detail),
                         cx,
                     ))
                 }
             }
         }
-        column()
+        let pane = column()
             .h(relative(0.5))
             .flex_shrink_0()
             .border_t_1()
             .border_color(t.strong)
-            .child(bar)
-            .child(self.scroll_item(
-                format!("net-detail-{}", NET_TABS[self.tools.tab]),
-                &format!("{:?}", self.tools.detail),
-                body,
-            ))
+            .child(bar);
+        if self.tools.tab == FRAMES && !d.is_null() {
+            return pane.child(self.frames_pane(cx));
+        }
+        pane.child(self.scroll_item(
+            format!("net-detail-{}", NET_TABS[self.tools.tab]),
+            &format!("{:?}", self.tools.detail),
+            body,
+        ))
     }
-    fn body(&self, body: &Value, cx: &Context<Self>) -> Div {
+    /// `id` names the body, for what is unfolded in it.
+    pub fn body(&self, body: &Value, id: String, cx: &Context<Self>) -> Div {
         let Some(data) = body["data"].as_str() else {
             return self.empty(
                 Icon::Inbox,
@@ -647,12 +664,7 @@ impl Inspector {
             .child(bar.font_family(self.theme.ui));
         if self.tools.format == 0 {
             if let Ok(value) = serde_json::from_slice::<Value>(&raw) {
-                return out.child(self.object(
-                    format!("net/{:?}/{}", self.tools.detail, self.tools.tab),
-                    "",
-                    &value,
-                    cx,
-                ));
+                return out.child(self.object(format!("net/{id}"), "", &value, cx));
             }
             let format = match image::guess_format(&raw) {
                 Ok(image::ImageFormat::Png) => Some(gpui::ImageFormat::Png),

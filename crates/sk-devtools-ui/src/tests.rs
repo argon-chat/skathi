@@ -535,6 +535,59 @@ fn select_all_and_copy_follow_the_last_click() {
 }
 
 #[test]
+fn messages_arrive_in_parts_and_an_archive_stands_in_for_the_app() {
+    shell(|ui| {
+        ui.update(|v, _, _| v.target.features = vec!["net-frames".into()]);
+        ui.act(Action::Panel(2));
+        ui.push(json!({"event":"net","entries":[
+            {"seq":1,"kind":"ws","url":"ws://host/live","at":1,"ms":2}]}));
+        ui.act(Action::Send(json!({"cmd":"net_detail","seq":1})));
+        ui.act(Action::NetTab(traffic::FRAMES));
+        let frame = |n: u64, sent: bool| {
+            let body =
+                json!({"encoding":"utf8","data":format!("m{n}"),"stored":2,"truncated":false});
+            json!({"n":n,"sent":sent,"at":n,"size":2,"text":true,"body":body})
+        };
+        let mut answer = |since: u64, frames: Vec<Value>, next: u64| {
+            let request = json!({"cmd":"net_frames","seq":1,"since":since});
+            let result = Ok(json!({"frames":frames,"next":next,"dropped":0}));
+            ui.update(|v, _, cx| {
+                v.event(Event::Reply { request, result }, cx);
+                v.traffic_state()["frames"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| tools::text(&f["text"]))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(answer(0, vec![frame(1, true)], 2), ["m1"]);
+        assert_eq!(answer(0, vec![frame(1, true)], 2), ["m1"], "a late answer");
+        assert_eq!(answer(2, vec![frame(2, false)], 3), ["m1", "m2"]);
+
+        let har = json!({"log":{"entries":[{
+            "startedDateTime":"2026-01-02T03:04:05Z","time":5,
+            "request":{"method":"GET","url":"https://a.test/i"},
+            "response":{"status":200,"content":{"mimeType":"text/plain","text":"hello"}},
+        }]}});
+        ui.update(|v, _, _| {
+            v.show_archive("a.har".into(), sk_devtools_proto::har::import(&har));
+            assert_eq!(v.tools.detail, None);
+            assert_eq!(v.network_rows()[0].url, "https://a.test/i");
+        });
+        ui.act(Action::Send(json!({"cmd":"net_detail","seq":1})));
+        ui.act(Action::NetTab(3));
+        ui.bounds("hello");
+        ui.act(Action::Net(NetOp::Live));
+        ui.update(|v, _, _| {
+            v.show_archive("b.har".into(), Err("bad".into()));
+            assert_eq!(v.network_rows()[0].url, "ws://host/live");
+            assert!(v.errors[2].is_some());
+        });
+    });
+}
+
+#[test]
 fn a_page_of_records_that_does_not_load_leaves_the_cursor() {
     shell(|ui| {
         let page = |after: Value| json!({"cmd":"indexeddb","op":"records","database":"a/b","store":"c","after":after});

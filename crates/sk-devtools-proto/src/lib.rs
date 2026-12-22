@@ -4,6 +4,7 @@ pub mod allocations;
 pub mod components;
 pub mod console;
 pub mod effects;
+pub mod har;
 pub mod indexeddb;
 pub mod issues;
 pub mod memory;
@@ -34,6 +35,9 @@ pub const FEATURES: &[&str] = &[
     "force-state",
     "emulate",
     "stack",
+    "net-conditions",
+    "net-frames",
+    "net-har",
 ];
 
 #[derive(Debug, Serialize, Deserialize)]
