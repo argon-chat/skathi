@@ -54,3 +54,11 @@
 #keyed:focus {
   left: 80px;
 }
+
+#swings {
+  left: anchor(--one left);
+}
+
+#swings:focus {
+  left: anchor(--two left);
+}

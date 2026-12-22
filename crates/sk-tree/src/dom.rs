@@ -287,6 +287,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "border-left-width",
     "direction",
     "interpolate-size",
+    "layout-transition",
     "dynamic-range-limit",
     "field-sizing",
     "text-box",
@@ -502,7 +503,9 @@ fn anchored_value(
         "justify-self" => return alignment_css(cs.extras.justify_self).map(str::to_owned),
         _ => {}
     }
-    cs.extras.anchor.as_ref()?;
+    if cs.extras.anchor.is_none() && !crate::anchor::was_placed(id) {
+        return None;
+    }
     let field = match name {
         "top" => Field::Top,
         "right" => Field::Right,
@@ -1145,6 +1148,17 @@ fn computed_with(
             }
         }
         .into(),
+        "layout-transition" => match cs.extras.layout_transition.flatten() {
+            None => "none".into(),
+            Some(s) => {
+                let mut out = format!("{} {}", secs(s.duration), easing(s.easing));
+                if !s.delay.is_zero() {
+                    out.push(' ');
+                    out.push_str(&signed_secs(s.delay));
+                }
+                out
+            }
+        },
         "dynamic-range-limit" => crate::inherit::dynamic_range_limit_in(t, id).to_css(),
         "touch-action" => crate::inherit::layout_value(t, id, false, |x| x.touch_action).to_css(),
         "field-sizing" => crate::inherit::layout_value(t, id, false, |x| x.field_sizing)

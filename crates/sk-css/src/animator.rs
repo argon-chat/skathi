@@ -12,6 +12,7 @@ use gpui::{
     Rems, StyleRefinement, TransformSpec,
 };
 
+pub use self::box_motion::BoxMotion;
 use self::parts::Parts;
 use self::spring::SpringRun;
 use crate::keyframes::{AnimationSpec, FillMode, Keyframes, Phase, PlayState};
@@ -1516,6 +1517,7 @@ pub struct Animator {
     device_scale: Option<f32>,
 }
 
+mod box_motion;
 mod custom;
 mod parts;
 mod script;
@@ -1670,7 +1672,7 @@ impl Animator {
             if properties.contains(&t.property)
                 || (t.property.is_inset()
                     && spec_for(&new.transitions, &t.property).is_some()
-                    && crate::anchor::places(new))
+                    && new.base.position == Some(gpui::Position::Absolute))
             {
                 return true;
             }
@@ -1720,6 +1722,12 @@ impl Animator {
         if !tracks.is_empty() {
             self.nodes.insert(node, tracks);
         }
+    }
+
+    pub fn transitions(&self, node: u32, property: &TransitionProperty) -> bool {
+        self.nodes
+            .get(&node)
+            .is_some_and(|tracks| tracks.iter().any(|t| t.property == *property))
     }
 
     /// Takes a length that read an anchor, before or now, from `from` px to `to` px through the

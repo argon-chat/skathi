@@ -163,8 +163,20 @@ pub(crate) fn record_bounds(
     matrix: gpui::TransformationMatrix,
     window: &Window,
 ) {
+    record_drawn(id, bounds, bounds, matrix, window)
+}
+
+/// [`record_bounds`] of a box that is drawn at another size than it is laid out at.
+fn record_drawn(
+    id: u32,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    drawn: gpui::Bounds<gpui::Pixels>,
+    matrix: gpui::TransformationMatrix,
+    window: &Window,
+) {
     let rect = rect_of(bounds);
-    let moved = (!matrix.is_unit()).then(|| rect_of(window.transformed_bounds(matrix, bounds)));
+    let moved = (!matrix.is_unit() || drawn != bounds)
+        .then(|| rect_of(window.transformed_bounds(matrix, drawn)));
     windows::here(window, |w| {
         w.bounds.insert(id, rect);
         match moved {
@@ -297,12 +309,13 @@ struct BoundsProbe {
     /// The root probe brackets the whole recursion in each of gpui's three element phases, so it is
     /// the one place that can time them ([`crate::perf::Phases`]).
     root: bool,
+    moves: Option<sk_css::LayoutTransition>,
     inner: AnyElement,
 }
 
 impl gpui::Element for BoundsProbe {
     type RequestLayoutState = gpui::LayoutId;
-    type PrepaintState = ();
+    type PrepaintState = Option<gpui::TransformationMatrix>;
 
     fn id(&self) -> Option<gpui::ElementId> {
         None
@@ -321,6 +334,9 @@ impl gpui::Element for BoundsProbe {
     ) -> (gpui::LayoutId, gpui::LayoutId) {
         if !self.root {
             let layout = self.inner.request_layout(window, cx);
+            if crate::layout_move::watching() {
+                crate::layout_move::note_layout(self.id, layout, window);
+            }
             return (layout, layout);
         }
         let _profile_window =
@@ -329,6 +345,9 @@ impl gpui::Element for BoundsProbe {
         let span = crate::perf::Span::start();
         let layout = self.inner.request_layout(window, cx);
         crate::perf::note_layout_req(span.ms());
+        if crate::layout_move::watching() {
+            crate::layout_move::note_layout(self.id, layout, window);
+        }
         (layout, layout)
     }
 
@@ -340,12 +359,20 @@ impl gpui::Element for BoundsProbe {
         layout: &mut gpui::LayoutId,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Option<gpui::TransformationMatrix> {
+        let moved = self
+            .moves
+            .as_ref()
+            .and_then(|spec| crate::layout_move::place(self.id, spec, bounds, window));
         // Recorded before the subtree prepaints (which may read it) as where the ancestors'
         // transforms put the box; its own transform is amended below once its element has
         // prepainted.
         let ancestors = window.element_transform();
-        record_bounds(self.id, bounds, ancestors, window);
+        let (ancestors, drawn) = match &moved {
+            Some(moved) => (ancestors.compose(moved.matrix), moved.bounds),
+            None => (ancestors, bounds),
+        };
+        record_drawn(self.id, bounds, drawn, ancestors, window);
         crate::anchor::note_clip(self.id, window);
         if let Some(size) = window.vn_unrounded_layout_size(*layout) {
             let size = (f32::from(size.width), f32::from(size.height));
@@ -375,13 +402,22 @@ impl gpui::Element for BoundsProbe {
             .root
             .then(|| sk_runtime::redjs::profiling::span("paint", "Prepaint native tree"));
         let span = self.root.then(crate::perf::Span::start);
-        let (_, own) = window.with_hitbox_tag(self.id, |window| self.inner.prepaint(window, cx));
+        let inner = &mut self.inner;
+        let (_, own) = window.with_hitbox_tag(self.id, |window| match &moved {
+            Some(moved) => window.with_element_transform(moved.matrix, |window| {
+                window.vn_with_drawn_size(*layout, moved.bounds.size, |window| {
+                    inner.prepaint(window, cx)
+                })
+            }),
+            None => inner.prepaint(window, cx),
+        });
         if let Some(span) = span {
             crate::perf::note_prepaint(span.ms());
         }
         if let Some(matrix) = own {
-            record_bounds(self.id, bounds, matrix, window);
+            record_drawn(self.id, bounds, drawn, matrix, window);
         }
+        moved.map(|moved| moved.matrix)
     }
 
     fn paint(
@@ -390,11 +426,16 @@ impl gpui::Element for BoundsProbe {
         _inspector_id: Option<&gpui::InspectorElementId>,
         _bounds: gpui::Bounds<gpui::Pixels>,
         _request_layout: &mut gpui::LayoutId,
-        _prepaint: &mut (),
+        moved: &mut Option<gpui::TransformationMatrix>,
         window: &mut Window,
         cx: &mut App,
     ) {
         let tag = window.set_hitbox_tag(self.id);
+        if let Some(matrix) = *moved {
+            window.with_element_transform(matrix, |window| self.inner.paint(window, cx));
+            window.set_hitbox_tag(tag);
+            return;
+        }
         if !self.root {
             let start = window.vn_paint_position();
             self.inner.paint(window, cx);
@@ -414,23 +455,31 @@ impl gpui::Element for BoundsProbe {
     }
 }
 
+/// What moves a box away from where layout has it, besides scrolling and transforms.
+struct Placing {
+    sticky: Option<crate::sticky::Spec>,
+    moves: Option<sk_css::LayoutTransition>,
+}
+
 /// The probe, shifted by `position: sticky` when the box has a [`crate::sticky::Spec`]: outside the
 /// probe, so rectangles and hit tests see where it is painted.
-fn placed(
+fn placed(id: u32, by: Placing, root: bool, inner: AnyElement) -> AnyElement {
+    crate::sticky::wrap(id, by.sticky, probe_at(id, root, by.moves, inner))
+}
+
+pub(crate) fn probe_at(
     id: u32,
-    sticky: Option<crate::sticky::Spec>,
     root: bool,
+    moves: Option<sk_css::LayoutTransition>,
     inner: AnyElement,
 ) -> AnyElement {
-    crate::sticky::wrap(id, sticky, probe_at(id, root, inner))
-}
-
-pub(crate) fn probe(id: u32, inner: AnyElement) -> AnyElement {
-    probe_at(id, false, inner)
-}
-
-fn probe_at(id: u32, root: bool, inner: AnyElement) -> AnyElement {
-    BoundsProbe { id, root, inner }.into_any_element()
+    BoundsProbe {
+        id,
+        root,
+        moves,
+        inner,
+    }
+    .into_any_element()
 }
 
 pub(crate) fn gc_node_state() {
@@ -449,6 +498,7 @@ pub(crate) fn gc_node_state() {
     crate::scroll::gc(&live);
     crate::sticky::gc(&live);
     crate::anchor::gc(&live);
+    crate::layout_move::gc(&live);
     img_src::gc(live);
     crate::lottie::gc(live);
     crate::video::gc(live);
@@ -1997,6 +2047,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
     reset_bounds(win);
     crate::sticky::begin_frame(win);
     crate::anchor::begin_frame(win);
+    crate::layout_move::begin_frame(window, now);
     crate::iframe::drawing(win);
     crate::layer::drawing(win);
     windows::of(win, |w| {
@@ -2209,7 +2260,7 @@ fn build_fullscreen<V: 'static>(
             None,
         ))
         .into_any_element();
-    probe_at(document_root, true, element)
+    probe_at(document_root, true, None, element)
 }
 
 fn build_detached_subtree<V: 'static>(
@@ -2258,6 +2309,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
     reset_bounds(win);
     crate::sticky::begin_frame(win);
     crate::anchor::begin_frame(win);
+    crate::layout_move::begin_frame(window, now);
     crate::iframe::drawing(win);
     crate::layer::drawing(win);
     crate::aria::reset_frame();
@@ -2459,7 +2511,7 @@ fn build_node<V: 'static>(
     let anchored = node
         .computed
         .as_ref()
-        .filter(|cs| cs.extras.anchor.is_some() && id != root)
+        .filter(|cs| id != root && (cs.extras.anchor.is_some() || crate::anchor::was_placed(id)))
         .and_then(|cs| {
             let of = crate::anchor::Positioned {
                 node: id,
@@ -2467,6 +2519,13 @@ fn build_node<V: 'static>(
             };
             crate::anchor::spec(t, of, &cs.base, &extras, win)
         });
+    let placing = Placing {
+        sticky,
+        moves: crate::layout_move::spec_of(&extras).filter(|_| {
+            let display = node.computed.as_ref().and_then(|cs| cs.base.display);
+            id != root && display != Some(gpui::Display::None)
+        }),
+    };
     let split = Cell::new(false);
     if node.kind == Kind::Element && synthetic_inline_item(t, node) {
         crate::vertical_align::note_line_item(t, id, node, window);
@@ -2513,7 +2572,7 @@ fn build_node<V: 'static>(
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_img(t, id, node, window, cx, now, control_area),
             ),
@@ -2525,7 +2584,7 @@ fn build_node<V: 'static>(
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_lottie(t, id, node, window, cx, now, control_area),
             ),
@@ -2537,7 +2596,7 @@ fn build_node<V: 'static>(
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_video(t, id, node, window, cx, now, control_area),
             ),
@@ -2549,7 +2608,7 @@ fn build_node<V: 'static>(
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_absent(t, id, node, window, cx, now, control_area),
             ),
@@ -2560,7 +2619,7 @@ fn build_node<V: 'static>(
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_iframe(t, id, node, window, cx, now, control_area),
             ),
@@ -2572,7 +2631,7 @@ fn build_node<V: 'static>(
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 sticker::build(t, id, node, window, cx, now, control_area),
             ),
@@ -2583,7 +2642,7 @@ fn build_node<V: 'static>(
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_layer(t, id, node, window, cx, now, control_area),
             ),
@@ -2594,7 +2653,7 @@ fn build_node<V: 'static>(
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_surface(t, id, node, window, cx, now, control_area),
             ),
@@ -2605,7 +2664,7 @@ fn build_node<V: 'static>(
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 canvas::build(t, id, node, window, cx, now, control_area),
             ),
@@ -2618,7 +2677,7 @@ fn build_node<V: 'static>(
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_svg(t, id, node, window, cx, now, control_area),
             ),
@@ -2630,7 +2689,7 @@ fn build_node<V: 'static>(
             id == root,
             &stacking,
             &extras,
-            placed(id, sticky, id == root, {
+            placed(id, placing, id == root, {
                 let mut d = with_control_area(div().id(id as usize), id, control_area, win);
                 if let Some(cs) = &node.computed {
                     d = apply_computed_style(d, cs, id, now);
@@ -4457,13 +4516,12 @@ pub(crate) fn animated_style(
     id: u32,
 ) -> Option<gpui::StyleRefinement> {
     use gpui::Refineable as _;
+    let overlay = tree::animation_overlay(id, &cs.base, crate::containers::layout_time())?;
     let mut style = (*cs.base).clone();
-    style.refine(&tree::animation_overlay(
-        id,
-        &cs.base,
-        crate::containers::layout_time(),
-    )?);
+    style.refine(&overlay);
     refine_held(&mut style, cs, id, |rung| tree::painted_rung(cs, rung));
+    // `painted_rung` leaves the insets in.
+    style.inset.refine(&overlay.inset);
     Some(style)
 }
 
