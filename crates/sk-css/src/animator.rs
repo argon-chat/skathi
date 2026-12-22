@@ -12,6 +12,7 @@ use gpui::{
     Rems, StyleRefinement, TransformSpec,
 };
 
+pub use self::box_motion::BoxMotion;
 use self::parts::Parts;
 use self::spring::SpringRun;
 use crate::keyframes::{AnimationSpec, FillMode, Keyframes, Phase, PlayState};
@@ -1493,6 +1494,7 @@ pub struct Animator {
     device_scale: Option<f32>,
 }
 
+mod box_motion;
 mod custom;
 mod parts;
 mod script;

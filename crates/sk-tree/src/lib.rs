@@ -39,6 +39,7 @@ pub use keyboard::observe_layout;
 mod details;
 mod effect_press;
 pub mod layer;
+mod layout_move;
 mod live;
 mod live_state;
 pub mod log;
@@ -734,6 +735,10 @@ pub fn set_sync_layout(f: fn()) {
     SYNC_LAYOUT.with(|c| c.set(Some(f)));
 }
 
+pub(crate) fn in_sync_layout() -> bool {
+    IN_SYNC_LAYOUT.with(|c| c.get())
+}
+
 /// Folds pending changes and draws one frame so a layout read answers from real rectangles.
 /// Re-entrant calls are dropped; a no-op with no hook installed.
 pub fn sync_layout() {
@@ -834,6 +839,7 @@ pub fn flush_changes_kind() -> Flush {
     } else if layout_owed() {
         Flush::Changed
     } else {
+        layout_move::presented();
         Flush::DrawnBySync
     }
 }
@@ -923,6 +929,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     render::apply_pending_focus(window, cx);
     render::ensure_root_focus(window, cx);
     context_menu::refresh_layout(cx);
+    layout_move::after_presented();
     let settled = tree::advance_animations();
     // `|` not `||`: every part must run each tick.
     let anim = render::dispatch_anim_events(window, cx) | settled;

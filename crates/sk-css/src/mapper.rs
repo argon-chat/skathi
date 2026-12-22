@@ -253,6 +253,8 @@ pub struct Extras {
     /// `interpolate-size` as declared (`Some(true)` is `allow-keywords`); it inherits, so the
     /// renderer reads it through the ancestors.
     pub interpolate_size: Option<bool>,
+    /// `layout-transition`; `Some(None)` is `none`.
+    pub layout_transition: Option<Option<crate::LayoutTransition>>,
     /// `dynamic-range-limit` as declared; it inherits, so the renderer reads it through the
     /// ancestors.
     pub dynamic_range_limit: Option<crate::DynamicRangeLimit>,
@@ -831,6 +833,9 @@ impl Extras {
         }
         if other.interpolate_size.is_some() {
             self.interpolate_size = other.interpolate_size;
+        }
+        if other.layout_transition.is_some() {
+            self.layout_transition = other.layout_transition;
         }
         if other.dynamic_range_limit.is_some() {
             self.dynamic_range_limit = other.dynamic_range_limit;
@@ -8112,6 +8117,30 @@ fn apply_with_interpolation(
                 ) =>
             {
                 crate::snap::apply_keywords(name.0.as_ref(), &c.value, &mut x.snap, diagnostics);
+            }
+            lightningcss::properties::custom::CustomPropertyName::Unknown(name)
+                if name.0.as_ref() == "layout-transition" =>
+            {
+                let value = value_text(p).unwrap_or_default();
+                let keyword = value.trim().to_ascii_lowercase();
+                if matches!(
+                    keyword.as_str(),
+                    "initial" | "unset" | "revert" | "revert-layer"
+                ) {
+                    x.layout_transition = Some(None);
+                } else {
+                    match crate::transition::parse_layout_transition(&value, diagnostics) {
+                        Some(parsed) => x.layout_transition = Some(parsed),
+                        None => {
+                            crate::spring::explain(p, diagnostics);
+                            unsupported(
+                                diagnostics,
+                                "layout-transition (`none`, or a time, then a timing function and a \
+                                 delay if needed)",
+                            );
+                        }
+                    }
+                }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if matches!(name.0.as_ref(), "interpolate-size" | "dynamic-range-limit") =>
