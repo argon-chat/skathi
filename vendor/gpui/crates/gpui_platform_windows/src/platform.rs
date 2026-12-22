@@ -88,12 +88,14 @@ pub struct WindowsPlatform {
 }
 
 pub(crate) struct WindowsPlatformInner {
-    state: WindowsPlatformState,
+    pub(crate) state: WindowsPlatformState,
     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     // The below members will never change throughout the entire lifecycle of the app.
-    validation_number: usize,
+    pub(crate) validation_number: usize,
     main_receiver: PriorityQueueReceiver<RunnableVariant>,
-    dispatcher: Arc<WindowsDispatcher>,
+    pub(crate) dispatcher: Arc<WindowsDispatcher>,
+    /// The wake-up of the task queue came during a debugger's pause.
+    wake_held: Cell<bool>,
 }
 
 pub(crate) struct WindowsPlatformState {
@@ -700,6 +702,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
+        crate::pause::register(&self.inner);
         if !self.headless {
             self.connect_initially();
         }
@@ -724,6 +727,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn quit(&self) {
+        gpui::pause::request_end(gpui::pause::PauseEnd::Quit);
         self.foreground_executor()
             .spawn(async { unsafe { PostQuitMessage(0) } })
             .detach();
@@ -1294,6 +1298,7 @@ impl WindowsPlatformInner {
                 .main_receiver
                 .take()
                 .context("missing main receiver")?,
+            wake_held: Cell::new(false),
         }))
     }
 
@@ -1340,6 +1345,7 @@ impl WindowsPlatformInner {
             | WM_GPUI_DOCK_MENU_ACTION
             | WM_GPUI_KEYBOARD_LAYOUT_CHANGED
             | WM_GPUI_DISPLAYS_CHANGED
+            | WM_GPUI_PAUSE_WAKE
             | WM_GPUI_GPU_DEVICE_LOST
             | WM_GPUI_GPU_DEVICE_REMOVED
             | WM_GPUI_GPU_DEVICE_FAILED => self.handle_gpui_events(msg, wparam, lparam),
@@ -1370,6 +1376,10 @@ impl WindowsPlatformInner {
             WM_GPUI_DOCK_MENU_ACTION => self.handle_dock_action_event(lparam.0 as _),
             WM_GPUI_KEYBOARD_LAYOUT_CHANGED => self.handle_keyboard_layout_change(),
             WM_GPUI_DISPLAYS_CHANGED => self.handle_displays_changed(),
+            WM_GPUI_PAUSE_WAKE => {
+                crate::pause::answer_commands();
+                Some(0)
+            }
 
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             WM_GPUI_GPU_DEVICE_REMOVED => self.handle_device_removed(lparam),
@@ -1425,8 +1435,39 @@ impl WindowsPlatformInner {
         }
     }
 
+    pub(crate) fn windows(&self) -> Vec<Rc<WindowsWindowInner>> {
+        let Some(windows) = self.raw_window_handles.upgrade() else {
+            return Vec::new();
+        };
+        windows
+            .read()
+            .iter()
+            .filter_map(|window| window_from_hwnd(window.as_raw()))
+            .collect()
+    }
+
+    fn post_wake(&self) {
+        let window = self.dispatcher.platform_window_handle.as_raw();
+        let message = WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD;
+        let number = WPARAM(self.validation_number);
+        if unsafe { PostMessageW(Some(window), message, number, LPARAM(0)) }.is_err() {
+            self.dispatcher.wake_posted.store(false, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn post_held_wake(&self) {
+        if self.wake_held.take() {
+            self.post_wake();
+        }
+    }
+
     #[inline]
     fn run_foreground_task(&self) -> Option<isize> {
+        if gpui::pause::suspended() {
+            // `wake_posted` stays set, so nothing posts another wake-up before the resume does.
+            self.wake_held.set(true);
+            return Some(0);
+        }
         const MAIN_TASK_TIMEOUT: u128 = 10;
 
         let start = std::time::Instant::now();
@@ -1456,16 +1497,7 @@ impl WindowsPlatformInner {
                         process_message(&msg);
                     }
                     // Allow the main loop to process other gpui events before going back into `run_foreground_task`
-                    unsafe {
-                        if let Err(_) = PostMessageW(
-                            Some(self.dispatcher.platform_window_handle.as_raw()),
-                            WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
-                            WPARAM(self.validation_number),
-                            LPARAM(0),
-                        ) {
-                            self.dispatcher.wake_posted.store(false, Ordering::Release);
-                        };
-                    }
+                    self.post_wake();
                     break 'tasks;
                 }
                 let mut main_receiver = self.main_receiver.clone();

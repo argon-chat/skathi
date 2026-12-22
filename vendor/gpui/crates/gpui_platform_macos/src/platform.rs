@@ -317,7 +317,7 @@ impl MacPlatform {
         }
     }
 
-    fn defer_quit(&self) {
+    pub(crate) fn defer_quit(&self) {
         let platform = self as *const Self;
         // AppKit pumps modal-panel mode while a session quit awaits our reply.
         // The platform outlives its main run loop, where this block executes.
@@ -334,6 +334,9 @@ impl MacPlatform {
     }
 
     fn finish_quit(&self) {
+        if gpui::pause::suspended() {
+            return crate::pause::hold_quit();
+        }
         let mut callback = self.0.lock().quit.take();
         let ready = callback.as_mut().is_none_or(|callback| callback());
         let (headless, session_quit) = {
@@ -358,22 +361,7 @@ impl MacPlatform {
                 let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
                 let _: () = msg_send![app, stop: ptr::null_mut::<AnyObject>()];
                 // stop: sets a flag but does not wake nextEventMatchingMask:.
-                // An application-defined event lets run return immediately.
-                let event: *mut AnyObject = msg_send![
-                    class!(NSEvent),
-                    otherEventWithType: NSEventType::ApplicationDefined,
-                    location: NSPoint::new(0.0, 0.0),
-                    modifierFlags: NSEventModifierFlags::empty(),
-                    timestamp: 0.0f64,
-                    windowNumber: 0 as NSInteger,
-                    context: ptr::null_mut::<AnyObject>(),
-                    subtype: NSEventSubtype::WindowExposed.0,
-                    data1: 0 as NSInteger,
-                    data2: 0 as NSInteger
-                ];
-                if !event.is_null() {
-                    let _: () = msg_send![app, postEvent: event, atStart: Bool::YES];
-                }
+                post_empty_event();
             }
         }
     }
@@ -709,9 +697,11 @@ impl Platform for MacPlatform {
                 .load_ptr::<*mut c_void>(&*app_delegate)
                 .write(self_ptr);
 
+            crate::pause::register(self);
             autoreleasepool(|_| {
                 let _: () = msg_send![app, run];
             });
+            crate::pause::register(ptr::null());
 
             mac_platform_ivar(&*app)
                 .load_ptr::<*mut c_void>(&*app)
@@ -1444,6 +1434,29 @@ unsafe fn path_from_objc(path: *mut AnyObject) -> PathBuf {
     let bytes = path.UTF8String().cast::<u8>();
     let path = str::from_utf8(unsafe { slice::from_raw_parts(bytes, len) }).unwrap();
     PathBuf::from(path)
+}
+
+/// Makes a waiting `nextEventMatchingMask:` return.
+pub(crate) fn post_empty_event() {
+    // SAFETY: called on the main thread, with the arguments of an application-defined event.
+    unsafe {
+        let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
+        let event: *mut AnyObject = msg_send![
+            class!(NSEvent),
+            otherEventWithType: NSEventType::ApplicationDefined,
+            location: NSPoint::new(0.0, 0.0),
+            modifierFlags: NSEventModifierFlags::empty(),
+            timestamp: 0.0f64,
+            windowNumber: 0 as NSInteger,
+            context: ptr::null_mut::<AnyObject>(),
+            subtype: NSEventSubtype::WindowExposed.0,
+            data1: 0 as NSInteger,
+            data2: 0 as NSInteger
+        ];
+        if !event.is_null() {
+            let _: () = msg_send![app, postEvent: event, atStart: Bool::YES];
+        }
+    }
 }
 
 unsafe fn get_mac_platform(object: &AnyObject) -> &MacPlatform {

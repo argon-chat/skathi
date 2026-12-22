@@ -27,11 +27,14 @@ mod foreground {
     struct Ready {
         tasks: VecDeque<RunnableVariant>,
         posted: bool,
+        /// The posted block ran during a debugger's pause.
+        held: bool,
     }
 
     static READY: Mutex<Ready> = Mutex::new(Ready {
         tasks: VecDeque::new(),
         posted: false,
+        held: false,
     });
 
     pub(super) fn enqueue(task: RunnableVariant) {
@@ -46,6 +49,11 @@ mod foreground {
     fn dispatch() {
         let task = {
             let mut ready = READY.lock().unwrap();
+            if gpui::pause::suspended() {
+                // `posted` stays set, so nothing posts another block before the resume does.
+                ready.held = true;
+                return;
+            }
             let task = ready.tasks.pop_front();
             ready.posted = !ready.tasks.is_empty();
             if ready.posted {
@@ -55,6 +63,12 @@ mod foreground {
         };
         if let Some(task) = task {
             gpui::queue::run_foreground_task(task);
+        }
+    }
+
+    pub(super) fn resume() {
+        if std::mem::take(&mut READY.lock().unwrap().held) {
+            DispatchQueue::main().exec_async(dispatch);
         }
     }
 
@@ -71,6 +85,12 @@ impl AppleDispatcher {
             assert!(NSThread::isMainThread_class());
             foreground::drain();
         }
+    }
+
+    /// Runs the tasks a debugger's pause held.
+    #[cfg(target_os = "macos")]
+    pub fn resume_foreground() {
+        foreground::resume();
     }
 
     pub fn new() -> Self {

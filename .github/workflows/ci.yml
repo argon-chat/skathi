@@ -335,6 +335,13 @@ jobs:
           -p skathi-gpui --lib --target ${{ matrix.target }}
           app_effects::tests -- --test-threads=1
       - if: runner.os == 'Windows'
+        name: Debugger pause loop
+        shell: bash
+        run: |
+          cargo test --locked -p skathi-gpui --lib --target ${{ matrix.target }} pause::tests
+          cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }} \
+            pause::tests -- --test-threads=1
+      - if: runner.os == 'Windows'
         name: Offscreen D3D12 renderer tests
         env:
           SK_D3D12_TEST_EFFECTS_DIR: ${{ runner.temp }}/renderer-test-effects
@@ -360,6 +367,7 @@ jobs:
             metal_renderer::tests::a_faulting_app_effect_is_disabled_only_on_its_renderer
           cargo test --locked -p skathi-gpui-macos --lib --target ${{ matrix.target }} \
             events::mouse_tests::appkit_drag_release_uses_its_buttons_press_count -- --exact
+          cargo test --locked -p skathi-gpui-macos --test pause --target ${{ matrix.target }}
 
   # Its own job: the c_api builds would otherwise add twenty minutes to Rust (Windows x64).
   capi-windows:

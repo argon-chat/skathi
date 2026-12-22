@@ -23,7 +23,7 @@ pub fn run_foreground_task(task: crate::RunnableVariant) {
 /// Run ready foreground work between overdue paints. Never wait for more work or a refresh.
 #[doc(hidden)]
 pub fn run_foreground_turn(mut next: impl FnMut() -> Option<crate::RunnableVariant>) {
-    if crate::app::ForegroundScope::active() {
+    if crate::pause::suspended() || crate::app::ForegroundScope::active() {
         return;
     }
     let start = std::time::Instant::now();

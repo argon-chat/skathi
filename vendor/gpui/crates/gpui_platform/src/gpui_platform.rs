@@ -7,6 +7,9 @@ pub use gpui_platform_linux::on_wayland_surface;
 
 use std::rc::Rc;
 
+#[doc(hidden)]
+pub mod pause;
+
 /// Returns a background executor for the current platform.
 pub fn background_executor() -> gpui::BackgroundExecutor {
     current_platform(true).background_executor()

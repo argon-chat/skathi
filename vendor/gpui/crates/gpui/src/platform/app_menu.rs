@@ -362,7 +362,9 @@ pub(crate) fn init_app_menus(platform: &dyn Platform, cx: &App) {
     platform.on_will_open_app_menu(Box::new({
         let cx = cx.to_async();
         move || {
-            if let Some(app) = cx.app.upgrade() {
+            if let Some(app) = cx.app.upgrade()
+                && !crate::pause::suspended()
+            {
                 app.borrow_mut().update(|cx| cx.clear_pending_keystrokes());
             }
         }
@@ -373,6 +375,7 @@ pub(crate) fn init_app_menus(platform: &dyn Platform, cx: &App) {
         move |action| {
             cx.app
                 .upgrade()
+                .filter(|_| !crate::pause::suspended())
                 .map(|app| app.borrow_mut().update(|cx| cx.is_action_available(action)))
                 .unwrap_or(false)
         }
@@ -381,7 +384,9 @@ pub(crate) fn init_app_menus(platform: &dyn Platform, cx: &App) {
     platform.on_app_menu_action(Box::new({
         let cx = cx.to_async();
         move |action| {
-            if let Some(app) = cx.app.upgrade() {
+            if let Some(app) = cx.app.upgrade()
+                && !crate::pause::suspended()
+            {
                 app.borrow_mut().update(|cx| cx.dispatch_action(action));
             }
         }

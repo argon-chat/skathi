@@ -435,21 +435,30 @@ impl Application {
     where
         F: 'static + FnMut(Vec<String>),
     {
-        self.0.borrow().platform.on_open_urls(Box::new(callback));
+        let cx = self.0.borrow().to_async();
+        let callback = Rc::new(RefCell::new(callback));
+        self.0.borrow().platform.on_open_urls(Box::new(move |urls| {
+            let callback = callback.clone();
+            crate::pause::deliver(&cx, move |_| (callback.borrow_mut())(urls));
+        }));
         self
     }
 
     /// Invokes a handler when an already-running application is launched.
     /// On macOS, this can occur when the application icon is double-clicked or the app is launched via the dock.
-    pub fn on_reopen<F>(&self, mut callback: F) -> &Self
+    pub fn on_reopen<F>(&self, callback: F) -> &Self
     where
         F: 'static + FnMut(&mut App),
     {
-        let this = Rc::downgrade(&self.0);
+        let cx = self.0.borrow().to_async();
+        let callback = Rc::new(RefCell::new(callback));
         self.0.borrow_mut().platform.on_reopen(Box::new(move || {
-            if let Some(app) = this.upgrade() {
-                callback(&mut app.borrow_mut());
-            }
+            let callback = callback.clone();
+            crate::pause::deliver(&cx, move |cx| {
+                if let Some(app) = cx.app.upgrade() {
+                    (callback.borrow_mut())(&mut app.borrow_mut());
+                }
+            });
         }));
         self
     }
@@ -1269,75 +1278,57 @@ impl App {
         #[cfg(feature = "profiler")]
         crate::profiler::journal::observe_power(&app.borrow());
 
-        platform.on_keyboard_layout_change(Box::new({
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
-                    cx.keyboard_layout = cx.platform.keyboard_layout();
-                    cx.keyboard_mapper = cx.platform.keyboard_mapper();
-                    cx.keyboard_layout_observers
-                        .clone()
-                        .retain(move |callback| (callback)(cx));
-                }
-            }
+        let async_cx = app.borrow().to_async();
+        let notice = |run: fn(&Rc<AppCell>)| -> Box<dyn FnMut()> {
+            let cx = async_cx.clone();
+            Box::new(move || {
+                crate::pause::deliver(&cx, move |cx| {
+                    if let Some(app) = cx.app.upgrade() {
+                        run(&app);
+                    }
+                })
+            })
+        };
+
+        platform.on_keyboard_layout_change(notice(|app| {
+            let cx = &mut app.borrow_mut();
+            cx.keyboard_layout = cx.platform.keyboard_layout();
+            cx.keyboard_mapper = cx.platform.keyboard_mapper();
+            cx.keyboard_layout_observers
+                .clone()
+                .retain(move |callback| (callback)(cx));
         }));
 
-        platform.on_text_scale_factor_change(Box::new({
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
-                    cx.text_scale_factor_observers
-                        .clone()
-                        .retain(move |callback| (callback)(cx));
-                }
-            }
+        platform.on_text_scale_factor_change(notice(|app| {
+            let cx = &mut app.borrow_mut();
+            cx.text_scale_factor_observers
+                .clone()
+                .retain(move |callback| (callback)(cx));
         }));
 
-        platform.on_thermal_state_change(Box::new({
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
-                    cx.thermal_state_observers
-                        .clone()
-                        .retain(move |callback| (callback)(cx));
-                }
-            }
+        platform.on_thermal_state_change(notice(|app| {
+            let cx = &mut app.borrow_mut();
+            cx.thermal_state_observers
+                .clone()
+                .retain(move |callback| (callback)(cx));
         }));
 
-        platform.on_displays_changed(Box::new({
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    app.borrow_mut().displays_changed();
-                }
-            }
+        platform.on_displays_changed(notice(|app| {
+            app.borrow_mut().displays_changed();
         }));
 
-        platform.on_system_sleep(Box::new({
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
-                    cx.system_sleep_observers
-                        .clone()
-                        .retain(move |callback| (callback)(cx));
-                }
-            }
+        platform.on_system_sleep(notice(|app| {
+            let cx = &mut app.borrow_mut();
+            cx.system_sleep_observers
+                .clone()
+                .retain(move |callback| (callback)(cx));
         }));
 
-        platform.on_system_wake(Box::new({
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
-                    cx.system_wake_observers
-                        .clone()
-                        .retain(move |callback| (callback)(cx));
-                }
-            }
+        platform.on_system_wake(notice(|app| {
+            let cx = &mut app.borrow_mut();
+            cx.system_wake_observers
+                .clone()
+                .retain(move |callback| (callback)(cx));
         }));
 
         platform.on_app_lifecycle(Box::new({
@@ -1353,27 +1344,17 @@ impl App {
             }
         }));
 
-        platform.on_memory_warning(Box::new({
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    app.borrow_mut().update(|cx| {
-                        cx.memory_warning_observers
-                            .clone()
-                            .retain(|callback| callback(cx));
-                    });
-                }
-            }
+        platform.on_memory_warning(notice(|app| {
+            app.borrow_mut().update(|cx| {
+                cx.memory_warning_observers
+                    .clone()
+                    .retain(|callback| callback(cx));
+            });
         }));
 
-        platform.on_power_mode_change(Box::new({
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    let power_mode = app.borrow().platform.power_mode();
-                    app.borrow_mut().power_mode = power_mode;
-                }
-            }
+        platform.on_power_mode_change(notice(|app| {
+            let power_mode = app.borrow().platform.power_mode();
+            app.borrow_mut().power_mode = power_mode;
         }));
 
         platform.on_quit(Box::new({
@@ -1382,6 +1363,9 @@ impl App {
                 let Some(cx) = cx.upgrade() else {
                     return true;
                 };
+                if crate::pause::suspended() {
+                    return false;
+                }
                 match cx.try_borrow_mut() {
                     Ok(mut cx) => {
                         cx.shutdown();
@@ -2319,16 +2303,20 @@ impl App {
     /// Registers the handler invoked when the user activates a system
     /// notification, either by clicking its body or one of its action
     /// buttons. Subsequent registrations replace the handler.
-    pub fn on_system_notification_response<F>(&self, mut callback: F)
+    pub fn on_system_notification_response<F>(&self, callback: F)
     where
         F: 'static + FnMut(SystemNotificationResponse, &mut App),
     {
-        let this = self.this.clone();
+        let cx = self.to_async();
+        let callback = Rc::new(RefCell::new(callback));
         self.platform
             .on_system_notification_response(Box::new(move |response| {
-                if let Some(app) = this.upgrade() {
-                    callback(response, &mut app.borrow_mut());
-                }
+                let callback = callback.clone();
+                crate::pause::deliver(&cx, move |cx| {
+                    if let Some(app) = cx.app.upgrade() {
+                        (callback.borrow_mut())(response, &mut app.borrow_mut());
+                    }
+                });
             }));
     }
 

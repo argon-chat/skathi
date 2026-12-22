@@ -14,6 +14,8 @@ mod frame_pacing;
 mod haptics;
 mod keyboard;
 mod mouse;
+#[doc(hidden)]
+pub mod pause;
 mod pen;
 mod platform;
 mod pointer_lock;

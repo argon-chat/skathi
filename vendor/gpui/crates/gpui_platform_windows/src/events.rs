@@ -38,6 +38,8 @@ pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_USER + 13;
 pub(crate) const WM_GPUI_WINDOW_RESIZE: u32 = WM_USER + 14;
 /// From the touch keyboard's thread: the pane showed, moved or hid.
 pub(crate) const WM_GPUI_INPUT_PANE: u32 = WM_USER + 15;
+/// To the platform window: a debugger's command waits.
+pub(crate) const WM_GPUI_PAUSE_WAKE: u32 = WM_USER + 16;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 const BACKGROUND_PRESS_TIMER_ID: usize = 2;
@@ -196,6 +198,11 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if gpui::pause::suspended()
+            && let Some(result) = crate::pause::window_message(handle, msg, wparam, lparam)
+        {
+            return result;
+        }
         if crate::frame_pacing::message_wants_frame(msg) {
             crate::frame_pacing::wake_frames();
         }
@@ -559,6 +566,9 @@ impl WindowsWindowInner {
         scale_factor: f32,
         should_resize_renderer: bool,
     ) {
+        if gpui::pause::suspended() {
+            return self.hold_size_change();
+        }
         let new_logical_size = device_size.to_pixels(scale_factor);
 
         self.state.logical_size.set(new_logical_size);
@@ -574,6 +584,36 @@ impl WindowsWindowInner {
             callback(new_logical_size, scale_factor);
             self.state.callbacks.resize.set(Some(callback));
         }
+    }
+
+    /// During a pause the swap chain keeps its size, and with it the last frame.
+    fn hold_size_change(&self) {
+        let handle = self.hwnd;
+        let Some(this) = window_from_hwnd(handle) else {
+            return;
+        };
+        if self.size_held.replace(true) {
+            return;
+        }
+        self.executor
+            .spawn(async move {
+                this.size_held.set(false);
+                let mut client = RECT::default();
+                // SAFETY: a destroyed window only fails the calls.
+                unsafe {
+                    if IsIconic(handle).as_bool() || GetClientRect(handle, &mut client).is_err() {
+                        return;
+                    }
+                }
+                let size = size(
+                    DevicePixels(client.right.max(1)),
+                    DevicePixels(client.bottom.max(1)),
+                );
+                this.handle_size_change(size, this.state.scale_factor.get(), true);
+                this.state.force_render_pending.set(true);
+                crate::frame_pacing::wake_frames();
+            })
+            .detach();
     }
 
     fn handle_size_move_loop(&self, handle: HWND) -> Option<isize> {
@@ -743,6 +783,10 @@ impl WindowsWindowInner {
             if !should_close {
                 return Some(0);
             }
+        } else if gpui::pause::suspended() {
+            // The close handler itself is paused, and its answer decides.
+            gpui::pause::request_end(gpui::pause::PauseEnd::Close);
+            return Some(0);
         }
 
         // DefWindowProcW would destroy the HWND before GPUI processes the close.
@@ -881,7 +925,10 @@ impl WindowsWindowInner {
     /// An end the window cannot take now (a nested message loop holds its input callback) is
     /// delivered as a cancel with the next touch event, so no contact stays down for the app.
     fn deliver_touch(&self, event: TouchEvent) {
-        match self.state.callbacks.input.take() {
+        let input = (!gpui::pause::suspended())
+            .then(|| self.state.callbacks.input.take())
+            .flatten();
+        match input {
             Some(mut func) => {
                 for event in self.state.touch.outbox(event, true) {
                     func(PlatformInput::Touch(event));
@@ -2265,6 +2312,13 @@ impl WindowsWindowInner {
     #[inline]
     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
         log::trace!(target: "gpui_platform_windows::vsync", "{} paint-begin hwnd={:?}", crate::present_feedback::qpc_ns(crate::present_feedback::qpc()), handle);
+        if gpui::pause::suspended() {
+            if force_render {
+                self.state.force_render_pending.set(true);
+            }
+            unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+            return Some(0);
+        }
         let Some(guard) = self.state.draw_coordinator.try_begin_draw() else {
             log::debug!("deferring re-entrant draw of window {handle:?}");
             if force_render {

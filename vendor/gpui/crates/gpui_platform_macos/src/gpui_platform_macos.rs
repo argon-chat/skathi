@@ -47,6 +47,8 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use platform::MacPlatform;
+#[doc(hidden)]
+pub use window::pause;
 
 trait BoolExt {
     fn to_objc(self) -> Bool;

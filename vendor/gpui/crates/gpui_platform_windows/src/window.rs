@@ -108,11 +108,13 @@ pub struct WindowsWindowState {
 }
 
 pub(crate) struct WindowsWindowInner {
-    hwnd: HWND,
+    pub(crate) hwnd: HWND,
     pub(crate) document_drag:
         RefCell<Option<(crate::drag_source::DragData, Box<dyn FnOnce(DropOperation)>)>>,
     pub(crate) window_move_pending: Cell<bool>,
     pub(crate) size_move_loop: Cell<bool>,
+    /// A size change waits for the end of a debugger's pause.
+    pub(crate) size_held: Cell<bool>,
     platform: Weak<WindowsPlatformInner>,
     pub(crate) destroyed: Cell<bool>,
     pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
@@ -424,6 +426,7 @@ impl WindowsWindowInner {
             document_drag: RefCell::new(None),
             window_move_pending: Cell::new(false),
             size_move_loop: Cell::new(false),
+            size_held: Cell::new(false),
             state,
             handle: context.handle,
             hide_title_bar: context.hide_title_bar,

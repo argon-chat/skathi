@@ -57,6 +57,8 @@ mod keymap;
 pub mod native_profiling;
 mod path_builder;
 mod path_winding;
+#[doc(hidden)]
+pub mod pause;
 mod platform;
 mod platform_drag;
 mod platform_scheduler;
