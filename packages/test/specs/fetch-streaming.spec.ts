@@ -5,6 +5,7 @@ import { launch } from "../src/index";
 
 const PIECES = ["one ", "two ", "three"];
 const HUGE = 2 ** 31;
+const TURNS = 200;
 const CHUNKED = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n";
 
 /** The sockets that serve a path, and how many bytes of a body went out on it. */
@@ -60,6 +61,9 @@ async function answer(socket: Socket, target: string) {
     case "/slow":
       socket.write(CHUNKED + "\r\n");
       return gated(socket, id, PIECES);
+    case "/turns":
+      socket.write(CHUNKED + "\r\n");
+      return gated(socket, id, Array<string>(TURNS).fill("turn"));
     case "/gzip":
       socket.write(CHUNKED + "Content-Encoding: gzip\r\n\r\n");
       return gated(socket, id, gzipPieces());
@@ -232,3 +236,24 @@ test.each(PLACES)(
   },
   60_000,
 );
+
+test("a piece of a body reaches the app before its next frame", async () => {
+  const [turns, frames] = (await run(`${HELPERS}
+    let turns = 0, frames = 0, counting = true;
+    const count = () => { frames++; if (counting) requestAnimationFrame(count); };
+    requestAnimationFrame(count);
+    for await (const piece of (await get("/turns?t")).body) { turns += piece.length / 4; void get("/next?t"); }
+    counting = false;
+    return [turns, frames];`)) as [number, number];
+  expect(turns).toBe(TURNS);
+  expect(frames).toBeLessThan(TURNS * 0.75);
+});
+
+test("responses the app drops give their connections back", async () => {
+  const answered = await run(`${HELPERS}
+    let ok = 0;
+    for (let i = 0; i < 40; i++) ok += (await get("/huge")).ok;
+    return ok;`);
+  expect(answered).toBe(40);
+  expect(live.get("/huge")!.size).toBeLessThan(16);
+});
