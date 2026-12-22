@@ -552,6 +552,68 @@ sheet.animate([{ transform: "translateY(100%)" }, { transform: "translateY(0px)"
       '`CSS.supports("animation-timing-function", "linear(0, 1)")` returns `false`, and `element.animate()` throws a `TypeError` for a `linear()` easing. Test for it before you use one.',
     ],
   },
+  "layout-transition": {
+    examples: [
+      {
+        title: "Let a list glide into its new order",
+        lang: "vue",
+        code: `<script setup lang="ts">
+import { ref } from "vue";
+
+const tracks = ref(["Intro", "Verse", "Chorus", "Outro"]);
+</script>
+
+<template>
+  <button @click="tracks = [...tracks].reverse()">Reverse</button>
+  <ul>
+    <li v-for="track in tracks" :key="track" class="track">{{ track }}</li>
+  </ul>
+</template>
+
+<style scoped>
+.track {
+  layout-transition: 400ms spring(0.2);
+}
+</style>`,
+        note: "The `:key` is what keeps an element with its item. Without it the text changes places and no element moves.",
+      },
+      {
+        title: "Grow a card without squeezing its text",
+        lang: "css",
+        code: `.card {
+  width: 200px;
+  overflow: hidden;
+  border-radius: 12px;
+  layout-transition: 250ms ease-out;
+}
+.card.open {
+  width: 420px;
+}`,
+        note: "The text is laid out for 420px at once, and `overflow: hidden` uncovers it as the card grows.",
+      },
+      {
+        title: "Turn it off on request",
+        lang: "css",
+        code: `@media (prefers-reduced-motion: reduce) {
+  .track {
+    layout-transition: none;
+  }
+}`,
+      },
+    ],
+    edgeCases: [
+      "While the window is resized, and for 150 ms after, elements follow the layout directly, so a page does not trail behind its window. A move that is already running keeps its distance to the new place.",
+      "While a `transition` or `animation` changes the layout around the element, inside it or of the element itself, the element follows that motion frame by frame instead of chasing it. A panel that opens inside a card takes the card and the cards after it along; what the motion does not reach still moves on its own.",
+      "Rows added above the view of a scroll container stay where they are when the same update corrects `scrollTop`.",
+      "A box that a script changes on every frame, such as a pane under a dragged splitter, starts a new move each time and trails the pointer. Set `layout-transition: none` during the drag.",
+      "Differences of up to one device pixel are applied at once.",
+      "An element that a script inserts, measures and positions before the next frame appears at its final place.",
+      "To know the final box right after a change, read `offsetLeft`, `offsetTop`, `offsetWidth` and `offsetHeight`: `getBoundingClientRect()` still reports where the element is drawn.",
+      "Do not combine it with a View Transition on the same element: both would animate the move. Set `layout-transition: none` on an element that has a `view-transition-name`.",
+      "Children without a `layout-transition` keep their final place in the box, so centred content moves with the box's origin and not with its growing centre.",
+      "When the system asks for reduced motion, elements take their place at once, like transitions.",
+    ],
+  },
   "function-spring": {
     examples: [
       {

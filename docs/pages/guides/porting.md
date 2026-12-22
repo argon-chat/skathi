@@ -59,7 +59,7 @@ report from one package is a reason to look for another package. [Web platform](
 | `frame: false`, `titleBarStyle`            | [`titleBarStyle`](/guides/custom-title-bar/) and `app-region: drag` in CSS                                            |
 | `app.quit()`, `app.relaunch()`             | `app.quit()` and `app.restart()` from [`skathi:app`](/std/)                                                           |
 | `app.requestSingleInstanceLock()`          | [`"singleInstance": true`](/sk-config/) and the `launch` event of [`appLaunch`](/app-api/app-launch/)                 |
-| `app.setAsDefaultProtocolClient()`         | [`appLaunch.registerProtocol()`](/app-api/launch-register-protocol/), on Windows                                      |
+| `app.setAsDefaultProtocolClient()`         | [`appLaunch.registerProtocol()`](/app-api/launch-register-protocol/), on Windows and macOS                            |
 | `Tray` and its `Menu`                      | [`appTray`](/app-api/app-tray/), on Windows and macOS                                                                 |
 | `globalShortcut`                           | [`appHotkeys`](/app-api/app-hotkeys/), on Windows and macOS                                                           |
 | `shell.openExternal`, `showItemInFolder`   | [`appShell`](/app-api/app-shell/)                                                                                     |
