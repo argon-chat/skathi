@@ -1,6 +1,6 @@
 // window.gpu shaders in an app: the `.slang` import the bundlers call, the set files it writes, and `sk check`.
 
-import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { EffectsError, formatProblems, type Problem } from "../common/problem";
 import { posix, readText, sha256 } from "../common/text";
@@ -40,15 +40,20 @@ export function writeShaderSet(dir: string, c: CompiledShader): SetFiles {
   const wgsl = join(dir, `${c.key}.wgsl`);
   const json = join(dir, `${c.key}.json`);
   mkdirSync(dirname(wgsl), { recursive: true });
-  const blobs = c.blobs.map((b) => {
+  const blobs = writeBlobs(dir, c);
+  writeFileSync(wgsl, c.wgsl);
+  writeFileSync(json, reflectionText(c));
+  return { wgsl, json, blobs };
+}
+
+const reflectionText = (c: CompiledShader) => `${JSON.stringify(c.reflection, null, 2)}\n`;
+
+const writeBlobs = (dir: string, c: CompiledShader): SetFiles["blobs"] =>
+  c.blobs.map((b) => {
     const path = join(dir, b.file);
     writeFileSync(path, b.code);
     return { file: b.file, path };
   });
-  writeFileSync(wgsl, c.wgsl);
-  writeFileSync(json, `${JSON.stringify(c.reflection, null, 2)}\n`);
-  return { wgsl, json, blobs };
-}
 
 export function writeShaderTypes(c: CompiledShader): void {
   const path = `${c.file}.d.ts`;
@@ -68,6 +73,8 @@ export interface ShaderOptions {
   backends?: readonly Backend[] | undefined;
   /** See {@link CompileOptions.asked}. */
   asked?: boolean | undefined;
+  /** The blobs to add to a set once it is written and the app's shaders have settled, for the next start. */
+  background?: readonly Backend[] | undefined;
   /** Each advisory about blobs once: why a shader runs from its WGSL on some backend. */
   advisory?: ((line: string) => void) | undefined;
   /** The shader, each of the app's modules it imports, and each it names that does not exist yet: a watcher rebuilds the importer when one changes. */
@@ -88,6 +95,33 @@ const compiled = new Map<string, Promise<CompiledShader>>();
 /** The newest compile of each set: an older one that ends after it does not write over its files. */
 const newest = new Map<string, number>();
 let compiles = 0;
+/** How long no shader was imported before the blobs of those imported are built. */
+const SETTLE_MS = 2000;
+/** The compilers that build them at once. */
+const BUILDERS = 2;
+
+const waiting = new Map<string, () => Promise<void>>();
+let builders = 0;
+let settle: ReturnType<typeof setTimeout> | undefined;
+
+function whenSettled(set: string, build: () => Promise<void>): void {
+  waiting.set(set, build);
+  clearTimeout(settle);
+  settle = setTimeout(() => {
+    while (builders < BUILDERS && waiting.size) void buildWaiting();
+  }, SETTLE_MS);
+}
+
+async function buildWaiting(): Promise<void> {
+  builders++;
+  for (const [set, build] of waiting) {
+    waiting.delete(set);
+    // Without its blobs a shader runs from its WGSL, and the next compile tries again.
+    await build().catch(() => {});
+  }
+  builders--;
+}
+
 /** Advisories already given: the same backend is missing for every shader of a build. */
 const advised = new Set<string>();
 
@@ -109,10 +143,12 @@ export async function slangImport(o: ShaderOptions, file: string): Promise<strin
   const set = join(o.outDir, key);
   const helperIds = [...helpers].map(([f, t]) => `${f}\0${sha256(t)}`);
   const backends = o.backends ?? [];
-  const id = [file, key, compiler, sha256(source), ...helperIds, o.outDir, backends.join(","), o.asked].join("\0");
+  const background = o.background ?? [];
+  const blobs = [backends.join(","), background.join(","), o.asked];
+  const id = [file, key, compiler, sha256(source), ...helperIds, o.outDir, ...blobs].join("\0");
   let pending = compiled.get(id);
   if (!pending) {
-    pending = compileFile(compiler, o.appRoot, file, source, { backends, asked: o.asked });
+    pending = compileFile(compiler, o.appRoot, file, source, { backends, background, asked: o.asked });
     compiled.set(id, pending);
   }
   const mine = ++compiles;
@@ -136,6 +172,21 @@ export async function slangImport(o: ShaderOptions, file: string): Promise<strin
       o.advisory?.(line);
     }
     o.built?.(c, files);
+    const { later } = c;
+    if (later) {
+      whenSettled(set, async () => {
+        const current = () => newest.get(set) === mine;
+        if (!current()) return;
+        const full = await later();
+        if (!current()) return;
+        compiled.set(id, Promise.resolve(full));
+        writeBlobs(o.outDir, full);
+        // The app may be reading the reflection now.
+        const partial = `${files.json}.partial`;
+        writeFileSync(partial, reflectionText(full));
+        renameSync(partial, files.json);
+      });
+    }
   }
   return shaderModule(c);
 }

@@ -709,10 +709,13 @@ const SHADER_DIRS = new Set<string>();
 let watchShaderDir: ((dir: string) => void) | null = null;
 /** The `.slang` files the npm module being built compiles. */
 let npmShadersNow: Set<string> | null = null;
+const DEV_BLOBS = shaderBackends([]);
 const DEV_SHADERS = shaderImports({
   appRoot: SK_CONFIG_DIR,
   outDir: join(DIST, SHADERS_DIR),
-  ...shaderBackends([]),
+  ...DEV_BLOBS,
+  // DXC takes seconds over what Direct3D 12 runs, and the host has it do so at every start without blobs.
+  background: WATCH && process.platform === "win32" && !DEV_BLOBS.asked ? ["dxil"] : [],
   advisory: devAdvise,
   depends: (abs: string) => {
     noteInlined(abs);
