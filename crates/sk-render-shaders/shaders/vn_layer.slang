@@ -2,14 +2,12 @@
 
 #if defined(SK_D3D12)
 StructuredBuffer<VnLayer> layers : register(t1);
-StructuredBuffer<uint4> segments : register(t9);
 StructuredBuffer<VnTextBackground> text_backgrounds : register(t10);
 Texture2D<float4> layer_source : register(t0);
 Texture2D<float4> mask_source : register(t2);
 SamplerState layer_sampler : register(s1);
 #elif defined(SK_METAL)
 [[vk::binding(0, 0)]] StructuredBuffer<VnLayer> layers : register(t0);
-[[vk::binding(1, 0)]] StructuredBuffer<uint4> segments : register(t1);
 [[vk::binding(2, 0)]] StructuredBuffer<VnTextBackground> text_backgrounds : register(t2);
 [[vk::binding(4, 0)]] Texture2D<float4> layer_source : register(t4);
 [[vk::binding(5, 0)]] Texture2D<float4> mask_source : register(t5);
@@ -19,10 +17,9 @@ SamplerState layer_sampler : register(s1);
 [[vk::binding(0, 3)]] Texture2D<float4> mask_source;
 #endif
 
-// wgpu rebases both runs to word offsets in one buffer. Native buffers use record indices.
-#if defined(SK_STRUCTURED_INSTANCES)
-static const uint SEGMENT_STEP = 1u;
+#include "filter.slang"
 
+#if defined(SK_STRUCTURED_INSTANCES)
 VnLayer load_vn_layer(uint index) {
     return layers[index];
 }
@@ -30,8 +27,6 @@ VnLayer load_vn_layer(uint index) {
 VnTextBackground load_vn_text_background(uint start, uint index) {
     return text_backgrounds[start + index];
 }
-#else
-static const uint SEGMENT_STEP = 4u;
 #endif
 
 struct LayerVarying {
@@ -46,15 +41,6 @@ LayerVarying vn_layer_vertex(VertexIndices indices) {
     Bounds bounds = load_vn_layer(output.layer_id).bounds;
     output.position = device_position(bounds.origin + unit_vertex(indices.vertex_id) * bounds.size);
     return output;
-}
-
-float4 segment_record(uint start, uint index) {
-#if defined(SK_STRUCTURED_INSTANCES)
-    return asfloat(segments[start + index]);
-#else
-    uint base = start + index * SEGMENT_STEP;
-    return asfloat(uint4(read_word(base), read_word(base + 1u), read_word(base + 2u), read_word(base + 3u)));
-#endif
 }
 
 float clip_coverage(float2 p, uint start, uint count, uint fill_rule) {
@@ -187,16 +173,12 @@ void apply_backgrounds(VnLayer layer, float2 p, inout float4 color, inout float 
     else color = fill * color.a;
 }
 
-float4 matrix_row(VnLayer layer, uint i) {
-    return float4(layer.color_matrix[i], layer.color_matrix[i+1], layer.color_matrix[i+2], layer.color_matrix[i+3]);
-}
-
 float4 filter_color(VnLayer layer, float4 color) {
+    if (layer.pad[0] == 3u)
+        return filter_premultiplied(color, layer.filter_start, 0u, layer.filter_count, layer.filter_light);
     float4 straight = color.a > 0.0 ? float4(color.rgb / color.a, color.a) : float4(0.0);
     if (layer.pad[0] == 1u) straight.rgb = sign(straight.rgb) * srgb_to_linear(abs(straight.rgb));
-    float4 filtered = saturate(float4(
-        dot(matrix_row(layer, 0u), straight), dot(matrix_row(layer, 4u), straight),
-        dot(matrix_row(layer, 8u), straight), dot(matrix_row(layer, 12u), straight)) + matrix_row(layer, 16u));
+    float4 filtered = color_stages(straight, layer.filter_start, 0u, layer.filter_count, layer.filter_light);
     if (layer.pad[0] == 1u) filtered.rgb = linear_to_srgb(filtered.rgb);
     return float4(filtered.rgb * filtered.a, filtered.a);
 }

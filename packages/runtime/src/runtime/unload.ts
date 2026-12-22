@@ -21,6 +21,37 @@ type SocketLike = {
 /// Called with each frame's timestamp before a rAF callback runs, so `document.timeline` follows it.
 export const frameStampers: ((timestamp: number) => void)[] = [];
 
+/**
+ * The ids still pending. A few are kept in an array: a Set replaces its storage as ids come and go, and the engine's
+ * young collections keep every storage it had, one a frame for a requestAnimationFrame loop.
+ */
+class LiveIds {
+  readonly #few: unknown[] = [];
+  readonly #more = new Set<unknown>();
+
+  add(id: unknown): void {
+    if (this.#few.length < 64) this.#few.push(id);
+    else this.#more.add(id);
+  }
+
+  delete(id: unknown): void {
+    const at = this.#few.indexOf(id);
+    if (at < 0) {
+      this.#more.delete(id);
+      return;
+    }
+    const last = this.#few.pop();
+    if (at < this.#few.length) this.#few[at] = last;
+  }
+
+  /** Every id, which it then forgets. */
+  take(): unknown[] {
+    const ids = [...this.#few.splice(0), ...this.#more];
+    this.#more.clear();
+    return ids;
+  }
+}
+
 const realm = (() => {
   const g = globalThis as unknown as Record<string, unknown>;
   // The engine's own functions, kept ONCE per process (see `nativeListenFns`).
@@ -35,12 +66,12 @@ const realm = (() => {
     cancelIdleCallback: g.cancelIdleCallback,
     WebSocket: g.WebSocket,
   }) as Record<string, Fn | undefined>;
-  const timers = new Set<unknown>();
-  const frames = new Set<unknown>();
-  const idles = new Set<unknown>();
+  const timers = new LiveIds();
+  const frames = new LiveIds();
+  const idles = new LiveIds();
   const sockets = new Map<SocketLike, { type: string; fn: unknown; opts: unknown }[]>();
 
-  const track = (setName: string, live: Set<unknown>, once: boolean) => {
+  const track = (setName: string, live: LiveIds, once: boolean) => {
     const set = native[setName];
     if (typeof set !== "function") return;
     g[setName] = function (cb: unknown, ...rest: unknown[]) {
@@ -64,7 +95,7 @@ const realm = (() => {
       return id;
     };
   };
-  const untrack = (clearName: string, ...lives: Set<unknown>[]) => {
+  const untrack = (clearName: string, ...lives: LiveIds[]) => {
     const clear = native[clearName];
     if (typeof clear !== "function") return;
     g[clearName] = function (id: unknown) {
@@ -138,12 +169,9 @@ const realm = (() => {
       }
     }
     sockets.clear();
-    for (const id of timers) native.clearTimeout?.call(g, id);
-    for (const id of frames) native.cancelAnimationFrame?.call(g, id);
-    for (const id of idles) native.cancelIdleCallback?.call(g, id);
-    timers.clear();
-    frames.clear();
-    idles.clear();
+    for (const id of timers.take()) native.clearTimeout?.call(g, id);
+    for (const id of frames.take()) native.cancelAnimationFrame?.call(g, id);
+    for (const id of idles.take()) native.cancelIdleCallback?.call(g, id);
   };
   return { close };
 })();

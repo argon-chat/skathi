@@ -172,8 +172,8 @@ impl MetalRenderer {
         let masked = layer.fill_rule >> 1 != 0;
         if depth + usize::from(masked) >= MAX_DEPTH {
             effects_advisory(&format!(
-                "`clip-path` shapes and masks nested more than {MAX_DEPTH} deep are not applied \
-                 below that depth — the content inside paints unclipped"
+                "`clip-path` shapes, masks and `filter` nested more than {MAX_DEPTH} deep are not \
+                 applied below that depth: the content inside paints without them"
             ));
             return inline(self, writer, surface_textures);
         }
@@ -716,10 +716,15 @@ mod tests {
     ) -> VnIsolation {
         VnIsolation {
             geometry,
-            color_matrix: matrix.map(|values| VnColorMatrix {
-                group_id: 0,
-                values,
-                linear_rgb,
+            color_filter: matrix.map(|values| {
+                Arc::new(
+                    VnColorMatrix {
+                        group_id: 0,
+                        values,
+                        linear_rgb,
+                    }
+                    .into(),
+                )
             }),
             text_paint: None,
             content_mask: mask(),
@@ -1267,11 +1272,14 @@ mod tests {
             ..isolation(triangle, None, false)
         });
         scene.vn_push_isolation(VnIsolation {
-            color_matrix: Some(VnColorMatrix {
-                group_id: 2,
-                values: half_alpha,
-                linear_rgb: false,
-            }),
+            color_filter: Some(Arc::new(
+                VnColorMatrix {
+                    group_id: 2,
+                    values: half_alpha,
+                    linear_rgb: false,
+                }
+                .into(),
+            )),
             ..isolation(rectangle(0., 0., SIDE, SIDE), None, false)
         });
         scene.insert_primitive(MonochromeSprite {

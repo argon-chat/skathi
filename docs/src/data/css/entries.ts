@@ -61,7 +61,7 @@ export type Category = (typeof categories)[number];
 /** Section prose from the coverage page that applies to the whole category. Inline code is Markdown. */
 export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Transitions and animations":
-    "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform` and `--shading`. Transitions and `@keyframes` also interpolate compatible typed custom properties registered with `@property` or `CSS.registerProperty()`. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
+    "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform`, `filter`, `backdrop-filter` and `--shading`. Transitions and `@keyframes` also interpolate compatible typed custom properties registered with `@property` or `CSS.registerProperty()`. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
   "SVG properties in CSS":
     "App stylesheets use Skathi's cascade. An inline `<svg>` also has its own renderer, which reads presentation attributes, element styles and a `<style>` inside the SVG.",
   "Media features":
@@ -472,7 +472,7 @@ const stylesheets = section("Stylesheets", [
         "Use `@theme` for design tokens. `sk dev` scans source edits and reloads the generated utilities. A Vite build uses the app's own plugin.",
       ],
       limitations: [
-        "Only blur and drop shadow work on the element itself. Backdrop filters support blur and saturation.",
+        "On the element itself, `blur-*`, `drop-shadow-*`, `brightness-*` and `grayscale` work. Backdrop filters support blur, brightness, grayscale and saturation.",
         "Float and clear, multi-column layout, tables, resize handles, blend modes, the `rtl:` variant and 3D transforms do not work on native elements.",
       ],
       aliases: ["tailwind", "tailwindcss", "tailwind v4"],
@@ -1589,7 +1589,7 @@ const color = section("Color", [
     limitations: [
       "It has no effect on `<video>` and images, which are SDR.",
       "Inline SVG is rasterized in 8 bits and stays at SDR white, its shapes and paths included, unless every shape in it is painted with `currentColor`. Polychrome sprites and shader effects stay at SDR white too.",
-      "Bounded by the window's live headroom but not by the element's limit: colors passed to a shader effect as parameters, a `filter` that brightens (`brightness(4)` lifts an SDR subtree after the limit), a snapshot of content painted under another element's limit (such as a view transition's), and the middle of an Oklab gradient between two stops within the limit, which can pass it.",
+      "Bounded by the window's live headroom but not by the element's limit: colors passed to a shader effect as parameters, a snapshot of content painted under another element's limit (such as a view transition's), and the middle of an Oklab gradient between two stops within the limit, which can pass it.",
       "For page colors a `dynamic-range-limit-mix()` resolves against the most the display can show; for `<sk-surface>` frames, against its current headroom.",
       "Linux windows draw SDR, so there only a surface's producer acts on it.",
       "Transitions and animations of it snap to the end value.",
@@ -1856,20 +1856,15 @@ const effects = section("Effects", [
     values: [
       v("blur()", PART, "On a box with no children and a solid background."),
       v("drop-shadow()", PART, "On a box with an opaque solid background, and on inline `<svg>`."),
+      v("brightness()", OK, undefined, "Unreleased"),
+      v("grayscale()", OK, undefined, "Unreleased"),
       v("url(#id)", OK, "To an SVG `feColorMatrix`: one filter, in the same document."),
-      ...[
-        "grayscale()",
-        "brightness()",
-        "contrast()",
-        "invert()",
-        "sepia()",
-        "saturate()",
-        "hue-rotate()",
-        "opacity()",
-      ].map((f) => v(f, PART, SVG_FILTER)),
+      ...["contrast()", "invert()", "sepia()", "saturate()", "hue-rotate()", "opacity()"].map((f) =>
+        v(f, PART, SVG_FILTER),
+      ),
     ],
     limitations: [
-      "App stylesheets support `blur()`, `drop-shadow()` and a local `url(#id)` referencing an SVG `feColorMatrix`. Color filters on SVG shapes must be set inside the SVG.",
+      "App stylesheets support `brightness()`, `grayscale()`, `blur()`, `drop-shadow()` and a local `url(#id)` referencing an SVG `feColorMatrix`. Color filters on SVG shapes must be set inside the SVG.",
     ],
     aliases: [
       "blur()",
@@ -1882,12 +1877,22 @@ const effects = section("Effects", [
       "saturate()",
       "hue-rotate()",
     ],
+    animates: "interpolated",
     related: ["backdrop-filter", "shading"],
   }),
-  nativeProp("backdrop-filter", "Blurs or changes the saturation of the area behind an element.", {
-    values: [v("none", OK), v("blur()", OK), v("saturate()", OK, undefined, "0.13.0")],
-    limitations: ["Use `blur()` and `saturate()` alone or together in either order. Other functions are dropped."],
+  nativeProp("backdrop-filter", "Blurs or changes the colors of the area behind an element.", {
+    values: [
+      v("none", OK),
+      v("blur()", OK),
+      v("brightness()", OK, undefined, "Unreleased"),
+      v("grayscale()", OK, undefined, "Unreleased"),
+      v("saturate()", OK, undefined, "0.13.0"),
+    ],
+    limitations: [
+      "Use `blur()`, `brightness()`, `grayscale()` and `saturate()`, alone or in a list. Other functions are dropped.",
+    ],
     aliases: ["frosted glass"],
+    animates: "interpolated",
     related: ["filter"],
   }),
   prop("mix-blend-mode", NO, "Sets how an element's content blends with what is behind it.", {

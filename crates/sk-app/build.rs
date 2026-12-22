@@ -56,8 +56,13 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_NO_INTERPRETER").is_some() {
         assert!(opted_out, "no-interpreter requires no-devtools");
     }
+    println!("cargo::rustc-check-cfg=cfg(sk_debugger)");
     if !opted_out {
         println!("cargo:rustc-cfg=sk_devtools");
+        let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+        if std::env::var_os("CARGO_FEATURE_DEBUGGER").is_some() && (windows || macos) {
+            println!("cargo:rustc-cfg=sk_debugger");
+        }
     }
 }
 

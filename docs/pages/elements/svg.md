@@ -147,7 +147,7 @@ Shape geometry (`x`, `y`, `width`, `height`, `rx`, `ry`, `cx`, `cy`, `r`) and gr
 
 `getComputedStyle(rect).width` and `.height` return the resolved dimensions in SVG user units with a `px` suffix. A rectangle inside a `viewBox="0 0 240 88"` with `width: calc(100% - 1px)` reports `239px`.
 
-The SVG renderer also reads styles written directly on a child or in a `<style>` inside the SVG. For example, `<text style="text-anchor: middle">` centers the label on its x coordinate, and `<path style="filter: grayscale(1)">` grays out the path. Both declarations are ignored in an app stylesheet. For path geometry, set the `d` attribute directly. A scaled stroke keeps scaling even with `vector-effect="non-scaling-stroke"`.
+The SVG renderer also reads styles written directly on a child or in a `<style>` inside the SVG. For example, `<text style="text-anchor: middle">` centers the label on its x coordinate, and `<path style="filter: grayscale(1)">` grays out the path. Both declarations are ignored on a child in an app stylesheet, where `filter` works on the `<svg>` itself. For path geometry, set the `d` attribute directly. A scaled stroke keeps scaling even with `vector-effect="non-scaling-stroke"`.
 
 A custom property can carry hover state into SVG geometry and gradient paint. For example, a button with `--accent: red` and `.button:hover { --accent: blue }` can use `<stop style="stop-color: var(--accent)" />`. A rule such as `.gradient-stop { stop-color: var(--accent) }` reads the same inherited value.
 
