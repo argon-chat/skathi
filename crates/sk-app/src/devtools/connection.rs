@@ -4,10 +4,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 #[derive(Clone)]
-pub(super) struct Destination(Arc<Output>, Tag);
+pub(super) struct Destination(Arc<Output>, Tag, Arc<HandedOver>);
+
+/// The pause a command led to, and the command: its client was told of that instead of the result.
+type HandedOver = OnceLock<(u64, &'static str)>;
 
 #[derive(Clone)]
 pub(super) enum Tag {
@@ -18,11 +21,24 @@ pub(super) enum Tag {
 impl Destination {
     #[cfg(test)]
     pub fn unread() -> Self {
-        Self(Arc::default(), Tag::Ordered(0))
+        Self(Arc::default(), Tag::Ordered(0), Arc::default())
     }
     pub fn send(&self, text: String) {
+        match self.2.get() {
+            Some((pause, command)) => super::debugger::finished(*pause, command, &text),
+            None => self.reply(text),
+        }
+    }
+    fn reply(&self, text: String) {
         self.0.queue.lock().unwrap().reply(&self.1, text);
         self.0.changed.notify_all();
+    }
+    /// Answers with `text` now, once: what `send` gets later goes to the `debug` stream.
+    #[cfg(sk_debugger)]
+    pub fn hand_over(&self, pause: u64, command: &'static str, text: impl FnOnce(u64) -> String) {
+        if self.2.set((pause, command)).is_ok() {
+            self.reply(text(pause));
+        }
     }
 }
 
@@ -159,7 +175,7 @@ pub(super) fn serve(socket: TcpStream) {
                     Tag::Ordered(next - 1)
                 }
             };
-            let reply = Destination(output.clone(), tag);
+            let reply = Destination(output.clone(), tag, Arc::default());
             let generation = super::ACCEPT_GEN.load(std::sync::atomic::Ordering::SeqCst);
             match super::authenticate(req) {
                 Err(message) => reply.send(err(message)),
@@ -190,6 +206,7 @@ pub(super) fn serve(socket: TcpStream) {
         drop(connection);
     }
     super::conditions::release();
+    super::debugger::connection_ended();
     super::signal_reads();
     output.queue.lock().unwrap().eof = true;
     output.changed.notify_all();
@@ -242,6 +259,7 @@ const WANT_PICK: u32 = 32;
 const WANT_WINDOWS: u32 = 64;
 const WANT_ISSUES: u32 = 128;
 const WANT_COMPONENTS: u32 = 256;
+const WANT_DEBUG: u32 = 512;
 
 struct Sub {
     id: u64,
@@ -280,6 +298,7 @@ fn subscribe(
             Some("tree") => WANT_TREE,
             Some("issues") => WANT_ISSUES,
             Some("components") => WANT_COMPONENTS,
+            Some("debug") if super::debugger::available() => WANT_DEBUG,
             _ => return Err(format!("unknown stream {}", name.to_json())),
         };
     }
@@ -306,9 +325,13 @@ fn subscribe(
             issues: None,
         });
     }
+    #[cfg(sk_debugger)]
+    if want & WANT_DEBUG != 0 {
+        out.event(debug_text(&super::debugger::state_event()));
+    }
     drop(subs);
     super::signal_reads();
-    Ok(serde_json::json!({"proto":sk_devtools_proto::PROTO,"features":sk_devtools_proto::FEATURES}))
+    Ok(serde_json::json!({"proto":sk_devtools_proto::PROTO,"features":super::features()}))
 }
 
 pub(super) fn pick(phase: &str, picker: impl FnOnce() -> sk_devtools_proto::reply::Picker) {
@@ -349,6 +372,26 @@ pub(super) fn windows(host: &mut super::Host<'_>) {
 }
 
 static SUBS: Mutex<Vec<Sub>> = Mutex::new(Vec::new());
+
+#[cfg(sk_debugger)]
+fn debug_text(event: &sk_devtools_proto::debug::Event) -> String {
+    let text = sk_devtools_proto::to_wire(event);
+    format!("{{\"event\":\"debug\",{}", &text[1..])
+}
+
+#[cfg(sk_debugger)]
+pub(super) fn wants_debug() -> bool {
+    SUBS.lock()
+        .is_ok_and(|subs| subs.iter().any(|s| s.want & WANT_DEBUG != 0))
+}
+
+#[cfg(sk_debugger)]
+pub(super) fn debug_event(event: &sk_devtools_proto::debug::Event) {
+    let Ok(mut subs) = SUBS.lock() else { return };
+    if subs.iter().any(|s| s.want & WANT_DEBUG != 0) {
+        broadcast(&mut subs, WANT_DEBUG, &debug_text(event));
+    }
+}
 
 pub(super) fn wants_components() -> bool {
     SUBS.lock()
@@ -407,6 +450,35 @@ pub fn broadcast_frame() {
             broadcast(&mut subs, WANT_COMPONENTS, r#"{"event":"components"}"#);
         }
     }
+    for sub in subs.iter_mut().filter(|s| s.want & WANT_TREE != 0) {
+        sub.tree.publish(&sub.output, rev, changes.as_deref());
+    }
+    broadcast_records(&mut subs);
+
+    let now = std::time::Instant::now();
+    let due = LAST_PERF.with(|c| match c.get() {
+        Some(t) if now.duration_since(t).as_millis() < u128::from(PERF_EVERY_MS) => false,
+        _ => {
+            c.set(Some(now));
+            true
+        }
+    });
+    if due {
+        broadcast(&mut subs, WANT_PERF, &super::perf_json());
+    }
+}
+
+/// What a paused app still has to tell: nothing of its tree or its frames.
+#[cfg(sk_debugger)]
+pub(super) fn broadcast_paused() {
+    if let Ok(mut subs) = SUBS.lock()
+        && !subs.is_empty()
+    {
+        broadcast_records(&mut subs);
+    }
+}
+
+fn broadcast_records(subs: &mut [Sub]) {
     if subs.iter().any(|s| s.want & WANT_ISSUES != 0) {
         let revision = super::issues::revision();
         for sub in subs.iter_mut().filter(|s| s.want & WANT_ISSUES != 0) {
@@ -416,9 +488,6 @@ pub fn broadcast_frame() {
                     .event(format!("{{\"event\":\"issues\",\"revision\":{revision}}}"));
             }
         }
-    }
-    for sub in subs.iter_mut().filter(|s| s.want & WANT_TREE != 0) {
-        sub.tree.publish(&sub.output, rev, changes.as_deref());
     }
 
     // logs: one `since` over the oldest cursor, sliced per subscriber, so N sockets do not walk the ring N times.
@@ -484,19 +553,7 @@ pub fn broadcast_frame() {
             entries: net.iter().map(|raw| super::net::entry(raw)).collect(),
             pool: super::net::pool_json(),
         };
-        broadcast(&mut subs, WANT_NET, &sk_devtools_proto::to_wire(&push));
-    }
-
-    let now = std::time::Instant::now();
-    let due = LAST_PERF.with(|c| match c.get() {
-        Some(t) if now.duration_since(t).as_millis() < u128::from(PERF_EVERY_MS) => false,
-        _ => {
-            c.set(Some(now));
-            true
-        }
-    });
-    if due {
-        broadcast(&mut subs, WANT_PERF, &super::perf_json());
+        broadcast(subs, WANT_NET, &sk_devtools_proto::to_wire(&push));
     }
 }
 

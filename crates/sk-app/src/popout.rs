@@ -1884,6 +1884,8 @@ fn open_now(
                 );
                 // The OS keeps an owner disabled under its modal dialog, so the X closes the dialog first.
                 window.on_window_should_close(cx, |window, cx| {
+                    #[cfg(sk_devtools)]
+                    crate::devtools::debugger::close_answered(false);
                     crate::dialogs::may_close_now(window.window_handle(), cx)
                 });
                 window

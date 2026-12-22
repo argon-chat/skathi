@@ -1,0 +1,285 @@
+//! `debug`: breakpoints, stepping and inspection of the app's JavaScript.
+//!
+//! Lines and columns count from 1 and are those of the code the app runs. What belongs to a pause
+//! carries its number, so that a request that comes late gets an error and not other data.
+
+use serde::{Deserialize, Serialize};
+
+/// The feature an app lists, and the stream it takes, where its JavaScript can be debugged.
+pub const FEATURE: &str = "debug";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub script: u32,
+    pub url: String,
+    /// The module a dev build loaded from there, whose `url` changes with every load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Breakpoint {
+    pub breakpoint: u32,
+    /// Whose it is: a named session, or `connection` for one that lasts as long as its connection.
+    pub session: String,
+    /// What was asked for; `places` has where that is.
+    pub url: String,
+    pub line: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// The expression it prints to the console instead of stopping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// Empty until a script with this URL has loaded.
+    pub places: Vec<Place>,
+    /// What its condition or its expression threw last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Value {
+    /// `undefined`, `null`, `boolean`, `number`, `string`, `symbol`, `bigint`, `function` or `object`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// A primitive as text, at most 200 characters; a function's name; an error's message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub class: String,
+    /// The length of a string, an array or a typed array.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Asks for its properties, as long as the pause lasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Paused {
+    pub pause: u64,
+    /// `breakpoint`, `exception`, `debugger-statement`, `pause` or `step`.
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakpoint: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception: Option<Value>,
+    pub function: String,
+    pub place: Option<Place>,
+    /// The line it stopped in, or the part of a long one around the column.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
+}
+
+/// The result of a command that a pause interrupted.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Finished {
+    pub pause: u64,
+    pub command: String,
+    pub reply: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    pub context: String,
+    /// The debugger is on: the engine keeps its code ready to stop.
+    pub attached: bool,
+    /// A pause was asked for and waits for script to run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requested: bool,
+    pub paused: Option<Paused>,
+    /// `none`, `uncaught` or `all`: the strictest any session asked for.
+    pub exceptions: String,
+    pub breakpoints: Vec<Breakpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<Finished>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Frame {
+    pub frame: u32,
+    pub function: String,
+    pub place: Option<Place>,
+    /// Code of the runtime, not of the app.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
+}
+
+/// A function that is suspended at an `await` for the one before it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Awaiting {
+    pub function: String,
+    pub place: Option<Place>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Stack {
+    pub pause: u64,
+    /// The frame that `eval`, `scopes` and `set` use unless they name one.
+    pub selected: u32,
+    pub frames: Vec<Frame>,
+    pub total: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaiting: Vec<Awaiting>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Variable {
+    pub name: String,
+    /// Absent before its declaration has run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scope {
+    pub scope: u32,
+    /// `closure`, `block`, `catch`, `with`, `function-name`, `module`, `script` or `global`.
+    pub kind: String,
+    /// Of the frame's own function, not of one around it.
+    pub local: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub function: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<Variable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
+    /// `with` and `global`: the object whose properties are the variables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scopes {
+    pub pause: u64,
+    pub frame: u32,
+    pub this: Value,
+    pub scopes: Vec<Scope>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Property {
+    pub name: String,
+    /// Absent for an accessor and for what the engine computes when script reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub getter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setter: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub symbol: bool,
+    /// A slot of the object, such as the target of a Proxy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Properties {
+    pub object: String,
+    pub properties: Vec<Property>,
+    pub total: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prototype: Option<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Evaluated {
+    pub pause: u64,
+    pub frame: u32,
+    pub result: Value,
+    /// `result` is what the code threw.
+    pub threw: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Script {
+    pub script: u32,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    pub lines: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scripts {
+    pub scripts: Vec<Script>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Source {
+    pub script: u32,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    /// The number of the first line of `text`.
+    pub line: u32,
+    /// How many lines the script has.
+    pub lines: u32,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Stopped {
+    /// An evaluation of a paused app ended. One that hangs in a condition or a logpoint ends too, and
+    /// this is false.
+    pub stopped: bool,
+}
+
+/// By `op`: `break` answers with a [`Breakpoint`]; `stack`, `scopes`, `properties`, `eval`, `set`,
+/// `scripts`, `source` and `stop` with what they name; every other one with the [`State`] after it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Reply {
+    Breakpoint(Breakpoint),
+    Stack(Stack),
+    Scopes(Scopes),
+    Properties(Properties),
+    Evaluated(Evaluated),
+    Source(Source),
+    Scripts(Scripts),
+    Stopped(Stopped),
+    State(State),
+}
+
+/// The `debug` stream. It starts with a [`Event::State`], and so does a new subscription after a
+/// `resync`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Event {
+    State(State),
+    Paused {
+        context: String,
+        #[serde(flatten)]
+        paused: Paused,
+    },
+    Resumed {
+        context: String,
+        pause: u64,
+    },
+    /// One that was set, found a place, or whose expression threw.
+    Breakpoint {
+        context: String,
+        #[serde(flatten)]
+        breakpoint: Breakpoint,
+    },
+    Finished {
+        context: String,
+        #[serde(flatten)]
+        finished: Finished,
+    },
+}

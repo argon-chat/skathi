@@ -1,6 +1,6 @@
 use crate::{
-    allocations, components, console, effects, heap, indexeddb, issues, memory, network, reply,
-    trace,
+    allocations, components, console, debug, effects, heap, indexeddb, issues, memory, network,
+    reply, trace,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -400,6 +400,31 @@ commands! {
         node: f64 => "node", NODE, false;
     }
     Sources("sources", Read, true) -> Vec<String> {}
+    Debug("debug", Read, true) -> debug::Reply {
+        op: String => "op", "\"status\" (default), \"enable\", \"detach\", \"break\", \"unbreak\", \"exceptions\", \"pause\", \"wait\", \"resume\", \"step\", \"stack\", \"select\", \"scopes\", \"properties\", \"eval\", \"set\", \"stop\", \"scripts\" or \"source\"", false;
+        context: String => "context", "the JavaScript context, as sk_sources names it; only \"main\" can be debugged", false;
+        session: String => "session", "whose breakpoints these are: a name keeps them for five minutes after its last command; without one they last as long as the connection", false;
+        url: String => "url", "for op=break, source and step to a place: the script's URL, or the path of a module of a dev build, such as src/App.vue; it may still have to load", false;
+        script: f64 => "script", "instead of `url`: a script's number, from op=scripts or a place", false;
+        line: f64 => "line", "a line of the code the app runs, from 1; for op=source: the first line to return", false;
+        column: f64 => "column", "from 1; without it, the first place in the line that can stop", false;
+        condition: String => "condition", "for op=break: stop only where this expression is true", false;
+        log: String => "log", "for op=break: print these expressions, separated by commas, to the console and never stop", false;
+        breakpoint: f64 => "breakpoint", "for op=unbreak: its number; without one, every breakpoint of the session", false;
+        mode: String => "mode", "for op=exceptions: \"none\", \"uncaught\" or \"all\"", false;
+        statements: bool => "statements", "for op=enable: false does not stop at `debugger` statements, and hot code stays fast", false;
+        kind: String => "kind", "for op=step: \"over\" (default), \"into\", \"out\" or \"to\" the place in `url` or `script` and `line`", false;
+        pause: f64 => "pause", "the pause this is about: an error if the app has gone on since", false;
+        frame: f64 => "frame", "for op=select, scopes, eval and set: a frame's number, from op=stack (default: the selected one)", false;
+        scope: f64 => "scope", "for op=scopes and set: one scope's number", false;
+        object: String => "object", "for op=properties: the `object` of a value", false;
+        expression: String => "expression", "for op=eval: the code to run in the frame; for op=set: what the new value is", false;
+        name: String => "name", "for op=set: the variable", false;
+        offset: f64 => "offset", "for op=stack: the first frame to return", false;
+        limit: f64 => "limit", "how many frames, variables, properties or lines to return", false;
+        timeout_ms: f64 => "timeoutMs", "for op=wait: how long to wait for a pause", false;
+        lease_ms: f64 => "leaseMs";
+    }
     Logs("logs", Read, true) -> reply::Logs {
         since: f64 => "since", SINCE, false;
     }

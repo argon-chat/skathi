@@ -95,10 +95,15 @@ impl Map {
 }
 
 /// The module id in `sk://dev/<generation>/<id>`, the URL the dev loader gives a module.
-fn module_of(url: &str) -> Option<&str> {
+pub(super) fn module_of(url: &str) -> Option<&str> {
     let (generation, id) = url.strip_prefix("sk://dev/")?.split_once('/')?;
     let plain = generation.bytes().all(|b| b.is_ascii_digit()) && !id.contains(['\\', ':']);
     plain.then_some(id)
+}
+
+/// Script of the runtime, not of the app.
+pub(super) fn internal(url: &str) -> bool {
+    module_of(url).is_none() && url.starts_with("sk://") && url != "sk://app.prod.js"
 }
 
 pub(super) fn command(args: &super::request::Stack) -> Result<Stack, String> {
@@ -114,7 +119,7 @@ pub(super) fn command(args: &super::request::Stack) -> Result<Stack, String> {
                     .or_insert_with_key(|id| Map::read(id));
                 frame.original = map.as_ref().and_then(|m| m.place(frame.line, frame.column));
             }
-            None => frame.internal |= url.starts_with("sk://") && url != "sk://app.prod.js",
+            None => frame.internal |= internal(&url),
         }
         Some(frame)
     });

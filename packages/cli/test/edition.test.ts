@@ -172,8 +172,21 @@ describe.skipIf(!REPO_ROOT)("the dev host in a checkout", () => {
   });
 
   test("a prod host of another edition is built from its package with the desktop variant's features", () => {
-    const desktop = hostCargoArgs("no-devtools");
-    expect(hostCargoArgs("no-devtools", [], "iot")).toEqual(desktop.map((a) => (a === "sk-app" ? "sk-iot-host" : a)));
+    const desktop = hostCargoArgs("standard");
+    expect(hostCargoArgs("standard", [], "iot")).toEqual(desktop.map((a) => (a === "sk-app" ? "sk-iot-host" : a)));
+  });
+
+  test("a desktop host without devtools leaves the default features out, which have the debugger", () => {
+    const features = (variant: "standard" | "no-devtools", edition?: "iot") => {
+      const args = hostCargoArgs(variant, ["native-aot"], edition);
+      return [
+        args.includes("--no-default-features"),
+        args[args.indexOf("--features") + 1]!.split(",").includes("full"),
+      ];
+    };
+    expect(features("standard")).toEqual([false, false]);
+    expect(features("no-devtools")).toEqual([true, true]);
+    expect(features("no-devtools", "iot")).toEqual([false, false]);
   });
 });
 
