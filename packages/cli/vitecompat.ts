@@ -863,7 +863,7 @@ async function bundleScript(
                 ),
               ),
           }
-        : o.shaders,
+        : o.shaders && { load: (shader) => o.shaders!.load(shader, (abs) => loaded?.(abs, kind)) },
   };
   const module = kind === "module-worker";
   const alias = o.scripts.alias;
