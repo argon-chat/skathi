@@ -7,47 +7,49 @@ use sk_css::{Extras, WhiteSpaceMode};
 use crate::render::{popped_out, white_space_at};
 use crate::tree::{Kind, Node, Tree};
 
-/// Elements that are inline-level unless `display` says otherwise.
-pub(crate) const INLINE_LEVEL_TAGS: &[&str] = &[
-    "a",
-    "abbr",
-    "b",
-    "bdi",
-    "bdo",
-    "br",
-    "button",
-    "cite",
-    "code",
-    "data",
-    "dfn",
-    "em",
-    "i",
-    "img",
-    "input",
-    "kbd",
-    "label",
-    "mark",
-    "output",
-    "q",
-    "rp",
-    "rt",
-    "ruby",
-    "s",
-    "samp",
-    "select",
-    "sk-sticker",
-    "small",
-    "span",
-    "strong",
-    "sub",
-    "sup",
-    "svg",
-    "textarea",
-    "time",
-    "u",
-    "var",
-    "wbr",
-];
+/// Is the element inline-level unless `display` says otherwise?
+pub(crate) fn inline_level_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "a" | "abbr"
+            | "b"
+            | "bdi"
+            | "bdo"
+            | "br"
+            | "button"
+            | "cite"
+            | "code"
+            | "data"
+            | "dfn"
+            | "em"
+            | "i"
+            | "img"
+            | "input"
+            | "kbd"
+            | "label"
+            | "mark"
+            | "output"
+            | "q"
+            | "rp"
+            | "rt"
+            | "ruby"
+            | "s"
+            | "samp"
+            | "select"
+            | "sk-sticker"
+            | "small"
+            | "span"
+            | "strong"
+            | "sub"
+            | "sup"
+            | "svg"
+            | "textarea"
+            | "time"
+            | "u"
+            | "var"
+            | "wbr"
+    )
+}
 
 /// Elements whose content is not the page's: even `display: inline` keeps them whole in a line.
 const REPLACED_TAGS: &[&str] = &[
@@ -105,9 +107,8 @@ fn styled_level(tag: Option<&str>, style: Option<(&gpui::StyleRefinement, &Extra
         return Level::Hidden;
     }
     let declared = style.and_then(|(_, extras)| extras.inline_level);
-    let inline_level = declared.unwrap_or_else(|| {
-        display.is_none() && tag.is_none_or(|tag| INLINE_LEVEL_TAGS.contains(&tag))
-    });
+    let inline_level =
+        declared.unwrap_or_else(|| display.is_none() && tag.is_none_or(inline_level_tag));
     if style.is_some_and(|(base, _)| base.position == Some(gpui::Position::Absolute)) {
         return Level::OutOfFlow {
             block_level: !inline_level,
@@ -525,6 +526,12 @@ pub(crate) fn extend_lines(kids: &mut Vec<AnyElement>, built: Vec<Built>) {
 /// Adds the content of a block container: a paragraph for each run of inline-level children between
 /// block-level ones. Text alone needs none.
 pub(crate) fn extend_flow(kids: &mut Vec<AnyElement>, built: Vec<Built>) {
+    if let [only] = built.as_slice()
+        && matches!(only.level, Level::Text | Level::Block | Level::Hidden)
+    {
+        kids.extend(built.into_iter().map(|b| b.element));
+        return;
+    }
     let mut run: Vec<Built> = Vec::new();
     let flush = |kids: &mut Vec<AnyElement>, run: &mut Vec<Built>| {
         let inline = |b: &&Built| b.level.is_inline_level();

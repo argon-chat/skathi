@@ -150,6 +150,7 @@ export const cases: Record<string, Item> = {
     ["b", "", "four five six seven eight nine"],
     " ten eleven",
   ],
+  "clamp-none": ["p", "-webkit-line-clamp:none", "one two three ", ["b", "", "four five six seven"], " eight"],
   "shrink-to-fit": ["div", "display:flex", ["p", "width:auto;flex:none", "one ", ["b", "", "two"], " three"]],
   "min-content": ["p", "width:min-content", "one ", ["b", "", "twooo"], " ", ["span", `${IB};width:30px`], "xx"],
   "max-content": ["p", "width:max-content", "one ", ["b", "", "two"], " ", ["span", `${IB};width:30px`], "xx"],

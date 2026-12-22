@@ -233,7 +233,7 @@ impl InlineBuilder {
                 rules,
                 indent: style.vn_text_indent,
                 align: style.text_align,
-                max_lines: style.line_clamp,
+                max_lines: style.line_clamp.filter(|lines| *lines > 0),
                 ellipsis,
                 rem_size: window.rem_size(),
                 ..Default::default()

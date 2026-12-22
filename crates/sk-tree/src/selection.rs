@@ -467,7 +467,7 @@ fn is_block(t: &Tree, n: &Node) -> bool {
         return false;
     }
     let declared = cs.and_then(|cs| cs.base.display);
-    !(declared.is_none() && crate::inline::INLINE_LEVEL_TAGS.contains(&t.name(n.tag)))
+    !(declared.is_none() && crate::inline::inline_level_tag(t.name(n.tag)))
 }
 
 /// The selection's text as `Selection.toString()` and a copy give it: painted text in document
