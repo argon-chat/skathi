@@ -87,6 +87,31 @@ describe("vertical-align in a line of text", () => {
   );
 
   test(
+    "an inline-block aligns by its last line, or by its margin edge without one",
+    async () => {
+      const [one, last, clip, button, flex] = await Promise.all([
+        line("one-line"),
+        line("last-line"),
+        line("clip"),
+        line("button"),
+        line("inline-flex"),
+      ]);
+      const bottom = (l: Awaited<ReturnType<typeof line>>) => l.item.y + l.item.h - l.ref.y;
+      expect(last.item.h).toBeGreaterThan(one.item.h * 1.5);
+      for (const l of [last, clip, button]) expect(Math.abs(bottom(l) - bottom(one))).toBeLessThanOrEqual(1);
+      expect(Math.abs(flex.item.y - flex.ref.y - (one.item.y - one.ref.y))).toBeLessThanOrEqual(1);
+
+      const base = await line("base");
+      const image = await line("img-margin");
+      const [hidden, empty] = [await line("hidden"), await line("empty")];
+      expect(base.row.h).toBeGreaterThan(0);
+      for (const l of [hidden, empty]) expect(Math.abs(bottom(l) - bottom(image))).toBeLessThanOrEqual(1);
+      expect(bottom(one) - bottom(hidden)).toBeGreaterThan(7);
+    },
+    T,
+  );
+
+  test(
     "top and bottom meet the line's edges; text-top and text-bottom the text's",
     async () => {
       const top = await line("top");

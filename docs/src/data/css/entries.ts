@@ -1363,11 +1363,11 @@ const typography = section("Typography and text", [
     ],
     notes: [
       "Applies to the elements in a line of mixed inline content (text beside `<span>`, `<sup>`, `<img>`, an `inline-block`) and to the atoms of an `<sk-editor>`. The line grows to hold what moves.",
+      "The baseline of an `inline-block` is its last line's, or its bottom margin edge when it has no text or its `overflow` is `hidden`, `auto` or `scroll`. An `inline-flex` or `inline-grid` box has its first line's.",
       "Not inherited. Ignored on block-level, flex and grid items, as in CSS.",
     ],
     limitations: [
       "A line of mixed inline content is a wrapping row of boxes: text wraps inside each element, not across elements, so a shifted `<span>` that wraps moves all its lines together.",
-      "A box's baseline is its first line's; an `inline-block` with several lines aligns by its first, not its last.",
       "A `bottom` box taller than its line puts the line's text at the top, not the bottom.",
       "Table cells: there is no table layout.",
     ],

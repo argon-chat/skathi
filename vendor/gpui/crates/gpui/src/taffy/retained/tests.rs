@@ -41,7 +41,12 @@ fn retained_slot_releases_keyed_measure_on_replacement_or_removal() {
             &style,
             px(16.),
             1.,
-            |_| Some(px(8.)),
+            |_| {
+                Some(crate::taffy::LeafBaseline {
+                    first: px(8.),
+                    below_last: px(0.),
+                })
+            },
             (),
             |_, _| true,
             |_, _, _, _, _, _| Size::default(),

@@ -28,6 +28,31 @@ p {
   width: 36px;
   height: 90px;
 }
+.two {
+  display: inline-block;
+  width: 40px;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  text-align: left;
+}
+.clip {
+  overflow: clip;
+}
+.hidden {
+  overflow: hidden;
+  margin-bottom: 7px;
+}
+.margin {
+  margin-bottom: 7px;
+}
+.empty {
+  height: 30px;
+  margin-bottom: 7px;
+}
+.flex {
+  display: inline-flex;
+}
 #ex-ruler {
   position: absolute;
   top: 0;

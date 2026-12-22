@@ -9630,6 +9630,14 @@ impl Extras {
     pub const CONTAIN_WIDTH: u8 = 1;
     pub const CONTAIN_HEIGHT: u8 = 2;
 
+    /// `overflow` is neither `visible` nor `clip`. Both axes compute alike.
+    pub fn is_scroll_container(&self, base: &StyleRefinement) -> bool {
+        !matches!(
+            overflow_keyword(base.overflow.y, self.overflow_y),
+            OverflowKeyword::Visible | OverflowKeyword::Clip
+        )
+    }
+
     pub fn overflow_names(&self, base: &StyleRefinement) -> [&'static str; 2] {
         let name = |k: OverflowKeyword| match k {
             OverflowKeyword::Visible => "visible",

@@ -40,8 +40,16 @@ type NodeMeasureFn = StackSafe<Box<MeasureFn>>;
 
 struct NodeContext {
     measure: NodeMeasureFn,
-    /// vue-native fork: the leaf's first baseline below its top edge, for baseline alignment.
-    baseline: Option<Pixels>,
+    baseline: Option<LeafBaseline>,
+}
+
+/// vue-native fork: where a measured leaf's text sits, for baseline alignment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LeafBaseline {
+    /// The first line's baseline, down from the leaf's top edge.
+    pub first: Pixels,
+    /// How far the last line reaches below its baseline.
+    pub below_last: Pixels,
 }
 type KeyedMeasureFn = StackSafe<Box<dyn Measure>>;
 pub(crate) enum MeasureScope {
@@ -51,7 +59,7 @@ pub(crate) enum MeasureScope {
 
 struct KeyedContext {
     measure: KeyedMeasureFn,
-    baseline: Option<Pixels>,
+    baseline: Option<LeafBaseline>,
 }
 
 /// Lets a node hold any [`KeyedMeasure`] in a single allocation.
@@ -78,7 +86,7 @@ fn replace_measure_in_place<K, F>(
     context: &mut KeyedContext,
     mut key: K,
     reuse: impl FnOnce(&mut K, &mut K) -> bool,
-    baseline: &impl Fn(&K) -> Option<Pixels>,
+    baseline: &impl Fn(&K) -> Option<LeafBaseline>,
     measure: F,
 ) -> Result<bool, (K, F)>
 where
@@ -422,7 +430,7 @@ impl TaffyLayoutEngine {
         style: &Style,
         rem_size: Pixels,
         scale_factor: f32,
-        baseline: impl Fn(&K) -> Option<Pixels>,
+        baseline: impl Fn(&K) -> Option<LeafBaseline>,
         key: K,
         reuse: impl FnOnce(&mut K, &mut K) -> bool,
         measure: F,
@@ -489,7 +497,7 @@ impl TaffyLayoutEngine {
         style: &Style,
         rem_size: Pixels,
         scale_factor: f32,
-        baseline: Option<Pixels>,
+        baseline: Option<LeafBaseline>,
         measure: impl FnMut(
             Size<Option<Pixels>>,
             Size<AvailableSpace>,
@@ -837,8 +845,10 @@ impl TaffyLayoutEngine {
                         },
                     );
                     if let Some(baseline) = baseline {
-                        output.baselines =
-                            taffy::Baselines::from_first(Some(baseline.0 * scale_factor));
+                        output.baselines = taffy::Baselines {
+                            first: Some(baseline.first.0 * scale_factor),
+                            last: Some(output.size.height - baseline.below_last.0 * scale_factor),
+                        };
                     }
                     output
                 },
@@ -1657,6 +1667,13 @@ impl LayoutStyle {
                 .vn_baseline_shift
                 .map_or(taffy::style::BaselineShift::NONE, |s| {
                     taffy::style::BaselineShift {
+                        source: match s.source {
+                            crate::VnBaselineSource::First => taffy::style::BaselineSource::First,
+                            crate::VnBaselineSource::Last => taffy::style::BaselineSource::Last,
+                            crate::VnBaselineSource::MarginEdge => {
+                                taffy::style::BaselineSource::MarginEdge
+                            }
+                        },
                         own: s.own,
                         height: s.height,
                         offset: s.offset.0 * scale_factor,
@@ -2155,7 +2172,10 @@ mod tests {
                 1.,
                 |key| {
                     calls.set(calls.get() + 1);
-                    Some(px(*key as f32))
+                    Some(LeafBaseline {
+                        first: px(*key as f32),
+                        below_last: px(4.),
+                    })
                 },
                 height,
                 |key, previous| key == previous,
@@ -2163,7 +2183,10 @@ mod tests {
             );
             assert_eq!(
                 engine.contexts[node_key(id.0)].baseline,
-                Some(px(height as f32))
+                Some(LeafBaseline {
+                    first: px(height as f32),
+                    below_last: px(4.)
+                })
             );
             assert_eq!(calls.get(), expected_calls);
             engine.clear();

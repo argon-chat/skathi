@@ -5,6 +5,7 @@ use crate::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextOverflow,
     TextRun, TextStyle, TextWrap, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
     WrappedLineLayout, line_baseline, register_tooltip_mouse_handlers, set_tooltip_on_window,
+    taffy::LeafBaseline,
 };
 use anyhow::Context as _;
 use itertools::Itertools;
@@ -652,43 +653,45 @@ fn soft_hyphen_width(
         .map_or(Pixels::ZERO, |size| size.width)
 }
 
-/// vue-native fork: the first line's baseline below the text's top, when every run is at the
-/// text's size and none holds an inline box, so the first line's box is the uniform one.
-fn first_baseline(
+/// vue-native fork: where the text's first and last lines sit, when every run is at the text's
+/// size and none holds an inline box, so those lines' boxes are the uniform one.
+fn baselines(
     text: &SharedString,
     runs: &[TextRun],
     font_size: Pixels,
     line_height: Pixels,
     rules: TextWrap,
     text_system: &crate::WindowTextSystem,
-) -> Option<Pixels> {
+) -> Option<LeafBaseline> {
     let first = runs.first()?;
     if runs.iter().any(|run| run.has_own_layout(font_size)) {
         return None;
     }
     let line_box = rules.line_box;
-    // A fallback font can move the first baseline: read it from the first line laid out whole.
-    // A first line that wraps before the fallback font's text is placed as if it held it.
+    // A fallback font can move a baseline: read it from the first or last line laid out whole.
+    // One that wraps away from the fallback font's text is placed as if it held it.
     if (line_box.normal.is_some() || rules.font_size_adjust.is_some())
         && let Ok(lines) =
             text_system.shape_text_with(text.clone(), font_size, runs, None, None, rules)
-        && let Some(line) = lines.first()
-        && line.layout.unwrapped_layout.has_mixed_runs()
+        && let (Some(first), Some(last)) = (lines.first(), lines.last())
+        && [first, last]
+            .iter()
+            .any(|line| line.layout.unwrapped_layout.has_mixed_runs())
     {
-        return line
-            .layout
-            .line_boxes(line_height)
-            .first()
-            .map(|line| line.baseline);
+        let whole = |line: &WrappedLine| line.layout.line_boxes(line_height).first().copied();
+        let (first, last) = (whole(first)?, whole(last)?);
+        return Some(LeafBaseline {
+            first: first.baseline,
+            below_last: last.height - last.baseline,
+        });
     }
     let font_id = text_system.resolve_font(&first.font);
     let (ascent, descent) = text_system.line_extent(font_id, font_size, line_box.metrics);
-    Some(line_baseline(
-        line_height,
-        ascent,
-        descent,
-        line_box.leading,
-    ))
+    let first = line_baseline(line_height, ascent, descent, line_box.leading);
+    Some(LeafBaseline {
+        first,
+        below_last: line_height - first,
+    })
 }
 
 struct TextLayoutInner {
@@ -988,7 +991,7 @@ impl TextLayout {
         window.request_keyed_measure_with_baseline(
             &crate::Style::default(),
             |key: &TextMeasure| {
-                first_baseline(
+                baselines(
                     &key.text,
                     &key.runs,
                     key.font_size,

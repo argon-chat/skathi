@@ -271,7 +271,7 @@ pub(super) fn request_measured_layout(
     engine: &mut TaffyLayoutEngine,
     scope: Option<GlobalElementId>,
     requested: taffy::style::Style,
-    baseline: Option<Pixels>,
+    baseline: Option<super::LeafBaseline>,
     mut measure: impl FnMut(
         Size<Option<Pixels>>,
         Size<AvailableSpace>,

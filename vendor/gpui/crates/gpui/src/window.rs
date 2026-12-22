@@ -10452,10 +10452,10 @@ impl Window {
     }
 
     /// Also supplies the leaf baseline for CSS baseline alignment.
-    pub fn request_measured_layout_with_baseline<F>(
+    pub(crate) fn request_measured_layout_with_baseline<F>(
         &mut self,
         style: Style,
-        baseline: Option<Pixels>,
+        baseline: Option<crate::taffy::LeafBaseline>,
         measure: F,
     ) -> LayoutId
     where
@@ -10553,7 +10553,7 @@ impl Window {
     pub(crate) fn request_keyed_measure_with_baseline<K, F>(
         &mut self,
         style: &Style,
-        baseline: impl Fn(&K) -> Option<Pixels>,
+        baseline: impl Fn(&K) -> Option<crate::taffy::LeafBaseline>,
         key: K,
         reuse: impl FnOnce(&mut K, &mut K) -> bool,
         measure: F,

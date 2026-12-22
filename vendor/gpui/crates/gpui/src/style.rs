@@ -577,11 +577,27 @@ fn vn_clip_ellipse(
     (point(cx, cy), one(&radius[0], true), one(&radius[1], false))
 }
 
+/// vue-native fork: which of a box's baselines is its own when it is aligned in a line.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub enum VnBaselineSource {
+    /// Its first line's, as for an inline-flex box.
+    #[default]
+    First,
+    /// Its last line's, or its bottom margin edge without one, as for an inline-block.
+    Last,
+    /// Its bottom margin edge, as for an inline-block that clips its overflow.
+    MarginEdge,
+}
+
 /// vue-native fork: the baseline a flex item aligns by, down from its top edge: `own` times its
 /// own baseline (its bottom edge when it has none), plus `height` times its height, plus `offset`.
 #[derive(Copy, Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub struct VnBaselineShift {
+    /// Which baseline is the item's own.
+    #[serde(default)]
+    pub source: VnBaselineSource,
     /// The weight of the item's own baseline.
     pub own: f32,
     /// The weight of the item's height.

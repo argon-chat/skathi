@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use gpui::{px, Pixels, Window};
+use gpui::{px, Pixels, VnBaselineShift, VnBaselineSource, Window};
 use sk_elements::vertical_align::{Alignment, LineText, VerticalAlign};
 
 use crate::tree::{Node, Tree};
@@ -70,12 +70,49 @@ fn line_height(t: &Tree, id: u32, font: &gpui::Font, font_size: Pixels, window: 
     )
 }
 
-/// Records where item `id` of a line goes, when its `vertical-align` moves it: the line is its
+/// Which baseline a line item has for its own (CSS 2 §10.8.1): an `inline-block` its last line's,
+/// unless it scrolls or clips; a replaced element none.
+fn own_baseline(t: &Tree, node: &Node) -> VnBaselineSource {
+    let cs = node.computed.as_ref();
+    let display = cs.and_then(|cs| cs.base.display);
+    if !matches!(display, None | Some(gpui::Display::Block)) {
+        return VnBaselineSource::First;
+    }
+    match t.name(node.tag) {
+        "img" | "svg" | "textarea" => VnBaselineSource::MarginEdge,
+        "input" | "select" => VnBaselineSource::First,
+        "button" => VnBaselineSource::Last,
+        _ => match cs {
+            Some(cs) if display.is_some() && cs.extras.inline_flow != Some(true) => {
+                if cs.extras.is_scroll_container(&cs.base) {
+                    VnBaselineSource::MarginEdge
+                } else {
+                    VnBaselineSource::Last
+                }
+            }
+            _ => VnBaselineSource::First,
+        },
+    }
+}
+
+/// Records where item `id` of a line goes, when it is not by its first baseline: the line is its
 /// parent's, so its text is the parent's text.
 pub(crate) fn note_line_item(t: &Tree, id: u32, node: &Node, window: &Window) {
     let align = of(t, id, node, window);
+    let source = own_baseline(t, node);
     if align.is_baseline() {
-        PENDING.with(|p| p.borrow_mut().remove(&id));
+        PENDING.with(|p| match source {
+            VnBaselineSource::First => p.borrow_mut().remove(&id),
+            source => p.borrow_mut().insert(
+                id,
+                Alignment::Baseline(VnBaselineShift {
+                    source,
+                    own: 1.0,
+                    height: 0.0,
+                    offset: px(0.0),
+                }),
+            ),
+        });
         return;
     }
     let Some(parent) = t.node(node.parent) else {
@@ -92,7 +129,11 @@ pub(crate) fn note_line_item(t: &Tree, id: u32, node: &Node, window: &Window) {
         crate::inherit::line_box(t, node.parent),
         window,
     );
-    PENDING.with(|p| p.borrow_mut().insert(id, align.alignment(&line)));
+    let alignment = match align.alignment(&line) {
+        Alignment::Baseline(shift) => Alignment::Baseline(VnBaselineShift { source, ..shift }),
+        edge => edge,
+    };
+    PENDING.with(|p| p.borrow_mut().insert(id, alignment));
 }
 
 /// Applies a recorded line item's alignment to its style.
