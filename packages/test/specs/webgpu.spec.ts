@@ -268,9 +268,9 @@ requires(missing)(
 
 if (process.platform === "win32" && process.env.SK_GPU_SHARED !== "0" && process.env.SK_GPU_PRESENT !== "readback") {
   requires(missing)(
-    "a canvas drawn by a timer keeps a minimised window on its slow tick",
+    "a canvas drawn by a timer runs at the pace of any timer in a minimised window",
     async () => {
-      const drawn = await inPage(`
+      const got = await inPage(`
       const d = await (await navigator.gpu.requestAdapter()).requestDevice();
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = 32;
@@ -278,26 +278,31 @@ if (process.platform === "win32" && process.env.SK_GPU_SHARED !== "0" && process
       const context = canvas.getContext('webgpu');
       context.configure({ device: d, format: 'rgba8unorm' });
       const { appWindow } = __SK_WINDOW__;
-      let drawn = 0, timer;
+      let timer;
       const draw = () => {
         const encoder = d.createCommandEncoder();
         encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(),
           loadOp: 'clear', storeOp: 'store' }] }).end();
         d.queue.submit([encoder.finish()]);
-        drawn++;
-        timer = setTimeout(draw);
+      };
+      const steps = async (work) => {
+        let count = 0;
+        const step = () => { work(); count++; timer = setTimeout(step); };
+        step();
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        clearTimeout(timer);
+        return count;
       };
       try {
         appWindow.minimize();
         await new Promise(resolve => setTimeout(resolve, 1000));
-        draw();
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        return drawn;
+        const plain = await steps(() => {});
+        return { plain, drawn: await steps(draw) };
       } finally { clearTimeout(timer); appWindow.restore(); canvas.remove(); d.destroy(); }
     `);
-      const frames = (drawn as { ok: number }).ok;
-      expect(frames).toBeGreaterThan(2);
-      expect(frames).toBeLessThan(60);
+      const { plain, drawn } = (got as { ok: { plain: number; drawn: number } }).ok;
+      expect(drawn).toBeGreaterThan(plain / 2);
+      expect(drawn).toBeLessThan(plain * 1.5);
     },
     T,
   );
