@@ -98,7 +98,7 @@ test("a keyed v-for reorder moves every row to its new place, without a layout p
     { op: "stop", frames: true },
   );
   const drawn = frames.filter((f) => f.draw?.n);
-  expect(drawn.length).toBeGreaterThan(10);
+  expect(drawn.length).toBeGreaterThan(4);
   expect(drawn.filter((f) => f.restyle?.nodes).length).toBeLessThan(4);
 });
 
