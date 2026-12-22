@@ -1319,7 +1319,8 @@ mod tests {
     use crate::AppleTextSystem;
     use core_foundation::base::TCFType;
     use gpui::{
-        Font, FontFallbacks, FontFeatures, FontId, FontRun, GlyphId, PlatformTextSystem, font, px,
+        Font, FontFallbacks, FontFeatures, FontId, FontLanguage, FontRun, GlyphId,
+        PlatformTextSystem, font, px,
     };
     use std::sync::Arc;
 
