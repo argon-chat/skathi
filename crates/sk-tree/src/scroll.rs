@@ -786,6 +786,7 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
 
 fn note_moved(id: u32) {
     PENDING.with(|p| p.borrow_mut().insert(id));
+    crate::layout_move::scrolled();
     tree::with_tree(|t| t.touch_subtree(id, false));
 }
 

@@ -46,6 +46,31 @@ async function film(host: SkApp, change: string, ids: string[], ms: number): Pro
 
 const track = (samples: Sample[], id: string, side: keyof Box) => samples.map((s) => s[id]![side]);
 
+type Div = [id: string, css: string, children?: Div[]];
+
+/** Covers the page with these boxes, in place of the ones of the last call. */
+async function stage(host: SkApp, children: Div[]) {
+  const root: Div = ["stage", "position:absolute;left:0;top:0;width:700px;height:520px;background:#111", children];
+  await host.eval(`(() => {
+    const build = ([id, css, children = []]) => {
+      const div = document.createElement("div");
+      div.id = id;
+      div.style.cssText = css;
+      div.append(...children.map(build));
+      return div;
+    };
+    document.getElementById("stage")?.remove();
+    document.querySelector(".page").appendChild(build(${JSON.stringify(root)}));
+    return 0;
+  })()`);
+  await Bun.sleep(200);
+}
+
+/** Equal but for the rounding of edges to pixels. */
+function near(actual: number, expected: number) {
+  expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1.1);
+}
+
 /** Drawn on its way from `from` to `to`, without a step past either end or back. */
 function travels(values: number[], from: number, to: number) {
   const sign = Math.sign(to - from);
@@ -218,6 +243,108 @@ test("rows outside the view are followed too, and a box placed right after its i
   expect(placed.length).toBeGreaterThan(1);
   const pop = await film(app, "0", ["pop"], 200);
   expect(new Set(track(pop, "pop", "x"))).toEqual(new Set([300]));
+});
+
+const MOVES = "layout-transition:600ms linear;";
+
+test("a panel that opens inside an element takes it and what it pushes along, and nothing else", async () => {
+  await stage(app, [
+    [
+      "column",
+      "position:absolute;left:10px;top:10px;width:200px",
+      [
+        [
+          "tabs",
+          "display:flex",
+          [
+            ["tab-a", `width:40px;height:20px;${MOVES}`],
+            ["tab-b", `width:40px;height:20px;${MOVES}`],
+          ],
+        ],
+        [
+          "opens",
+          MOVES,
+          [
+            ["title", "height:20px"],
+            ["body", "", [["panel", "height:0;overflow:hidden;transition:height 300ms linear"]]],
+          ],
+        ],
+        ["next", `height:20px;${MOVES}`],
+      ],
+    ],
+  ]);
+  const samples = await film(
+    app,
+    `document.getElementById("panel").style.height = "200px";
+     document.getElementById("tabs").style.flexDirection = "row-reverse";
+     document.getElementById("tabs").style.justifyContent = "flex-end"`,
+    ["panel", "opens", "next", "tab-a"],
+    800,
+  );
+  for (const s of samples) {
+    near(s["opens"]!.h, 20 + s["panel"]!.h);
+    near(s["next"]!.y, s["opens"]!.y + s["opens"]!.h);
+  }
+  travels(track(samples, "next", "y"), 50, 250);
+  travels(track(samples, "tab-a", "x"), 10, 50);
+});
+
+test("an element inside a neighbour of a running motion keeps the place it has in the window", async () => {
+  await stage(app, [
+    [
+      "split",
+      "position:absolute;left:0;top:0;width:700px;height:100px;display:flex",
+      [
+        ["side", "width:0;flex:none;transition:width 300ms linear"],
+        [
+          "main",
+          `flex:1;display:flex;justify-content:flex-end;${MOVES}`,
+          [["pinned", `width:50px;height:50px;${MOVES}`]],
+        ],
+      ],
+    ],
+  ]);
+  const samples = await film(
+    app,
+    `document.getElementById("side").style.width = "300px"`,
+    ["side", "main", "pinned"],
+    800,
+  );
+  travels(track(samples, "main", "x"), 0, 300);
+  for (const s of samples) {
+    near(s["main"]!.x, s["side"]!.w);
+    near(s["pinned"]!.x, 650);
+  }
+});
+
+test("rows put in above the view with the scroll position corrected stay where they are", async () => {
+  const row = `flex:none;height:30px;${MOVES}`;
+  await stage(app, [
+    [
+      "chat",
+      "position:absolute;left:10px;top:10px;width:200px;height:200px;overflow:auto;display:flex;flex-direction:column",
+      Array.from({ length: 20 }, (_, i): Div => [`chat-${i}`, row]),
+    ],
+  ]);
+  await film(app, `document.getElementById("chat").scrollTop = 150`, ["chat"], 60);
+  const samples = await film(
+    app,
+    `const chat = document.getElementById("chat");
+     const before = chat.scrollHeight;
+     for (let i = 0; i < 10; i++) {
+       const div = document.createElement("div");
+       div.style.cssText = ${JSON.stringify(row)};
+       chat.insertBefore(div, chat.firstChild);
+     }
+     chat.scrollTop += chat.scrollHeight - before`,
+    ["chat-6", "chat-10"],
+    300,
+  );
+  for (const s of samples) {
+    near(s["chat-6"]!.y, 40);
+    near(s["chat-10"]!.y, 160);
+  }
+  await app.eval(`(document.getElementById("stage").remove(), 0)`);
 });
 
 test("the declaration reads back and prefers-reduced-motion turns it off in CSS", async () => {

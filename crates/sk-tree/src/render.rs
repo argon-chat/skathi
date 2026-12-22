@@ -334,6 +334,9 @@ impl gpui::Element for BoundsProbe {
     ) -> (gpui::LayoutId, gpui::LayoutId) {
         if !self.root {
             let layout = self.inner.request_layout(window, cx);
+            if crate::layout_move::watching() {
+                crate::layout_move::note_layout(self.id, layout, window);
+            }
             return (layout, layout);
         }
         let _profile_window =
@@ -342,6 +345,9 @@ impl gpui::Element for BoundsProbe {
         let span = crate::perf::Span::start();
         let layout = self.inner.request_layout(window, cx);
         crate::perf::note_layout_req(span.ms());
+        if crate::layout_move::watching() {
+            crate::layout_move::note_layout(self.id, layout, window);
+        }
         (layout, layout)
     }
 

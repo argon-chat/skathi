@@ -726,6 +726,7 @@ pub(crate) fn off_input<R>(f: impl FnOnce() -> R) -> R {
 
 pub fn layout_owed() -> bool {
     VIEWPORT_LAYOUT_PENDING.get()
+        || layout_move::owes_layout()
         || tree::read_tree(|t| t.is_dirty())
         || FLUSHED_AT_BUILD.with(|c| c.get()) == Some(render::build_count())
 }
