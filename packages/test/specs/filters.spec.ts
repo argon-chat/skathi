@@ -42,8 +42,12 @@ const computed = (id: string, property: "filter" | "backdropFilter"): Promise<st
   app.eval(`getComputedStyle(document.getElementById("${id}")).${property}`);
 
 test.skipIf(!SCREENSHOTS)("a filter applies its functions in order to all the element paints", async () => {
-  await app.eval(`document.getElementById("image").decode()`);
-  const at = await capture();
+  let at = await capture();
+  // `load` and `decode()` answer from the image's header, before its pixels can be drawn.
+  for (const deadline = Date.now() + 10_000; Date.now() < deadline; at = await capture()) {
+    if ((await at("image", 30, 30))[0] < 255) break;
+    await Bun.sleep(50);
+  }
   await shows(at, "bright-gray", gray(54));
   await shows(at, "gray-bright", gray(108));
   await shows(at, "black", gray(0));
