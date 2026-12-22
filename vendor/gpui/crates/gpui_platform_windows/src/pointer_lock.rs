@@ -150,9 +150,9 @@ impl PointerLock {
 
     /// A `WM_INPUT`.
     pub(crate) fn on_raw_input(&self, lparam: LPARAM) -> Motion {
-        let Some(mut held) = self.held.get().filter(|held| held.raw) else {
+        if !self.held.get().is_some_and(|held| held.raw) {
             return Motion::default();
-        };
+        }
         let mut raw = RAWINPUT::default();
         let mut size = std::mem::size_of::<RAWINPUT>() as u32;
         // SAFETY: `raw` is a RAWINPUT of `size` bytes; a mouse record fits in one.
@@ -169,10 +169,21 @@ impl PointerLock {
             return Motion::default();
         }
         // SAFETY: the header says this record is a mouse's.
-        let mouse = unsafe { raw.data.mouse };
-        held.raw_absolute = mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 != 0;
+        self.on_mouse_report(unsafe { raw.data.mouse })
+    }
+
+    fn on_mouse_report(&self, mouse: RAWMOUSE) -> Motion {
+        let Some(mut held) = self.held.get() else {
+            return Motion::default();
+        };
+        let absolute = mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 != 0;
+        // A click or a wheel turn may come without motion, and says nothing about how motion does.
+        if !absolute && mouse.lLastX == 0 && mouse.lLastY == 0 {
+            return Motion::default();
+        }
+        held.raw_absolute = absolute;
         self.held.set(Some(held));
-        if held.raw_absolute || mouse.lLastX == 0 && mouse.lLastY == 0 {
+        if absolute {
             return Motion::default();
         }
         let counts = point(mouse.lLastX as f32, mouse.lLastY as f32);
@@ -242,4 +253,37 @@ fn register_raw_mouse(hwnd: Option<HWND>) -> windows::core::Result<()> {
         hwndTarget: hwnd.unwrap_or_default(),
     };
     unsafe { RegisterRawInputDevices(&[device], std::mem::size_of::<RAWINPUTDEVICE>() as u32) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(flags: MOUSE_STATE, x: i32) -> RAWMOUSE {
+        RAWMOUSE {
+            usFlags: flags,
+            lLastX: x,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_a_report_with_motion_says_that_motion_is_relative() {
+        let lock = PointerLock::default();
+        lock.held.set(Some(Held {
+            hwnd: HWND::default(),
+            unadjusted: true,
+            raw: true,
+            restore: POINT::default(),
+            center: POINT::default(),
+            raw_absolute: false,
+        }));
+        let absolute = || lock.held.get().unwrap().raw_absolute;
+        lock.on_mouse_report(report(MOUSE_MOVE_ABSOLUTE, 9));
+        assert!(absolute());
+        lock.on_mouse_report(report(MOUSE_MOVE_RELATIVE, 0));
+        assert!(absolute(), "a click");
+        assert!(lock.on_mouse_report(report(MOUSE_MOVE_RELATIVE, 3)).moved);
+        assert!(!absolute());
+    }
 }

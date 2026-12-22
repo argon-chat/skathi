@@ -95,7 +95,7 @@ type Callback = Arc<Mutex<Box<dyn FnMut(&SurfaceInput) + Send>>>;
 struct Registration {
     id: u64,
     callback: Callback,
-    /// It knows whether the surface has focus and the lock.
+    /// It knows whether the surface has focus and the lock, and what is down.
     told: bool,
 }
 
@@ -118,7 +118,8 @@ impl SurfaceHandle {
     ///
     /// Every key and button that went down comes up: when focus or the pointer lock goes, or the
     /// element does, `f` hears the releases first, and not again when the user lets go. Where the
-    /// surface already has focus or the pointer lock, `f` is told so before anything else.
+    /// surface already has focus, the pointer lock or something held down, `f` is told so before
+    /// anything else.
     pub fn on_input(&self, f: impl FnMut(&SurfaceInput) + Send + 'static) -> InputWatch {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -232,6 +233,8 @@ struct Told {
     focused: bool,
     locked: bool,
     keys: Vec<HeldKey>,
+    /// PrintScreen went down, and its real release has not come.
+    print_down: bool,
     buttons: Vec<u8>,
     /// Where the pointer last was.
     at: Option<Point<f32>>,
@@ -251,25 +254,48 @@ impl Told {
         }
         out.push(key_event(true, repeat, &key, m));
         if !repeat {
+            self.print_down |= key.code == KeyCode::PrintScreen;
             self.keys.push(key);
         }
     }
 
     fn key_up(&mut self, key: HeldKey, m: Modifiers, out: &mut Vec<InputEvent>) {
-        let Some(at) = self.keys.iter().position(|k| k.id == key.id) else {
+        // Windows keeps PrintScreen's press to itself.
+        if cfg!(windows)
+            && key.code == KeyCode::PrintScreen
+            && !std::mem::take(&mut self.print_down)
+        {
+            out.push(key_event(true, false, &key, m));
+            out.push(key_event(false, false, &key, m));
             return;
-        };
-        self.keys.remove(at);
+        }
+        let held = self.keys.iter().position(|k| k.id == key.id);
+        if let Some(at) = held {
+            self.keys.remove(at);
+            out.push(key_event(false, false, &key, m));
+        }
+        // Of two Shifts held, Windows sends a key-up only for the one let go last.
+        if cfg!(windows) && is_shift(key.code) && !m.shift {
+            self.release_keys(is_shift, m, out);
+        }
         let meta = matches!(key.code, KeyCode::MetaLeft | KeyCode::MetaRight);
-        out.push(key_event(false, false, &key, m));
         // AppKit sends no key-up for a key let go while Command is held.
-        if cfg!(target_os = "macos") && meta && !m.platform {
-            for key in std::mem::take(&mut self.keys) {
-                if is_modifier(key.code) {
-                    self.keys.push(key);
-                } else {
-                    out.push(key_event(false, false, &key, m));
-                }
+        if cfg!(target_os = "macos") && held.is_some() && meta && !m.platform {
+            self.release_keys(|code| !is_modifier(code), m, out);
+        }
+    }
+
+    fn release_keys(
+        &mut self,
+        which: impl Fn(KeyCode) -> bool,
+        m: Modifiers,
+        out: &mut Vec<InputEvent>,
+    ) {
+        for key in std::mem::take(&mut self.keys) {
+            if which(key.code) {
+                out.push(key_event(false, false, &key, m));
+            } else {
+                self.keys.push(key);
             }
         }
     }
@@ -316,9 +342,7 @@ impl Told {
     }
 
     fn release(&mut self, m: Modifiers, out: &mut Vec<InputEvent>) {
-        for key in std::mem::take(&mut self.keys) {
-            out.push(key_event(false, false, &key, m));
-        }
+        self.release_keys(|_| true, m, out);
         for button in self.buttons.clone() {
             self.button_up(button, None, m, out);
         }
@@ -345,6 +369,7 @@ impl Told {
         }
         if blurred {
             self.focused = false;
+            self.print_down = false;
             out.push(InputEvent::Focus {
                 gained: false,
                 scope,
@@ -365,6 +390,24 @@ impl Told {
             out.push(InputEvent::PointerLock { granted: true });
         }
     }
+
+    /// All of it, for a registration that has heard nothing.
+    fn retell(&self, m: Modifiers) -> Vec<InputEvent> {
+        let mut out = Vec::new();
+        Told::default().gain(self.focused, self.locked, FocusScope::Element, &mut out);
+        out.extend(self.keys.iter().map(|key| key_event(true, false, key, m)));
+        out.extend(
+            self.buttons
+                .iter()
+                .map(|&button| InputEvent::PointerButton {
+                    down: true,
+                    button,
+                    position: self.at.unwrap_or_default(),
+                    modifiers: m,
+                }),
+        );
+        out
+    }
 }
 
 fn key_event(down: bool, repeat: bool, key: &HeldKey, modifiers: Modifiers) -> InputEvent {
@@ -375,6 +418,10 @@ fn key_event(down: bool, repeat: bool, key: &HeldKey, modifiers: Modifiers) -> I
         repeat,
         modifiers,
     }
+}
+
+fn is_shift(code: KeyCode) -> bool {
+    matches!(code, KeyCode::ShiftLeft | KeyCode::ShiftRight)
 }
 
 fn is_modifier(code: KeyCode) -> bool {
@@ -556,8 +603,9 @@ fn follow(window: &Window, key: bool, batch: &mut Batch) {
     STATE.with_borrow_mut(|s| {
         s.elements
             .retain(|_, e| e.surface.input_epoch() == Some(e.epoch));
+        // First, so that it hears the downs of what is let go of next.
+        tell_new(s, m, batch);
         drop_gone(s, m, batch);
-        tell_new(s, batch);
         let active = window.is_window_active();
         let keyed = s.windows.entry(here).or_insert(Keyed {
             active,
@@ -643,7 +691,7 @@ fn forget(s: &mut State, id: u32, m: Modifiers, batch: &mut Batch) {
 }
 
 /// A registration made after others is told what they already know.
-fn tell_new(s: &State, batch: &mut Batch) {
+fn tell_new(s: &State, m: Modifiers, batch: &mut Batch) {
     if !UNTOLD.swap(false, Ordering::AcqRel) {
         return;
     }
@@ -660,9 +708,7 @@ fn tell_new(s: &State, batch: &mut Batch) {
         for id in new {
             let same = |e: &&Element| Arc::ptr_eq(&e.surface.shared, &surface.shared);
             for e in s.elements.values().filter(same) {
-                let mut out = Vec::new();
-                Told::default().gain(e.told.focused, e.told.locked, FocusScope::Element, &mut out);
-                batch.add_for(&surface, out, Some(id));
+                batch.add_for(&surface, e.told.retell(m), Some(id));
             }
         }
     }
@@ -950,6 +996,96 @@ mod tests {
         }
         let twice = ["w true", "0 true", "w false", "w true", "0 false", "0 true"];
         assert_eq!(tell(&out), twice);
+    }
+
+    #[cfg(windows)]
+    fn windows_key(code: u16, name: &str) -> HeldKey {
+        let native = NativeKey {
+            code: NativeKeyCode::Windows(code),
+            key: Some(name.into()),
+            modifiers: Modifiers::default(),
+        };
+        held(&gpui::Keystroke::default(), Some(&native)).0
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_last_shift_let_go_releases_both() {
+        let (left, right) = (|| windows_key(0x2a, "L"), || windows_key(0x36, "R"));
+        let (m, shift) = (Modifiers::default(), Modifiers::shift());
+        let (mut told, mut out) = (Told::default(), Vec::new());
+        told.key_down(left(), false, shift, &mut out);
+        told.key_down(key("w"), false, shift, &mut out);
+        told.key_down(right(), false, shift, &mut out);
+        out.clear();
+        told.key_up(right(), m, &mut out);
+        assert_eq!(tell(&out), ["R false", "L false"]);
+
+        out.clear();
+        told.key_down(left(), false, shift, &mut out);
+        told.key_down(right(), false, shift, &mut out);
+        told.key_up(right(), shift, &mut out);
+        assert_eq!(tell(&out), ["L true", "R true", "R false"], "one is held");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn print_screen_goes_down_once_whether_or_not_windows_says_so() {
+        let print = || windows_key(0xe037, "P");
+        let (mut told, m, mut out) = (Told::default(), Modifiers::default(), Vec::new());
+        told.key_up(print(), m, &mut out);
+        assert_eq!(tell(&out), ["P true", "P false"]);
+
+        out.clear();
+        told.key_down(print(), false, m, &mut out);
+        told.key_up(print(), m, &mut out);
+        assert_eq!(tell(&out), ["P true", "P false"]);
+
+        out.clear();
+        told.gain(true, true, FocusScope::Element, &mut out);
+        told.key_down(print(), false, m, &mut out);
+        told.lose(true, false, true, FocusScope::Element, m, &mut out);
+        out.clear();
+        told.key_up(print(), m, &mut out);
+        assert!(out.is_empty(), "the lock's release told it");
+    }
+
+    #[test]
+    fn a_registration_made_while_something_is_held_hears_it_go_down() {
+        let surface = super::super::surface("tests:input-late");
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let listen = |who: &'static str| {
+            let log = log.clone();
+            surface.on_input(move |input| {
+                let told = tell(std::slice::from_ref(&input.event)).remove(0);
+                lock(&log).push(format!("{who} {told}"));
+            })
+        };
+        let _early = listen("early");
+        lock(&surface.shared.inputs).list[0].told = true;
+        let mut s = State::default();
+        let e = Element {
+            epoch: surface.input_epoch().unwrap(),
+            surface: surface.clone(),
+            window: 1,
+            told: holding(),
+        };
+        s.elements.insert(7, e);
+
+        let _late = listen("late");
+        let (m, mut batch) = (Modifiers::default(), Batch::at(0));
+        tell_new(&s, m, &mut batch);
+        deliver(batch.list);
+        let now = ["focus true Element", "lock true", "w true", "2 true"];
+        assert_eq!(*lock(&log), now.map(|told| format!("late {told}")));
+
+        lock(&log).clear();
+        let mut batch = Batch::at(0);
+        forget(&mut s, 7, m, &mut batch);
+        deliver(batch.list);
+        let gone = ["w false", "2 false", "lock false", "focus false Element"];
+        let both = gone.map(|told| [format!("early {told}"), format!("late {told}")]);
+        assert_eq!(*lock(&log), both.concat());
     }
 
     #[test]

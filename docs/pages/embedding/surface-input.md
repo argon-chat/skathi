@@ -44,11 +44,11 @@ The page still gets everything. Its listeners, shortcuts and accessibility work 
 - **`code` is the key's place on the keyboard**, `key` what it means in the current layout, as in the DOM's `KeyboardEvent`. Bind movement keys to `code`: `KeyCode::KeyW` is the same key on every layout. A key without a known place is `KeyCode::Unidentified`.
 - **`button`** is numbered as in the DOM: 0 primary, 1 middle, 2 secondary, 3 back, 4 forward.
 - **`position`** is in physical pixels from the top left corner of the element's content box, the same pixels as `info().width` and `height`. CSS transforms and scrolling are taken out of it: the same spot of the picture has the same position wherever the element is and however it is turned.
-- **A finger** arrives as the mouse events the page gets for it: a tap is a move, a press and a release at that point.
+- **A finger** is the primary button: it presses where it lands and releases where it lifts, so a tap is a press and a release. Its moves in between are `PointerMove`, until it starts to scroll the page: that releases the button, and the rest of the gesture is not reported.
 - **`dx` and `dy` of `Wheel`** are positive to the right and down. `WheelUnit::Line` counts lines, which a mouse wheel sends; `WheelUnit::Pixel` counts physical pixels, which a touchpad sends.
 - **`scope`** says what changed: `FocusScope::Element` when focus moved inside the window, `FocusScope::Window` when the window was activated or deactivated.
 
-A callback made while the surface already has focus or the pointer lock is told so first.
+A callback made while the surface already has focus or the pointer lock is told so first. It then gets a press for every key and button that is down at that moment, so its presses and releases balance too.
 
 ## Every press ends
 
