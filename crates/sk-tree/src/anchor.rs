@@ -411,6 +411,7 @@ fn reads_anchor(style: &StyleRefinement, x: &sk_css::Extras) -> bool {
     };
     let centers = |a: Option<SelfAlign>| a.is_some_and(|a| a.to == AlignTo::AnchorCenter);
     style.position == Some(gpui::Position::Absolute)
+        && style.display != Some(gpui::Display::None)
         && (anchor.area.flatten().is_some()
             || anchor.values.iter().any(Option::is_some)
             || (anchor.position_anchor.is_some()

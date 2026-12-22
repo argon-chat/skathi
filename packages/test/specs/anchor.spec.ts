@@ -171,6 +171,25 @@ test("a name from a :hover rule moves the box to the hovered element", async () 
   expect(await wrong("after", { box: [0, 5, 60, 30] })).toEqual([]);
 });
 
+test("a box shown again starts from where its anchor is", async () => {
+  await show([
+    "stage",
+    STAGE,
+    [
+      "port",
+      "position: absolute; left: 0; top: 0; width: 300px; height: 400px; overflow: scroll",
+      ["long", "height: 3000px; padding-top: 300px", ["anchor", "width: 100px; height: 40px; anchor-name: --a"]],
+    ],
+    ["box", "position: absolute; top: anchor(--a bottom); left: 0; width: 60px; height: 30px"],
+  ]);
+  expect(await wrong("shown", { box: [0, 340, 60, 30] })).toEqual([]);
+  await change(["box", "display: none"]);
+  expect(await wrong("hidden", { box: [0, 0, 0, 0] })).toEqual([]);
+  await app.eval('(document.getElementById("port").scrollTo(0, 100), 0)');
+  await change(["box", "display: block"]);
+  expect(await wrong("shown again", { box: [0, 240, 60, 30] })).toEqual([]);
+});
+
 test("a length that reads an anchor transitions when its anchor changes", async () => {
   await show([
     "stage",
