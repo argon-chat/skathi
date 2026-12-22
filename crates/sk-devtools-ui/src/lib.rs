@@ -5,6 +5,7 @@ mod control;
 mod editing;
 mod icons;
 mod issues;
+mod logs;
 mod memory;
 mod model;
 mod network;
@@ -31,8 +32,9 @@ use gpui::{
     WindowBounds, WindowControlArea, WindowOptions,
 };
 use icons::{icon, Icon};
+use logs::LogOp;
 use serde_json::{json, Value};
-use sk_devtools_client::{find, Client, Event, Model, Update, INITIAL_DEPTH, MAX_DEPTH};
+use sk_devtools_client::{find, Client, Event, Model, Target, Update, INITIAL_DEPTH, MAX_DEPTH};
 use sk_devtools_proto::reply::{Completion, LogEntry, Rules, Styles, Tree};
 use sk_elements::{
     editor::{EditorShared, EditorState},
@@ -64,6 +66,8 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Pick element", Action::Pick),
     ("Toggle console", Action::Drawer),
     ("Clear console", Action::Clear),
+    ("Show timestamps", Action::Setting(Setting::Timestamps)),
+    ("Preserve log", Action::Setting(Setting::PreserveLog)),
     ("Search", Action::Search),
     ("Refresh", Action::Refresh),
     ("Add declaration", Action::Edit(String::new())),
@@ -238,6 +242,7 @@ struct Inspector {
     client: Client,
     model: Model,
     version: u64,
+    target: Target,
     slot: PathBuf,
     hooks: Hooks,
     frames: u64,
@@ -289,6 +294,7 @@ struct Inspector {
     selection: Selection,
     folds: HashSet<u32>,
     objects: HashSet<String>,
+    logs: logs::LogsView,
     local_seq: u64,
     scrolls: Scrolls,
     texts: std::rc::Rc<std::cell::RefCell<TextSelection>>,
@@ -357,6 +363,7 @@ impl Inspector {
             client,
             model: Model::default(),
             version: 0,
+            target: Target::default(),
             slot,
             hooks,
             frames: 0,
@@ -408,7 +415,8 @@ impl Inspector {
             selection: Selection::default(),
             folds: HashSet::new(),
             objects: HashSet::new(),
-            local_seq: u64::MAX,
+            logs: Default::default(),
+            local_seq: u64::MAX - 1,
             scrolls: Default::default(),
             texts: Default::default(),
             expanded: HashSet::new(),

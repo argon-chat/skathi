@@ -46,6 +46,7 @@ pub enum Action {
     Setting(Setting),
     Comp(crate::components::CompOp),
     Issue(crate::issues::IssueOp),
+    Log(LogOp),
     Editing(crate::editing::EditOp),
     CopyPath,
     ScrollIntoView,
@@ -54,6 +55,8 @@ pub enum Action {
 pub enum Setting {
     Internal,
     Awake,
+    Timestamps,
+    PreserveLog,
 }
 impl Inspector {
     fn window_choices(&self) -> Vec<(u64, String)> {
@@ -265,12 +268,6 @@ impl Inspector {
             json!({"cmd":"pick","op":if self.picking{"start"}else{"stop"},"window":self.window}),
         );
     }
-    fn clear(&mut self) {
-        self.model.logs.clear();
-        self.selection = Selection::default();
-        self.objects.clear();
-        self.errors[1] = None;
-    }
     fn evaluate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let code = self.shared.core.borrow().doc().text().to_string();
         if code.trim().is_empty() {
@@ -311,14 +308,14 @@ impl Inspector {
                 if let Some((_, req)) = self.tools.prompt.clone()
                     && matches!(
                         req["cmd"].as_str(),
-                        Some("dom-edit" | "components" | "emulate")
+                        Some("dom-edit" | "components" | "emulate" | "editor")
                     )
                 {
                     self.tools.prompt = None;
                     self.menu = None;
                     self.focus.focus(w, cx);
                     let text = self.field.read(cx).text().to_string();
-                    self.submit_special(req, text);
+                    self.submit_special(req, text, cx);
                 } else if let Some((_, mut req)) = self.tools.prompt.take() {
                     let key = if req["cmd"] == "dialog" {
                         "paths"
@@ -399,6 +396,12 @@ impl Inspector {
                 self.settings.save();
                 self.sync_awake()
             }
+            Action::Setting(Setting::Timestamps) => {
+                self.stick_logs();
+                self.settings.timestamps = !self.settings.timestamps;
+                self.settings.save()
+            }
+            Action::Setting(Setting::PreserveLog) => self.preserve_log(!self.settings.preserve_log),
             Action::Pick => self.pick(),
             Action::Drawer => {
                 self.stick_logs();
@@ -413,7 +416,7 @@ impl Inspector {
                     self.focus.focus(w, cx)
                 }
             }
-            Action::Clear => self.clear(),
+            Action::Clear => self.clear_logs(),
             Action::Search => {
                 if self.drawer && self.editor.focus_handle(cx).is_focused(w) {
                     self.panel = 1;
@@ -518,6 +521,7 @@ impl Inspector {
             }
             Action::Comp(op) => self.comp_op(op),
             Action::Issue(op) => self.issue_op(op, cx),
+            Action::Log(op) => self.log_op(op, cx),
             Action::Editing(op) => self.edit_op(op, w, cx),
             Action::CopyPath => {
                 let text = self
@@ -535,8 +539,9 @@ impl Inspector {
         }
         cx.notify();
     }
-    fn submit_special(&mut self, req: Value, text: String) {
+    fn submit_special(&mut self, req: Value, text: String, cx: &mut Context<Self>) {
         match req["cmd"].as_str() {
+            Some("editor") => self.log_op(LogOp::Editor(text.trim().to_owned()), cx),
             Some("components") => self.comp_op(crate::components::CompOp::Edit {
                 section: crate::tools::text(&req["section"]),
                 path: serde_json::from_value(req["path"].clone()).unwrap_or_default(),

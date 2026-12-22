@@ -333,6 +333,117 @@ fn the_console_follows_new_lines_only_from_its_end() {
     });
 }
 
+fn connected(ui: &mut Shell, pid: u64) {
+    let target = Target {
+        version: 2,
+        features: vec!["stack".into()],
+        pid,
+    };
+    ui.update(|v, _, cx| v.event(Event::Connected(target), cx));
+}
+fn texts(ui: &mut Shell) -> Vec<String> {
+    ui.update(|v, _, _| v.lines().iter().map(|l| l.text.clone()).collect())
+}
+
+#[test]
+fn groups_fold_by_source_and_searching_looks_inside_them() {
+    shell(|ui| {
+        ui.act(Action::Panel(1));
+        let line = |seq: u64, text: &str, depth: u32, group: Option<&str>, source: &str| json!({"seq":seq,"at":0,"kind":"log","text":text,"depth":depth,"group":group,"source":source});
+        ui.push(json!({"event":"logs","entries":[
+            line(0, "outer", 0, Some("open"), "main"),
+            line(1, "inner", 1, Some("collapsed"), "main"),
+            line(2, "deep", 2, None, "main"),
+            line(3, "worker", 3, None, "worker"),
+            line(4, "beside", 1, None, "main"),
+            line(5, "after", 0, None, "main"),
+        ]}));
+        assert_eq!(texts(ui), ["outer", "inner", "worker", "beside", "after"]);
+        ui.act(Action::Log(LogOp::Group(1)));
+        assert_eq!(texts(ui).len(), 6);
+        ui.act(Action::Log(LogOp::Group(0)));
+        assert_eq!(texts(ui), ["outer", "worker", "after"]);
+        ui.update(|v, _, _| v.filter = "deep".into());
+        assert_eq!(texts(ui), ["deep"]);
+    });
+}
+
+#[test]
+fn a_table_sorts_by_value_and_keeps_missing_cells_last() {
+    let cell = |kind: &str, text: &str| json!({"kind":kind,"text":text});
+    let row = |index: &str, value: Value| json!({"index":index,"cells":[value]});
+    let table = serde_json::from_value(json!({"columns":["n"],"total":4,"rows":[
+        row("0", cell("number", "10")), row("1", Value::Null),
+        row("2", cell("number", "9")), row("3", cell("string", "a")),
+    ]}))
+    .unwrap();
+    let order = |sort| -> Vec<String> {
+        let rows = logs::sorted(&table, sort);
+        rows.iter().map(|r| r.index.clone()).collect()
+    };
+    assert_eq!(order(None), ["0", "1", "2", "3"]);
+    assert_eq!(order(Some((1, false))), ["2", "0", "3", "1"]);
+    assert_eq!(order(Some((1, true))), ["3", "0", "2", "1"]);
+    assert_eq!(order(Some((0, true))), ["3", "2", "1", "0"]);
+}
+
+#[test]
+fn a_stack_frame_opens_its_source() {
+    shell(|ui| {
+        connected(ui, 1);
+        ui.act(Action::Panel(1));
+        let stack = "save@sk://dev/1/src/App.vue:9:3\nforEach@[native code]";
+        ui.push(json!({"event":"logs","entries":[
+            {"seq":0,"at":0,"kind":"error","text":format!("Error: no\n{stack}"),"depth":0}
+        ]}));
+        ui.bounds("src/App.vue:9:3");
+        ui.update(|v, _, cx| {
+            let place = json!({"file":"C:/my app/src/App.vue","line":4,"column":2});
+            let frames = json!([
+                {"function":"save","url":"sk://dev/1/src/App.vue","line":9,"column":3,"original":place},
+                {"function":"forEach","internal":true},
+            ]);
+            let request = json!({"cmd":"stack","text":stack});
+            let result = Ok(json!({"frames":frames}));
+            v.event(Event::Reply { request, result }, cx)
+        });
+        let link = ui.bounds("src/App.vue:4:2").center();
+        ui.cx.simulate_click(link, Default::default());
+        assert_eq!(
+            ui.cx.opened_url().as_deref(),
+            Some("vscode://file/C:/my%20app/src/App.vue:4:2")
+        );
+    });
+}
+
+#[test]
+fn a_preserved_log_outlives_the_app_and_a_plain_one_does_not() {
+    shell(|ui| {
+        for preserve in [false, true] {
+            ui.act(Action::Clear);
+            ui.update(|v, _, _| v.preserve_log(preserve));
+            connected(ui, 1);
+            ui.push(logs(0..2));
+            ui.update(|v, _, _| v.log("input", "1".into()));
+            let shown = texts(ui);
+            connected(ui, 1);
+            ui.push(logs(0..2));
+            if preserve {
+                assert_eq!(texts(ui), shown);
+            }
+            connected(ui, 2);
+            ui.push(logs(0..1));
+            let after = texts(ui);
+            if preserve {
+                assert_eq!(after[..3], shown[..]);
+                assert_eq!(after.len(), 5);
+            } else {
+                assert_eq!(after, ["line 0"]);
+            }
+        }
+    });
+}
+
 #[test]
 fn dragging_selects_text_and_a_click_stays_a_click() {
     shell(|ui| {

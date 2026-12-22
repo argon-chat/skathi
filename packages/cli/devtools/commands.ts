@@ -234,6 +234,11 @@ export const COMMANDS: CommandSpec[] = [
       since: { type: "number", description: "first sequence number to return (the `next` from the last call)" },
     },
   },
+  { cmd: "stack", ...cli["stack"],
+    args: {
+      text: { type: "string", description: "a stack as `Error.stack` or a log entry's `stack` gives it", required: true },
+    },
+  },
   { cmd: "screenshot", ...cli["screenshot"],
     args: {
       path: { type: "string", description: "output PNG path (default: <dist>/screenshots/<n>.png)" },

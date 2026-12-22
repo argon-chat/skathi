@@ -224,6 +224,19 @@ impl Inspector {
                     "sort" => self.act(Action::Sort(index(COLUMNS, &req["column"])?), w, cx),
                     "filter" => self.act(Action::Filter(text(&req["filter"])), w, cx),
                     "network-tab" => self.act(Action::NetTab(index(NET_TABS, &req["tab"])?), w, cx),
+                    "log" => {
+                        let seq = req["seq"].as_u64().ok_or("Pass a line's seq")?;
+                        let op = match req["op"].as_str().unwrap_or_default() {
+                            "group" => LogOp::Group(seq),
+                            "stack" => LogOp::Stack(seq),
+                            "sort" => LogOp::Sort(
+                                seq,
+                                req["column"].as_u64().ok_or("Pass a column")? as usize,
+                            ),
+                            op => return Err(format!("Unknown log op {op}")),
+                        };
+                        self.act(Action::Log(op), w, cx)
+                    }
                     "object" => self.act(Action::Object(text(&req["path"])), w, cx),
                     "tool" => {
                         let command = &req["request"];

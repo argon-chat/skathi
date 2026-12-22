@@ -8,6 +8,7 @@ use std::collections::{HashSet, VecDeque};
 
 pub const INITIAL_DEPTH: usize = 4;
 pub const MAX_DEPTH: usize = 48;
+pub const MAX_LOGS: usize = 2000;
 
 pub fn find(node: &Tree, id: u32) -> Option<&Tree> {
     if node.id == id {
@@ -44,6 +45,8 @@ pub struct Model {
     pub perf: VecDeque<Value>,
     pub status: String,
     pub next_log: u64,
+    /// Whether the log outlives `console.clear()` and a restart of the app.
+    pub preserve: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -181,8 +184,11 @@ impl Model {
         Ok(Update::None)
     }
     pub fn log(&mut self, entry: LogEntry) {
+        if !self.preserve && matches!(entry.kind.as_str(), "clear" | "reload") {
+            self.logs.clear()
+        }
         self.logs.push_back(entry);
-        if self.logs.len() > 2000 {
+        if self.logs.len() > MAX_LOGS {
             self.logs.pop_front();
         }
     }

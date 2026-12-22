@@ -1,5 +1,7 @@
+mod journal;
 mod model;
 mod panels;
+pub use journal::*;
 pub use model::*;
 pub use panels::*;
 
@@ -19,7 +21,7 @@ use tokio::{
 
 #[derive(Debug)]
 pub enum Event {
-    Connected(u64),
+    Connected(Target),
     Reply {
         request: Value,
         result: Result<Value, Failure>,
@@ -31,13 +33,48 @@ pub enum Event {
     },
 }
 
+/// The app at the other end, as its `ping` describes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Target {
+    pub version: u64,
+    pub features: Vec<String>,
+    pub pid: u64,
+}
+impl Target {
+    pub fn has(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+}
+
 pub struct Client {
     tx: Sender<Option<Value>>,
+    slot: PathBuf,
 }
+
+/// Waits for `reconnect`, or for an app that starts in the slot later. `false` when the client is gone.
+async fn wait(file: &Path, rx: &Receiver<Option<Value>>) -> bool {
+    let read = || std::fs::read(file).ok();
+    let last = read();
+    loop {
+        match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+            Ok(Ok(Some(_))) => {}
+            Ok(Ok(None)) => return true,
+            Ok(Err(_)) => return false,
+            Err(_) => {
+                let now = read();
+                if now.is_some() && now != last {
+                    return true;
+                }
+            }
+        }
+    }
+}
+
 impl Client {
     pub fn connect(slot: PathBuf) -> (Self, Receiver<Event>) {
         let (tx, rx) = async_channel::unbounded();
         let (events, out) = async_channel::bounded(256);
+        let file = slot.join("devtools.json");
         std::thread::Builder::new()
             .name("sk-inspector-target".into())
             .spawn(move || {
@@ -45,7 +82,6 @@ impl Client {
                     .enable_all()
                     .build()
                     .unwrap();
-                let file = slot.join("devtools.json");
                 loop {
                     let mut connected = false;
                     match runtime.block_on(session(&file, &rx, &events, &mut connected)) {
@@ -66,8 +102,7 @@ impl Client {
                             {
                                 break;
                             }
-                            while let Ok(Some(_)) = rx.recv_blocking() {}
-                            if rx.is_closed() {
+                            if !runtime.block_on(wait(&file, &rx)) {
                                 break;
                             }
                         }
@@ -75,7 +110,11 @@ impl Client {
                 }
             })
             .expect("inspector target thread");
-        (Self { tx }, out)
+        (Self { tx, slot }, out)
+    }
+    /// The directory the inspected app keeps its handshake in.
+    pub fn slot(&self) -> &Path {
+        &self.slot
     }
     pub fn request(&self, request: Value) {
         let _ = self.tx.try_send(Some(request));
@@ -124,7 +163,12 @@ async fn session(
     let data = reply(ping).map_err(io::Error::other)?;
     let version = data["proto"].as_u64().unwrap_or(1).max(1);
     *connected = true;
-    if events.send(Event::Connected(version)).await.is_err() {
+    let target = Target {
+        version,
+        features: serde_json::from_value(data["features"].clone()).unwrap_or_default(),
+        pid: data["pid"].as_u64().unwrap_or_default(),
+    };
+    if events.send(Event::Connected(target)).await.is_err() {
         return Ok(false);
     }
     loop {

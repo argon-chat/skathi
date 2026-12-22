@@ -482,9 +482,22 @@ export const cli = {
     description:
       "The host's log ring (500 entries): console output, [js uncaught] errors, CSS diagnostics " +
       "and compat advisories, plus `next` (the cursor) and the current status line. An entry may " +
-      "carry `styles` — where each `%c` run began and what it declared. Page with `since`.",
+      "carry `styles` (where each `%c` run began and what it declared), `table` (the rows of " +
+      "`console.table`), `group` and `depth` (console groups) and `stack` (where a warning, an error " +
+      "or a trace was logged; `stack` maps it to source files). Page with `since`.",
     usage: ["  logs     [--since N]"],
     cli: (_rest, flags) => compact({ since: num(flags.since) }),
+  },
+  stack: {
+    description:
+      "Map the frames of a JS stack to the source files of a dev build. Each frame has its `function`, " +
+      "`url`, `line` and `column`, and `original` ({file, line, column}) when a source map covers it; " +
+      "`internal` marks frames of the runtime and the engine.",
+    usage: ["  stack    <text>                    text as in Error.stack, one frame per line"],
+    cli: (rest) => {
+      if (!rest.length) die("stack needs the text of an Error.stack");
+      return { text: rest.join(" ") };
+    },
   },
   screenshot: {
     description:

@@ -76,6 +76,7 @@ import { FrameworkWarnings } from "./check/frameworks";
 import { diagnosticLine } from "./check/finding";
 import { SVELTE_SOURCE, compileSvelte } from "./svelte";
 import { packageMaps, packageSubpath } from "./package-maps";
+import { alignment, composeBundleMap, mapperOf, type Edit, type Mapper, type RawSourceMap } from "./sourcemap";
 import {
   assetSettings,
   viteConfigFile,
@@ -500,6 +501,20 @@ async function viteCss(text: string, from: string, label: string): Promise<strin
   }
 }
 
+/** How the text of the module being built that Bun was given maps back to its file, for the files a plugin compiled. */
+const MODULE_MAPS = new Map<string, Mapper>();
+
+/** `MODULE_MAPS` of a file whose compiled text was rewritten once more. */
+function rewritten(file: string, before: string, after: string) {
+  const compiled = MODULE_MAPS.get(resolve(file));
+  if (!compiled || before === after) return;
+  const back = alignment(before, after);
+  MODULE_MAPS.set(resolve(file), (line, column) => {
+    const at = back(line, column);
+    return at && compiled(at.line, at.column);
+  });
+}
+
 async function compileVue(
   absPath: string,
   source: string,
@@ -519,6 +534,12 @@ async function compileVue(
   const isTS = /^tsx?$/.test(descriptor.scriptSetup?.lang ?? descriptor.script?.lang ?? "");
 
   const chunks: string[] = [];
+  const maps: { line: number; lookup: Mapper }[] = [];
+  const mapNext = (map: object | undefined) => {
+    if (!map) return;
+    const line = chunks.length ? chunks.join("\n").split("\n").length : 0;
+    maps.push({ line, lookup: mapperOf({ ...(map as RawSourceMap), version: 3 }, () => resolve(absPath)) });
+  };
   let bindings: BindingMetadata | undefined;
 
   if (descriptor.scriptSetup || descriptor.script) {
@@ -529,6 +550,7 @@ async function compileVue(
       fs: SFC_FS, // imported-type resolution — see SFC_FS above
     });
     bindings = compiled.bindings;
+    mapNext(compiled.map);
     chunks.push(compiled.content);
   } else {
     chunks.push("const _sfc_main = {};");
@@ -538,6 +560,7 @@ async function compileVue(
     const t = compileTemplate({
       source: descriptor.template.content,
       filename: absPath,
+      ...(descriptor.template.map && { inMap: descriptor.template.map }),
       id: shortId,
       scoped: hasScoped,
       slotted: descriptor.slotted,
@@ -554,6 +577,7 @@ async function compileVue(
     if (t.errors.length) {
       throw new Error(`${id} <template>: ${t.errors.map(String).join("; ")}`);
     }
+    mapNext(t.map);
     chunks.push(templateJsonUrls(t.code));
     chunks.push("_sfc_main.render = render;");
   }
@@ -592,6 +616,10 @@ async function compileVue(
   }
   if (captureCss) capturedCss = cssChunks.length ? pruneVendorPrefixes(cssChunks.join("\n")) : null;
 
+  MODULE_MAPS.set(resolve(absPath), (line, column) => {
+    const part = maps.findLast((m) => m.line <= line);
+    return part ? part.lookup(line - part.line, column) : null;
+  });
   return { contents: chunks.join("\n"), loader: isTS ? "ts" : "js" };
 }
 
@@ -709,7 +737,17 @@ const shapesOptions = (dev: boolean) => ({
   dev,
   inlined: dev ? noteInlined : undefined,
 });
-const DEV_SHAPES = shapesOptions(true);
+const DEV_SHAPES = {
+  ...shapesOptions(true),
+  sourceLoaded: (file: string, source: string, transformed: string) => {
+    if (source === transformed) return;
+    const back = alignment(source, transformed);
+    MODULE_MAPS.set(resolve(file), (line, column) => {
+      const at = back(line, column);
+      return at && { source: resolve(file), ...at };
+    });
+  },
+};
 const devShapesPlugin = viteShapesPlugin(DEV_SHAPES);
 const npmShapesPlugin = viteShapesPlugin(shapesOptions(false));
 const devImports = devImportsPlugin({
@@ -726,7 +764,9 @@ const appModulePlugin = {
     build.onLoad({ filter: /\.vue$/ }, async (args: Bun.OnLoadArgs) => {
       const out = await compileVue(args.path, await Bun.file(args.path).text());
       const code = transformSource(out.contents, args.path, DEV_SHAPES);
-      return code === null ? out : { ...out, contents: code };
+      if (code === null) return out;
+      rewritten(args.path, out.contents, code);
+      return { ...out, contents: code };
     });
     build.onLoad({ filter: SVELTE_SOURCE }, async (args: Bun.OnLoadArgs) => {
       const id = toId(args.path);
@@ -735,10 +775,18 @@ const appModulePlugin = {
         ...(TW4 && { style: (text: string) => viteCss(text, args.path, id) }),
         native: NATIVE_SVELTE,
         filename: id,
+        sourceMap: true,
       });
       for (const w of out.warnings) devAdvise(w);
       capturedCss = out.css ? pruneVendorPrefixes(await viteCss(out.css, args.path, `${id} <style>`)) : null;
-      return { contents: transformSource(out.js, args.path, DEV_SHAPES) ?? out.js, loader: "js" as const };
+      const contents = transformSource(out.js, args.path, DEV_SHAPES) ?? out.js;
+      if (out.map)
+        MODULE_MAPS.set(
+          resolve(args.path),
+          mapperOf(out.map, () => resolve(args.path)),
+        );
+      rewritten(args.path, out.js, contents);
+      return { contents, loader: "js" as const };
     });
   },
 };
@@ -904,9 +952,36 @@ const moved = (files: Map<string, Map<string, number>>, abs: string): boolean =>
 const inlinedMoved = (abs: string) => moved(moduleInlined, abs);
 const workerInputsMoved = (abs: string) => moved(moduleWorkerInputs, abs);
 
+/** Lines the dev loader puts before a module's body (`prepare` in packages/runtime/src/loader.ts). */
+const LOADER_LINES = 3;
+
+/** The map of one module as the loader evaluates it; its sources are absolute paths, which the devtools open. */
+function moduleMap(id: string, map: RawSourceMap, code: string, steps: Edit[][], output: string): string {
+  const composed = composeBundleMap({
+    map,
+    code,
+    prefix: 0,
+    steps,
+    output,
+    file: encId(id),
+    sourcePath: (source) => (existsSync(resolve(source)) ? resolve(source) : null),
+    modules: MODULE_MAPS,
+    sourceName: (path) => path.split(sep).join("/"),
+    readSource: () => null,
+  });
+  return J({
+    version: 3,
+    file: composed.file,
+    sources: composed.sources,
+    names: [],
+    mappings: ";".repeat(LOADER_LINES) + composed.mappings,
+  });
+}
+
 async function buildModule(absPath: string, ids: Set<string>) {
   const id = toId(absPath);
   capturedCss = null;
+  MODULE_MAPS.clear();
   const inlined = (inlinedNow = new Set());
   const workerInputs = (workerInputsNow = new Set());
   let result: Awaited<ReturnType<typeof Bun.build>>;
@@ -917,6 +992,7 @@ async function buildModule(absPath: string, ids: Set<string>) {
       format: "esm",
       target: "browser",
       external: ["*"],
+      sourcemap: "external",
       plugins: [devShapesPlugin, devImports, appModulePlugin],
       define: MODULE_DEFINES,
     });
@@ -934,7 +1010,10 @@ async function buildModule(absPath: string, ids: Set<string>) {
   checkAppModules(result.metafile!.inputs);
   moduleInlined.set(absPath, new Map(Array.from(inlined, (f) => [f, mtimeOf(f)])));
   moduleWorkerInputs.set(absPath, new Map(Array.from(workerInputs, (f) => [f, mtimeOf(f)])));
-  const body = tagModuleNamespaces(await result.outputs[0]!.text()).code;
+  const tagged: Edit[] = [];
+  // Without Bun's debug ID, which moves with the source and would make an unchanged module look new.
+  const code = (await result.outputs[0]!.text()).replace(/\n\/\/# debugId=\w+\s*$/, "");
+  const body = tagModuleNamespaces(code, tagged).code;
   const refs = moduleReferences(body);
   const specs = refs.map((ref) => ref.spec).filter(Boolean);
   if (!APP_VUE && specs.includes("vue")) throw new Error(id + ": " + VUE_MISSING);
@@ -958,6 +1037,11 @@ async function buildModule(absPath: string, ids: Set<string>) {
   if (capturedCss !== null) out.push(`__SK__.setCss(${J(id)}, ${J(capturedCss)});`);
   out.push(`__SK__.setDeps && __SK__.setDeps(${J(id)}, ${J(deps)});`);
   out.push(defineModule(id, body, refs));
+  const map = result.outputs.find((o) => o.kind === "sourcemap");
+  if (map) {
+    const raw = JSON.parse(await map.text()) as RawSourceMap;
+    writeAtomic(join(MODULES_DIR, encId(id) + ".map"), moduleMap(id, raw, code, [tagged], body));
+  }
   writeAtomic(join(MODULES_DIR, encId(id)), out.join("\n"));
 }
 

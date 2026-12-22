@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// `None` follows the system.
     pub dark: Option<bool>,
@@ -8,6 +8,23 @@ pub struct Settings {
     pub internal: bool,
     /// The inspected app draws every frame and never pauses as a hidden page.
     pub awake: bool,
+    pub timestamps: bool,
+    pub preserve_log: bool,
+    /// The URL that opens a source file; `{file}`, `{line}` and `{column}` are filled in.
+    pub editor: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            dark: None,
+            internal: false,
+            awake: false,
+            timestamps: false,
+            preserve_log: false,
+            editor: logs::EDITORS[0].1.into(),
+        }
+    }
 }
 
 fn path() -> Option<PathBuf> {
@@ -45,6 +62,12 @@ impl Settings {
             },
             internal: v["internalNodes"] == true,
             awake: v["keepAwake"] == true,
+            timestamps: v["timestamps"] == true,
+            preserve_log: v["preserveLog"] == true,
+            editor: v["editor"]
+                .as_str()
+                .filter(|url| url.contains("{file}"))
+                .map_or_else(|| Self::default().editor, str::to_owned),
         }
     }
     pub fn save(&self) {
@@ -53,6 +76,9 @@ impl Settings {
             "theme": match self.dark { Some(true) => "dark", Some(false) => "light", None => "system" },
             "internalNodes": self.internal,
             "keepAwake": self.awake,
+            "timestamps": self.timestamps,
+            "preserveLog": self.preserve_log,
+            "editor": self.editor,
         });
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -287,6 +313,24 @@ impl Inspector {
                 Action::Setting(Setting::Internal),
                 cx,
             ))
+            .child(self.settings_group("Console", None))
+            .child(self.setting_row(
+                "setting-timestamps",
+                "Show timestamps",
+                "The local time each message was logged at.",
+                self.settings.timestamps,
+                Action::Setting(Setting::Timestamps),
+                cx,
+            ))
+            .child(self.setting_row(
+                "setting-preserve-log",
+                "Preserve log",
+                "Keep messages when the app reloads, clears its console or starts again under sk dev.",
+                self.settings.preserve_log,
+                Action::Setting(Setting::PreserveLog),
+                cx,
+            ))
+            .child(self.editor_row(cx))
             .child(self.settings_group("Rendering", None))
             .child(self.setting_row(
                 "setting-awake",

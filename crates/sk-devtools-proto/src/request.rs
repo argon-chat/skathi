@@ -1,4 +1,6 @@
-use crate::{allocations, components, effects, indexeddb, issues, memory, network, reply, trace};
+use crate::{
+    allocations, components, console, effects, indexeddb, issues, memory, network, reply, trace,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -396,6 +398,9 @@ commands! {
     Sources("sources", Read, false) -> Vec<String> {}
     Logs("logs", Read, true) -> reply::Logs {
         since: f64 => "since", SINCE, false;
+    }
+    Stack("stack", Listener, true) -> console::Stack {
+        text: String => "text", "a stack as `Error.stack` or a log entry's `stack` gives it", true;
     }
     Screenshot("screenshot", Pump, true) -> reply::Screenshot {
         path: String => "path", "output PNG path (default: <dist>/screenshots/<n>.png)", false;

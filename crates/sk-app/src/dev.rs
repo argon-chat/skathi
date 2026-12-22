@@ -309,7 +309,14 @@ pub(crate) fn install_module_loader(ctx: &crate::js::Context) -> crate::js::Resu
     let import = function(ctx, "__sk_import_module", 1, |ctx, args| {
         ctx.import_module(&ctx.read_string(args.arg(0))?)
     })?;
-    ctx.global_set("__sk_import_module", import)
+    ctx.global_set("__sk_import_module", import)?;
+    let restarted = function(ctx, "__sk_page_restarted", 1, |ctx, args| {
+        let _reason = ctx.read_string(args.arg(0))?;
+        #[cfg(sk_devtools)]
+        crate::devtools::mark_reload(&format!("hard restart: {_reason}"));
+        Ok(Value::undefined())
+    })?;
+    ctx.global_set("__sk_page_restarted", restarted)
 }
 
 fn eval_update(rt: &JsRuntime, script: &str, url: &str) -> Result<(), String> {

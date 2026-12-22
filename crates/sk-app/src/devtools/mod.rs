@@ -14,6 +14,7 @@ mod issues;
 mod native;
 mod shaders;
 mod sources;
+mod stack;
 pub(crate) use net::{install as install_network, isolate_event};
 #[cfg(feature = "webgpu")]
 pub(crate) use shaders::loaded;
@@ -362,11 +363,12 @@ fn install_tees_once() {
     });
 }
 
-/// Puts a `kind: "reload"` marker (with `cause`) in the Network ring when the host reruns the
-/// app in the same JS realm. No-op while the tees are off.
+/// Puts a `kind: "reload"` marker (with `cause`) in the Network ring and the log when the host
+/// reruns the app in the same JS realm. No-op while the tees are off.
 pub fn mark_reload(cause: &str) {
     if TEES_INSTALLED.load(Ordering::SeqCst) {
         net::mark_reload(cause);
+        console::reloaded(cause);
     }
 }
 
@@ -504,6 +506,7 @@ fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: 
     let parsed = parse_request(&req);
     let text = match parsed.as_ref().map(|r| &r.command) {
         Ok(Command::IndexedDb(args)) => indexeddb::command(args).map_or_else(err, ok),
+        Ok(Command::Stack(args)) => stack::command(args).map_or_else(err, ok),
         Ok(Command::Allocations(args)) => {
             let result = allocations::command_authenticated(args, generation);
             if result.is_ok() && args.op.as_deref() == Some("start") {
@@ -1296,6 +1299,7 @@ fn run(
         Command::Isolates(_)
         | Command::IndexedDb(_)
         | Command::Allocations(_)
+        | Command::Stack(_)
         | Command::CaptureHeartbeat(_) => unreachable!(),
     };
     Outcome::Done(text)
@@ -2534,18 +2538,7 @@ fn cmd_logs(since: Option<f64>) -> String {
     let since = since.unwrap_or(0.0).max(0.0) as u64;
     let (entries, missed) = sk_tree::log::since(since);
     ok(wire::Logs {
-        entries: entries
-            .into_iter()
-            .map(|e| wire::LogEntry {
-                seq: e.seq,
-                source: e.source,
-                objects: e.objects,
-                at: e.at_ms,
-                kind: e.kind.into(),
-                text: e.text,
-                styles: e.styles.and_then(|s| serde_json::from_str(&s).ok()),
-            })
-            .collect(),
+        entries: entries.iter().map(console::entry).collect(),
         next: sk_tree::log::next_seq(),
         status: sk_tree::log::status(),
         dropped: (missed > 0).then_some(missed),

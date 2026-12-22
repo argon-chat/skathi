@@ -63,7 +63,7 @@ bunx sk ctl net                            # the requests, as in the Network tab
 | Components and issues   | `components`, `issues`                                                                      |
 | Input                   | `click`, `focus`, `type`, `ime`, `key`, `mouse`, `pen`, `touch`, `pinch`, `scroll`, `wheel` |
 | Drag and drop           | `drag-files`, `drag-document`                                                               |
-| JavaScript              | `eval`, `complete`, `logs`, `isolates`                                                      |
+| JavaScript              | `eval`, `complete`, `logs`, `stack`, `isolates`                                             |
 | Network                 | `net`, `net_detail`, `net_cache`                                                            |
 | Storage                 | `storage`, `indexeddb`                                                                      |
 | Performance and memory  | `perf`, `trace`, `mem`, `allocations`                                                       |

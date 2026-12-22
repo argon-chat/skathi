@@ -82,6 +82,15 @@ export type LogEntry = {
   text: string;
   source?: string;
   styles?: { at: number; css: string }[] | null;
+  time?: number;
+  stack?: string;
+  table?: {
+    columns: string[];
+    rows: { index: string; cells: ({ kind: string; text: string } | null)[] }[];
+    total: number;
+  };
+  group?: "open" | "collapsed";
+  depth?: number;
 };
 export type Bounds = { x: number; y: number; w: number; h: number };
 export type NodeInfo = {
