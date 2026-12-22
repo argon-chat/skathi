@@ -79,6 +79,8 @@ export interface ShaderOptions {
   advisory?: ((line: string) => void) | undefined;
   /** Each file the shader is made of, before it is read, and each path where a new file would become one: a watcher rebuilds the importer when one changes. */
   depends?: ((file: string) => void) | undefined;
+  /** Called when a shader fails because there is no compiler for it. */
+  noCompiler?: (() => void) | undefined;
   /** A broken shader that sk check compiles on its own, or one with no compiler to build it, becomes an empty module. */
   lenient?: boolean | undefined;
 }
@@ -128,6 +130,7 @@ export async function slangImport(o: ShaderOptions, file: string, depends?: (fil
   } catch (e) {
     compilerPath = null;
     if (lenient) return EMPTY_MODULE;
+    o.noCompiler?.();
     throw e;
   }
   const key = shaderKey(o.appRoot, file);

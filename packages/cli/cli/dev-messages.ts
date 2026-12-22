@@ -4,3 +4,5 @@
 export const STARTUP_BUILT = "startup-built";
 /** It failed, and runs again at the next edit. */
 export const STARTUP_FAILED = "startup-failed";
+/** It failed for want of a compiler for the shaders the app imports. */
+export const STARTUP_NO_COMPILER = "startup-no-compiler";

@@ -1,7 +1,7 @@
 // The app's CSS effects and finalColor hook ship as WGSL and any native shaders for the target.
 // `sk build` puts them into the payload as `sk/effects/*`. `sk dev` points the host at dist/.sk-dev/effects.
 
-import { writeFileSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import {
   appEffectFiles,
@@ -17,7 +17,7 @@ import {
   type AppEffects,
 } from "../effects/compile";
 import { resolveCompiler, type ShaderCompiler } from "../effects/redslangc";
-import { hasPath, watchFiles, watchFolder } from "../effects/watch";
+import { hasPath, hasPathIn, watchFiles, watchFolder } from "../effects/watch";
 import { ConfigError } from "./config";
 import type { Platform } from "./platform";
 import { KIND, NAMES, type SkpkInput } from "./skpk";
@@ -164,8 +164,12 @@ export function watchAppEffects(options: {
   };
   const shaders = watchFolder(
     dir,
-    (name) => {
-      if (name === null || name.endsWith(".slang") || hasPath(files, join(dir, name))) schedule();
+    (name, renamed) => {
+      if (name === null || name.endsWith(".slang")) return schedule();
+      const path = join(dir, name);
+      // A folder renamed on Windows is one event for all it holds.
+      const folder = renamed && (hasPathIn(files, path) || statSync(path, { throwIfNoEntry: false })?.isDirectory());
+      if (folder || hasPath(files, path)) schedule();
     },
     { recursive: true, onError: cannotWatch(dir) },
   );

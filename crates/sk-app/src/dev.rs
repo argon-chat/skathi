@@ -358,7 +358,8 @@ fn eval_update(rt: &JsRuntime, script: &str, url: &str) -> Result<(), String> {
 }
 
 /// The changes since the revision `seen`: a build published before the last poll leaves its own only in
-/// `history`. A lower revision than `seen` is of another `sk dev`, all of whose changes are new.
+/// `history`. Revisions are times, so a lower one than `seen` is of another `sk dev` that published at the same
+/// moment, or of a clock set back: all its changes are applied rather than one missed.
 fn changes_since(changes: &json::Json, seen: f64) -> Vec<json::Json> {
     let list = |key: &str| changes.get(key).and_then(json::Json::as_arr);
     let Some(history) = list("history") else {

@@ -26,7 +26,7 @@ import { cachedCompiler, resolveCompiler } from "../effects/redslangc";
 import { requireAppDependencies } from "./app-deps";
 import { DESKTOP, type Edition, loadAppConfig, requireBuildableEdition, type AppConfig } from "./config";
 import { devBundle } from "./dev-bundle";
-import { STARTUP_BUILT, STARTUP_FAILED } from "./dev-messages";
+import { STARTUP_BUILT, STARTUP_FAILED, STARTUP_NO_COMPILER } from "./dev-messages";
 import { devEffectsWatch, EFFECTS_CHANGED } from "./effects";
 import {
   cachedHost,
@@ -308,16 +308,35 @@ export async function dev(
     stdio: ["inherit", "inherit", "inherit", "ipc"],
     env: { ...process.env, SK_OWNER_PID: String(process.pid) },
   });
+  let stopping = false;
   const built = new Promise<void>((done, failed) => {
     watcher.on("message", (message) => {
       if (message === STARTUP_BUILT) done();
       else if (message === STARTUP_FAILED)
         console.error(`${c.red("the start-up build failed")}${c.dim(": the app starts once it succeeds")}`);
+      else if (message === STARTUP_NO_COMPILER)
+        console.error(
+          c.red("the start-up build has no shader compiler") +
+            c.dim(
+              process.env.SK_REDSLANGC
+                ? ": set SK_REDSLANGC to a redslangc that runs, then start sk dev again"
+                : ": it is downloaded once; when that is possible, save a file to try again, or set SK_REDSLANGC to a " +
+                    "redslangc and start sk dev again",
+            ),
+        );
     });
     watcher.on("error", failed);
-    watcher.on("exit", (code) => failed(new Error(`bun build.ts exited with ${code}`)));
+    watcher.on("exit", (code, signal) => {
+      failed(new Error(`bun build.ts exited with ${code}`));
+      if (host && !stopping)
+        console.error(
+          c.red(`the builder stopped (${signal ?? `exit code ${code}`})`) +
+            c.dim(": edits no longer reach the app; start sk dev again"),
+        );
+    });
   });
   const stop = () => {
+    stopping = true;
     effects?.close();
     try {
       watcher.kill();

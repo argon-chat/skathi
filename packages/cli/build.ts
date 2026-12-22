@@ -19,17 +19,7 @@
 import type { BindingMetadata, SFCBlock, SFCDescriptor } from "vue/compiler-sfc";
 import { createRequire } from "module";
 import { basename, resolve, dirname, isAbsolute, join, relative, sep } from "path";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-  rmSync,
-} from "fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, rmSync } from "fs";
 
 import { installedV4, Tailwind4, needsV4 } from "./tailwind4";
 import { TW_ID, declaresUtilities, findConfig, generate as generateTailwind, needsTailwindPass } from "./tailwind";
@@ -89,9 +79,10 @@ import { collectAssets } from "./cli/assets";
 import { currentPlatform } from "./cli/platform";
 import { runtimeStamp } from "./cli/protocol";
 import { protectHapticPatterns } from "./haptic-patterns";
+import { writeAtomic } from "./atomic";
 import { SHADERS_DIR, shaderBackends, shaderImports } from "./effects/gpu-shader";
 import { type FileWatch, POLLS, watchFiles } from "./effects/watch";
-import { STARTUP_BUILT, STARTUP_FAILED } from "./cli/dev-messages";
+import { STARTUP_BUILT, STARTUP_FAILED, STARTUP_NO_COMPILER } from "./cli/dev-messages";
 
 const C = paint(colorEnabled(process.stdout));
 const styled = (rest: (text: string) => string) => (text: string) => {
@@ -410,12 +401,6 @@ const DEFINES: Record<string, string> = {
 const MODULE_DEFINES: Record<string, string> = { ...DEFINES };
 for (const key of ["import.meta", "import.meta.hot", "import.meta.url"]) delete MODULE_DEFINES[key];
 
-function writeAtomic(path: string, text: string) {
-  const tmp = path + ".tmp";
-  writeFileSync(tmp, text);
-  renameSync(tmp, path);
-}
-
 function ensureDirs() {
   mkdirSync(MODULES_DIR, { recursive: true });
 }
@@ -725,6 +710,10 @@ const DEV_SCRIPTS = {
 let shaderWatch: FileWatch | null = null;
 /** The files of the shaders the npm module being built compiles. */
 let npmShadersNow: Inputs | null = null;
+/** This build found no compiler for a shader the app imports. */
+let compilerMissing = false;
+/** The files written for each shader and each worker or worklet, which the running app loads by path. */
+const loadedFiles = new Map<string, string[]>();
 const DEV_SHADERS = shaderImports({
   appRoot: SK_CONFIG_DIR,
   outDir: join(DIST, SHADERS_DIR),
@@ -735,6 +724,9 @@ const DEV_SHADERS = shaderImports({
     noteInput(npmShadersNow, abs);
     shaderWatch?.add(abs);
   },
+  built: ({ key }, { wgsl, json, blobs }) =>
+    loadedFiles.set(`shader ${key}`, [wgsl, json, ...blobs.map((b) => b.path)]),
+  noCompiler: () => (compilerMissing = true),
 });
 const shapesOptions = (dev: boolean) => ({
   conditions: SVELTE_CONDITIONS,
@@ -874,6 +866,8 @@ const moduleBare = new Map<string, string[]>(); // app module id -> npm module i
 
 const cssModules = new Map<string, string>();
 const cssEmitted = new Map<string, string>();
+/** The sheets as of the last revision published. */
+let cssPublished = new Map<string, string>();
 
 function cssImportsOf(absPath: string, specs: string[], cssSpecs: Set<string>): string[] {
   const dir = dirname(absPath);
@@ -908,16 +902,16 @@ function cssImportsOf(absPath: string, specs: string[], cssSpecs: Set<string>): 
 const cssIds = () => Array.from(cssModules.keys());
 
 /**
- * Writes one CSS-only module script; true when the sheet moved. With a Tailwind config the sheet
+ * Writes one CSS-only module script when the sheet moved. With a Tailwind config the sheet
  * goes through Tailwind with itself as the entry, otherwise it is emitted byte-for-byte.
  */
-async function buildCssModule(id: string): Promise<boolean> {
+async function buildCssModule(id: string): Promise<void> {
   const abs = cssModules.get(id)!;
   let css = await viteCss(readFileSync(abs, "utf-8"), abs, id);
   say(`${stamp()} css ${id}: ${(css.length / 1024).toFixed(1)} KB`);
   css = pruneVendorPrefixes(css);
   moduleDeps.set(id, []);
-  if (cssEmitted.get(id) === css) return false;
+  if (cssEmitted.get(id) === css) return;
   cssEmitted.set(id, css);
   writeAtomic(
     join(MODULES_DIR, encId(id)),
@@ -930,15 +924,11 @@ async function buildCssModule(id: string): Promise<boolean> {
       defineModule(id, ""),
     ].join("\n"),
   );
-  return true;
 }
 
-async function syncCssModules(): Promise<string[]> {
-  const changed: string[] = [];
-  for (const id of cssIds()) {
-    if (await buildCssModule(id)) changed.push(id);
-  }
-  return changed;
+async function syncCssModules() {
+  for (const id of cssIds()) await buildCssModule(id);
+  for (const [id, css] of cssEmitted) if (cssPublished.get(id) !== css) markChanged(id, "css-only");
 }
 
 const appOwnsUtilities = () =>
@@ -983,6 +973,10 @@ function moduleMap(id: string, map: RawSourceMap, code: string, steps: Edit[][],
   });
 }
 
+const noteScripts = (built: { key: string; path: string }[]) => {
+  for (const { key, path } of built) loadedFiles.set(`script ${key}`, [path]);
+};
+
 async function buildModule(absPath: string, ids: Set<string>) {
   const id = toId(absPath);
   capturedCss = null;
@@ -1001,7 +995,7 @@ async function buildModule(absPath: string, ids: Set<string>) {
       plugins: [devShapesPlugin, devImports, appModulePlugin],
       define: MODULE_DEFINES,
     });
-    if (result.success) await bundleScripts(DEV_SHAPES, noteScriptInput);
+    if (result.success) noteScripts(await bundleScripts(DEV_SHAPES, noteScriptInput));
   } finally {
     inlinedNow = null;
     workerInputsNow = null;
@@ -1427,7 +1421,7 @@ async function syncNpmModules(): Promise<{ added: string[]; regrouped: string[] 
       }
     }
     const shaders: Inputs = (npmShadersNow = new Map());
-    await bundleScripts(DEV_SHAPES);
+    noteScripts(await bundleScripts(DEV_SHAPES));
     for (const id of owners) {
       if (shaders.size) npmWorkerShaders.set(id, shaders);
       else npmWorkerShaders.delete(id);
@@ -1472,6 +1466,7 @@ async function buildTailwind(): Promise<boolean> {
   moduleDeps.set(TW_ID, []);
   if (css === twCss) return false;
   twCss = css;
+  cssEmitted.set(TW_ID, css);
   writeAtomic(
     join(MODULES_DIR, encId(TW_ID)),
     [
@@ -1531,7 +1526,16 @@ function scanSources(dir: string, out: string[] = []): string[] {
   return out.sort();
 }
 
+/** The revisions this run published, which the log counts. */
 let rev = 0;
+/** The last one as the host compares it: above every earlier one, whichever builder of the folder published that. */
+let publishedRev = 0;
+function nextRevision() {
+  rev++;
+  publishedRev = Math.max(Date.now(), publishedRev + 1);
+}
+/** The start-up build is complete, and `sk dev` was told so. */
+let started = false;
 let vendorRev = 0; // content hash of vendor.js, set by buildVendor()
 
 function projectAssets(vite: Map<string, string>, imports: Map<string, string>): Record<string, string> {
@@ -1544,23 +1548,32 @@ function projectAssets(vite: Map<string, string>, imports: Map<string, string>):
   return Object.fromEntries([...paths].map(([key, path]) => [key, realpathSync(path)]));
 }
 
-/** The module files the published manifest names, and the folders its modules load from. */
+/** The module files the published manifest names. */
 let publishedModules: string[] = [];
-const publishedDirs = new Set<string>();
 
 /** Whether published output is gone: the running app loads it again at its next reload. */
 function outputLost(): boolean {
   if (!publishedModules.length) return false;
-  let present: Set<string>;
-  try {
-    present = new Set(readdirSync(MODULES_DIR).map((name) => name.toLowerCase()));
-  } catch {
-    return true;
+  // One listing per folder: this runs every second.
+  const wanted = new Map([
+    [MODULES_DIR, [...publishedModules]],
+    [DIST, ["manifest.json", "vendor.js"]],
+  ]);
+  for (const path of [...loadedFiles.values()].flat()) {
+    const names = wanted.get(dirname(path));
+    if (names) names.push(basename(path).toLowerCase());
+    else wanted.set(dirname(path), [basename(path).toLowerCase()]);
   }
-  return (
-    publishedModules.some((file) => !present.has(file)) ||
-    ["manifest.json", "vendor.js", ...publishedDirs].some((name) => !existsSync(join(DIST, name)))
-  );
+  for (const [dir, names] of wanted) {
+    let present: Set<string>;
+    try {
+      present = new Set(readdirSync(dir).map((name) => name.toLowerCase()));
+    } catch {
+      return true;
+    }
+    if (names.some((name) => !present.has(name))) return true;
+  }
+  return false;
 }
 
 function writeManifest(files: string[]) {
@@ -1582,7 +1595,7 @@ function writeManifest(files: string[]) {
     join(DIST, "manifest.json"),
     JSON.stringify(
       {
-        rev,
+        rev: publishedRev,
         vendorRev,
         entry: toId(ENTRY_ABS),
         appRoot: appRootArg ? APP_ROOT : SK_CONFIG_DIR,
@@ -1612,7 +1625,6 @@ function writeManifest(files: string[]) {
     ) + "\n",
   );
   publishedModules = ids.map((id) => encId(id).toLowerCase());
-  for (const name of [SHADERS_DIR, "workers", "worklets"]) if (existsSync(join(DIST, name))) publishedDirs.add(name);
 }
 
 const isPublished = (id: string) => publishedModules.includes(encId(id).toLowerCase());
@@ -1624,13 +1636,18 @@ function writeChanges(changed: { id: string; kind: Kind }[]) {
   for (const { id, kind } of changed) {
     const key = `${kind} ${id}`;
     history.delete(key);
-    history.set(key, { id, kind, rev });
+    history.set(key, { id, kind, rev: publishedRev });
   }
   // Written LAST, and it is the file the host polls: once its mtime moves, every module script
   // and the manifest are already on disk. A host that missed a revision finds its changes in `history`.
   writeAtomic(
     join(DIST, "changes.json"),
-    JSON.stringify({ rev, vendorRev, changed, history: [...history.values()].filter((c) => isPublished(c.id)) }) + "\n",
+    JSON.stringify({
+      rev: publishedRev,
+      vendorRev,
+      changed,
+      history: [...history.values()].filter((c) => isPublished(c.id)),
+    }) + "\n",
   );
 }
 
@@ -1652,11 +1669,13 @@ function changeOf(abs: string, next: Blocks): Kind | null {
 
 async function fullBuild(reason: string) {
   // The app keeps running unless vendor.js changed, so it still has to hear of what changed since the last revision.
-  if (rev) {
+  if (started) {
     for (const abs of scanSources(APP_SRC_DIR)) {
       const kind = changeOf(abs, blocksOf(abs, readFileSync(abs, "utf8")));
       if (kind) markChanged(toId(abs), kind);
     }
+    for (const id of npmShaders.keys()) if (moved(npmShaders, id)) markChanged(id, "reload");
+    for (const id of npmWorkerShaders.keys()) if (moved(npmWorkerShaders, id)) markChanged(id, "restart");
   }
   DEV_ASSET_FILES.clear();
   ensureDirs();
@@ -1664,7 +1683,7 @@ async function fullBuild(reason: string) {
   const bytes = await buildVendor(); // also refreshes vendorRev
   const files = scanSources(APP_SRC_DIR);
   const ids = new Set(files.map(toId));
-  if (!rev) await refreshViteFiles(files);
+  if (!started) await refreshViteFiles(files);
   prevBlocks.clear();
   moduleDeps.clear();
   moduleBare.clear();
@@ -1682,6 +1701,7 @@ async function fullBuild(reason: string) {
   cssEmitted.clear();
   moduleInlined.clear();
   moduleWorkerInputs.clear();
+  loadedFiles.clear();
   SHAPE_NOTES.clear();
   twCss = null; // ditto
   await buildTailwind();
@@ -1690,15 +1710,20 @@ async function fullBuild(reason: string) {
     await buildModule(abs, ids);
     prevBlocks.set(abs, blocksOf(abs, src));
   }
-  await syncNpmModules(); // needs every module's `require`s to be known first
+  const npm = await syncNpmModules(); // needs every module's `require`s to be known first
+  for (const id of npm.added) if (!isPublished(id)) markChanged(id, "reload");
   await syncCssModules(); // ditto: discovered while scanning each module's body
-  rev++;
+  nextRevision();
   writeManifest(files);
   const changed = Array.from(unpublished, ([id, kind]) => ({ id, kind })).filter((c) => isPublished(c.id));
-  writeChanges(rev > 1 ? changed : []);
-  if (rev === 1) process.send?.(STARTUP_BUILT);
-  else scheduleViteRefresh(files);
+  writeChanges(started ? changed : []);
+  if (started) scheduleViteRefresh(files);
+  else {
+    started = true;
+    process.send?.(STARTUP_BUILT);
+  }
   unpublished.clear();
+  cssPublished = new Map(cssEmitted);
   const npmBytes = Array.from(npmBuilt.values()).reduce((a, b) => a + b, 0);
   say(
     `${stamp()} full build (${reason}): vendor ${(bytes / 1024) | 0} KB + ${files.length} modules` +
@@ -1772,15 +1797,16 @@ async function incrementalBuild() {
 
   // Always re-run Tailwind: any content file can add a utility, and a stylesheet that went
   // through Tailwind is re-emitted on the same signal.
-  for (const id of await syncCssModules()) markChanged(id, "css-only");
+  await syncCssModules();
 
   if (!unpublished.size && !structural) return;
   const changed = Array.from(unpublished, ([id, kind]) => ({ id, kind }));
-  rev++;
+  nextRevision();
   writeManifest(files);
   writeChanges(changed);
   scheduleViteRefresh(files);
   unpublished.clear();
+  cssPublished = new Map(cssEmitted);
   say(
     `${stamp()} ${C.green(`rev ${rev}`)}: ` +
       (changed.map((c) => `${c.kind} ${c.id}`).join(", ") || "module set changed"),
@@ -1872,15 +1898,16 @@ if (!WATCH) {
     if (!full && outputLost()) full = "compiled output was deleted";
     const reason = full;
     full = null;
+    compilerMissing = false;
     try {
       if (reason) await fullBuild(reason);
       else await incrementalBuild();
     } catch (e) {
       full ??= reason;
-      if (rev) fail(`${stamp()} ${failureText(e)}`);
+      if (started) fail(`${stamp()} ${failureText(e)}`);
       else {
         console.error(e);
-        process.send?.(STARTUP_FAILED);
+        process.send?.(compilerMissing ? STARTUP_NO_COMPILER : STARTUP_FAILED);
       }
       return;
     }
@@ -1906,6 +1933,8 @@ if (!WATCH) {
   const schedule = (isRuntime: boolean) => (_evt: string, file: string | null) => {
     const name = String(file ?? "");
     if (name.endsWith(".tmp")) return;
+    // The output can be inside the source root, and each pass writes there.
+    if (!isRuntime && name && inside(resolve(APP_SRC_DIR, name), DIST)) return;
     if (isRuntime) full ??= "runtime source changed";
     else if (name) TW4?.changed(resolve(APP_SRC_DIR, name));
     clearTimeout(timer);

@@ -13,11 +13,17 @@ const idOf = (name: string) => `${FIXTURE}/${name}.ts`;
 const app = await launch({ app: `${FIXTURE}/main.ts`, window: [420, 160], label: "dev-changes" });
 afterAll(() => app.close());
 
-const { vendorRev } = JSON.parse(readFileSync(join(app.slotDir, "manifest.json"), "utf8")) as { vendorRev: number };
+const manifest = JSON.parse(readFileSync(join(app.slotDir, "manifest.json"), "utf8")) as {
+  rev: number;
+  vendorRev: number;
+};
+const { vendorRev } = manifest;
+let rev = manifest.rev;
 const history: { id: string; kind: string; rev: number }[] = [];
 
 /** What build.ts does for an edit of one module, in its order. */
-function publish(rev: number, name: string, from: string, to: string) {
+function publish(name: string, from: string, to: string) {
+  rev++;
   const file = join(app.slotDir, "modules", `${idOf(name).split("/").join("__")}.js`);
   const [id, source] = registration(readFileSync(file, "utf8"));
   writeFileSync(file, defineModule(id, source.replace(from, to)));
@@ -29,9 +35,9 @@ function publish(rev: number, name: string, from: string, to: string) {
 
 test("changes published faster than the host looks for them all apply once", async () => {
   await expect(app.locator("#log")).toHaveText("a1 b1");
-  publish(2, "a", "a1", "a2");
-  publish(3, "b", "b1", "b2");
+  publish("a", "a1", "a2");
+  publish("b", "b1", "b2");
   await expect(app.locator("#log")).toHaveText("a1 b1 a2 b2");
-  publish(4, "b", "b2", "b3");
+  publish("b", "b2", "b3");
   await expect(app.locator("#log")).toHaveText("a1 b1 a2 b2 b3");
 }, 30_000);

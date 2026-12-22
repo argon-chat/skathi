@@ -10,12 +10,14 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveCompiler } from "../effects/redslangc";
+import { watchFolder } from "../effects/watch";
 
 const PKG_DIR = join(import.meta.dir, "..");
 const compiler = (await resolveCompiler().catch(() => null))?.path ?? null;
@@ -106,7 +108,12 @@ function app(files: Record<string, string>) {
     put(path, text);
   const id = (path: string) => `packages/cli/test/fixtures/${root.split(/[\\/]/).pop()}/${path}`;
   const script = (path: string) => readFileSync(join(dist, "modules", `${id(path).split("/").join("__")}.js`), "utf8");
-  return { root, dist, put, id, script, entry: join(root, "src/main.ts") };
+  const changes = () =>
+    JSON.parse(readFileSync(join(dist, "changes.json"), "utf8")) as {
+      rev: number;
+      history: { id: string; kind: string; rev: number }[];
+    };
+  return { root, dist, put, id, script, changes, entry: join(root, "src/main.ts") };
 }
 
 const watching = async (f: ReturnType<typeof app>, env?: Record<string, string>) => {
@@ -180,6 +187,15 @@ setInterval(() => { try { process.kill(owner, 0); } catch { process.exit(0); } }
     await third.stop();
   }, 60_000);
 
+  test("after a build that failed as it was published is fixed", async () => {
+    const f = app({ ...files("app"), "src/x/y.ts": "1;\n", "src/x__y.ts": "2;\n" });
+    const run = dev(f);
+    await run.next(/start-up build failed/);
+    unlinkSync(join(f.root, "src/x__y.ts"));
+    expect(await started(run)).toMatchObject({ version: "app" });
+    await run.stop();
+  }, 60_000);
+
   const effect = (name: string, body = "return 1;") =>
     `import sk;\n[SkEffect("${name}")]\nstruct Fx : IEffect {\n    float4 shade(EffectInput input) { ${body} }\n};\n`;
 
@@ -235,6 +251,28 @@ setInterval(() => { try { process.kill(owner, 0); } catch { process.exit(0); } }
     60_000,
   );
 
+  test.skipIf(!compiler)(
+    "and compiles the effects again when a folder they import from is renamed",
+    async () => {
+      const f = app({
+        ...files("app"),
+        "shaders/fx.slang": effect("fx", "return shade();").replace(
+          "import sk;",
+          'import sk;\nimport "lib/part.slang";',
+        ),
+        "shaders/lib/part.slang": "public float4 shade() { return 1; }\n",
+      });
+      const run = dev(f);
+      expect((await started(run)).effects).toEqual(["fx"]);
+      renameSync(join(f.root, "shaders/lib"), join(f.root, "shaders/away"));
+      await run.next(/lib\/part\.slang/);
+      renameSync(join(f.root, "shaders/away"), join(f.root, "shaders/lib"));
+      await run.next(/effects rebuilt \(fx\)/);
+      await run.stop();
+    },
+    60_000,
+  );
+
   test("without its effects when there is no compiler for them, not with the previous run's", async () => {
     const f = app({ ...files("app"), "shaders/fx.slang": effect("fresh") });
     mkdirSync(join(f.dist, "effects"), { recursive: true });
@@ -259,6 +297,98 @@ describe("build.ts --watch", () => {
     await run.stop();
   }, 60_000);
 
+  test("rebuilds a deleted worker script", async () => {
+    const f = app({
+      "src/main.ts": 'new Worker(new URL("./w.ts", import.meta.url), { type: "module" });\n',
+      "src/w.ts": "self.postMessage(1);\n",
+    });
+    const run = await watching(f);
+    const workers = join(f.dist, "workers");
+    const [script] = readdirSync(workers, { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
+    const path = join(script!.parentPath, script!.name);
+    unlinkSync(path);
+    await run.next(/full build \(compiled output was deleted\)/);
+    expect(existsSync(path)).toBe(true);
+    await run.stop();
+  }, 60_000);
+
+  test("reports the stylesheets and npm modules a rebuild of a deleted cache changed", async () => {
+    const f = app({
+      "src/main.ts": 'import "./edited.css";\nimport "./same.css";\n',
+      "src/edited.css": "a { color: red; }\n",
+      "src/same.css": "b { color: red; }\n",
+      "node_modules/dep/package.json": '{"name":"dep","main":"index.js"}',
+      "node_modules/dep/index.js": "export const dep = 1;\n",
+    });
+    const run = await watching(f);
+    f.put("src/edited.css", "a { color: blue; }\n");
+    f.put(
+      "src/main.ts",
+      'import "./edited.css";\nimport "./same.css";\nimport { dep } from "dep";\nconsole.log(dep);\n',
+    );
+    rmSync(join(f.dist, "modules"), { recursive: true });
+    await run.next(/full build \(compiled output was deleted\)/);
+    const told = f.changes().history.map(({ id, kind }) => `${kind} ${id}`);
+    expect(told.sort()).toEqual(
+      [`css-only ${f.id("src/edited.css")}`, "reload dep", `reload ${f.id("src/main.ts")}`].sort(),
+    );
+    await run.stop();
+  }, 60_000);
+
+  test("comes to rest when the output is inside the folder it watches", async () => {
+    const f = app({ "main.ts": "1;\n" });
+    const run = await watching({ ...f, entry: join(f.root, "main.ts") });
+    f.put("main.ts", "2;\n");
+    await run.next(/rev 2: /);
+    // Each pass writes this file.
+    const last = () => statSync(join(f.dist, "diagnostics.json")).mtimeMs;
+    let seen = last();
+    for (let since = Date.now(); Date.now() - since < 1000; await Bun.sleep(20)) {
+      if (last() === seen) continue;
+      seen = last();
+      since = Date.now();
+    }
+    await run.stop();
+  }, 20_000);
+
+  // The host skips the changes of a revision that is not above the last one it applied.
+  const revOf = (f: ReturnType<typeof app>, path: string) =>
+    f.changes().history.find((change) => change.id === f.id(path))!.rev;
+
+  test("publishes above the revisions of the builder it replaces", async () => {
+    const f = app({ "src/main.ts": "1;\n" });
+    const first = await watching(f);
+    f.put("src/main.ts", "2;\n");
+    await first.next(/rev 2: /);
+    const applied = f.changes().rev;
+    await first.stop();
+
+    const second = await watching(f);
+    f.put("src/main.ts", "3;\n");
+    await second.next(/rev 2: /);
+    expect(revOf(f, "src/main.ts")).toBeGreaterThan(applied);
+    await second.stop();
+  }, 60_000);
+
+  test("publishes above the revisions of another builder of the same folder", async () => {
+    const f = app({ "src/main.ts": "0;\n" });
+    const first = await watching(f);
+    for (const n of [1, 2, 3]) {
+      f.put("src/main.ts", `${n};\n`);
+      await first.next(/rev \d+: .*main\.ts/);
+    }
+    let applied = f.changes().rev;
+    const second = await watching(f);
+    expect(f.changes().rev).toBeGreaterThan(applied);
+    for (const n of [4, 5, 6]) {
+      applied = f.changes().rev;
+      f.put("src/main.ts", `${n};\n`);
+      await Promise.all([first, second].map((run) => run.next(/rev \d+: .*main\.ts/)));
+      expect(revOf(f, "src/main.ts")).toBeGreaterThan(applied);
+    }
+    await Promise.all([first.stop(), second.stop()]);
+  }, 60_000);
+
   test("keeps the changes of every revision, for a host that did not see each one", async () => {
     const f = app({ "src/main.ts": 'import "./a";\nimport "./b";\n', "src/a.ts": "1;\n", "src/b.ts": "1;\n" });
     const run = await watching(f);
@@ -266,14 +396,47 @@ describe("build.ts --watch", () => {
     await run.next(/rev 2.*a\.ts/);
     f.put("src/b.ts", "2;\n");
     await run.next(/rev 3.*b\.ts/);
-    const { history } = JSON.parse(readFileSync(join(f.dist, "changes.json"), "utf8"));
+    const { history, rev } = f.changes();
     expect(history).toEqual([
-      { id: f.id("src/a.ts"), kind: "reload", rev: 2 },
-      { id: f.id("src/b.ts"), kind: "reload", rev: 3 },
+      { id: f.id("src/a.ts"), kind: "reload", rev: expect.any(Number) },
+      { id: f.id("src/b.ts"), kind: "reload", rev },
     ]);
+    expect(history[0]!.rev).toBeLessThan(rev);
     await run.stop();
   }, 60_000);
 });
+
+test("builders started together on one folder all succeed", async () => {
+  const names = Array.from({ length: 40 }, (_, n) => `m${n}`);
+  const f = app({
+    "src/main.ts": names.map((name) => `import "./${name}";\n`).join(""),
+    ...Object.fromEntries(names.map((name) => [`src/${name}.ts`, "1;\n"])),
+  });
+  mkdirSync(f.dist, { recursive: true });
+  const builders = Array.from({ length: 4 }, () => new Run(["build.ts", f.entry, f.dist]));
+  for (const run of builders) expect([await run.proc.exited, run.output]).toEqual([0, expect.any(String)]);
+}, 60_000);
+
+// Windows deletes a watched folder only once its watch is closed.
+test.skipIf(process.platform === "win32")(
+  "a folder deleted and created again at once is still watched",
+  async () => {
+    const dir = join(tools, "again");
+    mkdirSync(dir);
+    let heard = false;
+    const watch = watchFolder(dir, (name) => {
+      if (name === "new.slang") heard = true;
+    });
+    rmSync(dir, { recursive: true });
+    mkdirSync(dir);
+    for (let n = 0; !heard; n++) {
+      writeFileSync(join(dir, "new.slang"), String(n));
+      await Bun.sleep(20);
+    }
+    watch.close();
+  },
+  10_000,
+);
 
 describe.skipIf(!compiler)("an edit to a module shaders import", () => {
   const wgsl = (f: ReturnType<typeof app>, key: string) => readFileSync(join(f.dist, "shaders", `${key}.wgsl`), "utf8");
@@ -325,6 +488,22 @@ describe.skipIf(!compiler)("an edit to a module shaders import", () => {
     await edited(5, () => f.put("shared/value.slangh", "#define VALUE 5.0\n"));
     await run.stop();
   }, 120_000);
+
+  test("is built again when its compiled files are deleted", async () => {
+    const f = app({
+      "src/main.ts": 'import a from "./fx/a.slang";\nimport b from "./b.slang";\nconsole.log(a, b);\n',
+      "src/fx/a.slang": kernel("", "1.0"),
+      "src/b.slang": kernel("", "2.0"),
+    });
+    const run = await watching(f);
+    rmSync(join(f.dist, "shaders", "src", "fx"), { recursive: true });
+    await run.next(/full build \(compiled output was deleted\)/);
+    expect(wgsl(f, "src/fx/a")).toContain("1.0f");
+    unlinkSync(join(f.dist, "shaders", "src", "b.wgsl"));
+    await run.next(/full build \(compiled output was deleted\)/);
+    expect(wgsl(f, "src/b")).toContain("2.0f");
+    await run.stop();
+  }, 60_000);
 
   test("reaches a module the shader names through a macro, and one created where Slang looks first", async () => {
     const f = app({
