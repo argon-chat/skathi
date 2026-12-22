@@ -18,7 +18,7 @@ use gpui::{
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
     RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowParams,
-    WindowVisibility, point, px, size,
+    WindowVisibility, point, px, size, vn_render_scale,
 };
 use image::RgbaImage;
 
@@ -773,6 +773,7 @@ struct MacWindowState {
     /// view into a window of its own; window calls then go there.
     native_window: *mut AnyObject,
     native_view: NonNull<AnyObject>,
+    render_scale: Option<f32>,
     /// vue-native: the window gpui created, which keeps its delegate, tabs,
     /// restorable state and chrome when the view is elsewhere.
     own_window: *mut AnyObject,
@@ -1335,6 +1336,15 @@ impl MacWindowState {
         get_scale_factor(self.native_window)
     }
 
+    /// Drawable pixels per point at a content size; the layer stretches a drawable of another scale
+    /// over the view.
+    fn render_scale(&self, content: Size<Pixels>) -> f32 {
+        match self.render_scale {
+            Some(asked) => vn_render_scale(asked, content),
+            None => self.scale_factor(),
+        }
+    }
+
     fn window_bounds(&self) -> WindowBounds {
         if self.is_fullscreen() {
             WindowBounds::Fullscreen(self.fullscreen_restore_bounds)
@@ -1498,6 +1508,7 @@ impl MacWindow {
                 background_executor,
                 native_window,
                 native_view: NonNull::new_unchecked(native_view),
+                render_scale: None,
                 own_window: native_window,
                 host_observers: Vec::new(),
                 page_close: false,
@@ -3727,6 +3738,15 @@ impl PlatformWindow for MacWindow {
         self.0.lock().renderer.vn_set_live_headroom(headroom);
     }
 
+    fn vn_set_render_scale(&self, scale: Option<f32>) -> bool {
+        let mut lock = self.0.lock();
+        lock.render_scale = scale;
+        let size = lock.content_size();
+        let drawable_size = size.to_device_pixels(lock.render_scale(size));
+        lock.renderer.update_drawable_size(drawable_size);
+        true
+    }
+
     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
         let mut lock = self.0.lock();
 
@@ -4988,7 +5008,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
     }
     let scale_factor = lock.scale_factor();
     let size = lock.content_size();
-    let drawable_size = size.to_device_pixels(scale_factor);
+    let drawable_size = size.to_device_pixels(lock.render_scale(size));
     let layer = lock.renderer.layer_ptr().cast::<AnyObject>();
     if !layer.is_null() {
         unsafe {
@@ -5247,8 +5267,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
         return pause::hold_resize(&window_state, &mut lock);
     }
 
-    let scale_factor = lock.scale_factor();
-    let drawable_size = new_size.to_device_pixels(scale_factor);
+    let drawable_size = new_size.to_device_pixels(lock.render_scale(new_size));
     lock.renderer.update_drawable_size(drawable_size);
 
     if let Some(mut callback) = lock.resize_callback.take() {

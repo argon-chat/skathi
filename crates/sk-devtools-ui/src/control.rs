@@ -316,6 +316,15 @@ impl Inspector {
                         }
                         self.act(Action::Send(command.clone()), w, cx)
                     }
+                    "clear-choice" => {
+                        let key = SITE_DATA
+                            .iter()
+                            .map(|(key, ..)| *key)
+                            .find(|key| req["choice"] == *key)
+                            .ok_or("Pass a choice")?;
+                        self.act(Action::ClearChoice(key), w, cx)
+                    }
+                    "accept" => self.act(Action::Accept, w, cx),
                     "panel" => self.act(Action::Panel(index(PANELS, &req["panel"])?), w, cx),
                     "settings-end" => {
                         self.scrolls.get("settings").scroll_to_bottom();

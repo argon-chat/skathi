@@ -636,6 +636,8 @@ struct Renderer {
     final_color_scene: Option<Arc<Target>>,
     vn_commit: VnCommit,
     corners: Option<CornerFrame>,
+    /// The size the frame is shown at when it is not its own.
+    shown: Option<[u32; 2]>,
 }
 
 /// vue-native: a host's changes to the composition tree, committed with the
@@ -814,6 +816,7 @@ impl Renderer {
             final_color_scene: None,
             vn_commit: VnCommit::default(),
             corners: None,
+            shown: None,
         })
     }
     fn buffers(
@@ -931,6 +934,7 @@ impl Renderer {
         self.effect_textures.clear();
         let mut replacement = crate::try_to_recover_from_device_lost(|| {
             let mut replacement = Self::new(self.hwnd, devices, self.disable_direct_composition)?;
+            replacement.shown = self.shown;
             replacement.resize(size(
                 DevicePixels(self.width as i32),
                 DevicePixels(self.height as i32),
@@ -950,6 +954,20 @@ impl Renderer {
         }
         *self = replacement;
         Ok(())
+    }
+    fn set_shown_size(&mut self, shown: Option<[u32; 2]>) -> Result<()> {
+        if self.shown == shown {
+            return Ok(());
+        }
+        self.shown = shown;
+        let Some((chain, buffer)) = self.swap_chain.as_ref().zip(self.back_buffers.first()) else {
+            return Ok(());
+        };
+        self.fit_source(
+            chain,
+            [self.width, self.height],
+            [buffer.width, buffer.height],
+        )
     }
     pub fn resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {
         let width = new_size.width.0.max(1) as u32;
@@ -1029,6 +1047,7 @@ impl Renderer {
     /// than the buffer would be shown magnified by buffer / source. The
     /// inverse scale keeps it at one pixel per pixel. An HWND chain stretches
     /// the source over the client area instead, which already matches it.
+    /// `shown` stands in for the source's own size.
     fn fit_source(
         &self,
         chain: &IDXGISwapChain3,
@@ -1038,7 +1057,7 @@ impl Renderer {
         if self.composition.is_none() {
             return Ok(());
         }
-        let matrix = live_resize::source_transform(source, buffer);
+        let matrix = live_resize::source_transform(self.shown.unwrap_or(source), buffer);
         unsafe { chain.SetMatrixTransform(&matrix) }?;
         Ok(())
     }
@@ -3550,6 +3569,7 @@ pub struct DirectXRenderer {
     /// What the renderer had when it let go, applied when it is rebuilt.
     width: u32,
     height: u32,
+    shown: Option<[u32; 2]>,
     present_no_wait: bool,
     layer_limit_exceeded: bool,
     hdr_wanted: Option<HdrOutput>,
@@ -3571,6 +3591,7 @@ impl DirectXRenderer {
             disable_direct_composition,
             width: 1,
             height: 1,
+            shown: None,
             present_no_wait: false,
             layer_limit_exceeded: false,
             hdr_wanted: None,
@@ -3588,6 +3609,7 @@ impl DirectXRenderer {
             disable_direct_composition,
             width: 1,
             height: 1,
+            shown: None,
             present_no_wait: false,
             layer_limit_exceeded: false,
             hdr_wanted: None,
@@ -3667,6 +3689,7 @@ impl DirectXRenderer {
             log::error!("waiting for the GPU before releasing the renderer: {error:#}");
         }
         (self.width, self.height) = (live.width, live.height);
+        self.shown = live.shown;
         self.layer_limit_exceeded = live.layer_limit_exceeded;
         self.hdr_wanted = live.hdr_wanted;
         self.live_headroom = live.live_headroom;
@@ -3681,6 +3704,7 @@ impl DirectXRenderer {
         }
         let mut live = crate::try_to_recover_from_device_lost(|| {
             let mut live = Renderer::new(self.hwnd, devices, self.disable_direct_composition)?;
+            live.shown = self.shown;
             live.resize(size(
                 DevicePixels(self.width as i32),
                 DevicePixels(self.height as i32),
@@ -3699,6 +3723,19 @@ impl DirectXRenderer {
         }
         self.live = Some(live);
         Ok(())
+    }
+
+    /// The client pixels the frame is stretched over when it is rendered at another size
+    /// (`Window::vn_set_scale_override`).
+    pub fn set_shown_size(&mut self, shown: Option<Size<DevicePixels>>) -> Result<()> {
+        let shown = shown.map(|size| [size.width.0.max(1) as u32, size.height.0.max(1) as u32]);
+        match self.live.as_mut() {
+            Some(live) => live.set_shown_size(shown),
+            None => {
+                self.shown = shown;
+                Ok(())
+            }
+        }
     }
 
     pub fn resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {
@@ -4114,6 +4151,7 @@ mod tests {
             final_color_scene: None,
             vn_commit: VnCommit::default(),
             corners: None,
+            shown: None,
         })
     }
 

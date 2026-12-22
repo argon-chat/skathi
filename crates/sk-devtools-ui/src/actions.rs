@@ -8,6 +8,11 @@ pub enum Action {
     Send(Value),
     Prompt(&'static str, Value, String),
     Submit,
+    Confirm(Confirm),
+    /// Opens the confirmation of `clear-data` with its choices.
+    ClearSiteData,
+    ClearChoice(&'static str),
+    Accept,
     Filter(String),
     Sort(usize),
     NetTab(usize),
@@ -47,6 +52,8 @@ pub enum Action {
     Options(Vec<(String, Action)>),
     Settings(bool),
     Setting(Setting),
+    /// One of the `rendering` overlays, on or off.
+    Overlay(&'static str),
     Comp(crate::components::CompOp),
     Issue(crate::issues::IssueOp),
     Log(LogOp),
@@ -288,6 +295,15 @@ impl Inspector {
         self.draft.clear();
         self.set_code("", w, cx)
     }
+    /// Whether the app can do what is to be confirmed, and there is something to do.
+    pub fn may(&self, confirm: &Confirm) -> bool {
+        let req = &confirm.req;
+        if req["cmd"] == "clear-data" {
+            self.has("clear-data") && SITE_DATA.iter().any(|(key, ..)| req[*key] == true)
+        } else {
+            req["op"] == "remove" || self.has("clear-data")
+        }
+    }
     pub fn act(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::Send(req) => self.send_tool(req),
@@ -356,6 +372,44 @@ impl Inspector {
                     }
                 }
             }
+            Action::Confirm(confirm) => {
+                self.texts.borrow_mut().clear();
+                self.menu = Some(Menu::Confirm);
+                self.tools.confirm = Some(confirm);
+                self.focus.focus(w, cx);
+            }
+            Action::ClearSiteData => {
+                let mut req = json!({"cmd":"clear-data"});
+                for (key, ..) in SITE_DATA {
+                    req[key] = true.into()
+                }
+                let confirm = Confirm {
+                    title: "Clear site data".into(),
+                    body: if self.has("clear-data") {
+                        "Deletes what this app stored on this computer. This cannot be undone."
+                    } else {
+                        "Unavailable: this app runs a Skathi that cannot clear its data from here."
+                    }
+                    .into(),
+                    button: "Clear",
+                    req,
+                };
+                self.act(Action::Confirm(confirm), w, cx)
+            }
+            Action::ClearChoice(key) => {
+                if let Some(confirm) = &mut self.tools.confirm {
+                    confirm.req[key] = (confirm.req[key] != true).into()
+                }
+            }
+            Action::Accept => {
+                if self.tools.confirm.as_ref().is_some_and(|c| self.may(c))
+                    && let Some(confirm) = self.tools.confirm.take()
+                {
+                    self.menu = None;
+                    self.focus.focus(w, cx);
+                    self.send_tool(confirm.req)
+                }
+            }
             Action::Filter(kind) => self.tools.net.kind = kind,
             Action::Sort(i) => self.tools.net.sort(i),
             Action::NetTab(i) => {
@@ -399,7 +453,18 @@ impl Inspector {
                 self.search = false;
                 if open && self.version >= 2 {
                     self.client.request(json!({"cmd":"awake"}));
-                    self.send_tool(json!({"cmd":"emulate"}))
+                    self.send_tool(json!({"cmd":"emulate"}));
+                    if self.has("rendering") {
+                        self.send_tool(json!({"cmd":"rendering"}))
+                    }
+                }
+            }
+            Action::Overlay(name) => {
+                if self.has("rendering") {
+                    let on = self.tools.get("rendering")[name] == true;
+                    self.send_tool(json!({"cmd":"rendering", name: !on}))
+                } else {
+                    self.act(Action::Settings(true), w, cx)
                 }
             }
             Action::Setting(Setting::Internal) => {
@@ -567,6 +632,15 @@ impl Inspector {
                 path: serde_json::from_value(req["path"].clone()).unwrap_or_default(),
                 value: text,
             }),
+            Some("emulate") if req["dpr"].is_number() => {
+                match text.trim().replace(',', ".").parse::<f64>() {
+                    Ok(dpr) if dpr > 0. => self.send_tool(json!({"cmd":"emulate","dpr":dpr})),
+                    _ => {
+                        self.errors[5] =
+                            Some("Enter the ratio as a number, for example 1.25.".into())
+                    }
+                }
+            }
             Some("emulate") => {
                 let size: Vec<f64> = text
                     .split(['x', 'X', '×', ' ', ','])
@@ -672,6 +746,8 @@ impl Inspector {
                 cx.notify();
                 return true;
             }
+            // The focused checkbox or button takes it.
+            "enter" if self.menu == Some(Menu::Confirm) => return false,
             "up" | "down" if self.menu.is_some() => {
                 let n = self.choices(cx).len().max(1);
                 self.cursor = (self.cursor + if key == "up" { n - 1 } else { 1 }) % n;

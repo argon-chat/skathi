@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::OVERLAYS;
 
 pub fn path(root: &Tree, id: u32) -> Vec<u32> {
     fn walk(n: &Tree, id: u32, path: &mut Vec<u32>) -> bool {
@@ -125,6 +126,8 @@ impl Inspector {
             "input": self.shared.core.borrow().doc().text(), "field": self.field.read(cx).text(),
             "editorFocused": self.editor.focus_handle(cx).is_focused(w)
         });
+        state["confirm"] = self.confirm_state();
+        state["rendering"] = self.tools.get("rendering").clone();
         state["heap"] = self.heap_state();
         state["scroll"] = self.scrolls.state();
         state["selection"] = self.selected_text().into();
@@ -152,10 +155,36 @@ impl Inspector {
             if self.version == 1 {
                 self.refresh()
             } else {
-                self.reconcile(true)
+                self.reconcile(true);
+                self.move_overlays()
             }
         }
         self.menu = None;
+    }
+    fn confirm_state(&self) -> Value {
+        match &self.tools.confirm {
+            Some(c) if self.menu == Some(Menu::Confirm) => {
+                json!({"title": c.title, "request": c.req, "may": self.may(c)})
+            }
+            _ => Value::Null,
+        }
+    }
+    pub fn has(&self, feature: &str) -> bool {
+        self.target.features.iter().any(|f| f == feature)
+    }
+    /// The overlays are on the inspected window, one at a time.
+    fn move_overlays(&mut self) {
+        let on = OVERLAYS.map(|(name, ..)| (name, self.tools.get("rendering")[name] == true));
+        if on.iter().any(|(_, on)| *on) {
+            let mut req = json!({"cmd":"rendering"});
+            for (name, on) in on {
+                req[name] = on.into()
+            }
+            self.send_tool(req)
+        }
+        if self.settings_open {
+            self.send_tool(json!({"cmd":"emulate"}))
+        }
     }
     pub fn refresh(&mut self) {
         if self.version >= 2 {

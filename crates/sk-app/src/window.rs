@@ -971,9 +971,9 @@ pub fn primary_hwnd() -> Option<isize> {
     hwnd_of(PRIMARY_WINDOW.with(|c| c.get()))
 }
 
-/// Device pixels per CSS px (1 before the first snapshot).
+/// Display pixels per CSS px (1 before the first snapshot).
 pub fn primary_scale() -> f32 {
-    let s = SNAPSHOT.with(|s| s.borrow().scale);
+    let s = SNAPSHOT.with(|s| s.borrow().display_scale);
     if s > 0.0 {
         s
     } else {
@@ -1079,7 +1079,9 @@ pub struct Snapshot {
     pub inner_height: f32,
     pub outer: (f32, f32, f32, f32),
     pub content: (f32, f32, f32, f32),
+    /// `devicePixelRatio`; the display's own is `display_scale`.
     pub scale: f32,
+    pub display_scale: f32,
     pub maximized: bool,
     pub minimized: bool,
     pub visible: bool,
@@ -1121,6 +1123,7 @@ impl Default for Snapshot {
             outer: (0.0, 0.0, 0.0, 0.0),
             content: (0.0, 0.0, 0.0, 0.0),
             scale: 1.0,
+            display_scale: 1.0,
             maximized: false,
             minimized: false,
             visible: true,
@@ -1507,7 +1510,7 @@ fn invalidate_display() {
 fn display_part(window: &Window, cx: &gpui::App) -> DisplayPart {
     let primary = sk_tree::windows::key(window) == PRIMARY_WINDOW.with(|c| c.get());
     let key = if primary {
-        win::monitor_key().map(|(m, r)| (m, r, window.scale_factor().to_bits()))
+        win::monitor_key().map(|(m, r)| (m, r, window.vn_display_scale_factor().to_bits()))
     } else {
         None
     };
@@ -1557,7 +1560,7 @@ fn display_part(window: &Window, cx: &gpui::App) -> DisplayPart {
 pub(crate) fn screen() -> (f32, f32, f32) {
     SNAPSHOT.with(|c| {
         let s = c.borrow();
-        (s.screen.0, s.screen.1, s.scale)
+        (s.screen.0, s.screen.1, s.display_scale)
     })
 }
 
@@ -1608,7 +1611,7 @@ pub fn snapshot(window: &Window, cx: &gpui::App) -> Snapshot {
     let DisplayPart {
         screen, displays, ..
     } = display_part(window, cx);
-    let scale = window.scale_factor();
+    let scale = window.vn_display_scale_factor();
     let fullscreen = window.is_fullscreen();
     let origin = screen_origin(window);
     let mut screen = screen;
@@ -1643,7 +1646,8 @@ pub fn snapshot(window: &Window, cx: &gpui::App) -> Snapshot {
             f32::from(bounds.size.width),
             f32::from(bounds.size.height),
         ),
-        scale,
+        scale: window.scale_factor(),
+        display_scale: scale,
         maximized: win::is_zoomed() || window.is_maximized(),
         minimized: win::is_iconic(),
         visible: cfg!(target_os = "windows") && startup_visibility(win::is_visible()),
@@ -2041,7 +2045,10 @@ pub fn pump(window: &mut Window, cx: &mut gpui::App) {
     SNAPSHOT.with(|c| *c.borrow_mut() = s.clone());
     let prev = PREV.with(|p| p.borrow().clone());
     #[cfg(target_os = "windows")]
-    if prev.as_ref().is_some_and(|p| p.scale != s.scale) {
+    if prev
+        .as_ref()
+        .is_some_and(|p| p.display_scale != s.display_scale)
+    {
         crate::popout::primary_scale_changed(cx);
     }
 
@@ -2465,8 +2472,8 @@ fn apply(op: Op, window: &mut Window, cx: &mut gpui::App) {
             let (_, _, aw, ah, al, at) = s.screen;
             win::set_frame(
                 Some((
-                    (al + (aw - ow) / 2.0) * s.scale,
-                    (at + (ah - oh) / 2.0) * s.scale,
+                    (al + (aw - ow) / 2.0) * s.display_scale,
+                    (at + (ah - oh) / 2.0) * s.display_scale,
                 )),
                 None,
             );
@@ -2586,7 +2593,7 @@ fn apply_bounds(
     content: bool,
 ) {
     let s = snapshot(window, cx);
-    let scale = s.scale;
+    let scale = s.display_scale;
     let cur = if content { s.content } else { s.outer };
     let (ox, oy, ow, oh) = s.outer;
     let frame = if content {

@@ -133,6 +133,18 @@ impl Inspector {
             .child(SharedString::from(label.to_owned()))
     }
     pub fn primary(&self, label: &str, action: Action, cx: &Context<Self>) -> Stateful<Div> {
+        self.filled(label, self.theme.accent, action, cx)
+    }
+    pub fn danger(&self, label: &str, action: Action, cx: &Context<Self>) -> Stateful<Div> {
+        self.filled(label, self.theme.error, action, cx)
+    }
+    fn filled(
+        &self,
+        label: &str,
+        color: Hsla,
+        action: Action,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let t = self.theme;
         let label = SharedString::from(label.to_owned());
         self.clickable(
@@ -145,11 +157,11 @@ impl Inspector {
         .justify_center()
         .child(label)
         .px_3()
-        .bg(t.accent)
+        .bg(color)
         .text_color(t.on_accent)
         .font_weight(FontWeight::MEDIUM)
-        .hover(move |s| s.bg(t.accent.opacity(0.88)))
-        .active(move |s| s.bg(t.accent.opacity(0.76)))
+        .hover(move |s| s.bg(color.opacity(0.88)))
+        .active(move |s| s.bg(color.opacity(0.76)))
     }
     pub fn tip(&self, button: Stateful<Div>, text: impl Into<String>) -> Stateful<Div> {
         self.tip_key(button, text, None)
@@ -405,18 +417,90 @@ impl Inspector {
                 cx,
             )))
     }
+    fn confirm_box(
+        &self,
+        frame: Stateful<Div>,
+        confirm: &Confirm,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let may = self.may(confirm);
+        let choices = confirm.req["cmd"] == "clear-data" && self.has("clear-data");
+        frame
+            .p_3()
+            .gap_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(confirm.title.clone()),
+            )
+            .child(div().text_color(t.muted).child(confirm.body.clone()))
+            .when(choices, |b| {
+                b.child(column().children(SITE_DATA.map(|(key, name, body)| {
+                    let on = confirm.req[key] == true;
+                    self.clickable(SharedString::from(key), Action::ClearChoice(key), cx)
+                        .role(Role::CheckBox)
+                        .aria_label(name)
+                        .aria_toggled(on.into())
+                        .min_h(px(28.))
+                        .px_1()
+                        .gap_2()
+                        .hover(move |s| s.bg(t.hover))
+                        .child(
+                            row()
+                                .size(px(14.))
+                                .flex_none()
+                                .justify_center()
+                                .rounded(px(3.))
+                                .border_1()
+                                .border_color(if on { t.accent } else { t.strong })
+                                .when(on, |b| {
+                                    b.bg(t.accent).child(
+                                        icon(Icon::Check).size(px(10.)).text_color(t.on_accent),
+                                    )
+                                }),
+                        )
+                        .child(div().flex_none().child(name))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(t.subtle)
+                                .child(body),
+                        )
+                })))
+            })
+            .child(
+                row()
+                    .justify_end()
+                    .gap_2()
+                    .child(self.button(
+                        if may || choices { "Cancel" } else { "Close" },
+                        Action::Escape,
+                        cx,
+                    ))
+                    .when(may, |r| {
+                        r.child(self.danger(confirm.button, Action::Accept, cx))
+                    }),
+            )
+    }
     pub fn popover(&self, menu: Menu, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
         let choices = self.choices(cx);
         let viewport = w.viewport_size();
         let width = (f32::from(viewport.width) - 32.).min(match menu {
             Menu::Palette | Menu::Value | Menu::Declaration => 480.,
+            Menu::Confirm => 400.,
             Menu::Completion => 320.,
             _ => 280.,
         });
         let completion = menu == Menu::Completion;
         let left = match menu {
-            Menu::Palette | Menu::Value | Menu::Declaration => (viewport.width - px(width)) * 0.5,
+            Menu::Palette | Menu::Value | Menu::Declaration | Menu::Confirm => {
+                (viewport.width - px(width)) * 0.5
+            }
             Menu::Completion => px(28.),
             Menu::Windows => (viewport.width - px(width) - px(200.)).max(px(16.)),
             _ => px(self.anchor.0).min(viewport.width - px(width) - px(8.)),
@@ -436,12 +520,17 @@ impl Inspector {
             .when(completion, |b| b.bottom(px(self.input_height() + 4.)))
             .when(!completion, |b| {
                 b.top(px(match menu {
-                    Menu::Palette | Menu::Value | Menu::Declaration => 72.,
+                    Menu::Palette | Menu::Value | Menu::Declaration | Menu::Confirm => 72.,
                     Menu::Windows => 34.,
                     _ => self.anchor.1,
                 }))
             })
             .on_mouse_down_out(cx.listener(|v, _, w, cx| v.act(Action::Escape, w, cx)));
+        if menu == Menu::Confirm
+            && let Some(confirm) = &self.tools.confirm
+        {
+            return self.confirm_box(menu_box, confirm, cx);
+        }
         if menu == Menu::Value {
             return menu_box
                 .p_3()

@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::OVERLAYS;
 use sk_devtools_client::{Failure, Network};
 
 pub const FRAME_PAGE: u64 = 240;
@@ -50,7 +51,41 @@ impl Slider {
         req
     }
 }
+/// A request that destroys an app's data, with what to say before it is sent.
+#[derive(Clone, Debug)]
+pub struct Confirm {
+    pub title: String,
+    pub body: String,
+    pub button: &'static str,
+    pub req: Value,
+}
+/// The `clear-data` arguments with their names and what they hold.
+pub const SITE_DATA: [(&str, &str, &str); 4] = [
+    ("storage", "Local and session storage", ""),
+    (
+        "indexeddb",
+        "IndexedDB",
+        "Every database. One the app has open is emptied and stays.",
+    ),
+    (
+        "caches",
+        "Caches",
+        "The HTTP cache. Skathi apps have no Cache Storage.",
+    ),
+    (
+        "permissions",
+        "Permissions",
+        "Answers given to the app's prompts",
+    ),
+];
+
+fn sets_overlays(req: &Value) -> bool {
+    OVERLAYS.iter().any(|(name, ..)| req[*name].is_boolean())
+}
+
 pub struct Tools {
+    /// The requests to switch overlays without a reply: until the last, replies are out of date.
+    pub overlays: u32,
     pub net: Network,
     pub detail: Option<u64>,
     pub tab: usize,
@@ -61,6 +96,7 @@ pub struct Tools {
     pub section: usize,
     pub data: BTreeMap<String, Value>,
     pub prompt: Option<(&'static str, Value)>,
+    pub confirm: Option<Confirm>,
     pub frame: Option<u64>,
     pub waiting: bool,
     pub lease: Option<std::time::Instant>,
@@ -73,6 +109,7 @@ pub struct Tools {
 impl Default for Tools {
     fn default() -> Self {
         Self {
+            overlays: 0,
             net: Network::default(),
             detail: None,
             tab: 0,
@@ -83,6 +120,7 @@ impl Default for Tools {
             section: 0,
             data: BTreeMap::new(),
             prompt: None,
+            confirm: None,
             frame: None,
             waiting: false,
             lease: None,
@@ -99,6 +137,14 @@ impl Tools {
     }
     pub fn state(&self) -> Value {
         json!({"section":SECTIONS[self.section],"tab":NET_TABS[self.tab],"detail":self.detail,"data":self.data,"frame":self.frame,"media":self.media})
+    }
+    /// Goes back to the list of databases.
+    fn leave_database(&mut self) {
+        self.database.clear();
+        self.store.clear();
+        self.after = Value::Null;
+        self.data.remove("records");
+        self.data.remove("schema");
     }
     pub fn back(&mut self) -> bool {
         match self.section {
@@ -234,6 +280,9 @@ impl Inspector {
             req["leaseMs"] = 15000.into();
             self.tools.lease = Some(std::time::Instant::now())
         }
+        if matches!(req["cmd"].as_str(), Some("emulate" | "rendering")) && req["window"].is_null() {
+            req["window"] = self.window.into()
+        }
         if let Some(panel) = owner(&req) {
             self.errors[panel] = None
         }
@@ -286,6 +335,17 @@ impl Inspector {
                     self.tools.after = Value::Null;
                 }
             }
+            ("rendering", _) if sets_overlays(&req) => {
+                // A second toggle or a switch of the window may come before the reply.
+                let shown = self.tools.data.entry("rendering".into());
+                let shown = shown.or_insert_with(|| json!({}));
+                for (name, ..) in OVERLAYS {
+                    if req[name].is_boolean() {
+                        shown[name] = req[name].clone();
+                    }
+                }
+                self.tools.overlays += 1;
+            }
             _ => {}
         }
         self.client.request(req)
@@ -308,6 +368,13 @@ impl Inspector {
         {
             return true;
         }
+        let overlays = cmd == "rendering" && sets_overlays(req);
+        if overlays {
+            self.tools.overlays = self.tools.overlays.saturating_sub(1);
+        }
+        if cmd == "rendering" && self.tools.overlays > 0 && result.is_ok() {
+            return true;
+        }
         let mut data = match result {
             Err(e) if e.unavailable => {
                 let key = if cmd == "storage" {
@@ -326,6 +393,10 @@ impl Inspector {
                 }
                 if cmd == "issues" {
                     self.issues.waiting = false;
+                }
+                if overlays {
+                    self.client
+                        .request(json!({"cmd":"rendering","window":req["window"]}));
                 }
                 self.errors[panel] = Some(sentence(&e.message));
                 return true;
@@ -385,9 +456,25 @@ impl Inspector {
                     .request(json!({"cmd":"effects","op":"node","node":req["node"]}));
             }
             ("idb-edit", _) => {
-                self.client.request(json!({
-                    "cmd":"indexeddb", "op":"records", "database":req["database"], "store":req["store"]
-                }));
+                let (db, store) = (&req["database"], &req["store"]);
+                let tools = &mut self.tools;
+                if op == "delete" {
+                    if *db == tools.database {
+                        tools.leave_database()
+                    }
+                    self.client.request(json!({"cmd":"indexeddb","op":"list"}));
+                } else {
+                    self.client
+                        .request(json!({"cmd":"indexeddb","op":"schema","database":db}));
+                    self.client.request(
+                        json!({"cmd":"indexeddb","op":"records","database":db,"store":store}),
+                    );
+                }
+                return true;
+            }
+            ("clear-data", _) => {
+                self.cleared(req, &data);
+                return true;
             }
             ("indexeddb", "schema") => key = op,
             ("indexeddb", "records") => {
@@ -491,6 +578,36 @@ impl Inspector {
         }
         true
     }
+    /// Reads again what a `clear-data` changed, and says what it could not clear.
+    fn cleared(&mut self, req: &Value, data: &Value) {
+        for area in ["local", "session"] {
+            self.client
+                .request(json!({"cmd":"storage","op":"list","area":area}));
+        }
+        self.client
+            .request(json!({"cmd":"permissions","op":"list"}));
+        if req["indexeddb"] == true {
+            self.tools.leave_database();
+            self.client.request(json!({"cmd":"indexeddb","op":"list"}));
+        }
+        let failed: Vec<_> = array(&data["failed"])
+            .iter()
+            .map(|f| {
+                let what = SITE_DATA
+                    .iter()
+                    .find(|(key, ..)| f["what"] == *key)
+                    .map_or_else(|| text(&f["what"]), |(_, name, _)| (*name).to_owned());
+                let name = match f["database"].as_str() {
+                    Some(db) => format!("{what} “{db}”"),
+                    None => what,
+                };
+                format!("{name}: {}", sentence(&text(&f["error"])))
+            })
+            .collect();
+        if !failed.is_empty() {
+            self.errors[5] = Some(failed.join(" "))
+        }
+    }
     pub fn heading(&self, label: impl Into<SharedString>) -> Div {
         let t = self.theme;
         row()
@@ -554,7 +671,8 @@ pub fn owner(req: &Value) -> Option<usize> {
         "trace" => 3,
         "mem" | "allocations" => 4,
         "storage" | "indexeddb" | "screenshot" | "permissions" | "power" | "dialog"
-        | "isolates" | "media" | "effects" | "shaders" | "idb-edit" | "emulate" => 5,
+        | "isolates" | "media" | "effects" | "shaders" | "idb-edit" | "emulate" | "rendering"
+        | "clear-data" => 5,
         "dom-edit" | "force-state" => 0,
         "components" => crate::components::COMPONENTS,
         "issues" => crate::issues::ISSUES,

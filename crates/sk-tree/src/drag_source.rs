@@ -160,8 +160,12 @@ fn preview(w: &Window, node: u32, hotspot: Option<(i32, i32)>) -> Option<Arc<Pla
     }
     let original =
         image::imageops::crop_imm(&frame, left, top, right - left, bottom - top).to_image();
-    let mut pixels = if original.width().max(original.height()) > 512 {
-        image::imageops::thumbnail(&original, 512, 512)
+    // The ghost is shown pixel for pixel on the display.
+    let shown = (w.vn_display_scale_factor() / scale)
+        .min(512. / original.width().max(original.height()) as f32);
+    let mut pixels = if shown < 1. || w.vn_scale_override().is_some() {
+        let side = |n: u32| ((n as f32 * shown).round() as u32).max(1);
+        image::imageops::thumbnail(&original, side(original.width()), side(original.height()))
     } else {
         original
     };

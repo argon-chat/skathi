@@ -1409,6 +1409,17 @@ pub enum WindowFullscreenTransition {
     Cancelled(bool),
 }
 
+/// vue-native fork: the largest side of a window's surface, in device pixels: the largest texture of
+/// D3D and Metal.
+pub const VN_MAX_SURFACE_SIDE: f32 = 16384.;
+
+/// vue-native fork: the scale a window of `content` size is drawn at for the one
+/// [`crate::Window::vn_set_scale_override`] asked for: the largest up to it whose surface fits.
+pub fn vn_render_scale(asked: f32, content: Size<Pixels>) -> f32 {
+    let side = content.width.max(content.height).as_f32().max(1.);
+    asked.min(VN_MAX_SURFACE_SIDE / side)
+}
+
 #[expect(missing_docs)]
 pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
@@ -1808,6 +1819,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// vue-native fork: [`crate::Window::vn_set_live_headroom`]. macOS (Metal), D3D12 and D3D11
     /// hold every channel of an HDR frame at it; the default does nothing.
     fn vn_set_live_headroom(&self, _headroom: Option<f32>) {}
+    /// vue-native fork: [`crate::Window::vn_set_scale_override`]. The surface is sized for
+    /// [`vn_render_scale`] and shown at the window's own size; false where the platform cannot.
+    fn vn_set_render_scale(&self, _scale: Option<f32>) -> bool {
+        false
+    }
 
     // Linux specific methods
     fn inner_window_bounds(&self) -> WindowBounds {
@@ -5027,6 +5043,27 @@ mod frame_signal_tests {
         let signal = PlatformFrameSignal::new();
         signal.record(Instant::now(), FrameRequestSource::LocalSchedule);
         assert_eq!(signal.take(), None);
+    }
+}
+
+#[cfg(test)]
+mod vn_tests {
+    use super::*;
+
+    #[test]
+    fn a_scale_is_lowered_for_both_sides_until_the_surface_fits() {
+        let small = size(px(800.), px(600.));
+        assert_eq!(vn_render_scale(5., small), 5.);
+        for large in [size(px(3840.), px(2100.)), size(px(700.), px(5001.))] {
+            let scale = vn_render_scale(5., large);
+            assert!(scale < 5.);
+            let surface = large.to_device_pixels(scale);
+            assert_eq!(
+                surface.width.max(surface.height).0,
+                VN_MAX_SURFACE_SIDE as i32
+            );
+        }
+        assert_eq!(vn_render_scale(2., Size::default()), 2.);
     }
 }
 

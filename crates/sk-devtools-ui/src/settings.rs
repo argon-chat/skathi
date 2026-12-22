@@ -98,6 +98,37 @@ const SIZES: [(&str, f64, f64); 3] = [
     ("Desktop 1280×800", 1280., 800.),
 ];
 
+/// The `rendering` arguments with their rows in Settings.
+pub const OVERLAYS: [(&str, &str, &str); 5] = [
+    (
+        "paint",
+        "Paint flashing",
+        "Flash in green what a frame drew differently from the frame before.",
+    ),
+    (
+        "shifts",
+        "Layout shift regions",
+        "Flash in violet the elements layout moved within their parent. Scrolling, CSS transforms and resizing the window do not count.",
+    ),
+    (
+        "layers",
+        "Layer borders",
+        "Outline what is composited apart: layers prerendered together (orange) or in a pass of their own (pink), backdrop readers (cyan) and shader effects (lime).",
+    ),
+    (
+        "hits",
+        "Hit-test boxes",
+        "Outline in blue the boxes that take the pointer for elements with mouse, pointer, touch or wheel listeners.",
+    ),
+    (
+        "meter",
+        "Frame meter",
+        "Frames drawn in the last second and the time each took, in the bottom right corner of the app. The line is the display's refresh interval.",
+    ),
+];
+
+const RATIOS: [f64; 4] = [1., 1.5, 2., 3.];
+
 impl Inspector {
     fn emulation_line(&self, label: &'static str) -> Div {
         let t = self.theme;
@@ -165,6 +196,51 @@ impl Inspector {
             )
         })
     }
+    fn dpr_row(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let state = self.tools.get("emulate");
+        let line = self.emulation_line("device pixel ratio");
+        let Some(dpr) = state["dpr"].as_f64() else {
+            return line.when(state.is_object(), |r| {
+                r.child(
+                    div()
+                        .text_color(t.muted)
+                        .child("Unavailable: this app only draws at its display's ratio."),
+                )
+            });
+        };
+        let display = state["displayDpr"].as_f64();
+        let is = |ratio: f64| display.is_some() && (dpr - ratio).abs() < 0.005;
+        let mut line = line.child(self.chip(
+            &format!("Display {}", display.unwrap_or(dpr)),
+            display.is_none(),
+            Action::Send(json!({"cmd":"emulate","dpr":0})),
+            cx,
+        ));
+        for ratio in RATIOS {
+            line = line.child(self.chip(
+                &format!("{ratio}"),
+                is(ratio),
+                Action::Send(json!({"cmd":"emulate","dpr":ratio})),
+                cx,
+            ));
+        }
+        let custom = display.is_some() && !RATIOS.into_iter().any(is);
+        line.child(self.chip(
+            &if custom {
+                format!("Custom {} ✓", (dpr * 100.).round() / 100.)
+            } else {
+                "Custom…".into()
+            },
+            custom,
+            Action::Prompt(
+                "Device pixel ratio · 0.25 to 5",
+                json!({"cmd":"emulate","dpr":dpr}),
+                format!("{}", (dpr * 100.).round() / 100.),
+            ),
+            cx,
+        ))
+    }
     fn cpu_row(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let cpu = self.tools.get("emulate")["cpu"].as_f64().unwrap_or(1.);
@@ -190,6 +266,38 @@ impl Inspector {
                     .child("Script and frame work take this much longer."),
             )
         })
+    }
+    fn overlay_rows(&self, cx: &Context<Self>) -> Vec<Div> {
+        let t = self.theme;
+        if !self.has("rendering") {
+            return vec![column()
+                .px_3()
+                .py(px(10.))
+                .gap(px(2.))
+                .text_color(t.muted)
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Rendering overlays"),
+                )
+                .child(self.selectable(
+                    "Unavailable: this app runs a Skathi without paint flashing, borders and the frame meter.",
+                ))];
+        }
+        let state = self.tools.get("rendering");
+        OVERLAYS
+            .iter()
+            .map(|(name, title, body)| {
+                div().child(self.setting_row(
+                    title,
+                    title,
+                    *body,
+                    state[*name] == true,
+                    Action::Overlay(name),
+                    cx,
+                ))
+            })
+            .collect()
     }
     fn toggle_switch(&self, on: bool) -> Div {
         let t = self.theme;
@@ -342,9 +450,10 @@ impl Inspector {
                 Action::Setting(Setting::Awake),
                 cx,
             ))
+            .children(self.overlay_rows(cx))
             .child(self.settings_group(
                 "Emulation",
-                Some("Override the media features the app's stylesheets and matchMedia see, its window size and its CPU speed. All of it ends when DevTools disconnects."),
+                Some("Override the media features the app's stylesheets and matchMedia see, its window size and pixel ratio, and its CPU speed. All of it ends when DevTools disconnects."),
             ))
             .when_some(self.errors[5].clone(), |c, e| {
                 c.child(
@@ -360,16 +469,8 @@ impl Inspector {
             })
             .children(self.media_rows(cx))
             .child(self.size_row(cx))
-            .child(self.cpu_row(cx))
-            .child(
-                row()
-                    .px_3()
-                    .min_h(px(36.))
-                    .gap_1()
-                    .text_color(t.muted)
-                    .child(div().w(px(172.)).flex_none().font_family(t.mono).text_size(px(11.)).child("device pixel ratio"))
-                    .child("Follows the display the window is on; Skathi cannot draw at another ratio."),
-            );
+            .child(self.dpr_row(cx))
+            .child(self.cpu_row(cx));
         fill()
             .child(
                 self.toolbar()

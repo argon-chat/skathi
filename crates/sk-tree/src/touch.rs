@@ -1099,7 +1099,7 @@ fn primary_down(
     cx: &mut App,
 ) {
     let position = sample.position;
-    let (interval, slop) = double_tap(window.scale_factor());
+    let (interval, slop) = double_tap(window.vn_display_scale_factor());
     let taps = windows::here(window, |w| {
         let taps = next_tap_count(w.touch.last_tap, Instant::now(), position, interval, slop);
         if let Some(c) = w.touch.get(id) {

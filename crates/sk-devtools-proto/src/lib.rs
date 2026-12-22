@@ -36,6 +36,8 @@ pub const FEATURES: &[&str] = &[
     "dom-edit",
     "force-state",
     "emulate",
+    "rendering",
+    "clear-data",
     "stack",
     "net-conditions",
     "net-frames",

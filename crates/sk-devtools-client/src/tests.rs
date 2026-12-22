@@ -58,14 +58,16 @@ fn scripted(
         writeln!(
             io.get_mut(),
             "{}",
-            json!({"ok":true,"data":{"proto":proto}})
+            json!({"ok":true,"data":{"proto":proto,"features":["sub"]}})
         )
         .unwrap();
         script(&mut io);
         std::fs::remove_file(dir.join("devtools.json")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     });
-    assert!(matches!(events.recv_blocking(),Ok(Event::Connected(t)) if t.version==proto));
+    assert!(
+        matches!(events.recv_blocking(),Ok(Event::Connected(t)) if t.version==proto && t.features==["sub"])
+    );
     (client, events, thread)
 }
 fn read(io: &mut BufReader<std::net::TcpStream>) -> Value {

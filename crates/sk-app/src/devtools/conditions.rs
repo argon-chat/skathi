@@ -1,5 +1,6 @@
 //! Network throttling and blocked URLs, held for the connection that asked and undone when it closes.
 
+use super::hold::Hold;
 use sk_devtools_proto::network::{Conditions, PRESETS};
 use sk_devtools_proto::request::NetConditions;
 use sk_runtime::redjs::webapi::http;
@@ -7,12 +8,12 @@ use std::sync::{Mutex, Weak};
 use std::time::Duration;
 
 struct Held {
-    owner: Option<Weak<()>>,
+    hold: Hold,
     now: Option<Conditions>,
 }
 
 static HELD: Mutex<Held> = Mutex::new(Held {
-    owner: None,
+    hold: Hold::NONE,
     now: None,
 });
 
@@ -102,9 +103,7 @@ pub(super) fn command(args: &NetConditions, connection: &Weak<()>) -> Result<Con
         ..now.clone()
     }) != old
     {
-        if held.owner.as_ref().is_none_or(|o| o.strong_count() == 0) {
-            held.owner = Some(connection.clone());
-        }
+        held.hold = Hold::of(connection);
         apply(&now);
         held.now = Some(now.clone());
     }
@@ -114,8 +113,8 @@ pub(super) fn command(args: &NetConditions, connection: &Weak<()>) -> Result<Con
 /// Undoes the conditions once the connection that set them is gone.
 pub(super) fn release() {
     let mut held = HELD.lock().unwrap();
-    if held.owner.as_ref().is_some_and(|o| o.strong_count() == 0) {
-        held.owner = None;
+    if held.hold.ended() {
+        held.hold = Hold::NONE;
         held.now = None;
         http::set_conditions(None);
     }

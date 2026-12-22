@@ -43,7 +43,7 @@ thread_local! {
 fn fingerprint(window: &Window, cx: &gpui::App) -> Vec<f64> {
     let mut print = vec![
         f64::from(cx.display_revision()),
-        f64::from(window.scale_factor()),
+        f64::from(window.vn_display_scale_factor()),
         window
             .display(cx)
             .map_or(-1.0, |d| u64::from(d.id()) as f64),
@@ -69,7 +69,7 @@ fn fingerprint(window: &Window, cx: &gpui::App) -> Vec<f64> {
 
 #[cfg(target_os = "windows")]
 fn read(window: &Window, _cx: &gpui::App) -> (Vec<Screen>, Option<String>) {
-    let screens = sk_desktop::screens::list(f64::from(window.scale_factor()));
+    let screens = sk_desktop::screens::list(f64::from(window.vn_display_scale_factor()));
     let current = super::hwnd_raw().and_then(sk_desktop::screens::current);
     (screens, current)
 }
@@ -84,7 +84,7 @@ fn read(window: &Window, cx: &gpui::App) -> (Vec<Screen>, Option<String>) {
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn read(window: &Window, cx: &gpui::App) -> (Vec<Screen>, Option<String>) {
     let primary = cx.primary_display().map(|d| d.id());
-    let scale = f64::from(window.scale_factor());
+    let scale = f64::from(window.vn_display_scale_factor());
     let px = |p: gpui::Pixels| f64::from(f32::from(p));
     let mut screens: Vec<Screen> = cx
         .displays()

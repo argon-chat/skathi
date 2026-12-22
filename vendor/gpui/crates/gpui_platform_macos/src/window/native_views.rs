@@ -384,7 +384,7 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
     if state.native_views.views.is_empty() {
         return Layout::default();
     }
-    let scale_factor = state.scale_factor() as f64;
+    let scale_factor = state.render_scale(state.content_size()) as f64;
     // SAFETY: The GPUI view is live for as long as the window state.
     let gpui_frame: NSRect = unsafe { msg_send![state.native_view.as_ptr(), frame] };
     let gpui_frame = [

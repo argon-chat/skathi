@@ -728,6 +728,26 @@ pub enum PermissionReply {
     Reset(Reset),
 }
 
+/// What `clear-data` did, by the names of its arguments.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ClearData {
+    pub cleared: Vec<String>,
+    /// The databases deleted.
+    pub databases: Vec<String>,
+    /// The databases the app had in use: emptied, and still there.
+    #[serde(default)]
+    pub emptied: Vec<String>,
+    pub failed: Vec<ClearFailure>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClearFailure {
+    pub what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    pub error: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DomEdit {
@@ -756,10 +776,36 @@ pub struct Emulation {
     /// The size to go back to, while one is emulated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resized_from: Option<Viewport>,
+    /// The window's device pixel ratio now; absent where it cannot be overridden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpr: Option<f32>,
+    /// The display's own, while one is emulated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_dpr: Option<f32>,
     pub cpu: f64,
     /// Media features the inspector overrides, by feature name.
     #[serde(default)]
     pub media: BTreeMap<String, String>,
+}
+
+/// The overlays drawn over one window until the connection that asked for them closes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rendering {
+    /// The window they are on, while any is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<f64>,
+    pub paint: bool,
+    pub shifts: bool,
+    pub layers: bool,
+    pub hits: bool,
+    pub meter: bool,
+    /// The frames of the last second, with the meter on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    /// The work of the last frame drawn, with the meter on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_ms: Option<f64>,
 }
 
 pub type MousePressure = bool;

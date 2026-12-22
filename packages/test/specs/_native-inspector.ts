@@ -154,7 +154,17 @@ export interface InspectorState {
       }[]
     | null;
   edit: { undo: number; forced: Record<string, string[]>; hov: boolean; cls: boolean; context: string[] };
-  emulation: { width: number; height: number; cpu: number; media: Record<string, string> } | null;
+  emulation: {
+    width: number;
+    height: number;
+    dpr?: number;
+    displayDpr?: number;
+    cpu: number;
+    media: Record<string, string>;
+  } | null;
+  confirm: { title: string; request: Record<string, unknown>; may: boolean } | null;
+  rendering:
+    (Record<"paint" | "shifts" | "layers" | "hits" | "meter", boolean> & { fps?: number; frameMs?: number }) | null;
 }
 
 export function controls(app: SkApp) {

@@ -117,7 +117,7 @@ pub(super) fn take(owner: WinKey, place: &plat::Place) -> Option<Host> {
     .filter(|host| plat::alive(&host.native))
 }
 
-pub(super) fn show(mut host: Host, content: Content, cx: &mut App) {
+pub(super) fn show(mut host: Host, content: Content, render_scale: Option<f32>, cx: &mut App) {
     let handle = host.handle;
     host.generation += 1;
     #[cfg(windows)]
@@ -138,7 +138,10 @@ pub(super) fn show(mut host: Host, content: Content, cx: &mut App) {
     }
     let generation = host.generation;
     let native = host.native.clone();
-    let _ = handle.update(cx, |_, window, _| window.refresh());
+    let _ = handle.update(cx, |_, window, _| {
+        window.vn_set_scale_override(render_scale);
+        window.refresh();
+    });
     HOSTS.with_borrow_mut(|hosts| hosts.push(host));
     // Native resize and paint callbacks take the app.
     cx.spawn(async move |_cx| {

@@ -850,7 +850,8 @@ fn show(req: Request, window: &mut Window, cx: &mut App) {
     }
     let owner_bounds = window.bounds();
     let owner_handle = window.window_handle();
-    cx.defer(move |cx| apply(req, k, owner_handle, owner_bounds, place, cx));
+    let render_scale = window.vn_scale_override();
+    cx.defer(move |cx| apply(req, k, owner_handle, owner_bounds, render_scale, place, cx));
 }
 
 /// Falls back to in-window popups for the rest of the run.
@@ -873,6 +874,7 @@ fn apply(
     owner: WinKey,
     owner_handle: gpui::AnyWindowHandle,
     owner_bounds: Bounds<Pixels>,
+    render_scale: Option<f32>,
     place: plat::Place,
     cx: &mut App,
 ) {
@@ -937,7 +939,7 @@ fn apply(
             host.owner_bounds = owner_bounds;
             host.place = place;
             if let Some(content) = content.take() {
-                warm::show(host, content, cx);
+                warm::show(host, content, render_scale, cx);
             }
             return;
         }
@@ -1006,6 +1008,7 @@ fn apply(
     let initial_place = place;
     let opened = cx.open_window(options, move |window, cx| {
         let window_id = windows::key(window);
+        window.vn_set_scale_override(render_scale);
         cx.new(|cx| {
             if matches!(slot, Slot::Menu(_)) {
                 cx.on_release(move |_, _| crate::forget_window(window_id))
@@ -1048,12 +1051,15 @@ fn apply(
                 Ok(h) => h.into(),
                 Err(e) => return give_up(&format!("opening its window failed: {e}"), owner, cx),
             };
-            if wanted(slot) != Some(anchor) || owner_handle.update(cx, |_, _, _| ()).is_err() {
+            let owner_scale = owner_handle.update(cx, |_, owner, _| owner.vn_scale_override());
+            let (true, Ok(render_scale)) = (wanted(slot) == Some(anchor), owner_scale) else {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
                 return;
-            }
+            };
             let attached = handle
                 .update(cx, |_, window, _| {
+                    // The owner's may have changed while this window opened.
+                    window.vn_set_scale_override(render_scale);
                     let native = plat::attach(window, &place, matches!(slot, Slot::Menu(_)))?;
                     if let Body::Menu(menu, _) = &content.borrow().body {
                         plat::style(window, menu.style);

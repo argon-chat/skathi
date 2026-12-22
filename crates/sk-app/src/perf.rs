@@ -9,6 +9,8 @@
 //! off.
 
 use std::cell::RefCell;
+#[cfg(sk_devtools)]
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
@@ -296,9 +298,50 @@ fn roll_frame(now: Instant) {
     });
 }
 
+/// The frames [`metered_work`] goes back.
+#[cfg(sk_devtools)]
+pub const METERED: usize = 48;
+
+#[cfg(sk_devtools)]
+thread_local! {
+    static METER: RefCell<Option<(u64, VecDeque<f32>)>> = const { RefCell::new(None) };
+}
+
+/// Keeps the work of `window`'s frames for [`metered_work`], or of none.
+#[cfg(sk_devtools)]
+pub fn meter(window: Option<u64>) {
+    METER.with_borrow_mut(|meter| {
+        if meter.as_ref().map(|(id, _)| *id) != window {
+            *meter = window.map(|id| (id, VecDeque::with_capacity(METERED)));
+        }
+    });
+}
+
+/// The work of the metered window's last frames that drew, in ms, the latest last.
+#[cfg(sk_devtools)]
+pub fn metered_work() -> Vec<f32> {
+    METER.with_borrow(|meter| {
+        let work = meter.iter().flat_map(|(_, work)| work);
+        work.copied().collect()
+    })
+}
+
 /// gpui's report of one frame request, charged to the pump frame in progress.
 #[cfg(sk_devtools)]
 fn on_frame_work(frame: gpui::FrameWork) {
+    let spent = frame.ended.saturating_duration_since(frame.started);
+    let spent = spent.as_secs_f32() * 1000.0;
+    METER.with_borrow_mut(|meter| {
+        if let Some((id, work)) = meter
+            && *id == frame.window_id.as_u64()
+            && frame.outcome == gpui::FrameOutcome::Drew
+        {
+            if work.len() == METERED {
+                work.pop_front();
+            }
+            work.push_back(spent);
+        }
+    });
     ROLL.with(|r| {
         let mut r = r.borrow_mut();
         if r.filled == 0 {
@@ -308,11 +351,7 @@ fn on_frame_work(frame: gpui::FrameWork) {
         match frame.outcome {
             gpui::FrameOutcome::Throttled => r.flags[at] |= FLAG_THROTTLED,
             outcome => {
-                r.work[at] += frame
-                    .ended
-                    .saturating_duration_since(frame.started)
-                    .as_secs_f32()
-                    * 1000.0;
+                r.work[at] += spent;
                 if outcome == gpui::FrameOutcome::Drew {
                     r.flags[at] |= FLAG_DREW;
                 }

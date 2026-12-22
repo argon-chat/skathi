@@ -144,7 +144,7 @@ fn frame(
 
 #[cfg(target_os = "windows")]
 fn apply_frame([x, y, w, h]: Rect, window: &mut Window, cx: &mut App) {
-    let scale = window.scale_factor();
+    let scale = window.vn_display_scale_factor();
     if win::set_frame(Some((x * scale, y * scale)), Some((w * scale, h * scale))) {
         resync_bounds(window, cx);
     }

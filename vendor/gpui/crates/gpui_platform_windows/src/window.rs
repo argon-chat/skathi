@@ -57,6 +57,7 @@ pub struct WindowsWindowState {
     pub appearance: Cell<WindowAppearance>,
     pub background_appearance: Cell<WindowBackgroundAppearance>,
     pub scale_factor: Cell<f32>,
+    pub(crate) render_scale: Cell<Option<f32>>,
     pub restore_from_minimized: Cell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
 
     pub callbacks: Callbacks,
@@ -197,6 +198,7 @@ impl WindowsWindowState {
             appearance: Cell::new(appearance),
             background_appearance: Cell::new(WindowBackgroundAppearance::Opaque),
             scale_factor: Cell::new(scale_factor),
+            render_scale: Cell::new(None),
             restore_from_minimized: Cell::new(restore_from_minimized),
             size_constraints: Cell::new(WindowSizeConstraints {
                 min: min_size,
@@ -279,6 +281,23 @@ impl WindowsWindowState {
             ),
             placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
         )
+    }
+
+    /// Sizes the renderer for the client area `logical_size` holds, at the scale
+    /// `Window::vn_set_scale_override` asked for.
+    pub(crate) fn resize_renderer(&self, client: Size<DevicePixels>) -> Result<()> {
+        let mut renderer = self.renderer.borrow_mut();
+        let Some(scale) = self.render_scale.get() else {
+            renderer.set_shown_size(None)?;
+            return renderer.resize(client);
+        };
+        let ratio = vn_render_scale(scale, self.logical_size.get()) / self.scale_factor.get();
+        let rendered = client.map(|side| {
+            let side = (side.0 as f32 * ratio).round();
+            DevicePixels(side.clamp(1., VN_MAX_SURFACE_SIDE) as i32)
+        });
+        renderer.set_shown_size(Some(client))?;
+        renderer.resize(rendered)
     }
 
     fn window_bounds(&self) -> WindowBounds {
@@ -1715,6 +1734,27 @@ impl PlatformWindow for WindowsWindow {
             .renderer
             .borrow_mut()
             .vn_set_live_headroom(headroom)
+    }
+
+    fn vn_set_render_scale(&self, scale: Option<f32>) -> bool {
+        let state = &self.state;
+        let previous = state.render_scale.replace(scale);
+        let client = state
+            .logical_size
+            .get()
+            .to_device_pixels(state.scale_factor.get());
+        if let Err(error) = state.resize_renderer(client) {
+            log::error!("cannot render at a scale of {scale:?}: {error:#}");
+            state.render_scale.set(previous);
+            if let Err(error) = state.resize_renderer(client) {
+                log::error!("Failed to resize renderer, invalidating devices: {error:#}");
+                state
+                    .invalidate_devices
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            return false;
+        }
+        true
     }
 
     fn vn_composition_underlay(&self) -> Option<(usize, usize)> {

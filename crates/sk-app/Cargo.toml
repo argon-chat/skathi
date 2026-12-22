@@ -196,7 +196,8 @@ sha2 = "0.11.2"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: `idb-edit` finds a record by the exact number its key is.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 zmij = "1"
 specta = { version = "=2.0.0-rc.28", features = ["derive", "serde_json"], optional = true }
 specta-serde = { version = "=0.0.15", optional = true }
@@ -206,8 +207,6 @@ specta-typescript = { version = "=0.0.15", optional = true }
 sk-render-shaders.workspace = true
 tempfile = "3"
 skathi-macros = { workspace = true, features = ["types"] }
-# The marshalling conformance test compares against serde_json reading floats exactly.
-serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 # examples/surface.rs renders D3D11 and D3D12 frames for `<sk-surface>`, and a DirectComposition

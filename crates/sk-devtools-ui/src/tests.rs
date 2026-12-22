@@ -719,6 +719,33 @@ fn a_heap_snapshot_is_only_awaited_from_the_connection_that_was_asked() {
 }
 
 #[test]
+fn an_overlay_switched_twice_before_a_reply_is_off() {
+    shell(|ui| {
+        connected(ui, 1);
+        ui.update(|v, _, _| v.target.features.push("rendering".into()));
+        let paint = |ui: &mut Shell| ui.update(|v, _, _| v.tools.get("rendering")["paint"] == true);
+        let reply = |ui: &mut Shell, request: Value, paint: bool| {
+            let result = Ok(json!({"paint": paint}));
+            ui.update(|v, _, cx| v.event(Event::Reply { request, result }, cx))
+        };
+        let set = |on: bool| json!({"cmd":"rendering","paint":on});
+        ui.act(Action::Overlay("paint"));
+        assert!(paint(ui));
+        // Asked before the switch, or by it: neither knows the second one.
+        reply(ui, json!({"cmd":"rendering"}), false);
+        assert!(paint(ui));
+        ui.act(Action::Overlay("paint"));
+        assert!(!paint(ui));
+        reply(ui, set(true), true);
+        assert!(!paint(ui));
+        reply(ui, set(false), false);
+        assert!(!paint(ui));
+        reply(ui, json!({"cmd":"rendering"}), true);
+        assert!(paint(ui));
+    });
+}
+
+#[test]
 fn important_layer_reversal_and_inline_styles() {
     let rule = |order, layer| {
         json!({"order":order,"selector":"div","specificity":1,"state":"base","layer":layer,
@@ -780,4 +807,68 @@ fn an_app_without_heap_snapshots_keeps_the_rest_of_the_panel() {
         })
         .unwrap();
     cx.run_until_parked();
+}
+
+#[test]
+fn what_destroys_data_is_confirmed_first() {
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(19),
+        None,
+        gpui_platform_windows::test_text_system().unwrap(),
+    );
+    cx.update(sk_elements::init);
+    let handle = cx.add_window(|w, cx| {
+        let (client, _) = Client::connect(std::env::temp_dir().join("sk-missing-test-slot"));
+        Inspector::new(client, None, PathBuf::new(), Hooks::default(), w, cx)
+    });
+    handle
+        .update(&mut cx, |v, w, cx| {
+            let part = |name: &str, kind: &str, preview: &str| {
+                json!({"name":name,"value":{"type":kind,"preview":preview,"truncated":false,"children":[]}})
+            };
+            let key = json!({"type":"Array","preview":"Array(4)","truncated":false,"children":[
+                part("0", "String", "a"), part("1", "Date", "Date(5)"), part("2", "Binary", "00ff"),
+                part("3", "Number", "985.6906946328695")]});
+            let menu = v.record_menu("db", "store", &json!({"primaryKey":key,"value":{"type":"Map","preview":"Map(1)"}}));
+            let [(_, delete)] = &menu[..] else {
+                panic!("{menu:?}")
+            };
+            v.act(delete.clone(), w, cx);
+            let confirm = v.state(w, cx)["confirm"].take();
+            assert_eq!(confirm["request"]["op"], "remove");
+            assert_eq!(
+                serde_json::from_str::<Value>(confirm["request"]["key"].as_str().unwrap()).unwrap(),
+                json!(["a", {"date":5.0}, {"binary":"00ff"}, 985.6906946328695])
+            );
+            v.act(Action::Escape, w, cx);
+            assert!(v.state(w, cx)["confirm"].is_null());
+
+            // An app without the command: the dialog opens, and there is nothing to accept.
+            v.act(Action::ClearSiteData, w, cx);
+            v.act(Action::Accept, w, cx);
+            assert_eq!(v.menu, Some(Menu::Confirm));
+            v.target.features = vec!["clear-data".into()];
+            for (choice, ..) in SITE_DATA {
+                assert_eq!(v.state(w, cx)["confirm"]["may"], true);
+                v.act(Action::ClearChoice(choice), w, cx);
+            }
+            assert_eq!(v.state(w, cx)["confirm"]["may"], false);
+            v.act(Action::ClearChoice("caches"), w, cx);
+            v.act(Action::Accept, w, cx);
+            assert_eq!(v.menu, None);
+            v.act(Action::ClearSiteData, w, cx);
+        })
+        .unwrap();
+
+    // Back from the end: Clear, Cancel, and the last checkbox, which Enter unticks.
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "shift-tab shift-tab shift-tab enter");
+    handle
+        .update(&mut cx, |v, w, cx| {
+            assert_eq!(v.menu, Some(Menu::Confirm));
+            let request = v.state(w, cx)["confirm"]["request"].take();
+            assert_eq!(request["permissions"], false);
+            assert_eq!(request["caches"], true);
+        })
+        .unwrap();
 }

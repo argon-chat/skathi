@@ -3,8 +3,8 @@
 //! infinitely triggering new frames).
 
 use crate::{
-    BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, Pixels, Quad, ScaledPixels, Scene,
-    Size, TransformationMatrix, point, rgba, size, transparent_black,
+    BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, Pixels, Point, Quad, ScaledPixels,
+    Scene, Size, TransformationMatrix, point, rgba, size, transparent_black,
 };
 use std::{collections::VecDeque, time::Duration};
 
@@ -127,37 +127,9 @@ impl DebugFrameOverlay {
         let text_color = text_color();
         for (line_index, line) in lines.iter().enumerate() {
             let line_top = panel_top + cell * (PANEL_PADDING + line_index as f32 * LINE_ADVANCE);
-            for (char_index, character) in line.chars().enumerate() {
-                let Some(rows) = glyph(character) else {
-                    continue;
-                };
-                let glyph_left =
-                    panel_left + cell * (PANEL_PADDING + char_index as f32 * CHAR_ADVANCE);
-                for (row_index, row) in rows.iter().enumerate() {
-                    let row_top = line_top + cell * row_index as f32;
-                    // Merge horizontal runs of lit cells into single quads.
-                    let mut column = 0;
-                    while column < GLYPH_WIDTH {
-                        if row & (1 << (GLYPH_WIDTH - 1 - column)) == 0 {
-                            column += 1;
-                            continue;
-                        }
-                        let run_start = column;
-                        while column < GLYPH_WIDTH && row & (1 << (GLYPH_WIDTH - 1 - column)) != 0 {
-                            column += 1;
-                        }
-                        scene.insert_primitive(solid_quad(
-                            scaled_bounds(
-                                glyph_left + cell * run_start as f32,
-                                row_top,
-                                cell * (column - run_start) as f32,
-                                cell,
-                            ),
-                            &content_mask,
-                            text_color,
-                        ));
-                    }
-                }
+            let left = panel_left + cell * PANEL_PADDING;
+            for quad in text_quads(line, left, line_top, cell, &content_mask, text_color) {
+                scene.insert_primitive(quad);
             }
         }
     }
@@ -204,6 +176,61 @@ fn format_ms(duration: Option<Duration>) -> String {
         }
         None => "   -- MS".into(),
     }
+}
+
+fn text_quads(
+    line: &str,
+    left: f32,
+    top: f32,
+    cell: f32,
+    content_mask: &ContentMask<ScaledPixels>,
+    color: Hsla,
+) -> Vec<Quad> {
+    let mut quads = Vec::new();
+    for (char_index, character) in line.chars().enumerate() {
+        let Some(rows) = glyph(character) else {
+            continue;
+        };
+        let glyph_left = left + cell * char_index as f32 * CHAR_ADVANCE;
+        for (row_index, row) in rows.iter().enumerate() {
+            let row_top = top + cell * row_index as f32;
+            // Merge horizontal runs of lit cells into single quads.
+            let mut column = 0;
+            while column < GLYPH_WIDTH {
+                if row & (1 << (GLYPH_WIDTH - 1 - column)) == 0 {
+                    column += 1;
+                    continue;
+                }
+                let run_start = column;
+                while column < GLYPH_WIDTH && row & (1 << (GLYPH_WIDTH - 1 - column)) != 0 {
+                    column += 1;
+                }
+                quads.push(solid_quad(
+                    scaled_bounds(
+                        glyph_left + cell * run_start as f32,
+                        row_top,
+                        cell * (column - run_start) as f32,
+                        cell,
+                    ),
+                    content_mask,
+                    color,
+                ));
+            }
+        }
+    }
+    quads
+}
+
+/// vue-native fork: `line` in the overlay's 5x7 bitmap font, whose cells are `cell` device pixels:
+/// digits, `.`, `-`, `%` and the capitals of its own readouts and "FPS". Characters advance six cells.
+pub fn vn_bitmap_text(
+    line: &str,
+    origin: Point<ScaledPixels>,
+    cell: f32,
+    content_mask: &ContentMask<ScaledPixels>,
+    color: Hsla,
+) -> Vec<Quad> {
+    text_quads(line, origin.x.0, origin.y.0, cell, content_mask, color)
 }
 
 fn scaled_bounds(left: f32, top: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
@@ -302,6 +329,9 @@ fn glyph(character: char) -> Option<[u8; GLYPH_HEIGHT]> {
         ],
         'O' => [
             0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
         ],
         'R' => [
             0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,

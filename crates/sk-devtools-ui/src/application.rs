@@ -58,7 +58,79 @@ const NAV_ICONS: &[Icon] = &[
     Icon::Cube,
 ];
 
+/// A primary key as `idb-edit` takes it; `None` when its preview does not hold all of it.
+pub fn key_json(v: &Value) -> Option<Value> {
+    let preview = v["preview"].as_str()?;
+    if v["truncated"] == true {
+        return None;
+    }
+    match v["type"].as_str()? {
+        "Date" => {
+            let ms = preview.strip_prefix("Date(")?.strip_suffix(')')?;
+            Some(json!({"date": ms.parse::<f64>().ok()?}))
+        }
+        "Binary" => Some(json!({"binary": preview})),
+        "Array" => array(&v["children"])
+            .iter()
+            .map(|c| key_json(&c["value"]))
+            .collect(),
+        _ => plain(v),
+    }
+}
+
 impl Inspector {
+    pub fn record_menu(&self, db: &str, store: &str, record: &Value) -> Vec<(String, Action)> {
+        let value = plain(&record["value"]);
+        let mut menu = vec![];
+        let key = key_json(&record["primaryKey"]);
+        let req = |op: &str, key: &Value| json!({"cmd":"idb-edit","op":op,"database":db,"store":store,"key":key.to_string()});
+        if let Some(v) = &value {
+            if let Some(key) = &key {
+                menu.push((
+                    "Edit JSON".to_owned(),
+                    Action::Prompt("Replace JSON value", req("set", key), v.to_string()),
+                ));
+            }
+            menu.push(("Copy JSON".to_owned(), Action::CopyText(v.to_string())));
+        }
+        if let Some(key) = &key {
+            menu.push((
+                "Delete…".to_owned(),
+                Action::Confirm(Confirm {
+                    title: "Delete record".into(),
+                    body: format!("Deletes record {key} from “{store}”. This cannot be undone."),
+                    button: "Delete",
+                    req: req("remove", key),
+                }),
+            ));
+        }
+        menu
+    }
+    fn clear_store(&self, db: &str, store: &str) -> Action {
+        Action::Confirm(Confirm {
+            title: "Clear object store".into(),
+            body: if self.has("clear-data") {
+                format!("Deletes every record of “{store}” in “{db}”. This cannot be undone.")
+            } else {
+                "Unavailable: this app runs a Skathi that cannot clear a store from here.".into()
+            },
+            button: "Clear",
+            req: json!({"cmd":"idb-edit","op":"clear","database":db,"store":store}),
+        })
+    }
+    fn delete_database(&self, db: &str) -> Action {
+        Action::Confirm(Confirm {
+            title: "Delete database".into(),
+            body: if self.has("clear-data") {
+                format!("Deletes “{db}” with all its object stores. This cannot be undone.")
+            } else {
+                "Unavailable: this app runs a Skathi that cannot delete a database from here."
+                    .into()
+            },
+            button: "Delete",
+            req: json!({"cmd":"idb-edit","op":"delete","database":db}),
+        })
+    }
     fn table_row(
         &self,
         id: SharedString,
@@ -211,6 +283,14 @@ impl Inspector {
         if let Some(off) = off {
             empty = Some(off)
         } else {
+            if section < 2 || section == 2 && self.tools.database.is_empty() {
+                bar = bar.child(self.labeled(
+                    Icon::Trash,
+                    "Clear site data…",
+                    Action::ClearSiteData,
+                    cx,
+                ))
+            }
             match section {
                 0 | 1 => {
                     let area = if section == 0 { "local" } else { "session" };
@@ -300,7 +380,13 @@ impl Inspector {
                             content = content.child(
                                 self.table_row(
                                     SharedString::from(format!("db-{}", text(&entry["name"]))),
-                                    vec![("Open".into(), open.clone())],
+                                    vec![
+                                        ("Open".into(), open.clone()),
+                                        (
+                                            "Delete database…".into(),
+                                            self.delete_database(&text(&entry["name"])),
+                                        ),
+                                    ],
                                     Some(open.clone()),
                                     cx,
                                 )
@@ -328,12 +414,19 @@ impl Inspector {
                             bar = bar.child(div().text_color(t.subtle).child(backend.to_owned()));
                         }
                     } else if store.is_empty() {
-                        bar = bar.child(self.labeled(
-                            Icon::ChevronLeft,
-                            "All databases",
-                            Action::Escape,
-                            cx,
-                        ));
+                        bar = bar
+                            .child(self.labeled(
+                                Icon::ChevronLeft,
+                                "All databases",
+                                Action::Escape,
+                                cx,
+                            ))
+                            .child(self.labeled(
+                                Icon::Trash,
+                                "Delete database…",
+                                self.delete_database(db),
+                                cx,
+                            ));
                         content = content.child(self.table_header(&[
                             ("Object store", 0.),
                             ("Records", 96.),
@@ -352,7 +445,13 @@ impl Inspector {
                             content = content.child(
                                 self.table_row(
                                     SharedString::from(format!("store-{}", text(&s["name"]))),
-                                    vec![("Open".into(), open.clone())],
+                                    vec![
+                                        ("Open".into(), open.clone()),
+                                        (
+                                            "Clear store…".into(),
+                                            self.clear_store(db, &text(&s["name"])),
+                                        ),
+                                    ],
                                     Some(open.clone()),
                                     cx,
                                 )
@@ -408,31 +507,24 @@ impl Inspector {
                             )
                         }
                     } else {
-                        bar = bar.child(self.labeled(Icon::ChevronLeft, db, Action::Escape, cx));
+                        bar = bar
+                            .child(self.labeled(Icon::ChevronLeft, db, Action::Escape, cx))
+                            .child(self.labeled(
+                                Icon::Trash,
+                                "Clear store…",
+                                self.clear_store(db, store),
+                                cx,
+                            ));
                         let page = data("records");
                         content = content.child(self.table_header(&[("Key", 200.), ("Value", 0.)]));
                         for (i, r) in array(&page["records"]).iter().enumerate() {
                             let key = &r["primaryKey"];
                             let value = plain(&r["value"]);
-                            let mut menu = vec![];
-                            let mut edit = None;
-                            if let Some(k) = plain(key) {
-                                let req = |op: &str| json!({"cmd":"idb-edit","op":op,"database":db,"store":store,"key":k.to_string()});
-                                if let Some(v) = &value {
-                                    let action = Action::Prompt(
-                                        "Replace JSON value",
-                                        req("set"),
-                                        v.to_string(),
-                                    );
-                                    menu.push(("Edit JSON".to_owned(), action.clone()));
-                                    menu.push((
-                                        "Copy JSON".to_owned(),
-                                        Action::CopyText(v.to_string()),
-                                    ));
-                                    edit = Some(action);
-                                }
-                                menu.push(("Delete".to_owned(), Action::Send(req("remove"))));
-                            }
+                            let menu = self.record_menu(db, store, r);
+                            let edit = menu
+                                .iter()
+                                .find(|(_, action)| matches!(action, Action::Prompt(..)))
+                                .map(|(_, action)| action.clone());
                             content = content.child(
                                 self.table_row(
                                     SharedString::from(format!("record-{i}")),

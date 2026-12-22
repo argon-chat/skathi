@@ -12,10 +12,13 @@ mod effects;
 pub(crate) mod emulation;
 mod eval;
 mod heap;
+mod hold;
 pub(crate) use heap::Taking as HeapSnapshotRequest;
 mod issues;
 mod native;
+mod rendering;
 mod shaders;
+mod site_data;
 mod sources;
 mod stack;
 pub(crate) use net::{install as install_network, isolate_event};
@@ -240,6 +243,7 @@ fn stop_listener() {
     gpui::PointerControl::revoke_all();
     leases::clear();
     indexeddb::cancel();
+    site_data::cancel();
     picker::stop();
     trace::cancel_recording();
     allocations::cancel_recording();
@@ -725,6 +729,7 @@ fn read_next(window: &mut Window, cx: &mut App) -> bool {
     };
     clear_expired(&mut host);
     emulation::sweep(&mut host);
+    rendering::sweep(&mut host);
     components::watch(connection::wants_components());
     heap::sweep();
     if NEXT_WAVE.get() {
@@ -1082,6 +1087,10 @@ fn run(
             indexeddb::edit(args, reply.clone(), generation);
             return Outcome::Background;
         }
+        Command::ClearData(args) => {
+            site_data::clear(args, reply.clone(), generation);
+            return Outcome::Background;
+        }
         Command::Shaders(a) => shaders::command(a).map_or_else(err, ok),
         Command::Sources(_) => ok(sources::list()),
         Command::Eval(a) => match a.js {
@@ -1235,16 +1244,15 @@ fn run(
             })
         }
         #[cfg(not(feature = "storages"))]
-        Command::Storage(_) => {
-            unavailable("storage is unavailable — build the host with the `storages` feature")
-        }
+        Command::Storage(_) => unavailable(NO_STORAGE),
         #[cfg(feature = "storages")]
-        Command::Storage(a) => cmd_storage(
-            a.area.as_deref(),
-            a.op.as_deref(),
+        Command::Storage(a) => storage_op(
+            a.area.as_deref().unwrap_or("local"),
+            a.op.as_deref().unwrap_or("list"),
             a.key.as_deref(),
             a.value.as_deref(),
-        ),
+        )
+        .map_or_else(err, ok),
         Command::Screenshot(a) => cmd_screenshot(host, a.path.as_deref(), a.backend.as_deref()),
         Command::Dialog(a) => cmd_dialog(
             a.op.as_deref(),
@@ -1291,12 +1299,15 @@ fn run(
             reply.map_or_else(err, ok)
         }
         Command::ForceState(a) => {
-            emulation::note_forced(&connection);
             let reply = edit::force(a);
+            if reply.is_ok() {
+                emulation::note_forced(&connection);
+            }
             let _ = host.target(|window, _| window.refresh());
             reply.map_or_else(err, ok)
         }
         Command::Emulate(a) => emulation::command(host, a, &connection).map_or_else(err, ok),
+        Command::Rendering(a) => rendering::command(host, a, &connection).map_or_else(err, ok),
         Command::Media(a) => crate::media_preferences::command(
             &a.feature.unwrap_or_default(),
             &a.value.unwrap_or_default(),
@@ -3128,33 +3139,32 @@ pub(crate) fn perf_json() -> String {
     })
 }
 
+#[cfg(not(feature = "storages"))]
+const NO_STORAGE: &str = "storage is unavailable — build the host with the `storages` feature";
+
+#[cfg(not(feature = "storages"))]
+fn storage_op(_: &str, _: &str, _: Option<&str>, _: Option<&str>) -> Result<wire::Storage, String> {
+    Err(NO_STORAGE.into())
+}
+
 #[cfg(feature = "storages")]
-fn cmd_storage(
-    area: Option<&str>,
-    op: Option<&str>,
+fn storage_op(
+    area: &str,
+    op: &str,
     key: Option<&str>,
     value: Option<&str>,
-) -> String {
-    let area = area.unwrap_or("local");
+) -> Result<wire::Storage, String> {
     let global = match area {
         "local" | "localStorage" => "localStorage",
         "session" | "sessionStorage" => "sessionStorage",
         other => {
-            return err(format!(
+            return Err(format!(
                 "unknown storage area {other:?} — use \"local\" or \"session\""
             ))
         }
     };
-    if let Some(result) = storage::command(
-        area,
-        global == "localStorage",
-        op.unwrap_or("list"),
-        key,
-        value,
-    ) {
-        return result.map_or_else(err, ok);
-    }
-    storage::scoped(area, global, op.unwrap_or("list"), key, value).map_or_else(err, ok)
+    storage::command(area, global == "localStorage", op, key, value)
+        .unwrap_or_else(|| storage::scoped(area, global, op, key, value))
 }
 
 /// Scripted answers for waiting dialogs; only under `SK_DIALOGS=scripted` (the devtools never

@@ -155,6 +155,8 @@ pub struct Scene {
     /// vue-native fork: the brightest a colour inserted now may be, sRGB-encoded with 1.0 for SDR
     /// white ([`crate::Window::vn_with_light_limit`]); `None` keeps colours as painted.
     pub(crate) vn_light_limit: Option<f32>,
+    /// vue-native fork: where the present overlay's quads start in `quads`, after every group's.
+    vn_overlay: Option<usize>,
 }
 
 /// vue-native fork: what a captured group knows of the element it holds.
@@ -813,6 +815,19 @@ impl Scene {
         self.vn_underlays_submitted.set(false);
         self.native_views.clear();
         self.animations.clear();
+        self.vn_overlay = None;
+    }
+
+    /// vue-native fork: replaces the quads drawn over the finished scene
+    /// ([`crate::Window::vn_set_present_overlay`]).
+    pub(crate) fn vn_set_overlay(&mut self, mut quads: Vec<Quad>) {
+        if let Some(start) = self.vn_overlay.take() {
+            self.quads.truncate(start);
+        }
+        if !quads.is_empty() {
+            self.vn_overlay = Some(self.quads.len());
+            self.quads.append(&mut quads);
+        }
     }
 
     /// vue-native fork: records a picture under the page ([`VnUnderlay`]);
@@ -1519,6 +1534,46 @@ impl Scene {
         self.vn_layer_effects.get(index).copied().flatten()
     }
 
+    /// vue-native fork: the device pixels [`Scene::vn_layers`]`[index]` puts
+    /// something on. Its own bounds are its clip's, the whole mask without one.
+    pub fn vn_layer_extent(&self, index: usize) -> Bounds<ScaledPixels> {
+        let layer = &self.vn_layers[index];
+        let reach = layer.bounds.intersect(&layer.content_mask.bounds);
+        let ranges = match self.vn_group_ranges.get(layer.group as usize) {
+            Some(ranges) if self.vn_effect_layer(index).is_none() => ranges,
+            _ => return reach,
+        };
+        if layer.snapshot_id().is_some() {
+            return reach;
+        }
+        let group = VnGroupLists {
+            shadows: self.shadows[ranges.shadows.clone()].to_vec(),
+            quads: self.quads[ranges.quads.clone()].to_vec(),
+            backdrop_blur_rects: self.backdrop_blur_rects[ranges.backdrop_blur_rects.clone()]
+                .to_vec(),
+            effect_quads: self.effect_quads[ranges.effect_quads.clone()].to_vec(),
+            paths: self.paths[ranges.paths.clone()].to_vec(),
+            underlines: self.underlines[ranges.underlines.clone()].to_vec(),
+            monochrome_sprites: self.monochrome_sprites[ranges.monochrome_sprites.clone()].to_vec(),
+            subpixel_sprites: self.subpixel_sprites[ranges.subpixel_sprites.clone()].to_vec(),
+            polychrome_sprites: self.polychrome_sprites[ranges.polychrome_sprites.clone()].to_vec(),
+            native_views: self.native_views[ranges.native_views.clone()].to_vec(),
+            surfaces: self.surfaces[ranges.surfaces.clone()].to_vec(),
+            vn_layers: ranges
+                .vn_layers
+                .clone()
+                .map(|inner| VnLayer {
+                    bounds: self.vn_layer_extent(inner),
+                    ..self.vn_layers[inner]
+                })
+                .collect(),
+            ..Default::default()
+        };
+        group
+            .ink(&self.animations)
+            .map_or_else(Bounds::default, |ink| vn_round_out(ink).intersect(&reach))
+    }
+
     /// vue-native fork: composites the snapshot `paint.id` at the current
     /// draw position. Its mapping is settled after `finish`
     /// ([`Scene::vn_resolve_snapshots`]), once every capture is known.
@@ -1657,7 +1712,7 @@ impl Scene {
     fn vn_whole_ranges(&self) -> VnGroupRanges {
         VnGroupRanges {
             shadows: 0..self.shadows.len(),
-            quads: 0..self.quads.len(),
+            quads: 0..self.vn_overlay.unwrap_or(self.quads.len()),
             backdrop_blur_rects: 0..self.backdrop_blur_rects.len(),
             effect_quads: 0..self.effect_quads.len(),
             paths: 0..self.paths.len(),
@@ -1688,7 +1743,11 @@ impl Scene {
                 VnGroupRanges::default()
             }
         });
-        BatchIterator::new(self, ranges)
+        let overlay = self
+            .vn_overlay
+            .filter(|_| group == 0)
+            .map(|start| VnBatch::Primitives(PrimitiveBatch::Quads(start..self.quads.len())));
+        BatchIterator::new(self, ranges).chain(overlay)
     }
 
     fn vn_flatten_into(&self, group: usize, depth: usize, out: &mut Vec<PrimitiveBatch>) {
@@ -2031,6 +2090,13 @@ impl Scene {
         quad.pad = self.effect_colors.len() as u32;
         quad.flags = (quad.flags & !EFFECT_COLORS_MASK) | ((colors.len() as u32) << 8);
         self.effect_colors.extend_from_slice(colors);
+    }
+
+    /// vue-native fork: the colors of [`Self::set_effect_colors`].
+    pub fn vn_effect_quad_colors(&self, quad: &EffectQuad) -> &[[f32; 4]] {
+        let count = ((quad.flags & EFFECT_COLORS_MASK) >> 8) as usize;
+        let start = quad.pad as usize;
+        self.effect_colors.get(start..start + count).unwrap_or(&[])
     }
 
     fn replay_colors(&mut self, quad: &mut EffectQuad, prev: &Scene) {
@@ -4435,6 +4501,10 @@ pub struct PaintedPath {
 
 #[expect(missing_docs)]
 impl PaintedPath {
+    pub(crate) fn vn_ink(&self) -> (Bounds<ScaledPixels>, &PathPaint, &[PathCurve]) {
+        (self.bounds, &self.paint, self.tiles.curves())
+    }
+
     /// Bins `path` into tiles, to be filled with `color` within `content_mask`.
     pub fn new(
         path: Path,

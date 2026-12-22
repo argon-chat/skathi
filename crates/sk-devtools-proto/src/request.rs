@@ -466,12 +466,18 @@ commands! {
         key: String => "key", "the entry to set or remove, using the spelling from list", false;
         value: String => "value", "the value, for op=set. Use \\ud800 for a lone surrogate and \\\\ud800 for literal text", false;
     }
-    IndexedEdit("idb-edit", Pump, false) -> bool {
-        op: String => "op";
-        database: String => "database";
-        store: String => "store";
-        key: String => "key";
-        value: String => "value";
+    IndexedEdit("idb-edit", Pump, true) -> bool {
+        op: String => "op", "\"set\" or \"remove\" a record, \"clear\" an object store or \"delete\" a database", true;
+        database: String => "database", "database name", true;
+        store: String => "store", "object store name; not for op=delete", false;
+        key: String => "key", "the record's primary key as JSON; {\"date\": ms} and {\"binary\": \"hex\"} for the kinds JSON lacks", false;
+        value: String => "value", "for op=set: the new value as JSON", false;
+    }
+    ClearData("clear-data", Pump, true) -> reply::ClearData {
+        storage: bool => "storage", "localStorage and sessionStorage", false;
+        indexeddb: bool => "indexeddb", "every IndexedDB database; one the app has open is emptied and stays", false;
+        caches: bool => "caches", "the HTTP cache", false;
+        permissions: bool => "permissions", "the answers given to the app's permission prompts", false;
     }
     IndexedDb("indexeddb", Listener, true) -> indexeddb::Reply {
         op: String => "op", "\"list\" (default), \"schema\" or \"records\"", false;
@@ -548,10 +554,19 @@ commands! {
     Emulate("emulate", Pump, true) -> reply::Emulation {
         width: f64 => "width", "resize the window's content to this width, CSS px", false;
         height: f64 => "height", "and height", false;
+        dpr: f64 => "dpr", "render the window at this device pixel ratio, 0.25 to 5; 0 goes back to the display's", false;
         cpu: f64 => "cpu", "slow the app's main-thread work by this factor: 1 (off), 2, 4 or 6", false;
         feature: String => "feature", "a media feature to override until the connection closes: prefers-color-scheme, prefers-reduced-motion or any `media` takes", false;
         value: String => "value", "its keyword, or system", false;
         reset: bool => "reset", "undo every emulation", false;
+    }
+    Rendering("rendering", Pump, true) -> reply::Rendering {
+        paint: bool => "paint", "flash the regions that differ from the frame before", false;
+        shifts: bool => "shifts", "flash the elements layout moved within their parent", false;
+        layers: bool => "layers", "outline isolated layers, backdrop readers and shader effects", false;
+        hits: bool => "hits", "outline the hit-test boxes of elements with pointer listeners", false;
+        meter: bool => "meter", "a frame rate and frame time meter in a corner of the window", false;
+        reset: bool => "reset", "remove every overlay", false;
     }
     Media("media", Pump, true) -> reply::Media {
         feature: String => "feature", "Media feature name", false;

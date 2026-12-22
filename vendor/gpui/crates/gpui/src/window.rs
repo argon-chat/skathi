@@ -1,3 +1,4 @@
+mod present_overlay;
 mod replay;
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
@@ -31,6 +32,7 @@ use crate::{
     WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, blur_glyph_coverage, point,
     prelude::*, px, rems, size, transparent_black,
 };
+pub use present_overlay::{VnPresent, VnPresentOverlay};
 pub use replay::VnPaintPatch;
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
@@ -2223,6 +2225,7 @@ pub struct Window {
     /// vue-native fork: page frames handed to the platform so far.
     vn_frames_submitted: u64,
     vn_on_frame_submitted: Option<Box<dyn FnMut(VnSubmittedFrame<'_>)>>,
+    vn_present_overlay: Option<Box<present_overlay::PresentOverlay>>,
     /// The composed CSS `transform` of every ancestor currently being painted,
     /// in DEVICE space. Identity outside a `Style::vn_transform`.
     ///
@@ -2301,6 +2304,8 @@ pub struct Window {
     /// Whether a queued next-frame callback asked for a frame (passive ones do
     /// not; see [`Window::on_next_frame_passive`]).
     pub(crate) next_frame_wanted: Rc<Cell<bool>>,
+    /// vue-native fork: the present overlay is to be painted again over the frame on screen.
+    vn_overlay_stale: Rc<Cell<bool>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
@@ -2311,6 +2316,7 @@ pub struct Window {
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
+    vn_scale_override: Option<f32>,
     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
@@ -2853,6 +2859,7 @@ impl Window {
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let next_frame_wanted: Rc<Cell<bool>> = Default::default();
+        let vn_overlay_stale: Rc<Cell<bool>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
 
         platform_window
@@ -3043,6 +3050,7 @@ impl Window {
             let scene_animation_interval = scene_animation_interval.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let next_frame_wanted = next_frame_wanted.clone();
+            let vn_overlay_stale = vn_overlay_stale.clone();
             let input_rate_tracker = input_rate_tracker.clone();
             let mut deferred_force_render = false;
             let mut frame_pacer = FramePacer::default();
@@ -3097,6 +3105,7 @@ impl Window {
                     deferred_force_render |= request_frame_options.force_render;
                     if invalidator.is_dirty()
                         || next_frame_wanted.get()
+                        || vn_overlay_stale.get()
                         || scene_animation_interval.get().is_some()
                     {
                         invalidator.wake_platform();
@@ -3152,6 +3161,11 @@ impl Window {
                 let wants_frame =
                     wants_frame_besides_animation || scene_animation_interval.get().is_some();
                 let has_frame_demand = wants_frame || has_next_frame_callbacks;
+                // vue-native fork: no frame of the window, so passive callbacks keep waiting for one.
+                if vn_overlay_stale.get() && !wants_frame {
+                    present_overlay::present_alone(handle, &mut cx);
+                    return;
+                }
 
                 let should_throttle = !request_frame_options.require_presentation;
                 let inactive_without_high_rate_input =
@@ -3292,6 +3306,8 @@ impl Window {
                             format!("presenting frame for window {:?}", handle.window_id())
                         })
                         .log_err();
+                } else if vn_overlay_stale.get() {
+                    present_overlay::present_alone(handle, &mut cx);
                 }
                 if window_unavailable(&cx, handle.window_id()) {
                     return;
@@ -3765,6 +3781,7 @@ impl Window {
             element_image_headroom: (1.0, false),
             vn_frames_submitted: 0,
             vn_on_frame_submitted: None,
+            vn_present_overlay: None,
             element_transform: TransformationMatrix::unit(),
             vn_hitbox_tag: 0,
             vn_tag_fresh: false,
@@ -3790,6 +3807,7 @@ impl Window {
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
             next_frame_wanted,
+            vn_overlay_stale,
             next_hitbox_id: HitboxId(0),
             native_views: Vec::new(),
             next_native_view_id: 0,
@@ -3805,6 +3823,7 @@ impl Window {
             modifiers,
             capslock,
             scale_factor,
+            vn_scale_override: None,
             bounds_observers: SingleSubscriberSet::new(),
             appearance,
             appearance_observers: SingleSubscriberSet::new(),
@@ -5078,13 +5097,7 @@ impl Window {
     /// the platform window, then notifies observers. Normally called automatically
     /// by the platform's resize callback, but exposed publicly for test infrastructure.
     pub fn bounds_changed(&mut self, cx: &mut App) {
-        let scale_factor = self.platform_window.scale_factor();
-        if self.scale_factor != scale_factor {
-            self.scale_factor = scale_factor;
-            if let Some(layout_engine) = self.layout_engine.as_mut() {
-                layout_engine.clear_layout_cache();
-            }
-        }
+        self.vn_update_scale_factor();
         self.viewport_size = self.platform_window.content_size();
         cx.sync_window_update_display(self);
         if !self.pointer_control.driven() {
@@ -5579,6 +5592,49 @@ impl Window {
     /// be rendered as two pixels on screen.
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
+    }
+
+    fn vn_update_scale_factor(&mut self) {
+        let scale_factor = match self.vn_scale_override {
+            Some(asked) => crate::vn_render_scale(asked, self.platform_window.content_size()),
+            None => self.platform_window.scale_factor(),
+        };
+        if self.scale_factor != scale_factor {
+            self.scale_factor = scale_factor;
+            if let Some(layout_engine) = self.layout_engine.as_mut() {
+                layout_engine.clear_layout_cache();
+            }
+        }
+    }
+
+    /// vue-native fork: renders the window at `scale` device pixels per logical pixel, shown at the
+    /// window's own size; `None` follows the display. While the window is too large for `scale` it is
+    /// drawn at a lower one. False, and nothing changes, where the platform cannot. Input and window
+    /// geometry keep [`Self::vn_display_scale_factor`].
+    pub fn vn_set_scale_override(&mut self, scale: Option<f32>) -> bool {
+        if self.vn_scale_override == scale {
+            return true;
+        }
+        if !self.platform_window.vn_set_render_scale(scale) {
+            return false;
+        }
+        self.vn_scale_override = scale;
+        self.vn_update_scale_factor();
+        self.refresh();
+        true
+    }
+
+    /// vue-native fork: the scale [`Self::vn_set_scale_override`] set.
+    pub fn vn_scale_override(&self) -> Option<f32> {
+        self.vn_scale_override
+    }
+
+    /// vue-native fork: the scale of the window's display, for native window and screen coordinates.
+    pub fn vn_display_scale_factor(&self) -> f32 {
+        match self.vn_scale_override {
+            Some(_) => self.platform_window.scale_factor(),
+            None => self.scale_factor,
+        }
     }
 
     /// Overrides the display scale factor for tests.
@@ -6212,6 +6268,24 @@ impl Window {
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
+        if self.vn_present_overlay.is_some() {
+            self.vn_paint_present_overlay(false);
+        }
+        self.vn_submit();
+        #[cfg(feature = "profiler")]
+        self.window_profiler.record_present(
+            present_start,
+            Instant::now(),
+            self.active.get(),
+            !self.next_frame_callbacks.borrow().is_empty()
+                || self.scene_animation_interval.get().is_some(),
+            self.scene_animation_interval.get().is_some(),
+        );
+        self.needs_present.set(false);
+        profiling::finish_frame!();
+    }
+
+    fn vn_submit(&mut self) {
         let scene = &self.rendered_frame.scene;
         if self.vn_on_frame_submitted.is_some() {
             scene.vn_begin_underlay_frame();
@@ -6225,17 +6299,6 @@ impl Window {
                 pictures: &scene.vn_take_submitted_pictures(),
             });
         }
-        #[cfg(feature = "profiler")]
-        self.window_profiler.record_present(
-            present_start,
-            Instant::now(),
-            self.active.get(),
-            !self.next_frame_callbacks.borrow().is_empty()
-                || self.scene_animation_interval.get().is_some(),
-            self.scene_animation_interval.get().is_some(),
-        );
-        self.needs_present.set(false);
-        profiling::finish_frame!();
     }
 
     /// Presents the most recently drawn frame if it hasn't been presented yet.
@@ -10143,10 +10206,7 @@ impl Window {
                 }
             }
         };
-        Ok(match before {
-            Some(tile) if tile == after => TileWrite::InPlace,
-            _ => TileWrite::Placed,
-        })
+        Ok(self.vn_tile_write(before, after))
     }
 
     /// vue-native fork: [`Window::write_image_tile`] from RGBA half floats in linear extended
@@ -10174,10 +10234,7 @@ impl Window {
         else {
             return Ok(TileWrite::Refused);
         };
-        Ok(match before {
-            Some(tile) if tile == after => TileWrite::InPlace,
-            _ => TileWrite::Placed,
-        })
+        Ok(self.vn_tile_write(before, after))
     }
 
     /// Writes a GPU frame while retaining its producer until the asynchronous
@@ -10201,10 +10258,7 @@ impl Window {
         else {
             return Ok(TileWrite::Refused);
         };
-        Ok(match before {
-            Some(tile) if tile == after => TileWrite::InPlace,
-            _ => TileWrite::Placed,
-        })
+        Ok(self.vn_tile_write(before, after))
     }
 
     /// vue-native fork: [`Window::write_image_tile`] from a finished Metal
@@ -10233,10 +10287,7 @@ impl Window {
         else {
             return Ok(TileWrite::Refused);
         };
-        Ok(match before {
-            Some(tile) if tile == after => TileWrite::InPlace,
-            _ => TileWrite::Placed,
-        })
+        Ok(self.vn_tile_write(before, after))
     }
 
     /// vue-native fork: presents the frame already drawn once more, with no
@@ -11090,7 +11141,9 @@ impl Window {
             });
             if measured.is_none() {
                 unmeasured = Some(crate::LockedMotionEvent {
-                    delta: self.vn_mouse_movement.map(|v| v.0 * self.scale_factor),
+                    delta: self
+                        .vn_mouse_movement
+                        .map(|v| v.0 * self.vn_display_scale_factor()),
                 });
             }
         }

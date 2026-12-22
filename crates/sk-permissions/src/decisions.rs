@@ -46,6 +46,7 @@ pub struct Entry {
 pub struct Store {
     path: Option<PathBuf>,
     loaded: bool,
+    unsaved: Option<String>,
     map: BTreeMap<&'static str, Entry>,
 }
 
@@ -54,6 +55,7 @@ impl Store {
         Store {
             path: None,
             loaded: false,
+            unsaved: None,
             map: BTreeMap::new(),
         }
     }
@@ -61,7 +63,16 @@ impl Store {
     pub fn set_path(&mut self, path: Option<PathBuf>) {
         self.path = path;
         self.loaded = false;
+        self.unsaved = None;
         self.map.clear();
+    }
+
+    /// Why the file does not hold the answers as they are now.
+    pub fn unsaved(&self) -> Option<String> {
+        match &self.path {
+            Some(path) if !self.loaded => Some(format!("could not read {}", path.display())),
+            _ => self.unsaved.clone(),
+        }
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -130,11 +141,13 @@ impl Store {
             if !self.loaded {
                 // Unreadable file: writing now would drop every answer in it but this one.
                 eprintln!("[permissions] {} was not read; the answer holds for this run and is not written", path.display());
-            } else if let Err(e) = write(path, &encode(&self.map)) {
-                eprintln!(
-                    "[permissions] could not write {}: {e} (the answer holds for this run)",
-                    path.display()
-                );
+            } else {
+                self.unsaved = write(path, &encode(&self.map))
+                    .err()
+                    .map(|e| format!("could not write {}: {e}", path.display()));
+                if let Some(why) = &self.unsaved {
+                    eprintln!("[permissions] {why} (the answer holds for this run)");
+                }
             }
         }
         true
@@ -251,6 +264,24 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn an_answer_that_is_not_written_is_reported_until_it_is() {
+        let dir = Scratch::new("unsaved");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let folder = dir.0.join("storage");
+        let mut s = Store::new();
+        s.set_path(Some(folder.join("permissions.json")));
+        assert!(s.set(Capability::Microphone, Some(Decision::Block)));
+        assert_eq!(s.unsaved(), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, "not a folder").unwrap();
+        assert!(s.set(Capability::Microphone, None));
+        assert!(s.unsaved().is_some());
+        std::fs::remove_file(&folder).unwrap();
+        assert!(s.set(Capability::Microphone, Some(Decision::Allow)));
+        assert_eq!(s.unsaved(), None);
     }
 
     #[test]

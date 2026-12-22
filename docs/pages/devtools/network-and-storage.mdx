@@ -66,9 +66,20 @@ Choose **Local storage** or **Session storage** to inspect `localStorage` or `se
   alt="Application lists the keys and values in Local storage, including the note read in Console."
 />
 
-In **IndexedDB**, open a database to see its object stores, key paths and indexes. Choose a store to inspect its records and **Load more** to fetch another page. Right-click a record to delete it or choose **Edit JSON** when the inspector can write the value back as JSON.
+In **IndexedDB**, open a database to see its object stores, key paths and indexes. Choose a store to inspect its records and **Load more** to fetch another page. Right-click a record to delete it or choose **Edit JSON** when the inspector can write the value back as JSON. **Clear store…** deletes every record of a store and **Delete database…** the whole database; both are also in the right-click menus of the lists. If the app keeps the database open, the inspector says so: the delete waits until the app closes it, and until then the app cannot open it again.
 
 **No databases** means the app hasn’t opened one yet. **IndexedDB is off in this build** means the host needs the `indexeddb` feature.
+
+#### Clear site data
+
+To start the app from a clean state, choose **Clear site data…** in a storage section, or type it in the command palette. Tick what to delete and choose **Clear**:
+
+- **Local and session storage**: every `localStorage` and `sessionStorage` entry.
+- **IndexedDB**: every database. One that the app has open is emptied and stays, so the app can go on using it.
+- **Caches**: the HTTP cache.
+- **Permissions**: the answers given to the app's permission prompts, so it asks again.
+
+Only the inspected app's own data is touched, and it cannot be brought back. Values the app still holds in memory stay until you restart it.
 
 ### Runtime
 

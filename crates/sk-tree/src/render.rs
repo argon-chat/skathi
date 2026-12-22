@@ -271,6 +271,13 @@ pub(crate) fn scroll_handle_of(id: u32) -> Option<ScrollHandle> {
     SCROLL_HANDLES.with(|m| m.borrow().get(&id).cloned())
 }
 
+pub(crate) fn scroll_offset(id: u32) -> Option<(f32, f32)> {
+    scroll_handle_of(id).map(|handle| {
+        let at = handle.offset();
+        (f32::from(at.x), f32::from(at.y))
+    })
+}
+
 /// The whole rectangle painted in the previous frame, origin included: what the cache's "did my
 /// parent reflow?" check compares.
 pub(crate) fn prev_rect_of(id: u32) -> Option<Rect> {
@@ -6193,7 +6200,7 @@ fn build_iframe<V: 'static>(
             _ => None,
         };
         let at = |p: gpui::Point<gpui::Pixels>, window: &Window| {
-            let s = window.scale_factor();
+            let s = window.vn_display_scale_factor();
             (f32::from(p.x) * s, f32::from(p.y) * s)
         };
         d = d
@@ -6270,7 +6277,8 @@ fn build_iframe<V: 'static>(
     let reporter = gpui::canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
-            let (place, corners) = underlay_placement(bounds, &radii, window);
+            let scale = window.vn_display_scale_factor();
+            let (place, corners) = underlay_placement(bounds, &radii, scale, window);
             crate::iframe::painted_in(id, window);
             crate::iframe::placed(id, place);
             // The document is composited under the app's surface: erase what the app painted in the
@@ -6299,6 +6307,7 @@ fn build_iframe<V: 'static>(
 fn underlay_placement(
     bounds: gpui::Bounds<gpui::Pixels>,
     radii: &gpui::CornersRefinement<gpui::AbsoluteLength>,
+    scale: f32,
     window: &Window,
 ) -> (crate::iframe::Placement, gpui::Corners<gpui::Pixels>) {
     let mask = window.content_mask().bounds;
@@ -6318,13 +6327,7 @@ fn underlay_placement(
         corners.bottom_left,
     ]
     .map(f32::from);
-    let place = crate::iframe::placement(
-        bounds,
-        mask,
-        radii,
-        window.scale_factor(),
-        window.vn_element_opacity(),
-    );
+    let place = crate::iframe::placement(bounds, mask, radii, scale, window.vn_element_opacity());
     (place, corners)
 }
 
@@ -6358,9 +6361,11 @@ fn build_layer<V: 'static>(
     let reporter = gpui::canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
-            let (place, _) = underlay_placement(bounds, &radii, window);
+            let scale = window.vn_display_scale_factor();
+            let (place, _) = underlay_placement(bounds, &radii, scale, window);
             crate::layer::painted(id, &name, place, window);
             if let Some(surface) = crate::layer::picture(id) {
+                let (place, _) = underlay_placement(bounds, &radii, window.scale_factor(), window);
                 paint_layer_picture(id, &surface, bounds, place, fit, position, window);
             }
         },

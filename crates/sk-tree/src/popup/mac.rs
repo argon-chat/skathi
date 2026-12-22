@@ -41,7 +41,7 @@ pub(super) fn locate(
     placement: super::Placement,
 ) -> Result<(Place, Option<Rect>), &'static str> {
     let (anchor, work, owner, screen) = anchor(window, rect).ok_or("no screen under the anchor")?;
-    let s = window.scale_factor();
+    let s = window.vn_display_scale_factor();
     let device = |r: Rect| (r.0 * s, r.1 * s, r.2 * s, r.3 * s);
     let anchor = device(anchor);
     let frame = super::frame_in(placement, anchor, device(work), gap, size, margin, s);

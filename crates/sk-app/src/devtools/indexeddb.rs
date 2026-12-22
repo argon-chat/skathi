@@ -1,4 +1,4 @@
-//! Reads go directly to the live IDB server. Edits use a readwrite cursor on the VM thread.
+//! Reads go directly to the live IDB server. Edits are IndexedDB requests on the VM thread.
 use super::native::Scope;
 use crate::js::{Result as JsResult, Value};
 use sk_devtools_proto::{indexeddb as wire, request::IndexedDb};
@@ -196,46 +196,89 @@ pub(super) fn command(request: &IndexedDb) -> Result<wire::Reply, String> {
     }
 }
 
+enum Done {
+    Reply(super::Destination),
+    /// A database of a `clear-data` job.
+    Database(u64, String),
+}
+
+/// What became of the database an edit was for.
+pub(super) enum Database {
+    Kept,
+    Deleted,
+}
+
+impl Done {
+    fn call(self, result: Result<Database, String>) {
+        match self {
+            Self::Reply(reply) => {
+                reply.send(result.map_or_else(super::err, |_| super::ok(true)));
+            }
+            Self::Database(job, name) => super::site_data::settle(job, Some(name), result),
+        }
+    }
+}
+
 thread_local! {
-    static EDITS: std::cell::RefCell<std::collections::BTreeMap<u64, (u64, super::Destination)>> =
+    static EDITS: std::cell::RefCell<std::collections::BTreeMap<u64, (u64, Done)>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
-fn finish(id: u64, result: Result<(), String>) {
-    if let Some((generation, reply)) = EDITS.with(|q| q.borrow_mut().remove(&id)) {
-        reply.send(
+fn begin(generation: u64, done: Done) -> u64 {
+    static NEXT: super::AtomicU64 = super::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, super::Ordering::Relaxed);
+    EDITS.with(|q| q.borrow_mut().insert(id, (generation, done)));
+    id
+}
+
+fn finish(id: u64, result: Result<Database, String>) {
+    if let Some((generation, done)) = EDITS.with(|q| q.borrow_mut().remove(&id)) {
+        done.call(
             if generation != super::ACCEPT_GEN.load(super::Ordering::SeqCst) {
-                super::err("Session ended")
+                Err("Session ended".into())
             } else {
-                result.map_or_else(super::err, |()| super::ok(true))
+                result
             },
         );
     }
 }
 
 pub(super) fn cancel() {
-    for (_, reply) in EDITS.with(|q| q.take()).into_values() {
-        reply.send(super::err("Session ended"))
+    for (_, done) in EDITS.with(|q| q.take()).into_values() {
+        done.call(Err("Session ended".into()))
     }
 }
 
-fn transaction(
-    js: &Scope,
-    id: u64,
-    db: Value,
-    open: Value,
-    store: &str,
-    replace: bool,
-) -> JsResult<()> {
-    let key = js.slot(open, "key");
-    let range = js.builtin("IDBKeyRange", "only", &[key])?;
-    let name = js.str(store);
-    let tx = js.call(db, "transaction", &[name, js.str("readwrite")])?;
+#[derive(Clone)]
+enum Edit {
+    Set(String),
+    Remove(String),
+    Clear(String),
+    /// Empties every store, then deletes the database unless the app uses it.
+    Wipe(String),
+}
+
+fn transaction(js: &Scope, id: u64, db: Value, open: Value, edit: &Edit) -> JsResult<()> {
+    let stores = match edit {
+        Edit::Set(store) | Edit::Remove(store) | Edit::Clear(store) => js.str(store),
+        Edit::Wipe(_) => js.get(db, "objectStoreNames"),
+    };
+    // Before the transaction, so that a key that is not one throws without an empty transaction.
+    let range = match edit {
+        Edit::Set(_) | Edit::Remove(_) => {
+            js.builtin("IDBKeyRange", "only", &[js.slot(open, "key")])?
+        }
+        _ => Value::undefined(),
+    };
+    let tx = js.call(db, "transaction", &[stores, js.str("readwrite")])?;
+    // It may wait for a transaction of the app that never ends.
+    arm(js, id, tx, true)?;
     js.set(
         tx,
         "onabort",
         js.callback("abort", 1, move |js, args| {
             let tx = args.this();
+            disarm(js, tx);
             let mut why = js.text(js.slot(tx, "why"));
             if why.is_empty() {
                 why = js.field(tx, "error")
@@ -247,15 +290,38 @@ fn transaction(
             Ok(Value::undefined())
         }),
     )?;
+    let wiped = match edit {
+        Edit::Wipe(name) => Some(name.clone()),
+        _ => None,
+    };
     js.set(
         tx,
         "oncomplete",
-        js.callback("complete", 1, move |_, _| {
-            finish(id, Ok(()));
+        js.callback("complete", 1, move |js, args| {
+            disarm(js, args.this());
+            match &wiped {
+                Some(name) => finish(id, delete_unused(js, name)),
+                None => finish(id, Ok(Database::Kept)),
+            }
             Ok(Value::undefined())
         }),
     )?;
-    let object = js.call(tx, "objectStore", &[name])?;
+    let replace = match edit {
+        Edit::Set(_) => true,
+        Edit::Remove(_) => false,
+        Edit::Clear(_) => {
+            let object = js.call(tx, "objectStore", &[stores])?;
+            return js.call(object, "clear", &[]).map(drop);
+        }
+        Edit::Wipe(_) => {
+            for i in 0..length(js, stores) {
+                let object = js.call(tx, "objectStore", &[js.index(stores, i)])?;
+                js.call(object, "clear", &[])?;
+            }
+            return Ok(());
+        }
+    };
+    let object = js.call(tx, "objectStore", &[stores])?;
     let request = js.call(object, "openCursor", &[range])?;
     js.attach(request, "replacement", js.slot(open, "replacement"));
     js.attach(request, "transaction", tx);
@@ -285,77 +351,234 @@ fn transaction(
     )
 }
 
-fn start(js: &Scope, id: u64, args: super::request::IndexedEdit) -> Result<(), String> {
-    let replace = match args.op.as_deref() {
-        Some("set") => true,
-        Some("remove") => false,
-        _ => return Err("Use set or remove.".into()),
-    };
-    let store = args.store.ok_or("Choose a store.")?;
-    let db = args.database.ok_or("Choose a database.")?;
-    let parse = |value: Option<String>| {
-        js.builtin("JSON", "parse", &[js.str(&value.unwrap_or_default())])
-            .map_err(|e| js.error(e))
-    };
-    let key = parse(args.key)?;
-    let value = if replace {
-        parse(args.value)?
+fn length(js: &Scope, list: Value) -> u32 {
+    js.field(list, "length").parse().unwrap_or(0)
+}
+
+/// Fails the edit, aborting `target` if it is a transaction, unless [`disarm`] is called within ten
+/// seconds.
+fn arm(js: &Scope, id: u64, target: Value, transaction: bool) -> JsResult<()> {
+    let timeout = js.callback("timeout", 1, move |js, args| {
+        finish(
+            id,
+            Err("Timed out. Close blocking transactions and retry.".into()),
+        );
+        if transaction {
+            let _ = js.call(args.arg(0), "abort", &[]);
+        }
+        Ok(Value::undefined())
+    });
+    let timer = js.call(
+        js.c.global(),
+        "setTimeout",
+        &[timeout, Value::int32(10000), target],
+    )?;
+    js.attach(target, "timer", timer);
+    Ok(())
+}
+
+fn disarm(js: &Scope, target: Value) {
+    let _ = js.call(js.c.global(), "clearTimeout", &[js.slot(target, "timer")]);
+}
+
+/// Unlike `deleteDatabase`, leaves nothing queued that would delete what the app stores later or hold
+/// back its next open.
+#[cfg(feature = "indexeddb")]
+fn delete_unused(js: &Scope, name: &str) -> Result<Database, String> {
+    use sk_runtime::redjs::webapi::indexeddb::server;
+    let units: Vec<u16> = name.encode_utf16().collect();
+    // SAFETY: the scope's context is live and this is its thread.
+    let deleted = unsafe { server::delete_unused(js.c.raw(), &units) }
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .map_err(|_| "Emptied, but deleting it timed out.")??;
+    Ok(if deleted {
+        Database::Deleted
     } else {
-        Value::undefined()
-    };
-    (|| -> JsResult<()> {
-        let open = js.builtin("indexedDB", "open", &[js.str(&db)])?;
-        js.attach(open, "key", key);
-        js.attach(open, "replacement", value);
-        let timeout = js.callback("timeout", 0, move |_, _| {
-            finish(
-                id,
-                Err("Open timed out. Close blocking transactions and retry.".into()),
-            );
-            Ok(Value::undefined())
-        });
-        let timer = js.call(js.c.global(), "setTimeout", &[timeout, Value::int32(10000)])?;
-        js.attach(open, "timer", timer);
-        js.set(
-            open,
-            "onupgradeneeded",
-            js.callback("upgrade", 1, |js, args| {
-                js.call(js.get(args.this(), "transaction"), "abort", &[])
-            }),
-        )?;
-        for event in ["onerror", "onsuccess"] {
-            let store = store.clone();
+        Database::Kept
+    })
+}
+
+#[cfg(not(feature = "indexeddb"))]
+fn delete_unused(_: &Scope, _: &str) -> Result<Database, String> {
+    Err("IndexedDB is not enabled in this build".into())
+}
+
+fn delete(js: &Scope, id: u64, name: &str) {
+    let requested = (|| -> JsResult<()> {
+        let request = js.builtin("indexedDB", "deleteDatabase", &[js.str(name)])?;
+        arm(js, id, request, false)?;
+        for event in ["onsuccess", "onerror", "onblocked"] {
             js.set(
-                open,
+                request,
                 event,
                 js.callback(event, 1, move |js, args| {
-                    let open = args.this();
-                    let _ = js.call(js.c.global(), "clearTimeout", &[js.slot(open, "timer")]);
-                    if event == "onerror" {
-                        finish(id, Err(js.field(open, "error")))
-                    } else {
-                        let db = js.get(open, "result");
-                        if EDITS.with(|q| q.borrow().contains_key(&id))
-                            && let Err(e) = transaction(js, id, db, open, &store, replace)
-                        {
-                            finish(id, Err(js.error(e)))
-                        }
-                        let _ = js.call(db, "close", &[]);
-                    }
+                    let request = args.this();
+                    disarm(js, request);
+                    finish(
+                        id,
+                        match event {
+                            "onsuccess" => Ok(Database::Deleted),
+                            "onerror" => Err(js.field(request, "error")),
+                            _ => Err(
+                                "The app keeps this database open. The delete waits until the app closes it, and opening it waits for the delete.".into(),
+                            ),
+                        },
+                    );
                     Ok(Value::undefined())
                 }),
             )?;
         }
         Ok(())
-    })()
-    .map_err(|e| js.error(e))
+    })();
+    if let Err(e) = requested {
+        finish(id, Err(js.error(e)))
+    }
+}
+
+fn open(js: &Scope, id: u64, db: &str, edit: Edit, key: Value, value: Value) -> JsResult<()> {
+    let open = js.builtin("indexedDB", "open", &[js.str(db)])?;
+    js.attach(open, "key", key);
+    js.attach(open, "replacement", value);
+    arm(js, id, open, false)?;
+    js.set(
+        open,
+        "onupgradeneeded",
+        js.callback("upgrade", 1, |js, args| {
+            js.call(js.get(args.this(), "transaction"), "abort", &[])
+        }),
+    )?;
+    for event in ["onerror", "onsuccess"] {
+        let edit = edit.clone();
+        js.set(
+            open,
+            event,
+            js.callback(event, 1, move |js, args| {
+                let open = args.this();
+                disarm(js, open);
+                if event == "onerror" {
+                    finish(id, Err(js.field(open, "error")));
+                    return Ok(Value::undefined());
+                }
+                let db = js.get(open, "result");
+                let wanted = EDITS.with(|q| q.borrow().contains_key(&id));
+                match &edit {
+                    Edit::Wipe(name)
+                        if wanted && length(js, js.get(db, "objectStoreNames")) == 0 =>
+                    {
+                        let _ = js.call(db, "close", &[]);
+                        finish(id, delete_unused(js, name));
+                    }
+                    _ => {
+                        if wanted && let Err(e) = transaction(js, id, db, open, &edit) {
+                            finish(id, Err(js.error(e)))
+                        }
+                        let _ = js.call(db, "close", &[]);
+                    }
+                }
+                Ok(Value::undefined())
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+/// A key as JSON, where `{"date": ms}` and `{"binary": hex}` stand for the kinds JSON lacks.
+fn key(js: &Scope, value: &serde_json::Value) -> JsResult<Value> {
+    if let Some(items) = value.as_array() {
+        let items = items
+            .iter()
+            .map(|item| key(js, item))
+            .collect::<JsResult<Vec<_>>>()?;
+        return js.builtin("Array", "of", &items);
+    }
+    let class = |name: &str| js.read(js.c.global(), name);
+    if let Some(ms) = value["date"].as_f64() {
+        return js
+            .c
+            .construct(class("Date")?, &[Value::number(ms)])
+            .map(|date| js.keep(date));
+    }
+    if let Some(bytes) = value["binary"].as_str().and_then(unhex) {
+        let list = js.builtin("JSON", "parse", &[js.str(&format!("{bytes:?}"))])?;
+        return js.builtin("Uint8Array", "from", &[list]);
+    }
+    js.builtin("JSON", "parse", &[js.str(&value.to_string())])
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+fn start(js: &Scope, id: u64, args: super::request::IndexedEdit) -> Result<(), String> {
+    let db = args.database.ok_or("Choose a database.")?;
+    let store = |store: Option<String>| store.ok_or("Choose a store.");
+    let edit = match args.op.as_deref() {
+        Some("set") => Edit::Set(store(args.store)?),
+        Some("remove") => Edit::Remove(store(args.store)?),
+        Some("clear") => Edit::Clear(store(args.store)?),
+        Some("delete") => {
+            delete(js, id, &db);
+            return Ok(());
+        }
+        _ => return Err("Use set, remove, clear or delete.".into()),
+    };
+    let mut at = Value::undefined();
+    let mut value = Value::undefined();
+    if matches!(edit, Edit::Set(_) | Edit::Remove(_)) {
+        let parsed = serde_json::from_str(&args.key.unwrap_or_default())
+            .map_err(|e| format!("The key is not JSON: {e}"))?;
+        at = key(js, &parsed).map_err(|e| js.error(e))?;
+    }
+    if matches!(edit, Edit::Set(_)) {
+        value = js
+            .builtin("JSON", "parse", &[js.str(&args.value.unwrap_or_default())])
+            .map_err(|e| js.error(e))?;
+    }
+    open(js, id, &db, edit, at, value).map_err(|e| js.error(e))
 }
 
 pub(super) fn edit(args: super::request::IndexedEdit, reply: super::Destination, generation: u64) {
-    static NEXT: super::AtomicU64 = super::AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, super::Ordering::Relaxed);
-    EDITS.with(|q| q.borrow_mut().insert(id, (generation, reply)));
+    let id = begin(generation, Done::Reply(reply));
     if let Err(message) = super::JsRuntime::with(|rt| start(&Scope::new(rt.ctx()), id, args)) {
         finish(id, Err(message))
     }
+}
+
+/// Deletes every database, or empties the ones in use, settling `job` for the listing and for each.
+pub(super) fn wipe(job: u64, generation: u64) -> Result<(), String> {
+    if !cfg!(feature = "indexeddb") {
+        return Err("IndexedDB is not enabled in this build".into());
+    }
+    super::JsRuntime::with(|rt| {
+        let js = Scope::new(rt.ctx());
+        (|| -> JsResult<()> {
+            let listing = js.builtin("indexedDB", "databases", &[])?;
+            let listed = js.callback("listed", 1, move |js, args| {
+                let list = args.arg(0);
+                for i in 0..length(js, list) {
+                    if !super::site_data::expect(job) {
+                        break;
+                    }
+                    let name = js.field(js.index(list, i), "name");
+                    let id = begin(generation, Done::Database(job, name.clone()));
+                    let edit = Edit::Wipe(name.clone());
+                    let none = Value::undefined();
+                    if let Err(e) = open(js, id, &name, edit, none, none) {
+                        finish(id, Err(js.error(e)))
+                    }
+                }
+                super::site_data::settle(job, None, Ok(Database::Kept));
+                Ok(Value::undefined())
+            });
+            let failed = js.callback("unlisted", 1, move |js, args| {
+                super::site_data::settle(job, None, Err(js.text(args.arg(0))));
+                Ok(Value::undefined())
+            });
+            js.call(listing, "then", &[listed, failed]).map(drop)
+        })()
+        .map_err(|e| js.error(e))
+    })
 }

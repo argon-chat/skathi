@@ -16,6 +16,12 @@ export const num = (v: unknown): number | undefined => {
   return Number.isFinite(n) ? n : undefined;
 };
 
+/** A flag's number: without one it is a mistake, not the default. */
+const numberFlag = (value: unknown, name: string): number | undefined => {
+  if (value === undefined) return undefined;
+  return (typeof value === "boolean" ? undefined : num(value)) ?? die(`${name} needs a number`);
+};
+
 const compact = (o: Record<string, unknown>): Record<string, unknown> => {
   for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k];
   return o;
@@ -751,6 +757,46 @@ export const cli = {
       });
     },
   },
+  "idb-edit": {
+    description:
+      "Edits IndexedDB through its own transactions: `set` replaces a record's value, `remove` deletes " +
+      "a record, `clear` empties an object store and `delete` deletes a database. The delete of a " +
+      "database the app keeps open waits until the app closes it, and the reply says so. Keys and values are JSON; " +
+      '`{"date": ms}` and `{"binary": "hex"}` are Date and binary keys.',
+    usage: [
+      "  idb-edit set <database> <store> --key '1' --value '{\"done\":true}'",
+      "  idb-edit remove <database> <store> --key '[\"a\",2]'",
+      "  idb-edit clear <database> <store>   delete every record",
+      "  idb-edit delete <database>",
+    ],
+    cli: (rest, flags) => {
+      const [op, database, store] = rest;
+      if (!op || !["set", "remove", "clear", "delete"].includes(op))
+        die("idb-edit op must be set, remove, clear or delete");
+      if (database === undefined) die(`idb-edit ${op} needs a database name`);
+      if (op !== "delete" && store === undefined) die(`idb-edit ${op} needs an object store name`);
+      const key = stringFlag(flags.key),
+        value = stringFlag(flags.value);
+      if ((op === "set" || op === "remove") && key === undefined) die(`idb-edit ${op} needs --key`);
+      if (op === "set" && value === undefined) die("idb-edit set needs --value");
+      return compact({ op, database, store, key, value });
+    },
+  },
+  "clear-data": {
+    description:
+      "Deletes what the app stored, for good: `storage` (localStorage and sessionStorage), `indexeddb` " +
+      "(every database; one the app has open is emptied and stays), `caches` (the HTTP cache) and " +
+      "`permissions` (the answers given to its prompts). The reply lists what was cleared, the databases " +
+      "deleted and emptied, and what could not be cleared, with the reason.",
+    usage: ["  clear-data storage indexeddb caches permissions   any of the four"],
+    cli: (rest) => {
+      const known = ["storage", "indexeddb", "caches", "permissions"];
+      const unknown = rest.find((name) => !known.includes(name));
+      if (unknown !== undefined || rest.length === 0)
+        die("clear-data takes one or more of: storage, indexeddb, caches, permissions");
+      return Object.fromEntries(rest.map((name) => [name, true]));
+    },
+  },
   allocations: {
     description:
       "Bounded Rust allocator event capture: start/stop/status/snapshot, explicit scoped sites and " +
@@ -1003,24 +1049,44 @@ export const cli = {
   },
   emulate: {
     description:
-      "While this connection lasts: a window size, a slower main thread (CPU throttling) and media " +
-      "features such as prefers-color-scheme and prefers-reduced-motion. All of it is undone when " +
-      "the connection closes, or with --reset.",
+      "While this connection lasts: a window size, a device pixel ratio, a slower main thread (CPU " +
+      "throttling) and media features such as prefers-color-scheme and prefers-reduced-motion. All of " +
+      "it is undone when the connection closes, or with --reset; `sk ctl` stays connected with --hold.",
     usage: [
-      "  emulate --width 390 --height 844    resize the content",
+      "  emulate --width 390 --height 844 --hold    resize the content until Ctrl+C",
+      "  emulate --dpr 2                     render at two device pixels per CSS px (0: the display's)",
       "  emulate --cpu 4                     main-thread work 4x slower",
       "  emulate --feature prefers-color-scheme --value dark",
       "  emulate --reset                     undo all of it",
     ],
     cli: (_rest, flags) =>
       compact({
-        width: num(flags.width),
-        height: num(flags.height),
-        cpu: num(flags.cpu),
+        width: numberFlag(flags.width, "--width"),
+        height: numberFlag(flags.height, "--height"),
+        dpr: numberFlag(flags.dpr, "--dpr"),
+        cpu: numberFlag(flags.cpu, "--cpu"),
         feature: stringFlag(flags.feature),
         value: stringFlag(flags.value),
         reset: flags.reset === true ? true : undefined,
       }),
+  },
+  rendering: {
+    description:
+      "Overlays drawn over the window while this connection lasts: flashes on what a frame repainted " +
+      "(`paint`) and on elements layout moved (`shifts`), outlines of layers, backdrop readers and " +
+      "effects (`layers`) and of hit-test boxes with pointer listeners (`hits`), and a frame meter " +
+      "(`meter`). Without arguments it reports what is on; screenshots by render_to_image show them.",
+    usage: [
+      "  rendering paint meter --hold        exactly these overlays, until Ctrl+C",
+      "  rendering --reset                   none",
+    ],
+    cli: (rest, flags) => {
+      if (flags.reset === true) return { reset: true };
+      const known = ["paint", "shifts", "layers", "hits", "meter"];
+      const unknown = rest.find((name) => !known.includes(name));
+      if (unknown !== undefined) die(`rendering takes ${known.join(", ")}, not \`${unknown}\``);
+      return rest.length ? Object.fromEntries(known.map((name) => [name, rest.includes(name)])) : {};
+    },
   },
 } satisfies Record<string, Cli>;
 
@@ -1077,6 +1143,7 @@ export function bind(COMMANDS: CommandSpec[]) {
     const switches = new Set([
       "json",
       "help",
+      "hold",
       ...COMMANDS.flatMap((spec) =>
         Object.entries(spec.args)
           .filter(([, arg]) => arg.type === "boolean")

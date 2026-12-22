@@ -221,6 +221,93 @@ pub fn node_info(id: u32) -> Option<NodeInfo> {
     })
 }
 
+/// Whether a mouse, pointer, touch or wheel listener is on the node.
+pub fn hears_pointer(id: u32) -> bool {
+    const HEARD: [u32; 16] = [
+        tree::EV_CLICK,
+        tree::EV_MOUSEDOWN,
+        tree::EV_MOUSEUP,
+        tree::EV_MOUSEMOVE,
+        tree::EV_MOUSEENTER,
+        tree::EV_MOUSELEAVE,
+        tree::EV_MOUSEOVER,
+        tree::EV_MOUSEOUT,
+        tree::EV_WHEEL,
+        tree::EV_CONTEXTMENU,
+        tree::EV_AUXCLICK,
+        tree::EV_POINTERCANCEL,
+        tree::EV_TOUCHSTART,
+        tree::EV_TOUCHMOVE,
+        tree::EV_TOUCHEND,
+        tree::EV_TOUCHCANCEL,
+    ];
+    let mask = HEARD.iter().fold(0, |mask, ev| mask | (1u128 << ev));
+    tree::read_tree(|t| t.node(id).is_some_and(|n| n.listeners & mask != 0))
+}
+
+/// Where layout put an element, in window px without CSS transforms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutBox {
+    pub rect: (f32, f32, f32, f32),
+    /// Its corner from its parent element's, and what the parent is scrolled by.
+    from_parent: (f32, f32),
+    scrolled: (f32, f32),
+}
+
+/// The laid out elements of a window's last frame, for [`layout_shifts`].
+pub fn layout_boxes(window: u64) -> std::collections::HashMap<u32, LayoutBox> {
+    let mut out = std::collections::HashMap::new();
+    let root = match crate::windows::root_of(window) {
+        0 => root_id(),
+        popped => popped,
+    };
+    crate::windows::peek(window, |w| {
+        tree::read_tree(|t| {
+            let mut stack = vec![(root, (0., 0.), (0., 0.))];
+            while let Some((id, mut origin, mut scrolled)) = stack.pop() {
+                let Some(node) = t.node(id) else { continue };
+                if node.kind == Kind::Element
+                    && let Some(rect) = w.rect(id)
+                {
+                    out.insert(
+                        id,
+                        LayoutBox {
+                            rect,
+                            from_parent: (rect.0 - origin.0, rect.1 - origin.1),
+                            scrolled,
+                        },
+                    );
+                    origin = (rect.0, rect.1);
+                    scrolled = crate::render::scroll_offset(id).unwrap_or_default();
+                }
+                stack.extend(node.children.iter().map(|&c| (c, origin, scrolled)));
+            }
+        })
+    });
+    out
+}
+
+/// The elements that moved within their parent by 3 px or more, neither by scrolling nor by moving
+/// along with it.
+pub fn layout_shifts(
+    before: &std::collections::HashMap<u32, LayoutBox>,
+    now: &std::collections::HashMap<u32, LayoutBox>,
+) -> Vec<(f32, f32, f32, f32)> {
+    const LEAST: f32 = 3.;
+    now.iter()
+        .filter_map(|(id, new)| {
+            let old = before.get(id)?;
+            let moved = |a: f32, b: f32| (a - b).abs() >= LEAST;
+            (new.scrolled == old.scrolled
+                && (moved(new.from_parent.0, old.from_parent.0)
+                    || moved(new.from_parent.1, old.from_parent.1))
+                && new.rect.2 > 0.
+                && new.rect.3 > 0.)
+                .then_some(new.rect)
+        })
+        .collect()
+}
+
 pub fn text_content(id: u32) -> Option<String> {
     tree::read_tree(|t| {
         t.node(id)?;

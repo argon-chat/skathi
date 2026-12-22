@@ -622,7 +622,7 @@ pub(crate) async fn fit(
     cx: &mut AsyncApp,
 ) {
     for _ in 0..4 {
-        let Ok(scale) = handle.update(cx, |_, window, _| window.scale_factor()) else {
+        let Ok(scale) = handle.update(cx, |_, window, _| window.vn_display_scale_factor()) else {
             return;
         };
         let (w, h) = (
@@ -650,7 +650,7 @@ pub(crate) async fn refit(
     // The frame with the new content first: `height` is the last frame's.
     popout_win::paint_now(hwnd);
     for _ in 0..4 {
-        let Ok(scale) = handle.update(cx, |_, window, _| window.scale_factor()) else {
+        let Ok(scale) = handle.update(cx, |_, window, _| window.vn_display_scale_factor()) else {
             return;
         };
         let (w, h) = (

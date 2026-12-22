@@ -65,13 +65,18 @@ bunx sk ctl net                            # the requests, as in the Network tab
 | Drag and drop           | `drag-files`, `drag-document`                                                               |
 | JavaScript              | `eval`, `complete`, `logs`, `stack`, `sources`, `isolates`                                  |
 | Network                 | `net`, `net_detail`, `net_frames`, `net_conditions`, `net_har`, `net_cache`                 |
-| Storage                 | `storage`, `indexeddb`                                                                      |
+| Storage                 | `storage`, `indexeddb`, `idb-edit`, `clear-data`                                            |
 | Performance and memory  | `perf`, `trace`, `mem`, `allocations`, `heap`                                               |
 | Windows                 | `windows`, `screenshot`, `raise`                                                            |
-| Rendering and emulation | `effects`, `emulate`, `media`                                                               |
+| Rendering and emulation | `effects`, `emulate`, `media`, `rendering`                                                  |
 | Runtime                 | `ping`, `dialog`, `permissions`, `power`, `awake`                                           |
 
-Run `bunx sk ctl --help` for the arguments and options. The `power` command lists system power holds. The `awake` command reports what keeps the app drawing. An `awake` hold belongs to the connection that requested it, so use a persistent connection to keep it active. The same goes for `emulate` and `net_conditions`.
+Run `bunx sk ctl --help` for the arguments and options. The `power` command lists system power holds. The `awake` command reports what keeps the app drawing. What `awake`, `emulate`, `rendering` and `net_conditions` set belongs to the connection that requested it. Add `--hold` to keep `sk ctl` connected, and what it set in place, until you press Ctrl+C:
+
+```sh
+bunx sk ctl emulate --dpr 2 --hold
+bunx sk ctl rendering paint meter --hold
+```
 
 ## Find a leak from a script
 

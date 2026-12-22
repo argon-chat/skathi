@@ -573,7 +573,7 @@ impl WindowsWindowInner {
 
         self.state.logical_size.set(new_logical_size);
         if (self.renderer_size_stale.take() || should_resize_renderer)
-            && let Err(error) = self.state.renderer.borrow_mut().resize(device_size)
+            && let Err(error) = self.state.resize_renderer(device_size)
         {
             log::error!("Failed to resize renderer, invalidating devices: {error}");
             self.state

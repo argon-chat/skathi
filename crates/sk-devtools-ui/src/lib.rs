@@ -85,6 +85,12 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Settings", Action::Settings(true)),
     ("Show internal nodes", Action::Setting(Setting::Internal)),
     ("Keep the app awake", Action::Setting(Setting::Awake)),
+    ("Toggle paint flashing", Action::Overlay("paint")),
+    ("Toggle layout shift regions", Action::Overlay("shifts")),
+    ("Toggle layer borders", Action::Overlay("layers")),
+    ("Toggle hit-test boxes", Action::Overlay("hits")),
+    ("Toggle frame meter", Action::Overlay("meter")),
+    ("Clear site data", Action::ClearSiteData),
     ("Undo edit", Action::Editing(editing::EditOp::Undo)),
     (
         "Force element state",
@@ -275,6 +281,8 @@ enum Menu {
     Actions,
     Declaration,
     Value,
+    /// Asks before what `tools.confirm` holds is sent.
+    Confirm,
 }
 
 struct Inspector {
