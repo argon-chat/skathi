@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{TestAppContext, TestDispatcher};
+use gpui::{Point, TestAppContext, TestDispatcher, VisualTestContext};
 
 #[test]
 fn keyboard_search_drawer_selection_and_copy() {
@@ -187,6 +187,186 @@ fn control_actions_use_focused_fields_and_current_selection() {
             assert_eq!(v.state(w, cx)["disabled"], true);
         })
         .unwrap();
+}
+
+struct Shell<'a> {
+    cx: &'a mut VisualTestContext,
+    view: Entity<Inspector>,
+}
+impl Shell<'_> {
+    fn update<R>(
+        &mut self,
+        f: impl FnOnce(&mut Inspector, &mut Window, &mut Context<Inspector>) -> R,
+    ) -> R {
+        let view = self.view.clone();
+        let out = self.cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let out = f(v, w, cx);
+                cx.notify();
+                out
+            })
+        });
+        self.cx.run_until_parked();
+        out
+    }
+    fn act(&mut self, action: Action) {
+        self.update(|v, w, cx| v.act(action, w, cx))
+    }
+    fn push(&mut self, event: Value) {
+        self.update(|v, _, cx| v.event(Event::Push(event), cx))
+    }
+    fn scroll(&mut self, area: &str, y: f32) {
+        let handle = self.update(|v, _, _| v.scrolls.find(area).unwrap());
+        handle.set_offset(point(px(0.), px(-y)));
+        self.update(|_, _, _| {})
+    }
+    fn at(&mut self, area: &str) -> f32 {
+        self.update(|v, _, _| -f32::from(v.scrolls.find(area).unwrap().offset().y))
+    }
+    fn end(&mut self, area: &str) -> f32 {
+        self.update(|v, _, _| f32::from(v.scrolls.find(area).unwrap().max_offset().y))
+    }
+    fn bounds(&mut self, text: &str) -> Bounds<Pixels> {
+        self.update(|v, _, _| v.texts.borrow().bounds_of(text))
+            .unwrap_or_else(|| panic!("{text:?} is not on screen"))
+    }
+    fn press(&mut self, at: Point<Pixels>, button: MouseButton) {
+        self.cx.simulate_mouse_down(at, button, Default::default())
+    }
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.press(from, MouseButton::Left);
+        self.cx
+            .simulate_mouse_move(to, MouseButton::Left, Default::default());
+        self.cx
+            .simulate_mouse_up(to, MouseButton::Left, Default::default())
+    }
+    fn copied(&mut self) -> String {
+        self.cx.simulate_keystrokes("ctrl-c");
+        let item = self.cx.read_from_clipboard();
+        item.and_then(|c| c.text()).unwrap_or_default()
+    }
+}
+
+fn shell(run: impl FnOnce(&mut Shell)) {
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(11),
+        None,
+        gpui_platform_windows::test_text_system().unwrap(),
+    );
+    cx.update(sk_elements::init);
+    let handle = cx.open_window(size(px(1100.), px(700.)), |w, cx| {
+        let (client, _) = Client::connect(std::env::temp_dir().join("sk-missing-test-slot"));
+        let mut v = Inspector::new(client, None, PathBuf::new(), Hooks::default(), w, cx);
+        v.version = 2;
+        v
+    });
+    let view = handle.entity(&cx).unwrap();
+    let mut cx = VisualTestContext::from_window(handle.into(), &cx);
+    cx.run_until_parked();
+    run(&mut Shell { cx: &mut cx, view })
+}
+
+fn logs(range: std::ops::Range<u64>) -> Value {
+    let entries: Vec<_> = range
+        .map(|n| json!({"seq":n,"kind":"log","at":n,"text":format!("line {n}")}))
+        .collect();
+    json!({"event":"logs","entries":entries})
+}
+
+#[test]
+fn every_area_keeps_its_place_across_tabs() {
+    shell(|ui| {
+        let rows: Vec<_> = (0..200)
+            .map(|n| json!({"seq":n,"kind":"fetch","url":format!("http://host/item-{n}"),"at":n,"ms":2}))
+            .collect();
+        ui.push(json!({"event":"net","entries":rows}));
+        ui.act(Action::Panel(2));
+        ui.scroll("net-table", 900.);
+        let detail = |ui: &mut Shell, seq: u64| {
+            let headers: Vec<_> = (0..80).map(|n| json!([format!("x-{n}"), "v"])).collect();
+            ui.act(Action::Send(json!({"cmd":"net_detail","seq":seq})));
+            ui.update(|v, _, cx| {
+                let result = Ok(json!({
+                    "entry":{"url":"http://host/","kind":"fetch"},"request":{"headers":headers},
+                    "response":{"headers":headers},
+                }));
+                let request = json!({"cmd":"net_detail","seq":seq});
+                v.event(Event::Reply { request, result }, cx)
+            });
+        };
+        detail(ui, 40);
+        ui.scroll("net-detail-Headers", 300.);
+        ui.act(Action::NetTab(1));
+        ui.act(Action::Panel(4));
+        ui.act(Action::Panel(2));
+        ui.act(Action::NetTab(0));
+        assert_eq!(ui.at("net-table"), 900.);
+        assert_eq!(ui.at("net-detail-Headers"), 300.);
+        detail(ui, 40);
+        assert_eq!(ui.at("net-detail-Headers"), 300.);
+        detail(ui, 41);
+        assert_eq!(ui.at("net-detail-Headers"), 0.);
+    });
+}
+
+#[test]
+fn the_console_follows_new_lines_only_from_its_end() {
+    shell(|ui| {
+        ui.act(Action::Panel(1));
+        ui.push(logs(0..200));
+        assert!(ui.end("logs") > 1000.);
+        assert_eq!(ui.at("logs"), ui.end("logs"));
+        ui.act(Action::Panel(2));
+        ui.push(logs(200..260));
+        ui.act(Action::Panel(1));
+        assert_eq!(ui.at("logs"), ui.end("logs"));
+        ui.scroll("logs", 500.);
+        ui.push(logs(260..300));
+        ui.act(Action::Panel(2));
+        ui.act(Action::Panel(1));
+        assert_eq!(ui.at("logs"), 500.);
+        ui.update(|v, _, _| v.log("input", "1".into()));
+        assert_eq!(ui.at("logs"), ui.end("logs"));
+    });
+}
+
+#[test]
+fn dragging_selects_text_and_a_click_stays_a_click() {
+    shell(|ui| {
+        ui.act(Action::Panel(1));
+        ui.push(logs(0..3));
+        let (from, to) = (ui.bounds("line 0"), ui.bounds("line 2"));
+        let inside = |b: Bounds<Pixels>, x: f32| point(b.left() + px(x), b.center().y);
+        ui.drag(inside(from, 0.), inside(to, 400.));
+        assert_eq!(ui.copied(), "line 0\nline 1\nline 2");
+
+        let long = "word ".repeat(400);
+        let issue = json!({
+            "id":"a","kind":"css","severity":"warning","title":long,"message":"Not supported.",
+            "help":"Use another property.",
+        });
+        ui.act(Action::Panel(issues::ISSUES));
+        ui.update(|v, _, _| v.issues_reply(json!({"revision":1,"issues":[issue]})));
+        let title = ui.bounds(&long);
+        ui.drag(inside(title, 1.), point(title.right(), title.center().y));
+        assert_eq!(ui.copied(), long);
+        assert!(ui.update(|v, _, _| v.issues.open.is_empty()));
+        ui.drag(inside(title, 40.), inside(title, 41.));
+        assert!(ui.update(|v, _, _| v.issues.open.contains("a")));
+        assert_eq!(ui.update(|v, _, _| v.selected_text()), "");
+
+        let (message, help) = (
+            ui.bounds("Not supported."),
+            ui.bounds("Use another property."),
+        );
+        ui.drag(inside(message, 0.), inside(help, 600.));
+        ui.press(inside(message, 5.), MouseButton::Right);
+        ui.update(|v, w, cx| {
+            assert_eq!(v.menu, Some(Menu::Actions));
+            v.act(Action::Choose(0), w, cx)
+        });
+        assert_eq!(ui.copied(), "Not supported.\nUse another property.");
+    });
 }
 
 #[test]

@@ -3,6 +3,7 @@ use crate::model::label;
 
 const INDENT: f32 = 14.;
 const INLINE_TEXT: usize = 80;
+pub const TREE: &str = "tree";
 
 fn blank(n: &Tree) -> bool {
     n.kind == "text" && n.text.trim().is_empty()
@@ -49,8 +50,6 @@ fn tree_view(v: &Inspector, cx: &Context<Inspector>) -> Div {
     let rows = v.rows();
     let all = v.settings.internal;
     let tree = div()
-        .id("tree-items")
-        .role(Role::Tree)
         .py_1()
         .font_family(t.mono)
         .text_size(px(12.))
@@ -318,6 +317,7 @@ fn tree_view(v: &Inspector, cx: &Context<Inspector>) -> Div {
         .bg(t.bar)
         .id("breadcrumbs")
         .overflow_x_scroll()
+        .track_scroll(&v.scrolls.item("breadcrumbs", &format!("{:?}", v.selected)))
         .children(path.into_iter().enumerate().filter_map(|(i, id)| {
             let node = find(v.root()?, id)?;
             Some(
@@ -337,7 +337,10 @@ fn tree_view(v: &Inspector, cx: &Context<Inspector>) -> Div {
             )
         }));
     fill()
-        .child(v.scroll("tree", &v.tree_scroll, tree))
+        .child(
+            v.scroll_item(TREE, &format!("{:?}", v.window), tree)
+                .role(Role::Tree),
+        )
         .child(crumbs)
 }
 

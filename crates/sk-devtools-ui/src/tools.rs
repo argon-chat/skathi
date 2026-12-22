@@ -66,6 +66,8 @@ pub struct Tools {
     pub lease: Option<std::time::Instant>,
     pub database: String,
     pub store: String,
+    /// The cursor the page of records on screen was read from.
+    pub after: Value,
     pub media: BTreeMap<String, String>,
 }
 impl Default for Tools {
@@ -86,6 +88,7 @@ impl Default for Tools {
             lease: None,
             database: String::new(),
             store: String::new(),
+            after: Value::Null,
             media: BTreeMap::new(),
         }
     }
@@ -191,7 +194,16 @@ impl Inspector {
                     "effects",
                     "shaders",
                 ][self.tools.section];
-                if cmd == "storage" {
+                let tools = &self.tools;
+                if cmd == "indexeddb" && !tools.store.is_empty() {
+                    let mut req = json!({"cmd":cmd,"op":"records","database":tools.database,"store":tools.store});
+                    if !tools.after.is_null() {
+                        req["after"] = tools.after.clone();
+                    }
+                    self.send_tool(req)
+                } else if cmd == "indexeddb" && !tools.database.is_empty() {
+                    self.send_tool(json!({"cmd":cmd,"op":"schema","database":tools.database}))
+                } else if cmd == "storage" {
                     self.send_tool(json!({"cmd":cmd,"area":if self.tools.section==0{"local"}else{"session"},"op":"list"}))
                 } else if !cmd.is_empty() {
                     self.send_tool(json!({"cmd":cmd,"op":"list"}))
@@ -220,10 +232,13 @@ impl Inspector {
             req["op"].as_str().unwrap_or_default(),
         ) {
             ("net_detail", _) => {
-                self.tools.detail = req["seq"].as_u64();
-                self.tools.data.remove("net_detail");
-                self.tools.tab = 0;
-                self.tools.format = 0;
+                let seq = req["seq"].as_u64();
+                if self.tools.detail != seq {
+                    self.tools.data.remove("net_detail");
+                    self.tools.tab = 0;
+                    self.tools.format = 0;
+                }
+                self.tools.detail = seq;
             }
             ("trace", "recording-start") => {
                 self.timeline.reset();
@@ -250,6 +265,7 @@ impl Inspector {
             }
             ("indexeddb", "records") => {
                 self.tools.store = text(&req["store"]);
+                self.tools.after = req["after"].clone();
             }
             _ => {}
         }
@@ -346,6 +362,7 @@ impl Inspector {
                     .request(json!({"cmd":"effects","op":"node","node":req["node"]}));
             }
             ("idb-edit", _) => {
+                self.tools.after = Value::Null;
                 self.client.request(json!({
                     "cmd":"indexeddb", "op":"records", "database":req["database"], "store":req["store"]
                 }));
@@ -475,14 +492,14 @@ impl Inspector {
                     .flex_shrink_0()
                     .text_color(t.muted)
                     .truncate()
-                    .child(label.into()),
+                    .child(self.selectable(label)),
             )
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .text_color(t.text)
-                    .child(value.into()),
+                    .child(self.selectable(value)),
             )
     }
     pub fn toolbar(&self) -> Div {
@@ -496,7 +513,10 @@ impl Inspector {
             .border_color(self.theme.border)
     }
     pub fn note(&self, label: impl Into<SharedString>) -> Div {
-        div().p_3().text_color(self.theme.muted).child(label.into())
+        div()
+            .p_3()
+            .text_color(self.theme.muted)
+            .child(self.selectable(label))
     }
 }
 pub fn owner(req: &Value) -> Option<usize> {

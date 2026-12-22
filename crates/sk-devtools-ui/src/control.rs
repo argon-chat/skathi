@@ -1,5 +1,6 @@
 use super::*;
 use crate::performance::PerfOp;
+use gpui::{MouseUpEvent, PlatformInput};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::mpsc;
@@ -133,14 +134,66 @@ impl Inspector {
             "ui-state" => Ok(self.state(w, cx)),
             "ui-action" => {
                 let action = req["action"].as_str().unwrap_or_default();
+                let coord = |name: &str| {
+                    req[name]
+                        .as_f64()
+                        .map(|n| px(n as f32))
+                        .ok_or_else(|| format!("Pass {name}"))
+                };
                 match action {
-                    "hit-test" => {
-                        let coord = |name: &str| {
-                            req[name]
-                                .as_f64()
-                                .map(|n| px(n as f32))
-                                .ok_or_else(|| format!("Pass {name}"))
+                    "locate" => {
+                        let text = req["text"].as_str().ok_or("Pass text")?;
+                        let b = self
+                            .texts
+                            .borrow()
+                            .bounds_of(text)
+                            .ok_or_else(|| format!("No text {text} on screen"))?;
+                        return Ok(json!({
+                            "x":f32::from(b.origin.x),"y":f32::from(b.origin.y),
+                            "w":f32::from(b.size.width),"h":f32::from(b.size.height),
+                        }));
+                    }
+                    "mouse" => {
+                        let position = point(coord("x")?, coord("y")?);
+                        let button = if req["button"] == "right" {
+                            MouseButton::Right
+                        } else {
+                            MouseButton::Left
                         };
+                        let click_count = req["clicks"].as_u64().unwrap_or(1) as usize;
+                        let event = match req["op"].as_str().unwrap_or_default() {
+                            "down" => PlatformInput::MouseDown(MouseDownEvent {
+                                button,
+                                position,
+                                click_count,
+                                ..Default::default()
+                            }),
+                            "up" => PlatformInput::MouseUp(MouseUpEvent {
+                                button,
+                                position,
+                                click_count,
+                                ..Default::default()
+                            }),
+                            "move" => PlatformInput::MouseMove(MouseMoveEvent {
+                                position,
+                                pressed_button: (req["pressed"] == true).then_some(button),
+                                ..Default::default()
+                            }),
+                            op => return Err(format!("Unknown mouse op {op}")),
+                        };
+                        w.defer(cx, move |w, cx| {
+                            w.dispatch_event(event, cx);
+                        });
+                    }
+                    "scroll" => {
+                        let area = req["area"].as_str().ok_or("Pass an area")?;
+                        let handle = self
+                            .scrolls
+                            .find(area)
+                            .ok_or_else(|| format!("No scroll area {area}"))?;
+                        handle.set_offset(point(px(0.), -coord("y")?));
+                    }
+                    "hit-test" => {
                         let area = w.window_control_area_at(point(coord("x")?, coord("y")?));
                         return Ok(json!({"area": area.map(|a| format!("{a:?}"))}));
                     }
@@ -181,7 +234,7 @@ impl Inspector {
                     }
                     "panel" => self.act(Action::Panel(index(PANELS, &req["panel"])?), w, cx),
                     "settings-end" => {
-                        self.settings_scroll.scroll_to_bottom();
+                        self.scrolls.get("settings").scroll_to_bottom();
                         cx.notify();
                     }
                     "select-node" => self.act(

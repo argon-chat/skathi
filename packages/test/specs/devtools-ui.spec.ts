@@ -261,6 +261,25 @@ test.skipIf(!WINDOWS)(
   20000,
 );
 
+test("the console keeps its place across tabs, and a drag selects its text", async () => {
+  await target.eval('for (let i = 0; i < 80; i++) console.log("place " + i); 0');
+  await ui.action("panel", { panel: "Console" });
+  const end = await ui.wait((s) => s.lines.some((l) => l.text === "place 79") && (s.scroll.logs?.maxY ?? 0) > 400);
+  expect(end.scroll.logs!.y).toBe(end.scroll.logs!.maxY);
+  const at = (text: string): Promise<{ x: number; y: number; h: number }> =>
+    inspector.send("ui-action", { action: "locate", text });
+  const from = await at("place 70");
+  const to = await at("place 72");
+  await ui.action("mouse", { op: "down", x: from.x + 1, y: from.y + from.h / 2 });
+  await ui.action("mouse", { op: "move", x: to.x + 400, y: to.y + to.h / 2, pressed: true });
+  await ui.action("mouse", { op: "up", x: to.x + 400, y: to.y + to.h / 2 });
+  await ui.wait((s) => s.selection === "place 70\nplace 71\nplace 72");
+  await ui.action("scroll", { area: "logs", y: 120 });
+  await ui.action("panel", { panel: "Memory" });
+  await ui.action("panel", { panel: "Console" });
+  expect((await ui.state()).scroll.logs!.y).toBe(120);
+}, 40000);
+
 test("the app can turn off devtools with the native inspector attached", async () => {
   const app = await launch({ app: "packages/test/fixtures/devtools-on/src/main.ts", label: "dt-switch" });
   try {

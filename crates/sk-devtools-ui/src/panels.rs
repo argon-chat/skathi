@@ -1,6 +1,8 @@
 use super::*;
 use sk_devtools_proto::reply::{Declaration, Rule};
 
+pub const SIDE_AREAS: [&str; 4] = ["styles", "computed", "box-model", "listeners"];
+
 impl Inspector {
     fn declaration(
         &self,
@@ -67,20 +69,31 @@ impl Inspector {
             .child(
                 div()
                     .text_color(if lost { t.subtle } else { t.property })
-                    .child(d.property.clone()),
+                    .child(self.selectable(d.property.clone()).on_button()),
             )
-            .child(div().text_color(t.subtle).child(":\u{a0}"))
+            .child(
+                div()
+                    .text_color(t.subtle)
+                    .child(self.selectable(": ").on_button()),
+            )
             .child(
                 div()
                     .truncate()
                     .text_color(if lost { t.subtle } else { t.text })
-                    .child(format!(
-                        "{}{}",
-                        d.value,
-                        if d.important { " !important" } else { "" }
-                    )),
+                    .child(
+                        self.selectable(format!(
+                            "{}{}",
+                            d.value,
+                            if d.important { " !important" } else { "" }
+                        ))
+                        .on_button(),
+                    ),
             )
-            .child(div().text_color(t.subtle).child(";")),
+            .child(
+                div()
+                    .text_color(t.subtle)
+                    .child(self.selectable(";").on_button()),
+            ),
             if lost {
                 "Overridden · click to edit"
             } else {
@@ -124,7 +137,12 @@ impl Inspector {
             .border_color(t.border)
             .child(header)
             .child(column().children(body))
-            .child(div().pl(px(4.)).text_color(t.subtle).child("}"))
+            .child(
+                div()
+                    .pl(px(4.))
+                    .text_color(t.subtle)
+                    .child(self.selectable("}")),
+            )
     }
     fn matches_filter(&self, d: &Declaration) -> bool {
         self.style_needle.is_empty()
@@ -155,8 +173,12 @@ impl Inspector {
                     row()
                         .h(px(20.))
                         .gap_1()
-                        .child(div().text_color(t.text).child("element.style"))
-                        .child(div().text_color(t.subtle).child("{"))
+                        .child(
+                            div()
+                                .text_color(t.text)
+                                .child(self.selectable("element.style")),
+                        )
+                        .child(div().text_color(t.subtle).child(self.selectable("{")))
                         .child(div().flex_1())
                         .child(
                             self.tip(
@@ -280,9 +302,9 @@ impl Inspector {
                         .child(
                             div()
                                 .text_color(t.text)
-                                .child(format!("{}\u{a0}", rule.selector)),
+                                .child(self.selectable(format!("{} ", rule.selector))),
                         )
-                        .child(div().text_color(t.subtle).child("{")),
+                        .child(div().text_color(t.subtle).child(self.selectable("{"))),
                 )
                 .children(sources.into_iter().map(|s| {
                     div()
@@ -331,16 +353,25 @@ impl Inspector {
                         .h(px(20.))
                         .px_3()
                         .hover(|s| s.bg(t.hover))
-                        .child(div().text_color(t.property).child(name.clone()))
-                        .child(div().text_color(t.subtle).child(":\u{a0}"))
-                        .child(div().truncate().text_color(t.text).child(value.clone())),
+                        .child(
+                            div()
+                                .text_color(t.property)
+                                .child(self.selectable(name.clone())),
+                        )
+                        .child(div().text_color(t.subtle).child(self.selectable(": ")))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(t.text)
+                                .child(self.selectable(value.clone())),
+                        ),
                 );
             }
         } else {
             for (bucket, lines) in &styles.computed {
                 content = content
                     .child(self.heading(bucket.clone()))
-                    .child(div().px_3().py_1().child(lines.join("\n")))
+                    .child(div().px_3().py_1().child(self.selectable(lines.join("\n"))))
             }
         }
         content
@@ -433,9 +464,9 @@ impl Inspector {
                 row()
                     .gap_4()
                     .text_color(t.muted)
-                    .child(format!("x {:.1}", b.x))
-                    .child(format!("y {:.1}", b.y))
-                    .child(format!("{:.1} × {:.1}", b.w, b.h)),
+                    .child(self.selectable(format!("x {:.1}", b.x)))
+                    .child(self.selectable(format!("y {:.1}", b.y)))
+                    .child(self.selectable(format!("{:.1} × {:.1}", b.w, b.h))),
             )
     }
     /// The element's listeners and its ancestors', nearest first, as an event reaches them.
@@ -464,7 +495,11 @@ impl Inspector {
                             .font_family(t.mono)
                             .text_size(px(12.))
                             .child(div().size(px(6.)).rounded(px(3.)).bg(t.accent.opacity(0.8)))
-                            .child(div().text_color(t.text).child(name.clone()))
+                            .child(
+                                div()
+                                    .text_color(t.text)
+                                    .child(self.selectable(name.clone())),
+                            )
                     }))
         }
         if !any {
@@ -513,6 +548,7 @@ impl Inspector {
                         .h_full()
                         .flex_1()
                         .overflow_x_scroll()
+                        .track_scroll(&self.scrolls.get("side-tabs"))
                         .child(self.tabs(true, cx)),
                 ),
             )
@@ -596,10 +632,14 @@ impl Inspector {
                         .bg(t.error.opacity(0.08))
                         .text_color(t.error)
                         .child(icon(Icon::Error).size(px(14.)))
-                        .child(e),
+                        .child(self.selectable(e)),
                 )
             })
-            .child(self.scroll("styles", &self.style_scroll, content.id("styles")))
+            .child(self.scroll_item(
+                SIDE_AREAS[self.side],
+                &format!("{:?}", self.style_node()),
+                content,
+            ))
     }
     fn titlebar(&self, _w: &Window, cx: &Context<Self>) -> Div {
         let t = self.theme;
@@ -842,6 +882,7 @@ impl Inspector {
 impl Render for Inspector {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sk_elements::scrollbar::reset_frame();
+        self.begin_texts(w);
         self.frames += 1;
         self.editor_focused = self.editor.focus_handle(cx).is_focused(w);
         self.sync_timeline();
@@ -893,12 +934,16 @@ impl Render for Inspector {
                     v.tools.resize = None;
                     v.tools.slider = None;
                     v.drag = false;
-                    v.selection.dragging = false;
                     if v.timeline.release(f32::from(e.position.x)) {
                         cx.notify()
                     }
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|v, e: &MouseDownEvent, w, cx| v.text_menu(e, w, cx)),
+            )
+            .child(self.text_presses(cx))
             .child(
                 column()
                     .bg(t.bar)
@@ -931,7 +976,7 @@ impl Render for Inspector {
                         div()
                             .flex_1()
                             .truncate()
-                            .child(format!("Lost connection · {reason}")),
+                            .child(self.selectable(format!("Lost connection · {reason}"))),
                     )
                     .child(
                         self.button("Reconnect", Action::Reconnect, cx)
@@ -991,7 +1036,12 @@ impl Render for Inspector {
                     .border_b_1()
                     .border_color(t.border)
                     .child(icon(Icon::Error).size(px(14.)))
-                    .child(div().flex_1().truncate().child(message.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .child(self.selectable(message.clone())),
+                    )
                     .child(self.button("Retry", Action::Refresh, cx).text_color(t.text)),
             )
         }
@@ -1029,6 +1079,6 @@ impl Render for Inspector {
         if let Some(tip) = self.timeline_tip() {
             shell = shell.child(tip)
         }
-        shell
+        shell.child(self.text_releases(cx))
     }
 }
