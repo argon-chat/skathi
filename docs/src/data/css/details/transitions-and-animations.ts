@@ -552,6 +552,69 @@ sheet.animate([{ transform: "translateY(100%)" }, { transform: "translateY(0px)"
       '`CSS.supports("animation-timing-function", "linear(0, 1)")` returns `false`, and `element.animate()` throws a `TypeError` for a `linear()` easing. Test for it before you use one.',
     ],
   },
+  "function-spring": {
+    examples: [
+      {
+        title: "Open and close a panel that can change its mind",
+        lang: "vue",
+        code: `<script setup lang="ts">
+import { ref } from "vue";
+
+const open = ref(false);
+</script>
+
+<template>
+  <button @click="open = !open">Details</button>
+  <aside class="panel" :class="{ open }">Details</aside>
+</template>
+
+<style scoped>
+.panel {
+  width: 280px;
+  transform: translateX(-280px);
+  transition: transform 400ms spring();
+}
+.panel.open {
+  transform: translateX(0px);
+}
+</style>`,
+        note: "Clicking again halfway turns the panel around smoothly: it slows down, stops and comes back instead of starting from a standstill.",
+      },
+      {
+        title: "Let a badge bounce and turn the motion off on request",
+        lang: "css",
+        code: `.badge {
+  transform: scale(0);
+  transition: transform 300ms spring(0.4);
+}
+.badge.shown {
+  transform: scale(1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .badge {
+    transition: none;
+  }
+}`,
+      },
+      {
+        title: "Give a spring by its mass, stiffness and damping",
+        lang: "css",
+        code: `.sheet {
+  transition: transform spring(1 170 26);
+}`,
+        note: "The duration follows from the spring, so none is written, and one that is written is ignored.",
+      },
+    ],
+    edgeCases: [
+      "`spring()` with a duration of `0s`, or without one, changes the value at once, like any other timing function. Only `spring(<mass> <stiffness> <damping>)` needs no duration.",
+      "A `spring()` that interrupts a transition with another timing function takes over the speed that curve had at that moment. The other way round, a `cubic-bezier()` starts from the value on screen at its own speed.",
+      "A new target with a `transition-delay` starts from rest, since the value stands still during the delay. A changed `transition-duration` or spring applies from the next change of the value.",
+      "A bounce passes the target where the property allows it. Opacity, colour channels, sizes, padding, border widths and radii stop at the end of their range.",
+      '`animation: slide 400ms spring(0.3)` and `element.animate(…, { duration: 400, easing: "spring(0.3)" })` run each iteration until the spring settles, so it lasts longer than 400 ms, and `getComputedTiming().duration` is that longer time. On a single keyframe, the spring settles within the time to the next one.',
+      "`transitionend` reports the time the spring took as `elapsedTime`. A spring that would ring for longer than a minute ends there.",
+      "A bounce of 1 or more, a mass, stiffness or damping of 0 or less and numbers separated by commas make the declaration invalid, with an advisory in `sk dev` and `sk check`.",
+    ],
+  },
   "feature-web-animations": {
     examples: [
       {

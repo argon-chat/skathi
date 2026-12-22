@@ -2632,6 +2632,7 @@ impl Tree {
         let computed_rev = self.computed_rev;
         ANIMATOR.with(|a| {
             let mut animator = a.borrow_mut();
+            animator.set_device_scale(crate::windows::densest_scale(env.scale_factor));
             let mut revealed = std::collections::HashSet::new();
             for (id, states) in &computed {
                 let previous = self.node(*id).and_then(|n| n.computed.as_ref());
