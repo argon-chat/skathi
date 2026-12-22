@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    AnyElement, Bounds, Context, Element, ElementId, InspectorElementId, IntoElement, Render,
+    AnyElement, Bounds, Context, Element, ElementId, Hsla, InspectorElementId, IntoElement, Render,
     SharedString, StyledText, TestApp, TextLayout, div, prelude::*, px,
 };
 use std::cell::Cell;
@@ -604,6 +604,59 @@ fn real_draws_match_after_style_reorder_remove_and_parent_changes() {
     assert!(stats.style_writes > 0);
     assert!(stats.child_writes > 0);
     assert!(stats.nodes_freed > 0);
+}
+
+struct Sentence {
+    color: Hsla,
+    word: &'static str,
+    box_width: f32,
+}
+
+impl Render for Sentence {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut link = div().id("link").text_color(self.color).child(self.word);
+        link.interactivity().vn_inline_box = Some(Box::default());
+        let atom = div().id("atom").w(px(self.box_width)).h(px(10.));
+        div().id("block").w(px(120.)).child(crate::paragraph([
+            "some words before ".into_any_element(),
+            link.into_any_element(),
+            crate::inline_atom(atom, Default::default()).into_any_element(),
+            " and after it".into_any_element(),
+        ]))
+    }
+}
+
+#[test]
+fn a_paragraph_builds_its_lines_again_only_for_what_moves_them() {
+    let mut app = TestApp::new();
+    let mut window = app.open_window(|window, _| {
+        window.vn_enable_retained_layout();
+        window.vn_profile_retained_layout(true);
+        Sentence {
+            color: crate::red(),
+            word: "a link",
+            box_width: 20.,
+        }
+    });
+    window.draw();
+    let mut passes = |change: &mut dyn FnMut(&mut Sentence)| {
+        window.update(|view, window, cx| {
+            window.vn_take_retained_layout_stats();
+            change(view);
+            cx.notify();
+        });
+        window.draw();
+        window
+            .update(|_, window, _| window.vn_take_retained_layout_stats())
+            .expect("profiled")
+            .paragraph_passes
+    };
+    assert_eq!(passes(&mut |_| {}), 0);
+    assert_eq!(passes(&mut |view| view.color = crate::blue()), 0);
+    assert_ne!(passes(&mut |view| view.word = "another link"), 0);
+    assert_ne!(passes(&mut |view| view.box_width = 60.), 0);
+    drop(window);
+    app.update(|cx| cx.shutdown());
 }
 
 #[test]

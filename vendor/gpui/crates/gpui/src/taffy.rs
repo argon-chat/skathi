@@ -4,7 +4,9 @@ pub use retained::VnRetainedLayoutStats;
 
 use layout_bounds::LayoutIdMap;
 
+use crate::elements::{InlineNode, ParagraphInput, ParagraphMeasure, node_bounds};
 use crate::support::collections::{FxHashMap, FxHashSet};
+use crate::text_system::inline_layout::AtomSize;
 use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Display, Edges, GridTemplate, Length, PathHash,
     Pixels, Point, Size, Style, Window, size,
@@ -17,7 +19,8 @@ use slotmap::{DefaultKey, KeyData, SecondaryMap};
 use smallvec::SmallVec;
 use std::{any::Any, fmt::Debug, ops::Range};
 use taffy::{
-    TaffyTree, TraversePartialTree as _,
+    InlineItem, InlineItemKind, InlineMeasure, LayoutInput, LayoutOutput, Measurer, TaffyTree,
+    TraversePartialTree as _,
     geometry::{Point as TaffyPoint, Rect as TaffyRect, Size as TaffySize},
     prelude::{max_content, min_content},
     style::AvailableSpace as TaffyAvailableSpace,
@@ -64,6 +67,10 @@ struct KeyedContext {
 
 /// Lets a node hold any [`KeyedMeasure`] in a single allocation.
 trait Measure: Any {
+    fn paragraph(&mut self) -> Option<&mut ParagraphMeasure> {
+        None
+    }
+
     /// `final_layout` is false when Taffy is only probing the node's size.
     fn measure(
         &mut self,
@@ -113,6 +120,24 @@ where
     previous.key = key;
     previous.measure = measure;
     Ok(reused)
+}
+
+impl Measure for ParagraphMeasure {
+    fn paragraph(&mut self) -> Option<&mut ParagraphMeasure> {
+        Some(self)
+    }
+
+    /// Only a paragraph without content is measured as a leaf.
+    fn measure(
+        &mut self,
+        _: Size<Option<Pixels>>,
+        _: Size<AvailableSpace>,
+        _: bool,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Size<Pixels> {
+        Size::default()
+    }
 }
 
 fn box_measure<K, F>(key: K, measure: F) -> KeyedMeasureFn
@@ -196,6 +221,9 @@ pub struct TaffyLayoutEngine {
     layout_bounds_scratch_space: Vec<LayoutId>,
     /// This frame's nonzero `vn_order`s, by node.
     orders: FxHashMap<LayoutId, i32>,
+    /// This frame's absolutely positioned children of a paragraph that are placed in the block
+    /// around it.
+    escaped: FxHashSet<LayoutId>,
     calc_sizes: Vec<CalcSizeNode>,
 }
 
@@ -254,6 +282,7 @@ impl TaffyLayoutEngine {
             computed_layouts: FxHashSet::default(),
             layout_bounds_scratch_space: Vec::new(),
             orders: FxHashMap::default(),
+            escaped: FxHashSet::default(),
             calc_sizes: Vec::new(),
         }
     }
@@ -269,6 +298,7 @@ impl TaffyLayoutEngine {
         self.retention.stats = stats;
         self.vn_root_origins.clear();
         self.orders.clear();
+        self.escaped.clear();
         self.calc_sizes.clear();
         self.contexts.clear();
         self.cache = LayoutCache::default();
@@ -309,6 +339,7 @@ impl TaffyLayoutEngine {
         self.vn_root_origins.clear();
         self.computed_layouts.clear();
         self.orders.clear();
+        self.escaped.clear();
         self.calc_sizes.clear();
     }
 
@@ -421,6 +452,74 @@ impl TaffyLayoutEngine {
         }
         self.note_order(id.into(), style);
         id.into()
+    }
+
+    /// The node of a paragraph, whose children are the paragraph's items in order.
+    pub(crate) fn request_paragraph(
+        &mut self,
+        scope: MeasureScope,
+        rem_size: Pixels,
+        scale_factor: f32,
+        children: &[LayoutId],
+        measure: ParagraphMeasure,
+        fonts: &crate::TextSystem,
+    ) -> LayoutId {
+        let style = Style {
+            display: Display::Inline,
+            ..Default::default()
+        };
+        let id = match scope {
+            MeasureScope::Frame(scope) => {
+                self.acquire_node(scope, &style, rem_size, scale_factor, children)
+            }
+            MeasureScope::Retained(scope) => {
+                let style = LayoutStyle::new(&style, rem_size, scale_factor).to_taffy();
+                retained::request_layout(self, Some(scope), style, children).0
+            }
+        };
+        let key = node_key(id);
+        let reused = match self
+            .contexts
+            .get_mut(key)
+            .and_then(|context| context.measure.paragraph())
+        {
+            Some(previous) => {
+                let reused = measure.reuse(previous, fonts);
+                *previous = measure;
+                reused
+            }
+            None => {
+                let measure: Box<dyn Measure> = Box::new(measure);
+                #[cfg(feature = "stacker")]
+                let measure = StackSafe::new(measure);
+                self.contexts.insert(
+                    key,
+                    KeyedContext {
+                        measure,
+                        baseline: None,
+                    },
+                );
+                false
+            }
+        };
+        if !reused {
+            self.taffy.mark_dirty(id).expect(EXPECT_MESSAGE);
+        }
+        id.into()
+    }
+
+    pub(crate) fn note_paragraph_escape(&mut self, id: LayoutId) {
+        self.escaped.insert(id);
+    }
+
+    /// The node `id`'s location is relative to.
+    fn containing_node(&self, id: LayoutId) -> Option<NodeId> {
+        let parent = self.taffy.parent(id.0)?;
+        if self.escaped.contains(&id) {
+            self.taffy.parent(parent)
+        } else {
+            Some(parent)
+        }
     }
 
     /// See [`Window::request_keyed_measure`].
@@ -774,83 +873,16 @@ impl TaffyLayoutEngine {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let retention = &mut self.retention;
-        let contexts = &mut self.contexts;
         self.taffy
-            .compute_layout_with_measure(
+            .compute_layout_with_measurer(
                 id.into(),
                 available_space.into(),
-                |input, id, node_context, style| {
-                    let keyed = contexts.get_mut(node_key(id));
-                    let baseline = node_context
-                        .as_ref()
-                        .and_then(|c| c.baseline)
-                        .or_else(|| keyed.as_ref().and_then(|c| c.baseline));
-                    let mut output = taffy::compute_leaf_layout(
-                        input,
-                        style,
-                        // vue-native fork: a leaf's padding, border and size
-                        // can be a `DefiniteLength::Calc` too (taffy asks the
-                        // caller to resolve them here, not the tree).
-                        resolve_calc_handle,
-                        |known_dimensions, available_space| {
-                            let known_dimensions = Size {
-                                width: known_dimensions.width.map(|e| Pixels(e / scale_factor)),
-                                height: known_dimensions.height.map(|e| Pixels(e / scale_factor)),
-                            };
-
-                            let available_space: Size<AvailableSpace> = available_space.into();
-                            let untransform = |ev: AvailableSpace| match ev {
-                                AvailableSpace::Definite(pixels) => {
-                                    AvailableSpace::Definite(Pixels(pixels.0 / scale_factor))
-                                }
-                                AvailableSpace::MinContent => AvailableSpace::MinContent,
-                                AvailableSpace::MaxContent => AvailableSpace::MaxContent,
-                            };
-                            let available_space = size(
-                                untransform(available_space.width),
-                                untransform(available_space.height),
-                            );
-
-                            let final_layout = input.run_mode == taffy::RunMode::PerformLayout;
-                            if retention.enabled && (node_context.is_some() || keyed.is_some()) {
-                                retained::note_measure(
-                                    retention,
-                                    id,
-                                    known_dimensions,
-                                    available_space,
-                                    final_layout,
-                                );
-                            }
-                            let measured_size = if let Some(context) = node_context {
-                                (context.measure)(
-                                    known_dimensions,
-                                    available_space,
-                                    final_layout,
-                                    window,
-                                    cx,
-                                )
-                            } else if let Some(context) = keyed {
-                                context.measure.measure(
-                                    known_dimensions,
-                                    available_space,
-                                    final_layout,
-                                    window,
-                                    cx,
-                                )
-                            } else {
-                                return taffy::geometry::Size::default();
-                            };
-                            snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
-                        },
-                    );
-                    if let Some(baseline) = baseline {
-                        output.baselines = taffy::Baselines {
-                            first: Some(baseline.first.0 * scale_factor),
-                            last: Some(output.size.height - baseline.below_last.0 * scale_factor),
-                        };
-                    }
-                    output
+                NodeMeasurer {
+                    contexts: &mut self.contexts,
+                    retention: &mut self.retention,
+                    scale_factor,
+                    window,
+                    cx,
                 },
             )
             .expect(EXPECT_MESSAGE);
@@ -1111,7 +1143,12 @@ impl TaffyLayoutEngine {
         self.absolute_layout_bounds.get(&id)?;
         let node = id.0;
         let child = self.taffy.style(node).ok()?;
-        let mut parent = self.taffy.parent(node)?;
+        let mut parent = self.containing_node(id)?;
+        if self.taffy.style(parent).ok()?.display == taffy::style::Display::Inline
+            && let Some(block) = self.taffy.parent(parent)
+        {
+            parent = block;
+        }
         let absolute = child.position.is_out_of_flow();
         if absolute {
             while !self
@@ -1256,7 +1293,7 @@ impl TaffyLayoutEngine {
         let layout = self.taffy.layout(id.into()).expect(EXPECT_MESSAGE);
         let layout_location = layout.location;
         let layout_size = layout.size;
-        let parent = self.taffy.parent(id.0);
+        let parent = self.containing_node(id);
 
         let (absolute_outer_origin, root_origin) = match parent {
             Some(parent_id) => {
@@ -1290,6 +1327,200 @@ impl TaffyLayoutEngine {
         let bounds = (snapped_bounds / scale_factor).map(Pixels);
         self.absolute_layout_bounds.insert(id, bounds);
         bounds
+    }
+}
+
+/// Measures the nodes with content of their own for Taffy, which works in device pixels.
+struct NodeMeasurer<'a> {
+    contexts: &'a mut SecondaryMap<DefaultKey, KeyedContext>,
+    retention: &'a mut retained::Retention,
+    scale_factor: f32,
+    window: &'a mut Window,
+    cx: &'a mut App,
+}
+
+fn to_logical(space: AvailableSpace, scale_factor: f32) -> AvailableSpace {
+    match space {
+        AvailableSpace::Definite(pixels) => {
+            AvailableSpace::Definite(Pixels(pixels.0 / scale_factor))
+        }
+        intrinsic => intrinsic,
+    }
+}
+
+impl Measurer<NodeContext> for NodeMeasurer<'_> {
+    fn measure_leaf(
+        &mut self,
+        input: LayoutInput,
+        id: NodeId,
+        node_context: Option<&mut NodeContext>,
+        style: &taffy::style::Style,
+    ) -> LayoutOutput {
+        let Self {
+            contexts,
+            retention,
+            scale_factor,
+            window,
+            cx,
+        } = self;
+        let scale_factor = *scale_factor;
+        let keyed = contexts.get_mut(node_key(id));
+        let baseline = node_context
+            .as_ref()
+            .and_then(|c| c.baseline)
+            .or_else(|| keyed.as_ref().and_then(|c| c.baseline));
+        let mut output = taffy::compute_leaf_layout(
+            input,
+            style,
+            // vue-native fork: a leaf's padding, border and size
+            // can be a `DefiniteLength::Calc` too (taffy asks the
+            // caller to resolve them here, not the tree).
+            resolve_calc_handle,
+            |known_dimensions, available_space| {
+                let known_dimensions = Size {
+                    width: known_dimensions.width.map(|e| Pixels(e / scale_factor)),
+                    height: known_dimensions.height.map(|e| Pixels(e / scale_factor)),
+                };
+                let available_space: Size<AvailableSpace> = available_space.into();
+                let available_space = available_space.map(|space| to_logical(space, scale_factor));
+
+                let final_layout = input.run_mode == taffy::RunMode::PerformLayout;
+                if retention.enabled && (node_context.is_some() || keyed.is_some()) {
+                    retained::note_measure(
+                        retention,
+                        id,
+                        known_dimensions,
+                        available_space,
+                        final_layout,
+                    );
+                }
+                let measured_size = if let Some(context) = node_context {
+                    (context.measure)(known_dimensions, available_space, final_layout, window, cx)
+                } else if let Some(context) = keyed {
+                    context.measure.measure(
+                        known_dimensions,
+                        available_space,
+                        final_layout,
+                        window,
+                        cx,
+                    )
+                } else {
+                    return taffy::geometry::Size::default();
+                };
+                snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
+            },
+        );
+        if let Some(baseline) = baseline {
+            output.baselines = taffy::Baselines {
+                first: Some(baseline.first.0 * scale_factor),
+                last: Some(output.size.height - baseline.below_last.0 * scale_factor),
+            };
+        }
+        output
+    }
+
+    fn measure_inline(
+        &mut self,
+        id: NodeId,
+        input: LayoutInput,
+        items: &mut [InlineItem],
+    ) -> InlineMeasure {
+        let scale = self.scale_factor;
+        let Some(paragraph) = self
+            .contexts
+            .get_mut(node_key(id))
+            .and_then(|context| context.measure.paragraph())
+        else {
+            return InlineMeasure::default();
+        };
+        self.retention.count(|stats| stats.paragraph_passes += 1);
+        let logical = |v: f32| Pixels(v / scale);
+        let atoms: SmallVec<[AtomSize; 4]> = items
+            .iter()
+            .zip(paragraph.nodes())
+            .filter_map(|(item, node)| match item.kind {
+                InlineItemKind::Hidden if matches!(node, InlineNode::Atom(_)) => {
+                    Some(AtomSize::default())
+                }
+                InlineItemKind::Atomic { margin, baselines } => {
+                    let margin = Edges {
+                        top: logical(margin.top),
+                        right: logical(margin.right),
+                        bottom: logical(margin.bottom),
+                        left: logical(margin.left),
+                    };
+                    let from_top = |baseline: f32| logical(baseline) + margin.top;
+                    Some(AtomSize {
+                        size: size(
+                            logical(item.size.width) + margin.left + margin.right,
+                            logical(item.size.height) + margin.top + margin.bottom,
+                        ),
+                        margin,
+                        first: baselines.first.map(from_top),
+                        last: baselines.last.map(from_top),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        let available: AvailableSpace = input.available_space.width.into();
+        let final_layout = input.run_mode == taffy::RunMode::PerformLayout;
+        let lines = paragraph.lay_out(
+            &atoms,
+            ParagraphInput {
+                known_width: input.known_dimensions.width.map(logical),
+                available_width: to_logical(available, scale),
+                final_layout,
+            },
+            self.window,
+        );
+        if final_layout {
+            for (item, node) in items.iter_mut().zip(paragraph.nodes()) {
+                let bounds = node_bounds(&lines, *node);
+                item.location = TaffyPoint {
+                    x: bounds.origin.x.0 * scale,
+                    y: bounds.origin.y.0 * scale,
+                };
+                match *node {
+                    InlineNode::Atom(_) => {}
+                    InlineNode::OutOfFlow(ix) => {
+                        item.containing_area = paragraph.containing_area(ix, &lines).map(|area| {
+                            taffy::OofPositioningArea {
+                                size: TaffySize {
+                                    width: area.size.width.0 * scale,
+                                    height: area.size.height.0 * scale,
+                                },
+                                offset: TaffyPoint {
+                                    x: area.origin.x.0 * scale,
+                                    y: area.origin.y.0 * scale,
+                                },
+                            }
+                        });
+                    }
+                    _ => {
+                        item.size = TaffySize {
+                            width: bounds.size.width.0 * scale,
+                            height: bounds.size.height.0 * scale,
+                        };
+                    }
+                }
+            }
+        }
+        let extent = |size: Size<Pixels>| {
+            let size = snap_measured_size_to_device_pixels(size, scale);
+            TaffySize {
+                width: size.width,
+                height: size.height,
+            }
+        };
+        InlineMeasure {
+            size: extent(lines.size),
+            content_size: extent(size(lines.content_width, lines.size.height)),
+            baselines: taffy::Baselines {
+                first: lines.lines.first().map(|line| line.baseline.0 * scale),
+                last: lines.lines.last().map(|line| line.baseline.0 * scale),
+            },
+        }
     }
 }
 
@@ -1444,7 +1675,6 @@ layout_style! {
     grid_rows: Option<GridTemplate>,
     grid_cols: Option<GridTemplate>,
     grid_location: Option<crate::GridLocation>,
-    vn_baseline_shift: Option<crate::VnBaselineShift>,
     vn_contain_size: u8,
     vn_exact_size: Option<Size<Pixels>>,
     vn_grid_auto_cols: Option<Vec<crate::GridTrack>>,
@@ -1627,7 +1857,11 @@ impl LayoutStyle {
             },
             overflow: self.overflow.into(),
             scrollbar_width: self.scrollbar_width.to_taffy(rem_size, scale_factor),
-            position: self.position.into(),
+            position: if self.display == Display::Inline {
+                taffy::style::Position::Static
+            } else {
+                self.position.into()
+            },
             inset: self.inset.to_taffy(rem_size, scale_factor),
             size: match self.vn_exact_size {
                 Some(exact) => taffy::geometry::Size {
@@ -1663,22 +1897,6 @@ impl LayoutStyle {
             flex_basis: self.flex_basis.to_taffy(rem_size, scale_factor),
             flex_grow: self.flex_grow,
             flex_shrink: self.flex_shrink,
-            baseline_shift: self
-                .vn_baseline_shift
-                .map_or(taffy::style::BaselineShift::NONE, |s| {
-                    taffy::style::BaselineShift {
-                        source: match s.source {
-                            crate::VnBaselineSource::First => taffy::style::BaselineSource::First,
-                            crate::VnBaselineSource::Last => taffy::style::BaselineSource::Last,
-                            crate::VnBaselineSource::MarginEdge => {
-                                taffy::style::BaselineSource::MarginEdge
-                            }
-                        },
-                        own: s.own,
-                        height: s.height,
-                        offset: s.offset.0 * scale_factor,
-                    }
-                }),
             // An explicit track list wins over the `repeat(N, …)` shorthand.
             grid_template_rows: to_grid_tracks(
                 &self.vn_grid_rows,

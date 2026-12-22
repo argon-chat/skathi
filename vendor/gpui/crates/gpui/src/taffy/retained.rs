@@ -34,6 +34,8 @@ pub struct VnRetainedLayoutStats {
     pub probe_mismatches: u64,
     /// Measurements taken again at their final laid out content width.
     pub settle_calls: u64,
+    /// Times the lines of a [`crate::Paragraph`] were built.
+    pub paragraph_passes: u64,
     /// Transient or unclaimed Taffy nodes removed at frame end.
     pub nodes_freed: u64,
 }
@@ -116,7 +118,7 @@ impl MeasureLog {
 }
 
 impl Retention {
-    fn count(&mut self, f: impl FnOnce(&mut VnRetainedLayoutStats)) {
+    pub(super) fn count(&mut self, f: impl FnOnce(&mut VnRetainedLayoutStats)) {
         if let Some(stats) = self.stats.as_mut() {
             f(stats);
         }

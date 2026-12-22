@@ -3,7 +3,7 @@ use super::line_layout::LineBox;
 use crate::util::impl_deref;
 use crate::{
     App, Bounds, DevicePixels, Half, Hsla, LineLayout, LineLeading, Pixels, Point,
-    RenderGlyphParams, Result, SharedString, StrikethroughStyle, TextAlign, TextShadow,
+    RenderGlyphParams, Result, SharedString, StrikethroughStyle, TextAlign, TextRun, TextShadow,
     UnderlineStyle, Window, WrapBoundary, WrappedLineLayout, black, fill, point, px, size,
 };
 use smallvec::SmallVec;
@@ -41,6 +41,28 @@ pub struct DecorationRun {
 
     /// vue-native fork: CSS `text-shadow` for this run, first on top.
     pub text_shadow: Vec<TextShadow>,
+}
+
+/// The decorations `runs` give the bytes in `range`.
+pub(crate) fn decoration_runs(runs: &[TextRun], range: Range<usize>) -> Vec<DecorationRun> {
+    let mut start = 0;
+    let mut out = Vec::new();
+    for run in runs {
+        let end = start + run.len;
+        let len = end.min(range.end).saturating_sub(start.max(range.start));
+        if len > 0 {
+            out.push(DecorationRun {
+                len: len as u32,
+                color: run.color,
+                background_color: run.background_color,
+                underline: run.underline,
+                strikethrough: run.strikethrough,
+                text_shadow: run.text_shadow.clone(),
+            });
+        }
+        start = end;
+    }
+    out
 }
 
 /// A line of text that has been shaped and decorated.

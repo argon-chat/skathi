@@ -282,8 +282,6 @@ const LOGICAL_SIZING = [
   "max-block-size",
 ];
 const FLOW_RELATIVE = "Mapped left-to-right, top-to-bottom.";
-const INLINE_DISPLAY_NOTE =
-  "No line boxes: a run of inline content flows as a wrapping row, and an inline box among blocks takes its own line.";
 const MASK_LIMITS = [
   "SVG and raster `url()` images and gradients work.",
   "`url(#id)` references are not applied.",
@@ -595,22 +593,26 @@ const layout = section("Layout", [
       v("flex", OK),
       v("grid", OK),
       v("grid-lanes", OK, "Experimental. Each item stacks in the shortest available lane.", "0.14.0"),
-      v("inline-grid-lanes", PART, "Experimental. " + INLINE_DISPLAY_NOTE, "0.14.0"),
+      v("inline-grid-lanes", OK, "Experimental.", "0.14.0"),
       v("block grid-lanes", OK, "Equivalent to grid-lanes.", "0.14.0"),
-      v("inline grid-lanes", PART, "Equivalent to inline-grid-lanes. " + INLINE_DISPLAY_NOTE, "0.14.0"),
+      v("inline grid-lanes", OK, "Equivalent to inline-grid-lanes.", "0.14.0"),
       v("none", OK),
       v(
         "flow-root",
         PART,
         "Lays out as `block`, so a child's margins still collapse through it; add `padding` or `overflow: hidden`.",
       ),
-      v("inline", PART, INLINE_DISPLAY_NOTE),
-      v("inline-block", PART, INLINE_DISPLAY_NOTE),
-      v("inline-flex", PART, INLINE_DISPLAY_NOTE),
-      v("inline-grid", PART, INLINE_DISPLAY_NOTE),
+      v("inline", PART, "An inline element with a block inside it is laid out as a block."),
+      v("inline-block", OK),
+      v("inline-flex", OK),
+      v("inline-grid", OK),
       v("list-item", PART, "Laid out as a block; markers are drawn on `<li>` only."),
       v("contents", NO, "Laid out as `block` without an advisory."),
       v("table and the other table values", NO, "Laid out as blocks; build tables with grid or flex rows."),
+    ],
+    notes: [
+      "Text and inline-level boxes between two blocks share lines: they wrap together at every break opportunity, whichever elements the words are in. The background, border and padding of an inline element continue from line to line, see `box-decoration-break`.",
+      "`<canvas>`, `<video>`, `<iframe>`, `<lottie>`, `<sk-layer>` and `<sk-surface>` are blocks until `display` says otherwise, unlike the first three in a browser. Give one `display: inline-block` to set it in a line of text.",
     ],
     aliases: [
       "display: grid-lanes",
@@ -1362,15 +1364,11 @@ const typography = section("Typography and text", [
       ),
     ],
     notes: [
-      "Applies to the elements in a line of mixed inline content (text beside `<span>`, `<sup>`, `<img>`, an `inline-block`) and to the atoms of an `<sk-editor>`. The line grows to hold what moves.",
+      "Applies to the elements in a line of text (`<span>`, `<sup>`, `<img>`, an `inline-block`) and to the atoms of an `<sk-editor>`. The line grows to hold what moves.",
       "The baseline of an `inline-block` is its last line's, or its bottom margin edge when it has no text or its `overflow` is `hidden`, `auto` or `scroll`. An `inline-flex` or `inline-grid` box has its first line's.",
       "Not inherited. Ignored on block-level, flex and grid items, as in CSS.",
     ],
-    limitations: [
-      "A line of mixed inline content is a wrapping row of boxes: text wraps inside each element, not across elements, so a shifted `<span>` that wraps moves all its lines together.",
-      "A `bottom` box taller than its line puts the line's text at the top, not the bottom.",
-      "Table cells: there is no table layout.",
-    ],
+    limitations: ["Table cells: there is no table layout."],
   }),
   nativeProp("tab-size", "Sets the width of a tab character.", {
     notes: [

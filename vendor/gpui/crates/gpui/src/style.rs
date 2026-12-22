@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use std::{
     hash::{Hash, Hasher},
     iter, mem,
@@ -590,17 +591,17 @@ pub enum VnBaselineSource {
     MarginEdge,
 }
 
-/// vue-native fork: the baseline a flex item aligns by, down from its top edge: `own` times its
+/// vue-native fork: the baseline a box in a line aligns by, down from its top edge: `own` times its
 /// own baseline (its bottom edge when it has none), plus `height` times its height, plus `offset`.
 #[derive(Copy, Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub struct VnBaselineShift {
-    /// Which baseline is the item's own.
+    /// Which baseline is the box's own.
     #[serde(default)]
     pub source: VnBaselineSource,
-    /// The weight of the item's own baseline.
+    /// The weight of the box's own baseline.
     pub own: f32,
-    /// The weight of the item's height.
+    /// The weight of the box's height.
     pub height: f32,
     /// A fixed distance.
     pub offset: Pixels,
@@ -717,9 +718,6 @@ pub struct Style {
     /// CSS `order`: a flex or grid item is laid out in ascending order, ties in document order.
     /// Painting, hit-testing and focus order keep document order.
     pub vn_order: i32,
-    /// vue-native fork: CSS `vertical-align` of an item in a baseline-aligned flex row, as the
-    /// baseline it aligns by; `None` is its own.
-    pub vn_baseline_shift: Option<VnBaselineShift>,
     /// vue-native fork: a border-box size laid out as given, not snapped to device pixels first,
     /// for a box standing in for one whose layout produced that size. Overrides `size`; on an axis
     /// whose `size` is `auto` it overrides the min instead, so the length is kept and stays indefinite
@@ -2361,7 +2359,7 @@ impl Style {
         &self,
         bounds: Bounds<Pixels>,
         group: Option<f32>,
-        inline: Option<(crate::TextLayout, bool)>,
+        inline: Option<(SmallVec<[Bounds<Pixels>; 1]>, bool)>,
         window: &mut Window,
         cx: &mut App,
         continuation: impl FnOnce(&mut Window, &mut App),
@@ -2412,24 +2410,18 @@ impl Style {
                     window.vn_with_mask(self, bounds, cx, |window, cx| {
                         window.vn_with_color_matrix(self.vn_color_matrix, |window| {
                             window.vn_with_isolation(self.vn_isolate, |window| {
-                                if let Some((text, clone)) = inline {
-                                    let align = self.text.text_align.unwrap_or_else(|| {
-                                        window.vn_text_style_unresolved().text_align
+                                if let Some((fragments, clone)) = inline
+                                    && fragments.len() != 1
+                                {
+                                    let opened = group.map(|opacity| {
+                                        window.vn_push_group_opacity(opacity, element)
                                     });
-                                    let rows = text.fragment_boxes(align);
-                                    if !rows.is_empty() {
-                                        let opened = group.map(|opacity| {
-                                            window.vn_push_group_opacity(opacity, element)
-                                        });
-                                        self.paint_fragments(
-                                            bounds, rows, clone, element, window, cx,
-                                        );
-                                        continuation(window, cx);
-                                        if let Some(opened) = opened {
-                                            window.vn_pop_group_opacity(opened);
-                                        }
-                                        return;
+                                    self.paint_fragments(&fragments, clone, element, window, cx);
+                                    continuation(window, cx);
+                                    if let Some(opened) = opened {
+                                        window.vn_pop_group_opacity(opened);
                                     }
+                                    return;
                                 }
                                 self.paint_shaded(bounds, group, element, window, cx, continuation)
                             })
@@ -2446,49 +2438,66 @@ impl Style {
         })
     }
 
+    /// Drops what CSS does not apply to an inline box: overflow and transforms. Its size is not read.
+    pub(crate) fn vn_clear_for_inline_box(&mut self) {
+        self.overflow = Point::default();
+        self.vn_transform = None;
+        self.vn_translate = None;
+        self.vn_rotate = None;
+        self.vn_scale = None;
+    }
+
+    /// Paints the decorations of an inline box broken over lines: each fragment's own (`clone`), or
+    /// slices of those of the box as if on one line.
     fn paint_fragments(
         &self,
-        bounds: Bounds<Pixels>,
-        rows: Vec<Bounds<Pixels>>,
+        fragments: &[Bounds<Pixels>],
         clone: bool,
         element: u64,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let rem = window.rem_size();
-        let border = self.border_widths.to_pixels(rem);
-        let width = AbsoluteLength::Pixels(bounds.size.width);
-        let padding = self.padding.to_pixels(size(width, width), rem);
-        let before = point(border.left + padding.left, border.top + padding.top);
-        let after = point(border.right + padding.right, border.bottom + padding.bottom);
-        let total = rows
+        // What a shadow paints outside the box.
+        const OUTSIDE: Pixels = px(1e4);
+        // An outline is no part of the sliced decoration: it closes round every line.
+        let sliced = (!clone && self.vn_outline.is_some()).then(|| {
+            let mut style = self.clone();
+            style.vn_outline = None;
+            style
+        });
+        let style = sliced.as_ref().unwrap_or(self);
+        let total = fragments
             .iter()
-            .fold(before.x + after.x, |sum, row| sum + row.size.width);
-        let last = rows.len() - 1;
+            .fold(px(0.), |sum, fragment| sum + fragment.size.width);
         let mut offset = px(0.);
-        for (i, row) in rows.into_iter().enumerate() {
-            let mut fragment =
-                Bounds::from_corners(row.origin - before, row.bottom_right() + after);
+        for (i, slice) in fragments.iter().enumerate() {
+            let mut fragment = *slice;
             let clip = if clone {
                 None
             } else {
-                // Slice a single decoration at the same offsets as the text.
-                let mut clip = fragment;
-                if i > 0 {
-                    clip.origin.x += before.x;
-                    clip.size.width -= before.x;
-                }
-                if i < last {
-                    clip.size.width -= after.x;
-                }
+                let left = if i == 0 { OUTSIDE } else { px(0.) };
+                let right = if i + 1 == fragments.len() {
+                    OUTSIDE
+                } else {
+                    px(0.)
+                };
                 fragment.origin.x -= offset;
                 fragment.size.width = total;
-                offset += row.size.width;
-                Some(ContentMask::rect(clip))
+                offset += slice.size.width;
+                Some(ContentMask::rect(Bounds::from_corners(
+                    slice.origin - point(left, OUTSIDE),
+                    slice.bottom_right() + point(right, OUTSIDE),
+                )))
             };
             window.with_content_mask(clip, |window| {
-                self.paint_shaded(fragment, None, element, window, cx, |_, _| {});
+                style.paint_shaded(fragment, None, element, window, cx, |_, _| {});
             });
+        }
+        if sliced.is_some() {
+            for fragment in fragments {
+                let radii = self.corner_radii_for(fragment.size, window.rem_size());
+                self.paint_outline(*fragment, radii, window);
+            }
         }
     }
 
@@ -2940,41 +2949,8 @@ impl Style {
             }
         }
 
-        // `outline` LAST, and at dilated bounds: CSS paints it outside the
-        // border box, over everything, and it takes no layout space — so it is
-        // one extra border-only quad rather than anything the box itself knows
-        // about. `dilate` by (offset + width) puts the ring's INNER edge at
-        // `offset` from the border box and its outer edge `width` beyond that,
-        // which is what `outline-offset` means.
-        //
-        // The corner radius grows with the dilation, so the ring stays
-        // concentric with a rounded box — the same rule Chromium applies.
-        if let Some(outline) = self
-            .vn_outline
-            .filter(|o| o.width > px(0.) && !o.color.is_transparent() && !ring)
-        {
-            let grow = outline.offset + outline.width;
-            let ring = outline.bounds(bounds);
-            // Per corner: a square corner stays square (CSS does not round an
-            // outline the box did not round), a rounded one grows with the ring.
-            let radii = corner_radii.map(|r| {
-                if r.0 <= 0.0 {
-                    px(0.)
-                } else {
-                    px((r.0 + grow.0).max(0.0))
-                }
-            });
-            window.paint_quad(
-                quad(
-                    ring,
-                    radii,
-                    Hsla::transparent_black(),
-                    Edges::all(outline.width),
-                    outline.color,
-                    outline.style,
-                )
-                .corner_shapes(self.vn_corner_shapes),
-            );
+        if !ring {
+            self.paint_outline(bounds, corner_radii, window);
         }
 
         if let Some(opened) = opened {
@@ -2985,6 +2961,50 @@ impl Style {
         if self.debug_below {
             cx.remove_global::<DebugBelow>();
         }
+    }
+
+    /// `outline` LAST, and at dilated bounds: CSS paints it outside the
+    /// border box, over everything, and it takes no layout space — so it is
+    /// one extra border-only quad rather than anything the box itself knows
+    /// about. `dilate` by (offset + width) puts the ring's INNER edge at
+    /// `offset` from the border box and its outer edge `width` beyond that,
+    /// which is what `outline-offset` means.
+    ///
+    /// The corner radius grows with the dilation, so the ring stays
+    /// concentric with a rounded box — the same rule Chromium applies.
+    fn paint_outline(
+        &self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        window: &mut Window,
+    ) {
+        let Some(outline) = self
+            .vn_outline
+            .filter(|o| o.width > px(0.) && !o.color.is_transparent())
+        else {
+            return;
+        };
+        let grow = outline.offset + outline.width;
+        // Per corner: a square corner stays square (CSS does not round an
+        // outline the box did not round), a rounded one grows with the ring.
+        let radii = corner_radii.map(|r| {
+            if r.0 <= 0.0 {
+                px(0.)
+            } else {
+                px((r.0 + grow.0).max(0.0))
+            }
+        });
+        window.paint_quad(
+            quad(
+                outline.bounds(bounds),
+                radii,
+                Hsla::transparent_black(),
+                Edges::all(outline.width),
+                outline.color,
+                outline.style,
+            )
+            .corner_shapes(self.vn_corner_shapes),
+        );
     }
 
     fn vn_resolved_border_colors(&self) -> Edges<Hsla> {
@@ -3094,7 +3114,6 @@ impl Default for Style {
             flex_grow: 0.0,
             flex_shrink: 1.0,
             vn_order: 0,
-            vn_baseline_shift: None,
             vn_exact_size: None,
             vn_object_position: None,
             flex_basis: Length::Auto,
@@ -3509,6 +3528,8 @@ pub enum Display {
     Grid,
     /// Size tracks on one axis and stack items in the shortest available lanes.
     GridLanes,
+    /// vue-native fork: the lines of a [`crate::Paragraph`], or a text or an inline box in them.
+    Inline,
     /// The children will not be laid out, and will follow absolute positioning
     None,
 }
@@ -3661,6 +3682,7 @@ impl From<Display> for taffy::style::Display {
             Display::Flex => Self::Flex,
             Display::Grid => Self::Grid,
             Display::GridLanes => Self::GridLanes,
+            Display::Inline => Self::Inline,
             Display::None => Self::None,
         }
     }

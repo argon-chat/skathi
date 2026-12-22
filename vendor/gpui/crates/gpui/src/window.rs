@@ -2191,6 +2191,8 @@ pub struct Window {
     rem_size_override_stack: SmallVec<[Pixels; 8]>,
     pub(crate) viewport_size: Size<Pixels>,
     layout_engine: Option<TaffyLayoutEngine>,
+    /// vue-native fork: the paragraph whose children are requesting their layout.
+    pub(crate) inline_builder: Option<Box<crate::elements::InlineBuilder>>,
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: ElementIdStack,
     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
@@ -3762,6 +3764,7 @@ impl Window {
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
             layout_engine: Some(TaffyLayoutEngine::new()),
+            inline_builder: None,
             root: None,
             element_id_stack: ElementIdStack::default(),
             text_style_stack: Vec::new(),
@@ -10591,6 +10594,36 @@ impl Window {
         )
     }
 
+    pub(crate) fn request_paragraph(
+        &mut self,
+        children: &[LayoutId],
+        measure: crate::elements::ParagraphMeasure,
+    ) -> LayoutId {
+        self.invalidator.debug_assert_prepaint();
+        let rem_size = self.rem_size();
+        let scale_factor = self.scale_factor();
+        let engine = self.layout_engine.as_mut().unwrap();
+        let scope = if engine.retention_enabled() {
+            crate::taffy::MeasureScope::Retained(self.element_id_stack.global_id())
+        } else {
+            crate::taffy::MeasureScope::Frame(self.element_id_stack.hash())
+        };
+        engine.request_paragraph(
+            scope,
+            rem_size,
+            scale_factor,
+            children,
+            measure,
+            &self.text_system,
+        )
+    }
+
+    pub(crate) fn note_paragraph_escape(&mut self, id: LayoutId) {
+        if let Some(engine) = &mut self.layout_engine {
+            engine.note_paragraph_escape(id);
+        }
+    }
+
     /// Drops the layout nodes kept from earlier frames, so the next frame builds its
     /// layout tree from scratch.
     #[cfg(test)]
@@ -10712,6 +10745,31 @@ impl Window {
                 .vn_tagged_hitboxes
                 .push((self.vn_hitbox_tag, hitbox.clone()));
         }
+        hitbox
+    }
+
+    /// vue-native fork: [`Self::insert_hitbox`] for a box in several pieces, such as an inline box on
+    /// two lines. The hitbox's own bounds span them all.
+    pub(crate) fn insert_fragmented_hitbox(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        fragments: &[Bounds<Pixels>],
+        behavior: HitboxBehavior,
+    ) -> Hitbox {
+        let [first, rest @ ..] = fragments else {
+            return self.insert_hitbox(bounds, behavior);
+        };
+        let mut hitbox = self.insert_hitbox(*first, behavior);
+        for fragment in rest {
+            hitbox.bounds = *fragment;
+            self.next_frame.hitboxes.push(hitbox.clone());
+            if self.vn_hitbox_tag != 0 {
+                self.next_frame
+                    .vn_tagged_hitboxes
+                    .push((self.vn_hitbox_tag, hitbox.clone()));
+            }
+        }
+        hitbox.bounds = bounds;
         hitbox
     }
 

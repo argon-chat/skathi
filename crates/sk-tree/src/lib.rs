@@ -33,6 +33,7 @@ mod idmap;
 pub mod iframe;
 mod img;
 mod inherit;
+mod inline;
 mod inline_style;
 mod keyboard;
 pub use keyboard::observe_layout;

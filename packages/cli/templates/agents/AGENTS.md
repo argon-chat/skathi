@@ -31,9 +31,8 @@ Run `check` and `typecheck` after every change and fix what they report in the a
 ## What is not here
 
 - **No HTML parser.** `innerHTML`, `v-html` and `{@html}` insert nothing. Render data with components.
-- **No inline formatting context.** Text wraps inside its own box; boxes do not flow inside a line of
-  text. No `float`, no right-to-left layout, no 3D transforms. `filter` and `backdrop-filter` take
-  only some functions. Lay out with flexbox and grid.
+- **No `float`, no table layout**, no right-to-left layout, no 3D transforms. `filter` and
+  `backdrop-filter` take only some functions. Lay out with flexbox and grid.
 - **No browser chrome.** `alert()`, `confirm()` and `prompt()` show nothing, there is no built-in
   context menu, `window.open()` opens no window and `new Notification()` shows nothing. `<dialog>`
   and `<details>` have no behaviour of their own.

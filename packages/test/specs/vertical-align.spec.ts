@@ -25,13 +25,13 @@ describe("vertical-align in a line of text", () => {
       const plain = await box("#plain-line");
       const sup = await line("sup");
       const raised = sup.ref.y - sup.item.y;
-      expect(raised).toBeGreaterThan(4);
-      expect(raised).toBeLessThan(9);
+      expect(raised).toBeGreaterThan(2);
+      expect(raised).toBeLessThan(6);
       expect(sup.row.h).toBeGreaterThan(plain.h + 4);
       const sub = await line("sub");
       const lowered = sub.item.y - sub.ref.y;
-      expect(lowered).toBeGreaterThan(2.5);
-      expect(lowered).toBeLessThan(6.5);
+      expect(lowered).toBeGreaterThan(4);
+      expect(lowered).toBeLessThan(8);
       expect(sub.row.h).toBeGreaterThan(plain.h + 2);
     },
     T,

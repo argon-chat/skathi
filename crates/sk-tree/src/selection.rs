@@ -408,8 +408,8 @@ fn map_of(
     let n = t.node(holder)?;
     let collapsed = crate::render::processed_text(&n.text, ws.unwrap_or(WhiteSpaceMode::Normal));
     let shown = match n.kind {
-        Kind::Text => crate::render::trim_edges(t, n, holder, &collapsed, ws),
-        _ => crate::render::trim_own_edges(t, n, &collapsed, ws),
+        Kind::Text => crate::inline::trim_edges(t, n, holder, &collapsed, ws),
+        _ => crate::inline::trim_own_edges(t, holder, &collapsed, ws),
     };
     let lead = shown.as_ptr() as usize - collapsed.as_ptr() as usize;
     Some(TextMap::new(&n.text, ws, lead, shown.len(), case))
@@ -466,7 +466,7 @@ fn is_block(t: &Tree, n: &Node) -> bool {
         return false;
     }
     let declared = cs.and_then(|cs| cs.base.display);
-    !(declared.is_none() && crate::render::INLINE_LEVEL_TAGS.contains(&t.name(n.tag)))
+    !(declared.is_none() && crate::inline::INLINE_LEVEL_TAGS.contains(&t.name(n.tag)))
 }
 
 /// The selection's text as `Selection.toString()` and a copy give it: painted text in document
@@ -701,7 +701,6 @@ pub(crate) fn text_element(
     lead: usize,
     shown: &str,
     case: Option<TextTransform>,
-    fragment: Option<(&mut gpui::Interactivity, bool)>,
 ) -> AnyElement {
     let display = t.node(holder).unwrap().display_text(shown, ws, lead, case);
     let range = if PAINTING.with(|c| c.get()) {
@@ -710,7 +709,7 @@ pub(crate) fn text_element(
         None
     };
     let record = RECORDING.with(|c| c.get());
-    if range.is_none() && !record && fragment.is_none() {
+    if range.is_none() && !record {
         return display.into_any_element();
     }
     let mut styled = StyledText::new(display);
@@ -720,9 +719,6 @@ pub(crate) fn text_element(
         if a < b {
             styled = styled.with_highlights([(a..b, highlight(t, holder))]);
         }
-    }
-    if let Some((parent, clone)) = fragment {
-        parent.vn_inline_text = Some((styled.layout().clone(), clone));
     }
     if record {
         Recorder {

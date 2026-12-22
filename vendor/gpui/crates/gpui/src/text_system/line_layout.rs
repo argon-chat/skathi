@@ -378,7 +378,7 @@ pub fn line_baseline(
 
 /// How far a line `line_height` tall reaches above and below the baseline of a box `ascent` and
 /// `descent` tall.
-fn line_extent(
+pub(super) fn line_extent(
     line_height: Pixels,
     ascent: Pixels,
     descent: Pixels,
@@ -476,14 +476,14 @@ pub struct ShapedGlyph {
     pub is_emoji: bool,
 }
 
-fn word_separator(ch: char) -> bool {
+pub(super) fn word_separator(ch: char) -> bool {
     matches!(
         ch,
         ' ' | '\u{a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}' | '\u{1091f}'
     )
 }
 
-fn cjk_gap(a: char, b: char) -> bool {
+pub(super) fn cjk_gap(a: char, b: char) -> bool {
     use icu_properties::{
         CodePointMapData,
         props::{LineBreak, Script},
@@ -751,7 +751,7 @@ impl LineLayout {
     }
 
     /// How far a run reaches above and below the baseline, its leading included.
-    fn run_extent(
+    pub(super) fn run_extent(
         &self,
         run: &ShapedRun,
         line_height: Pixels,
@@ -942,7 +942,7 @@ impl LineLayout {
                     last_boundary_x = at_x;
                     // The rest of the word may still not fit on the new
                     // line: looked at again.
-                } else if rules.breaks_words() && !continues_cluster(prev_ch, ch) {
+                } else if rules.breaks_words() && !joins_cluster(prev_ch, ch) {
                     widest = widest.max(x - last_boundary_x);
                     out.push(boundary, false);
                     last_boundary = boundary;
@@ -992,7 +992,7 @@ impl LineLayout {
                 (rules.min_content_breaks_words()
                     && seen_non_whitespace
                     && ch != ' '
-                    && !continues_cluster(prev_ch, ch))
+                    && !joins_cluster(prev_ch, ch))
                 .then_some(false)
             });
             if let Some(hyphen) = opportunity {
@@ -1144,10 +1144,12 @@ impl Wrapping {
 ///   punctuation that never starts a line; `keep-all`: no break between two
 ///   CJK letters (UAX #14's own tailorings, the same as CSS's);
 /// - after a soft hyphen (U+00AD) only under `hyphens: manual`;
-/// - after a zero width space (U+200B), as UAX #14 has it.
+/// - after a zero width space (U+200B), as UAX #14 has it;
+/// - between two ASCII characters where browsers break ([`ascii_break`]), which is not after the slash
+///   of a path.
 ///
 /// No opportunity splits a grapheme cluster.
-fn css_break_indices(text: &str, rules: TextWrap) -> impl Iterator<Item = usize> + '_ {
+pub(super) fn css_break_indices(text: &str, rules: TextWrap) -> impl Iterator<Item = usize> + '_ {
     let word_option = match rules.word_break {
         WordBreak::BreakAll => Some(LineBreakWordOption::BreakAll),
         WordBreak::KeepAll => Some(LineBreakWordOption::KeepAll),
@@ -1161,9 +1163,33 @@ fn css_break_indices(text: &str, rules: TextWrap) -> impl Iterator<Item = usize>
             Box::new(LineSegmenter::new_for_non_complex_scripts(options).segment_str(text))
         }
     };
-    indices.filter(move |index| {
-        rules.hyphens == Hyphens::Manual || !text[..*index].ends_with('\u{AD}')
+    let bytes = text.as_bytes();
+    let mut indices = indices.peekable();
+    (0..=text.len()).filter(move |&index| {
+        let listed = indices.next_if_eq(&index).is_some();
+        if word_option != Some(LineBreakWordOption::BreakAll)
+            && index > 0
+            && let (before, Some(&after)) = (bytes[index - 1], bytes.get(index))
+            && before.is_ascii_graphic()
+            && after.is_ascii_graphic()
+        {
+            return ascii_break(&bytes[..index], after);
+        }
+        listed && (rules.hyphens == Hyphens::Manual || !text[..index].ends_with('\u{AD}'))
     })
+}
+
+/// Do browsers break a line between the last of `before` and `after`, both visible ASCII characters?
+/// Blink and WebKit share the table, which UAX #14 differs from.
+fn ascii_break(before: &[u8], after: u8) -> bool {
+    match before {
+        [.., previous, b'-'] if after.is_ascii_digit() => previous.is_ascii_alphanumeric(),
+        [b'-'] if after.is_ascii_digit() => false,
+        [.., b'-'] => !b"!$),./:;?]}".contains(&after),
+        [.., b'?'] => !b"!\"'),./:;?]}".contains(&after),
+        [.., last] => b"(<[{".contains(&after) && b"!\"#%&)*+,.:;=>\\]|}~".contains(last),
+        [] => false,
+    }
 }
 
 /// Does `ch` belong to the grapheme cluster `prev` is in? A combining mark,
@@ -1172,7 +1198,7 @@ fn css_break_indices(text: &str, rules: TextWrap) -> impl Iterator<Item = usize>
 /// not always; a break between two of its glyphs would split a character.
 /// Used where a line breaks inside a word (`overflow-wrap`), which UAX #14's
 /// opportunities say nothing about.
-fn continues_cluster(prev: char, ch: char) -> bool {
+pub(super) fn joins_cluster(prev: char, ch: char) -> bool {
     prev == '\u{200D}'
         || matches!(
             ch,
@@ -3825,8 +3851,12 @@ pub(super) mod tests {
         assert_eq!(min_content("ab cd efg", NORMAL), px(30.));
         // Spaces end a stretch and hang: they never count.
         assert_eq!(min_content("abc   de ", NORMAL), px(30.));
-        // UAX #14: a break after a solidus, never before it ("a/" + "bcd").
-        assert_eq!(min_content("a/bcd", NORMAL), px(30.));
+        // Between ASCII characters, where browsers break: not after a slash.
+        assert_eq!(min_content("a/bcd", NORMAL), px(50.));
+        assert_eq!(min_content("ab-cd", NORMAL), px(30.));
+        assert_eq!(min_content("ab?cd", NORMAL), px(30.));
+        assert_eq!(min_content("ab,(c", NORMAL), px(30.));
+        assert_eq!(min_content("a -10", NORMAL), px(30.));
         // One word: all of it.
         assert_eq!(min_content("abcdef", NORMAL), px(60.));
         assert_eq!(min_content("   ", NORMAL), px(0.));

@@ -1,27 +1,36 @@
-//! `vertical-align` from the cascade to the layout: an editor's atoms, and the items of a line of
-//! mixed inline content, which Skathi lays out as a baseline-aligned flex row.
+//! `vertical-align` from the cascade to the layout: an editor's atoms, and the boxes in a line.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-
-use gpui::{px, Pixels, VnBaselineShift, VnBaselineSource, Window};
+use gpui::{px, Pixels, VnBaselineShift, VnBaselineSource, VnInlineAlign, Window};
 use sk_elements::vertical_align::{Alignment, LineText, VerticalAlign};
 
+use crate::inline::Level;
 use crate::tree::{Node, Tree};
-
-thread_local! {
-    /// The alignment of each line item being built, picked up where its style is set.
-    static PENDING: RefCell<HashMap<u32, Alignment>> = RefCell::new(HashMap::new());
-}
 
 /// Node `n`'s computed `vertical-align`, a percentage against its own line height when it sets one.
 pub(crate) fn of(t: &Tree, id: u32, n: &Node, window: &Window) -> VerticalAlign {
     let Some(cs) = n.computed.as_ref() else {
         return VerticalAlign::default();
     };
-    let rem = window.rem_size();
+    computed(cs.extras.vertical_align.unwrap_or_default(), || {
+        cs.base.text.line_height.map(|lh| {
+            window.text_system().resolve_line_height(
+                lh,
+                &cs.computed_font,
+                px(cs.font_size),
+                window.rem_size(),
+                crate::inherit::line_box(t, id).metrics,
+            )
+        })
+    })
+}
+
+/// `own_line_height`: the line height the box itself sets.
+fn computed(
+    align: sk_css::VerticalAlign,
+    own_line_height: impl FnOnce() -> Option<Pixels>,
+) -> VerticalAlign {
     use sk_css::VerticalAlign as V;
-    match cs.extras.vertical_align.unwrap_or_default() {
+    match align {
         V::Baseline => VerticalAlign::Baseline,
         V::Sub => VerticalAlign::Sub,
         V::Super => VerticalAlign::Super,
@@ -33,15 +42,7 @@ pub(crate) fn of(t: &Tree, id: u32, n: &Node, window: &Window) -> VerticalAlign 
         V::Shift { fraction, px: by } => VerticalAlign::Shift {
             fraction,
             px: px(by),
-            line_height: cs.base.text.line_height.map(|lh| {
-                window.text_system().resolve_line_height(
-                    lh,
-                    &cs.computed_font,
-                    px(cs.font_size),
-                    rem,
-                    crate::inherit::line_box(t, id).metrics,
-                )
-            }),
+            line_height: own_line_height(),
         },
     }
 }
@@ -70,84 +71,95 @@ fn line_height(t: &Tree, id: u32, font: &gpui::Font, font_size: Pixels, window: 
     )
 }
 
-/// Which baseline a line item has for its own (CSS 2 §10.8.1): an `inline-block` its last line's,
-/// unless it scrolls or clips; a replaced element none.
+/// Which baseline an atomic box has for its own (CSS 2 §10.8.1): an `inline-block` its last line's,
+/// unless it scrolls; a replaced element none.
 fn own_baseline(t: &Tree, node: &Node) -> VnBaselineSource {
     let cs = node.computed.as_ref();
-    let display = cs.and_then(|cs| cs.base.display);
-    if !matches!(display, None | Some(gpui::Display::Block)) {
-        return VnBaselineSource::First;
-    }
     match t.name(node.tag) {
-        "img" | "svg" | "textarea" => VnBaselineSource::MarginEdge,
-        "input" | "select" => VnBaselineSource::First,
-        "button" => VnBaselineSource::Last,
-        _ => match cs {
-            Some(cs) if display.is_some() && cs.extras.inline_flow != Some(true) => {
-                if cs.extras.is_scroll_container(&cs.base) {
-                    VnBaselineSource::MarginEdge
-                } else {
-                    VnBaselineSource::Last
-                }
+        "img" | "svg" | "sk-sticker" | "textarea" | "canvas" | "video" | "iframe" | "lottie"
+        | "sk-layer" | "sk-surface" => return VnBaselineSource::MarginEdge,
+        "input" | "select" => return VnBaselineSource::First,
+        "button" => {
+            let display = cs.and_then(|cs| cs.base.display);
+            if matches!(display, None | Some(gpui::Display::Block)) {
+                return VnBaselineSource::Last;
             }
-            _ => VnBaselineSource::First,
-        },
+        }
+        _ => {}
+    }
+    match cs {
+        Some(cs) => box_baseline(&cs.base, &cs.extras),
+        None => VnBaselineSource::Last,
     }
 }
 
-/// Records where item `id` of a line goes, when it is not by its first baseline: the line is its
-/// parent's, so its text is the parent's text.
-pub(crate) fn note_line_item(t: &Tree, id: u32, node: &Node, window: &Window) {
-    let align = of(t, id, node, window);
-    let source = own_baseline(t, node);
-    if align.is_baseline() {
-        PENDING.with(|p| match source {
-            VnBaselineSource::First => p.borrow_mut().remove(&id),
-            source => p.borrow_mut().insert(
-                id,
-                Alignment::Baseline(VnBaselineShift {
-                    source,
-                    own: 1.0,
-                    height: 0.0,
-                    offset: px(0.0),
-                }),
-            ),
-        });
-        return;
+fn box_baseline(base: &gpui::StyleRefinement, extras: &sk_css::Extras) -> VnBaselineSource {
+    if !matches!(base.display, None | Some(gpui::Display::Block)) {
+        VnBaselineSource::First
+    } else if extras.is_scroll_container(base) {
+        VnBaselineSource::MarginEdge
+    } else {
+        VnBaselineSource::Last
     }
-    let Some(parent) = t.node(node.parent) else {
-        return;
-    };
-    let Some(cs) = parent.computed.as_ref() else {
-        return;
+}
+
+/// Where element `id` goes in its line. The line is its parent's, so its text is the parent's text.
+pub(crate) fn in_line(t: &Tree, id: u32, node: &Node, window: &Window) -> VnInlineAlign {
+    aligned(
+        t,
+        node.parent,
+        of(t, id, node, window),
+        own_baseline(t, node),
+        window,
+    )
+}
+
+/// Where a `::before` or `::after` of `owner` goes in its line.
+pub(crate) fn pseudo_in_line(
+    t: &Tree,
+    owner: u32,
+    pseudo: &sk_css::PseudoBox,
+    level: Level,
+    window: &Window,
+) -> VnInlineAlign {
+    if !matches!(level, Level::Inline | Level::Atom) {
+        return VnInlineAlign::default();
+    }
+    let align = computed(pseudo.extras.vertical_align.unwrap_or_default(), || None);
+    let source = box_baseline(&pseudo.style, &pseudo.extras);
+    aligned(t, owner, align, source, window)
+}
+
+fn aligned(
+    t: &Tree,
+    parent: u32,
+    align: VerticalAlign,
+    source: VnBaselineSource,
+    window: &Window,
+) -> VnInlineAlign {
+    let baseline = VnInlineAlign::Baseline(VnBaselineShift {
+        source,
+        own: 1.0,
+        height: 0.0,
+        offset: px(0.0),
+    });
+    if align.is_baseline() {
+        return baseline;
+    }
+    let Some(cs) = t.node(parent).and_then(|parent| parent.computed.as_ref()) else {
+        return baseline;
     };
     let font_size = px(cs.font_size);
     let line = LineText::measure(
         &cs.computed_font,
         font_size,
-        line_height(t, node.parent, &cs.computed_font, font_size, window),
-        crate::inherit::line_box(t, node.parent),
+        line_height(t, parent, &cs.computed_font, font_size, window),
+        crate::inherit::line_box(t, parent),
         window,
     );
-    let alignment = match align.alignment(&line) {
-        Alignment::Baseline(shift) => Alignment::Baseline(VnBaselineShift { source, ..shift }),
-        edge => edge,
-    };
-    PENDING.with(|p| p.borrow_mut().insert(id, alignment));
-}
-
-/// Applies a recorded line item's alignment to its style.
-pub(crate) fn apply(style: &mut gpui::StyleRefinement, id: u32) {
-    let Some(alignment) = PENDING.with(|p| p.borrow_mut().remove(&id)) else {
-        return;
-    };
-    match alignment {
-        Alignment::Baseline(shift) => style.vn_baseline_shift = Some(shift),
-        Alignment::Top => {
-            style.align_self = Some(gpui::AlignSelf::FlexStart);
-        }
-        Alignment::Bottom => {
-            style.align_self = Some(gpui::AlignSelf::FlexEnd);
-        }
+    match align.alignment(&line) {
+        Alignment::Baseline(shift) => VnInlineAlign::Baseline(VnBaselineShift { source, ..shift }),
+        Alignment::Top => VnInlineAlign::Top,
+        Alignment::Bottom => VnInlineAlign::Bottom,
     }
 }

@@ -32,7 +32,7 @@ global that is not there does not exist.
 | Habit                                             | In Skathi                                                                              |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `innerHTML`, `v-html`, `{@html}`                  | Components. For Markdown, parse to tokens and render each with a component or `h()`     |
-| `float`, inline boxes inside text                 | Flexbox and grid                                                                       |
+| `float`, `<table>`                                | Flexbox and grid                                                                       |
 | `alert()`, `confirm()`, `prompt()`, `<dialog>`    | A dialog component of your own                                                         |
 | The browser's context menu                        | `SkContextMenu`, or your own menu from a `contextmenu` handler                         |
 | `window.open()`, a second `BrowserWindow`         | `SkWindow` around part of the component tree                                           |
