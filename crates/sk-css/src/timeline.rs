@@ -670,7 +670,11 @@ pub(crate) fn complete_ranges(css: &str) -> Cow<'_, str> {
     while let Some(at) = css[from..].find(PROPERTY).map(|i| from + i) {
         from = at + PROPERTY.len();
         let rest = css[from..].trim_start();
-        if !rest.starts_with(':') || at > 0 && matches!(bytes[at - 1], b'-' | b'_') {
+        let declared = matches!(
+            css[..at].trim_end().bytes().next_back(),
+            None | Some(b'{' | b'}' | b';' | b'/')
+        );
+        if !rest.starts_with(':') || !declared {
             continue;
         }
         let start = css.len() - rest.len() + 1;
@@ -1136,6 +1140,7 @@ mod tests {
         for same in [
             "a{animation-range: entry; animation-range-end: exit}",
             "a{--animation-range: entry exit}",
+            "a{content:\"animation-range: entry exit;\"}",
             "a{animation-range: entry 10% exit 20%}",
         ] {
             assert!(matches!(complete_ranges(same), Cow::Borrowed(_)), "{same}");

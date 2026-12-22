@@ -17,6 +17,8 @@ use crate::transition::{Delay, Easing};
 #[derive(Clone)]
 pub struct Keyframe {
     pub offset: f32,
+    /// Its place in the block: of two at one offset the later one wins.
+    pub order: usize,
     /// A selector like `entry 25%`: the offset follows from the timeline ([`Keyframes::placed`]),
     /// and without one the keyframe does not apply.
     pub range: Option<RangeOffset>,
@@ -236,7 +238,7 @@ impl Keyframes {
                 })
             })
             .collect();
-        steps.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+        steps.sort_by(|a, b| a.offset.total_cmp(&b.offset).then(a.order.cmp(&b.order)));
         Rc::new(Keyframes {
             steps,
             dynamic: self.dynamic,
@@ -389,6 +391,7 @@ impl AnimationPatch {
         into: &mut AnimationPatch,
         vars: &crate::Vars,
         env: &crate::Env,
+        font_size: f32,
         diagnostics: &mut Vec<String>,
     ) {
         let Some(declarations) = self
@@ -405,7 +408,9 @@ impl AnimationPatch {
         for (name, raw) in &declarations.deferred {
             if attachment(name) {
                 let value = crate::vars::substitute_with(raw, vars, env).unwrap_or_default();
-                if !merged.take_attachment(name, &value) {
+                if !crate::mapper::with_font_basis(font_size, || {
+                    merged.take_attachment(name, &value)
+                }) {
                     crate::mapper::once(
                         diagnostics,
                         format!("invalid '{name}: {value}' after substitution"),
@@ -604,7 +609,14 @@ impl AnimationDeclarations {
         if attachment(name) {
             self.seen = true;
             let value = crate::mapper::value_text(p).unwrap_or_default();
-            if !self.take_attachment(name, &value) {
+            let mut parsed = self.clone();
+            let (valid, by_element) =
+                crate::mapper::noting_font_units(|| parsed.take_attachment(name, &value));
+            if by_element {
+                self.deferred.push((name.to_owned(), value));
+            } else if valid {
+                *self = parsed;
+            } else {
                 crate::mapper::once(
                     diagnostics,
                     format!("invalid '{name}: {value}' — the declaration was dropped"),
@@ -1101,6 +1113,7 @@ mod tests {
                     outline: Default::default(),
                     filter_url: false,
                     offset: 0.0,
+                    order: 0,
                     range: None,
                     easing: None,
                     style: Rc::new(zero),
@@ -1111,6 +1124,7 @@ mod tests {
                     outline: Default::default(),
                     filter_url: false,
                     offset: 0.5,
+                    order: 1,
                     range: None,
                     easing: None,
                     style: Rc::new(mid),
@@ -1121,6 +1135,7 @@ mod tests {
                     outline: Default::default(),
                     filter_url: false,
                     offset: 1.0,
+                    order: 2,
                     range: None,
                     easing: None,
                     style: Rc::new(one),

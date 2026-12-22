@@ -2262,6 +2262,7 @@ impl Engine {
                     outline: extras.outline,
                     filter_url,
                     offset: step.offset,
+                    order: step.order,
                     range: step.range,
                     easing: step.easing,
                     style: Rc::new(style),
@@ -3960,7 +3961,13 @@ impl Engine {
                     &rule.normal_animation_patch
                 };
                 if let Some(patch) = patch {
-                    patch.apply_over_resolved(&mut animation_patch, &vars, env, diagnostics);
+                    patch.apply_over_resolved(
+                        &mut animation_patch,
+                        &vars,
+                        env,
+                        font_size,
+                        diagnostics,
+                    );
                 }
             }
             if let Some(inline) = inline {
@@ -3984,6 +3991,7 @@ impl Engine {
                                 &mut animation_patch,
                                 &vars,
                                 env,
+                                font_size,
                                 diagnostics,
                             );
                         }
@@ -4001,12 +4009,19 @@ impl Engine {
                                 &mut animation_patch,
                                 &vars,
                                 env,
+                                font_size,
                                 diagnostics,
                             );
                         }
                     }
                     if let Some(patch) = &inline.animation_patch {
-                        patch.apply_over_resolved(&mut animation_patch, &vars, env, diagnostics);
+                        patch.apply_over_resolved(
+                            &mut animation_patch,
+                            &vars,
+                            env,
+                            font_size,
+                            diagnostics,
+                        );
                     }
                 }
             }
@@ -4581,6 +4596,7 @@ impl Engine {
                     }
                 };
                 steps.push(keyframes::Keyframe {
+                    order: steps.len(),
                     outline,
                     filter_url,
                     offset: offset.clamp(0.0, 1.0),
@@ -10464,6 +10480,21 @@ mod tests {
         let cs=animated(".box{background:red;background-image:linear-gradient(in srgb,red,blue);background:initial}");
         assert!(cs.base.background.is_none());
         assert!(cs.extras.resolve_background_layers().is_empty());
+    }
+
+    #[test]
+    fn em_in_a_range_is_the_font_size_of_the_element() {
+        let animations = |css: &str| {
+            Engine::compile(&format!(
+                ".box {{ font-size: 20px; animation: fade; {css} }}"
+            ))
+            .compute(box_node(), None, &Env::default())
+            .animations
+        };
+        assert_eq!(
+            animations("animation-timeline: view(1em); animation-range: 2em 50%"),
+            animations("animation-timeline: view(20px); animation-range: 40px 50%"),
+        );
     }
 
     #[test]

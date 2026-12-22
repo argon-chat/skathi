@@ -533,6 +533,7 @@ pub fn script_keyframes(
             outline: extras.outline,
             filter_url: extras.filter_url().is_some(),
             offset: frame.offset,
+            order: steps.len(),
             range: None,
             easing: frame.easing,
             style: Rc::new(style),

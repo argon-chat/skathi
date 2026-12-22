@@ -3861,6 +3861,7 @@ impl Animator {
                         }
                         _ => {}
                     }
+                    let through = run.scroll.as_ref().map(|s| s.through(&run.spec));
                     run.spec = spec;
                     let known = match &run.scroll {
                         Some(scroll) => scroll.is_for(&frames),
@@ -3869,7 +3870,7 @@ impl Animator {
                     if !known {
                         run.properties = AnimRun::properties(&frames);
                     }
-                    Self::attach_run(&mut run, &frames, now);
+                    Self::attach_run(&mut run, &frames, through, now);
                     if !known && run.scroll.is_none() {
                         run.frames = frames;
                     }

@@ -29,10 +29,11 @@ await app.eval(`Object.assign(globalThis, {
     const port = $('#port'), seen = new Set(); let off = 0, still = 0, last = -1;
     for (let n = 0; n < 600 && still < 12; n++) {
       await frame();
-      const at = port.scrollTop;
+      const at = port.scrollTop, x = shift('#bar');
       still = at === last ? still + 1 : 0;
       // An input that came in since the last draw has moved the position and is not drawn yet.
-      if (still > 0 || start === 'glide') off = Math.max(off, Math.abs(shift('#bar') - 200 * at / 1700));
+      const drawn = start === 'glide' || last < 0 ? [at] : [at, last];
+      off = Math.max(off, Math.min(...drawn.map((top) => Math.abs(x - 200 * top / 1700))));
       seen.add(last = at);
     }
     return { off, at: last, seen: seen.size };
