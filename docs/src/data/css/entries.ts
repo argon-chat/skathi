@@ -2295,23 +2295,50 @@ const transitions = section("Transitions and animations", [
     values: [v("negative values", OK, "The animation starts part-way through.", "0.3.0")],
     related: ["animation", "transition-delay"],
   }),
-  prop("animation-timeline", NO, "Drives an animation from a scroll or view timeline instead of time.", {
-    limitations: ["Animations run on the document timeline."],
-    aliases: [
-      "scroll-driven animations",
-      "scroll timeline",
-      "view timeline",
-      "scroll()",
-      "view()",
-      "scroll-timeline",
-      "view-timeline",
+  nativeProp("animation-timeline", "Drives an animation from a scroll or view timeline instead of time.", {
+    since: "Unreleased",
+    values: [
+      v("auto, none", OK),
+      v("scroll()", OK, "A scroll container's position: `root`, `nearest` or `self`, and an axis."),
+      v("view()", OK, "The element's way through its scroll container: an axis, and one or two insets."),
+      v("--name", OK, "A timeline another element names with `scroll-timeline` or `view-timeline`."),
     ],
-    related: ["animation-range"],
+    notes: [
+      "Each frame draws the values of the scroll position it draws, for the wheel, a touchpad, the scrollbar, the keyboard and scripts.",
+      "Animating `transform` or `opacity` this way costs no style or layout work, and a page at rest draws no frames.",
+      "The `animation` shorthand resets it to `auto`, so declare it after the shorthand.",
+    ],
+    limitations: ["A box with `overflow: hidden` does not scroll, so its timeline is inactive."],
+    aliases: ["scroll-driven animations", "scroll timeline", "view timeline", "scroll()", "view()"],
+    related: ["animation-range", "scroll-timeline", "view-timeline", "timeline-scope", "at-keyframes"],
   }),
-  sh("animation-range", NO, "Sets where on its timeline a scroll-driven animation starts and ends.", {
-    limitations: ["Animations run on the document timeline."],
+  nativeSh("animation-range", "Sets where on its timeline a scroll-driven animation starts and ends.", {
+    since: "Unreleased",
+    values: [
+      v("normal", OK),
+      v("lengths and percentages", OK, "Measured from the start of the timeline."),
+      v("cover, contain, entry, exit, entry-crossing, exit-crossing, scroll", OK, "A part of a view timeline."),
+    ],
+    notes: ["`@keyframes` selectors take the same names, as in `entry 0%`."],
     aliases: ["animation-range-start", "animation-range-end"],
-    related: ["animation-timeline"],
+    related: ["animation-timeline", "at-keyframes"],
+  }),
+  nativeSh("scroll-timeline", "Names a scroll container's position as a timeline for animations.", {
+    since: "Unreleased",
+    notes: ["Takes a `--name` and an axis: `block` (the default), `inline`, `x` or `y`."],
+    aliases: ["scroll-timeline-name", "scroll-timeline-axis"],
+    related: ["animation-timeline", "view-timeline", "timeline-scope"],
+  }),
+  nativeSh("view-timeline", "Names an element's way through its scroll container as a timeline for animations.", {
+    since: "Unreleased",
+    notes: ["Takes a `--name`, an axis and one or two insets, which `view-timeline-inset` sets on their own."],
+    aliases: ["view-timeline-name", "view-timeline-axis", "view-timeline-inset"],
+    related: ["animation-timeline", "scroll-timeline", "timeline-scope"],
+  }),
+  nativeProp("timeline-scope", "Sets which timeline names of its descendants an element looks up for its subtree.", {
+    since: "Unreleased",
+    values: [v("none, all, --name", OK)],
+    related: ["scroll-timeline", "view-timeline", "animation-timeline"],
   }),
   prop(
     "animation-composition",

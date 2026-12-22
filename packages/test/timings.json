@@ -129,6 +129,7 @@
     "specs/retained.spec.ts": 7043,
     "specs/rv32-template.spec.ts": 11806,
     "specs/scroll-snap.spec.ts": 19758,
+    "specs/scroll-timeline.spec.ts": 15000,
     "specs/scroll.spec.ts": 18508,
     "specs/scrollbar.spec.ts": 3927,
     "specs/select.spec.ts": 1818,

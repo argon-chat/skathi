@@ -1,5 +1,8 @@
 <template>
   <main class="group flex flex-col gap-4 bg-white p-4 text-slate-900 sm:p-6 dark:bg-slate-900 dark:text-white">
+    <div
+      class="h-1 w-full origin-left bg-brand animate-[trail-progress_linear_both] [animation-timeline:scroll(root)] [animation-range:0_50%]"
+    ></div>
     <h1 class="text-3xl font-bold group-hover:opacity-80 group-focus:opacity-90">Trail conditions</h1>
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
       <div class="peer bg-brand p-4 text-white">Ridge trail · Open</div>

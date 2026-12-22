@@ -1,9 +1,23 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ARTIFACTS_DIR, launch } from "../src/index";
 import { controls } from "./_native-inspector";
+
+/** Sends the first half of a body, and at `release()` the rest or the end of the connection. */
+let release = () => {};
+const half = JSON.stringify({ items: "x".repeat(2000) });
+const halves = createServer((socket) => {
+  socket.on("error", () => {});
+  socket.on("data", (data) => {
+    const part = `${half.length.toString(16)}\r\n${half}\r\n`;
+    socket.write(`HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n${part}`);
+    release = () => (data.includes("/cut") ? socket.end() : socket.write(`${part}0\r\n\r\n`));
+  });
+});
+await new Promise<void>((ready) => halves.listen(0, "127.0.0.1", ready));
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -31,6 +45,7 @@ const tool = (request: Record<string, unknown>) => ui.action("tool", { request }
 
 afterAll(async () => {
   server.stop(true);
+  halves.close();
   await inspector.close();
   await target.close();
   rmSync(dir, { recursive: true, force: true });
@@ -112,6 +127,92 @@ test("an isolate in a process of its own keeps the real network", async () => {
   await tool({ cmd: "net_conditions", preset: "none" });
   await ui.wait((s) => s.traffic.conditions?.preset === "none");
 }, 90000);
+
+interface Row {
+  seq: number;
+  url: string;
+  source: string;
+  ms: number;
+  received?: number;
+  error?: string;
+}
+interface Detail {
+  response: { body: { data: string; seen: number; total?: number; truncated: boolean; note?: string } };
+  timing: { headersMs: number; bodyMs?: number; failedMs?: number };
+}
+
+test("a response shows how far it has come, then its size, time and preview", async () => {
+  const isolates = "__sk_std.isolator.isolator";
+  const url = `http://127.0.0.1:${(halves.address() as AddressInfo).port}`;
+  let since = 0;
+  const process = await target.eval(`${isolates}.supports("process").available`);
+  const row = async (path: string, source: string, done: (row: Row) => boolean) => {
+    for (const end = Date.now() + 10_000; Date.now() < end; await Bun.sleep(20)) {
+      const { entries }: { entries: Row[] } = await target.send("net", { since });
+      const found = entries.findLast((e) => e.url === url + path && e.source.startsWith(source));
+      if (found && done(found)) return found;
+    }
+    throw new Error(`the row of ${path} did not change`);
+  };
+  const load = (path: string) => `fetch("${url}${path}").then((r) => r.text()).then((t) => t.length)`;
+  const inside = (level: string, path: string) => `(async () => {
+    const isolate = await ${isolates}.create({ level: "${level}", net: { fetch: ["${url}/*"] } });
+    try { return await isolate.evaluate(${JSON.stringify(load(path))}); } finally { await isolate.terminate(); }
+  })()`;
+  const places: [string, (path: string) => string][] = [
+    ["main", load],
+    ["isolate", (path) => inside("vm", path)],
+    ["isolate", (path) => inside("realm", path)],
+  ];
+  if (process) places.push(["isolate", (path) => inside("process", path)]);
+  for (const [source, from] of places) {
+    const length = settle(from("/halves"), 20_000);
+    const loading = await row("/halves", source, (r) => r.received === half.length);
+    const partly: Detail = await target.send("net_detail", { seq: loading.seq });
+    expect(partly.response.body).toMatchObject({ data: half, seen: half.length, truncated: true });
+    expect(partly.timing.bodyMs).toBeUndefined();
+    await Bun.sleep(150);
+    release();
+    expect(await length).toBe(String(half.length * 2));
+    const loaded = await row("/halves", source, (r) => r.seq === loading.seq && r.received === half.length * 2);
+    const { response, timing }: Detail = await target.send("net_detail", { seq: loading.seq });
+    expect(response.body).toMatchObject({ data: half + half, total: half.length * 2, truncated: false });
+    expect(timing.bodyMs! - timing.headersMs).toBeGreaterThan(100);
+    expect(loaded.ms).toBe(timing.bodyMs!);
+
+    const cut = settle(from("/cut"), 20_000);
+    await row("/cut", source, (r) => r.received === half.length);
+    release();
+    expect(await cut).toBe("failed");
+    const failed = await row("/cut", source, (r) => r.error !== undefined);
+    const broken: Detail = await target.send("net_detail", { seq: failed.seq });
+    expect(broken.response.body).toMatchObject({ data: half, truncated: true });
+    expect(broken.timing.failedMs).toBe(failed.ms);
+    since = failed.seq + 1;
+  }
+
+  await tool({ cmd: "net_conditions", download: 100 });
+  await ui.wait((s) => s.traffic.conditions?.preset === "custom");
+  const slow = settle(load("/halves"), 20_000);
+  await row("/halves", "main", (r) => r.received === half.length);
+  release();
+  expect(await slow).toBe(String(half.length * 2));
+  const { seq, ms } = await row("/halves", "main", (r) => r.received === half.length * 2);
+  expect(ms).toBeGreaterThan(150);
+  await ui.wait((s) => s.network.includes(seq));
+  await tool({ cmd: "net_conditions", preset: "none" });
+  await ui.wait((s) => s.traffic.conditions?.preset === "none");
+
+  const path = join(dir, "sizes.har");
+  await ui.action("har", { op: "export", path, sensitive: true });
+  await ui.wait((s) => s.traffic.notice?.includes("sizes.har") === true);
+  const { log } = JSON.parse(readFileSync(path, "utf8")) as {
+    log: { entries: { time: number; timings: { receive: number }; response: { content: { size: number } } }[] };
+  };
+  const entry = log.entries.findLast((e) => e.response.content.size === half.length * 2)!;
+  expect(entry.time).toBe(ms);
+  expect(entry.timings.receive).toBeGreaterThan(0);
+}, 120_000);
 
 test("the messages of a socket are listed as they come", async () => {
   await target.eval(`

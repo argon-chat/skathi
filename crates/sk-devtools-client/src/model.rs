@@ -161,12 +161,13 @@ impl Model {
                         self.requests.push_back(entry);
                         continue;
                     };
-                    if !self
+                    let known = self
                         .requests
                         .iter()
-                        .any(|e| matches!(e,Entry::Row(previous) if previous.seq==row.seq))
-                    {
-                        self.requests.push_back(entry);
+                        .rposition(|e| matches!(e,Entry::Row(previous) if previous.seq==row.seq));
+                    match known {
+                        Some(i) => self.requests[i] = entry,
+                        None => self.requests.push_back(entry),
                     }
                 }
                 self.requests

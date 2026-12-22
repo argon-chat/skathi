@@ -29,6 +29,8 @@ struct Recording {
     scale: f32,
     viewport: gpui::Size<Pixels>,
     moving: HashSet<u32>,
+    /// Nodes a scroll may move by animating them.
+    driven: HashSet<u32>,
     scrollers: IdMap<(gpui::Point<Pixels>, Vec<u32>)>,
     scroll_children: HashSet<u32>,
     leaves: IdMap<Leaf>,
@@ -109,7 +111,8 @@ pub(crate) fn begin(window: &Window, now: Instant) {
         frame.viewport = window.viewport_size();
         frame.now = Some(now);
         tree::moving_nodes(now, &mut frame.moving);
-        CAPTURE.set(!frame.moving.is_empty());
+        tree::scroll_nodes(&mut frame.driven);
+        CAPTURE.set(!frame.moving.is_empty() || !frame.driven.is_empty());
     }
     FRAME.replace(frame);
 }
@@ -161,7 +164,7 @@ pub(crate) fn capture(id: u32, bounds: Bounds<Pixels>, start: usize, window: &Wi
         return;
     }
     FRAME.with_borrow_mut(|f| {
-        if f.moving.contains(&id) {
+        if f.moving.contains(&id) || f.driven.contains(&id) {
             let Some(now) = f.now else { return };
             if tree::read_tree(|t| overlay(t, id, now)).is_none() {
                 return;
@@ -192,6 +195,38 @@ pub(crate) fn scroll_only(value: bool) {
     SCROLL_ONLY.set(value);
 }
 
+fn animated(
+    frame: &Recording,
+    id: u32,
+    offset: gpui::Point<Pixels>,
+    now: Instant,
+) -> Option<VnPaintPatch> {
+    let leaf = frame.leaves.get(&id)?;
+    let style = tree::read_tree(|t| overlay(t, id, now))?;
+    let mut bounds = leaf.bounds;
+    bounds.origin += offset;
+    let transform = leaf
+        .parent
+        .compose(style.transform_matrix(bounds, frame.scale));
+    let opacity = match style.opacity {
+        Some(alpha) => {
+            let base = match &style.background {
+                Some(fill) => fill.color()?.as_solid()?.a,
+                None => 1.,
+            };
+            Some(base * (leaf.alpha * alpha))
+        }
+        None => None,
+    };
+    Some(VnPaintPatch {
+        tag: id,
+        operation: leaf.operation,
+        transform,
+        opacity,
+        offset,
+    })
+}
+
 fn patches(frame: &Recording, window: &Window, scroll: &[u32]) -> Option<Vec<VnPaintPatch>> {
     if frame.window != windows::key(window)
         || frame.revision != crate::tree_revision()
@@ -210,30 +245,8 @@ fn patches(frame: &Recording, window: &Window, scroll: &[u32]) -> Option<Vec<VnP
     if moving != frame.moving || (!scroll.is_empty() && !moving.is_empty()) {
         return None;
     }
+    moving.extend(crate::timeline::take_moved());
     let mut patches = Vec::new();
-    for id in moving {
-        let leaf = frame.leaves.get(&id)?;
-        let style = tree::read_tree(|t| overlay(t, id, now))?;
-        let transform = leaf
-            .parent
-            .compose(style.transform_matrix(leaf.bounds, frame.scale));
-        let opacity = if let Some(alpha) = style.opacity {
-            let base = match &style.background {
-                Some(fill) => fill.color()?.as_solid()?.a,
-                None => 1.,
-            };
-            Some(base * (leaf.alpha * alpha))
-        } else {
-            None
-        };
-        patches.push(VnPaintPatch {
-            tag: id,
-            operation: leaf.operation,
-            transform,
-            opacity,
-            offset: Default::default(),
-        });
-    }
     for id in scroll {
         let (old, children) = frame.scrollers.get(id)?;
         let offset = crate::render::scroll_handle_of(*id)?.offset() - *old;
@@ -242,14 +255,22 @@ fn patches(frame: &Recording, window: &Window, scroll: &[u32]) -> Option<Vec<VnP
             if !leaf.parent.is_unit() {
                 return None;
             }
-            patches.push(VnPaintPatch {
-                tag: *child,
-                operation: leaf.operation,
-                transform: leaf.parent,
-                opacity: None,
-                offset,
+            moving.remove(child);
+            patches.push(if frame.driven.contains(child) {
+                animated(frame, *child, offset, now)?
+            } else {
+                VnPaintPatch {
+                    tag: *child,
+                    operation: leaf.operation,
+                    transform: leaf.parent,
+                    opacity: None,
+                    offset,
+                }
             });
         }
+    }
+    for id in moving {
+        patches.push(animated(frame, id, Default::default(), now)?);
     }
     Some(patches)
 }

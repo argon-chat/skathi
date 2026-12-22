@@ -109,6 +109,9 @@ pub(crate) fn presented() {
 pub(crate) fn after_presented() {
     if PRESENTED.take() {
         SHOWING.set(SHOWING.get() + 1);
+        crate::timeline::forget_reflowed();
+    } else if !USED.get() {
+        crate::timeline::forget_reflowed();
     }
 }
 
@@ -134,6 +137,7 @@ pub(crate) fn begin_frame(window: &Window, now: Instant) {
     OUTDATED.set(false);
     let mut reflowing = HashSet::new();
     tree::moving_nodes(now, &mut reflowing);
+    crate::timeline::reflowed(&mut reflowing);
     tree::read_tree(|t| {
         reflowing.retain(|&id| {
             t.node(id)

@@ -369,6 +369,13 @@ pub(crate) fn note_built(id: u32, handle: &ScrollHandle) {
     });
 }
 
+/// How far `id` was scrolled in the frame its rectangles come from.
+pub(crate) fn drawn_at(id: u32, horizontal: bool) -> f32 {
+    AT_BUILD
+        .with(|m| m.borrow().get(&id).copied())
+        .map_or(0.0, |at| if horizontal { at.0 } else { at.1 })
+}
+
 pub(crate) fn unpainted_shift(id: u32) -> (f32, f32) {
     shift_with(id, &[])
 }

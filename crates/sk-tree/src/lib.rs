@@ -76,6 +76,8 @@ pub mod surface;
 mod svg;
 mod text_box;
 mod text_control;
+mod timeline;
+mod timeline_js;
 mod toggle;
 mod touch;
 mod touch_gesture;
@@ -650,6 +652,7 @@ pub fn install(rt: &JsRuntime) {
     selection::install(rt);
     pointer::install(rt);
     native_dom::install(rt);
+    timeline_js::install(rt);
     geometry_js::install(rt);
     details::install(rt);
     toggle::install(rt);
@@ -950,6 +953,10 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     haptics::tick(window, cx);
     let gliding = scroll::tick(window, cx) | snapped;
     let scrolled = scroll::dispatch_pending(window, cx) | gliding;
+    let driven = timeline::sample();
+    if driven {
+        render::dispatch_anim_events(window, cx);
+    }
     let fonts_moved = fonts::tick(window, cx);
     let resampled = resample::tick(window, cx);
     let restored = img::residency_tick(window, cx);
@@ -968,7 +975,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
         | resampled
         | restored
         | selecting;
-    let draw = other | scrolled;
+    let draw = other | scrolled | driven;
     let shown = live::take();
     replay::scroll_only(scrolled && !other && shown != live::Shown::Draw);
     match shown {

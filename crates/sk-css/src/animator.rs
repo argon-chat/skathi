@@ -3,7 +3,7 @@
 //! retargets from the value it is showing, not from the old computed value.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -1532,18 +1532,25 @@ pub struct Animator {
     keywords: HashSet<u32>,
     /// The densest screen the document is on, `None` for 1.
     device_scale: Option<f32>,
+    /// Nodes with an animation on a scroll or view timeline.
+    scroll_nodes: BTreeSet<u32>,
+    script_moves: Vec<(u32, bool)>,
+    scroll_rev: u64,
 }
 
 mod box_motion;
 mod custom;
 mod parts;
 mod script;
+mod script_scroll;
+mod scroll;
 mod spring;
 #[cfg(test)]
 mod spring_tests;
 pub use script::{
     script_keyframes, ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
 };
+pub use scroll::{Attachment, Moved, ScrollKey};
 
 impl Animator {
     pub fn new() -> Animator {
@@ -1570,6 +1577,7 @@ impl Animator {
                 for run in runs {
                     self.cancel_event(node, &run, now);
                 }
+                self.note_scroll_runs(node);
             }
         }
         self.reduce_motion = reduce_motion;
@@ -2062,12 +2070,19 @@ impl Animator {
         self.nodes.retain(|&id, _| alive(id));
         self.variables.retain(|&id, _| alive(id));
         self.anims.retain(|&id, _| alive(id));
+        let scrolled = self.scroll_nodes.len();
+        self.scroll_nodes.retain(|&id| alive(id));
+        self.scroll_rev += u64::from(self.scroll_nodes.len() != scrolled);
         self.registered_samples.get_mut().retain(|&id, _| alive(id));
         self.inherited_sources.retain(|&id| alive(id));
         self.states.retain(|&id, _| alive(id));
         self.events.retain(|e| alive(e.node));
         // A script animation outlives its target in a browser (its clock and its promises are the
         // script's), and that half lives in JS; only the painting half goes with the node.
+        for (_, list) in self.scripts.iter().filter(|(node, _)| !alive(**node)) {
+            let driven = list.iter().filter(|a| a.scroll.is_some());
+            self.script_moves.extend(driven.map(|a| (a.id, true)));
+        }
         self.scripts.retain(|&id, _| alive(id));
         self.script_nodes.retain(|_, node| alive(*node));
         self.keywords.retain(|&id| alive(id));
@@ -2124,6 +2139,12 @@ impl Animator {
         self.states.clear();
         self.variables.clear();
         self.anims.clear();
+        let scripts = &self.scripts;
+        self.scroll_nodes.retain(|node| {
+            let list = scripts.get(node).into_iter().flatten();
+            list.into_iter().any(|a| a.scroll.is_some())
+        });
+        self.scroll_rev += 1;
         self.events.clear();
     }
 
@@ -3787,6 +3808,8 @@ struct AnimRun {
     ended: bool,
     paused_for: Duration,
     paused_at: Option<Instant>,
+    /// On a scroll or view timeline: what replaces the clock.
+    scroll: Option<Box<scroll::Scrolled>>,
 }
 
 impl AnimRun {
@@ -3815,7 +3838,17 @@ impl AnimRun {
         self.spec.phase(self.elapsed(now))
     }
 
+    /// Whether the clock still moves it.
+    fn moving(&self, now: Instant) -> bool {
+        self.scroll.is_none()
+            && self.paused_at.is_none()
+            && !matches!(self.phase(now), Phase::Finished { .. })
+    }
+
     fn paint_progress(&self, now: Instant) -> Option<f32> {
+        if let Some(scroll) = &self.scroll {
+            return scroll.progress();
+        }
         match self.phase(now) {
             Phase::Running { progress, .. } => Some(progress),
             Phase::Delayed if matches!(self.spec.fill, FillMode::Backwards | FillMode::Both) => {
@@ -3831,6 +3864,9 @@ impl AnimRun {
     }
 
     fn elapsed_seconds(&self, now: Instant) -> f32 {
+        if self.scroll.is_some() {
+            return 0.0;
+        }
         self.spec.active_time(self.elapsed(now)).as_secs_f32()
     }
 }
@@ -3879,6 +3915,7 @@ impl Animator {
                 for run in runs {
                     self.cancel_event(node, &run, now);
                 }
+                self.note_scroll_runs(node);
             }
             return;
         }
@@ -3909,16 +3946,28 @@ impl Animator {
                         }
                         _ => {}
                     }
+                    let through = run.scroll.as_ref().map(|s| s.through(&run.spec));
                     run.spec = spec;
-                    if !Rc::ptr_eq(&run.frames, &frames) {
+                    let known = match &run.scroll {
+                        Some(scroll) => scroll.is_for(&frames),
+                        None => Rc::ptr_eq(&run.frames, &frames),
+                    };
+                    if !known {
                         run.properties = AnimRun::properties(&frames);
+                    }
+                    Self::attach_run(&mut run, &frames, through, now);
+                    if !known && run.scroll.is_none() {
                         run.frames = frames;
                     }
                     run.custom_context = new.custom_animation.clone();
+                    run.follow(node, &mut self.events);
                     runs.push(run);
                 }
                 None => {
                     runs.push(AnimRun {
+                        scroll: spec
+                            .scroll_driven()
+                            .then(|| Box::new(scroll::Scrolled::new(frames.clone()))),
                         paused_at: (spec.play_state == PlayState::Paused).then_some(now),
                         spec,
                         properties: AnimRun::properties(&frames),
@@ -3949,6 +3998,7 @@ impl Animator {
             }
             self.anims.insert(node, runs);
         }
+        self.note_scroll_runs(node);
     }
 
     pub fn cancel_animations(&mut self, node: u32, now: Instant) {
@@ -3957,6 +4007,7 @@ impl Animator {
             for run in runs {
                 self.cancel_event(node, &run, now);
             }
+            self.note_scroll_runs(node);
         }
     }
 
@@ -3964,11 +4015,13 @@ impl Animator {
         self.anims.contains_key(&node)
     }
 
-    /// No CSS animation of `node` is still to finish; a paused one is not finished.
+    /// No CSS animation of `node` is still to finish; a paused one is not finished, and one a
+    /// scroll drives is not waited for.
     pub fn animations_finished(&self, node: u32, now: Instant) -> bool {
         self.anims.get(&node).is_none_or(|runs| {
             runs.iter().all(|run| {
-                run.paused_at.is_none() && matches!(run.phase(now), Phase::Finished { .. })
+                run.scroll.is_some()
+                    || run.paused_at.is_none() && matches!(run.phase(now), Phase::Finished { .. })
             })
         })
     }
@@ -3976,7 +4029,7 @@ impl Animator {
     fn cancel_event(&mut self, node: u32, run: &AnimRun, now: Instant) {
         // A run that already reported `animationend` finished; it was not cancelled, and the DOM
         // fires only one of the two.
-        if run.ended {
+        if run.ended || run.scroll.as_ref().is_some_and(|s| s.idle()) {
             return;
         }
         self.events.push(AnimEvent {
@@ -3990,7 +4043,7 @@ impl Animator {
     pub fn tick(&mut self, now: Instant) {
         let mut events = Vec::new();
         for (&node, runs) in self.anims.iter_mut() {
-            for run in runs.iter_mut() {
+            for run in runs.iter_mut().filter(|run| run.scroll.is_none()) {
                 if run.pending {
                     run.pending = false;
                     run.start = now;
@@ -4039,12 +4092,7 @@ impl Animator {
         let runs = self
             .anims
             .iter()
-            .filter(move |(_, runs)| {
-                runs.iter().any(|run| match run.phase(now) {
-                    Phase::Finished { .. } => false,
-                    Phase::Delayed | Phase::Running { .. } => run.paused_at.is_none(),
-                })
-            })
+            .filter(move |(_, runs)| runs.iter().any(|run| run.moving(now)))
             .map(|(&node, _)| node);
         let timeline = self.timeline_ms(now);
         let scripts = self
@@ -4061,14 +4109,7 @@ impl Animator {
     }
 
     pub fn any_animation(&self, now: Instant) -> bool {
-        let css = self
-            .anims
-            .values()
-            .flatten()
-            .any(|run| match run.phase(now) {
-                Phase::Finished { .. } => false,
-                Phase::Delayed | Phase::Running { .. } => run.paused_at.is_none(),
-            });
+        let css = self.anims.values().flatten().any(|run| run.moving(now));
         css || {
             let timeline = self.timeline_ms(now);
             self.scripts.values().flatten().any(|a| a.running(timeline))
@@ -4205,20 +4246,8 @@ impl Animator {
             .registered_overlay(node, now)
             .map(|sample| sample.0.clone());
         for run in runs {
-            let progress = match run.phase(now) {
-                Phase::Running { progress, .. } => progress,
-                Phase::Delayed => {
-                    if !matches!(run.spec.fill, FillMode::Backwards | FillMode::Both) {
-                        continue;
-                    }
-                    run.spec.phase(run.spec.delay.wait()).progress_or(0.0)
-                }
-                Phase::Finished { progress } => {
-                    if !matches!(run.spec.fill, FillMode::Forwards | FillMode::Both) {
-                        continue;
-                    }
-                    progress
-                }
+            let Some(progress) = run.paint_progress(now) else {
+                continue;
             };
             let r = out.get_or_insert_with(StyleRefinement::default);
             let keywords = self.keywords.contains(&node);

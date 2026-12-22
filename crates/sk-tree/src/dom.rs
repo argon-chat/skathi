@@ -267,6 +267,16 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "animation-duration",
     "animation-delay",
     "animation-fill-mode",
+    "animation-timeline",
+    "animation-range",
+    "animation-range-start",
+    "animation-range-end",
+    "scroll-timeline-name",
+    "scroll-timeline-axis",
+    "view-timeline-name",
+    "view-timeline-axis",
+    "view-timeline-inset",
+    "timeline-scope",
     "transition-property",
     "transition-behavior",
     "transition-duration",
@@ -1113,6 +1123,34 @@ fn computed_with(
         "animation-name" if cs.animations.is_empty() => "none".into(),
         "animation-duration" | "animation-delay" if cs.animations.is_empty() => "0s".into(),
         "animation-fill-mode" if cs.animations.is_empty() => "none".into(),
+        "animation-timeline" if cs.animations.is_empty() => "auto".into(),
+        "animation-range" | "animation-range-start" | "animation-range-end"
+            if cs.animations.is_empty() =>
+        {
+            "normal".into()
+        }
+        "animation-timeline" => animations(&|s| s.timeline.to_css()),
+        "animation-range" => animations(&|s| sk_css::timeline::range_css(&s.range)),
+        "animation-range-start" => {
+            animations(&|s| sk_css::timeline::range_edge_css(&s.range[0], 0.0))
+        }
+        "animation-range-end" => {
+            animations(&|s| sk_css::timeline::range_edge_css(&s.range[1], 1.0))
+        }
+        "scroll-timeline-name"
+        | "scroll-timeline-axis"
+        | "view-timeline-name"
+        | "view-timeline-axis"
+        | "view-timeline-inset"
+        | "timeline-scope" => {
+            let none = Default::default();
+            return cs
+                .extras
+                .timelines
+                .as_deref()
+                .unwrap_or(&none)
+                .computed(name);
+        }
         "animation-name" => animations(&|s| {
             if s.name.is_empty() {
                 "none".into()
@@ -1120,7 +1158,13 @@ fn computed_with(
                 s.name.to_string()
             }
         }),
-        "animation-duration" => animations(&|s| secs(s.duration)),
+        "animation-duration" => animations(&|s| {
+            if s.scroll_driven() && s.duration.is_zero() {
+                "auto".into()
+            } else {
+                secs(s.duration)
+            }
+        }),
         "animation-delay" => animations(&|s| signed_secs(s.delay)),
         "animation-fill-mode" => animations(&|s| {
             match s.fill {
@@ -1773,6 +1817,40 @@ mod tests {
         assert_eq!(prop(single, "animation-name"), "none");
         assert_eq!(prop(single, "animation-duration"), "0.25s");
         assert_eq!(prop(single, "animation-fill-mode"), "forwards");
+    }
+
+    #[test]
+    fn computed_timelines_read_back_and_have_initial_values() {
+        let (plain, own) = tree::with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let plain = t.create_element(div);
+            t.insert(plain, root, 0);
+            let own = t.create_element(div);
+            t.set_class(own, "own");
+            t.insert(own, root, 1);
+            (plain, own)
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            ".own { animation: a, b 2s; animation-timeline: view(inline), --x; \
+             animation-range: entry exit, 10px; view-timeline: --v x 5px, --w; timeline-scope: --x }",
+        ));
+        tree::restyle_all();
+        for (name, initial, value) in [
+            ("animation-timeline", "auto", "view(inline), --x"),
+            ("animation-range", "normal", "entry exit, 10px"),
+            ("animation-range-start", "normal", "entry, 10px"),
+            ("animation-range-end", "normal", "exit, normal"),
+            ("animation-duration", "0s", "auto, 2s"),
+            ("scroll-timeline-name", "none", "none"),
+            ("view-timeline-name", "none", "--v, --w"),
+            ("view-timeline-axis", "block", "x, block"),
+            ("view-timeline-inset", "auto", "5px, auto"),
+            ("timeline-scope", "none", "--x"),
+        ] {
+            assert_eq!(prop(plain, name), initial, "{name}");
+            assert_eq!(prop(own, name), value, "{name}");
+        }
     }
 
     #[test]

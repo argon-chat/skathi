@@ -60,6 +60,9 @@ impl sk_runtime::redjs::webapi::isolate::ByteBudget for Realm {
     fn held_bytes(&self) -> usize {
         self.budget.held()
     }
+    fn free_bytes(&self) -> usize {
+        self.budget.free()
+    }
     fn reserve(&self, bytes: usize) -> bool {
         if self.budget.reserve(bytes) {
             return true;

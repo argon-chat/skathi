@@ -457,9 +457,10 @@ What it does not:
 
 ## Limits
 
-Every isolate has one **byte budget** of 64 MiB. It covers data in transit, pending operations, defined sources, resolved modules, buffered fetch responses, the Blobs and bodies it holds, WebSocket messages it has not read, Web Storage and image buffers.
+Every isolate has one **byte budget** of 64 MiB. It covers data in transit, pending operations, defined sources, resolved modules, the parts of fetch responses it has not read yet, the Blobs and bodies it holds, WebSocket messages it has not read, Web Storage and image buffers.
 
-- Fetch buffers the entire response before it resolves. Reading `res.body` does not stream from the network. For a large file, request part of it with a `Range` header on a server that supports byte ranges. If a body cannot fit, that fetch rejects with `QuotaExceededError` and the isolate keeps running.
+- `fetch` resolves when the headers arrive, and `res.body` reads from the network as fast as the isolate takes it, with 1 MiB waiting, or up to 4 MiB while the isolate reads quickly. A download of any size fits when you read it in pieces. `text()`, `arrayBuffer()` and the other methods that return the whole body need room for all of it: if it cannot fit, they reject with `QuotaExceededError` and the isolate keeps running.
+- A response that is not read to its end keeps one of the isolate's six connections until it is garbage collected. Call `res.body.cancel()` when you do not need the rest.
 - An image call or a storage write that cannot fit throws `QuotaExceededError`.
 - An optional cache write is skipped.
 - An app message that cannot fit is [rejected before delivery](#messages).

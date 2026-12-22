@@ -730,7 +730,7 @@ export const cli = {
       "location.reload() and a dev host's cold restart: the host puts a `kind: reload` marker row " +
       "(`cause` says which) between " +
       "the runs, and the rows before it are the previous run's. " +
-      "Page with `since`. A row " +
+      "Page with `since`. While a response body arrives, `received` and `ms` are what it has come to so far. A row " +
       "that came off the network carries `proto` (h2 / http/1.1), `conn` (connection id; equal ids " +
       "shared one) and `reused`; `pool` is the transport's connection/request/reuse/retry counters. " +
       "Headers, bodies, cookies and timing are NOT here — pass a row's `seq` to sk_net_detail.",
