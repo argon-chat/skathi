@@ -249,6 +249,8 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "rotate",
     "scale",
     "perspective",
+    "background-image",
+    "mask-image",
     "filter",
     "will-change",
     "contain",
@@ -516,6 +518,8 @@ fn computed_with(
                 | "filter"
                 | "color"
                 | "background-color"
+                | "background-image"
+                | "mask-image"
                 | "box-shadow"
                 | "text-shadow"
                 | "translate"
@@ -572,6 +576,20 @@ fn computed_with(
             .and_then(gpui::Fill::color)
             .and_then(|bg| bg.as_solid())
             .map_or_else(|| "rgba(0, 0, 0, 0)".into(), css_rgb),
+        "background-image" => {
+            let meshes = (overlay.as_ref())
+                .and_then(|style| style.vn_background_meshes.as_ref())
+                .or(cs.base.vn_background_meshes.as_ref());
+            cs.extras
+                .background_image_css(meshes.unwrap_or(&Default::default()))?
+        }
+        "mask-image" => {
+            let meshes = (overlay.as_ref())
+                .and_then(|style| style.vn_mask_meshes.as_ref())
+                .or(cs.base.vn_mask_meshes.as_ref());
+            cs.extras
+                .mask_image_css(meshes.unwrap_or(&Default::default()))?
+        }
         "line-height" => inherited()
             .find_map(|s| s.base.text.line_height)
             .filter(|h| *h != gpui::line_height_normal())

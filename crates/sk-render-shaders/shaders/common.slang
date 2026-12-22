@@ -8,7 +8,7 @@ cbuffer BatchParams : register(b1) {
 };
 #elif defined(SK_METAL)
 #define SK_STRUCTURED_INSTANCES
-#if defined(SK_PATH_TILE) || defined(SK_VN_LAYER)
+#if defined(SK_PATH_TILE) || defined(SK_VN_LAYER) || defined(SK_VN_MESH)
 [[vk::binding(3, 0)]] cbuffer Viewport : register(b3) { int2 viewport_size; };
 #else
 #if !defined(SK_EFFECTS) && !defined(SK_VN_UNDERLAY) && !defined(SK_BLUR_RECT) && !defined(SK_NATIVE_VIEW)
@@ -21,7 +21,6 @@ cbuffer BatchParams : register(b1) {
 #if defined(SK_EFFECTS)
 [[vk::binding(0, 0)]] ConstantBuffer<FrameGlobals> globals;
 #else
-// std140 rounds this 24-byte uniform up to 32 bytes.
 [[vk::binding(0, 0)]] ConstantBuffer<WgpuGlobals, ScalarDataLayout> globals;
 #endif
 #if defined(SK_SURFACE)

@@ -2608,7 +2608,8 @@ fn build_node<V: 'static>(
                 // A `url()` layer anywhere in the stack moves the whole stack into a painter child
                 // (`crate::bgimage`) so gradients and images keep CSS order; gpui keeps only the
                 // colour.
-                let bg_stack = extras.resolve_background_stack();
+                let meshes = d.style().vn_background_meshes.clone().unwrap_or_default();
+                let bg_stack = extras.resolve_background_stack(&meshes);
                 apply_background_layers(d.style(), &extras, bg_stack.is_some());
                 apply_background_clip_text(d.style(), &extras, id as u64);
                 apply_self_blur(d.style(), t, id, node);
@@ -3258,6 +3259,7 @@ fn apply_background_clip_text(style: &mut gpui::StyleRefinement, extras: &sk_css
     style.vn_text_fill = Some(gpui::VnTextFill {
         group_id: id,
         backgrounds,
+        meshes: style.vn_background_meshes.clone().unwrap_or_default(),
     });
     style.background = Some(gpui::Fill::Color(gpui::transparent_black().into()));
     style.background_layers = Some(Vec::new());
@@ -3272,17 +3274,18 @@ fn apply_background_layers(
     extras: &sk_css::Extras,
     painted_by_child: bool,
 ) {
+    let meshes = style.vn_background_meshes.clone().unwrap_or_default();
     if extras.background_clips.is_some() {
-        style.vn_background_clips = Some(extras.resolve_background_clips());
+        style.vn_background_clips = Some(extras.resolve_background_clips(&meshes));
     }
-    if extras.background_images.is_none() {
+    if extras.background_images.is_none() && meshes.is_empty() {
         return;
     }
     if painted_by_child {
         style.background_layers = Some(Vec::new());
         return;
     }
-    let layers = extras.resolve_background_layers();
+    let layers = extras.resolve_background_layers(&meshes);
     if !layers.is_empty() {
         style.background_layers = Some(layers);
     }

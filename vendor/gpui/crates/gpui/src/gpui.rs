@@ -81,6 +81,7 @@ mod view;
 mod vn_clip;
 mod vn_effect_history;
 mod vn_filter;
+mod vn_mesh;
 mod window;
 
 #[cfg_attr(not(feature = "profiler"), allow(dead_code))]
@@ -179,6 +180,7 @@ pub use view::*;
 pub use vn_clip::*;
 pub use vn_effect_history::*;
 pub use vn_filter::*;
+pub use vn_mesh::*;
 pub use window::*;
 
 #[cfg(not(target_family = "wasm"))]

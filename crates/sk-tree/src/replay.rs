@@ -12,7 +12,8 @@ use crate::{
     windows,
 };
 use gpui::{
-    Bounds, Pixels, Refineable, Style, StyleRefinement, TransformationMatrix, VnPaintPatch, Window,
+    Bounds, Pixels, Refineable, Style, StyleRefinement, TransformationMatrix, VnMeshLayers,
+    VnMeshPatch, VnPaintPatch, Window,
 };
 
 struct Leaf {
@@ -32,6 +33,8 @@ struct Recording {
     scrollers: IdMap<(gpui::Point<Pixels>, Vec<u32>)>,
     scroll_children: HashSet<u32>,
     leaves: IdMap<Leaf>,
+    /// The operations that paint the background meshes of an element, bottom first.
+    meshes: IdMap<Vec<usize>>,
     now: Option<Instant>,
 }
 
@@ -81,6 +84,50 @@ fn overlay(t: &Tree, id: u32, now: Instant) -> Option<Style> {
         return None;
     }
     Some(style)
+}
+
+/// The background meshes of an element in which nothing else moves.
+fn mesh_overlay(t: &Tree, id: u32, now: Instant) -> Option<VnMeshLayers> {
+    let cs = t.node(id)?.computed.as_ref()?;
+    if cs.effective_zoom.unwrap_or(1.) != 1.
+        || cs.extras.background_clip_text == Some(true)
+        || tree::animated_extras(id, now).is_some()
+    {
+        return None;
+    }
+    let sample = tree::animation_overlay(id, &cs.base, now)?;
+    let only = StyleRefinement {
+        vn_background_meshes: sample.vn_background_meshes.clone(),
+        ..Default::default()
+    };
+    if sample != only {
+        return None;
+    }
+    let own = |style: &StyleRefinement| style.vn_background_meshes.is_some();
+    if [
+        &cs.hover,
+        &cs.active,
+        &cs.focus,
+        &cs.focus_visible,
+        &cs.focus_within,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|style| own(style))
+        || [&cs.group_hover, &cs.group_active]
+            .into_iter()
+            .flatten()
+            .any(|(_, style)| own(style))
+        || cs
+            .group_focus
+            .as_ref()
+            .is_some_and(|group| group.rungs().any(|(_, _, style)| own(style)))
+    {
+        return None;
+    }
+    sample
+        .vn_background_meshes
+        .filter(|meshes| !meshes.is_empty())
 }
 
 fn paint_only(sample: &StyleRefinement) -> bool {
@@ -157,10 +204,22 @@ pub(crate) fn scroller(t: &Tree, id: u32, node: &tree::Node, handle: &gpui::Scro
 }
 
 pub(crate) fn capture(id: u32, bounds: Bounds<Pixels>, start: usize, window: &Window) {
-    if !CAPTURE.get() || window.vn_paint_position() != start + 1 {
+    if !CAPTURE.get() {
         return;
     }
     FRAME.with_borrow_mut(|f| {
+        if let Some(now) = f.now.filter(|_| f.moving.contains(&id)) {
+            if let Some(meshes) = tree::read_tree(|t| mesh_overlay(t, id, now)) {
+                let operations = window.vn_mesh_operations(id, start);
+                if operations.len() == meshes.len() {
+                    f.meshes.insert(id, operations);
+                }
+                return;
+            }
+        }
+        if window.vn_paint_position() != start + 1 {
+            return;
+        }
         if f.moving.contains(&id) {
             let Some(now) = f.now else { return };
             if tree::read_tree(|t| overlay(t, id, now)).is_none() {
@@ -192,7 +251,11 @@ pub(crate) fn scroll_only(value: bool) {
     SCROLL_ONLY.set(value);
 }
 
-fn patches(frame: &Recording, window: &Window, scroll: &[u32]) -> Option<Vec<VnPaintPatch>> {
+fn patches(
+    frame: &Recording,
+    window: &Window,
+    scroll: &[u32],
+) -> Option<(Vec<VnPaintPatch>, Vec<VnMeshPatch>)> {
     if frame.window != windows::key(window)
         || frame.revision != crate::tree_revision()
         || frame.scale != window.scale_factor()
@@ -210,7 +273,24 @@ fn patches(frame: &Recording, window: &Window, scroll: &[u32]) -> Option<Vec<VnP
         return None;
     }
     let mut patches = Vec::new();
+    let mut meshes = Vec::new();
     for id in moving {
+        if let Some(operations) = frame.meshes.get(&id) {
+            let layers = tree::read_tree(|t| mesh_overlay(t, id, now))?;
+            if layers.len() != operations.len() {
+                return None;
+            }
+            meshes.extend(
+                operations
+                    .iter()
+                    .zip(layers.iter().rev())
+                    .map(|(&operation, layer)| VnMeshPatch {
+                        operation,
+                        mesh: layer.mesh.clone(),
+                    }),
+            );
+            continue;
+        }
         let leaf = frame.leaves.get(&id)?;
         let style = tree::read_tree(|t| overlay(t, id, now))?;
         let transform = leaf
@@ -250,7 +330,7 @@ fn patches(frame: &Recording, window: &Window, scroll: &[u32]) -> Option<Vec<VnP
             });
         }
     }
-    Some(patches)
+    Some((patches, meshes))
 }
 
 pub fn try_replay(window: &mut Window, media_moved: bool) -> bool {
@@ -269,10 +349,10 @@ pub fn try_replay(window: &mut Window, media_moved: bool) -> bool {
         return false;
     }
     FRAME.with_borrow_mut(|frame| {
-        let Some(patches) = patches(frame, window, &scroll) else {
+        let Some((patches, meshes)) = patches(frame, window, &scroll) else {
             return false;
         };
-        if !window.vn_replay_paint(&patches) {
+        if !window.vn_replay_paint(&patches, &meshes) {
             return false;
         }
         for patch in patches {

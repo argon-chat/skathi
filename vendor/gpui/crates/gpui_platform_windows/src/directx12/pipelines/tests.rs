@@ -170,6 +170,7 @@ fn modules() -> impl Iterator<Item = ShaderModule> {
         ShaderModule::BackdropFilter,
         ShaderModule::Underline,
         ShaderModule::PathTile,
+        ShaderModule::VnMesh,
         ShaderModule::MonochromeSprite,
         ShaderModule::SubpixelSprite,
         ShaderModule::PolychromeSprite,
@@ -337,6 +338,13 @@ fn packed_sm51_stages_match_the_renderer_interface() -> Result<()> {
                     Structured(slot::SRV_PATH_CURVES, size_of::<gpui::PathCurve>()),
                     Structured(slot::SRV_PATH_PAINTS, size_of::<gpui::PathPaint>()),
                 ],
+            ),
+            VnMesh => (
+                Some(size_of::<gpui::VnMesh>()),
+                &[Structured(
+                    slot::SRV_PATH_CURVES,
+                    size_of::<gpui::VnMeshPoint>(),
+                )],
             ),
             VnLayer => (
                 Some(size_of::<gpui::VnLayer>()),

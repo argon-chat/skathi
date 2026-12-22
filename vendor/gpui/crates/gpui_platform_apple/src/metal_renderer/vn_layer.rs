@@ -1252,6 +1252,7 @@ mod tests {
         let text_paint = Arc::new(VnTextPaint {
             fill: VnTextFill {
                 group_id: 1,
+                meshes: Default::default(),
                 backgrounds: vec![linear_gradient(
                     90.,
                     linear_color_stop(rgb(0xff0000), 0.),

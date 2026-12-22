@@ -95,6 +95,7 @@ pub enum Case {
     Solid,
     Shadows,
     Underlines,
+    Meshes,
     Monochrome,
     Polychrome,
 }
@@ -105,6 +106,7 @@ impl Case {
             Self::Quads | Self::Corners | Self::Solid => "quad",
             Self::Shadows => "shadow",
             Self::Underlines => "underline",
+            Self::Meshes => "vn_mesh",
             Self::Monochrome => "monochrome_sprite",
             Self::Polychrome => "polychrome_sprite",
         }
@@ -117,6 +119,7 @@ impl Case {
             Self::Solid => "solid",
             Self::Shadows => "shadows",
             Self::Underlines => "underlines",
+            Self::Meshes => "meshes",
             Self::Monochrome => "monochrome",
             Self::Polychrome => "polychrome",
         }
@@ -231,6 +234,7 @@ impl Case {
                 probe(840, 12, [247, 136, 70])?;
                 probe(840, 8, [0; 3])
             }
+            Self::Meshes => mesh::check(label, width, rgba),
             // Sprite 6 samples the 12x12 atlas tile at pixel centres without a transform.
             Self::Monochrome => {
                 probe(197, 8, [66, 100, 152])?;
@@ -319,15 +323,17 @@ pub fn report(label: &str, mut ms: Vec<f64>) {
     );
 }
 
+pub mod mesh;
 pub mod scene;
 
-pub fn cases(atlas: &dyn crate::PlatformAtlas) -> anyhow::Result<[(Case, Scene); 7]> {
+pub fn cases(atlas: &dyn crate::PlatformAtlas) -> anyhow::Result<[(Case, Scene); 8]> {
     Ok([
         (Case::Quads, quads()),
         (Case::Corners, scene::corners()),
         (Case::Solid, scene::solid_quads()),
         (Case::Shadows, scene::shadows()),
         (Case::Underlines, scene::underlines()),
+        (Case::Meshes, mesh::meshes()),
         (Case::Monochrome, scene::monochrome_sprites(atlas)?),
         (Case::Polychrome, scene::polychrome_sprites(atlas)?),
     ])

@@ -90,6 +90,14 @@ impl Method {
         Some(Self { space, hue, tag })
     }
 
+    fn oklab() -> Self {
+        Self {
+            space: ColorSpace::CssOklab,
+            tag: Space::Oklab,
+            hue: 0,
+        }
+    }
+
     pub fn default_for<P>(
         items: &[lightningcss::values::gradient::GradientItem<P>],
     ) -> Option<Self> {
@@ -100,11 +108,7 @@ impl Method {
                 matches!(item, GradientItem::ColorStop(s) if matches!(s.color,
             CssColor::LAB(_) | CssColor::Predefined(_) | CssColor::Float(_)))
             })
-            .then_some(Self {
-                space: ColorSpace::CssOklab,
-                tag: Space::Oklab,
-                hue: 0,
-            })
+            .then(Self::oklab)
     }
 
     pub fn encode(self, c: &CssColor) -> Option<Hsla> {
@@ -121,59 +125,89 @@ impl Method {
                 flags: Default::default(),
             })
         })?;
-        let converted = source.convert(self.tag);
-        let mut v = converted.components;
-        let powerless = match self.tag {
-            Space::Hsl => v[1].abs() <= 0.00001,
-            Space::Hwb => v[1] + v[2] >= 100.,
-            Space::Oklch => v[1].abs() <= 0.000004,
-            Space::Lch => v[1].abs() <= 0.0015,
-            _ => false,
-        };
-        // A middle stop can borrow different values from its left and right neighbours.
-        for (i, x) in v.iter_mut().enumerate() {
-            if converted.flags.missing().contains(i) {
-                *x = -1e20;
-            }
-        }
-        if matches!(self.tag, Space::Hsl | Space::Hwb) {
-            v[..3].rotate_left(1);
-        }
-        if powerless {
-            v[2] = -1e20;
-        } else if matches!(
-            self.tag,
-            Space::Oklch | Space::Lch | Space::Hsl | Space::Hwb
-        ) && v[2] > -1e19
-        {
-            v[2] = v[2].rem_euclid(360.);
-            if v[2] >= 360. {
-                v[2] = 0.;
-            }
-        }
-        Some(Hsla {
-            h: v[0],
-            s: v[1],
-            l: v[2],
-            a: v[3],
-        })
+        let [h, s, l, a] = components(source, self.tag);
+        Some(Hsla { h, s, l, a })
     }
 
     pub fn key(self, c: Hsla) -> Hsla {
-        let mut components = [c.h, c.s, c.l, c.a].map(|v| if v < -1e19 { 0. } else { v });
-        if matches!(self.tag, Space::Hsl | Space::Hwb) {
-            components[..3].rotate_right(1);
-        }
-        let [r, g, b, a] = DynamicColor {
-            cs: self.tag,
-            components,
-            flags: Default::default(),
-        }
-        .convert(Space::Srgb)
-        .components;
+        let [r, g, b, a] = color_of([c.h, c.s, c.l, c.a], self.tag)
+            .convert(Space::Srgb)
+            .components;
         gpui::Rgba { r, g, b, a }.into()
     }
 }
+
+/// `source` in `tag` as the shaders read it: hue last of the three, -1e20 for a missing component.
+fn components(source: DynamicColor, tag: Space) -> [f32; 4] {
+    let converted = source.convert(tag);
+    let mut v = converted.components;
+    let powerless = match tag {
+        Space::Hsl => v[1].abs() <= 0.00001,
+        Space::Hwb => v[1] + v[2] >= 100.,
+        Space::Oklch => v[1].abs() <= 0.000004,
+        Space::Lch => v[1].abs() <= 0.0015,
+        _ => false,
+    };
+    // A middle stop can borrow different values from its left and right neighbours.
+    for (i, x) in v.iter_mut().enumerate() {
+        if converted.flags.missing().contains(i) {
+            *x = -1e20;
+        }
+    }
+    if matches!(tag, Space::Hsl | Space::Hwb) {
+        v[..3].rotate_left(1);
+    }
+    if powerless {
+        v[2] = -1e20;
+    } else if matches!(tag, Space::Oklch | Space::Lch | Space::Hsl | Space::Hwb) && v[2] > -1e19 {
+        v[2] = v[2].rem_euclid(360.);
+        if v[2] >= 360. {
+            v[2] = 0.;
+        }
+    }
+    v
+}
+
+fn color_of(components: [f32; 4], tag: Space) -> DynamicColor {
+    let mut components = components.map(|v| if v < -1e19 { 0. } else { v });
+    if matches!(tag, Space::Hsl | Space::Hwb) {
+        components[..3].rotate_right(1);
+    }
+    DynamicColor {
+        cs: tag,
+        components,
+        flags: Default::default(),
+    }
+}
+
+/// The interpolation methods and `mesh-gradient()`s taken out of a list of images, whose place in
+/// the text left for lightningcss is `none`.
+#[derive(Default)]
+pub(super) struct Layers {
+    pub methods: Vec<Option<Method>>,
+    meshes: Vec<gpui::VnMeshLayer>,
+}
+
+impl Layers {
+    pub fn meshes(&self) -> gpui::VnMeshLayers {
+        self.meshes.clone().into()
+    }
+
+    pub fn has_mesh(&self) -> bool {
+        !self.meshes.is_empty()
+    }
+
+    /// The first colour of the mesh at `index`, as a gradient's first stop stands for it.
+    pub fn mesh_key_color(&self, index: usize) -> Option<Hsla> {
+        let layer = self
+            .meshes
+            .iter()
+            .find(|layer| usize::from(layer.index) == index)?;
+        mesh::key_color(&layer.mesh)
+    }
+}
+
+pub(crate) mod mesh;
 
 // lightningcss parses the geometry and stops once the interpolation method is removed.
 pub(super) fn apply(
@@ -189,10 +223,36 @@ pub(super) fn apply(
     let mut parser = Parser::new(&mut input);
     let mut out = String::new();
     let mut methods = vec![None];
+    let mut meshes = Vec::new();
     let mut start = parser.position();
     while !parser.is_exhausted() {
+        let before = parser.position();
         match parser.next().ok()? {
             Token::Comma => methods.push(None),
+            Token::Function(f) if f.eq_ignore_ascii_case("mesh-gradient") => {
+                let open = parser.position();
+                let block: Result<(), lightningcss_parser::ParseError<'_, ()>> = parser
+                    .parse_nested_block(|p| {
+                        while p.next().is_ok() {}
+                        Ok(())
+                    });
+                block.ok()?;
+                let end = parser.position();
+                let inner = source[open.byte_index()..end.byte_index()].trim_end_matches(')');
+                match mesh::parse(inner) {
+                    Ok(mesh) => meshes.push(gpui::VnMeshLayer {
+                        index: u16::try_from(methods.len() - 1).ok()?,
+                        mesh: std::sync::Arc::new(mesh),
+                    }),
+                    Err(problem) => {
+                        warn_once(diagnostics, &problem);
+                        return Some(());
+                    }
+                }
+                out.push_str(&source[start.byte_index()..before.byte_index()]);
+                out.push_str(" none ");
+                start = end;
+            }
             Token::Function(f) if f.to_ascii_lowercase().ends_with("-gradient") => {
                 let open = parser.position();
                 let result: Result<_, lightningcss_parser::ParseError<'_, ()>> = parser
@@ -236,7 +296,7 @@ pub(super) fn apply(
             _ => {}
         }
     }
-    if methods.iter().all(Option::is_none) {
+    if methods.iter().all(Option::is_none) && meshes.is_empty() {
         return None;
     }
     out.push_str(&source[start.byte_index()..]);
@@ -244,7 +304,7 @@ pub(super) fn apply(
     if matches!(p, Property::Unparsed(_)) {
         return None;
     }
-    apply_with_interpolation(&p, r, x, diagnostics, &methods);
+    apply_with_interpolation(&p, r, x, diagnostics, &Layers { methods, meshes });
     Some(())
 }
 
@@ -291,7 +351,7 @@ fn stops_borrow_missing_components_per_segment() {
             &format!("background:linear-gradient(to right in {space},red,{c},blue)"),
             &mut d,
         );
-        let bg = style.extras.resolve_background_layers();
+        let bg = style.extras.resolve_background_layers(&Default::default());
         assert_eq!(bg.len(), 1, "{c} {d:?}");
         let stop = bg[0].opacity(0.05).live_stops()[1].color;
         assert!(
@@ -324,7 +384,7 @@ fn polar_stops_wrap_before_selecting_the_hue_arc() {
 fn one_modern_stop_changes_the_default_space() {
     let gradient = |value: &str| {
         let style = parse_inline_style(&format!("background-image:{value}"), &mut Vec::new());
-        style.extras.resolve_background_layers()[0]
+        style.extras.resolve_background_layers(&Default::default())[0]
     };
     let default = gradient("linear-gradient(to right,oklch(.64 .25 17),oklch(.51 .26 277))");
     assert_eq!(

@@ -46,6 +46,42 @@ pub(crate) fn layer_element(
     c.into_any_element()
 }
 
+/// Fills the box `painted` with a gradient whose positioning area is `area`.
+pub(crate) fn paint_gradient(
+    layer: &PaintLayer,
+    background: gpui::Background,
+    painted: (Bounds<Pixels>, Corners<Pixels>),
+    area: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let quad = |background| {
+        gpui::quad(
+            painted.0,
+            painted.1,
+            background,
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::default(),
+        )
+    };
+    if let PaintLayer::Mesh(_, mesh) = layer {
+        return window.vn_paint_mesh(quad(background), area, mesh);
+    }
+    if area == painted.0 && !background.is_tiled() {
+        return window.paint_quad(quad(background));
+    }
+    let scale = window.scale_factor();
+    let offset = area.origin - painted.0.origin;
+    window.paint_quad(quad(background.positioned_in(
+        [f32::from(offset.x) * scale, f32::from(offset.y) * scale],
+        [
+            f32::from(area.size.width) * scale,
+            f32::from(area.size.height) * scale,
+        ],
+        scale,
+    )));
+}
+
 fn paint_stack(
     id: u32,
     stack: &[PaintLayer],
@@ -68,29 +104,11 @@ fn paint_stack(
             continue;
         }
         match layer {
-            PaintLayer::Gradient(background) => {
+            PaintLayer::Gradient(background) | PaintLayer::Mesh(background, _) => {
                 let mut mask = gpui::ContentMask::rect(clip);
                 mask.corner_radii = radii;
                 window.with_content_mask(Some(mask), |window| {
-                    window.paint_quad(gpui::quad(
-                        boxes[0].0,
-                        boxes[0].1,
-                        {
-                            let scale = window.scale_factor();
-                            let offset = area.origin - boxes[0].0.origin;
-                            background.positioned_in(
-                                [f32::from(offset.x) * scale, f32::from(offset.y) * scale],
-                                [
-                                    f32::from(area.size.width) * scale,
-                                    f32::from(area.size.height) * scale,
-                                ],
-                                scale,
-                            )
-                        },
-                        gpui::Edges::default(),
-                        gpui::transparent_black(),
-                        gpui::BorderStyle::default(),
-                    ))
+                    paint_gradient(layer, *background, boxes[0], area, window)
                 });
             }
             PaintLayer::Image {
