@@ -16,15 +16,19 @@ The app's window is the app's business: it opens, closes, minimises and pops out
 | `args([...])`     | The app's own arguments, seen as `appLaunch.argv`; none of them is read as a host flag     |
 | `desktop_id(id)`  | Linux: the desktop entry id (`com.example.Notes`), the Wayland app id of the windows       |
 
-| On `Handle`       | Effect                                                                                             |
-| ----------------- | -------------------------------------------------------------------------------------------------- |
-| `show()`          | Show and activate the window, including the first show of one started hidden. `false` once closing |
-| `close()`         | Close the app as `appWindow.close()` does: the windows go at once, the teardown runs behind them   |
-| `is_closed()`     | Whether the app has finished                                                                       |
-| `wait()`          | Block until the app has closed; returns an `Exit`                                                  |
-| `wait_timeout(d)` | `wait`, for at most `d`; `None` if it is still running                                             |
+| On `Handle`             | Effect                                                                                             |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| `show()`                | Show and activate the window, including the first show of one started hidden. `false` once closing |
+| `close()`               | Close the app as `appWindow.close()` does: the windows go at once, the teardown runs behind them   |
+| `is_closed()`           | Whether the app has finished                                                                       |
+| `wait_ready()`          | Block until the app has booted; an `Exit` if it ended first                                        |
+| `wait_ready_timeout(d)` | `wait_ready`, for at most `d`; `WaitError` tells `TimedOut` from `Exited(exit)`                    |
+| `wait()`                | Block until the app has closed; returns an `Exit`                                                  |
+| `wait_timeout(d)`       | `wait`, for at most `d`; `None` if it is still running                                             |
 
 `Exit::clean` is `false` when the teardown ran past its deadline or the Skathi thread panicked, and `Exit::summary` says what closed the app and how long each teardown step took. It is the line to put in your own log.
+
+Use `wait_ready_timeout` when a script that hangs while the app boots must not hang your program too. After `TimedOut` the app is still booting: report it, or wait again.
 
 After the app closes, Skathi's thread sleeps for the rest of the process: it cannot start again. Your program goes on; a launcher that should come back to its UI keeps the process and shows the window again instead of closing it. In the app, that is a close handler that hides instead of closing; see [Closing, hiding and quitting](/guides/closing-and-background/).
 
