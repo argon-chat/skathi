@@ -535,10 +535,12 @@ fn declaration(
         "filter"
             if !targets.svg
                 && !style.is_some_and(opaque_background)
-                && crate::parse_inline_style(&format!("{name}:{value}"), &mut Vec::new())
-                    .extras
-                    .drop_shadow
-                    .is_some() =>
+                && crate::parse_inline(&format!("{name}:{value}"), &mut Vec::new())
+                    .vn_filter
+                    .is_some_and(|list| {
+                        list.iter()
+                            .any(|f| matches!(f, gpui::VnFilterFunction::DropShadow(_)))
+                    }) =>
         {
             emit(
                 out,

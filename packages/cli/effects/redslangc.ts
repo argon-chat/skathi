@@ -5,6 +5,7 @@
 
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { constants, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { cacheRoot } from "../cli/host";
@@ -40,8 +41,16 @@ export interface CompilerOutput {
   json: Record<string, unknown>;
 }
 
-/** Runs `compiler` with `args`, `stdin` on its standard input; exit 1 is a shader that does not compile. */
-export async function runCompiler(compiler: string, args: string[], stdin: string): Promise<CompilerOutput> {
+/**
+ * Runs `compiler` with `args`, `stdin` on its standard input; exit 1 is a shader that does not compile. `idle` runs it
+ * at a low priority.
+ */
+export async function runCompiler(
+  compiler: string,
+  args: string[],
+  stdin: string,
+  idle = false,
+): Promise<CompilerOutput> {
   const child = Bun.spawn([compiler, ...args], {
     stdin: new TextEncoder().encode(stdin),
     // REDSLANG_DXC as this process has it now: Bun passes the environment it started with otherwise.
@@ -50,6 +59,13 @@ export async function runCompiler(compiler: string, args: string[], stdin: strin
     stderr: "pipe",
     windowsHide: true,
   });
+  if (idle) {
+    try {
+      setPriority(child.pid, constants.priority.PRIORITY_LOW);
+    } catch {
+      // It has ended, or the system refuses.
+    }
+  }
   const [stdout, stderr, status] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),

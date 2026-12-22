@@ -9,7 +9,10 @@ const fonts = dom.fonts;
 const events: string[] = [];
 const results: Record<string, unknown> = {};
 const showLate = ref(false);
+const showScript = ref(false);
+const showJoined = ref(false);
 const face = (family: string) => [...fonts].find((f) => f.family === family);
+const widthOf = (id: string) => dom.getElementById(id)!.getBoundingClientRect().width;
 for (const type of ["loading", "loadingdone", "loadingerror"]) {
   fonts.addEventListener(type, (e: Event) =>
     events.push(`${type}:${[...(e as FontFaceSetLoadEvent).fontfaces].map((f) => f.family).join(",")}`),
@@ -17,13 +20,18 @@ for (const type of ["loading", "loadingdone", "loadingerror"]) {
 }
 
 const scenarios: Record<string, () => Promise<unknown>> = {
+  // The text comes with its scenario: a family no face declares within 2 s of its first text is advised as missing.
   async script() {
     const buf = await (await fetch!("/src/fonts/PressStart2P-Regular.ttf")).arrayBuffer();
+    showScript.value = true;
+    await nextTick();
+    const fallback = widthOf("script");
     const face = new FontFace("SK Script", buf);
     const first = face.status;
     await face.loaded;
     fonts.add(face);
     return {
+      fallback,
       first,
       status: face.status,
       has: fonts.has(face),
@@ -49,17 +57,21 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     };
   },
   async joined() {
-    const face = new FontFace("SK Joined", await (await fetch!("/src/fonts/PressStart2P-Regular.ttf")).arrayBuffer());
+    const buf = await (await fetch!("/src/fonts/PressStart2P-Regular.ttf")).arrayBuffer();
+    showJoined.value = true;
+    await nextTick();
+    const fallback = widthOf("joined");
+    const face = new FontFace("SK Joined", buf);
     await face.loaded;
     fonts.add(face);
-    return face.status;
+    return { fallback, status: face.status };
   },
   async late() {
     const late = face("SK Late")!;
     const before = late.status;
     showLate.value = true;
     await nextTick();
-    const fallback = dom.getElementById("late")!.getBoundingClientRect().width;
+    const fallback = widthOf("late");
     await late.loaded;
     return { before, fallback, status: late.status, unused: face("SK Unused")!.status };
   },
@@ -93,7 +105,7 @@ createApp({
       probe("pixel"),
       probe("stack"),
       probe("inline", { fontFamily: "'SK Pixel', serif" }),
-      probe("script", { fontFamily: "'SK Script', serif" }),
+      showScript.value ? probe("script", { fontFamily: "'SK Script', serif" }) : null,
       probe("plain", { fontFamily: "serif" }),
       showLate.value ? probe("late") : null,
       ...["monospace", "sans-serif", "serif", "system-ui"].map((fontFamily) =>
@@ -108,8 +120,12 @@ createApp({
         ]),
       ),
       h("div", { class: "row", style: { overflow: "hidden" } }, [
-        h("div", { id: "joined", class: "probe", style: { fontFamily: "'Nowhere', 'SK Joined', serif" } }, TEXT),
-        h("input", { id: "joined-input", value: TEXT, style: { fontFamily: "'SK Joined', serif" } }),
+        ...(showJoined.value
+          ? [
+              h("div", { id: "joined", class: "probe", style: { fontFamily: "'Nowhere', 'SK Joined', serif" } }, TEXT),
+              h("input", { id: "joined-input", value: TEXT, style: { fontFamily: "'SK Joined', serif" } }),
+            ]
+          : []),
         ...Array.from({ length: 40 }, (_, i) =>
           h("div", { class: "probe", style: { fontFamily: "serif" } }, `row ${i}`),
         ),

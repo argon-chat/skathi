@@ -776,7 +776,7 @@ impl Tree {
         false
     }
 
-    fn animation_attached(&self, id: u32) -> bool {
+    pub(crate) fn animation_attached(&self, id: u32) -> bool {
         if crate::view_transition::is_pseudo(id) {
             return true;
         }
@@ -2632,6 +2632,7 @@ impl Tree {
         let computed_rev = self.computed_rev;
         ANIMATOR.with(|a| {
             let mut animator = a.borrow_mut();
+            animator.set_device_scale(crate::windows::densest_scale(env.scale_factor));
             let mut revealed = std::collections::HashSet::new();
             for (id, states) in &computed {
                 let previous = self.node(*id).and_then(|n| n.computed.as_ref());
@@ -2763,6 +2764,7 @@ impl Tree {
                         }
                         let layout =
                             newly_attached || old.is_none_or(|old| !same_geometry(&old, &states));
+                        crate::anchor::note_computed(id, &states.extras);
                         if let Some(n) = self.node_mut(id) {
                             if layout {
                                 n.layout_style_rev = computed_rev;
@@ -3025,6 +3027,37 @@ pub fn animation_overlay(
     now: std::time::Instant,
 ) -> Option<gpui::StyleRefinement> {
     ANIMATOR.with(|a| a.borrow().overlay(id, base, now))
+}
+
+/// Whether `id` has a box as far as its own `display` goes: it is not `none`, or a transition still
+/// shows it.
+pub(crate) fn displayed(id: u32, style: &gpui::StyleRefinement) -> bool {
+    style.display != Some(gpui::Display::None)
+        || ANIMATOR.with(|a| {
+            a.borrow()
+                .display_at(id, crate::containers::layout_time())
+                .is_some()
+        })
+}
+
+/// Moves a length that reads an anchor to its new value, through its transition; true when one
+/// runs.
+pub(crate) fn transition_length(
+    id: u32,
+    cs: &sk_css::ComputedStates,
+    field: sk_css::anchor::Field,
+    lengths: (f32, f32),
+    now: std::time::Instant,
+) -> bool {
+    ANIMATOR.with(|a| {
+        a.borrow_mut()
+            .anchor_length(id, cs, &field.transition(), lengths, now)
+    })
+}
+
+/// Whether [`transition_length`] has a transition of `field` running.
+pub(crate) fn length_runs(id: u32, field: sk_css::anchor::Field) -> bool {
+    ANIMATOR.with(|a| a.borrow().transitions(id, &field.transition()))
 }
 
 pub(crate) fn animated_outline(
@@ -3333,7 +3366,10 @@ pub fn animating() -> bool {
     let now = std::time::Instant::now();
     ANIMATOR.with(|a| {
         let a = a.borrow();
-        read_tree(|t| a.moving_nodes(now).any(|id| t.animation_attached(id)))
+        read_tree(|t| {
+            a.moving_nodes(now).any(|id| t.animation_attached(id))
+                || !crate::layout_move::moving(t).is_empty()
+        })
     })
 }
 
@@ -3343,7 +3379,7 @@ pub(crate) fn moving_paths(now: std::time::Instant, out: &mut std::collections::
     ANIMATOR.with(|a| {
         let a = a.borrow();
         read_tree(|t| {
-            for id in a.moving_nodes(now) {
+            for id in a.moving_nodes(now).chain(crate::layout_move::moving(t)) {
                 if !t.animation_attached(id) {
                     continue;
                 }
@@ -3365,7 +3401,8 @@ pub(crate) fn moving_nodes(now: std::time::Instant, out: &mut std::collections::
                 a.borrow()
                     .moving_nodes(now)
                     .filter(|&id| t.animation_attached(id)),
-            )
+            );
+            out.extend(crate::layout_move::moving(t));
         });
     });
 }

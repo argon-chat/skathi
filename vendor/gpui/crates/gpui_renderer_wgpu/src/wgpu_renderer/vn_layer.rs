@@ -22,8 +22,8 @@ const TARGET_RELEASE_FRAMES: u32 = 90;
 /// Renders a snapshot no frame captured or painted may sit before release.
 const SNAPSHOT_IDLE_RENDERS: u32 = 4;
 
-const LAYER_WORDS: usize = 60;
-const SEGMENT_WORDS: usize = 4;
+const LAYER_WORDS: usize = 43;
+pub(super) const SEGMENT_WORDS: usize = 4;
 const TEXT_BACKGROUND_WORDS: usize = 69;
 
 const _: () = {
@@ -109,6 +109,8 @@ impl WgpuRendererCore {
         for layer in &mut layers {
             layer.segment_start =
                 (segments_word + layer.segment_start as usize * SEGMENT_WORDS) as u32;
+            layer.filter_start =
+                (segments_word + layer.filter_start as usize * SEGMENT_WORDS) as u32;
             layer.pad[1] = (text_word + layer.pad[1] as usize * TEXT_BACKGROUND_WORDS) as u32;
         }
         let mut bytes = Vec::with_capacity(
@@ -182,8 +184,8 @@ impl WgpuRendererCore {
         let masked = layer.fill_rule >> 1 != 0;
         if depth + usize::from(masked) >= MAX_DEPTH {
             effects_advisory(&format!(
-                "`clip-path` shapes and masks nested more than {MAX_DEPTH} deep are not applied \
-                 below that depth — the content inside paints unclipped"
+                "`clip-path` shapes, masks and `filter` nested more than {MAX_DEPTH} deep are not \
+                 applied below that depth: the content inside paints without them"
             ));
             return self.draw_group_inline(draw, group, depth, encoder, frame, instance_offset);
         }
@@ -656,10 +658,15 @@ mod tests {
     ) -> VnIsolation {
         VnIsolation {
             geometry,
-            color_matrix: matrix.map(|values| VnColorMatrix {
-                group_id: 0,
-                values,
-                linear_rgb,
+            color_filter: matrix.map(|values| {
+                Arc::new(
+                    VnColorMatrix {
+                        group_id: 0,
+                        values,
+                        linear_rgb,
+                    }
+                    .into(),
+                )
             }),
             text_paint: None,
             content_mask: mask(),
@@ -1216,11 +1223,14 @@ mod tests {
             ..isolation(triangle, None, false)
         });
         scene.vn_push_isolation(VnIsolation {
-            color_matrix: Some(VnColorMatrix {
-                group_id: 2,
-                values: half_alpha,
-                linear_rgb: false,
-            }),
+            color_filter: Some(Arc::new(
+                VnColorMatrix {
+                    group_id: 2,
+                    values: half_alpha,
+                    linear_rgb: false,
+                }
+                .into(),
+            )),
             ..isolation(rectangle(0., 0., SIDE, SIDE), None, false)
         });
         scene.insert_primitive(MonochromeSprite {

@@ -11,6 +11,7 @@ use gpui::{
     BackdropBlurRect, BackdropRequest, EffectQuad, MAX_BACKDROP_BLUR_KERNEL_LEVELS, Scene,
     effect_id,
 };
+use std::cell::OnceCell;
 use std::num::NonZeroU64;
 use std::ops::Range;
 
@@ -106,6 +107,11 @@ pub(super) struct WgpuBackdrop {
     blur_downsample: wgpu::RenderPipeline,
     blur_upsample: wgpu::RenderPipeline,
     blur_rect: wgpu::RenderPipeline,
+    /// vue-native fork: the first blur level of a snapshot whose colours are
+    /// filtered ahead of the blur, built when a frame first has one.
+    backdrop_filter: OnceCell<wgpu::RenderPipeline>,
+    backdrop_filter_stages: [ShaderStage; 2],
+    blur_rect_layout: wgpu::PipelineLayout,
     /// vue-native fork: `BackdropEncoding::Linear`: the snapshot into linear
     /// light, and the pyramid built from it, all in `LINEAR_FORMAT`.
     backdrop_linear: wgpu::RenderPipeline,
@@ -443,10 +449,9 @@ impl WgpuRendererCore {
     ) -> Result<()> {
         let blur_rects = &draw.scene.backdrop_blur_rects[range.clone()];
         let (start, instances) = (range.start, &draw.instances.backdrop_blur_rects);
-        for group in backdrop_groups(blur_rects, |rect| {
-            (rect.effective_kernel_levels() as usize, rect.bounds)
-        }) {
-            let request = BackdropRequest::blur_rects(&blur_rects[group.clone()]);
+        for group in backdrop_groups(blur_rects, |rect| (rect.vn_blur_key(), rect.bounds)) {
+            let request =
+                BackdropRequest::blur_rects(&blur_rects[group.clone()], start + group.start);
             let union = request.samples.context("empty backdrop group")?;
             let frame_rect = PixelRect::of(&frame.texture);
             if PixelRect::round_out(&union, 0)
@@ -751,6 +756,36 @@ impl WgpuRendererCore {
             pass.set_bind_group(slot::GROUP_GLOBALS, &bind_group, &[]);
             pass.draw(0..4, 0..1);
         };
+        let filter_pass = |encoder: &mut wgpu::CommandEncoder,
+                           instance: u32,
+                           source: &wgpu::TextureView,
+                           destination: &TargetTexture| {
+            let rect = region
+                .scale_down(1)
+                .intersect(PixelRect::of(&destination.texture));
+            if rect.is_empty() {
+                return;
+            }
+            let textures = state.effect_textures(
+                &resources.device,
+                [Some(source), None, None],
+                [None, None],
+                None,
+            );
+            let mut pass = super::continue_pass(encoder, &destination.view, "backdrop_filter_pass");
+            pass.set_scissor_rect(
+                rect.left as u32,
+                rect.top as u32,
+                (rect.right - rect.left) as u32,
+                (rect.bottom - rect.top) as u32,
+            );
+            pass.set_pipeline(state.backdrop_filter(&resources.device));
+            pass.set_bind_group(slot::GROUP_GLOBALS, &resources.globals_bind_group, &[]);
+            let instances = &draw.instances.backdrop_blur_rects;
+            pass.set_bind_group(slot::GROUP_INSTANCES, &instances.bind_group, &[]);
+            pass.set_bind_group(slot::GROUP_TEXTURES, &textures, &[]);
+            pass.draw(0..4, instance..instance + 1);
+        };
 
         let (source, levels, downsample, upsample) = if linear {
             let copy = &targets.linear[0];
@@ -772,7 +807,10 @@ impl WgpuRendererCore {
         let blurred = if kernel_levels == 0 {
             &source.view
         } else {
-            blur_pass(encoder, downsample, &source.view, &levels[0], 1);
+            match request.prefilter {
+                Some(rect) => filter_pass(encoder, rect, &source.view, &levels[0]),
+                None => blur_pass(encoder, downsample, &source.view, &levels[0], 1),
+            }
             for level in 1..kernel_levels {
                 blur_pass(
                     encoder,
@@ -923,19 +961,19 @@ impl From<gpui::Bounds<gpui::DevicePixels>> for PixelRect {
     }
 }
 
-/// Splits a batch into runs that share a kernel depth and do not overlap.
-fn backdrop_groups<T>(
+/// Splits a batch into runs that share a blur and do not overlap.
+fn backdrop_groups<T, K: PartialEq>(
     primitives: &[T],
-    key: impl Fn(&T) -> (usize, gpui::Bounds<gpui::ScaledPixels>),
+    key: impl Fn(&T) -> (K, gpui::Bounds<gpui::ScaledPixels>),
 ) -> Vec<Range<usize>> {
     let mut groups = Vec::new();
     let mut group_start = 0;
     while group_start < primitives.len() {
-        let (kernel_levels, _) = key(&primitives[group_start]);
+        let (blur, _) = key(&primitives[group_start]);
         let mut group_end = group_start + 1;
         while group_end < primitives.len() {
-            let (candidate_levels, candidate_bounds) = key(&primitives[group_end]);
-            if candidate_levels != kernel_levels
+            let (candidate_blur, candidate_bounds) = key(&primitives[group_end]);
+            if candidate_blur != blur
                 || primitives[group_start..group_end]
                     .iter()
                     .any(|previous| key(previous).1.intersects(&candidate_bounds))
@@ -1178,6 +1216,14 @@ impl WgpuBackdrop {
                 } else {
                     rect(&mut modules, LINEAR_FORMAT);
                 }
+                for format in [sdr, LINEAR_FORMAT] {
+                    backdrop_filter_pipeline(
+                        device,
+                        &blur_rect_layout,
+                        &backdrop_filter_stages(&mut modules, format),
+                        format,
+                    );
+                }
             }
             (
                 pass("backdrop_blur_downsample", down, format),
@@ -1210,6 +1256,7 @@ impl WgpuBackdrop {
             )
         })?;
         let [backdrop_linear, linear_downsample, linear_upsample] = linear_pipelines;
+        let backdrop_filter_stages = backdrop_filter_stages(&mut modules, format);
 
         let effects = build_builtin_effect_pipelines(
             &mut modules,
@@ -1260,6 +1307,9 @@ impl WgpuBackdrop {
             blur_downsample,
             blur_upsample,
             blur_rect,
+            backdrop_filter: OnceCell::new(),
+            backdrop_filter_stages,
+            blur_rect_layout,
             backdrop_linear,
             linear_downsample,
             linear_upsample,
@@ -1290,6 +1340,17 @@ impl WgpuBackdrop {
             idle_frames: 0,
         };
         Ok(backdrop)
+    }
+
+    fn backdrop_filter(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.backdrop_filter.get_or_init(|| {
+            backdrop_filter_pipeline(
+                device,
+                &self.blur_rect_layout,
+                &self.backdrop_filter_stages,
+                self.format,
+            )
+        })
     }
 
     pub(super) fn sync_app_effect(&mut self, device: &wgpu::Device, id: u32) {
@@ -1731,6 +1792,31 @@ impl ShaderStage {
             entry,
         })
     }
+}
+
+fn backdrop_filter_stages(
+    modules: &mut ShaderModules<'_>,
+    format: wgpu::TextureFormat,
+) -> [ShaderStage; 2] {
+    let fragment = if format == LINEAR_FORMAT {
+        "backdrop_filter_extended_fragment"
+    } else {
+        "backdrop_filter_fragment"
+    };
+    [
+        modules.stage("backdrop_filter_vertex"),
+        modules.stage(fragment),
+    ]
+}
+
+fn backdrop_filter_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    [vertex, fragment]: &[ShaderStage; 2],
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let label = "backdrop_filter";
+    render_pipeline(device, label, layout, vertex, fragment, format, None)
 }
 
 /// One pipeline build can share a module across several entries in the same shader set.

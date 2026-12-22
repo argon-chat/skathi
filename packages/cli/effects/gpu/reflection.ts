@@ -154,10 +154,10 @@ export interface RunResult {
 }
 
 /** Runs one redslangc request: a Slang compile, a `codegen` of WGSL into blobs, or both. */
-export async function redslangc(compiler: string, request: object): Promise<RunResult> {
+export async function redslangc(compiler: string, request: object, idle = false): Promise<RunResult> {
   let out;
   try {
-    out = await runCompiler(compiler, ["--request", "-"], JSON.stringify(request));
+    out = await runCompiler(compiler, ["--request", "-"], JSON.stringify(request), idle);
   } catch (e) {
     if (
       e instanceof ShaderCompilerError &&

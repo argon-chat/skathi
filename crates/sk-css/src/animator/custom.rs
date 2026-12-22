@@ -20,20 +20,8 @@ impl VariableTrack {
         self.clock.end()
     }
 
-    fn fraction(&self, now: Instant) -> f32 {
-        let Some(active) = self.clock.elapsed(now) else {
-            return 0.;
-        };
-        if active >= self.clock.duration {
-            return 1.;
-        }
-        self.clock
-            .easing
-            .eval(active.as_secs_f32() / self.clock.duration.as_secs_f32())
-    }
-
     pub fn value(&self, now: Instant) -> Value {
-        self.from.mix(&self.to, self.fraction(now))
+        self.clock.value(&self.from, &self.to, now)
     }
 }
 
@@ -125,15 +113,23 @@ impl Animator {
             else {
                 continue;
             };
-            if from == to
+            let sprung = matches!(spec.easing, Easing::Spring(_));
+            let velocity = match last {
+                Some(t) if sprung => t.clock.velocity(&t.from, &t.to, now),
+                _ => Vec::new(),
+            };
+            if (from == to && velocity.is_empty())
                 || spec.is_instant()
                 || (!spec.allow_discrete && from.interpolate(&to, 0.).is_none())
             {
                 continue;
             }
             let (factor, reversing_start) = match last {
-                Some(t) if t.reversing_start == to => (
-                    (t.fraction(now) * t.factor + 1. - t.factor).abs().min(1.),
+                // A spring turns around at the speed it has, with no shorter way back.
+                Some(t) if !sprung && t.reversing_start == to => (
+                    (t.clock.fraction(now) * t.factor + 1. - t.factor)
+                        .abs()
+                        .min(1.),
                     t.to.clone(),
                 ),
                 _ => (1., from.clone()),
@@ -143,19 +139,20 @@ impl Animator {
             } else {
                 spec.delay
             };
+            let timing = TransitionSpec {
+                delay,
+                duration: spec.duration.mul_f32(factor),
+                ..spec.clone()
+            };
+            let scale = self.device_scale.unwrap_or(1.0);
+            let clock = TransitionClock::new(&timing, now, &from, &to, velocity, scale);
             next.push(VariableTrack {
                 name: name.to_string(),
                 from,
                 to,
                 reversing_start,
                 factor,
-                clock: TransitionClock {
-                    start: now,
-                    delay,
-                    duration: spec.duration.mul_f32(factor),
-                    easing: spec.easing,
-                    started: false,
-                },
+                clock,
             });
         }
         let mut active = Vec::with_capacity(tracks.len() + next.len());

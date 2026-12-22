@@ -1,0 +1,76 @@
+* {
+  box-sizing: border-box;
+}
+
+@position-try --right {
+  position-area: right;
+}
+
+@position-try --big {
+  position-area: right;
+  width: 111px;
+  height: 22px;
+  margin: 3px;
+  align-self: start;
+}
+
+#tip::after {
+  content: "";
+  position: absolute;
+  position-area: top;
+  width: 30px;
+  height: 20px;
+  background: rgb(255 0 0);
+}
+
+#still::after {
+  content: "";
+  position: fixed;
+  position-anchor: --far;
+  position-area: top;
+  width: 30px;
+  height: 20px;
+  background: rgb(255 0 0);
+}
+
+#glide {
+  animation: glide 600ms linear infinite alternate;
+}
+
+@keyframes glide {
+  to {
+    transform: translateX(300px);
+  }
+}
+
+#button:hover {
+  anchor-name: --hovered;
+}
+
+#mark {
+  position: absolute;
+  top: anchor(bottom);
+  left: anchor(left);
+  width: anchor-size(width);
+  height: 4px;
+  position-anchor: --one;
+  transition:
+    left 400ms linear,
+    width 400ms linear;
+}
+
+#keyed {
+  left: 0;
+}
+
+#keyed:focus {
+  left: 80px;
+}
+
+#swings {
+  left: anchor(--one left);
+}
+
+#swings:focus {
+  left: anchor(--two left);
+}

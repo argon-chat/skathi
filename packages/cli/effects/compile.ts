@@ -8,7 +8,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { basename, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { currentPlatform, type Platform } from "../cli/platform";
 import { EffectsError, type Problem } from "./common/problem";
@@ -27,6 +27,7 @@ import {
 import { TARGETS, type Target, type TargetName } from "./css/targets";
 import { ENTRY, PROBE_ENTRY, probeWrapper, realWrapper } from "./css/wrapper";
 import { finalColorBlobs } from "./final-color";
+import { shaderModules } from "./gpu/library";
 import type { DeclaredModule } from "./gpu/reflection";
 import { type Apple, metallib } from "./metallib";
 import {
@@ -97,6 +98,8 @@ export type Compiled = {
   bytecode?: Partial<Record<D3DFormat, Buffer>>;
   reflection: unknown;
   sourceSha256: string;
+  /** The app's modules the compiler loaded, by absolute path. */
+  modules: string[];
   warnings: Problem[];
 };
 
@@ -190,7 +193,7 @@ export function discover(
   const sources: EffectSource[] = [];
   const problems: Problem[] = [];
   const stems = new Map<string, string>();
-  for (const file of slangFiles(dir)) {
+  for (const file of existsSync(dir) ? slangFiles(dir) : []) {
     const source = readText(file);
     if (!declaresEffect(source)) continue;
     const f = relative(dir, file);
@@ -311,6 +314,7 @@ async function compile(
     ...(real.bytecode && { bytecode: real.bytecode }),
     reflection: bindings(real.reflection),
     sourceSha256: sha256(s.source),
+    modules: probe.modules.filter((m) => isAbsolute(m.file)).map((m) => resolve(m.file)),
     warnings: problemsOf(real.messages, s, userLines).filter((p) => p.severity !== "error"),
   };
 }
@@ -565,6 +569,21 @@ function effectProblem(c: Compiled, message: string): Problem {
     column: at < 0 ? 0 : lines[at]!.indexOf("SkEffect") + 1,
     message,
   };
+}
+
+/**
+ * Every file the app's effects are made of, by their `import` lines and `also`, which their last compile read;
+ * paths where a new file would become one too.
+ */
+export function appEffectFiles(appRoot: string, also: Iterable<string> = []): Set<string> {
+  const dir = appShadersDir(appRoot);
+  const files = new Set<string>(also);
+  const visit = (file: string) => void files.add(file);
+  for (const { file, source } of discover(dir, (f) => f).sources) {
+    visit(file);
+    shaderModules(file, source, { also, visit, root: dir });
+  }
+  return files;
 }
 
 /** Compiles `<appRoot>/shaders/*.slang`; the app's shaders directory is an include path too, for shared helpers. */

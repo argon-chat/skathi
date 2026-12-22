@@ -32,8 +32,10 @@ the link is [`appLaunch.url`](/app-api/launch-url/) at start and `url` of the `l
 
 <Sample src="recipes/deepLink.ts" />
 
-Custom schemes work on Windows. On macOS and Linux `registerProtocol()` throws, which the recipe
-ignores, and no link arrives. A link is input too: route only the paths the app knows.
+Custom schemes work on Windows and macOS. On macOS the app must also declare the scheme: list it in
+[`"protocols"`](/sk-config/#protocols) in sk.config.json, which `sk build` writes into the bundle. On Linux
+`registerProtocol()` throws, which the recipe ignores, and no link arrives. A link is input too: route
+only the paths the app knows.
 
 ## Open and save a text file
 

@@ -199,6 +199,7 @@ fn patches(frame: &Recording, window: &Window, scroll: &[u32]) -> Option<Vec<VnP
         || frame.viewport != window.viewport_size()
         || windows::any_secondary()
         || crate::observe::watching()
+        || crate::anchor::places_boxes(frame.window)
         || crate::view_transition::active_seq().is_some()
     {
         return None;

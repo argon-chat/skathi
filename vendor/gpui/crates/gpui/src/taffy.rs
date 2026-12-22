@@ -189,6 +189,26 @@ pub struct TaffyLayoutEngine {
     /// This frame's nonzero `vn_order`s, by node.
     orders: FxHashMap<LayoutId, i32>,
     calc_sizes: Vec<CalcSizeNode>,
+    /// The requested styles of this frame's nodes under [`Self::vn_set_geometry`].
+    replaced: FxHashMap<LayoutId, taffy::style::Style>,
+}
+
+/// vue-native fork: geometry a node is laid out with in place of its own style's, for a box
+/// whose lengths are known only once other boxes are placed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VnGeometry {
+    /// Top, right, bottom, left.
+    pub inset: [Length; 4],
+    /// Top, right, bottom, left; `None` keeps the style's.
+    pub margin: [Option<Length>; 4],
+    /// `None` keeps the style's.
+    pub size: Size<Option<Length>>,
+    /// `None` keeps the style's.
+    pub min_size: Size<Option<Length>>,
+    /// `None` keeps the style's.
+    pub max_size: Size<Option<Length>>,
+    /// `justify-self` and `align-self`; `None` is `normal`.
+    pub align: Size<Option<crate::AlignItems>>,
 }
 
 /// Layout nodes requested by elements under one element ID path, in request order.
@@ -247,6 +267,78 @@ impl TaffyLayoutEngine {
             layout_bounds_scratch_space: Vec::new(),
             orders: FxHashMap::default(),
             calc_sizes: Vec::new(),
+            replaced: FxHashMap::default(),
+        }
+    }
+
+    /// Lays `id` out with `geometry` for the rest of the frame. The next request for the node
+    /// restores its style.
+    pub(crate) fn vn_set_geometry(
+        &mut self,
+        id: LayoutId,
+        geometry: &VnGeometry,
+        rem_size: Pixels,
+        scale_factor: f32,
+    ) {
+        let requested = match self.replaced.get(&id) {
+            Some(style) => style.clone(),
+            None => {
+                let style = if self.retention.enabled {
+                    retained::replace_style(self, id)
+                } else {
+                    if let Some(node) = self.cache.nodes.get_mut(node_key(id.0)) {
+                        node.style_overridden = true;
+                    }
+                    self.taffy.style(id.0).expect(EXPECT_MESSAGE).clone()
+                };
+                self.replaced.insert(id, style.clone());
+                style
+            }
+        };
+        let mut style = requested;
+        let auto = |l: &Length| -> taffy::style::LengthPercentageAuto {
+            l.to_taffy(rem_size, scale_factor)
+        };
+        let [top, right, bottom, left] = &geometry.inset;
+        style.inset = TaffyRect {
+            left: auto(left),
+            right: auto(right),
+            top: auto(top),
+            bottom: auto(bottom),
+        };
+        let sides = [
+            &mut style.margin.top,
+            &mut style.margin.right,
+            &mut style.margin.bottom,
+            &mut style.margin.left,
+        ];
+        for (to, from) in sides.into_iter().zip(&geometry.margin) {
+            if let Some(from) = from {
+                *to = auto(from);
+            }
+        }
+        for (to, from) in [
+            (&mut style.size.width, &geometry.size.width),
+            (&mut style.size.height, &geometry.size.height),
+        ] {
+            if let Some(from) = from {
+                *to = from.to_taffy(rem_size, scale_factor);
+            }
+        }
+        for (to, from) in [
+            (&mut style.min_size.width, &geometry.min_size.width),
+            (&mut style.min_size.height, &geometry.min_size.height),
+            (&mut style.max_size.width, &geometry.max_size.width),
+            (&mut style.max_size.height, &geometry.max_size.height),
+        ] {
+            if let Some(from) = from {
+                *to = auto(from);
+            }
+        }
+        style.justify_self = geometry.align.width.map(Into::into);
+        style.align_self = geometry.align.height.map(Into::into);
+        if self.taffy.style(id.0).expect(EXPECT_MESSAGE) != &style {
+            self.taffy.set_style(id.0, style).expect(EXPECT_MESSAGE);
         }
     }
 
@@ -302,6 +394,7 @@ impl TaffyLayoutEngine {
         self.computed_layouts.clear();
         self.orders.clear();
         self.calc_sizes.clear();
+        self.replaced.clear();
     }
 
     pub(crate) fn retention_enabled(&self) -> bool {
@@ -1800,7 +1893,14 @@ impl CalcSizeNode {
         };
         // Taffy accepts sizing keywords on dimensions but only lengths and percentages on bounds.
         let bound = |l: &Length| match l {
-            Length::VnCalcSize(c) if c.basis != crate::VnSizeBasis::Auto => Some(*c),
+            Length::VnCalcSize(c)
+                if !matches!(
+                    c.basis,
+                    crate::VnSizeBasis::Auto | crate::VnSizeBasis::Anchor
+                ) =>
+            {
+                Some(*c)
+            }
             _ => calc(l),
         };
         let node = CalcSizeNode {
@@ -1870,7 +1970,7 @@ fn basis_dimension(basis: crate::VnSizeBasis) -> taffy::style::Dimension {
     use crate::VnSizeBasis as B;
     use taffy::style::Dimension as D;
     match basis {
-        B::Auto => D::auto(),
+        B::Auto | B::Anchor => D::auto(),
         B::MinContent => D::min_content(),
         B::MaxContent => D::max_content(),
         B::FitContent => D::fit_content(),

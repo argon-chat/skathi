@@ -1323,6 +1323,13 @@ impl std::ops::Deref for ElementIdStack {
     }
 }
 
+/// vue-native fork: the clip at one place in the frame ([`Window::vn_clip_state`]).
+#[derive(Clone, Debug)]
+pub struct VnClipState {
+    mask: ContentMask<Pixels>,
+    clip: Option<Arc<crate::VnClipNode>>,
+}
+
 pub(crate) struct DeferredDraw {
     current_view: EntityId,
     priority: usize,
@@ -2238,6 +2245,8 @@ pub struct Window {
     /// down is recorded under (0 = record nothing). See
     /// [`Frame::vn_tagged_hitboxes`].
     vn_hitbox_tag: u32,
+    vn_drawn_size: Option<(LayoutId, Size<Pixels>)>,
+    vn_laid_out: Option<(Bounds<Pixels>, Size<Pixels>)>,
     /// vue-native fork: no element has prepainted yet under the tag that
     /// [`Window::with_hitbox_tag`] set, so the next one is the tagged node's
     /// own. See [`Window::note_tagged_transform`].
@@ -3784,6 +3793,8 @@ impl Window {
             vn_present_overlay: None,
             element_transform: TransformationMatrix::unit(),
             vn_hitbox_tag: 0,
+            vn_drawn_size: None,
+            vn_laid_out: None,
             vn_tag_fresh: false,
             vn_tag_transform: None,
             vn_tag_every_hitbox: false,
@@ -6430,7 +6441,7 @@ impl Window {
             .next_frame
             .hit_test(self.mouse_position, self.scale_factor);
 
-        // vue-native fork: the fades a deferred draw reopens, which the scene
+        // vue-native fork: the fades and filters a deferred draw reopens, which the scene
         // orders by what they can grow to.
         let deferred_fades = self
             .next_frame
@@ -6439,7 +6450,13 @@ impl Window {
             .flat_map(|draw| {
                 std::iter::successors(draw.vn_clip.as_deref(), |node| node.parent.as_deref())
             })
-            .filter_map(|node| node.opacity.map(|opacity| opacity.group_id))
+            .flat_map(|node| {
+                let filter = node.color_filter.as_ref().map(|filter| filter.group_id);
+                node.opacity
+                    .map(|opacity| opacity.group_id)
+                    .into_iter()
+                    .chain(filter)
+            })
             .collect::<SmallVec<[u64; 8]>>();
         self.next_frame.scene.vn_note_deferred_fades(deferred_fades);
 
@@ -7202,7 +7219,7 @@ impl Window {
         ));
         let node = Arc::new(crate::VnClipNode {
             geometry,
-            color_matrix: None,
+            color_filter: None,
             capture: None,
             mask: None,
             parent: self.vn_clip_stack.clone(),
@@ -7214,40 +7231,23 @@ impl Window {
         result
     }
 
-    /// Applies an SVG color matrix to the entire painted subtree. The same
+    /// Applies a color filter to the entire painted subtree. The same
     /// stack node is retained in prepaint so deferred descendants reopen it.
-    pub fn vn_with_color_matrix<R>(
+    pub(crate) fn vn_with_color_filter<R>(
         &mut self,
-        matrix: Option<crate::VnColorMatrix>,
+        filter: Option<Arc<crate::VnColorFilter>>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let Some(matrix) = matrix else { return f(self) };
-        self.vn_with_color_matrix_layer(matrix, f)
-    }
-
-    fn vn_with_color_matrix_layer<R>(
-        &mut self,
-        matrix: crate::VnColorMatrix,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        let bounds = self.snapped_content_mask().bounds;
-        let left = bounds.origin.x.0;
-        let top = bounds.origin.y.0;
-        let right = left + bounds.size.width.0;
-        let bottom = top + bounds.size.height.0;
-        let geometry = Arc::new(crate::VnClipGeometry {
-            fill_rule: crate::VnFillRule::NonZero,
-            segments: vec![
-                [left, top, right, top],
-                [right, top, right, bottom],
-                [right, bottom, left, bottom],
-                [left, bottom, left, top],
-            ],
-            bounds,
-        });
+        let Some(filter) = filter else { return f(self) };
+        let geometry = if filter.keeps_alpha {
+            self.vn_unclipped_geometry(filter.group_id)
+        } else {
+            let bounds = self.snapped_content_mask().bounds;
+            Arc::new(crate::VnClipGeometry::rect(bounds))
+        };
         let node = Arc::new(crate::VnClipNode {
             geometry,
-            color_matrix: Some(matrix),
+            color_filter: Some(filter),
             capture: None,
             mask: None,
             parent: self.vn_clip_stack.clone(),
@@ -7321,7 +7321,7 @@ impl Window {
     ) -> R {
         self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
             geometry: paint.geometry.clone(),
-            color_matrix: None,
+            color_filter: None,
             content_mask: paint.content_mask,
             text_paint: Some(paint),
             capture: None,
@@ -7353,7 +7353,7 @@ impl Window {
             } else {
                 self.vn_box_geometry(bounds, self.element_transform)
             },
-            color_matrix: None,
+            color_filter: None,
             capture: None,
             mask: Some(crate::VnClipMask {
                 mask: mask.clone(),
@@ -7368,7 +7368,7 @@ impl Window {
             let content_mask = self.snapped_content_mask();
             self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
                 geometry: node.geometry.clone(),
-                color_matrix: None,
+                color_filter: None,
                 text_paint: None,
                 content_mask,
                 capture: None,
@@ -7453,6 +7453,40 @@ impl Window {
         ))
     }
 
+    /// vue-native fork: the mask `node`'s layer is composited under. One that
+    /// clips nothing takes no rounded mask: what it holds is cut by it already,
+    /// and a second time would thin the antialiased edge.
+    fn vn_layer_mask(&self, node: &crate::VnClipNode) -> ContentMask<ScaledPixels> {
+        if node.clips_nothing() {
+            ContentMask::rect(node.geometry.bounds)
+        } else {
+            self.snapped_content_mask()
+        }
+    }
+
+    /// vue-native fork: the geometry of a group that clips nothing: the window.
+    /// Its primitives carry their own masks, and a deferred descendant that
+    /// escapes the element's overflow joins it.
+    fn vn_unclipped_geometry(&mut self, group_id: u64) -> Arc<crate::VnClipGeometry> {
+        let bounds = self.cover_bounds(Bounds {
+            origin: Point::default(),
+            size: self.viewport_size,
+        });
+        // A group without a key is told apart from its siblings by its
+        // geometry (`VnIsolation::identity`), so it takes geometry of its own.
+        if group_id == 0 {
+            return Arc::new(crate::VnClipGeometry::rect(bounds));
+        }
+        match &self.vn_group_geometry {
+            Some(geometry) if geometry.bounds == bounds => geometry.clone(),
+            _ => {
+                let geometry = Arc::new(crate::VnClipGeometry::rect(bounds));
+                self.vn_group_geometry = Some(geometry.clone());
+                geometry
+            }
+        }
+    }
+
     /// vue-native fork: `f` inside an isolated layer for `node`'s shape when
     /// painting, and as it is otherwise.
     fn vn_with_clip_layer<R>(
@@ -7463,10 +7497,10 @@ impl Window {
         if !self.invalidator.is_painting() {
             return f(self);
         }
-        let content_mask = self.snapped_content_mask();
+        let content_mask = self.vn_layer_mask(node);
         self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
             geometry: node.geometry.clone(),
-            color_matrix: node.color_matrix,
+            color_filter: node.color_filter.clone(),
             text_paint: None,
             content_mask,
             capture: node.capture,
@@ -7508,13 +7542,13 @@ impl Window {
         let chain = crate::VnClipNode::inside_of(&innermost, base);
         self.vn_with_absolute_clip_stack(clip, |window| {
             for node in &chain {
-                let content_mask = window.snapped_content_mask();
+                let content_mask = window.vn_layer_mask(node);
                 window
                     .next_frame
                     .scene
                     .vn_push_isolation(crate::VnIsolation {
                         geometry: node.geometry.clone(),
-                        color_matrix: node.color_matrix,
+                        color_filter: node.color_filter.clone(),
                         text_paint: None,
                         content_mask,
                         capture: node.capture,
@@ -7562,7 +7596,7 @@ impl Window {
         };
         let node = Arc::new(crate::VnClipNode {
             geometry: Arc::new(crate::VnClipGeometry::rect(device)),
-            color_matrix: None,
+            color_filter: None,
             capture: Some(info),
             mask: None,
             parent: None,
@@ -7580,7 +7614,7 @@ impl Window {
                     .scene
                     .vn_push_isolation(crate::VnIsolation {
                         geometry: node.geometry.clone(),
-                        color_matrix: None,
+                        color_filter: None,
                         text_paint: None,
                         content_mask: ContentMask::rect(device),
                         capture: Some(info),
@@ -7615,12 +7649,6 @@ impl Window {
             self.element_opacity *= opacity;
             return VnGroupOpacity::Multiplied(previous);
         }
-        // The group clips nothing: its primitives carry their own masks, and a
-        // deferred descendant that escapes the element's overflow joins it.
-        let content_mask = self.vn_snap_mask(ContentMask::rect(Bounds {
-            origin: Point::default(),
-            size: self.viewport_size,
-        }));
         // Two elements that share a key but not an opacity never share a group.
         let group_id = match element {
             0 => 0,
@@ -7632,22 +7660,9 @@ impl Window {
             group_id,
             value: opacity,
         });
-        // A group without a key is told apart from its siblings by its
-        // geometry (`VnIsolation::identity`), so it takes geometry of its own.
-        let geometry = match &self.vn_group_geometry {
-            Some(geometry) if group_id != 0 && geometry.bounds == content_mask.bounds => {
-                geometry.clone()
-            }
-            _ if group_id == 0 => Arc::new(crate::VnClipGeometry::rect(content_mask.bounds)),
-            _ => {
-                let geometry = Arc::new(crate::VnClipGeometry::rect(content_mask.bounds));
-                self.vn_group_geometry = Some(geometry.clone());
-                geometry
-            }
-        };
         let node = Arc::new(crate::VnClipNode {
-            geometry,
-            color_matrix: None,
+            geometry: self.vn_unclipped_geometry(group_id),
+            color_filter: None,
             capture: None,
             mask: None,
             opacity: group,
@@ -7657,9 +7672,9 @@ impl Window {
         if painting {
             self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
                 geometry: node.geometry.clone(),
-                color_matrix: None,
+                color_filter: None,
                 text_paint: None,
-                content_mask,
+                content_mask: self.vn_layer_mask(&node),
                 capture: None,
                 opacity: group,
             });
@@ -7691,19 +7706,19 @@ impl Window {
         }
     }
 
-    /// vue-native fork: [`Self::vn_with_color_matrix`] with the element's
-    /// group opacity ([`crate::Style::vn_opacity_group`]) opened inside it, the
+    /// vue-native fork: [`Self::vn_with_color_filter`] for an element's filters, with its
+    /// group opacity ([`crate::Style::vn_opacity_group`]) opened inside them, the
     /// order `Style::paint` opens them in.
-    pub(crate) fn vn_with_color_matrix_grouped<R>(
+    pub(crate) fn vn_with_filters_grouped<R>(
         &mut self,
-        matrix: Option<crate::VnColorMatrix>,
+        filters: Option<Box<crate::VnFilterLayers>>,
         group: Option<(f32, u64)>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        // Every element's prepaint passes through here, so without a matrix
+        // Every element's prepaint passes through here, so without a filter
         // it calls `f` itself rather than through another closure: each level
         // of the element tree's recursion costs stack.
-        let Some(matrix) = matrix else {
+        let Some(filters) = filters else {
             let opened =
                 group.map(|(opacity, element)| self.vn_push_group_opacity(opacity, element));
             let result = f(self);
@@ -7712,9 +7727,36 @@ impl Window {
             }
             return result;
         };
-        self.vn_with_color_matrix_layer(matrix, |window| {
-            window.vn_with_color_matrix_grouped(None, group, f)
-        })
+        let crate::VnFilterLayers {
+            outer,
+            shadow,
+            inner,
+        } = *filters;
+        // A shadow the filters cast fades with the element, so the group is around both.
+        let around = group.filter(|_| shadow.is_some());
+        let within = group.filter(|_| shadow.is_none());
+        let opened = around.map(|(opacity, element)| self.vn_push_group_opacity(opacity, element));
+        let result = self.vn_with_color_filter(outer, |window| {
+            window.vn_with_color_filter(inner, |window| {
+                window.vn_with_filters_grouped(None, within, f)
+            })
+        });
+        if let Some(opened) = opened {
+            self.vn_pop_group_opacity(opened);
+        }
+        result
+    }
+
+    /// vue-native fork: the most a channel may hold after a CSS colour filter painted now,
+    /// sRGB-encoded. A display with HDR headroom keeps light above SDR white, which a filter
+    /// scales as it does any other, unless a [`Window::vn_with_light_limit`] below the display's
+    /// is in force.
+    pub(crate) fn vn_filter_light(&self) -> f32 {
+        match (self.vn_light_limit, self.vn_light_base) {
+            (Some(limit), Some(base)) if base > 1. && limit >= base => crate::VN_LIGHT_CEILING,
+            (Some(limit), _) => crate::vn_srgb_encode(limit),
+            _ => 1.,
+        }
     }
 
     /// vue-native fork: `f` paints into an isolated group composited
@@ -7731,7 +7773,7 @@ impl Window {
         let content_mask = self.snapped_content_mask();
         self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
             geometry: Arc::new(crate::VnClipGeometry::rect(device)),
-            color_matrix: None,
+            color_filter: None,
             text_paint: None,
             content_mask,
             capture: None,
@@ -8406,6 +8448,65 @@ impl Window {
         content_mask: Option<ContentMask<Pixels>>,
         stack_key: Option<Rc<[u128]>>,
     ) {
+        let clip = match &content_mask {
+            Some(_) => self.vn_clip_stack.clone(),
+            None => crate::VnClipNode::color_filters(&self.vn_clip_stack),
+        };
+        self.push_deferred_draw(
+            element,
+            absolute_offset,
+            priority,
+            content_mask,
+            clip,
+            stack_key,
+        );
+    }
+
+    /// vue-native fork: prepaints what is laid out but not to be seen: it takes no hits, and the draws
+    /// deferred inside it are not painted. The caller leaves its own paint out.
+    pub fn vn_with_hidden<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = mem::replace(&mut self.vn_hidden, true);
+        let result = self.with_content_mask(Some(ContentMask::default()), f);
+        self.vn_hidden = outer;
+        result
+    }
+
+    /// vue-native fork: the clip in force, for [`Window::vn_defer_draw_in`].
+    pub fn vn_clip_state(&self) -> VnClipState {
+        VnClipState {
+            mask: self.content_mask(),
+            clip: self.vn_clip_stack.clone(),
+        }
+    }
+
+    /// vue-native fork: [`Window::defer_draw_with_stack_key`] under a clip captured elsewhere in
+    /// the frame.
+    pub fn vn_defer_draw_in(
+        &mut self,
+        element: AnyElement,
+        absolute_offset: Point<Pixels>,
+        clip: VnClipState,
+        stack_key: Option<Rc<[u128]>>,
+    ) {
+        self.push_deferred_draw(
+            element,
+            absolute_offset,
+            0,
+            Some(clip.mask),
+            clip.clip,
+            stack_key,
+        );
+    }
+
+    fn push_deferred_draw(
+        &mut self,
+        element: AnyElement,
+        absolute_offset: Point<Pixels>,
+        priority: usize,
+        content_mask: Option<ContentMask<Pixels>>,
+        clip: Option<Arc<crate::VnClipNode>>,
+        stack_key: Option<Rc<[u128]>>,
+    ) {
         self.invalidator.debug_assert_prepaint();
         let parent_node = self.next_frame.dispatch_tree.active_node_id().unwrap();
         self.next_frame.deferred_draws.push(DeferredDraw {
@@ -8424,11 +8525,7 @@ impl Window {
             element_opacity: self.element_opacity,
             vn_light_limit: self.vn_light_limit,
             vn_hidden: self.vn_hidden,
-            vn_clip: if content_mask.is_some() {
-                self.vn_clip_stack.clone()
-            } else {
-                crate::VnClipNode::color_filters(&self.vn_clip_stack)
-            },
+            vn_clip: clip,
             vn_scope: self.vn_defer_scope.clone(),
             prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
             paint_range: PaintIndex::default()..PaintIndex::default(),
@@ -8847,16 +8944,28 @@ impl Window {
         corner_radii: Corners<Pixels>,
         effect: BackdropBlurEffect,
     ) {
-        self.vn_paint_backdrop_blur_rect(bounds, corner_radii, Corners::default(), effect);
+        let filter = crate::VnBackdropFilter {
+            blur: effect.radius,
+            ..Default::default()
+        };
+        self.vn_paint_backdrop_filter(
+            bounds,
+            corner_radii,
+            Corners::default(),
+            &filter,
+            effect.tint,
+        );
     }
 
-    /// vue-native fork: [`Self::paint_backdrop_blur_rect`] with CSS `corner-shape`.
-    pub fn vn_paint_backdrop_blur_rect(
+    /// vue-native fork: [`Self::paint_backdrop_blur_rect`] with CSS `corner-shape` and the
+    /// colour functions of a `backdrop-filter`.
+    pub fn vn_paint_backdrop_filter(
         &mut self,
         bounds: Bounds<Pixels>,
         corner_radii: Corners<Pixels>,
         corner_shapes: Corners<CornerShape>,
-        effect: BackdropBlurEffect,
+        filter: &crate::VnBackdropFilter,
+        tint: Hsla,
     ) {
         self.invalidator.debug_assert_paint();
 
@@ -8866,9 +8975,9 @@ impl Window {
         }
 
         let scale_factor = self.scale_factor();
-        let blur_radius = effect.radius.scale(scale_factor);
-        if blur_radius.0 <= 0. && effect.saturation == 1. {
-            let tint = effect.tint.opacity(opacity);
+        let blur_radius = filter.blur.scale(scale_factor);
+        if blur_radius.0 <= 0. && filter.after.is_empty() {
+            let tint = tint.opacity(opacity);
             if tint.a > 0. {
                 self.paint_quad(
                     fill(bounds, tint)
@@ -8889,17 +8998,19 @@ impl Window {
         else {
             return;
         };
-        self.next_frame.scene.insert_primitive(BackdropBlurRect {
-            order: 0,
-            saturation: effect.saturation,
+        let mut rect = BackdropBlurRect {
             bounds,
             content_mask: self.snapped_content_mask(),
             corner_radii: corner_radii.scale(scale_factor * k),
             blur_radius,
             opacity,
-            tint: effect.tint,
+            tint,
             corner_shapes: CornerShapes::new(&corner_shapes),
-        });
+            ..Default::default()
+        };
+        let scene = &mut self.next_frame.scene;
+        scene.vn_set_backdrop_filter(&mut rect, filter);
+        scene.insert_primitive(rect);
     }
 
     /// Paint a custom-shaded rounded rect into the scene at the current
@@ -10648,6 +10759,15 @@ impl Window {
         }
     }
 
+    /// vue-native fork: lays the node out with `geometry` in place of its style's, from the next
+    /// [`Window::compute_layout`] of its root until the frame ends.
+    pub fn vn_set_layout_geometry(&mut self, layout_id: LayoutId, geometry: &crate::VnGeometry) {
+        let (rem_size, scale_factor) = (self.rem_size(), self.scale_factor());
+        if let Some(engine) = self.layout_engine.as_mut() {
+            engine.vn_set_geometry(layout_id, geometry, rem_size, scale_factor);
+        }
+    }
+
     /// vue-native fork: whether the layout node is out of flow (`position:
     /// absolute`).
     pub fn layout_is_absolute(&self, layout_id: LayoutId) -> bool {
@@ -10681,6 +10801,44 @@ impl Window {
             .element_offset()
             .map(|v| vn_snap_offset(v, scale_factor));
         bounds
+    }
+
+    /// vue-native fork: the element laid out as `layout_id` prepaints and paints inside `f` as if
+    /// layout had given it `size`. Its children keep their places, and it scrolls by the size it
+    /// was laid out at.
+    pub fn vn_with_drawn_size<R>(
+        &mut self,
+        layout_id: LayoutId,
+        size: Size<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.vn_drawn_size.replace((layout_id, size));
+        let result = f(self);
+        self.vn_drawn_size = previous;
+        self.vn_laid_out = None;
+        result
+    }
+
+    #[inline]
+    pub(crate) fn vn_drawn_bounds(
+        &mut self,
+        layout_id: LayoutId,
+        bounds: Bounds<Pixels>,
+    ) -> Bounds<Pixels> {
+        match self.vn_drawn_size {
+            Some((id, size)) if id == layout_id => {
+                let drawn = Bounds::new(bounds.origin, size);
+                self.vn_laid_out = Some((drawn, bounds.size));
+                drawn
+            }
+            _ => bounds,
+        }
+    }
+
+    /// The size layout gave the element that is about to prepaint at `drawn`, if it is another one.
+    pub(crate) fn vn_take_laid_out(&mut self, drawn: Bounds<Pixels>) -> Option<Size<Pixels>> {
+        let (bounds, size) = self.vn_laid_out.take()?;
+        (bounds == drawn).then_some(size)
     }
 
     /// This method should be called during `prepaint`. You can use
@@ -14064,8 +14222,6 @@ pub struct BackdropBlurEffect {
     /// Non-positive values are treated as zero. Renderers may clamp large radii
     /// to a fixed implementation limit.
     pub radius: Pixels,
-    /// CSS saturation factor, with 1 preserving the original color.
-    pub saturation: f32,
     /// Tint color composited over the blurred backdrop.
     ///
     /// CSS models the element's own `background-color` as a separate paint over
@@ -14096,7 +14252,6 @@ impl Default for BackdropBlurEffect {
     fn default() -> Self {
         Self {
             radius: px(20.),
-            saturation: 1.,
             tint: transparent_black(),
         }
     }

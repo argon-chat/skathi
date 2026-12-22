@@ -1,7 +1,7 @@
 [package]
 name = "skathi-gpui-macos"
 description = "macOS platform for skathi-gpui: AppKit"
-include = ["src/**/*", "tests/pause.rs", "LICENSE-APACHE", "NOTICE"]
+include = ["src/**/*", "tests/panel_swap.rs", "tests/pause.rs", "LICENSE-APACHE", "NOTICE"]
 autoexamples = false
 autobenches = false
 version.workspace = true
@@ -17,6 +17,10 @@ workspace = true
 name = "gpui_platform_macos"
 path = "src/gpui_platform_macos.rs"
 doctest = false
+
+[[test]]
+name = "panel_swap"
+harness = false
 
 [[test]]
 name = "pause"
