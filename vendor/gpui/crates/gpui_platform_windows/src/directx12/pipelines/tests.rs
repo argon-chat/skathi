@@ -330,7 +330,7 @@ fn packed_sm51_stages_match_the_renderer_interface() -> Result<()> {
             ),
             BackdropFilter => (
                 Some(size_of::<gpui::BackdropBlurRect>()),
-                &[source, segments],
+                &[source, clamp, segments],
             ),
             PathTile => (
                 Some(size_of::<gpui::PathTile>()),

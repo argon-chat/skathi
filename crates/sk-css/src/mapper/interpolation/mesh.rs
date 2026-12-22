@@ -269,8 +269,9 @@ pub(super) fn key_color(mesh: &VnMeshGradient) -> Option<Hsla> {
     Some(method.key(Hsla { h, s, l, a }))
 }
 
-/// `from` with its colours in the interpolation space of `to`, when the two lists hold the same
-/// grids at the same places and so interpolate point by point.
+/// `from` with its colours in the interpolation space of `to` and its hues within half a turn of
+/// theirs, when the two lists hold the same grids at the same places and so interpolate point by
+/// point.
 pub(crate) fn matched(from: &VnMeshLayers, to: &VnMeshLayers) -> Option<VnMeshLayers> {
     let same = from.len() == to.len()
         && from.iter().zip(to.iter()).all(|(a, b)| {
@@ -279,34 +280,35 @@ pub(crate) fn matched(from: &VnMeshLayers, to: &VnMeshLayers) -> Option<VnMeshLa
     if !same {
         return None;
     }
-    if from
-        .iter()
-        .zip(to.iter())
-        .all(|(a, b)| a.mesh.space == b.mesh.space)
-    {
-        return Some(from.clone());
-    }
     Some(
         from.iter()
             .zip(to.iter())
             .map(|(a, b)| VnMeshLayer {
                 index: a.index,
-                mesh: std::sync::Arc::new(convert(&a.mesh, b.mesh.space)),
+                mesh: std::sync::Arc::new(convert(&a.mesh, &b.mesh)),
             })
             .collect::<Vec<_>>()
             .into(),
     )
 }
 
-fn convert(mesh: &VnMeshGradient, space: ColorSpace) -> VnMeshGradient {
-    let (from, to) = (tag(mesh.space), tag(space));
+fn convert(mesh: &VnMeshGradient, target: &VnMeshGradient) -> VnMeshGradient {
+    let (from, to) = (tag(mesh.space), tag(target.space));
     let mut mesh = mesh.clone();
     if from != to {
         for point in &mut mesh.points {
             point.color = components(color_of(point.color, from), to);
         }
     }
-    mesh.space = space;
+    if matches!(to, Space::Oklch | Space::Lch | Space::Hsl | Space::Hwb) {
+        for (point, target) in mesh.points.iter_mut().zip(&target.points) {
+            let (hue, near) = (&mut point.color[2], target.color[2]);
+            if *hue > -1e19 && near > -1e19 {
+                *hue += ((near - *hue) / 360.).round() * 360.;
+            }
+        }
+    }
+    mesh.space = target.space;
     mesh
 }
 
@@ -378,6 +380,23 @@ mod tests {
             let again = read(&css);
             assert_eq!(css, to_css(&again), "{value}");
             assert_eq!((mesh.space, mesh.hue), (again.space, again.hue), "{css}");
+        }
+    }
+
+    #[test]
+    fn a_change_turns_hues_the_shorter_way() {
+        let read = |hue: u32| {
+            let color = format!("oklch(.6 .2 {hue})");
+            let (background, ..) = meshes(&format!(
+                "background: mesh-gradient(2 2 in oklch, {})",
+                [color.as_str(); 4].join(", ")
+            ));
+            background
+        };
+        for (from, to, near) in [(350, 10, -10.), (10, 350, 370.), (90, 100, 90.)] {
+            let start = matched(&read(from), &read(to)).unwrap();
+            let hue = start[0].mesh.points[0].color[2];
+            assert!((hue - near).abs() < 0.01, "{from} to {to}: {hue}");
         }
     }
 

@@ -3806,6 +3806,7 @@ fn pseudo_element(
 ) -> AnyElement {
     let mut d = div();
     *d.style() = (*pb.style).clone();
+    apply_background_layers(d.style(), &pb.extras, false);
     if pb.extras.mask_ring() {
         d.style().vn_mask_ring = Some(true);
     }
