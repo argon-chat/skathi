@@ -352,6 +352,56 @@ test("position-visibility hides a box with its anchor, and takes it from under t
   expect(await app.eval("document.elementFromPoint(150, 500)?.id")).toBe("stage");
 });
 
+test("an inset transition goes on when the box leaves its anchor or a state gives it another", async () => {
+  const slow = "position: absolute; width: 60px; height: 30px; transition: left 20s linear";
+  await show([
+    "stage",
+    STAGE,
+    ["one", "position: absolute; left: 100px; top: 200px; width: 100px; height: 40px; anchor-name: --one"],
+    ["two", "position: absolute; left: 600px; top: 200px; width: 100px; height: 40px; anchor-name: --two"],
+    ["leaves", `${slow}; top: 0; left: anchor(--one left)`],
+    ["swings", `${slow}; top: 40px`],
+    ["jumps", "position: absolute; top: 80px; left: anchor(--one left); width: 60px; height: 30px"],
+  ]);
+  const shown = { leaves: [100, 0, 60, 30], swings: [100, 40, 60, 30], jumps: [100, 80, 60, 30] };
+  expect(await wrong("shown", shown)).toEqual([]);
+  const left = await app.eval(`(document.getElementById("jumps").style.left = "20px",
+    getComputedStyle(document.getElementById("jumps")).left)`);
+  expect(left).toBe("20px");
+  await app.eval('(document.getElementById("swings").tabIndex = 0, document.getElementById("swings").focus(), 0)');
+  await change(["leaves", "left: 600px"]);
+  await Bun.sleep(300);
+  const rects = await read(["leaves", "swings"]);
+  for (const [x] of Object.values(rects)) {
+    expect(x).toBeGreaterThan(100);
+    expect(x).toBeLessThan(200);
+  }
+});
+
+test.skipIf(!SCREENSHOTS)("a box with a layout-transition keeps to its anchor in a scroll", async () => {
+  await show([
+    "stage",
+    STAGE,
+    [
+      "port",
+      "position: absolute; left: 100px; top: 0; width: 300px; height: 500px; overflow: scroll",
+      [
+        "long",
+        "height: 3000px; padding-top: 300px",
+        ["anchor", `width: 100px; height: 40px; anchor-name: --a; ${BLUE}`],
+      ],
+    ],
+    [
+      "box",
+      `position: absolute; position-anchor: --a; position-area: bottom; width: 60px; height: 30px; layout-transition: 20s linear; ${RED}`,
+    ],
+  ]);
+  expect(await wrong("shown", { box: [120, 340, 60, 30] })).toEqual([]);
+  await app.eval('(document.getElementById("port").scrollTo(0, 100), 0)');
+  await Bun.sleep(100);
+  expect(await drawn(150)).toEqual({ red: [240, 269], blue: [200, 239] });
+});
+
 test("getComputedStyle lays out before it reads a margin or a size bound, and gives a running one", async () => {
   await show([
     "stage",

@@ -232,6 +232,7 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
         || cs.extras.may_defer()
         || cs.extras.sticky == Some(true)
         || crate::anchor::places_pseudo(cs)
+        || crate::layout_move::tracked(node)
     {
         return true;
     }

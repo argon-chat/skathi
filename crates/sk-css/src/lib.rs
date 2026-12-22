@@ -57,8 +57,8 @@ use parcel_selectors::matching::matches_selector;
 use parcel_selectors::parser::Component;
 
 pub use animator::{
-    script_keyframes, strip_transitioned, AnimEvent, AnimEventKind, Animator, ScriptClock,
-    ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
+    script_keyframes, strip_transitioned, AnimEvent, AnimEventKind, Animator, BoxMotion,
+    ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
 };
 pub use corner_shape::to_css as corner_shape_css;
 pub use dynamic_range::{DynamicRangeLimit, CONSTRAINED_HEADROOM};
@@ -119,8 +119,8 @@ pub use rgb_space::{convert_rgb, from_linear, to_linear, RgbSpace};
 pub use spring::{Spring, SpringShape};
 pub use text_box::{FieldSizing, LayoutValue, TextBoxEdge, TextBoxMetrics, TextBoxTrim};
 pub use transition::{
-    covered, parse_easing, spec_for, Delay, Easing, StepPosition, TransitionProperty,
-    TransitionSpec, ANIMATABLE_COUNT,
+    covered, parse_easing, spec_for, Delay, Easing, LayoutTransition, StepPosition,
+    TransitionProperty, TransitionSpec, ANIMATABLE_COUNT,
 };
 pub use vars::{VarChanges, Vars};
 
@@ -4300,16 +4300,31 @@ impl Engine {
         }
         mapper::compute_overflow(&mut base, &mut extras);
         mapper::apply_size_containment(&mut base, &extras);
+        let in_own_font = |f: &mut dyn FnMut()| {
+            let _line = mapper::LineScope::enter(line_basis, font_size);
+            mapper::with_font_face(&computed_font, || mapper::with_font_basis(font_size, f))
+        };
         let drop_static_insets = |style: &mut StyleRefinement, extras: &Extras| {
             if extras.anchor.is_none() {
                 return mapper::drop_static_insets(style, extras);
             }
-            let _line = mapper::LineScope::enter(line_basis, font_size);
-            mapper::with_font_face(&computed_font, || {
-                mapper::with_font_basis(font_size, || mapper::drop_static_insets(style, extras))
-            })
+            in_own_font(&mut || mapper::drop_static_insets(style, extras));
         };
         drop_static_insets(&mut base, &extras);
+        if extras.anchor.is_some() && base.position != Some(gpui::Position::Absolute) {
+            in_own_font(&mut || {
+                [
+                    &mut hover,
+                    &mut active,
+                    &mut focus,
+                    &mut focus_visible,
+                    &mut focus_within,
+                ]
+                .into_iter()
+                .chain(group.rungs_mut().map(|(_, slot)| &mut slot.1))
+                .for_each(|rung| anchor::settle(rung, &extras));
+            });
+        }
         self.resolve_position_options(&mut extras, &vars, env, diagnostics);
         let mut pseudo_box = |(mut style, mut extras): (StyleRefinement, Extras)| {
             let content = extras.content.clone()?;
@@ -9870,6 +9885,13 @@ mod tests {
             0,
         );
         assert_eq!(s.hover.as_ref().and_then(|r| r.opacity), Some(0.5));
+    }
+
+    #[test]
+    fn a_state_rule_of_a_box_in_flow_takes_its_fallback() {
+        let sheet = ".btn { width: 10px } .btn:hover { width: anchor-size(width, 30px) }";
+        let hover = live_state(sheet, &[2], 0).hover.unwrap();
+        assert_eq!(hover.size.width, Some(gpui::px(30.).into()));
     }
 
     #[test]

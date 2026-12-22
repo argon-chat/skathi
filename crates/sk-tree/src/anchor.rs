@@ -424,6 +424,18 @@ fn reads_default(look: &Position) -> bool {
     found
 }
 
+/// Whether an inset that read an anchor is on its way to a plain length, or about to be.
+fn leaves(id: u32, cs: &sk_css::ComputedStates) -> bool {
+    let insets = || FIELDS.into_iter().filter(|f| f.is_inset());
+    cs.base.position == Some(gpui::Position::Absolute)
+        && placed(id, |p| p.lengths).is_some_and(|before| {
+            insets().any(|f| {
+                sk_css::anchor::transitions(cs, f)
+                    && (before.pending[f as usize] || crate::tree::length_runs(id, f))
+            })
+        })
+}
+
 pub(crate) fn spec(
     t: &Tree,
     of: Positioned,
@@ -435,13 +447,15 @@ pub(crate) fn spec(
         Pseudo::None => t
             .node(of.node)
             .and_then(|n| n.computed.as_ref())
-            .is_some_and(sk_css::anchor::places),
+            .is_some_and(|cs| sk_css::anchor::places(cs) || leaves(of.node, cs)),
         _ => sk_css::anchor::places_style(style, x),
     };
     if !places || !crate::tree::displayed(of.node, style) {
+        PLACED.with(|m| m.borrow_mut().remove(&of));
         return None;
     }
-    let anchor = x.anchor.as_deref()?;
+    let unanchored = AnchorStyle::default();
+    let anchor = x.anchor.as_deref().unwrap_or(&unanchored);
     let fixed = x.fixed == Some(true);
     let (block, clip_from) = containing_block(t, of.parent(t), fixed);
     let lookup = Lookup { t, of, block, win };
@@ -515,6 +529,15 @@ fn placed<R>(id: u32, read: impl FnOnce(&Placed) -> R) -> Option<R> {
     PLACED.with(|m| m.borrow().get(&of).map(read))
 }
 
+pub(crate) fn was_placed(id: u32) -> bool {
+    placed(id, |_| ()).is_some()
+}
+
+/// How far the scrolling of its default anchor has moved the box.
+pub(crate) fn shift_of(id: u32) -> (f32, f32) {
+    placed(id, |p| p.shift).unwrap_or_default()
+}
+
 /// The element an anchored box scrolls with, 0 for the viewport.
 pub(crate) fn block_for_scroll(id: u32) -> Option<u32> {
     placed(id, |p| p.block.unwrap_or(0))
@@ -556,6 +579,7 @@ fn followed(id: u32, moved: &dyn Fn(u32) -> (f32, f32), depth: u32) -> (f32, f32
 /// only when it reads an anchor.
 pub(crate) fn used(id: u32, field: Field) -> Option<f32> {
     placed(id, |p| match field {
+        _ if !p.live => None,
         Field::Top | Field::Right | Field::Bottom | Field::Left => Some(p.insets[field as usize]),
         _ if field.is_margin() => Some(p.margins[field as usize - Field::MarginTop as usize]),
         _ => p.lengths.px[field as usize].filter(|_| p.lengths.pending[field as usize]),
@@ -565,7 +589,7 @@ pub(crate) fn used(id: u32, field: Field) -> Option<f32> {
 
 /// The box's look in the position it took, when that is not its own.
 pub(crate) fn turned(id: u32) -> Option<Rc<Position>> {
-    placed(id, |p| p.turned.clone()).flatten()
+    placed(id, |p| p.turned.clone().filter(|_| p.live)).flatten()
 }
 
 type StackKey = Option<Rc<[u128]>>;
@@ -1074,8 +1098,12 @@ impl Body {
             let (Some(from), Some(to)) = (before.px[at], lengths.px[at]) else {
                 continue;
             };
-            if (before.pending[at] || lengths.pending[at]) && (from - to).abs() > 0.01 {
-                let id = self.spec.of.node;
+            let id = self.spec.of.node;
+            if (from - to).abs() > 0.01
+                && (before.pending[at]
+                    || lengths.pending[at]
+                    || crate::tree::length_runs(id, field))
+            {
                 started |= crate::tree::transition_length(id, cs, field, (from, to), now);
             }
         }

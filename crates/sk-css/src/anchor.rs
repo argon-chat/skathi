@@ -1608,13 +1608,15 @@ fn reads_length(style: &StyleRefinement, x: &crate::Extras) -> bool {
     })
 }
 
-/// Resolves the pending lengths of a box in flow, which no anchor can place.
+/// Whether the box has a transition for the length.
+pub fn transitions(cs: &crate::ComputedStates, field: Field) -> bool {
+    crate::transition::spec_for(&cs.transitions, &field.transition())
+        .is_some_and(|spec| !spec.is_instant())
+}
+
+/// Resolves the pending lengths of a box in flow, or of one of its states: no anchor can place it.
 pub(crate) fn settle(r: &mut StyleRefinement, x: &crate::Extras) {
-    let Some(anchor) = x
-        .anchor
-        .as_deref()
-        .filter(|_| r.position != Some(gpui::Position::Absolute))
-    else {
+    let Some(anchor) = x.anchor.as_deref() else {
         return;
     };
     for field in FIELDS {
