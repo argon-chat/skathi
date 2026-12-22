@@ -786,17 +786,16 @@ const domAndEvents = section("DOM and events", [
 ]);
 
 const FETCH_NOTE = "HTTP/1.1 and HTTP/2, with an HTTP cache and a cookie jar.";
-const FETCH_LIMIT = "Response bodies are buffered: `res.body` streams a body that has already arrived in full.";
+const BODY_NOTE = "Resolves when the headers arrive. `res.body` reads from the network as fast as you take it.";
 const STREAM_BODY =
-  "A `ReadableStream` body is refused with a `TypeError` by `fetch`, `new Request()` and `new Response()`. Collect the chunks into a `Blob` and send that.";
-const BODY_USED = "Reading `res.body` marks the body used at once, so a later `res.text()` or `res.json()` rejects.";
+  "A `ReadableStream` body is refused with a `TypeError` by `fetch` and `new Request()`. Collect the chunks into a `Blob` and send that.";
 const FETCH = ["fetch", "request", "response", "headers"];
 const fetchRelated = (slug: string) => FETCH.filter((s) => s !== slug);
 
 const networking = section("Networking", [
   fn("fetch", OK, "Makes an HTTP request and returns a promise for its response.", {
-    notes: [FETCH_NOTE],
-    limitations: [FETCH_LIMIT, STREAM_BODY],
+    notes: [FETCH_NOTE, BODY_NOTE],
+    limitations: [STREAM_BODY],
     related: [...fetchRelated("fetch"), "xml-http-request", "abort-controller"],
   }),
   iface("Request", OK, "An HTTP request, as passed to `fetch`.", {
@@ -805,8 +804,7 @@ const networking = section("Networking", [
     related: fetchRelated("request"),
   }),
   iface("Response", OK, "The response to an HTTP request, with its status, headers and body.", {
-    notes: [FETCH_NOTE],
-    limitations: [FETCH_LIMIT, STREAM_BODY, BODY_USED],
+    notes: [FETCH_NOTE, "Its body streams from the network, and can be a `ReadableStream` of your own."],
     related: fetchRelated("response"),
   }),
   iface("Headers", OK, "A list of HTTP headers of a request or response.", {
