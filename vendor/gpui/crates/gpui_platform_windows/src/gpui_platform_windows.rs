@@ -45,6 +45,7 @@ pub(crate) use wrapper::*;
 
 pub use device_loss::{DeviceLoss, install_device_loss_observer};
 pub use frame_pacing::{pace_frames, pace_frames_from_frame, wake_frames};
+mod composed_frames;
 pub mod device_loss;
 mod directx12;
 #[cfg(test)]
