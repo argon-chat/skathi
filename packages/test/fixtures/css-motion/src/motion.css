@@ -92,3 +92,13 @@
 .inherited {
   animation: ring 2s linear -1s paused;
 }
+#slider {
+  width: 40px;
+  height: 20px;
+  background: #a0522d;
+  transform: translateX(0px);
+  transition: transform 1000ms spring();
+}
+#slider.on {
+  transform: translateX(400px);
+}

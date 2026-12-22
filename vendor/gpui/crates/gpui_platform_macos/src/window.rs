@@ -82,6 +82,7 @@ use std::{
 mod native_views;
 
 const WINDOW_STATE_IVAR: &CStr = c"windowState";
+const KEEPS_FRAME_IVAR: &CStr = c"keepsFrame";
 pub mod pause;
 mod player_chrome;
 mod resize_drag;
@@ -500,7 +501,12 @@ unsafe fn build_window_class(name: &CStr, superclass: &AnyClass) -> *const AnyCl
     unsafe {
         let mut decl = ClassBuilder::new(name, superclass).unwrap();
         decl.add_ivar::<*mut c_void>(WINDOW_STATE_IVAR);
+        decl.add_ivar::<Bool>(KEEPS_FRAME_IVAR);
         decl.add_method(sel!(dealloc), dealloc_window as extern "C" fn(_, Sel));
+        decl.add_method(
+            sel!(constrainFrameRect:toScreen:),
+            constrain_frame_rect as extern "C" fn(_, Sel, NSRect, *mut AnyObject) -> NSRect,
+        );
         native_views::add_window_methods(&mut decl);
 
         decl.add_method(
@@ -3928,16 +3934,45 @@ extern "C" fn yes(_: &AnyObject, _: Sel) -> Bool {
     Bool::YES
 }
 
+/// The AppKit class that a GPUI window class extends.
+fn appkit_window_class(window: &AnyObject) -> &'static AnyClass {
+    // SAFETY: every object answers `isKindOfClass:`.
+    let panel: bool = unsafe { msg_send![window, isKindOfClass: class!(NSPanel)] };
+    if panel {
+        class!(NSPanel)
+    } else {
+        class!(NSWindow)
+    }
+}
+
+/// While `keeps` is set, AppKit cannot move the window to fit its screen.
+fn set_keeps_frame(window: &NSWindow, keeps: bool) {
+    let ivar = window.class().instance_variable(KEEPS_FRAME_IVAR);
+    let ivar = ivar.expect("a GPUI window");
+    // SAFETY: the ivar is a `Bool`, used on the main thread only.
+    unsafe { *ivar.load_ptr::<Bool>(window) = Bool::new(keeps) };
+}
+
+extern "C" fn constrain_frame_rect(
+    this: &AnyObject,
+    _: Sel,
+    frame: NSRect,
+    screen: *mut AnyObject,
+) -> NSRect {
+    let ivar = this.class().instance_variable(KEEPS_FRAME_IVAR);
+    // SAFETY: registered only on GPUI window classes, which have the ivar.
+    unsafe {
+        if ivar.is_some_and(|ivar| ivar.load::<Bool>(this).as_bool()) {
+            return frame;
+        }
+        msg_send![super(this, appkit_window_class(this)), constrainFrameRect: frame, toScreen: screen]
+    }
+}
+
 extern "C" fn dealloc_window(this: &AnyObject, _: Sel) {
     unsafe {
         drop_window_state(this);
-        let panel: bool = msg_send![this, isKindOfClass: class!(NSPanel)];
-        let base = if panel {
-            class!(NSPanel)
-        } else {
-            class!(NSWindow)
-        };
-        let _: () = msg_send![super(this, base), dealloc];
+        let _: () = msg_send![super(this, appkit_window_class(this)), dealloc];
     }
 }
 

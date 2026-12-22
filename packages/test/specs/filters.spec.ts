@@ -75,6 +75,17 @@ test.skipIf(!SCREENSHOTS)("a backdrop filter applies its functions in order", as
   await shows(at, "both", [102, 204, 255], 45, 30);
 });
 
+test.skipIf(!SCREENSHOTS)("a filtered child keeps the edge of the rounded corner that cuts it", async () => {
+  const at = await capture();
+  let edge = 0;
+  for (let i = 0; i < 12; i++) {
+    const plain = await at("round", i, 11 - i);
+    if (plain[0] > 20 && plain[0] < 235) edge++;
+    await shows(at, "round-filtered", plain, i, 11 - i);
+  }
+  expect(edge).toBeGreaterThan(0);
+});
+
 test.skipIf(!SCREENSHOTS)("Tailwind's utilities draw", async () => {
   const at = await capture();
   await shows(at, "tw-both", gray(47));

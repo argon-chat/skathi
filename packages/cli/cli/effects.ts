@@ -1,9 +1,10 @@
 // The app's CSS effects and finalColor hook ship as WGSL and any native shaders for the target.
 // `sk build` puts them into the payload as `sk/effects/*`. `sk dev` points the host at dist/.sk-dev/effects.
 
-import { existsSync, watch, writeFileSync, type FSWatcher } from "node:fs";
-import { basename, join } from "node:path";
+import { statSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, sep } from "node:path";
 import {
+  appEffectFiles,
   appShadersDir,
   BUILTIN_EFFECTS,
   compileAppEffects,
@@ -16,6 +17,7 @@ import {
   type AppEffects,
 } from "../effects/compile";
 import { resolveCompiler, type ShaderCompiler } from "../effects/redslangc";
+import { hasPath, hasPathIn, watchFiles, watchFolder } from "../effects/watch";
 import { ConfigError } from "./config";
 import type { Platform } from "./platform";
 import { KIND, NAMES, type SkpkInput } from "./skpk";
@@ -90,45 +92,67 @@ export function unknownPrewarmNames(effects: unknown, built: BuiltEffects | null
 }
 
 export interface EffectsWatch {
+  /// Compiles the effects as they are now.
+  build(): Promise<void>;
   close(): void;
 }
 
-/// Recompiles into `out` when a `.slang` under shaders/ changes, debounced; an app without shaders/
-/// is watched for one. A failed compile keeps the last good files and reports through `onError`.
+/// Recompiles into `out` when a `.slang` under shaders/ changes or a file one of them imports, debounced;
+/// an app without shaders/ is watched for one. A failed compile keeps the last good files and reports through
+/// `onError`, `broken` when the shaders themselves are wrong and an edit can fix it.
 /// `compiler` may be resolved on the first rebuild, so an app without shaders never fetches one.
 export function watchAppEffects(options: {
   appRoot: string;
   out: string;
   compiler: string | (() => Promise<string>);
   onBuilt: (effects: AppEffects) => void;
-  onError: (message: string) => void;
+  onError: (message: string, broken: boolean) => void;
   debounceMs?: number;
 }): EffectsWatch {
   const dir = appShadersDir(options.appRoot);
+  const cannotWatch = (what: string) => (e: unknown) =>
+    options.onError(`cannot watch ${what}: ${e instanceof Error ? e.message : String(e)}`, false);
+  let files = new Set<string>();
+  /// What the last compiles read that the `import` lines do not show.
+  const unscanned = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
   let again = false;
-  const rebuild = async () => {
+  const track = (read: string[]) => {
+    const missed = read.filter((file) => !hasPath(files, file));
+    for (const file of missed) unscanned.add(file);
+    files = appEffectFiles(options.appRoot, unscanned);
+    for (const file of files) imports.add(file);
+    return missed.length > 0;
+  };
+  const rebuild = async (): Promise<void> => {
     if (running) {
       again = true;
       return;
     }
     running = true;
     try {
+      track([]);
       const compiler = typeof options.compiler === "string" ? options.compiler : await options.compiler();
       const effects = await compileAppEffects(options.appRoot, compiler);
-      writeEffectFiles(options.out, effects.files);
-      options.onBuilt(effects);
+      // A file seen only now may have changed since the compiler read it.
+      if (track(effects.compiled.flatMap((c) => c.modules))) again = true;
+      else {
+        writeEffectFiles(options.out, effects.files);
+        options.onBuilt(effects);
+      }
     } catch (e) {
-      options.onError(
-        e instanceof EffectsError ? formatProblems(e.problems) : e instanceof Error ? e.message : String(e),
-      );
+      const broken = e instanceof EffectsError;
+      if (broken) track(e.problems.map((p) => p.file).filter((file) => isAbsolute(file)));
+      options.onError(broken ? formatProblems(e.problems) : e instanceof Error ? e.message : String(e), broken);
     } finally {
       running = false;
-      if (again) {
-        again = false;
-        void rebuild();
-      }
+    }
+    shaders.refresh();
+    imports.refresh();
+    if (again) {
+      again = false;
+      await rebuild();
     }
   };
   const schedule = () => {
@@ -138,35 +162,28 @@ export function watchAppEffects(options: {
       void rebuild();
     }, options.debounceMs ?? 120);
   };
-  let watcher: FSWatcher | null = null;
-  const watchShaders = () => {
-    try {
-      watcher = watch(dir, { recursive: true }, (_event, file) => {
-        if (file && !String(file).endsWith(".slang")) return;
-        schedule();
-      });
-    } catch (e) {
-      options.onError(`cannot watch ${dir}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  };
-  if (existsSync(dir)) {
-    watchShaders();
-  } else {
-    try {
-      watcher = watch(options.appRoot, (_event, file) => {
-        if (file !== basename(dir) || !existsSync(dir)) return;
-        watcher?.close();
-        watchShaders();
-        schedule();
-      });
-    } catch (e) {
-      options.onError(`cannot watch ${options.appRoot}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
+  const shaders = watchFolder(
+    dir,
+    (name, renamed) => {
+      if (name === null || name.endsWith(".slang")) return schedule();
+      const path = join(dir, name);
+      // A folder renamed on Windows is one event for all it holds.
+      const folder = renamed && (hasPathIn(files, path) || statSync(path, { throwIfNoEntry: false })?.isDirectory());
+      if (folder || hasPath(files, path)) schedule();
+    },
+    { recursive: true, onError: cannotWatch(dir) },
+  );
+  const imports = watchFiles(schedule, {
+    covered: (folder) => folder === dir || folder.startsWith(dir + sep),
+    onError: cannotWatch("the files the effects import"),
+  });
+  track([]);
   return {
+    build: rebuild,
     close() {
       if (timer) clearTimeout(timer);
-      watcher?.close();
+      shaders.close();
+      imports.close();
     },
   };
 }
@@ -174,17 +191,19 @@ export function watchAppEffects(options: {
 /// The dev host polls this beside the HMR changes.json: `{"dir": "<compiled effects>"}`.
 export const EFFECTS_CHANGED = "effects-changed.json";
 
-/// `sk dev`'s shader watch. A good rebuild goes to a host that reloads effects in place as the
+/// `sk dev`'s shader watch. A good build of a `started` app goes to a host that reloads effects in place as the
 /// [`EFFECTS_CHANGED`] message, written after the files; a host older than that is restarted.
 export function devEffectsWatch(options: {
   appRoot: string;
   dist: string;
   out: string;
   compiler: string | (() => Promise<string>);
+  started: boolean;
   inPlace: boolean;
   restart: () => void;
   log: (line: string) => void;
-  onError: (message: string) => void;
+  onError: (message: string, broken: boolean) => void;
+  onBuilt?: () => void;
   debounceMs?: number;
 }): EffectsWatch {
   return watchAppEffects({
@@ -194,7 +213,9 @@ export function devEffectsWatch(options: {
     ...(options.debounceMs === undefined ? {} : { debounceMs: options.debounceMs }),
     onBuilt: (effects) => {
       const names = effects.names.join(", ");
-      if (options.inPlace) {
+      options.onBuilt?.();
+      if (!options.started) options.log(`effects built (${names})`);
+      else if (options.inPlace) {
         writeFileSync(join(options.dist, EFFECTS_CHANGED), `${JSON.stringify({ dir: options.out })}\n`);
         options.log(`effects rebuilt (${names}) — reloaded in the running app`);
       } else {

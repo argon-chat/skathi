@@ -2122,13 +2122,14 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
         return Verdict::Dropped;
     }
     let mut diagnostics = Vec::new();
+    let animated_spring = name.starts_with("animation") && crate::spring::mentioned(value);
     let changed = match p {
         Some(property) if crate::transition::is_transition_id(&property.property_id()) => {
             let mut collector = crate::transition::Collector::default();
             collector.take(property, &mut diagnostics);
             collector.finish().is_some()
         }
-        Some(Property::Unparsed(u)) => {
+        Some(Property::Unparsed(u)) if !animated_spring => {
             if matches!(u.property_id, PropertyId::ImageRendering)
                 && single_ident_is(&u.value, "pixelated")
             {
@@ -9375,6 +9376,9 @@ fn apply_backdrop_filter(
         return;
     };
     let mapped = crate::filter::map(filters, true);
+    if mapped.invalid {
+        return negative_filter("backdrop-filter", diagnostics);
+    }
     if !mapped.list.is_empty() {
         r.vn_backdrop_filter = Some(mapped.list);
     }
@@ -9390,6 +9394,13 @@ fn apply_backdrop_filter(
     }
 }
 
+fn negative_filter(property: &str, diagnostics: &mut Vec<String>) {
+    once(
+        diagnostics,
+        format!("`{property}`: a function takes no negative value; the declaration was dropped"),
+    );
+}
+
 fn apply_filter(
     list: &lightningcss::properties::effects::FilterList,
     r: &mut StyleRefinement,
@@ -9402,6 +9413,9 @@ fn apply_filter(
         FilterList::None => Default::default(),
         FilterList::Filters(filters) => crate::filter::map(filters, false),
     };
+    if mapped.invalid {
+        return negative_filter("filter", diagnostics);
+    }
     r.vn_filter = Some(mapped.list);
     x.filter_url = Some(mapped.url);
     if !mapped.dropped.is_empty() {

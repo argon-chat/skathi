@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { sep } from "node:path";
+import { resolve, sep } from "node:path";
 
 /** A Windows checkout may hold CRLF; hashes and generated headers must match a Linux one. */
 export const readText = (file: string): string => readFileSync(file, "utf8").replace(/\r\n/g, "\n");
@@ -8,6 +8,9 @@ export const readText = (file: string): string => readFileSync(file, "utf8").rep
 export const sha256 = (data: string | Uint8Array): string => createHash("sha256").update(data).digest("hex");
 
 export const posix = (p: string): string => p.split(sep).join("/");
+
+/** `p` as it compares with another path to the same file: Slang writes paths its own way. */
+export const samePath = (p: string): string => resolve(p).replace(/\\/g, "/").toLowerCase();
 
 export const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 

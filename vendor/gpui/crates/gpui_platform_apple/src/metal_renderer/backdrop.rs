@@ -1264,8 +1264,8 @@ impl MetalBackdrop {
             self.backdrop_filter = Some(backdrop_pipeline(
                 device,
                 "backdrop_filter",
-                &function("backdrop_filter_vertex")?,
-                &function(fragment)?,
+                &*function("backdrop_filter_vertex")?,
+                &*function(fragment)?,
                 self.format,
                 Blend::Off,
             )?);

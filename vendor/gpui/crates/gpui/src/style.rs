@@ -2626,7 +2626,10 @@ impl Style {
         if !mask.tint_leaf
             || mask.luminance
             || self.vn_color_matrix.is_some()
-            || !self.vn_filter.is_empty()
+            || self
+                .vn_filter
+                .iter()
+                .any(|function| !function.is_identity())
             || !self.background_layers.is_empty()
             || !self.box_shadow.is_empty()
             || self.is_border_visible()
@@ -5253,6 +5256,56 @@ mod vn_clip_path_tests {
                         .bg(Hsla::white()),
                 )
         }
+    }
+
+    /// Filtered and faded boxes: not displayed, scrolled away, holding only a deferred child, and
+    /// cut by rounded corners.
+    struct Unseen;
+
+    impl Render for Unseen {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let gray = |mut element: crate::Div| {
+                element.style().vn_filter = Some(vec![crate::VnFilterFunction::Grayscale(1.)]);
+                element
+            };
+            let filled = || {
+                div()
+                    .size(px(20.))
+                    .bg(Hsla::red())
+                    .child(div().size(px(10.)).bg(Hsla::green()))
+            };
+            let away = |element: crate::Div| element.absolute().top(px(500.));
+            let escaped = crate::deferred(div().absolute().size(px(10.)).bg(Hsla::blue()));
+            div()
+                .size(px(100.))
+                .overflow_hidden()
+                .rounded(px(20.))
+                .child(gray(filled()).hidden())
+                .child(filled().opacity(0.5).hidden())
+                .child(gray(away(filled())))
+                .child(away(filled()).opacity(0.5))
+                .child(gray(div()).id("holder").child(escaped))
+                .child(gray(div().size(px(30.)).bg(Hsla::black())))
+        }
+    }
+
+    #[gpui::test]
+    fn a_group_that_shows_nothing_composites_nothing(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| Unseen);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scene = &window.rendered_frame.scene;
+                assert_eq!(scene.vn_layers.len(), 2, "{:?}", scene.vn_layers);
+                for layer in &scene.vn_layers {
+                    // The corners are cut in what the layer holds, not again in its composite.
+                    assert_eq!(layer.content_mask.corner_radii, Default::default());
+                }
+                assert!(
+                    (scene.quads.iter()).any(|quad| quad.content_mask.corner_radii.top_left.0 > 0.)
+                );
+            })
+            .unwrap();
     }
 
     #[gpui::test]

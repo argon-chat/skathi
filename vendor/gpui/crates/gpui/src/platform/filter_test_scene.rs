@@ -95,7 +95,7 @@ impl Page {
         self.scene.vn_pop_isolation();
     }
 
-    /// Rows of `color` and black behind a `backdrop-filter` of `list` at `opacity`.
+    /// Pairs of rows of `color` and black behind a `backdrop-filter` of `list` at `opacity`.
     fn backdrop(
         &mut self,
         name: &'static str,
@@ -105,19 +105,18 @@ impl Page {
     ) {
         let light = self.light;
         let blur = list.iter().position(|function| matches!(function, Blur(_)));
-        let rows = |list| {
-            [
-                reference(list, color, light),
-                reference(list, [0.; 3], light),
-            ]
-        };
         let mut shows = match blur {
             Some(at) => {
-                let [a, b] = rows(&list[..at]);
-                let mean = std::array::from_fn(|channel| (a[channel] + b[channel]) / 2.);
+                // The blur's first pass reads the means of two by two texels, half of its weight
+                // within a pair of rows and half across two.
+                let [full, half, none] = [1., 0.5, 0.]
+                    .map(|share| reference(&list[..at], color.map(|c| c * share), light));
+                let mean = std::array::from_fn(|channel| {
+                    full[channel] * 0.25 + half[channel] * 0.5 + none[channel] * 0.25
+                });
                 reference(&list[at + 1..], mean, light)
             }
-            None => rows(list)[0],
+            None => reference(list, color, light),
         };
         for (channel, below) in shows.iter_mut().zip(color) {
             *channel = *channel * opacity + below * (1. - opacity);
@@ -125,10 +124,10 @@ impl Page {
         let bounds = self.cell(name, shows);
         self.quad(bounds, color, 1.);
         if blur.is_some() {
-            for row in 0..CELL as usize / 2 {
+            for row in 0..CELL as usize / 4 {
                 let mut line = bounds;
-                line.origin.y.0 = row as f32 * 2. + 1.;
-                line.size.height.0 = 1.;
+                line.origin.y.0 = row as f32 * 4. + 2.;
+                line.size.height.0 = 2.;
                 self.quad(line, [0.; 3], 1.);
             }
         }
@@ -288,7 +287,8 @@ pub fn page(atlas: &dyn PlatformAtlas, hdr: bool) -> Result<Page> {
     });
     page.scene.vn_pop_isolation();
 
-    let blur = Blur(px(2.));
+    // Two passes down, after which the rows are one colour.
+    let blur = Blur(px(8.));
     page.backdrop(
         "backdrop: brightness then grayscale",
         &[Brightness(2.), Grayscale(1.)],

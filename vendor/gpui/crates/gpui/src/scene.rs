@@ -18,6 +18,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     fmt::Debug,
+    hash::{Hash as _, Hasher as _},
     iter::Peekable,
     mem,
     ops::Range,
@@ -111,8 +112,8 @@ pub struct Scene {
     /// vue-native fork: every isolated layer's clip edges, `[x0, y0, x1, y1]`
     /// in device pixels; a [`VnLayer`] names its run.
     pub vn_clip_segments: Vec<[f32; 4]>,
-    /// The records [`Self::vn_push_color_stages`] wrote last.
-    vn_last_stages: Range<usize>,
+    /// The records of each distinct run [`Self::vn_push_color_stages`] wrote, by a hash of them.
+    vn_stage_runs: HashMap<u64, Range<usize>>,
     /// Gradient stacks used by text-mask composites, shared across source groups.
     pub vn_text_backgrounds: Vec<VnTextBackground>,
     /// vue-native fork: the groups still open, innermost last, each holding
@@ -823,7 +824,7 @@ impl Scene {
         self.vn_layer_effects.clear();
         self.vn_effect_draws.clear();
         self.vn_clip_segments.clear();
-        self.vn_last_stages = 0..0;
+        self.vn_stage_runs.clear();
         self.vn_text_backgrounds.clear();
         self.vn_open.clear();
         self.vn_groups.clear();
@@ -1191,7 +1192,8 @@ impl Scene {
     }
 
     /// Writes `stages`, then `more`, as [`VnLayer::filter_start`] reads them,
-    /// and returns the first record. A run of the same filter shares its records.
+    /// and returns the first record. Equal filters share their records, by which
+    /// blur rects tell whether they can share a blur.
     fn vn_push_color_stages(
         &mut self,
         stages: &[crate::VnColorStage],
@@ -1204,13 +1206,18 @@ impl Scene {
             self.vn_clip_segments
                 .extend([row(0), row(1), row(2), row(3), bias]);
         }
-        let last = self.vn_last_stages.clone();
-        if !last.is_empty() && self.vn_clip_segments[last.clone()] == self.vn_clip_segments[start..]
+        let mut hasher = crate::support::collections::FxHasher::default();
+        for value in self.vn_clip_segments[start..].iter().flatten() {
+            value.to_bits().hash(&mut hasher);
+        }
+        let run = start..self.vn_clip_segments.len();
+        let known = self.vn_stage_runs.entry(hasher.finish()).or_insert(run);
+        if known.start != start
+            && self.vn_clip_segments[known.clone()] == self.vn_clip_segments[start..]
         {
             self.vn_clip_segments.truncate(start);
-            return last.start as u32;
+            return known.start as u32;
         }
-        self.vn_last_stages = start..self.vn_clip_segments.len();
         start as u32
     }
 
@@ -1326,7 +1333,17 @@ impl Scene {
                 .vn_layers
                 .iter()
                 .any(|layer| self.vn_growing.contains(&layer.group));
+        let filter_id = (filter.as_ref())
+            .filter(|filter| filter.keeps_alpha)
+            .map(|filter| filter.group_id);
+        let joined = (open.isolation.opacity.map(|opacity| opacity.group_id))
+            .into_iter()
+            .chain(filter_id)
+            .any(|id| self.vn_deferred_fades.contains(&id));
+        let grows = joined || holds_growing;
         let bounds = match group.ink(&self.animations) {
+            // Its key stays free: whatever reopens it gets a composite of its own.
+            None if cut && !grows => return,
             Some(ink) if cut => {
                 let inked = bounds.intersect(&vn_round_out(ink));
                 // Kept whole when nothing it holds shows yet: what joins it
@@ -1440,12 +1457,6 @@ impl Scene {
         // What can grow is ordered by its reach: what paints above it there
         // stays above once it grows. Every other composite is ordered by what
         // it painted, and what paints beside it keeps sharing its order.
-        let filter_id = filter.filter(|filter| filter.keeps_alpha);
-        let joined = (open.isolation.opacity.map(|opacity| opacity.group_id))
-            .into_iter()
-            .chain(filter_id.map(|filter| filter.group_id))
-            .any(|id| self.vn_deferred_fades.contains(&id));
-        let grows = joined || holds_growing;
         if grows {
             self.vn_growing.insert(group_index);
         }
@@ -5576,6 +5587,12 @@ mod vn_color_group_tests {
         scene.insert_primitive(rect);
         let records = scene.vn_clip_segments[rect.vn_filter_records()].to_vec();
         assert_eq!(records.len(), 2 * VN_COLOR_STAGE_RECORDS);
+        // Rects share a blur only when they name the same records.
+        let mut other = rect;
+        let gray = crate::VnBackdropFilter::new(&[Grayscale(1.)]);
+        scene.vn_set_backdrop_filter(&mut other, &gray);
+        scene.vn_set_backdrop_filter(&mut other, &crate::VnBackdropFilter::new(&list));
+        assert_eq!(other.vn_blur_key(), rect.vn_blur_key());
         let operations = 0..scene.len();
         scene.finish();
 
