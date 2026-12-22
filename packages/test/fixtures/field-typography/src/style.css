@@ -39,6 +39,7 @@ select {
   font-size: 24px;
   line-height: 42px;
   white-space: pre;
+  font-family: inherit;
 }
 .cap-start {
   text-box-trim: trim-start;
