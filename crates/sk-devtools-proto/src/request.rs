@@ -449,7 +449,7 @@ commands! {
     }
     ClearData("clear-data", Pump, true) -> reply::ClearData {
         storage: bool => "storage", "localStorage and sessionStorage", false;
-        indexeddb: bool => "indexeddb", "every IndexedDB database", false;
+        indexeddb: bool => "indexeddb", "every IndexedDB database; one the app has open is emptied and stays", false;
         caches: bool => "caches", "the HTTP cache", false;
         permissions: bool => "permissions", "the answers given to the app's permission prompts", false;
     }

@@ -492,8 +492,9 @@ fn what_destroys_data_is_confirmed_first() {
             let part = |name: &str, kind: &str, preview: &str| {
                 json!({"name":name,"value":{"type":kind,"preview":preview,"truncated":false,"children":[]}})
             };
-            let key = json!({"type":"Array","preview":"Array(3)","truncated":false,"children":[
-                part("0", "String", "a"), part("1", "Date", "Date(5)"), part("2", "Binary", "00ff")]});
+            let key = json!({"type":"Array","preview":"Array(4)","truncated":false,"children":[
+                part("0", "String", "a"), part("1", "Date", "Date(5)"), part("2", "Binary", "00ff"),
+                part("3", "Number", "985.6906946328695")]});
             let menu = v.record_menu("db", "store", &json!({"primaryKey":key,"value":{"type":"Map","preview":"Map(1)"}}));
             let [(_, delete)] = &menu[..] else {
                 panic!("{menu:?}")
@@ -503,7 +504,7 @@ fn what_destroys_data_is_confirmed_first() {
             assert_eq!(confirm["request"]["op"], "remove");
             assert_eq!(
                 serde_json::from_str::<Value>(confirm["request"]["key"].as_str().unwrap()).unwrap(),
-                json!(["a", {"date":5.0}, {"binary":"00ff"}])
+                json!(["a", {"date":5.0}, {"binary":"00ff"}, 985.6906946328695])
             );
             v.act(Action::Escape, w, cx);
             assert!(v.state(w, cx)["confirm"].is_null());
@@ -521,6 +522,18 @@ fn what_destroys_data_is_confirmed_first() {
             v.act(Action::ClearChoice("caches"), w, cx);
             v.act(Action::Accept, w, cx);
             assert_eq!(v.menu, None);
+            v.act(Action::ClearSiteData, w, cx);
         })
         .unwrap();
+
+    // Enter works the focused control of the dialog.
+    cx.run_until_parked();
+    let before = handle
+        .update(&mut cx, |v, w, cx| v.state(w, cx)["confirm"].take())
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "tab enter");
+    let after = handle
+        .update(&mut cx, |v, w, cx| v.state(w, cx)["confirm"].take())
+        .unwrap();
+    assert_ne!(before, after);
 }

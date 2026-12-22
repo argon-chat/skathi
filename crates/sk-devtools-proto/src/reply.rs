@@ -716,6 +716,9 @@ pub struct ClearData {
     pub cleared: Vec<String>,
     /// The databases deleted.
     pub databases: Vec<String>,
+    /// The databases the app had in use: emptied, and still there.
+    #[serde(default)]
+    pub emptied: Vec<String>,
     pub failed: Vec<ClearFailure>,
 }
 

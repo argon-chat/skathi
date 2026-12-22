@@ -136,6 +136,12 @@ describe("CLI parity", () => {
     expect(() => buildRequest(["dialog", "answer", "3"], {})).toThrow(UsageError);
   });
 
+  test("a numeric flag of emulate without a number is a UsageError", () => {
+    for (const dpr of ["nope", "", true]) expect(() => buildRequest(["emulate"], { dpr })).toThrow(UsageError);
+    expect(buildRequest(["emulate"], { dpr: "0" })).toEqual({ cmd: "emulate", dpr: 0 });
+    expect(buildRequest(["emulate"], {})).toEqual({ cmd: "emulate" });
+  });
+
   test("`highlight --clear` is the one command whose flag replaces its target", () => {
     expect(buildRequest(["highlight"], { clear: true })).toEqual({ cmd: "highlight", clear: true });
     expect(buildRequest(["highlight", ".card"], { ttl: "3000", label: "this one" })).toEqual({

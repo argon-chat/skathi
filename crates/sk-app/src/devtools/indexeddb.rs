@@ -202,11 +202,17 @@ enum Done {
     Database(u64, String),
 }
 
+/// What became of the database an edit was for.
+pub(super) enum Database {
+    Kept,
+    Deleted,
+}
+
 impl Done {
-    fn call(self, result: Result<(), String>) {
+    fn call(self, result: Result<Database, String>) {
         match self {
             Self::Reply(reply) => {
-                reply.send(result.map_or_else(super::err, |()| super::ok(true)));
+                reply.send(result.map_or_else(super::err, |_| super::ok(true)));
             }
             Self::Database(job, name) => super::site_data::settle(job, Some(name), result),
         }
@@ -225,7 +231,7 @@ fn begin(generation: u64, done: Done) -> u64 {
     id
 }
 
-fn finish(id: u64, result: Result<(), String>) {
+fn finish(id: u64, result: Result<Database, String>) {
     if let Some((generation, done)) = EDITS.with(|q| q.borrow_mut().remove(&id)) {
         done.call(
             if generation != super::ACCEPT_GEN.load(super::Ordering::SeqCst) {
@@ -248,8 +254,7 @@ enum Edit {
     Set(String),
     Remove(String),
     Clear(String),
-    /// Empties every store, then deletes the database: its data is gone even if the app keeps the
-    /// database open.
+    /// Empties every store, then deletes the database unless the app uses it.
     Wipe(String),
 }
 
@@ -266,11 +271,14 @@ fn transaction(js: &Scope, id: u64, db: Value, open: Value, edit: &Edit) -> JsRe
         _ => Value::undefined(),
     };
     let tx = js.call(db, "transaction", &[stores, js.str("readwrite")])?;
+    // It may wait for a transaction of the app that never ends.
+    arm(js, id, tx, true)?;
     js.set(
         tx,
         "onabort",
         js.callback("abort", 1, move |js, args| {
             let tx = args.this();
+            disarm(js, tx);
             let mut why = js.text(js.slot(tx, "why"));
             if why.is_empty() {
                 why = js.field(tx, "error")
@@ -289,10 +297,11 @@ fn transaction(js: &Scope, id: u64, db: Value, open: Value, edit: &Edit) -> JsRe
     js.set(
         tx,
         "oncomplete",
-        js.callback("complete", 1, move |js, _| {
+        js.callback("complete", 1, move |js, args| {
+            disarm(js, args.this());
             match &wiped {
-                Some(name) => delete(js, id, name, true),
-                None => finish(id, Ok(())),
+                Some(name) => finish(id, delete_unused(js, name)),
+                None => finish(id, Ok(Database::Kept)),
             }
             Ok(Value::undefined())
         }),
@@ -346,28 +355,57 @@ fn length(js: &Scope, list: Value) -> u32 {
     js.field(list, "length").parse().unwrap_or(0)
 }
 
-/// Fails the edit if `request` has not settled in ten seconds; [`disarm`] calls it off.
-fn arm(js: &Scope, id: u64, request: Value) -> JsResult<()> {
-    let timeout = js.callback("timeout", 0, move |_, _| {
+/// Fails the edit, aborting `target` if it is a transaction, unless [`disarm`] is called within ten
+/// seconds.
+fn arm(js: &Scope, id: u64, target: Value, transaction: bool) -> JsResult<()> {
+    let timeout = js.callback("timeout", 1, move |js, args| {
         finish(
             id,
             Err("Timed out. Close blocking transactions and retry.".into()),
         );
+        if transaction {
+            let _ = js.call(args.arg(0), "abort", &[]);
+        }
         Ok(Value::undefined())
     });
-    let timer = js.call(js.c.global(), "setTimeout", &[timeout, Value::int32(10000)])?;
-    js.attach(request, "timer", timer);
+    let timer = js.call(
+        js.c.global(),
+        "setTimeout",
+        &[timeout, Value::int32(10000), target],
+    )?;
+    js.attach(target, "timer", timer);
     Ok(())
 }
 
-fn disarm(js: &Scope, request: Value) {
-    let _ = js.call(js.c.global(), "clearTimeout", &[js.slot(request, "timer")]);
+fn disarm(js: &Scope, target: Value) {
+    let _ = js.call(js.c.global(), "clearTimeout", &[js.slot(target, "timer")]);
 }
 
-fn delete(js: &Scope, id: u64, name: &str, emptied: bool) {
+/// Unlike `deleteDatabase`, leaves nothing queued that would delete what the app stores later or hold
+/// back its next open.
+#[cfg(feature = "indexeddb")]
+fn delete_unused(js: &Scope, name: &str) -> Result<Database, String> {
+    use sk_runtime::redjs::webapi::indexeddb::server;
+    // SAFETY: the scope's context is live and this is its thread.
+    let deleted = unsafe { server::delete_unused(js.c.raw(), name) }
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .map_err(|_| "Emptied, but deleting it timed out.")??;
+    Ok(if deleted {
+        Database::Deleted
+    } else {
+        Database::Kept
+    })
+}
+
+#[cfg(not(feature = "indexeddb"))]
+fn delete_unused(_: &Scope, _: &str) -> Result<Database, String> {
+    Err("IndexedDB is not enabled in this build".into())
+}
+
+fn delete(js: &Scope, id: u64, name: &str) {
     let requested = (|| -> JsResult<()> {
         let request = js.builtin("indexedDB", "deleteDatabase", &[js.str(name)])?;
-        arm(js, id, request)?;
+        arm(js, id, request, false)?;
         for event in ["onsuccess", "onerror", "onblocked"] {
             js.set(
                 request,
@@ -378,13 +416,10 @@ fn delete(js: &Scope, id: u64, name: &str, emptied: bool) {
                     finish(
                         id,
                         match event {
-                            "onsuccess" => Ok(()),
+                            "onsuccess" => Ok(Database::Deleted),
                             "onerror" => Err(js.field(request, "error")),
-                            _ if emptied => Err(
-                                "Emptied, but the app keeps it open. It is deleted once the app closes it.".into(),
-                            ),
                             _ => Err(
-                                "The app keeps this database open. It is deleted once the app closes it.".into(),
+                                "The app keeps this database open. The delete waits until the app closes it, and opening it waits for the delete.".into(),
                             ),
                         },
                     );
@@ -403,7 +438,7 @@ fn open(js: &Scope, id: u64, db: &str, edit: Edit, key: Value, value: Value) -> 
     let open = js.builtin("indexedDB", "open", &[js.str(db)])?;
     js.attach(open, "key", key);
     js.attach(open, "replacement", value);
-    arm(js, id, open)?;
+    arm(js, id, open, false)?;
     js.set(
         open,
         "onupgradeneeded",
@@ -430,7 +465,7 @@ fn open(js: &Scope, id: u64, db: &str, edit: Edit, key: Value, value: Value) -> 
                         if wanted && length(js, js.get(db, "objectStoreNames")) == 0 =>
                     {
                         let _ = js.call(db, "close", &[]);
-                        delete(js, id, name, true);
+                        finish(id, delete_unused(js, name));
                     }
                     _ => {
                         if wanted && let Err(e) = transaction(js, id, db, open, &edit) {
@@ -484,7 +519,7 @@ fn start(js: &Scope, id: u64, args: super::request::IndexedEdit) -> Result<(), S
         Some("remove") => Edit::Remove(store(args.store)?),
         Some("clear") => Edit::Clear(store(args.store)?),
         Some("delete") => {
-            delete(js, id, &db, false);
+            delete(js, id, &db);
             return Ok(());
         }
         _ => return Err("Use set, remove, clear or delete.".into()),
@@ -511,7 +546,7 @@ pub(super) fn edit(args: super::request::IndexedEdit, reply: super::Destination,
     }
 }
 
-/// Empties and deletes every database, settling `job` for the listing and for each.
+/// Deletes every database, or empties the ones in use, settling `job` for the listing and for each.
 pub(super) fn wipe(job: u64, generation: u64) -> Result<(), String> {
     if !cfg!(feature = "indexeddb") {
         return Err("IndexedDB is not enabled in this build".into());
@@ -534,7 +569,7 @@ pub(super) fn wipe(job: u64, generation: u64) -> Result<(), String> {
                         finish(id, Err(js.error(e)))
                     }
                 }
-                super::site_data::settle(job, None, Ok(()));
+                super::site_data::settle(job, None, Ok(Database::Kept));
                 Ok(Value::undefined())
             });
             let failed = js.callback("unlisted", 1, move |js, args| {

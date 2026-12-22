@@ -16,6 +16,12 @@ export const num = (v: unknown): number | undefined => {
   return Number.isFinite(n) ? n : undefined;
 };
 
+/** A flag's number: without one it is a mistake, not the default. */
+const numberFlag = (value: unknown, name: string): number | undefined => {
+  if (value === undefined) return undefined;
+  return (typeof value === "boolean" ? undefined : num(value)) ?? die(`${name} needs a number`);
+};
+
 const compact = (o: Record<string, unknown>): Record<string, unknown> => {
   for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k];
   return o;
@@ -694,8 +700,8 @@ export const cli = {
   "idb-edit": {
     description:
       "Edits IndexedDB through its own transactions: `set` replaces a record's value, `remove` deletes " +
-      "a record, `clear` empties an object store and `delete` deletes a database. A database the app " +
-      "keeps open is deleted once the app closes it, and the reply says so. Keys and values are JSON; " +
+      "a record, `clear` empties an object store and `delete` deletes a database. The delete of a " +
+      "database the app keeps open waits until the app closes it, and the reply says so. Keys and values are JSON; " +
       '`{"date": ms}` and `{"binary": "hex"}` are Date and binary keys.',
     usage: [
       "  idb-edit set <database> <store> --key '1' --value '{\"done\":true}'",
@@ -719,8 +725,9 @@ export const cli = {
   "clear-data": {
     description:
       "Deletes what the app stored, for good: `storage` (localStorage and sessionStorage), `indexeddb` " +
-      "(every database), `caches` (the HTTP cache) and `permissions` (the answers given to its prompts). " +
-      "The reply lists what was cleared and what could not be, with the reason.",
+      "(every database; one the app has open is emptied and stays), `caches` (the HTTP cache) and " +
+      "`permissions` (the answers given to its prompts). The reply lists what was cleared, the databases " +
+      "deleted and emptied, and what could not be cleared, with the reason.",
     usage: ["  clear-data storage indexeddb caches permissions   any of the four"],
     cli: (rest) => {
       const known = ["storage", "indexeddb", "caches", "permissions"];
@@ -951,10 +958,10 @@ export const cli = {
     ],
     cli: (_rest, flags) =>
       compact({
-        width: num(flags.width),
-        height: num(flags.height),
-        dpr: num(flags.dpr),
-        cpu: num(flags.cpu),
+        width: numberFlag(flags.width, "--width"),
+        height: numberFlag(flags.height, "--height"),
+        dpr: numberFlag(flags.dpr, "--dpr"),
+        cpu: numberFlag(flags.cpu, "--cpu"),
         feature: stringFlag(flags.feature),
         value: stringFlag(flags.value),
         reset: flags.reset === true ? true : undefined,

@@ -307,7 +307,7 @@ export const COMMANDS: CommandSpec[] = [
   { cmd: "clear-data", ...cli["clear-data"],
     args: {
       storage: { type: "boolean", description: "localStorage and sessionStorage" },
-      indexeddb: { type: "boolean", description: "every IndexedDB database" },
+      indexeddb: { type: "boolean", description: "every IndexedDB database; one the app has open is emptied and stays" },
       caches: { type: "boolean", description: "the HTTP cache" },
       permissions: { type: "boolean", description: "the answers given to the app's permission prompts" },
     },

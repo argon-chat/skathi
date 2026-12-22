@@ -57,6 +57,8 @@ async function run<R>(body: string): Promise<R> {
     await Bun.sleep(20);
   }
 }
+/** A key that a parser which rounds in the last place misses. */
+const FRACTION = "985.6906946328695";
 const make = (name: string, hold = false) =>
   run(`const r = indexedDB.open(${JSON.stringify(name)}, 1);
     r.onupgradeneeded = () => { r.result.createObjectStore("a"); r.result.createObjectStore("b"); };
@@ -65,6 +67,7 @@ const make = (name: string, hold = false) =>
     tx.objectStore("a").put({ n: 1 }, 1);
     tx.objectStore("a").put("compound", ["k", new Date(5)]);
     tx.objectStore("a").put("binary", new Uint8Array([0, 255]));
+    tx.objectStore("a").put("fraction", ${FRACTION});
     tx.objectStore("b").put("kept", "x");
     await new Promise((ok) => { tx.oncomplete = ok; });
     ${hold ? "globalThis.__held = d" : "d.close()"}; return 0`);
@@ -91,12 +94,14 @@ test(
     await ui.action("section", { section: "IndexedDB" });
     await send({ cmd: "indexeddb", op: "schema", database: "one" });
     await send({ cmd: "indexeddb", op: "records", database: "one", store: "a" });
-    await ui.wait((s) => s.tools.data.records?.records.length === 3);
+    await ui.wait((s) => s.tools.data.records?.records.length === 4);
 
     const edit = (op: string, more: Record<string, unknown>) =>
       send({ cmd: "idb-edit", op, database: "one", store: "a", ...more });
     await edit("set", { key: "1", value: '{"n":2}' });
     await edit("remove", { key: '["k",{"date":5}]' });
+    await ui.wait((s) => s.tools.data.records?.records.length === 3);
+    await edit("remove", { key: FRACTION });
     await ui.wait((s) => s.tools.data.records?.records.length === 2);
     await edit("remove", { key: '{"binary":"00ff"}' });
     await ui.wait((s) => s.tools.data.records?.records.length === 1);
@@ -132,6 +137,24 @@ test(
 );
 
 test(
+  "an edit that waits for a transaction of the app gives up and leaves the data",
+  async () => {
+    await make("stuck", true);
+    await app.eval(`globalThis.__stop = false; (() => {
+      const store = __held.transaction("a", "readwrite").objectStore("a");
+      const again = () => { if (!globalThis.__stop) store.get(1).onsuccess = again; };
+      again();
+    })(); 0`);
+    expect((await ctl("--timeout", "20000", "idb-edit", "clear", "stuck", "a")).code).not.toBe(0);
+    await app.eval("__stop = true; 0");
+    expect(await counts("stuck")).toEqual([4, 1]);
+    await app.eval("__held.close(); 0");
+    expect((await ctl("idb-edit", "delete", "stuck")).code).toBe(0);
+  },
+  T,
+);
+
+test(
   "Clear site data asks first and clears only what was chosen",
   async () => {
     await make("two");
@@ -145,6 +168,7 @@ test(
       while ((await app.permissions()).decisions.length === 0) await Bun.sleep(20);
     }
 
+    await ui.action("panel", { panel: "Application" });
     const asked = await ui.palette("Clear site data");
     expect(asked.confirm?.may).toBe(true);
     await ui.key("escape");
@@ -167,23 +191,36 @@ test(
 );
 
 test(
-  "clearing empties a database the app keeps open and says it is still there",
+  "clearing empties a database the app keeps open and leaves it to the app",
   async () => {
     await make("busy", true);
     await ui.palette("Clear site data");
     await ui.action("accept");
-    await ui.wait((s) => s.errors[5]?.includes("busy") === true);
+    const held = () =>
+      run<number[]>(`const tx = __held.transaction(["a", "b"]);
+        return [await wait(tx.objectStore("a").count()), await wait(tx.objectStore("b").count())]`);
+    const until = Date.now() + 5000;
+    while ((await held()).some((n) => n > 0) && Date.now() < until) await Bun.sleep(50);
+    expect(await held()).toEqual([0, 0]);
     expect(await app.eval("localStorage.length + sessionStorage.length")).toBe(0);
-    expect(
-      await run(`const tx = __held.transaction(["a", "b"]);
-        return [await wait(tx.objectStore("a").count()), await wait(tx.objectStore("b").count())]`),
-    ).toEqual([0, 0]);
+
+    const cleared = await ctl("clear-data", "indexeddb");
+    expect(cleared.code).toBe(0);
+    expect(JSON.parse(cleared.out)).toEqual({ cleared: ["indexeddb"], databases: [], emptied: ["busy"], failed: [] });
+    expect((await ui.wait((s) => s.confirm === null)).errors[5]).toBeNull();
+
+    await run(`await wait(__held.transaction("a", "readwrite").objectStore("a").put("later", 1)); return 0`);
+    expect(await counts("busy")).toEqual([1, 0]);
     await app.eval("__held.close(); 0");
+    expect(await counts("busy")).toEqual([1, 0]);
+    expect(await names()).toEqual(["busy"]);
+    expect(JSON.parse((await ctl("clear-data", "indexeddb")).out).databases).toEqual(["busy"]);
+    expect(await names()).toEqual([]);
 
     await app.eval('localStorage.setItem("k", "v"); 0');
     const { out, code } = await ctl("clear-data", "storage", "caches");
     expect(code).toBe(0);
-    expect(JSON.parse(out)).toEqual({ cleared: ["storage", "caches"], databases: [], failed: [] });
+    expect(JSON.parse(out)).toEqual({ cleared: ["storage", "caches"], databases: [], emptied: [], failed: [] });
     expect(await app.eval("localStorage.length")).toBe(0);
     expect((await ctl("clear-data")).code).not.toBe(0);
   },

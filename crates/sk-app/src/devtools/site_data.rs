@@ -1,6 +1,6 @@
 //! `clear-data`: resets what the app stored, through the layers that own it.
 
-use super::{err, ok, wire, Destination};
+use super::{err, indexeddb::Database, ok, wire, Destination};
 use sk_runtime::redjs::webapi::http::cache;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -86,12 +86,13 @@ pub(super) fn expect(id: u64) -> bool {
 }
 
 /// The listing (`None`) or a database of job `id` is done with.
-pub(super) fn settle(id: u64, database: Option<String>, result: Result<(), String>) {
+pub(super) fn settle(id: u64, database: Option<String>, result: Result<Database, String>) {
     let done = JOBS.with_borrow_mut(|jobs| {
         let job = jobs.get_mut(&id)?;
         match (result, database) {
-            (Ok(()), Some(name)) => job.out.databases.push(name),
-            (Ok(()), None) => {}
+            (Ok(Database::Deleted), Some(name)) => job.out.databases.push(name),
+            (Ok(Database::Kept), Some(name)) => job.out.emptied.push(name),
+            (Ok(_), None) => {}
             (Err(error), database) => job.out.failed.push(ClearFailure {
                 what: "indexeddb".into(),
                 database,

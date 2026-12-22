@@ -9,7 +9,7 @@ homepage.workspace = true
 
 [dependencies]
 sk-devtools-proto.workspace = true
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 base64 = "0.22"
 async-channel = "2"
 accesskit = "0.24"
