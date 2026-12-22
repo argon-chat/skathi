@@ -187,6 +187,14 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "border-width",
     "border-style",
     "top",
+    "anchor-name",
+    "anchor-scope",
+    "position-anchor",
+    "position-area",
+    "position-try",
+    "position-try-fallbacks",
+    "position-try-order",
+    "position-visibility",
     "right",
     "bottom",
     "left",
@@ -261,6 +269,16 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "animation-duration",
     "animation-delay",
     "animation-fill-mode",
+    "animation-timeline",
+    "animation-range",
+    "animation-range-start",
+    "animation-range-end",
+    "scroll-timeline-name",
+    "scroll-timeline-axis",
+    "view-timeline-name",
+    "view-timeline-axis",
+    "view-timeline-inset",
+    "timeline-scope",
     "transition-property",
     "transition-behavior",
     "transition-duration",
@@ -331,7 +349,14 @@ pub(crate) fn computed_for(id: u32, name: &str, pseudo: &str) -> Option<String> 
     if matches!(
         name,
         "width" | "height" | "top" | "bottom" | "left" | "right" | "inset" | "transform-origin"
-    ) {
+    ) || (["margin", "min-", "max-"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        && tree::read_tree(|t| {
+            let computed = t.node(id).and_then(|n| n.computed.as_ref());
+            computed.is_some_and(|cs| cs.extras.anchor.is_some())
+        }))
+    {
         current_bounds(id);
     }
     tree::read_tree(|t| {
@@ -481,6 +506,57 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     computed_with(t, id, name, cs, false)
 }
 
+/// Used px of the lengths a box takes from its anchors, and its `anchor-center`.
+fn anchored_value(
+    id: u32,
+    name: &str,
+    cs: &sk_css::ComputedStates,
+    pseudo: bool,
+) -> Option<String> {
+    use sk_css::anchor::{alignment_css, is_pending, Field};
+    match name {
+        "align-self" => return alignment_css(cs.extras.align_self).map(str::to_owned),
+        "justify-self" => return alignment_css(cs.extras.justify_self).map(str::to_owned),
+        _ => {}
+    }
+    if cs.extras.anchor.is_none() && !crate::anchor::was_placed(id) {
+        return None;
+    }
+    let field = match name {
+        "top" => Field::Top,
+        "right" => Field::Right,
+        "bottom" => Field::Bottom,
+        "left" => Field::Left,
+        "margin-top" => Field::MarginTop,
+        "margin-right" => Field::MarginRight,
+        "margin-bottom" => Field::MarginBottom,
+        "margin-left" => Field::MarginLeft,
+        "min-width" => Field::MinWidth,
+        "min-height" => Field::MinHeight,
+        "max-width" => Field::MaxWidth,
+        "max-height" => Field::MaxHeight,
+        _ => return None,
+    };
+    if field.is_size_bound() && !pseudo {
+        let now = std::time::Instant::now();
+        let running = tree::animation_overlay(id, &cs.base, now);
+        if running.is_some_and(|style| field.of(&style).is_some()) {
+            return None;
+        }
+    }
+    let used = crate::anchor::used(id, field).filter(|_| !pseudo);
+    if used.is_none() && is_pending(field.of(&cs.base)) {
+        return Some(
+            match field {
+                Field::MaxWidth | Field::MaxHeight => "none",
+                _ => "auto",
+            }
+            .into(),
+        );
+    }
+    used.map(|px| format!("{px}px"))
+}
+
 fn computed_with(
     t: &Tree,
     id: u32,
@@ -498,6 +574,19 @@ fn computed_with(
             .as_deref()
             .unwrap_or(&Default::default())
             .css(name);
+    }
+    if let Some(name) = sk_css::anchor::property(name) {
+        let turned = crate::anchor::turned(id).filter(|_| !pseudo);
+        let anchor = match &turned {
+            Some(look) => look.anchor.as_deref(),
+            None => cs.extras.anchor.as_deref(),
+        };
+        if let Some(value) = sk_css::anchor::AnchorStyle::css(anchor, name) {
+            return Some(value);
+        }
+    }
+    if let Some(value) = anchored_value(id, name, cs, pseudo) {
+        return Some(value);
     }
     let animations = |f: &dyn Fn(&sk_css::AnimationSpec) -> String| {
         cs.animations.iter().map(f).collect::<Vec<_>>().join(", ")
@@ -1052,6 +1141,34 @@ fn computed_with(
         "animation-name" if cs.animations.is_empty() => "none".into(),
         "animation-duration" | "animation-delay" if cs.animations.is_empty() => "0s".into(),
         "animation-fill-mode" if cs.animations.is_empty() => "none".into(),
+        "animation-timeline" if cs.animations.is_empty() => "auto".into(),
+        "animation-range" | "animation-range-start" | "animation-range-end"
+            if cs.animations.is_empty() =>
+        {
+            "normal".into()
+        }
+        "animation-timeline" => animations(&|s| s.timeline.to_css()),
+        "animation-range" => animations(&|s| sk_css::timeline::range_css(&s.range)),
+        "animation-range-start" => {
+            animations(&|s| sk_css::timeline::range_edge_css(&s.range[0], 0.0))
+        }
+        "animation-range-end" => {
+            animations(&|s| sk_css::timeline::range_edge_css(&s.range[1], 1.0))
+        }
+        "scroll-timeline-name"
+        | "scroll-timeline-axis"
+        | "view-timeline-name"
+        | "view-timeline-axis"
+        | "view-timeline-inset"
+        | "timeline-scope" => {
+            let none = Default::default();
+            return cs
+                .extras
+                .timelines
+                .as_deref()
+                .unwrap_or(&none)
+                .computed(name);
+        }
         "animation-name" => animations(&|s| {
             if s.name.is_empty() {
                 "none".into()
@@ -1059,7 +1176,13 @@ fn computed_with(
                 s.name.to_string()
             }
         }),
-        "animation-duration" => animations(&|s| secs(s.duration)),
+        "animation-duration" => animations(&|s| {
+            if s.scroll_driven() && s.duration.is_zero() {
+                "auto".into()
+            } else {
+                secs(s.duration)
+            }
+        }),
         "animation-delay" => animations(&|s| signed_secs(s.delay)),
         "animation-fill-mode" => animations(&|s| {
             match s.fill {
@@ -1712,6 +1835,40 @@ mod tests {
         assert_eq!(prop(single, "animation-name"), "none");
         assert_eq!(prop(single, "animation-duration"), "0.25s");
         assert_eq!(prop(single, "animation-fill-mode"), "forwards");
+    }
+
+    #[test]
+    fn computed_timelines_read_back_and_have_initial_values() {
+        let (plain, own) = tree::with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let plain = t.create_element(div);
+            t.insert(plain, root, 0);
+            let own = t.create_element(div);
+            t.set_class(own, "own");
+            t.insert(own, root, 1);
+            (plain, own)
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            ".own { animation: a, b 2s; animation-timeline: view(inline), --x; \
+             animation-range: entry exit, 10px; view-timeline: --v x 5px, --w; timeline-scope: --x }",
+        ));
+        tree::restyle_all();
+        for (name, initial, value) in [
+            ("animation-timeline", "auto", "view(inline), --x"),
+            ("animation-range", "normal", "entry exit, 10px"),
+            ("animation-range-start", "normal", "entry, 10px"),
+            ("animation-range-end", "normal", "exit, normal"),
+            ("animation-duration", "0s", "auto, 2s"),
+            ("scroll-timeline-name", "none", "none"),
+            ("view-timeline-name", "none", "--v, --w"),
+            ("view-timeline-axis", "block", "x, block"),
+            ("view-timeline-inset", "auto", "5px, auto"),
+            ("timeline-scope", "none", "--x"),
+        ] {
+            assert_eq!(prop(plain, name), initial, "{name}");
+            assert_eq!(prop(own, name), value, "{name}");
+        }
     }
 
     #[test]

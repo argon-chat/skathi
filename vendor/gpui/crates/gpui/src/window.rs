@@ -1323,6 +1323,13 @@ impl std::ops::Deref for ElementIdStack {
     }
 }
 
+/// vue-native fork: the clip at one place in the frame ([`Window::vn_clip_state`]).
+#[derive(Clone, Debug)]
+pub struct VnClipState {
+    mask: ContentMask<Pixels>,
+    clip: Option<Arc<crate::VnClipNode>>,
+}
+
 pub(crate) struct DeferredDraw {
     current_view: EntityId,
     priority: usize,
@@ -8501,6 +8508,65 @@ impl Window {
         content_mask: Option<ContentMask<Pixels>>,
         stack_key: Option<Rc<[u128]>>,
     ) {
+        let clip = match &content_mask {
+            Some(_) => self.vn_clip_stack.clone(),
+            None => crate::VnClipNode::color_filters(&self.vn_clip_stack),
+        };
+        self.push_deferred_draw(
+            element,
+            absolute_offset,
+            priority,
+            content_mask,
+            clip,
+            stack_key,
+        );
+    }
+
+    /// vue-native fork: prepaints what is laid out but not to be seen: it takes no hits, and the draws
+    /// deferred inside it are not painted. The caller leaves its own paint out.
+    pub fn vn_with_hidden<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = mem::replace(&mut self.vn_hidden, true);
+        let result = self.with_content_mask(Some(ContentMask::default()), f);
+        self.vn_hidden = outer;
+        result
+    }
+
+    /// vue-native fork: the clip in force, for [`Window::vn_defer_draw_in`].
+    pub fn vn_clip_state(&self) -> VnClipState {
+        VnClipState {
+            mask: self.content_mask(),
+            clip: self.vn_clip_stack.clone(),
+        }
+    }
+
+    /// vue-native fork: [`Window::defer_draw_with_stack_key`] under a clip captured elsewhere in
+    /// the frame.
+    pub fn vn_defer_draw_in(
+        &mut self,
+        element: AnyElement,
+        absolute_offset: Point<Pixels>,
+        clip: VnClipState,
+        stack_key: Option<Rc<[u128]>>,
+    ) {
+        self.push_deferred_draw(
+            element,
+            absolute_offset,
+            0,
+            Some(clip.mask),
+            clip.clip,
+            stack_key,
+        );
+    }
+
+    fn push_deferred_draw(
+        &mut self,
+        element: AnyElement,
+        absolute_offset: Point<Pixels>,
+        priority: usize,
+        content_mask: Option<ContentMask<Pixels>>,
+        clip: Option<Arc<crate::VnClipNode>>,
+        stack_key: Option<Rc<[u128]>>,
+    ) {
         self.invalidator.debug_assert_prepaint();
         let parent_node = self.next_frame.dispatch_tree.active_node_id().unwrap();
         self.next_frame.deferred_draws.push(DeferredDraw {
@@ -8519,11 +8585,7 @@ impl Window {
             element_opacity: self.element_opacity,
             vn_light_limit: self.vn_light_limit,
             vn_hidden: self.vn_hidden,
-            vn_clip: if content_mask.is_some() {
-                self.vn_clip_stack.clone()
-            } else {
-                crate::VnClipNode::color_filters(&self.vn_clip_stack)
-            },
+            vn_clip: clip,
             vn_scope: self.vn_defer_scope.clone(),
             prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
             paint_range: PaintIndex::default()..PaintIndex::default(),
@@ -10786,6 +10848,15 @@ impl Window {
     pub(crate) fn vn_set_layout_root_origin(&mut self, root: LayoutId, origin: Point<f32>) {
         if let Some(engine) = self.layout_engine.as_mut() {
             engine.vn_set_root_origin(root, origin);
+        }
+    }
+
+    /// vue-native fork: lays the node out with `geometry` in place of its style's, from the next
+    /// [`Window::compute_layout`] of its root until the frame ends.
+    pub fn vn_set_layout_geometry(&mut self, layout_id: LayoutId, geometry: &crate::VnGeometry) {
+        let (rem_size, scale_factor) = (self.rem_size(), self.scale_factor());
+        if let Some(engine) = self.layout_engine.as_mut() {
+            engine.vn_set_geometry(layout_id, geometry, rem_size, scale_factor);
         }
     }
 

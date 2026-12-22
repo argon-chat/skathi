@@ -1,0 +1,168 @@
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes slide {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(200px);
+  }
+}
+@keyframes nudge {
+  from {
+    transform: translateX(10px);
+  }
+  to {
+    transform: translateX(20px);
+  }
+}
+@keyframes grow {
+  from {
+    height: 100px;
+  }
+  to {
+    height: 200px;
+  }
+}
+
+#root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  timeline-scope: --page, --strip;
+}
+#root > div {
+  position: absolute;
+}
+
+#bar {
+  left: 0;
+  top: 0;
+  width: 100px;
+  height: 10px;
+  background: red;
+  animation: slide linear;
+  animation-timeline: --page;
+}
+#port {
+  left: 0;
+  top: 20px;
+  width: 200px;
+  height: 300px;
+  overflow-y: scroll;
+  scroll-timeline: --page;
+}
+.card {
+  height: 200px;
+  background: #ccd;
+  animation: fade linear both;
+  animation-timeline: view();
+}
+
+#outer {
+  left: 220px;
+  top: 20px;
+  width: 200px;
+  height: 300px;
+  overflow-y: scroll;
+}
+.space {
+  height: 400px;
+}
+#inner {
+  height: 200px;
+  overflow-y: scroll;
+  animation: fade linear both;
+  animation-timeline: view();
+}
+#deep {
+  height: 100px;
+  background: teal;
+  animation: fade linear both;
+  animation-timeline: scroll();
+}
+
+#room {
+  left: 440px;
+  top: 20px;
+  width: 200px;
+  height: 300px;
+  overflow-y: scroll;
+}
+#lead {
+  height: 400px;
+}
+#section {
+  height: 300px;
+}
+#stuck {
+  position: sticky;
+  top: 0;
+  height: 100px;
+  background: purple;
+  animation: fade linear both;
+  animation-timeline: view();
+}
+
+#strip {
+  left: 660px;
+  top: 20px;
+  width: 80px;
+  height: 100px;
+  overflow-y: scroll;
+  scrollbar-width: none;
+  scroll-timeline: --strip;
+}
+#red {
+  height: 50px;
+  background: red;
+}
+#lime {
+  height: 150px;
+  background: lime;
+  animation: nudge linear both;
+  animation-timeline: --strip;
+  animation-range: 25% 50%;
+}
+#dot {
+  left: 660px;
+  top: 140px;
+  width: 20px;
+  height: 20px;
+  background: blue;
+  animation: slide linear;
+  animation-timeline: --strip;
+}
+
+#pushed {
+  left: 760px;
+  top: 200px;
+  width: 40px;
+}
+#growing {
+  height: 100px;
+  animation: grow linear;
+  animation-timeline: --page;
+}
+#follower {
+  height: 20px;
+  background: orange;
+  layout-transition: 2s linear;
+}
+
+#ranged {
+  left: 660px;
+  top: 200px;
+  width: 20px;
+  height: 20px;
+  background: green;
+  animation: fade linear;
+  animation-timeline: --page;
+  animation-range: 25% 75%;
+}

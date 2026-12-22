@@ -1,0 +1,349 @@
+// Scroll-driven animations: a frame draws the values of the scroll position and the layout it
+// draws, whatever moved them, and a page at rest draws nothing.
+
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { launch } from "../src/index";
+
+const app = await launch({
+  app: "packages/test/fixtures/scroll-timeline/src/main.ts",
+  window: [900, 700],
+  label: "scroll-timeline",
+  env: { SK_WINDOW_FOCUS: "never" },
+});
+afterAll(() => app.close());
+
+const T = 30_000;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Helpers for the page. `frame` resolves in the next frame, before it draws. */
+await app.eval(`Object.assign(globalThis, {
+  outcomes: {},
+  $: (s) => document.querySelector(s),
+  opacity: (s) => Number(getComputedStyle(document.querySelector(s)).opacity),
+  shift: (s) => document.querySelector(s).getBoundingClientRect().x,
+  frame: () => new Promise((r) => requestAnimationFrame(() => r())),
+  // Runs a change in one frame and reads in the next: what the first one drew.
+  after: async (change, read) => { await frame(); change(); await frame(); return read(); },
+  // Every frame until the position rests: how far the bar is from where the scroll puts it.
+  watch: async (start) => {
+    const port = $('#port'), seen = new Set(); let off = 0, still = 0, last = -1;
+    for (let n = 0; n < 600 && still < 12; n++) {
+      await frame();
+      const at = port.scrollTop, x = shift('#bar');
+      still = at === last ? still + 1 : 0;
+      // An input that came in since the last draw has moved the position and is not drawn yet.
+      const drawn = start === 'glide' || last < 0 ? [at] : [at, last];
+      off = Math.max(off, Math.min(...drawn.map((top) => Math.abs(x - 200 * top / 1700))));
+      seen.add(last = at);
+    }
+    return { off, at: last, seen: seen.size };
+  },
+}); 0`);
+
+let runs = 0;
+/** `eval` does not wait for a promise, so the page keeps the outcome until it is asked for. */
+async function run<R>(body: string): Promise<R> {
+  const id = ++runs;
+  await app.eval(`(async () => { ${body} })().then((ok) => { outcomes[${id}] = { ok: ok ?? null } },
+    (e) => { outcomes[${id}] = { error: String(e?.stack ?? e) } }); 0`);
+  for (const end = Date.now() + 20_000; Date.now() < end; await sleep(20)) {
+    const outcome: { ok?: R; error?: string } | null = await app.eval(`outcomes[${id}] ?? null`);
+    if (outcome?.error !== undefined) throw new Error(outcome.error);
+    if (outcome) return outcome.ok as R;
+  }
+  throw new Error("the page did not finish: " + body);
+}
+
+beforeEach(async () => {
+  await run(`for (const s of ['#port', '#outer', '#inner', '#room', '#strip']) $(s).scrollTop = 0;
+    await frame(); await frame();`);
+});
+
+describe("the frame that scrolls draws the new value", () => {
+  test(
+    "from a script",
+    async () => {
+      const got: [number, number, number][] = await run(`const out = [];
+        for (const top of [170, 850, 40, 1700, 0])
+          out.push(await after(() => { $('#port').scrollTop = top }, () => [top, shift('#bar'), opacity('#card4')]));
+        return out;`);
+      for (const [top, x, seen] of got) {
+        expect(x).toBeCloseTo((200 * top) / 1700, 1);
+        // Card 4 enters at 500 and has left at 1000.
+        expect(seen).toBeCloseTo(Math.min(1, Math.max(0, (top - 500) / 500)), 2);
+      }
+    },
+    T,
+  );
+
+  test(
+    "through a wheel glide, a swipe, the keyboard and the scrollbar",
+    async () => {
+      type Seen = { off: number; at: number; seen: number };
+      const during = async (kind: "glide" | "input", input: () => Promise<unknown>) => {
+        const watching: Promise<Seen> = run(`return watch('${kind}')`);
+        await input();
+        return watching;
+      };
+      const wheel = await during("glide", () => app.send("wheel", { selector: "#port", dy: 3, lines: true }));
+      expect(wheel.at).toBeGreaterThan(0);
+      expect(wheel.off).toBeLessThan(0.05);
+
+      const swipe = await during("input", () => app.send("wheel", { selector: "#port", dy: 400 }));
+      expect(swipe.at).toBeGreaterThan(wheel.at);
+      expect(swipe.off).toBeLessThan(0.05);
+
+      await app.locator("#port").focus();
+      const key = await during("glide", () => app.press("End"));
+      expect(key.at).toBe(1700);
+      expect(key.off).toBeLessThan(0.05);
+
+      const box = await app.locator("#port").boundingBox();
+      const x = box.x + box.w - 7;
+      const drag = await during("input", async () => {
+        await app.send("mouse", { x, y: box.y + box.h - 20, kind: "move" });
+        await app.send("mouse", { x, y: box.y + box.h - 20, kind: "down" });
+        for (const dy of [40, 90]) await app.send("mouse", { x, y: box.y + box.h - 20 - dy, kind: "move" });
+        await app.send("mouse", { x, y: box.y + box.h - 110, kind: "up" });
+      });
+      expect(drag.at).toBeLessThan(1700);
+      expect(drag.off).toBeLessThan(0.05);
+    },
+    T,
+  );
+
+  test(
+    "when the layout moves the range in that frame",
+    async () => {
+      // Card 4 covers 500..1000 of the scroll, 100 further down with a taller card above it.
+      const got: number[] = await run(`$('#port').scrollTop = 750; await frame();
+        const out = [await after(() => {}, () => opacity('#card4'))];
+        out.push(await after(() => { $('#card1').style.height = '300px' }, () => opacity('#card4')));
+        out.push(await after(() => { $('#card1').style.height = '' }, () => opacity('#card4')));
+        // Half as much to scroll.
+        out.push(await after(() => { for (const i of [6, 7, 8, 9]) $('#card' + i).style.display = 'none' }, () => shift('#bar')));
+        out.push(await after(() => { for (const i of [6, 7, 8, 9]) $('#card' + i).style.display = '' }, () => shift('#bar')));
+        return out;`);
+      [0.5, 0.3, 0.5, (200 * 750) / 900, (200 * 750) / 1700].forEach((want, i) => expect(got[i]).toBeCloseTo(want, 1));
+    },
+    T,
+  );
+
+  test(
+    "for a box with a layout-transition that another one pushes",
+    async () => {
+      const got: number[] = await run(`const out = [], y = () => $('#follower').getBoundingClientRect().y;
+        for (const top of [850, 1700, 340]) out.push(await after(() => { $('#port').scrollTop = top }, y));
+        return out;`);
+      [350, 400, 320].forEach((want, i) => expect(got[i]).toBeCloseTo(want, 0));
+    },
+    T,
+  );
+
+  test(
+    "for scrollers inside each other",
+    async () => {
+      // #inner covers 100..600 of #outer, #deep all 300 of #inner.
+      const got: number[] = await run(`return after(
+        () => { $('#outer').scrollTop = 350; $('#inner').scrollTop = 75 }, () => [opacity('#inner'), opacity('#deep')])`);
+      expect(got[0]).toBeCloseTo(0.5, 2);
+      expect(got[1]).toBeCloseTo(0.25, 2);
+    },
+    T,
+  );
+});
+
+test(
+  "a sticky subject stays in view for as long as it travels",
+  async () => {
+    // In view from 100, stuck from 400 for 200, gone at 700.
+    const got: number[] = await run(`const out = [];
+      for (const top of [100, 400, 550, 700]) out.push(await after(() => { $('#room').scrollTop = top }, () => opacity('#stuck')));
+      return out;`);
+    [0, 0.5, 0.75, 1].forEach((want, i) => expect(got[i]).toBeCloseTo(want, 2));
+  },
+  T,
+);
+
+test(
+  "a subject that follows a scrolled anchor keeps its range",
+  async () => {
+    // #subject is at 170 of the 1000 in #pane, and #anchor scrolls in a box of its own there.
+    const got: number[] = await run(`const pane = document.createElement("div");
+      const add = (to, id, style) => {
+        const box = document.createElement("div");
+        box.id = id; box.style.cssText = style; to.append(box);
+        return box;
+      };
+      pane.id = "pane";
+      pane.style.cssText = "left: 440px; top: 400px; width: 200px; height: 200px; overflow-y: scroll; scrollbar-width: none";
+      add(pane, "gap", "height: 100px");
+      const list = add(pane, "list", "height: 100px; overflow-y: scroll; scrollbar-width: none");
+      add(list, "before", "height: 50px");
+      add(list, "anchor", "height: 20px; anchor-name: --a");
+      add(list, "after", "height: 230px");
+      add(pane, "rest", "height: 800px");
+      const tip = add(pane, "tip", "position: absolute; position-anchor: --a; top: anchor(bottom); left: 0; width: 50px");
+      add(tip, "subject", "height: 40px; animation: fade linear both; animation-timeline: view()");
+      $("#root").append(pane);
+      await frame(); await frame();
+      const y = () => tip.getBoundingClientRect().y - pane.getBoundingClientRect().y, out = [];
+      for (const top of [0, 30, 10]) out.push(...await after(() => { list.scrollTop = top }, () => [y(), opacity("#subject")]));
+      out.push(...await after(() => { pane.scrollTop = 90 }, () => [y(), opacity("#subject")]));
+      pane.remove();
+      return out;`);
+    [170, 0.125, 140, 0.125, 160, 0.125, 70, 0.5].forEach((want, i) => expect(got[i]).toBeCloseTo(want, 1));
+  },
+  T,
+);
+
+test(
+  "events follow the scroll across the range, and there is no effect outside it",
+  async () => {
+    const got: [string[], number[]] = await run(`animationLog.length = 0; const seen = [];
+      for (const top of [850, 1600, 0]) {
+        seen.push(await after(() => { $('#port').scrollTop = top }, () => opacity('#ranged')));
+        await frame();
+      }
+      return [[...animationLog], seen];`);
+    expect(got[0]).toEqual(["start fade", "end fade", "start fade", "end fade"]);
+    expect(got[1]).toEqual([0.5, 1, 1]);
+  },
+  T,
+);
+
+interface Frame {
+  build?: { elements: number };
+  draw?: { n: number };
+  restyle?: { nodes: number };
+}
+async function trace(action: () => Promise<unknown>, ms = 300): Promise<Frame[]> {
+  await app.send("trace", { op: "start" });
+  await action();
+  await sleep(ms);
+  const report: { frames: Frame[] } = await app.send("trace", { op: "stop", frames: true });
+  return report.frames;
+}
+const drawn = (f: Frame) => (f.draw?.n ?? 0) > 0;
+/** Waits until nothing draws; `false` if that never comes. A scrollbar fades out 1.2 s after its last use. */
+async function rests(): Promise<boolean> {
+  for (const end = Date.now() + 15_000; Date.now() < end;) {
+    if (!(await trace(async () => {}, 1600)).some(drawn)) return true;
+  }
+  return false;
+}
+
+test(
+  "a scroll restyles nothing, can replay the last frame, and a page at rest draws none",
+  async () => {
+    await run(`$('#port').scrollTop = 700; await frame(); await frame();`);
+    expect(await rests()).toBe(true);
+
+    const port = await trace(() => app.eval(`($('#port').scrollTop = 800, 0)`));
+    expect(port.some(drawn)).toBe(true);
+    expect(port.filter((f) => (f.restyle?.nodes ?? 0) > 0)).toEqual([]);
+
+    expect(await rests()).toBe(true);
+    // #lime is the scroller's own child: it scrolls and animates, then only scrolls.
+    for (const [top, dot, lime] of [
+      [40, 80, 16],
+      [20, 40, 10],
+      [10, 20, 10],
+    ] as const) {
+      const strip = await trace(() => app.eval(`($('#strip').scrollTop = ${top}, 0)`));
+      expect(strip.some((f) => drawn(f) && !f.build)).toBe(true);
+      expect(await app.eval(`shift('#dot')`)).toBeCloseTo(660 + dot, 1);
+      expect(await app.eval(`shift('#lime')`)).toBeCloseTo(660 + lime, 1);
+    }
+  },
+  T,
+);
+
+describe("boxes that come and go", () => {
+  test(
+    "hidden, shown, moved to another scroller and removed",
+    async () => {
+      const got: Record<string, number> = await run(`const out = {};
+        $('#port').scrollTop = 750; await frame();
+        out.start = await after(() => {}, () => opacity('#card4'));
+        await after(() => { $('#card4').style.display = 'none' }, () => {});
+        out.shown = await after(() => { $('#card4').style.display = '' }, () => opacity('#card4'));
+        await after(() => { $('#port').style.display = 'none' }, () => {});
+        out.orphan = shift('#bar');
+        await after(() => { $('#port').style.display = '' }, () => {});
+        out.back = await after(() => { $('#port').scrollTop = 850 }, () => shift('#bar'));
+        // First in #room: in view from the start, gone at 200.
+        const card = $('#card4'), next = card.nextSibling;
+        out.moved = await after(() => { $('#room').prepend(card); $('#room').scrollTop = 100 }, () => opacity('#card4'));
+        await after(() => { $('#port').insertBefore(card, next) }, () => {});
+        out.home = await after(() => { $('#port').scrollTop = 750 }, () => opacity('#card4'));
+        return out;`);
+      expect(got["start"]).toBeCloseTo(0.5, 2);
+      expect(got["shown"]).toBeCloseTo(0.5, 2);
+      expect(got["orphan"]).toBe(0);
+      expect(got["back"]).toBeCloseTo(100, 1);
+      expect(got["moved"]).toBeCloseTo(0.8, 2);
+      expect(got["home"]).toBeCloseTo(0.5, 2);
+    },
+    T,
+  );
+
+  test(
+    "nothing to scroll is no effect, whatever the fill",
+    async () => {
+      const got: number[] = await run(`
+        const set = (v) => { for (const c of document.querySelectorAll('.card')) c.style.display = v };
+        const out = [await after(() => { set('none'); $('#card0').style.display = '' }, () => opacity('#card0'))];
+        out.push(await after(() => set(''), () => opacity('#card0')));
+        return out;`);
+      expect(got[0]).toBe(1);
+      expect(got[1]).toBeCloseTo(0.6, 2);
+    },
+    T,
+  );
+
+  test(
+    "an animation that moves its own range does not keep the page busy",
+    async () => {
+      await run(`$('#card3').style.animationName = 'grow'; $('#port').scrollTop = 500; await frame(); await frame();`);
+      expect(await rests()).toBe(true);
+      await run(`$('#card3').style.animationName = '';`);
+      await app.expectNoErrors();
+    },
+    T,
+  );
+
+  const FADE_IN = "from { height: 0; opacity: 0 }";
+  const GROW = "from { height: 50px }";
+  test.each([
+    [
+      "view()",
+      12,
+      `@keyframes fold { ${FADE_IN} } #folder > div { height: 80px; animation: fold linear both; \
+      animation-timeline: view(); animation-range: entry }`,
+    ],
+    [
+      "scroll()",
+      1,
+      `@keyframes fold { ${GROW} } #folder > div { height: 600px; animation: fold linear both; \
+      animation-timeline: scroll() }`,
+    ],
+  ])(
+    "an animation on %s that leaves nothing to scroll comes to rest",
+    async (_, count, css) => {
+      await run(`const sheet = document.createElement("style"), port = document.createElement("div");
+        globalThis.folding = sheet; port.id = "folder";
+        port.style.cssText = "left: 820px; top: 20px; width: 60px; height: 300px; overflow-y: scroll";
+        sheet.textContent = ${JSON.stringify(css)};
+        document.head.append(sheet);
+        for (let i = 0; i < ${count}; i++) port.append(document.createElement("div"));
+        $("#root").append(port); await frame();`);
+      try {
+        expect(await rests()).toBe(true);
+      } finally {
+        await run(`$("#folder").remove(); folding.remove()`);
+      }
+    },
+    T,
+  );
+});

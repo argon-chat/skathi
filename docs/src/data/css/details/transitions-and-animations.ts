@@ -500,15 +500,165 @@ defineProps<{ results: { id: string; title: string }[] }>();
     ],
   },
   "animation-timeline": {
+    examples: [
+      {
+        title: "Show how much of an article has been read",
+        lang: "vue",
+        code: `<template>
+  <div class="reader">
+    <div class="progress" />
+    <article class="article">
+      <slot />
+    </article>
+  </div>
+</template>
+
+<style scoped>
+@keyframes fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.reader {
+  position: relative;
+  height: 100%;
+  timeline-scope: --article;
+}
+.article {
+  height: 100%;
+  overflow-y: auto;
+  scroll-timeline: --article;
+}
+.progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background-color: #1a73e8;
+  transform-origin: left;
+  animation: fill linear;
+  animation-timeline: --article;
+}
+</style>`,
+        note: "The bar is beside the scroll container, not inside it, so their common parent scopes the name.",
+      },
+      {
+        title: "Reveal cards as they scroll into view",
+        lang: "css",
+        code: `@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+.card {
+  animation: reveal linear both;
+  animation-timeline: view();
+  animation-range: entry 10% cover 40%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    animation: none;
+  }
+}`,
+      },
+    ],
     edgeCases: [
-      "An `animation-timeline` declaration is dropped with an advisory, and the animation runs on the document timeline.",
+      "The animation spans its `animation-range` whatever its duration and delay, split into its iterations. An infinite count holds the last keyframe.",
+      "A container with nothing to scroll has an inactive timeline, and so do a hidden one and a name nobody declares. The animation then has no effect, whatever its fill mode.",
+      "At the two ends of the timeline the first and last keyframes apply without a fill mode. An `animation-range` that ends earlier needs `both`, `forwards` or `backwards` to hold them.",
+      "The visible area is the padding box less `scroll-padding`; insets in `view()` and `view-timeline-inset` replace the padding. Transforms do not move the subject on its timeline, `position: sticky` does.",
+      "A paused animation keeps its progress while the box scrolls, and jumps to the scroll position when it resumes.",
+      "`spring()` spreads its whole curve, settling included, over the range or the keyframe interval: there is no time to take a speed from, so it always ends on its keyframe.",
+      "`animationstart` and `animationend` fire each time the scroll crosses the range, in either direction, with an `elapsedTime` of 0.",
+      "An animation that changes the layout can move its own range. Skathi lays such a frame out twice at most and stops following after a few frames.",
+      "With reduced motion on in the system settings, CSS animations do not run, these included.",
       "`element.animate()` with a `timeline` other than `document.timeline` runs on `document.timeline`, with an advisory.",
     ],
   },
   "animation-range": {
+    examples: [
+      {
+        title: "Fade a card in as it enters and out as it leaves",
+        lang: "css",
+        code: `@keyframes in-and-out {
+  entry 0% {
+    opacity: 0;
+  }
+  entry 100% {
+    opacity: 1;
+  }
+  exit 0% {
+    opacity: 1;
+  }
+  exit 100% {
+    opacity: 0;
+  }
+}
+.card {
+  animation: in-and-out linear both;
+  animation-timeline: view();
+}`,
+      },
+      {
+        title: "Shrink a header over the first 120 pixels",
+        lang: "css",
+        code: `@keyframes shrink {
+  to {
+    transform: scale(0.8);
+  }
+}
+.header {
+  animation: shrink linear both;
+  animation-timeline: scroll(root);
+  animation-range: 0px 120px;
+}`,
+      },
+    ],
     edgeCases: [
-      "An `animation-range` declaration is dropped with an advisory, and `CSS.supports()` returns `false` for it.",
+      "`entry` alone is `entry 0% entry 100%`; `entry exit` is `entry 0% exit 100%`.",
+      "`entry` runs from the first pixel in view until the element is fully in view, or fills the visible area when it is taller. `entry-crossing` always runs until its end edge is in.",
+      "On a `scroll()` timeline, which has no such parts, a name stands for the whole scroll, and keyframes with a name are left out.",
       "`element.animate()` with `rangeStart` or `rangeEnd` runs on `document.timeline`, with an advisory.",
+    ],
+  },
+  "scroll-timeline": {
+    examples: [
+      {
+        title: "Tie a sticky header's shadow to the list below it",
+        lang: "css",
+        code: `@keyframes lift {
+  to {
+    box-shadow: 0px 2px 8px rgb(0 0 0 / 0.2);
+  }
+}
+.pane {
+  timeline-scope: --messages;
+}
+.messages {
+  overflow-y: auto;
+  scroll-timeline: --messages;
+}
+.pane-header {
+  animation: lift linear both;
+  animation-timeline: --messages;
+  animation-range: 0px 24px;
+}`,
+      },
+    ],
+    edgeCases: [
+      "The name is looked up on the animated element, then on its ancestors. When several boxes under a `timeline-scope` declare it, the last one in the document answers.",
+      "On one element a scroll timeline wins over a view timeline of the same name, and a later name over an earlier one.",
+    ],
+  },
+  "timeline-scope": {
+    edgeCases: [
+      "The root element looks up every name, so a name that is unique in the document needs no `timeline-scope`. Declare one where a component can appear more than once.",
+      "A name inside a `timeline-scope` is not visible outside it.",
     ],
   },
   "animation-composition": {

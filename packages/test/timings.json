@@ -2,6 +2,7 @@
   "version": 1,
   "files": {
     "specs/a11y.spec.ts": 100,
+    "specs/anchor.spec.ts": 13000,
     "specs/aot.spec.ts": 100,
     "specs/app-root.spec.ts": 1518,
     "specs/audio-channels.spec.ts": 2598,
@@ -128,6 +129,7 @@
     "specs/retained.spec.ts": 7043,
     "specs/rv32-template.spec.ts": 11806,
     "specs/scroll-snap.spec.ts": 19758,
+    "specs/scroll-timeline.spec.ts": 15000,
     "specs/scroll.spec.ts": 18508,
     "specs/scrollbar.spec.ts": 3927,
     "specs/select.spec.ts": 1818,

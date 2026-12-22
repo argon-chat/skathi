@@ -513,6 +513,31 @@ fn trail_layout_extras() {
 }
 
 #[test]
+fn arbitrary_properties_attach_an_animation_to_the_scroll() {
+    use crate::timeline::{AnimationTimeline, Scroller, TimelineAxis};
+    for args in [&["--page"][..], &["--page", "--nested"]] {
+        let engine = Engine::compile(&generate(args));
+        let mut d = doc();
+        d.nodes[2].1 = "animate-[trail-progress_linear_both] [animation-timeline:scroll(root)] [animation-range:0_50%]";
+        let states = cascade(&engine, &d, &Env::default());
+        let [spec] = &states[1].animations[..] else {
+            panic!("{:?}", states[1].animations)
+        };
+        assert_eq!(
+            spec.timeline,
+            AnimationTimeline::Scroll {
+                scroller: Scroller::Root,
+                axis: TimelineAxis::Block
+            }
+        );
+        assert_eq!(crate::timeline::range_css(&spec.range), "0px 50%");
+        assert!(engine
+            .keyframes("trail-progress", &Env::default())
+            .is_some());
+    }
+}
+
+#[test]
 fn nested_trail_length_transitions_in_both_page_builds() {
     for args in [&["--page"][..], &["--page", "--nested"]] {
         let engine = Engine::compile(&generate(args));
