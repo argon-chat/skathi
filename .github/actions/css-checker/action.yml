@@ -1,5 +1,5 @@
 name: CSS checker
-description: sk check's CSS checker, after bun install with vendor/gpui, vendor/taffy and vendor/redjs checked out.
+description: sk check's CSS checker, after bun install with vendor/taffy and vendor/redjs checked out.
 
 inputs:
   release:
@@ -17,7 +17,7 @@ runs:
         path: |
           packages/cli/check/sk-css.wasm.br
           target/css-check-inputs.json
-        key: css-checker-${{ inputs.release == 'true' && 'release' || 'dev' }}-${{ hashFiles('package.json', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'scripts/css-engine.ts', 'crates/sk-css/**', 'crates/sk-effects/**', 'vendor/gpui/Cargo.toml', 'vendor/gpui/crates/**', 'vendor/taffy/Cargo.toml', 'vendor/taffy/src/**') }}
+        key: css-checker-${{ inputs.release == 'true' && 'release' || 'dev' }}-${{ hashFiles('package.json', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'scripts/css-engine.ts', 'crates/sk-css/**', 'crates/sk-effects/**', 'vendor/gpui/crates/**', 'vendor/taffy/Cargo.toml', 'vendor/taffy/src/**') }}
     - if: steps.cache.outputs.cache-hit != 'true'
       uses: ./.github/actions/rust
       with:

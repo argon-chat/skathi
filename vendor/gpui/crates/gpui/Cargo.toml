@@ -13,11 +13,11 @@ categories = ["gui"]
 autobenches = false
 links = "skathi_gpui"
 autoexamples = false
-version = { workspace = true }
-license = { workspace = true }
-repository = { workspace = true }
-homepage = { workspace = true }
-edition = { workspace = true }
+version.workspace = true
+license = "Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
 
 [package.metadata.cargo-shear]
 ignored = ["getrandom", "objc2", "objc2-metal"]
@@ -52,7 +52,7 @@ path = "src/gpui.rs"
 
 [dependencies]
 sha2 = "0.10"
-sk-render-shaders = { workspace = true }
+sk-render-shaders.workspace = true
 num_cpus = "1.13"
 parking = "2.0.0"
 skrifa = { workspace = true }
@@ -69,7 +69,7 @@ bitflags = { workspace = true }
 etagere = { workspace = true }
 futures = { workspace = true }
 futures-concurrency = { workspace = true, optional = true }
-gpui_macros = { workspace = true }
+gpui_macros.workspace = true
 icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 icu_segmenter = { workspace = true }
 image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }

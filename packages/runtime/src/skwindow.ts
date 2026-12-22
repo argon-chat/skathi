@@ -91,6 +91,8 @@ export interface SkWindowEvents {
   open(windowId: number): void;
   /** The window closed: by the user or the OS, or because the component unmounts (then synchronously, before it does). */
   close(): void;
+  /** The window could not be opened, so neither `open` nor `close` fires; the content paints in the main window again. */
+  error(message: string): void;
   focus(): void;
   blur(): void;
   maximize(): void;
@@ -277,7 +279,7 @@ export function createSkWindowPopout(
 
   const onEvent = (kind: string, detailJson: string) => {
     if (closed) return;
-    let detail: Partial<SkWindowRect & SkWindowShown & SkWindowState> = {};
+    let detail: Partial<SkWindowRect & SkWindowShown & SkWindowState & { message: string }> = {};
     try {
       detail = JSON.parse(detailJson) as typeof detail;
     } catch {
@@ -291,6 +293,10 @@ export function createSkWindowPopout(
         state.minimized = !!detail.minimized;
         sync();
         on.open(windowId);
+        break;
+      case "error":
+        node = null;
+        on.error(detail.message ?? "");
         break;
       case "maximize":
       case "unmaximize":

@@ -290,6 +290,7 @@ For code that must run everywhere, open and close with `v-if` or `{#if}` and kee
 ## Pitfalls
 
 - **Forgetting `@close`, `onclose` in Svelte.** Without it, a closed pop-out's content reappears inline in the main window.
+- **Waiting for a window that never opens.** When the system refuses the window, [`@error`](/window-api/sk-window-event-error/) (`onerror` in Svelte) fires with a message instead of `@open`. The content paints in the main window again; clear the `v-if` flag there to go back to your inline layout.
 - **Changing a creation-time prop.** `chrome`, `resizable`, `cover`, `taskbar`, `focusable` and `lowLatencySurface` print an advisory and keep their first value. Remount with a new `:key` (`{#key}` in Svelte).
 - **Calling `matchMedia()` for the pop-out.** It answers for the main window. Use CSS `@media`, or the pop-out's `@resize` and exposed `width`.
 - **Popping out the same node twice.** A second `<SkWindow>` on a node that is already popped out is refused.

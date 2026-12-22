@@ -510,6 +510,8 @@ type Feedback = {
   deviceLost: number;
   /** When each `SurfaceEvent::DeviceLost` arrived, `monotonic_ns`. */
   lostAt: number[];
+  /** When each `SurfaceEvent::DeviceReady` arrived, and the device's generation then. */
+  readyAt: [number, number][];
   /** When each present began, and whether it was taken. */
   attempts: [number, boolean][];
   /** When each frame dropped as hidden was presented. */
@@ -991,7 +993,8 @@ test.skipIf(!WINDOWS)(
         },
         shared,
       );
-      const [lost, recovered = Infinity] = f.lostAt;
+      const [lost] = f.lostAt;
+      const [recovered, generation] = f.readyAt[0] ?? [Infinity, 0];
       const taken = (from: number, to: number) => f.attempts.filter(([t, ok]) => ok && t >= from && t < to).length;
       console.log(
         `device lost ${lost === undefined ? "never" : `${((lost - at) / 1e6).toFixed(0)} ms`} after the removal, ` +
@@ -1001,9 +1004,11 @@ test.skipIf(!WINDOWS)(
       );
       expect(lost! - at).toBeLessThan(2e9);
       expect(f.exactlyOnce).toBe(true);
-      // The new device is taken just before its DeviceLost is heard.
+      // The new device is taken just before its DeviceReady is heard.
       expect(taken(lost!, recovered - 1e6)).toBe(0);
-      expect(f.lostAt.length).toBe(2);
+      expect(f.lostAt.length).toBe(1);
+      expect(f.readyAt.length).toBe(1);
+      expect(generation).toBeGreaterThan(1);
       expect(taken(recovered, Infinity)).toBeGreaterThan(0);
       expect(bytes[2]! - bytes[1]!).toBeLessThan(32 * 2 ** 20);
       const again = await feedback(60, 1_000, false, undefined, shared);

@@ -190,7 +190,7 @@ pub use sk_app::embed::{
     Bytes, Call, Caller, D3D11Device, D3D12Device, D3D12Fence, Declared, EmitError, Error, Exit,
     Function, Handle, Handler, HostContext, HostCookie, HostFile, IntoModule, Job, Module,
     NativeBuffer, Reply, SameSite, SharedTexture, SurfaceError, SurfaceEvent, SurfaceHandle,
-    SurfaceInfo, SurfaceStats, SurfaceWatch, Task, Typed,
+    SurfaceInfo, SurfaceStats, SurfaceWatch, Task, Typed, WaitError,
 };
 pub use sk_app::embed::{
     isolate_partition, isolate_partitions, IsolateCookies, IsolateLocal, IsolatePartition,

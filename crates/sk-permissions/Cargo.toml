@@ -15,15 +15,15 @@ audio = ["sk-runtime/audio"]
 [dependencies]
 # `PermissionHost`, `Capability` and `PermissionState` are defined in redjs; only the backends
 # live here.
-sk-runtime = { path = "../sk-runtime", version = "0.14.2", default-features = false }
+sk-runtime.workspace = true
 # `permissions.json`, the app's answers to its own prompt (src/decisions.rs).
 serde_json = "1"
-sk-locale = { path = "../sk-locale", version = "0.14.2" }
+sk-locale.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # `AppCapability` only asks Windows' own consent question for a packaged app; states come from
 # the registry (see win.rs).
-sk-windows = { path = "../sk-windows", version = "0.14.2", features = ["raw", "runtime"] }
+sk-windows = { workspace = true, features = ["raw", "runtime"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Versions already pinned by the SDK's AppKit backend; AVFoundation is linked directly.
@@ -31,3 +31,5 @@ block2 = "0.6.2"
 objc2 = "0.6.4"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSString"] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
+
+[lints]

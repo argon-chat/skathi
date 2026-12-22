@@ -40,15 +40,16 @@ The window opens on the next effect cycle after the mount, not inside it. When i
 
 The props set the window: `title`, `bounds`, `backdrop`, `alwaysOnTop`, `titleBarHeight`, `activate`, `visible`, `fullResolution`, `ignoreMouseEvents`, `contentProtection` and `monitor` apply live; `chrome`, `cover`, `taskbar`, `focusable`, `resizable`, `minWidth` and `minHeight` are read when the window is created. [Live and creation-time props](/guides/pop-out-windows/#live-and-creation-time-props) has the table, with defaults and platforms.
 
-| Event    | Svelte callback | When                                                                                 |
-| -------- | --------------- | ------------------------------------------------------------------------------------ |
-| `open`   | `onopen`        | the OS window exists; carries its id, which devtools' `--window` takes               |
-| `close`  | `onclose`       | the window closes: by the user or the OS, or because the component unmounts          |
-| `focus`  | `onfocus`       | the window gains focus                                                               |
-| `blur`   | `onblur`        | it loses focus                                                                       |
-| `resize` | `onresize`      | its size or scale changes; carries `width`, `height` and `scale`                     |
-| `show`   | `onshow`        | it is on screen with its first frame drawn: once after it opens, and after each hide |
-| `hide`   | `onhide`        | it is hidden                                                                         |
+| Event    | Svelte callback | When                                                                                    |
+| -------- | --------------- | --------------------------------------------------------------------------------------- |
+| `open`   | `onopen`        | the OS window exists; carries its id, which devtools' `--window` takes                  |
+| `close`  | `onclose`       | the window closes: by the user or the OS, or because the component unmounts             |
+| `error`  | `onerror`       | the window could not be opened; carries a message, and neither `open` nor `close` fires |
+| `focus`  | `onfocus`       | the window gains focus                                                                  |
+| `blur`   | `onblur`        | it loses focus                                                                          |
+| `resize` | `onresize`      | its size or scale changes; carries `width`, `height` and `scale`                        |
+| `show`   | `onshow`        | it is on screen with its first frame drawn: once after it opens, and after each hide    |
+| `hide`   | `onhide`        | it is hidden                                                                            |
 
 The component exposes `el` (the root element, usable as a `<Teleport>` target), `windowId`, `width`, `height`, `scale` and `mapFromMain()`. In Svelte they are `bind:` targets, and `bind:this` gives `mapFromMain()`.
 

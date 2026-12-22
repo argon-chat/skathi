@@ -60,8 +60,9 @@ let info = surface.info();        // width × height in physical px, scale, visi
 let stats = surface.stats();      // frames presented, frames shown
 let _watch = surface.on_change(|surface, event| match event {
     skathi::SurfaceEvent::Changed(info) => resize_render_target(info.width, info.height),
-    skathi::SurfaceEvent::DeviceLost => recreate_gpu_resources(),
     skathi::SurfaceEvent::DisplayChanged(_) => retarget(&surface.info()),
+    skathi::SurfaceEvent::DeviceLost => release_gpu_resources(),
+    skathi::SurfaceEvent::DeviceReady => recreate_gpu_resources(),
 });
 ```
 
@@ -183,7 +184,7 @@ For animation, call `WgpuContext::request()?` once and rotate two or three targe
 
 `present` is unsafe because you can keep a copy of the view or its texture. Leave the texture in render attachment state. Don't destroy it or use any alias until you acquire the target again. The returned ID matches [`on_frame`](#knowing-when-a-frame-is-on-screen). A hidden surface reports the frame as dropped and keeps the latest image for when it becomes visible. Call `clear()` to release that image.
 
-Use the physical dimensions in `surface.info()`. Replace your targets when those change, including after a DPI change or a move to another window. Keep the same surface name. On `SurfaceEvent::DeviceLost`, `DeviceChanged` or `gpu.is_lost()`, drop the old targets, pipelines and context. Request the new generation when the renderer is ready. A request can return `NoDevice` during recovery.
+Use the physical dimensions in `surface.info()`. Replace your targets when those change, including after a DPI change or a move to another window. Keep the same surface name. On `SurfaceEvent::DeviceLost`, `DeviceChanged` or `gpu.is_lost()`, drop the old targets, pipelines and context. Request the new generation on `SurfaceEvent::DeviceReady`; until then a request can return `NoDevice`.
 
 Don't destroy the shared device or replace its callbacks. A device removal caused by your work resets the UI too. If you already render on a separate device or in another process, use [shared textures and fences](/embedding/gpu-frames/#with-a-fence) to keep that separation.
 
@@ -496,11 +497,11 @@ On Windows, a frame presented in time can still reach the screen a refresh late.
 
 `Builder::exact_frame_feedback(true)` has a thread of its own read each refresh's statistics once DWM has composed it (`DwmFlush`). Then:
 
-- every `Presented` is `Exact`, late frames included;
+- far more `Presented` events are `Exact`, late frames included. This is best effort: a frame whose statistics do not come in time is still `Estimated`, so read each event's `precision`;
 - no frame misses its refresh to another application's update;
 - every window present reaches the screen one refresh later: 4.2 ms at 240 Hz, 16.7 ms at 60 Hz. A player can make up for it with `audio-delay`.
 
-Measured by one user with mpv at 240 Hz, on one display:
+On a single display nearly every event is exact. Measured by one user with mpv at 240 Hz:
 
 |                                    | Default        | `exact_frame_feedback` |
 | ---------------------------------- | -------------- | ---------------------- |
@@ -510,13 +511,18 @@ Measured by one user with mpv at 240 Hz, on one display:
 | Event after `shown_at`             | 4.2 ms         | 0.15 ms                |
 | Present to the desktop frame       | 0.65 refreshes | 1.55 refreshes         |
 
-DWM keeps time by one display. With several displays that are not in step, a window on another display gained nothing in our tests at 165 Hz: `Estimated` frames stayed at 35–98 % with the option on or off, and no frame came later.
+With several displays that are not in step, such as monitors with different refresh rates, expect many `Estimated` events: DWM keeps time by one display, and a window on another gained nothing in our tests at 165 Hz. `Estimated` frames stayed at 35–98 % with the option on or off, and no frame came later.
 
 The option is off by default and applies to the whole process. It costs nothing while no frame waits for its event, and macOS and Linux ignore it.
 
 ## Device loss
 
-When the GPU driver resets on Windows, Skathi recreates its device; on macOS the same happens if a window comes up on another GPU. Every surface drops its GPU frame, the elements fire `surfacelost` with `reason: "device"`, `on_change` hears `SurfaceEvent::DeviceLost`, and a present with an old texture returns `SurfaceError::DeviceChanged`. Get the device again, recreate your textures (or reopen shared ones), and present. CPU frames are not affected.
+When the GPU driver resets on Windows, Skathi recreates its device; on macOS the same happens if a window comes up on another GPU. Every surface drops its GPU frame, the elements fire `surfacelost` with `reason: "device"`, and a present with an old texture returns `SurfaceError::DeviceChanged`. CPU frames are not affected. For each replacement, `on_change` hears two events, in this order:
+
+- **`SurfaceEvent::DeviceLost`: release.** Drop the device, fences and textures you have from the old one.
+- **`SurfaceEvent::DeviceReady`: rebuild.** Get the device again, recreate your textures (or reopen shared ones), and present.
+
+Key recovery on the device's `generation()`. It changes once per replacement and is final when `DeviceReady` arrives, so a producer that already rebuilt, for example after `DeviceChanged`, can compare generations and skip the work.
 
 ### A removed device on Windows
 
@@ -525,7 +531,7 @@ A driver reset (TDR), a driver update or a GPU that goes away removes the render
 1. At the next refresh, or the next GPU present if the app is idle, `on_change` hears `SurfaceEvent::DeviceLost`, the elements fire `surfacelost`, and every frame still waiting drops as `DeviceLost`. Those `Dropped` events can come some tens of milliseconds after `SurfaceEvent::DeviceLost`.
 2. Until there is a new device, a GPU present returns `SurfaceError::DeviceChanged`, and `d3d11_device()`, `d3d12_device()`, `release_fence()` and opening a `SharedTexture` return `SurfaceError::NoDevice`. CPU frames still present.
 3. Drop everything you have from the old device: `D3D11Device`, `D3D12Device`, `D3D12Fence`, and the textures and fences you made on it. Each `SharedTexture` already let go of what Skathi opened, so a present with it returns `DeviceChanged`; open it again later.
-4. When the new device is ready, `on_change` hears `SurfaceEvent::DeviceLost` a second time. Get the device again and present as after any device loss.
+4. When there is a new device, `on_change` hears `SurfaceEvent::DeviceReady`. Get the device again and present as after any device loss.
 
 A producer with a device of its own (libmpv, another process) keeps its device, but makes new shared fences, and opens each `SharedTexture` again with them. On some systems a fence the removed device had opened reads `u64::MAX` from the removal on, whatever is signalled after, and presents behind it come back `Busy`. A release fence value returned for a frame that dropped is never signalled: wait on it with a timeout.
 
@@ -533,18 +539,18 @@ Skathi keeps trying for about a minute. If no device can be made by then, the ap
 
 ## Errors
 
-| `SurfaceError`   | Means                                                                                                                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `NotSupported`   | This platform or renderer has no such path; the message says which one to use                                                                                                  |
-| `NoDevice`       | No window has drawn yet, so there is no GPU device; try again after the first frame. Also while a removed device is being replaced; try again after `SurfaceEvent::DeviceLost` |
-| `DeviceChanged`  | The device was recreated; recreate your GPU resources. Also for a GPU present while the device is removed                                                                      |
-| `WrongDevice`    | The texture is from another device; share it instead                                                                                                                           |
-| `Format`, `Size` | The frame's format is not one a surface takes, it is zero or oversized, or the buffer is too short                                                                             |
-| `FormatMismatch` | The frame is BGRA8 and the surface is set to `Rgba16Float`, or the other way round                                                                                             |
-| `Timeout`        | A keyed mutex or fence was not released in time; nothing was presented                                                                                                         |
-| `Busy`           | Every texture of this surface is still in flight; drop the frame or wait                                                                                                       |
-| `Closed`         | The app has closed. Stop presenting and release the producer's resources                                                                                                       |
-| `Platform`       | A system call failed; the message carries its error                                                                                                                            |
+| `SurfaceError`   | Means                                                                                                                                                                        |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NotSupported`   | This platform or renderer has no such path; the message says which one to use                                                                                                |
+| `NoDevice`       | No window has drawn yet, so there is no GPU device; try again after the first frame. Also while a removed device is being replaced; try again on `SurfaceEvent::DeviceReady` |
+| `DeviceChanged`  | The device was recreated; recreate your GPU resources. Also for a GPU present while the device is removed                                                                    |
+| `WrongDevice`    | The texture is from another device; share it instead                                                                                                                         |
+| `Format`, `Size` | The frame's format is not one a surface takes, it is zero or oversized, or the buffer is too short                                                                           |
+| `FormatMismatch` | The frame is BGRA8 and the surface is set to `Rgba16Float`, or the other way round                                                                                           |
+| `Timeout`        | A keyed mutex or fence was not released in time; nothing was presented                                                                                                       |
+| `Busy`           | Every texture of this surface is still in flight; drop the frame or wait                                                                                                     |
+| `Closed`         | The app has closed. Stop presenting and release the producer's resources                                                                                                     |
+| `Platform`       | A system call failed; the message carries its error                                                                                                                          |
 
 ## Platform support
 

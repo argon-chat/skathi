@@ -42,9 +42,9 @@ static LISTENER: OnceLock<Box<dyn PresentListener>> = OnceLock::new();
 static WANTED: AtomicBool = AtomicBool::new(false);
 static AFTER_COMPOSITION: AtomicBool = AtomicBool::new(false);
 
-/// On Windows, reads each refresh's feedback once the compositor has finished that refresh: every
-/// outcome is exact, and no present misses its refresh to another application's update, but every
-/// present is shown a refresh later. Off by default.
+/// On Windows, reads each refresh's feedback once the compositor has finished that refresh: more
+/// outcomes are exact (each says whether it is), and no present misses its refresh to another
+/// application's update, but every present is shown a refresh later. Off by default.
 pub fn set_feedback_after_composition(on: bool) {
     AFTER_COMPOSITION.store(on, Ordering::Release);
 }

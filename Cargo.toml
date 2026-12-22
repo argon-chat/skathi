@@ -40,12 +40,12 @@ members = [
     "crates/sk-capi",       # shared engine for C and .NET hosts
     "crates/skathi",        # the facade an embedder depends on
     "crates/skathi-macros", # #[skathi::module] and #[skathi::data]
+    "vendor/gpui/crates/*",
     "iot/host",             # the iot edition's host (Business Source License, iot/LICENSE)
     "iot/crypto",           # the iot edition's asymmetric Web Crypto algorithms (Business Source License)
 ]
-# Vendor crates must resolve against their own workspace roots (gpui's, redjs's).
 # regen-bindings needs bindgen/libclang; excluded to keep that out of the lockfile.
-exclude = ["vendor", "crates/sk-image", "crates/sk-thorvg-sys/tools/regen-bindings"]
+exclude = ["vendor/redjs", "vendor/taffy", "vendor/redslangc", "crates/sk-image", "crates/sk-thorvg-sys/tools/regen-bindings"]
 
 [workspace.package]
 edition = "2024"
@@ -54,10 +54,305 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/argon-chat/skathi"
 homepage = "https://skathi.land"
 
+[workspace.dependencies]
+# Keep cyclic gpui dev-dependencies path-only in their crates so Cargo omits them on publish.
+gpui = { package = "skathi-gpui", path = "vendor/gpui/crates/gpui", version = "0.14.2", default-features = false }
+gpui_macros = { package = "skathi-gpui-macros", path = "vendor/gpui/crates/gpui_macros", version = "0.14.2" }
+gpui_platform = { package = "skathi-gpui-platform", path = "vendor/gpui/crates/gpui_platform", version = "0.14.2", default-features = false }
+gpui_platform_apple = { package = "skathi-gpui-apple", path = "vendor/gpui/crates/gpui_platform_apple", version = "0.14.2" }
+gpui_platform_ios = { package = "skathi-gpui-ios", path = "vendor/gpui/crates/gpui_platform_ios", version = "0.14.2" }
+gpui_platform_linux = { package = "skathi-gpui-linux", path = "vendor/gpui/crates/gpui_platform_linux", version = "0.14.2", default-features = false }
+gpui_platform_macos = { package = "skathi-gpui-macos", path = "vendor/gpui/crates/gpui_platform_macos", version = "0.14.2", default-features = false }
+gpui_platform_windows = { package = "skathi-gpui-windows", path = "vendor/gpui/crates/gpui_platform_windows", version = "0.14.2", default-features = false }
+gpui_renderer_wgpu = { package = "skathi-gpui-wgpu", path = "vendor/gpui/crates/gpui_renderer_wgpu", version = "0.14.2" }
+sk-app = { path = "crates/sk-app", version = "0.14.2", default-features = false }
+sk-audio = { path = "crates/sk-audio", version = "0.14.2" }
+sk-clipboard = { path = "crates/sk-clipboard", version = "0.14.2" }
+sk-css = { path = "crates/sk-css", version = "0.14.2" }
+sk-desktop = { path = "crates/sk-desktop", version = "0.14.2", default-features = false }
+sk-devtools-client = { path = "crates/sk-devtools-client", version = "0.14.2" }
+sk-devtools-proto = { path = "crates/sk-devtools-proto", version = "0.14.2" }
+sk-devtools-ui = { path = "crates/sk-devtools-ui", version = "0.14.2" }
+sk-editor = { path = "crates/sk-editor", version = "0.14.2" }
+sk-effects = { path = "crates/sk-effects", version = "0.14.2" }
+sk-elements = { path = "crates/sk-elements", version = "0.14.2" }
+sk-ffi = { path = "crates/sk-ffi", version = "0.14.2" }
+sk-gamepad = { path = "crates/sk-gamepad", version = "0.14.2" }
+sk-hid = { path = "crates/sk-hid", version = "0.14.2" }
+sk-hotkeys = { path = "crates/sk-hotkeys", version = "0.14.2" }
+sk-intrinsics = { path = "crates/sk-intrinsics", version = "0.14.2" }
+sk-iot-crypto = { path = "iot/crypto", version = "0.14.2" }
+sk-isolate = { path = "crates/sk-isolate", version = "0.14.2" }
+sk-locale = { path = "crates/sk-locale", version = "0.14.2" }
+sk-lottie = { path = "crates/sk-lottie", version = "0.14.2" }
+sk-net = { path = "crates/sk-net", version = "0.14.2" }
+sk-payload = { path = "crates/sk-payload", version = "0.14.2" }
+sk-permissions = { path = "crates/sk-permissions", version = "0.14.2" }
+sk-render-shaders = { path = "crates/sk-render-shaders", version = "=0.14.2" }
+sk-resample = { path = "crates/sk-resample", version = "0.14.2" }
+sk-runtime = { path = "crates/sk-runtime", version = "0.14.2", default-features = false }
+sk-serial = { path = "crates/sk-serial", version = "0.14.2" }
+sk-sticker = { path = "crates/sk-sticker", version = "0.14.2", default-features = false }
+sk-storage = { path = "crates/sk-storage", version = "0.14.2", default-features = false }
+sk-thorvg-sys = { path = "crates/sk-thorvg-sys", version = "0.14.2" }
+sk-tree = { path = "crates/sk-tree", version = "0.14.2", default-features = false }
+sk-usb = { path = "crates/sk-usb", version = "0.14.2" }
+sk-video = { path = "crates/sk-video", version = "0.14.2" }
+sk-vpx-sys = { path = "crates/sk-vpx-sys", version = "0.14.2" }
+sk-webview = { path = "crates/sk-webview", version = "0.14.2" }
+sk-windows = { path = "crates/sk-windows", version = "0.14.2" }
+sk-yuv = { path = "crates/sk-yuv", version = "0.14.2" }
+skathi-macros = { path = "crates/skathi-macros", version = "0.14.2" }
+
+accesskit_macos = "0.26.0"
+accesskit_unix = "0.22"
+accesskit_windows = "0.34"
+anyhow = "1.0.86"
+async-task = "4.8.0"
+async-tungstenite = "0.33"
+backtrace = "0.3"
+bitflags = "2.6.0"
+block2 = "0.6"
+bytemuck = "1"
+core-foundation = "0.10"
+core-foundation-sys = "0.8.6"
+core-graphics = "0.24"
+core-text = "21"
+ctor = "1.0.12"
+dunce = "1.0"
+env_logger = "0.11"
+etagere = "0.2"
+foreign-types = "0.5"
+futures = "0.3.34"
+futures-concurrency = "7.7.1"
+heapless = "0.9.2"
+heck = "0.5"
+inventory = "0.3.19"
+itertools = "0.14.0"
+libc = "0.2"
+mach2 = "0.6"
+notify-rust = "4"
+objc2 = "0.6"
+parking_lot = "0.12.1"
+pathfinder_geometry = "0.5"
+proc-macro2 = "1.0.93"
+profiling = "1"
+pollster = "0.4.0"
+quote = "1.0.9"
+raw-window-handle = "0.6"
+rayon = "1.8"
+rustc-hash = "2.1.0"
+slotmap = "1.0.6"
+smol = "2.0"
+stacksafe = "1.0"
+skrifa = "0.44.0"
+swash = "0.2.6"
+tempfile = "3.20.0"
+thiserror = "2.0.12"
+unicode-segmentation = "1.10"
+url = "2.2"
+web-time = "1.1.0"
+which = "8"
+windows-core = "0.62.2"
+windows-registry = "0.100"
+jiff = "0.2"
+accesskit = { version = "0.24.0", features = ["enumn"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "inhibit", "open_uri", "file_chooser", "settings"] }
+async-channel = { version = "2.5", default-features = false }
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+flume = { version = "0.12", default-features = false, features = ["async"] }
+font-kit = { git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", package = "zed-font-kit", version = "0.14.1-zed", default-features = false }
+hdrhistogram = { version = "7", default-features = false }
+icu_segmenter = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
+image = { version = "0.25.1", default-features = false, features = [
+    "bmp",
+    "dds",
+    "exr",
+    "ff",
+    "gif",
+    "hdr",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "rayon",
+    "tga",
+    "tiff",
+    "webp",
+] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-quartz-core",
+    "objc2-core-foundation",
+    "NSText",
+    "UIApplication",
+    "UICommand",
+    "UICornerConfiguration",
+    "UICornerRadius",
+    "UIEvent",
+    "UIGeometry",
+    "UIGestureRecognizer",
+    "UIPanGestureRecognizer",
+    "UIScreenEdgePanGestureRecognizer",
+    "UIInterface",
+    "UIOpenURLContext",
+    "UIPasteboard",
+    "UIResponder",
+    "UIScene",
+    "UISceneConfiguration",
+    "UISceneDefinitions",
+    "UISceneOptions",
+    "UISceneSession",
+    "UIScreen",
+    "UITextInput",
+    "UITextInputTraits",
+    "UITouch",
+    "UITraitCollection",
+    "UIView",
+    "UIViewController",
+    "UIWindow",
+    "UIWindowScene",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSAlert",
+    "NSAppearance",
+    "NSApplication",
+    "NSButton",
+    "NSCell",
+    "NSColor",
+    "NSControl",
+    "NSCursor",
+    "NSDocumentController",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSEvent",
+    "NSGraphics",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSPasteboard",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSSavePanel",
+    "NSScreen",
+    "NSScroller",
+    "NSTrackingArea",
+    "NSView",
+    "NSVisualEffectView",
+    "NSWindow",
+    "NSWorkspace",
+    "block2",
+    "objc2-core-foundation",
+] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGDirectDisplay"] }
+objc2-core-media = { version = "=0.3.2", default-features = false, features = ["CMSampleBuffer", "objc2-core-video"] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = ["std", "CTFont", "CTFontDescriptor"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["CVBuffer", "CVImageBuffer"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "NSArray",
+    "NSAttributedString",
+    "NSBundle",
+    "NSCoder",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSGeometry",
+    "NSNull",
+    "NSObjCRuntime",
+    "NSObject",
+    "NSProcessInfo",
+    "NSRange",
+    "NSRunLoop",
+    "NSSet",
+    "NSString",
+    "NSURL",
+    "NSValue",
+    "objc2-core-foundation",
+    "std",
+] }
+objc2-security = { version = "0.3.2", default-features = false, features = ["std", "SecBase", "SecItem"] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalDisplayLink", "CAMetalLayer", "objc2-metal"] }
+objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = [
+    "block2",
+    "dispatch2",
+    "objc2-core-graphics",
+    "objc2-core-media",
+    "SCShareableContent",
+    "SCStream",
+    "std",
+] }
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTCoreTypes", "UTType"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876c6137ab300428c7b8d7c13", version = "0.6", default-features = false }
+postage = { version = "0.5", default-features = false }
+proptest = { version = "1.12.0", features = ["attr-macro"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+scap = { git = "https://github.com/zed-industries/scap", rev = "b5c86ec58dd4b6b7732bf6ac8be03d6b1f190a82", default-features = false, package = "zed-scap", version = "0.0.8-zed" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+semver = { version = "1.0", features = ["serde"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+spin = { version = "0.10", default-features = false, features = ["mutex", "spin_mutex", "lock_api"] }
+syn = { version = "2.0", default-features = false, features = ["proc-macro"] }
+taffy = { package = "skathi-taffy", version = "=0.17.0", default-features = false }
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
+usvg = { version = "0.49", default-features = false, features = ["svgz"] }
+uuid = { version = "1.1", features = ["serde"] }
+wgpu = { version = "31.0.1", default-features = false }
+xkbcommon = { version = "0.8", default-features = false }
+
+# Only gpui inherits these lints. Other members opt out with an empty [lints] table.
+[workspace.lints.rust.unexpected_cfgs]
+level = "allow"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+declare_interior_mutable_const = "deny"
+redundant_clone = "deny"
+disallowed_methods = "deny"
+type_complexity = "allow"
+let_underscore_future = "allow"
+single_range_in_vec_init = "allow"
+too_many_arguments = "allow"
+large_enum_variant = "allow"
+nonminimal_bool = "allow"
+
+[workspace.lints.clippy.style]
+level = "allow"
+priority = -1
+
 [patch.crates-io]
-# gpui pins skathi-taffy =0.17.0, the argon-chat/taffy fork in vendor/taffy (branch `vue-native`:
-# upstream v0.17.0 plus patches).
 skathi-taffy = { path = "vendor/taffy" }
+
+[patch.crates-io.async-process]
+git = "https://github.com/zed-industries/async-process.git"
+rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d"
+
+[patch.crates-io.windows-capture]
+git = "https://github.com/zed-industries/windows-capture.git"
+rev = "f0d6c1b6691db75461b732f6d5ff56eed002eeb9"
 
 [profile.release]
 # "s" takes ~7.5 MB off a host. The crates below stay at 3: at "s", layout, prepaint and paint
@@ -117,7 +412,19 @@ inherits = "release"
 strip = "none"
 debug = true
 
-# Dependencies are optimised in dev: unoptimised taffy layout and cascade dominated frame time.
+# Cargo's "*" profile excludes workspace members, including gpui.
+[profile.dev.package]
+skathi-gpui = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
+skathi-gpui-macros = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
+skathi-gpui-platform = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
+skathi-gpui-linux = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
+skathi-gpui-wgpu = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
+skathi-gpui-ios = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
+skathi-gpui-apple = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
+skathi-gpui-macos = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
+skathi-gpui-windows = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
+
+# Unoptimised taffy layout and cascade dominated frame time.
 [profile.dev.package."*"]
 opt-level = 2
 

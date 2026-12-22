@@ -89,7 +89,7 @@ Report the PR as ready only with CI green and zero unresolved threads.
 
 ## Submodules
 
-`vendor/gpui`, `vendor/redjs`, `vendor/redslangc` and `vendor/taffy` are their own repos. Change them
+`vendor/redjs`, `vendor/redslangc` and `vendor/taffy` are their own repos. Change them
 through a PR there first, then pin Skathi. After a submodule PR is merged, re-pin Skathi to the merge
 commit on the submodule's default branch, not to the PR branch head.
 

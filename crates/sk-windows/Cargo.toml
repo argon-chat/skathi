@@ -17,3 +17,5 @@ windows-collections = { version = "0.100", optional = true }
 windows-core = { version = "0.100", optional = true }
 windows-future = { version = "0.100", optional = true }
 windows-link = { version = "0.100", optional = true }
+
+[lints]

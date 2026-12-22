@@ -8,7 +8,9 @@ repository.workspace = true
 homepage.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-sk-windows = { path = "../sk-windows", version = "0.14.2", features = ["raw"] }
+sk-windows = { workspace = true, features = ["raw"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[lints]

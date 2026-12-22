@@ -39,6 +39,7 @@
     monitor,
     onopen,
     onclose,
+    onerror,
     onfocus,
     onblur,
     onmaximize,
@@ -97,6 +98,7 @@
     {
       open: (id) => onopen?.(id),
       close: () => onclose?.(),
+      error: (message) => onerror?.(message),
       focus: () => onfocus?.(),
       blur: () => onblur?.(),
       maximize: () => onmaximize?.(),

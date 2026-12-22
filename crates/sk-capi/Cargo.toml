@@ -21,9 +21,11 @@ sqlite = ["sk-app?/sqlite"]
 [dependencies]
 redjs = { path = "../../vendor/redjs/redjs", default-features = false, optional = true }
 # sk-app's defaults without `sqlite`.
-sk-app = { path = "../sk-app", default-features = false, optional = true, features = [
+sk-app = { workspace = true, optional = true, features = [
     "c_api", "audio", "spatial-audio", "storages", "clipboard", "indexeddb", "webgpu", "types", "lottie",
     "video", "hotkeys", "gamepad", "webview", "ffi", "process", "fs", "serial", "hid", "usb", "sockets", "tray",
     "notifications", "dialogs", "share", "webauthn", "media-session", "capture", "network", "badge", "power",
     "accessibility", "xdg-portal", "keyring",
 ] }
+
+[lints]

@@ -1675,19 +1675,46 @@ fn finish_opening(node: u32, token: &Rc<()>) {
     });
 }
 
-fn abort_open(node: u32, token: &Rc<()>, on_close: u64, on_event: u64) {
+/// Gives the node back to the main window, unless another open or window has it.
+fn release_node(node: u32, token: &Rc<()>) {
     finish_opening(node, token);
     if !OPENING.with(|p| p.borrow().iter().any(|(n, _)| *n == node))
         && popout_of_node(node).is_none()
     {
         sk_tree::set_popped_out(node, false);
     }
+}
+
+/// Ends an open whose component closed or unmounted meanwhile, which needs no event.
+fn abort_open(node: u32, token: &Rc<()>, on_close: u64, on_event: u64) {
+    release_node(node, token);
     JsRuntime::with(|rt| {
         for callback in [on_close, on_event].into_iter().filter(|v| *v != 0) {
             // SAFETY: each callback was protected by the open request and has no window owner.
             unsafe { sk_runtime::redjs::ffi::redjs_unprotect(rt.raw(), callback) };
         }
     });
+}
+
+/// The platform made no window: the component hears `error`, unless it closed meanwhile.
+fn refused(node: u32, token: &Rc<()>, on_close: u64, on_event: u64, why: &str, cx: &mut App) {
+    let wanted = opening_current(node, token);
+    // Before the event, whose handler may open the same node again.
+    release_node(node, token);
+    crate::window::advise(&format!(
+        "<SkWindow>: the window could not be opened: {why}"
+    ));
+    if wanted {
+        sk_tree::with_tree(|t| t.mark_restyle_subtree(node));
+        crate::notify_shell(cx);
+        emit_in(
+            cx,
+            on_event,
+            "error",
+            Json::obj(vec![("message", Json::s(why))]),
+        );
+    }
+    abort_open(node, token, on_close, on_event);
 }
 
 fn open_now(
@@ -1797,10 +1824,12 @@ fn open_now(
     cx.spawn(async move |cx| {
         let opened = opened.await;
         cx.update(move |cx| {
-            let Ok(handle) = opened else {
-                abort_open(node, &token, on_close, on_event);
-                crate::window::advise("__sk_window_open: gpui refused to open the window");
-                return;
+            let handle = match opened {
+                Ok(handle) => handle,
+                Err(error) => {
+                    refused(node, &token, on_close, on_event, &format!("{error:#}"), cx);
+                    return;
+                }
             };
             if !opening_current(node, &token) || !sk_tree::with_tree(|t| t.node(node).is_some()) {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());

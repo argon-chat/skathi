@@ -16,3 +16,5 @@ zstd = { version = "0.13.3", default-features = false }
 [[bench]]
 name = "bank"
 harness = false
+
+[lints]

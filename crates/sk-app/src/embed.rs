@@ -823,9 +823,11 @@ impl Builder {
         self
     }
 
-    /// On Windows, reports frames once the compositor has finished each refresh (default `false`):
-    /// every `FrameEvent::Presented` is `Exact` and no frame misses its refresh to another
-    /// application's update, but every window present reaches the screen one refresh later.
+    /// On Windows, reads frame feedback once the compositor has finished each refresh (default
+    /// `false`): more `FrameEvent::Presented` are `Exact` and no frame misses its refresh to another
+    /// application's update, but every window present reaches the screen one refresh later. Best
+    /// effort: each event's `precision` says whether it is exact, and with displays that refresh out
+    /// of step many stay `Estimated`.
     pub fn exact_frame_feedback(mut self, on: bool) -> Self {
         self.exact_frame_feedback = on;
         self
@@ -1361,6 +1363,28 @@ pub struct Exit {
     pub exit_code: i32,
 }
 
+/// Why [`Handle::wait_ready_timeout`] returned without a ready app.
+#[derive(Debug, Clone)]
+pub enum WaitError {
+    /// The app is still booting; it may yet become ready.
+    TimedOut,
+    /// The app ended before it was ready.
+    Exited(Exit),
+}
+
+impl std::fmt::Display for WaitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WaitError::TimedOut => write!(f, "the app was not ready in time"),
+            WaitError::Exited(exit) => {
+                write!(f, "the app ended before it was ready: {}", exit.summary)
+            }
+        }
+    }
+}
+
+impl std::error::Error for WaitError {}
+
 struct Lifecycle {
     ready: bool,
     exit: Option<Exit>,
@@ -1566,6 +1590,19 @@ impl Handle {
             state = CHANGED.wait(state).unwrap_or_else(|p| p.into_inner());
         }
         Ok(())
+    }
+
+    /// [`Handle::wait_ready`], for at most `timeout`. Never call on the UI thread.
+    pub fn wait_ready_timeout(&self, timeout: Duration) -> Result<(), WaitError> {
+        let state = LIFECYCLE.lock().unwrap_or_else(|p| p.into_inner());
+        let (state, _) = CHANGED
+            .wait_timeout_while(state, timeout, |s| !s.ready && s.exit.is_none())
+            .unwrap_or_else(|p| p.into_inner());
+        match &state.exit {
+            _ if state.ready => Ok(()),
+            Some(exit) => Err(WaitError::Exited(exit.clone())),
+            None => Err(WaitError::TimedOut),
+        }
     }
 
     pub fn wait(&self) -> Exit {
@@ -2120,5 +2157,21 @@ mod tests {
             drain_queue()[0].2,
             r#"{"event":"status","data":{"online":true}}"#
         );
+
+        // Here rather than in a test of its own: an exited app refuses the events above.
+        let wait = || h.wait_ready_timeout(Duration::from_millis(1));
+        assert!(matches!(wait(), Err(WaitError::TimedOut)));
+        LIFECYCLE.lock().unwrap().exit = Some(Exit {
+            clean: false,
+            summary: "failed".into(),
+            exit_code: 1,
+        });
+        assert!(matches!(wait(), Err(WaitError::Exited(exit)) if exit.exit_code == 1));
+        LIFECYCLE.lock().unwrap().ready = true;
+        assert!(wait().is_ok());
+        *LIFECYCLE.lock().unwrap() = Lifecycle {
+            ready: false,
+            exit: None,
+        };
     }
 }

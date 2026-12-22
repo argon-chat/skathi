@@ -881,8 +881,9 @@ pub unsafe fn install_video_device_provider(
     unsafe { video_device::install_provider(provider) }
 }
 
-/// The renderer recreated its D3D11 device: every `<sk-surface>` drops its GPU frame and producers
-/// hear [`surface::SurfaceEvent::DeviceLost`].
+/// The renderer has a new device: every `<sk-surface>` drops its GPU frame and producers hear
+/// [`surface::SurfaceEvent::DeviceReady`], after a [`surface::SurfaceEvent::DeviceLost`] if
+/// `surface_device_removed` did not send one.
 pub fn surface_device_changed() {
     surface::device_changed();
 }

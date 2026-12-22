@@ -4,11 +4,11 @@ description = "Wayland platform for Skathi"
 include = ["src/**/*", "LICENSE-APACHE", "NOTICE"]
 autoexamples = false
 autobenches = false
-version = { workspace = true }
-license = { workspace = true }
-repository = { workspace = true }
-homepage = { workspace = true }
-edition = { workspace = true }
+version.workspace = true
+license = "Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
 
 [package.metadata.cargo-shear]
 ignored = ["scap"]
@@ -54,7 +54,7 @@ accesskit_unix = { workspace = true, optional = true }
 anyhow = { workspace = true }
 bytemuck = { workspace = true }
 futures = { workspace = true }
-gpui = { workspace = true }
+gpui.workspace = true
 gpui_renderer_wgpu = { workspace = true, optional = true, features = ["font-kit"] }
 libc = { workspace = true }
 log = { workspace = true }

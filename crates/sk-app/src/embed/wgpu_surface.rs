@@ -43,7 +43,8 @@ impl WgpuContext {
         self.generation
     }
 
-    /// On loss, drop this context and its resources, then request the next generation.
+    /// On loss, drop this context and its resources, then request the next generation on
+    /// [`SurfaceEvent::DeviceReady`](super::SurfaceEvent::DeviceReady).
     pub fn is_lost(&self) -> bool {
         self.context.loss().is_some()
             || !gpui_platform_windows::renderer_d3d12_device()

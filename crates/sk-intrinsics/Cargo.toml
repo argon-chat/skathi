@@ -10,3 +10,5 @@ description = "Skathi SIMD kernels for native buffers and typed arrays"
 [[bench]]
 name = "magnitude"
 harness = false
+
+[lints]

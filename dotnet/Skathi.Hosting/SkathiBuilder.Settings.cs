@@ -108,7 +108,7 @@ public sealed partial class SkathiBuilder
     public SkathiBuilder TextRendering(bool optimized) =>
         Set(SettingKind.TextRendering, value: optimized ? "optimized" : "skathi-mode");
 
-    /// <summary>Waits for exact compositor feedback on Windows.</summary>
+    /// <summary>Reads frame feedback on Windows after each refresh is composed, so more frame times are exact but every present is shown one refresh later.</summary>
     /// <exception cref="InvalidOperationException">The engine has already started.</exception>
     public SkathiBuilder ExactFrameFeedback(bool enabled = true) =>
         Set(SettingKind.ExactFeedback, flags: enabled ? 1u : 0);

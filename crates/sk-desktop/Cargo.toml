@@ -32,11 +32,11 @@ badge = ["dep:zbus", "dep:async-io"]
 power = ["dep:ashpd", "ashpd/inhibit", "dep:async-io", "dep:futures-lite"]
 
 [dependencies]
-sk-runtime = { path = "../sk-runtime", version = "0.14.2", default-features = false }
+sk-runtime.workspace = true
 serde_json = "1"
 base64 = "0.23.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
-sk-permissions = { path = "../sk-permissions", version = "0.14.2" }
+sk-permissions.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = [
@@ -63,7 +63,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
-sk-windows = { path = "../sk-windows", version = "0.14.2", features = ["raw", "win32", "runtime"] }
+sk-windows = { workspace = true, features = ["raw", "win32", "runtime"] }
 # `#[implement(...)]` expands to `::windows_core::` paths, so the crate must be nameable.
 windows-core = "0.100"
 windows-collections = "0.100"
@@ -188,3 +188,5 @@ zbus = { version = "6", default-features = false, features = ["default-rt", "pro
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "6", default-features = false, features = ["default-rt", "bus-impl", "service"] }
+
+[lints]

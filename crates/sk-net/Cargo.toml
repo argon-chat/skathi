@@ -13,3 +13,5 @@ socket2 = "0.6"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"
+
+[lints]
