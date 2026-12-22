@@ -8427,6 +8427,15 @@ impl Window {
         );
     }
 
+    /// vue-native fork: prepaints what is laid out but not to be seen: it takes no hits, and the draws
+    /// deferred inside it are not painted. The caller leaves its own paint out.
+    pub fn vn_with_hidden<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = mem::replace(&mut self.vn_hidden, true);
+        let result = self.with_content_mask(Some(ContentMask::default()), f);
+        self.vn_hidden = outer;
+        result
+    }
+
     /// vue-native fork: the clip in force, for [`Window::vn_defer_draw_in`].
     pub fn vn_clip_state(&self) -> VnClipState {
         VnClipState {

@@ -32,9 +32,11 @@ function choose(name: string) {
   position: fixed;
   position-anchor: --trigger;
   position-area: bottom span-right;
+  position-try-fallbacks:
+    flip-block,
+    flip-inline,
+    flip-block flip-inline;
   min-width: anchor-size(width);
-  max-height: 100%;
-  overflow-y: auto;
 }
 /* #endregion css */
 .menu {

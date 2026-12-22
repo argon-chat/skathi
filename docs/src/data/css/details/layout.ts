@@ -13,9 +13,8 @@ const anchoredMenu = {
   position: fixed;
   position-anchor: --trigger;
   position-area: bottom span-right;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   min-width: anchor-size(width);
-  max-height: 100%;
-  overflow-y: auto;
 }`,
   note: "[Menus and tooltips with CSS anchors](/guides/anchor-positioning/) builds on this one.",
 };
@@ -1046,6 +1045,37 @@ defineProps<{ message: string }>();
   margin: 0 0 -8px -8px;
 }`,
         note: "A `::before` or `::after` is anchored to its element without a name.",
+      },
+    ],
+  },
+  "position-try-fallbacks": { examples: [anchoredMenu] },
+  "position-try-order": {
+    examples: [
+      {
+        title: "Open a long list on the side with more room",
+        lang: "css",
+        code: `.listbox {
+  position: fixed;
+  position-anchor: --field;
+  position-area: bottom;
+  position-try: most-height flip-block;
+  max-height: 100%;
+  overflow-y: auto;
+}`,
+      },
+    ],
+  },
+  "position-visibility": {
+    examples: [
+      {
+        title: "Keep a popover open while its anchor is scrolled away",
+        lang: "css",
+        code: `.pinned-note {
+  position: fixed;
+  position-anchor: --row;
+  position-area: right;
+  position-visibility: always;
+}`,
       },
     ],
   },

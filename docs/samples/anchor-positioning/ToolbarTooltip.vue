@@ -33,6 +33,7 @@ const label = ref("");
   position: fixed;
   position-anchor: --hovered;
   position-area: bottom;
+  position-try-fallbacks: flip-block;
   margin-top: 6px;
   pointer-events: none;
 }

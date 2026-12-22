@@ -2,7 +2,7 @@
 
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { launch, readPng, SCREENSHOTS } from "../src/index";
-import { cases, type Box, type Case } from "./_anchor-cases";
+import { cases, toTop, type Box, type Case } from "./_anchor-cases";
 import { rects, type Rects } from "./_anchor-rects";
 
 setDefaultTimeout(60_000);
@@ -49,15 +49,33 @@ async function wrong(name: string, want: Rects): Promise<string[]> {
   return near(got, want) ? [] : [`${name}: want ${JSON.stringify(want)}, got ${JSON.stringify(got)}`];
 }
 
-async function run({ name, tree, scroll, change: changes }: Case): Promise<string[]> {
-  const [first, second] = RECTS[name] ?? rects[name]!;
-  await show(...tree);
-  const failures = await wrong(name, first!);
-  if (!second) return failures;
-  for (const [id, x, y] of scroll ?? [])
-    await app.eval(`(document.getElementById(${JSON.stringify(id)}).scrollTo(${x}, ${y}), 0)`);
+const scroll = (id: string, x: number, y: number) =>
+  app.eval(`(document.getElementById(${JSON.stringify(id)}).scrollTo(${x}, ${y}), 0)`);
+
+async function run({ name, tree, scroll: scrolls, tops, change: changes }: Case): Promise<string[]> {
+  const wanted = [...(RECTS[name] ?? rects[name]!)];
+  const failures: string[] = [];
+  const check = async (step: string) => failures.push(...(await wrong(`${name}${step}`, wanted.shift()!)));
+  const hide = ([id, style, ...children]: Box): Box => [
+    id,
+    id === "box" ? `${style}; display: none` : style,
+    ...children.map(hide),
+  ];
+  await show(...(tops ? tree.map(hide) : tree));
+  if (tops) failures.push(...(await wrong(`${name}, laid out`, { anchor: [100, 900, 100, 40] })));
+  else await check("");
+  for (const top of tops ?? []) {
+    await scroll(...toTop(top));
+    if (top === tops?.[0]) await change(["box", "display: block"]);
+    // A frame takes the position from the one before.
+    await Bun.sleep(40);
+    await check(`, at ${top}`);
+  }
+  if (!scrolls && !changes) return failures;
+  for (const step of scrolls ?? []) await scroll(...step);
   if (changes) await change(...changes);
-  return [...failures, ...(await wrong(`${name}, then`, second))];
+  await check(", then");
+  return failures;
 }
 
 test("boxes are where Chromium puts them", async () => {
@@ -197,6 +215,62 @@ test("a length that reads an anchor transitions when its anchor changes", async 
   await slides("moved", 300, 500, { mark: [500, 30, 90, 4] });
 });
 
+test("position-visibility hides a box with its anchor, and takes it from under the pointer", async () => {
+  const port = (style: string): Box => [
+    "stage",
+    STAGE,
+    [
+      "port",
+      "position: absolute; left: 0; top: 100px; width: 400px; height: 300px; overflow: scroll; scrollbar-width: none",
+      [
+        "long",
+        "height: 3000px; padding-top: 300px",
+        ["anchor", "width: 100px; height: 40px; margin-left: 100px; anchor-name: --a"],
+      ],
+    ],
+    [
+      "box",
+      `position: absolute; position-anchor: --a; position-area: right; width: 60px; height: 100px; ${RED}; ${style}`,
+      ["inner", "position: relative; z-index: 1; height: 50px"],
+    ],
+    ["next", "position: absolute; position-anchor: --b; position-area: right; width: 60px; height: 100px"],
+  ];
+  /** What is hit in the middle of the box and of the box anchored to it, with the anchor at `top`. */
+  const hits = async (top: number) => {
+    await scroll("port", 0, 400 - top);
+    await Bun.sleep(60);
+    return app.eval(`[230, 290].map((x) => [${top}, ${top + 50}].map((y) => document.elementFromPoint(x, y)?.id))`);
+  };
+  const shown = [
+    ["inner", "box"],
+    ["next", "next"],
+  ];
+  const behind = (y: number) => (y >= 100 && y < 400 ? "long" : "stage");
+  const hidden = (top: number) => [230, 290].map(() => [behind(top), behind(top + 50)]);
+
+  await show(port("anchor-name: --b"));
+  expect(await hits(200)).toEqual(shown);
+  expect(await hits(70)).toEqual(shown);
+  expect(await hits(50)).toEqual(hidden(50));
+  if (SCREENSHOTS) expect((await drawn(230)).red).toEqual([-1, -1]);
+  expect(await hits(380)).toEqual(shown);
+  await change(["anchor", "visibility: hidden"]);
+  expect(await hits(200)).toEqual(hidden(200));
+  await change(["box", "position-visibility: always"]);
+  expect(await hits(200)).toEqual(shown);
+
+  await change(
+    ["box", "position-visibility: no-overflow; height: 100px; position-area: bottom"],
+    ["anchor", "visibility: visible"],
+  );
+  await scroll("port", 0, 0);
+  await Bun.sleep(60);
+  expect(await app.eval("document.elementFromPoint(150, 500)?.id")).toBe("box");
+  await change(["box", "height: 200px"]);
+  await Bun.sleep(60);
+  expect(await app.eval("document.elementFromPoint(150, 500)?.id")).toBe("stage");
+});
+
 test("getComputedStyle gives the used lengths and the declared properties", async () => {
   await show([
     "stage",
@@ -234,6 +308,11 @@ test("getComputedStyle gives the used lengths and the declared properties", asyn
     "safe anchor-center",
     "0px",
   ]);
+  await change(["area", "width: 60px; height: 380px; position-try: most-height flip-block, --right"]);
+  expect(await wrong("flipped", { area: [400, 30, 60, 380] })).toEqual([]);
+  expect(
+    await computed("area", ["position-area", "position-try", "position-try-order", "position-visibility"]),
+  ).toEqual(["right", "most-height flip-block, --right", "most-height", "anchors-visible"]);
   expect(
     await app.eval(
       '[["position-area", "top left"], ["position-area", "top bottom"], ["top", "anchor(--a bottom)"], ["width", "anchor(--a bottom)"]].map(([n, v]) => CSS.supports(n, v))',

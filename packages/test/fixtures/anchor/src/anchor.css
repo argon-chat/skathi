@@ -2,6 +2,18 @@
   box-sizing: border-box;
 }
 
+@position-try --right {
+  position-area: right;
+}
+
+@position-try --big {
+  position-area: right;
+  width: 111px;
+  height: 22px;
+  margin: 3px;
+  align-self: start;
+}
+
 #tip::after {
   content: "";
   position: absolute;

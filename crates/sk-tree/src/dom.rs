@@ -191,6 +191,10 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "anchor-scope",
     "position-anchor",
     "position-area",
+    "position-try",
+    "position-try-fallbacks",
+    "position-try-order",
+    "position-visibility",
     "right",
     "bottom",
     "left",
@@ -539,10 +543,15 @@ fn computed_with(
             .unwrap_or(&Default::default())
             .css(name);
     }
-    if let Some(value) = sk_css::anchor::property(name)
-        .and_then(|name| sk_css::anchor::AnchorStyle::css(cs.extras.anchor.as_deref(), name))
-    {
-        return Some(value);
+    if let Some(name) = sk_css::anchor::property(name) {
+        let turned = crate::anchor::turned(id).filter(|_| !pseudo);
+        let anchor = match &turned {
+            Some(look) => look.anchor.as_deref(),
+            None => cs.extras.anchor.as_deref(),
+        };
+        if let Some(value) = sk_css::anchor::AnchorStyle::css(anchor, name) {
+            return Some(value);
+        }
     }
     if let Some(value) = anchored_value(id, name, cs, pseudo) {
         return Some(value);

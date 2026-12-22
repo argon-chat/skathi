@@ -19,7 +19,7 @@ It takes three steps: name the anchor with [`anchor-name`](/css/anchor-name/), t
 
 - [`position-area`](/css/position-area/) cuts the window into nine cells around the button. `bottom span-right` is the row under it, from its left edge to the window's right edge, and the menu sits at the edge nearest the button.
 - [`anchor-size(width)`](/css/function-anchor-size/) makes the menu at least as wide as the button.
-- `max-height: 100%` is the height of the area, so a long menu scrolls instead of leaving the window.
+- [`position-try-fallbacks`](/css/position-try-fallbacks/) opens the menu upwards when there is no room below, to the left when there is none on the right, or both.
 - `position: fixed` takes the menu out of every scroll container and clip around the button.
 - [`anchor-scope`](/css/anchor-scope/) keeps the name inside the component. Without it, two of these menus on a page would both use the last button.
 
@@ -29,7 +29,7 @@ A name can move. Here the hovered button takes it, and one tooltip serves every 
 
 <Sample src="anchor-positioning/ToolbarTooltip" focus="css" />
 
-`position-area: bottom` centers the tooltip under its button. Near the window's edge it slides along until it fits.
+`position-area: bottom` centers the tooltip under its button. Near the window's side it slides along until it fits, and at the bottom `flip-block` puts it above. The margin turns with it.
 
 A `::before` or `::after` needs no name: the element it belongs to is its anchor.
 
@@ -40,6 +40,41 @@ A `::before` or `::after` needs no name: the element it belongs to is its anchor
   position-area: top right;
 }
 ```
+
+## When there is no room
+
+A box keeps its position until it no longer fits. It then takes the first of its `position-try-fallbacks` that does, and keeps that one in turn, so it does not jump while the page scrolls around an edge.
+
+An entry is a flip, another `position-area`, or the name of a [`@position-try`](/css/at-position-try/) rule that sets the insets, margins, sizes and alignment:
+
+```css
+.panel {
+  position: fixed;
+  position-anchor: --trigger;
+  position-area: right span-bottom;
+  width: 320px;
+  position-try-fallbacks: flip-inline, --below;
+}
+@position-try --below {
+  position-area: bottom;
+  width: 100%;
+}
+```
+
+A long list is better on the side with more room, scrolling if it has to. [`position-try-order`](/css/position-try-order/) sorts the positions by the room they have, and `max-height: 100%` is the height of the area:
+
+```css
+.listbox {
+  position: fixed;
+  position-anchor: --field;
+  position-area: bottom;
+  position-try: most-height flip-block;
+  max-height: 100%;
+  overflow-y: auto;
+}
+```
+
+A box disappears while its anchor is scrolled out of view, so a menu does not float over a row that is gone. [`position-visibility: always`](/css/position-visibility/) keeps it.
 
 ## Line up single edges
 

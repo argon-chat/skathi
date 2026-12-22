@@ -8,6 +8,8 @@ export type Case = {
   watch: string[];
   /** `[id, left, top]` scrolled after the boxes were first shown. */
   scroll?: [string, number, number][];
+  /** Where the anchor of a {@link path} is moved to by scrolling, one step after another. */
+  tops?: number[];
   /** `[id, style]` appended to a box's style afterwards. */
   change?: [string, string][];
 };
@@ -66,6 +68,29 @@ const scroller = (style: string, more = ""): Box[] =>
     ],
     box(style),
   );
+
+/** A box beside a tall scroller, whose anchor goes to each of `tops`. */
+const path = (name: string, style: string, tops: number[], more?: Partial<Case>): Case => ({
+  name,
+  tree: stage(
+    [
+      "port",
+      "position: absolute; left: 0; top: 0; width: 400px; height: 600px; overflow: scroll; scrollbar-width: none",
+      [
+        "long",
+        "height: 3000px; padding-top: 900px",
+        ["anchor", "width: 100px; height: 40px; margin-left: 100px; anchor-name: --a"],
+      ],
+    ],
+    box(`position-anchor: --a; width: 60px; height: 100px; ${style}`),
+  ),
+  watch: ["box"],
+  tops,
+  ...more,
+});
+
+/** Scrolls the anchor of a {@link path} to `top`. */
+export const toTop = (top: number): [string, number, number] => ["port", 0, 900 - top];
 
 export const cases: Case[] = [
   ...AREAS.map((area) => one(`area ${area}`, `position-anchor: --a; position-area: ${area}; ${SIZE}`)),
@@ -481,6 +506,62 @@ export const cases: Case[] = [
     watch: ["anchor", "box"],
     change: [["block", "width: 90%; padding-top: 10px"]],
   },
+  path(
+    "flips when it overflows, and stays",
+    "position-area: bottom; position-try-fallbacks: flip-block",
+    [300, 100, 20, 400, 455, 461, 500, 455, 300, 105, 99, 90, 300],
+  ),
+  path("flips at once", "position-area: bottom; position-try-fallbacks: flip-block", [500, 400, 300, 90]),
+  path("fits nowhere", "height: 500px; position-area: bottom; position-try-fallbacks: flip-block", [300, 400, 200, 50]),
+  path(
+    "most-height, all fit",
+    "position-area: bottom; position-try: most-height flip-block",
+    [100, 300, 400, 470, 300],
+  ),
+  path("most-height, more above", "position-area: bottom; position-try: most-height flip-block", [400, 100, 50]),
+  path("a @position-try rule", "position-area: bottom; position-try-fallbacks: --big", [500, 300]),
+  path("a rule and a tactic", "position-area: bottom; position-try-fallbacks: --right flip-inline", [500]),
+  path("a rule that is not there", "position-area: bottom; position-try-fallbacks: --nope, --right", [500]),
+  path("a position area to try", "position-area: bottom; position-try-fallbacks: top left", [500]),
+  path(
+    "insets flip",
+    "top: anchor(bottom); left: anchor(left); margin-top: 7px; position-try-fallbacks: flip-block",
+    [300, 455, 480, 300],
+  ),
+  path("over the diagonal", "position-area: bottom; position-try-fallbacks: flip-start", [500]),
+  path(
+    "flips without an anchor",
+    "position-anchor: none; top: 550px; left: 20px; position-try-fallbacks: flip-block",
+    [500],
+  ),
+  path(
+    "slides back into its room",
+    "position-area: right; position-try-fallbacks: flip-inline",
+    [300, 580, 595, 500, 300],
+  ),
+  path("margins count", "position-area: bottom; margin-bottom: 10px; position-try-fallbacks: flip-block", [448, 452]),
+  path(
+    "several tactics",
+    "position-area: bottom right; width: 650px; position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline, top",
+    [500],
+  ),
+  path("leaves the side it overflows", "position-area: top; position-try-fallbacks: right", [120, 90, 120, -5]),
+  path(
+    "a named anchor scrolls away",
+    "position-anchor: none; top: anchor(--a bottom); left: 0; position-try-fallbacks: flip-block",
+    [300, 400, 490, 510, 300],
+  ),
+  path(
+    "keeps its position when its size changes",
+    "position-area: bottom; position-try-fallbacks: flip-block",
+    [500, 300],
+    {
+      change: [["box", "width: 61px"]],
+    },
+  ),
+  path("no positions left", "position-area: bottom; position-try-fallbacks: flip-block", [500, 300], {
+    change: [["box", "position-try-fallbacks: none"]],
+  }),
   one("the anchor moves", `position-anchor: --a; position-area: bottom; ${SIZE}`, {
     change: [["anchor", "left: 420px; top: 260px; width: 50px"]],
   }),

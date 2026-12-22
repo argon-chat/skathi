@@ -13,8 +13,8 @@ use gpui::{
     Point, Style, StyleRefinement, VnClipState, VnGeometry, Window,
 };
 use sk_css::anchor::{
-    is_pending, AlignTo, AnchorStyle, Field, Name, PositionAnchor, Query, SelfAlign, ALL, CENTER,
-    END, FIELDS, START,
+    is_pending, AlignTo, AnchorStyle, Field, Name, Position, PositionAnchor, Query, SelfAlign,
+    TryOption, TryOrder, Visibility, ALL, CENTER, END, FIELDS, START,
 };
 
 use crate::idmap::IdMap;
@@ -61,7 +61,8 @@ pub(crate) struct Spec {
     block: Option<u32>,
     /// The child of `block` the box is in, which notes the clip in force there.
     clip_from: Option<u32>,
-    default: Option<u32>,
+    /// The default anchor in each position, the box's own first.
+    defaults: Vec<Option<u32>>,
     named: Vec<(Name, Option<u32>)>,
 }
 
@@ -81,6 +82,11 @@ struct Placed {
     insets: [f32; 4],
     margins: [f32; 4],
     lengths: Lengths,
+    /// The position it took: 0 for its own, then the ones of `position-try-fallbacks`.
+    option: usize,
+    /// Its look when that is not its own.
+    turned: Option<Rc<Position>>,
+    hidden: bool,
 }
 
 /// The declared lengths of a box in its own px, by [`Field`]; `None` is `auto`.
@@ -403,15 +409,31 @@ impl Lookup<'_> {
     }
 }
 
-/// Whether the style places the box by an anchor. One that only names its default anchor stays an
-/// ordinary out-of-flow box.
+/// Whether the box asks for its default anchor.
+fn reads_default(look: &Position) -> bool {
+    let centers = |a: Option<SelfAlign>| a.is_some_and(|a| a.to == AlignTo::AnchorCenter);
+    let mut found = centers(look.align_self) || centers(look.justify_self);
+    if let Some(anchor) = &look.anchor {
+        found |= anchor.area.flatten().is_some();
+        for value in anchor.values.iter().flatten() {
+            value.each_call(&mut |name, _| found |= name.is_none());
+        }
+    }
+    found
+}
+
+/// Whether the style places the box by an anchor, or has other positions to try. One that only names
+/// its default anchor stays an ordinary out-of-flow box, and one without a box forgets its place.
 fn reads_anchor(style: &StyleRefinement, x: &sk_css::Extras) -> bool {
     let Some(anchor) = x.anchor.as_deref() else {
         return false;
     };
     let centers = |a: Option<SelfAlign>| a.is_some_and(|a| a.to == AlignTo::AnchorCenter);
     style.position == Some(gpui::Position::Absolute)
+        && style.display != Some(gpui::Display::None)
         && (anchor.area.flatten().is_some()
+            || !anchor.options.is_empty()
+            || anchor.visibility.is_some_and(|v| v.no_overflow)
             || anchor.values.iter().any(Option::is_some)
             || (anchor.position_anchor.is_some()
                 && (centers(x.align_self) || centers(x.justify_self))))
@@ -432,12 +454,23 @@ pub(crate) fn spec(
     let (block, clip_from) = containing_block(t, of.parent(t), fixed);
     let lookup = Lookup { t, of, block, win };
     let mut named: Vec<(Name, Option<u32>)> = Vec::new();
-    for value in anchor.values.iter().flatten() {
-        value.each_name(&mut |name| {
-            if !named.iter().any(|(n, _)| n == name) {
-                named.push((name.clone(), lookup.named(name)));
-            }
-        });
+    let mut defaults = Vec::with_capacity(1 + anchor.options.len());
+    let mut note = |anchor: &AnchorStyle| {
+        for value in anchor.values.iter().flatten() {
+            value.each_name(&mut |name| {
+                if !named.iter().any(|(n, _)| n == name) {
+                    named.push((name.clone(), lookup.named(name)));
+                }
+            });
+        }
+        defaults.push(lookup.default(anchor));
+    };
+    note(anchor);
+    if !anchor.options.is_empty() {
+        let own = Position::new(StyleRefinement::default(), x);
+        for option in anchor.options.iter() {
+            note(&own.clone().with(option).anchor.unwrap_or_default());
+        }
     }
     if let Some(id) = clip_from.filter(|_| !fixed) {
         WATCHING.set(true);
@@ -448,7 +481,7 @@ pub(crate) fn spec(
         fixed,
         block,
         clip_from,
-        default: lookup.default(anchor),
+        defaults,
         named,
     })
 }
@@ -530,6 +563,11 @@ pub(crate) fn used(id: u32, field: Field) -> Option<f32> {
     .flatten()
 }
 
+/// The box's look in the position it took, when that is not its own.
+pub(crate) fn turned(id: u32) -> Option<Rc<Position>> {
+    placed(id, |p| p.turned.clone()).flatten()
+}
+
 type StackKey = Option<Rc<[u128]>>;
 
 /// The placeholder of an anchored box, in the place it has in the document.
@@ -546,6 +584,7 @@ pub(crate) fn wrap(spec: Spec, key: StackKey, inner: AnyElement) -> AnyElement {
             origin: Point::default(),
             waited: 0,
             seen: usize::MAX,
+            hidden: false,
         }),
         here: None,
     }
@@ -642,6 +681,7 @@ struct Body {
     waited: u32,
     /// The boxes the window had placed when this one last looked.
     seen: usize,
+    hidden: bool,
 }
 
 impl Element for Body {
@@ -700,7 +740,13 @@ impl Element for Body {
             cx,
         );
         let at = self.place(node, container, window, cx);
-        window.with_absolute_element_offset(at, |window| inner.prepaint(window, cx));
+        window.with_absolute_element_offset(at, |window| {
+            if self.hidden {
+                window.vn_with_hidden(|window| inner.prepaint(window, cx));
+            } else {
+                inner.prepaint(window, cx);
+            }
+        });
         self.inner = Some(inner);
     }
 
@@ -714,7 +760,7 @@ impl Element for Body {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(inner) = &mut self.inner {
+        if let Some(inner) = self.inner.as_mut().filter(|_| !self.hidden) {
             inner.paint(window, cx);
         }
     }
@@ -804,14 +850,75 @@ fn sides(vertical: bool) -> (usize, usize) {
     }
 }
 
+/// An anchor among the [`Surroundings`] of a box.
+#[derive(Clone, Copy)]
+struct Anchor {
+    id: u32,
+    /// Where it is now.
+    area: Area,
+    /// How far it has scrolled since scrolling was last taken into account.
+    since: (f32, f32),
+}
+
 /// The boxes an anchored box is placed among, in window px.
+#[derive(Clone)]
 struct Surroundings {
     block: Area,
-    /// Each anchor where it was when scrolling was last taken into account.
-    anchors: Vec<(u32, Area)>,
-    /// How far the default anchor has scrolled since.
-    scrolled: (f32, f32),
+    anchors: Vec<Anchor>,
     remembered: Vec<(u32, (f32, f32))>,
+}
+
+impl Surroundings {
+    fn anchor(&self, id: Option<u32>) -> Option<&Anchor> {
+        let id = id?;
+        self.anchors.iter().find(|a| a.id == id)
+    }
+
+    /// Takes the scrolling so far into account.
+    fn recalculate(&mut self) {
+        for anchor in &mut self.anchors {
+            let since = std::mem::take(&mut anchor.since);
+            for (_, then) in self
+                .remembered
+                .iter_mut()
+                .filter(|(id, _)| *id == anchor.id)
+            {
+                *then = (then.0 + since.0, then.1 + since.1);
+            }
+        }
+    }
+}
+
+/// Where a box went in one position.
+struct Outcome {
+    plan: Plan,
+    /// Where its border box starts in the area, before scrolling.
+    at: (f32, f32),
+    extent: (f32, f32),
+    shift: (f32, f32),
+}
+
+impl Outcome {
+    fn margin_box(&self, vertical: bool) -> (f32, f32) {
+        let (start, end) = sides(vertical);
+        let pick = |v: (f32, f32)| if vertical { v.1 } else { v.0 };
+        let from = span(self.plan.area, vertical).0 + pick(self.at) + pick(self.shift);
+        (
+            from - self.plan.margins[start],
+            from + pick(self.extent) + self.plan.margins[end],
+        )
+    }
+
+    /// Whether the margin box is inside `rooms`, the box's inset-modified containing block.
+    fn fits(&self, rooms: [(f32, f32); 2]) -> bool {
+        // Layout rounds to device pixels.
+        const SLACK: f32 = 0.1;
+        [false, true].into_iter().all(|vertical| {
+            let (from, to) = rooms[usize::from(vertical)];
+            let (a, b) = self.margin_box(vertical);
+            from <= to + SLACK && a >= from - SLACK && b <= to + SLACK
+        })
+    }
 }
 
 impl Body {
@@ -830,7 +937,7 @@ impl Body {
 
     fn anchors(&self) -> impl Iterator<Item = u32> + '_ {
         let named = self.spec.named.iter().filter_map(|(_, id)| *id);
-        self.spec.default.into_iter().chain(named)
+        self.spec.defaults.iter().copied().flatten().chain(named)
     }
 
     /// Whether an anchor is still to be placed in this frame. Another round helps only while
@@ -875,7 +982,7 @@ impl Body {
         };
         let (offset, max) = (handle.offset(), handle.max_offset());
         let mut area = port.moved((f32::from(offset.x), f32::from(offset.y)));
-        if self.spec.default.is_some() {
+        if self.spec.defaults.iter().any(Option::is_some) {
             area.right += f32::from(max.x).max(0.);
             area.bottom += f32::from(max.y).max(0.);
         }
@@ -928,10 +1035,9 @@ impl Body {
                 .unwrap_or_default()
         });
         remembered.retain(|(id, _)| self.anchors().any(|a| a == *id));
-        let mut anchors: Vec<(u32, Area)> = Vec::new();
-        let mut scrolled = (0., 0.);
+        let mut anchors: Vec<Anchor> = Vec::new();
         for id in self.anchors() {
-            if anchors.iter().any(|(a, _)| *a == id) {
+            if anchors.iter().any(|a| a.id == id) {
                 continue;
             }
             let Some(area) = Self::anchor_area(id, window) else {
@@ -946,15 +1052,11 @@ impl Body {
                 }
             };
             let since = (now.0 - then.0, now.1 - then.1);
-            if self.spec.default == Some(id) {
-                scrolled = since;
-            }
-            anchors.push((id, area.moved((-since.0, -since.1))));
+            anchors.push(Anchor { id, area, since });
         }
         Surroundings {
             block: self.block_area(t, window),
             anchors,
-            scrolled,
             remembered,
         }
     }
@@ -980,65 +1082,64 @@ impl Body {
         started
     }
 
-    /// Lays the box out in its containing block and returns where the window draws that block's
-    /// origin for it.
-    fn place(
+    /// The look of the box in each of its positions, its own first.
+    fn looks(&self, t: &Tree) -> Option<Looks> {
+        let cs = t.node(self.spec.of.node)?.computed.as_ref()?;
+        let (own, x, zoom) = match self.spec.of.pseudo {
+            Pseudo::None => (
+                crate::render::resting_style(cs, self.spec.of.node),
+                &cs.extras,
+                cs.effective_zoom.unwrap_or(1.),
+            ),
+            Pseudo::Before => {
+                let pseudo = cs.before.as_ref()?;
+                ((*pseudo.style).clone(), &pseudo.extras, 1.)
+            }
+            Pseudo::After => {
+                let pseudo = cs.after.as_ref()?;
+                ((*pseudo.style).clone(), &pseudo.extras, 1.)
+            }
+        };
+        let anchor = x.anchor.as_deref();
+        Some(Looks {
+            own: Position::new(own, x),
+            options: anchor.map(|a| a.options.clone()).unwrap_or_default(),
+            order: anchor.and_then(|a| a.order).and_then(TryOrder::vertical),
+            visibility: anchor.and_then(|a| a.visibility).unwrap_or_default(),
+            zoom,
+        })
+    }
+
+    fn plan(
         &self,
-        node: LayoutId,
-        container: LayoutId,
+        t: &Tree,
+        around: &Surroundings,
+        look: &Position,
+        option: usize,
+        zoom: f32,
+        window: &Window,
+    ) -> Option<Plan> {
+        let cs = t.node(self.spec.of.node)?.computed.as_ref()?;
+        let default = self.spec.defaults.get(option).copied().flatten();
+        let of = Placing {
+            spec: &self.spec,
+            default,
+            turned: option != 0,
+            origin: self.origin,
+            zoom,
+        };
+        Some(cs.with_text_basis(|| Plan::new(&of, t, around, look, window)))
+    }
+
+    /// Lays the box out by `plan`.
+    fn lay_out(
+        &self,
+        plan: Plan,
+        around: &Surroundings,
+        (node, container): (LayoutId, LayoutId),
         window: &mut Window,
         cx: &mut App,
-    ) -> Point<Pixels> {
-        let fallback = self.origin;
-        let Some((around, plan)) = read_tree(|t| {
-            let cs = t.node(self.spec.of.node)?.computed.as_ref()?;
-            let around = self.surroundings(t, window);
-            let id = self.spec.of.node;
-            let pseudo = match self.spec.of.pseudo {
-                Pseudo::None => None,
-                Pseudo::Before => Some(cs.before.as_ref()?),
-                Pseudo::After => Some(cs.after.as_ref()?),
-            };
-            let (extras, zoom) = match pseudo {
-                Some(pseudo) => (&pseudo.extras, 1.),
-                None => (&cs.extras, cs.effective_zoom.unwrap_or(1.)),
-            };
-            let plan = |style: &StyleRefinement| {
-                cs.with_text_basis(|| {
-                    Plan::new(
-                        &self.spec,
-                        t,
-                        &around,
-                        style,
-                        extras,
-                        zoom,
-                        self.origin,
-                        window,
-                    )
-                })
-            };
-            let plan = match pseudo {
-                Some(pseudo) => plan(&pseudo.style),
-                None => {
-                    let rest = plan(&crate::render::resting_style(cs, id));
-                    let started = !cs.transitions.is_empty() && self.transition(cs, &rest.lengths);
-                    if started {
-                        window.request_animation_frame();
-                    }
-                    match crate::render::animated_style(cs, id) {
-                        Some(style) => Plan {
-                            lengths: rest.lengths,
-                            follows: rest.follows,
-                            ..plan(&style)
-                        },
-                        None => rest,
-                    }
-                }
-            };
-            Some((around, plan))
-        }) else {
-            return fallback;
-        };
+    ) -> Outcome {
         let (width, height) = (plan.area.width(), plan.area.height());
         window.vn_set_layout_geometry(
             container,
@@ -1064,21 +1165,173 @@ impl Body {
         );
         let extent = window.vn_unrounded_layout_size(node).unwrap_or(laid.size);
         let extent = (f32::from(extent.width), f32::from(extent.height));
-        let dx = plan.align(false, at.0, extent.0);
-        let dy = plan.align(true, at.1, extent.1);
-        let shift = (
-            if plan.follows.0 {
-                around.scrolled.0
-            } else {
-                0.
-            },
-            if plan.follows.1 {
-                around.scrolled.1
-            } else {
-                0.
-            },
+        let moved = (
+            plan.align(false, at.0, extent.0),
+            plan.align(true, at.1, extent.1),
         );
-        let insets = plan.used_insets((at.0 + dx, at.1 + dy), extent);
+        let since = around.anchor(plan.default).map_or((0., 0.), |a| a.since);
+        Outcome {
+            at: (at.0 + moved.0, at.1 + moved.1),
+            extent,
+            shift: (
+                if plan.follows.0 { since.0 } else { 0. },
+                if plan.follows.1 { since.1 } else { 0. },
+            ),
+            plan,
+        }
+    }
+
+    fn plan_for(
+        &self,
+        around: &Surroundings,
+        looks: &Looks,
+        option: usize,
+        window: &Window,
+    ) -> Option<Plan> {
+        read_tree(|t| self.plan(t, around, &looks.at(option), option, looks.zoom, window))
+    }
+
+    /// Lays the box out in the position it had, or the first one it fits in. Without an outcome it
+    /// fits in none, and stays in the one returned.
+    fn choose(
+        &self,
+        around: &mut Surroundings,
+        looks: &Looks,
+        last: Option<usize>,
+        ids: (LayoutId, LayoutId),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (usize, Option<Outcome>) {
+        let current = last.unwrap_or(0);
+        if last.is_some() || looks.order.is_none() {
+            if let Some(plan) = self.plan_for(around, looks, current, window) {
+                let (mut rooms, follows) = (plan.rooms, plan.follows);
+                let laid = self.lay_out(plan, around, ids, window, cx);
+                if around.anchors.iter().any(|a| a.since != (0., 0.)) {
+                    // The edges an anchor sets move with it; the other ones stay.
+                    let mut now = around.clone();
+                    now.recalculate();
+                    if let Some(now) = self.plan_for(&now, looks, current, window) {
+                        if follows.0 {
+                            rooms[0] = now.rooms[0];
+                        }
+                        if follows.1 {
+                            rooms[1] = now.rooms[1];
+                        }
+                    }
+                }
+                if laid.fits(rooms) {
+                    return (current, Some(laid));
+                }
+            }
+        }
+
+        around.recalculate();
+        let mut order: Vec<usize> = (0..=looks.options.len()).collect();
+        if let Some(vertical) = looks.order {
+            let room = |option: usize| {
+                self.plan_for(around, looks, option, window)
+                    .map_or(0., |p| {
+                        let (from, to) = p.rooms[usize::from(vertical)];
+                        to - from
+                    })
+            };
+            order.sort_by_cached_key(|&o| std::cmp::Reverse((room(o) * 64.) as i64));
+        }
+        if last.is_some() {
+            order.retain(|&o| o != current);
+            order.insert(0, current);
+        }
+        for option in order {
+            let Some(plan) = self.plan_for(around, looks, option, window) else {
+                continue;
+            };
+            let rooms = plan.rooms;
+            let laid = self.lay_out(plan, around, ids, window, cx);
+            if laid.fits(rooms) {
+                return (option, Some(laid));
+            }
+        }
+        (current, None)
+    }
+
+    /// Lays the box out in its containing block and returns where the window draws that block's
+    /// origin for it.
+    fn place(
+        &mut self,
+        node: LayoutId,
+        container: LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Point<Pixels> {
+        let ids = (node, container);
+        let Some((mut around, looks)) =
+            read_tree(|t| Some((self.surroundings(t, window), self.looks(t)?)))
+        else {
+            return self.origin;
+        };
+        let last = PLACED.with(|m| m.borrow().get(&self.spec.of).map(|p| p.option));
+        let kept = last.filter(|&o| o <= looks.options.len());
+        if kept != last {
+            around.recalculate();
+        }
+        let tries = !looks.options.is_empty() || looks.visibility.no_overflow;
+        let (option, mut outcome) = if tries {
+            self.choose(&mut around, &looks, kept, ids, window, cx)
+        } else {
+            (0, None)
+        };
+        let overflows = tries && outcome.is_none();
+
+        let look = looks.at(option);
+        let resting = match &outcome {
+            Some(laid) => laid.plan.lengths,
+            None => match self.plan_for(&around, &looks, option, window) {
+                Some(plan) => {
+                    let lengths = plan.lengths;
+                    outcome = Some(self.lay_out(plan, &around, ids, window, cx));
+                    lengths
+                }
+                None => return self.origin,
+            },
+        };
+        if self.spec.of.pseudo == Pseudo::None {
+            let animated = read_tree(|t| {
+                let id = self.spec.of.node;
+                let cs = t.node(id)?.computed.as_ref()?;
+                if !cs.transitions.is_empty() && self.transition(cs, &resting) {
+                    window.request_animation_frame();
+                }
+                let style = if option == 0 {
+                    crate::render::animated_style(cs, id)?
+                } else {
+                    use gpui::Refineable as _;
+                    let now = crate::containers::layout_time();
+                    let over = crate::tree::animation_overlay(id, &cs.base, now)?;
+                    let mut style = look.style.clone();
+                    style.refine(&over);
+                    style
+                };
+                let look = Position {
+                    style,
+                    ..look.clone()
+                };
+                self.plan(t, &around, &look, option, looks.zoom, window)
+            });
+            if let Some(mut plan) = animated {
+                let rested = outcome.as_ref().map(|o| o.plan.follows);
+                plan.follows = rested.unwrap_or(plan.follows);
+                outcome = Some(self.lay_out(plan, &around, ids, window, cx));
+            }
+        }
+        let Some(laid) = outcome else {
+            return self.origin;
+        };
+        let plan = &laid.plan;
+        self.hidden =
+            read_tree(|t| self.hides(t, &around, &look, plan.default, looks.visibility, window))
+                || (overflows && looks.visibility.no_overflow);
+        let insets = plan.used_insets(laid.at, laid.extent);
         PLACED.with(|m| {
             m.borrow_mut().insert(
                 self.spec.of,
@@ -1086,20 +1339,113 @@ impl Body {
                     win: windows::key(window),
                     live: true,
                     block: self.spec.block,
-                    default: self.spec.default,
+                    default: plan.default,
                     follows: plan.follows,
                     remembered: around.remembered,
-                    shift,
+                    shift: laid.shift,
                     insets,
                     margins: plan.margins.map(|m| m / plan.zoom),
-                    lengths: plan.lengths,
+                    lengths: resting,
+                    option,
+                    hidden: self.hidden,
+                    turned: (option != 0).then(|| Rc::new(look)),
                 },
             )
         });
+        let at = window.layout_bounds(node).origin - window.element_offset();
         point(
-            px(plan.area.left + dx + shift.0),
-            px(plan.area.top + dy + shift.1),
+            px(plan.area.left + laid.at.0 + laid.shift.0) - at.x,
+            px(plan.area.top + laid.at.1 + laid.shift.1) - at.y,
         )
+    }
+
+    /// Whether `position-visibility` hides the box for the state of its default anchor.
+    fn hides(
+        &self,
+        t: &Tree,
+        around: &Surroundings,
+        look: &Position,
+        default: Option<u32>,
+        visibility: Visibility,
+        window: &Window,
+    ) -> bool {
+        let Some(anchor) = around.anchor(default) else {
+            return visibility.valid && reads_default(look);
+        };
+        visibility.visible && !seen(t, anchor.id, self.spec.block, window)
+    }
+}
+
+/// Whether an anchor can be seen from the containing block `block`: shown, and not clipped away on
+/// the way there.
+fn seen(t: &Tree, id: u32, block: Option<u32>, window: &Window) -> bool {
+    let hidden = inherited_visibility(t, id) == Some(gpui::Visibility::Hidden);
+    if hidden || placed(id, |p| p.hidden) == Some(true) {
+        return false;
+    }
+    let Some(rect) = windows::here(window, |w| w.rect(id)) else {
+        return false;
+    };
+    let mut left = Area::of(rect);
+    let block = not_root(t, block);
+    let mut cur = id;
+    while let Some(up) = block_of(t, cur).filter(|&up| Some(up) != block) {
+        let clips = t
+            .node(up)
+            .and_then(|n| n.computed.as_ref())
+            .map_or((false, false), |cs| {
+                let paint = cs.extras.contain_paint == Some(true);
+                let clip = |o| paint || !matches!(o, None | Some(gpui::Overflow::Visible));
+                (clip(cs.base.overflow.x), clip(cs.base.overflow.y))
+            });
+        if let Some(port) = windows::here(window, |w| w.rect(up)).map(Area::of) {
+            if clips.0 {
+                (left.left, left.right) = (left.left.max(port.left), left.right.min(port.right));
+            }
+            if clips.1 {
+                (left.top, left.bottom) = (left.top.max(port.top), left.bottom.min(port.bottom));
+            }
+        }
+        cur = up;
+    }
+    let empty = |from: f32, to: f32, length: f32| {
+        if length > 0. {
+            to - from <= 0.
+        } else {
+            to < from
+        }
+    };
+    !empty(left.left, left.right, rect.2) && !empty(left.top, left.bottom, rect.3)
+}
+
+fn inherited_visibility(t: &Tree, id: u32) -> Option<gpui::Visibility> {
+    let mut cur = id;
+    while let Some(node) = t.node(cur) {
+        let own = node.computed.as_ref().and_then(|cs| cs.base.visibility);
+        if own.is_some() {
+            return own;
+        }
+        cur = node.parent;
+    }
+    None
+}
+
+/// The box's own position and the ones to try after it.
+struct Looks {
+    own: Position,
+    options: Rc<[TryOption]>,
+    /// The axis whose room sorts them, vertical when true.
+    order: Option<bool>,
+    visibility: Visibility,
+    zoom: f32,
+}
+
+impl Looks {
+    fn at(&self, option: usize) -> Position {
+        match option.checked_sub(1).and_then(|i| self.options.get(i)) {
+            Some(option) => self.own.clone().with(option),
+            None => self.own.clone(),
+        }
     }
 }
 
@@ -1110,6 +1456,9 @@ struct Plan {
     geometry: VnGeometry,
     /// Per axis: how the box is aligned once its size is known, unless its insets already place it.
     aligned: [Option<Axis>; 2],
+    /// Per axis: the inset-modified containing block.
+    rooms: [(f32, f32); 2],
+    default: Option<u32>,
     /// Top, right, bottom, left; an `auto` inset is `None`, an `auto` margin 0.
     insets: [Option<f32>; 4],
     margins: [f32; 4],
@@ -1118,29 +1467,40 @@ struct Plan {
     lengths: Lengths,
 }
 
+/// The box a [`Plan`] is for.
+struct Placing<'a> {
+    spec: &'a Spec,
+    default: Option<u32>,
+    /// Whether layout has yet to learn the lengths of `position-try-fallbacks`.
+    turned: bool,
+    /// The static position.
+    origin: Point<Pixels>,
+    zoom: f32,
+}
+
 impl Plan {
-    #[allow(clippy::too_many_arguments)]
     fn new(
-        spec: &Spec,
+        of: &Placing<'_>,
         t: &Tree,
         around: &Surroundings,
-        style: &StyleRefinement,
-        x: &sk_css::Extras,
-        zoom: f32,
-        origin: Point<Pixels>,
+        look: &Position,
         window: &Window,
     ) -> Self {
-        let anchor = x.anchor.as_deref();
+        let Placing {
+            spec,
+            default: default_id,
+            turned,
+            origin,
+            zoom,
+        } = *of;
+        let style = &look.style;
+        let anchor = look.anchor.as_deref();
         let rem = window.rem_size();
         let area_of = |id: Option<u32>| {
-            let id = id?;
-            around
-                .anchors
-                .iter()
-                .find(|(a, _)| *a == id)
-                .map(|(_, r)| *r)
+            let anchor = around.anchor(id)?;
+            Some(anchor.area.moved((-anchor.since.0, -anchor.since.1)))
         };
-        let default = area_of(spec.default);
+        let default = area_of(default_id);
         let tracks = anchor
             .and_then(|a| a.area.flatten())
             .filter(|_| default.is_some())
@@ -1160,7 +1520,7 @@ impl Plan {
             _ => around.block,
         };
         let named = |name: Option<&Name>| match name {
-            None => spec.default,
+            None => default_id,
             Some(name) => spec.named.iter().find(|(n, _)| n == name)?.1,
         };
         let length = |field: Field, from: Option<Length>| -> Option<f32> {
@@ -1209,15 +1569,16 @@ impl Plan {
         let inset_fields = [Field::Top, Field::Right, Field::Bottom, Field::Left];
         let mut insets = inset_fields.map(length);
         let mut aligned = [None, None];
+        let mut rooms = [(0., 0.); 2];
         let mut align = size(None, None);
         let mut margin = [None; 4];
         let mut margins = [0.; 4];
         for vertical in [false, true] {
             let (start, end) = sides(vertical);
             let declared = if vertical {
-                x.align_self
+                look.align_self
             } else {
-                x.justify_self
+                look.justify_self
             };
             let mut own = declared.unwrap_or(SelfAlign {
                 to: AlignTo::Normal,
@@ -1250,6 +1611,11 @@ impl Plan {
                     },
                 });
             }
+            let (from, to) = span(area, vertical);
+            rooms[usize::from(vertical)] = (
+                from + insets[start].unwrap_or(0.),
+                to - insets[end].unwrap_or(0.),
+            );
             let margin_fields = if vertical {
                 [Field::MarginTop, Field::MarginBottom]
             } else {
@@ -1258,7 +1624,9 @@ impl Plan {
             for (field, side) in margin_fields.into_iter().zip([start, end]) {
                 let from = field.of(style);
                 margins[side] = length(field).unwrap_or(0.);
-                if is_pending(from) || (fills && from == Some(Length::Auto)) {
+                if turned && !fills && from == Some(Length::Auto) {
+                    margin[side] = from;
+                } else if turned || is_pending(from) || (fills && from == Some(Length::Auto)) {
                     margin[side] = Some(px(margins[side]).into());
                 }
             }
@@ -1289,8 +1657,12 @@ impl Plan {
         }
 
         let sized = |field: Field| -> Option<Length> {
-            is_pending(field.of(style))
-                .then(|| length(field).map_or(Length::Auto, |v| px(v.max(0.)).into()))
+            let from = field.of(style);
+            match from {
+                Some(Length::VnCalcSize(_)) if !is_pending(from) => turned.then_some(from?),
+                _ => (turned || is_pending(from))
+                    .then(|| length(field).map_or(Length::Auto, |v| px(v.max(0.)).into())),
+            }
         };
         let geometry = VnGeometry {
             inset: insets.map(|v| v.map_or(Length::Auto, |v| px(v).into())),
@@ -1302,7 +1674,7 @@ impl Plan {
         };
 
         let follows = |vertical: bool| {
-            let Some(default) = spec.default.filter(|_| default.is_some()) else {
+            let Some(default) = default_id.filter(|_| default.is_some()) else {
                 return false;
             };
             if tracks.is_some() {
@@ -1332,6 +1704,8 @@ impl Plan {
             area,
             geometry,
             aligned,
+            rooms,
+            default: default_id,
             insets,
             margins,
             zoom,

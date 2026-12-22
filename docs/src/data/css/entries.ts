@@ -924,7 +924,7 @@ const layout = section("Layout", [
     notes: [
       "The box follows its default anchor through scrolling, in the same frame. An anchor it only names in `anchor()` moves it when the layout changes, not when a scroll container between them scrolls.",
     ],
-    related: ["anchor-name", "position-area", "function-anchor"],
+    related: ["anchor-name", "position-area", "position-visibility", "function-anchor"],
     aliases: ["anchor positioning"],
   }),
   nativeProp("position-area", "Places a positioned element in a cell or a span of cells around its default anchor.", {
@@ -935,8 +935,47 @@ const layout = section("Layout", [
       "A box too large for its area slides towards the inside of the containing block. `safe` and `unsafe` in the self-alignment change that.",
       "Logical keywords are " + FLOW_RELATIVE.charAt(0).toLowerCase() + FLOW_RELATIVE.slice(1),
     ],
-    related: ["position-anchor", "anchor-name", "align-self", "justify-self"],
+    related: ["position-anchor", "anchor-name", "position-try-fallbacks", "align-self", "justify-self"],
     aliases: ["anchor positioning", "inset-area"],
+  }),
+  nativeProp("position-try-fallbacks", "Lists other positions for a positioned element that does not fit in its own.", {
+    since: "Unreleased",
+    values: [
+      v("flip-block, flip-inline, flip-start", OK, "Mirrors the box over its anchor, or over the diagonal."),
+      v("flip-x, flip-y", OK, "The same as `flip-inline` and `flip-block`."),
+      v("a dashed name", OK, "The position a `@position-try` rule describes, alone or with flips."),
+      v("a position area", OK, "The box in another `position-area`."),
+    ],
+    notes: [
+      "The box takes the first position in which its margin box fits, and keeps it until it no longer fits. Scrolling back and forth around an edge does not make it jump.",
+      "When it fits nowhere, it stays in the position it has and slides inside its containing block.",
+      "The position is chosen in the frame that draws it. `getComputedStyle()` gives the insets and `position-area` in use.",
+    ],
+    related: ["at-position-try", "position-try-order", "position-try", "position-area", "position-visibility"],
+    aliases: ["anchor positioning", "flip-block", "flip-inline", "flip-start"],
+  }),
+  nativeProp("position-try-order", "Sorts the positions a positioned element tries by the room they have.", {
+    since: "Unreleased",
+    notes: ["The element's own position is sorted with the others."],
+    related: ["position-try-fallbacks", "position-try"],
+    aliases: ["anchor positioning"],
+  }),
+  nativeSh("position-try", "Sets `position-try-order` and `position-try-fallbacks` in one declaration.", {
+    since: "Unreleased",
+    related: ["position-try-order", "position-try-fallbacks", "at-position-try"],
+    aliases: ["anchor positioning"],
+  }),
+  nativeProp("position-visibility", "Hides a positioned element whose anchor cannot be seen, or that does not fit.", {
+    since: "Unreleased",
+    values: [
+      v("anchors-visible", OK, "The default: hidden while its default anchor is scrolled or clipped out of view."),
+      v("anchors-valid", OK, "Hidden while it has no default anchor."),
+      v("no-overflow", OK, "Hidden while it fits in none of its positions."),
+      v("always", OK),
+    ],
+    notes: ["A hidden box takes no pointer events, and hides the boxes anchored to it."],
+    related: ["position-anchor", "position-try-fallbacks", "visibility"],
+    aliases: ["anchor positioning"],
   }),
   fn(
     "anchor()",
@@ -3102,6 +3141,16 @@ const atRules = section("At-rules", [
       "A trigger captures the device for the whole sequence. Retriggering the binding replaces its pending pulses. When the platform cannot prepare a generic pulse, the fallback descriptor requests one semantic effect.",
     ],
     related: ["haptic", "haptic-intensity", "haptic-sharpness"],
+  }),
+  at("@position-try", OK, "Describes another position for an anchored element, for `position-try-fallbacks`.", {
+    since: "Unreleased",
+    notes: [
+      "Sets insets, margins, sizes, `align-self`, `justify-self`, `position-anchor` and `position-area`. Other properties and `!important` are dropped, with an advisory.",
+      "`var()` reads the variables of the element that uses the rule.",
+      "When several rules have the name, the last one in the strongest layer applies, as with `@keyframes`.",
+    ],
+    related: ["position-try-fallbacks", "position-try-order", "position-area"],
+    aliases: ["anchor positioning"],
   }),
   at("@keyframes", OK, "Defines the intermediate steps of a CSS animation.", {
     aliases: ["-webkit-keyframes"],
