@@ -9,11 +9,11 @@ description = "iOS platform for skathi-gpui: UIKit"
 include = ["src/**/*", "LICENSE-APACHE", "NOTICE"]
 autoexamples = false
 autobenches = false
-version = { workspace = true }
-license = { workspace = true }
-repository = { workspace = true }
-homepage = { workspace = true }
-edition = { workspace = true }
+version.workspace = true
+license = "Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
 
 [lints]
 workspace = true
@@ -36,7 +36,7 @@ slotmap = { workspace = true }
 anyhow = { workspace = true }
 block2 = { workspace = true }
 futures = { workspace = true }
-gpui = { workspace = true }
+gpui.workspace = true
 gpui_platform_apple = { workspace = true, features = ["font-kit"] }
 log = { workspace = true }
 objc2 = { workspace = true }

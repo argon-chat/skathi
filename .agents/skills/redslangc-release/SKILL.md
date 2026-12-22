@@ -61,8 +61,7 @@ On a Skathi branch (see the `skathi-pr` skill):
    bun run runtime-shaders:check
    ```
 
-   The copies under `vendor/gpui/crates/*/effects` change too: they go through a skathi-gpui PR first,
-   and Skathi then pins that merge commit.
+   Include the copies under `vendor/gpui/crates/*/effects` in the same Skathi PR.
 
 4. If CLI test fixtures embed compiler output, regenerate them with `SK_UPDATE_GOLDEN=1 bun run test`
    and read the diff.

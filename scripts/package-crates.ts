@@ -46,12 +46,7 @@ function packageAll(): void {
   const { values } = parseArgs({
     options: { out: { type: "string" }, "no-verify": { type: "boolean" }, vendor: { type: "boolean" } },
   });
-  const steps: { dir: string; only?: string }[] = [
-    ...(values.vendor ? VENDOR : []),
-    { dir: ".", only: "sk-render-shaders" },
-    { dir: "vendor/gpui" },
-    { dir: "." },
-  ];
+  const steps: { dir: string; only?: string }[] = [...(values.vendor ? VENDOR : []), { dir: "." }];
   const out = resolve(values.out ?? join(ROOT, "target", "crates"));
   const packages = join(out, "package");
   const patch = join(out, "patch.toml");
@@ -71,7 +66,7 @@ function packageAll(): void {
   const done: Package[] = [];
   for (const step of steps) {
     const cwd = join(ROOT, step.dir);
-    const these = publishable(cwd, step.only).filter((p) => !done.some((other) => p.name === other.name));
+    const these = publishable(cwd, step.only);
     writePatch(done);
     const cmd = ["cargo", "package", ...these.flatMap((p) => ["-p", p.name])];
     cmd.push("--target-dir", out, "--config", patch, "--allow-dirty");

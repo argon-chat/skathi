@@ -10,7 +10,7 @@ homepage.workspace = true
 [dependencies]
 futures-core = "0.3.34"
 nusb = "=0.2.9"
-sk-hid = { path = "../sk-hid", version = "0.14.2" }
+sk-hid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.189"
@@ -20,3 +20,5 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Devices_DeviceAndDriverInstallation",
 ] }
+
+[lints]

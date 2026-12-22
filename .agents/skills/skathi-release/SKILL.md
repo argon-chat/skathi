@@ -1,6 +1,6 @@
 ---
 name: skathi-release
-description: Cut a Skathi release — bump and tag the vendor crates (skathi-gpui, redjs), wait for crates.io, bump and tag Skathi, write the GitHub release notes, deploy the docs. Use when asked to prepare, cut, tag or publish a Skathi release, or when a release workflow failed.
+description: Cut a Skathi release — release redjs and taffy when needed, wait for crates.io, bump and tag Skathi, write the GitHub release notes, deploy the docs. Use when asked to prepare, cut, tag or publish a Skathi release, or when a release workflow failed.
 ---
 
 # Release Skathi
@@ -14,8 +14,8 @@ was published from it.
 
 ## 1. Vendors
 
-gpui is plain source in `vendor/gpui` and is published by Skathi's own release, at the version in
-`vendor/gpui/Cargo.toml`. Two vendors are released from their own repositories first.
+The root workspace publishes gpui with Skathi. Release changed vendors from their own repositories
+first, then update their submodule pins and dependency requirements in Skathi.
 
 **redjs** (`vendor/redjs`, branch `master`), from its default branch, not from the PR commit Skathi may
 still pin:
@@ -30,7 +30,7 @@ between releases; give it the release's version.
 **skathi-taffy** (`vendor/taffy`, branch `vue-native`) keeps its own version and needs a release only
 when the pinned commit differs from what crates.io has. `bun scripts/publish-crates.ts --tag v<v> --check`
 says so, and names the crates that changed. Then bump its version, publish it from its repository, tag
-it, and require the new version in `vendor/gpui`.
+it, and require the new version in the root `Cargo.toml`.
 
 ## 2. Wait for crates.io
 
@@ -39,18 +39,9 @@ The redjs Release run must be green. Skathi's Release begins with a "Vendor crat
 
 ## 3. Skathi version commit
 
-One commit, `chore: <v>`:
-
-- the workspace version, and every `path =` dependency's `version` in `crates/*/Cargo.toml`,
-  `vendor/gpui/Cargo.toml` and `tools/sk-aot/Cargo.toml`, the gpui and redjs versions included;
-- every `packages/*/package.json`;
-- `cargo update -w --offline` in the root and in `tools/sk-aot`, then `bun install`;
-- the vendor submodule pins at their release commits;
-- `draft: true` removed from the release post in `docs/`, if there is one, and its `date` set;
-- in `docs/src/data`, no `unreleased: true` or `since: "Unreleased"` left on what this release ships.
-
-Before tagging, inside `tools/sk-aot`: `cargo fmt --check` and `cargo metadata --locked --offline`.
-Its release build starts with both, and neither runs in CI.
+Run `bun run version <v>` from the root, then `cargo fmt --check` in `tools/sk-aot`.
+Remove `draft: true` and set the date on the release post, if any. Clear `unreleased: true`
+and replace `since: "Unreleased"` for shipped entries in `docs/src/data`. Commit as `chore(release): <v>`.
 
 ## 4. Tag
 

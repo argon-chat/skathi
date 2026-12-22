@@ -213,7 +213,7 @@ jobs:
         env:
           SK_RENDER_FIXTURE_DIR: ${{ runner.temp }}/renderer-sets
         run: >-
-          cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+          cargo test --locked
           -p skathi-gpui-apple --lib --target ${{ matrix.target }}
           metal_renderer::tests::metal_packed_renderer_scenes -- --exact --ignored --nocapture
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -228,7 +228,7 @@ jobs:
           SK_RENDER_FIXTURE_DIR: ${{ runner.temp }}/renderer-sets
         shell: bash
         run: |
-          tests=(cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+          tests=(cargo test --locked
                  -p skathi-gpui-apple --lib --target ${{ matrix.target }})
           "${tests[@]}" metal_renderer:: -- --test-threads=1
           "${tests[@]}" metal_renderer::vn_layer::tests::reloading_shaders_invalidates_compositing_pipelines_on_the_next_frame \
@@ -268,7 +268,7 @@ jobs:
           SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
         run: cargo test --locked -p sk-iot-crypto --test wpt --target ${{ matrix.target }} -- --ignored
       - name: Tests
-        run: cargo test --locked --workspace --target ${{ matrix.target }}
+        run: cargo test --locked --workspace --exclude "skathi-gpui*" --target ${{ matrix.target }}
       # redjs's CI has no Windows job. Besides rjs_/redjs_, a COFF archive defines only the
       # compiler's COMDAT constants (__real@, __xmm@, __ymm@, ??_C@ string literals).
       - if: runner.os == 'Windows'
@@ -288,7 +288,7 @@ jobs:
         timeout-minutes: 45
         shell: bash
         run: |
-          cargo test --locked --workspace --lib --target ${{ matrix.target }} stdlib::isolator::churn:: \
+          cargo test --locked --workspace --exclude "skathi-gpui*" --lib --target ${{ matrix.target }} stdlib::isolator::churn:: \
             -- --ignored --nocapture --test-threads=4 | tee "$RUNNER_TEMP/churn.log"
           grep -q ' 6 passed;' "$RUNNER_TEMP/churn.log"
       - if: runner.os == 'Linux'
@@ -331,16 +331,14 @@ jobs:
       - if: runner.os == 'Windows'
         name: Validate app shader payloads and finalColor uniforms
         run: >-
-          cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+          cargo test --locked
           -p skathi-gpui --lib --target ${{ matrix.target }}
           app_effects::tests -- --test-threads=1
       - if: runner.os == 'Windows'
         name: Offscreen D3D12 renderer tests
-        working-directory: vendor/gpui
         env:
           SK_D3D12_TEST_EFFECTS_DIR: ${{ runner.temp }}/renderer-test-effects
           SK_FINAL_COLOR_TEST_DIR: ${{ runner.temp }}/final-color
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         # Two tests create HWNDs and one requires GPU timestamps on hardware.
         run: >-
           cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
@@ -349,9 +347,6 @@ jobs:
           --skip native_renderer_startup_cost
       - if: runner.os == 'macOS'
         name: macOS platform regressions
-        working-directory: vendor/gpui
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
             metal_renderer::tests::hdr_output_preserves_signed_surfaces -- --exact --nocapture
@@ -481,7 +476,7 @@ jobs:
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         name: Draw renderer scenes on lavapipe
         run: >-
-          cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+          cargo test --locked
           -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
           -- --exact --include-ignored --nocapture
           wgpu_renderer::tests::wgsl_preparation_keeps_parse_and_validation_errors_for_wgpu
@@ -490,14 +485,14 @@ jobs:
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         name: Keep drawing after a rejected renderer reload on lavapipe
         run: >-
-          cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+          cargo test --locked
           -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
           wgpu_renderer::tests::rejected_shader_reload_keeps_drawing_until_a_valid_replacement
           -- --exact --ignored --nocapture
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         name: Reload backdrop shaders on lavapipe
         run: >-
-          cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+          cargo test --locked
           -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
           wgpu_renderer::backdrop::tests::gpu::installed_backdrop_shaders_survive_prewarm_and_reload
           -- --exact --ignored --nocapture
@@ -505,13 +500,13 @@ jobs:
         name: Draw app effects on lavapipe
         run: |
           bun run shaders --app-blobs --out "$RUNNER_TEMP/app-effects"
-          SK_EFFECTS_DIR="$RUNNER_TEMP/app-effects" cargo test --locked --manifest-path vendor/gpui/Cargo.toml \
-            --target-dir target -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
+          SK_EFFECTS_DIR="$RUNNER_TEMP/app-effects" cargo test --locked \
+            -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
             wgpu_renderer::backdrop::tests::gpu::app_effects_from_the_effects_dir_validate_and_draw \
             -- --exact --ignored --nocapture
           bun run shaders --app packages/test/fixtures/final-color --out "$RUNNER_TEMP/final-color"
-          SK_FINAL_COLOR_TEST_DIR="$RUNNER_TEMP/final-color" cargo test --locked --manifest-path vendor/gpui/Cargo.toml \
-            --target-dir target -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
+          SK_FINAL_COLOR_TEST_DIR="$RUNNER_TEMP/final-color" cargo test --locked \
+            -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
             wgpu_renderer::final_color::tests -- --include-ignored --nocapture
       - if: runner.os == 'Linux'
         name: Isolate helper startup and host exit
@@ -716,7 +711,7 @@ jobs:
           echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
       - name: Draw renderer scenes on Vulkan 1.1
         run: >-
-          cargo test --locked --manifest-path vendor/gpui/Cargo.toml --target-dir target
+          cargo test --locked
           -p skathi-gpui-wgpu --lib --target aarch64-unknown-linux-gnu
           wgpu_renderer::tests::wgpu_packed_renderer_scenes -- --exact --ignored --nocapture
       - name: Specs on the iot host

@@ -6,7 +6,7 @@ fn keyboard_search_drawer_selection_and_copy() {
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(42),
         None,
-        gpui_windows::test_text_system().unwrap(),
+        gpui_platform_windows::test_text_system().unwrap(),
     );
     cx.update(sk_elements::init);
     let handle = cx.add_window(|w, cx| {
@@ -74,7 +74,7 @@ fn control_actions_use_focused_fields_and_current_selection() {
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(73),
         None,
-        gpui_windows::test_text_system().unwrap(),
+        gpui_platform_windows::test_text_system().unwrap(),
     );
     cx.update(sk_elements::init);
     let handle = cx.open_window(size(px(480.), px(360.)), |w, cx| {

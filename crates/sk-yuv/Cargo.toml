@@ -12,3 +12,5 @@ description = "I420 + alpha to straight BGRA at any size: the video stickers' pi
 # function calls. The workspace root gives it `opt-level = 3` in dev.
 
 [dependencies]
+
+[lints]

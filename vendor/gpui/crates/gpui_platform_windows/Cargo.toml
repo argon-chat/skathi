@@ -4,11 +4,11 @@ description = "Windows platform and Direct3D 12 renderer for Skathi"
 include = ["src/**/*", "LICENSE-APACHE", "NOTICE", "effects/**/*"]
 autoexamples = false
 autobenches = false
-version = { workspace = true }
-license = { workspace = true }
-repository = { workspace = true }
-homepage = { workspace = true }
-edition = { workspace = true }
+version.workspace = true
+license = "Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
 
 [package.metadata.cargo-shear]
 ignored = ["scap"]
@@ -34,7 +34,7 @@ accesskit_windows = { workspace = true }
 anyhow = { workspace = true }
 dunce = { workspace = true }
 futures = { workspace = true }
-gpui = { workspace = true }
+gpui.workspace = true
 image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }
 itertools = { workspace = true }
 log = { workspace = true }

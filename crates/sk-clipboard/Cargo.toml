@@ -9,17 +9,19 @@ homepage.workspace = true
 
 [dependencies]
 # The `ClipboardHost` trait is declared in redjs and implemented here.
-sk-runtime = { path = "../sk-runtime", version = "0.14.2", default-features = false, features = ["clipboard"] }
+sk-runtime = { workspace = true, features = ["clipboard"] }
 # Not a second clipboard: gpui already owns the OS clipboard for the native <input>, and two
 # owners of one `OpenClipboard` race.
-gpui = { package = "skathi-gpui", path = "../../vendor/gpui/crates/gpui", version = "0.14.2", default-features = false }
+gpui.workspace = true
 
 # Item clipboard (src/win.rs); both crates are already in the graph.
 [target.'cfg(windows)'.dependencies]
 windows-strings = "0.100"
-sk-windows = { path = "../sk-windows", version = "0.14.2", features = ["raw"] }
+sk-windows = { workspace = true, features = ["raw"] }
 image = { version = "0.25.1", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSString"] }
+
+[lints]

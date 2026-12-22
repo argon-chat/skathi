@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true",
+    "version": "bun scripts/version.ts",
     "sk": "bun packages/cli/cli/sk.ts",
     "showcase": "bun scripts/run-template.ts showcase",
     "minimal": "bun scripts/run-template.ts minimal",
@@ -17,7 +18,7 @@
     "weather": "bun scripts/run-template.ts weather",
     "draw": "bun scripts/run-template.ts draw",
     "commands": "cargo run --quiet --target $(rustc --print host-tuple) -p sk-devtools-proto --example commands --",
-    "test": "bun run commands --check && bun run --cwd packages/runtime test && bun run --cwd packages/cli test && bun run --cwd packages/sentry test",
+    "test": "bun test ./scripts/version.test.ts && bun run commands --check && bun run --cwd packages/runtime test && bun run --cwd packages/cli test && bun run --cwd packages/sentry test",
     "typecheck": "tsc -p packages/runtime/tsconfig.json && tsc -p packages/runtime/tsconfig.test.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/cli/tsconfig.test.json && tsc -p scripts/tsconfig.json && tsc -p packages/test/tsconfig.json && tsc -p packages/sentry/tsconfig.json && tsc -p packages/sentry/tsconfig.test.json && tsc -p crates/sk-app/src/tsconfig.json && vue-tsc -p apps/tsconfig.json && svelte-check --tsconfig apps/tsconfig.svelte.json --fail-on-warnings && bun run docs:check",
     "webcrypto": "bun scripts/webcrypto.ts",
     "webcrypto:check": "bun scripts/webcrypto.ts --check",

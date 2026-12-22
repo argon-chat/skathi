@@ -2,8 +2,7 @@
 //
 //   bun scripts/publish-crates.ts --tag v0.4.0 [--check]
 //
-// Taffy and redjs require prior releases from their repositories. GPUI is packaged and
-// published here before its host dependencies, using the version in vendor/gpui/Cargo.toml.
+// Taffy and redjs require prior releases from their repositories.
 // --check validates external vendor releases without uploading packages.
 
 import { spawnSync } from "node:child_process";
@@ -136,9 +135,8 @@ if (problems.length) {
 }
 if (values.check) process.exit(0);
 
-const host = publishable(ROOT, undefined);
-const plan = ordered([...publishable(join(ROOT, "vendor/gpui"), undefined), ...host]);
-const off = host.filter((c) => c.version !== version);
+const plan = ordered(publishable(ROOT, undefined));
+const off = plan.filter((c) => c.version !== version);
 if (off.length) throw new Error(`not at ${version}: ${off.map((c) => `${c.name}@${c.version}`).join(", ")}`);
 
 const pending: Package[] = [];

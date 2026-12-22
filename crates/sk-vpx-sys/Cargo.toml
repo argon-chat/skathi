@@ -18,3 +18,5 @@ shim-stats = []
 
 [build-dependencies]
 cc = "1"
+
+[lints]

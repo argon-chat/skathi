@@ -14,3 +14,5 @@ description = "The pixel kernel behind sk-tree's downscaled image copies, in a c
 [dependencies]
 # The version gpui already builds, so nothing new is compiled. No decoder is needed: this crate only resizes.
 image = { version = "0.25", default-features = false }
+
+[lints]

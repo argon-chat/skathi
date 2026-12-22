@@ -25,3 +25,5 @@ windows-sys = { version = "0.61", features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Devices_Properties",
 ] }
+
+[lints]
