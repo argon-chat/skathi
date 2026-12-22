@@ -1,14 +1,11 @@
 // Where a problem the build finds is written, from the declarations Slang read in the shader and the modules of
 // the app it imports.
 
-import { resolve } from "node:path";
 import type { Problem } from "../common/problem";
-import { codeOf } from "../common/text";
+import { codeOf, samePath } from "../common/text";
 import type { Declaration, DeclaredModule } from "./reflection";
 import { READ_WRITE_FORMATS } from "./webgpu";
 import type { ShaderSource } from "./types";
-
-const samePath = (p: string): string => resolve(p).replace(/\\/g, "/").toLowerCase();
 
 /** The struct a type names: `ParameterBlock<Scene>`, `ConstantBuffer<Rule, DefaultDataLayout>` or `Scene`. */
 const heldStruct = (type: string): string =>

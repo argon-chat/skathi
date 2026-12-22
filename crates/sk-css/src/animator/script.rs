@@ -54,11 +54,20 @@ pub struct ScriptSample {
 }
 
 impl ScriptTiming {
+    /// One iteration in milliseconds: `duration`, or the time a spring takes to settle.
+    pub fn iteration_duration(&self) -> f64 {
+        match self.easing {
+            Easing::Spring(spring) => spring.run_secs(self.duration / 1000.0) * 1000.0,
+            _ => self.duration,
+        }
+    }
+
     pub fn active_duration(&self) -> f64 {
-        if self.duration == 0.0 || self.iterations == 0.0 {
+        let iteration = self.iteration_duration();
+        if iteration == 0.0 || self.iterations == 0.0 {
             0.0
         } else {
-            self.duration * self.iterations
+            iteration * self.iterations
         }
     }
 
@@ -95,14 +104,15 @@ impl ScriptTiming {
         let Some(active_time) = active_time else {
             return ScriptSample::default();
         };
-        let overall = if self.duration == 0.0 {
+        let iteration_duration = self.iteration_duration();
+        let overall = if iteration_duration == 0.0 {
             if phase == Phase::Before {
                 self.iteration_start
             } else {
                 self.iteration_start + self.iterations
             }
         } else {
-            active_time / self.duration + self.iteration_start
+            active_time / iteration_duration + self.iteration_start
         };
         let mut simple = if overall.is_finite() {
             overall % 1.0

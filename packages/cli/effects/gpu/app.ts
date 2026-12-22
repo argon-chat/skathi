@@ -3,7 +3,7 @@
 import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { EffectsError, formatProblems, type Problem } from "../common/problem";
-import { posix, readText, sha256 } from "../common/text";
+import { posix, readText, samePath, sha256 } from "../common/text";
 import { resolveCompiler, ShaderCompilerError } from "../redslangc";
 import type { Backend } from "./backends";
 import { compileGpuShader } from "./compile";
@@ -23,9 +23,16 @@ export function shaderKey(appRoot: string, file: string): string {
   return `external/${sha256(rel).slice(0, 16)}/${basename(file).replace(/\.slang$/i, "")}`;
 }
 
-const compileFile = (compiler: string, appRoot: string, file: string, source: string, options?: CompileOptions) => {
+const compileFile = (
+  compiler: string,
+  appRoot: string,
+  file: string,
+  source: string,
+  options?: CompileOptions,
+  also?: Iterable<string>,
+) => {
   const key = shaderKey(appRoot, file);
-  return compileGpuShader(compiler, { file, source, sourceName: `${key}.slang`, key }, options);
+  return compileGpuShader(compiler, { file, source, sourceName: `${key}.slang`, key, also }, options);
 };
 
 /** A set's files on disk; `blobs` by their name relative to the sets' folder. */
@@ -70,32 +77,52 @@ export interface ShaderOptions {
   asked?: boolean | undefined;
   /** Each advisory about blobs once: why a shader runs from its WGSL on some backend. */
   advisory?: ((line: string) => void) | undefined;
-  /** The shader, each of the app's modules it imports, and each it names that does not exist yet: a watcher rebuilds the importer when one changes. */
+  /** Each file the shader is made of, before it is read, and each path where a new file would become one: a watcher rebuilds the importer when one changes. */
   depends?: ((file: string) => void) | undefined;
+  /** Called when a shader fails because there is no compiler for it. */
+  noCompiler?: (() => void) | undefined;
   /** A broken shader that sk check compiles on its own, or one with no compiler to build it, becomes an empty module. */
   lenient?: boolean | undefined;
 }
 
 /** What the bundler plugins call for a `.slang` import; they stay free of the compiler's Bun-only modules. */
 export interface ShaderImports {
-  load(file: string): Promise<string>;
+  /** `depends` gets what `ShaderOptions.depends` gets, for this import alone. */
+  load(file: string, depends?: (file: string) => void): Promise<string>;
 }
 
-export const shaderImports = (o: ShaderOptions): ShaderImports => ({ load: (file) => slangImport(o, file) });
+export const shaderImports = (o: ShaderOptions): ShaderImports => ({
+  load: (file, depends) => slangImport(o, file, depends),
+});
 
 let compilerPath: Promise<string> | null = null;
 const compiled = new Map<string, Promise<CompiledShader>>();
 /** The newest compile of each set: an older one that ends after it does not write over its files. */
 const newest = new Map<string, number>();
 let compiles = 0;
+/** Per shader, the files its compiles read that the scan of its `import` lines misses: a module named by a macro. */
+const unscanned = new Map<string, Set<string>>();
 /** Advisories already given: the same backend is missing for every shader of a build. */
 const advised = new Set<string>();
 
+const holds = (file: string, text: string): boolean => {
+  try {
+    return readText(file) === text;
+  } catch {
+    return false;
+  }
+};
+
 /** Compiles an imported `.slang` file, writes its set and `.d.ts`, and returns the module the import evaluates to. */
-export async function slangImport(o: ShaderOptions, file: string): Promise<string> {
+export async function slangImport(o: ShaderOptions, file: string, depends?: (file: string) => void): Promise<string> {
+  const visit = (path: string) => {
+    o.depends?.(path);
+    depends?.(path);
+  };
+  visit(file);
   const source = readText(file);
-  const { helpers, missing } = shaderModules(file, source);
-  for (const dependency of [file, ...helpers.keys(), ...missing]) o.depends?.(dependency);
+  let also = unscanned.get(file) ?? new Set<string>();
+  let helpers = shaderModules(file, source, { also, visit });
   const lenient = o.lenient === true && checkedByApp(o.appRoot, file);
   let compiler: string;
   try {
@@ -103,25 +130,44 @@ export async function slangImport(o: ShaderOptions, file: string): Promise<strin
   } catch (e) {
     compilerPath = null;
     if (lenient) return EMPTY_MODULE;
+    o.noCompiler?.();
     throw e;
   }
   const key = shaderKey(o.appRoot, file);
   const set = join(o.outDir, key);
-  const helperIds = [...helpers].map(([f, t]) => `${f}\0${sha256(t)}`);
   const backends = o.backends ?? [];
-  const id = [file, key, compiler, sha256(source), ...helperIds, o.outDir, backends.join(","), o.asked].join("\0");
-  let pending = compiled.get(id);
-  if (!pending) {
-    pending = compileFile(compiler, o.appRoot, file, source, { backends, asked: o.asked });
-    compiled.set(id, pending);
-  }
   const mine = ++compiles;
   newest.set(set, mine);
+  /** The files among `files` the scan missed, remembered for the next one. */
+  const missed = (files: string[]): boolean => {
+    const seen = new Set([file, ...helpers.keys(), ...also].map(samePath));
+    const found = files.filter((f) => isAbsolute(f) && !seen.has(samePath(f)));
+    if (!found.length) return false;
+    also = new Set([...also, ...found]);
+    unscanned.set(file, also);
+    helpers = shaderModules(file, source, { also, visit });
+    return true;
+  };
   let c: CompiledShader;
+  let id = "";
   try {
-    c = await pending;
+    // A file the scan missed may have changed since the compiler read it, so the shader compiles once more, with
+    // that file seen first.
+    do {
+      const helperIds = [...helpers].map(([f, t]) => `${f}\0${sha256(t)}`);
+      id = [file, key, compiler, sha256(source), ...helperIds, o.outDir, backends.join(","), o.asked].join("\0");
+      let pending = compiled.get(id);
+      if (!pending) {
+        pending = compileFile(compiler, o.appRoot, file, source, { backends, asked: o.asked }, also);
+        compiled.set(id, pending);
+      }
+      c = await pending;
+      // Compiled from what the files held by then, which is not what `id` says.
+      if ([...helpers].some(([f, t]) => !holds(f, t))) compiled.delete(id);
+    } while (missed(c.modules));
   } catch (e) {
     compiled.delete(id);
+    if (e instanceof EffectsError) missed(e.problems.map((p) => p.file));
     if (!(e instanceof EffectsError) && !(e instanceof ShaderCompilerError)) throw e;
     if (lenient) return EMPTY_MODULE;
     if (e instanceof ShaderCompilerError) throw e;

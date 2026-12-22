@@ -48,6 +48,8 @@ pub struct Store {
     loaded: bool,
     unsaved: Option<String>,
     map: BTreeMap<&'static str, Entry>,
+    /// Changes made while the file could not be read, `None` for a forgotten answer.
+    unwritten: BTreeMap<&'static str, Option<Entry>>,
 }
 
 impl Store {
@@ -57,6 +59,7 @@ impl Store {
             loaded: false,
             unsaved: None,
             map: BTreeMap::new(),
+            unwritten: BTreeMap::new(),
         }
     }
 
@@ -65,14 +68,12 @@ impl Store {
         self.loaded = false;
         self.unsaved = None;
         self.map.clear();
+        self.unwritten.clear();
     }
 
     /// Why the file does not hold the answers as they are now.
     pub fn unsaved(&self) -> Option<String> {
-        match &self.path {
-            Some(path) if !self.loaded => Some(format!("could not read {}", path.display())),
-            _ => self.unsaved.clone(),
-        }
+        self.unsaved.clone()
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -90,24 +91,46 @@ impl Store {
             return;
         };
         match read(path) {
-            Ok(text) => {
-                self.loaded = true;
-                match parse(&text) {
-                    Ok(map) => {
-                        let newer = std::mem::replace(&mut self.map, map);
-                        self.map.extend(newer);
-                    }
-                    Err(e) => eprintln!(
-                        "[permissions] {} is not readable ({e}); it is replaced at the next answer",
-                        path.display()
-                    ),
-                }
+            Ok(text) => match parse(&text) {
+                Ok(map) => self.map = map,
+                Err(e) => eprintln!(
+                    "[permissions] {} is not readable ({e}); it is replaced at the next answer",
+                    path.display()
+                ),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                eprintln!(
+                    "[permissions] could not read {}: {e} (read again at the next question)",
+                    path.display()
+                );
+                self.unsaved = Some(format!("could not read {}", path.display()));
+                return;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.loaded = true,
-            Err(e) => eprintln!(
-                "[permissions] could not read {}: {e} (read again at the next question)",
-                path.display()
-            ),
+        }
+        self.loaded = true;
+        self.unsaved = None;
+        if self.unwritten.is_empty() {
+            return;
+        }
+        for (name, entry) in std::mem::take(&mut self.unwritten) {
+            match entry {
+                Some(entry) => self.map.insert(name, entry),
+                None => self.map.remove(name),
+            };
+        }
+        self.save();
+    }
+
+    fn save(&mut self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        self.unsaved = write(path, &encode(&self.map))
+            .err()
+            .map(|e| format!("could not write {}: {e}", path.display()));
+        if let Some(why) = &self.unsaved {
+            eprintln!("[permissions] {why} (the answer holds for this run)");
         }
     }
 
@@ -119,36 +142,24 @@ impl Store {
     /// Stores (`Some`) or forgets (`None`) the answer for `cap`; `true` when that changed anything.
     pub fn set(&mut self, cap: Capability, decision: Option<Decision>) -> bool {
         self.load();
-        let before = self.map.get(cap.web_name()).map(|e| e.decision);
-        if before == decision {
+        let name = cap.web_name();
+        let entry = decision.map(|decision| Entry {
+            decision,
+            at: now_ms(),
+        });
+        if !self.loaded {
+            // Writing now would drop every answer in the file but this one.
+            self.unwritten.insert(name, entry);
+        }
+        if self.map.get(name).map(|e| e.decision) == decision {
             return false;
         }
-        match decision {
-            Some(d) => {
-                self.map.insert(
-                    cap.web_name(),
-                    Entry {
-                        decision: d,
-                        at: now_ms(),
-                    },
-                );
-            }
-            None => {
-                self.map.remove(cap.web_name());
-            }
-        }
-        if let Some(path) = &self.path {
-            if !self.loaded {
-                // Unreadable file: writing now would drop every answer in it but this one.
-                eprintln!("[permissions] {} was not read; the answer holds for this run and is not written", path.display());
-            } else {
-                self.unsaved = write(path, &encode(&self.map))
-                    .err()
-                    .map(|e| format!("could not write {}: {e}", path.display()));
-                if let Some(why) = &self.unsaved {
-                    eprintln!("[permissions] {why} (the answer holds for this run)");
-                }
-            }
+        match entry {
+            Some(entry) => self.map.insert(name, entry),
+            None => self.map.remove(name),
+        };
+        if self.loaded {
+            self.save();
         }
         true
     }
@@ -273,6 +284,7 @@ mod tests {
         let folder = dir.0.join("storage");
         let mut s = Store::new();
         s.set_path(Some(folder.join("permissions.json")));
+        assert_eq!(s.unsaved(), None);
         assert!(s.set(Capability::Microphone, Some(Decision::Block)));
         assert_eq!(s.unsaved(), None);
         std::fs::remove_dir_all(&folder).unwrap();
@@ -367,6 +379,26 @@ mod tests {
             Decision::Allow,
             "written with the rest"
         );
+    }
+
+    #[test]
+    fn what_changes_while_the_file_cannot_be_read_is_written_once_it_can() {
+        let dir = Scratch::new("pending");
+        let file = dir.0.join("permissions.json");
+        let mut s = Store::new();
+        s.set_path(Some(file.clone()));
+        assert!(s.set(Capability::Microphone, Some(Decision::Allow)));
+        let mut again = Store::new();
+        again.set_path(Some(file.clone()));
+        FAIL_READS.with(|f| f.set(2));
+        again.set(Capability::Microphone, None);
+        again.set(Capability::Camera, Some(Decision::Block));
+        assert!(again.unsaved().is_some());
+        assert!(again.get(Capability::Microphone).is_none());
+        assert_eq!(again.unsaved(), None);
+        let on_disk = parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(on_disk.len(), 1);
+        assert_eq!(on_disk["camera"].decision, Decision::Block);
     }
 
     #[test]

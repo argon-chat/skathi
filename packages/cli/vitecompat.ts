@@ -9,11 +9,12 @@ import ts from "typescript";
 import { packageMaps, packageSubpath } from "./package-maps";
 import { normalizeModuleThis, preserveDevHot } from "./esm";
 import { createHash } from "crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "fs";
 import type { SFCTemplateBlock } from "vue/compiler-sfc";
 import { VUE_RANGE, sfcCompiler, workerModuleFile } from "./runtime-path";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "path";
 import type { Edit, RawSourceMap } from "./sourcemap";
+import { writeAtomic } from "./atomic";
 import type { ShaderImports } from "./effects/gpu-shader";
 import type { IntrinsicsLowering } from "./intrinsics";
 
@@ -863,7 +864,7 @@ async function bundleScript(
                 ),
               ),
           }
-        : o.shaders,
+        : o.shaders && { load: (shader) => o.shaders!.load(shader, (abs) => loaded?.(abs, kind)) },
   };
   const module = kind === "module-worker";
   const alias = o.scripts.alias;
@@ -962,9 +963,7 @@ export async function bundleScripts(
       const { code, ...script } = await bundleScript(o, file, kind, loaded);
       const path = join(o.scripts.outDir, kind === "worklet" ? "worklets" : "workers", ...key.split("/").slice(2));
       mkdirSync(dirname(path), { recursive: true });
-      const tmp = `${path}.${process.pid}.tmp`;
-      writeFileSync(tmp, code);
-      renameSync(tmp, path);
+      writeAtomic(path, code);
       o.assets.set(key, path);
       built.push({ kind, key, file, path, ...script });
     }

@@ -39,6 +39,7 @@ mod siblings;
 mod state_groups;
 pub use siblings::SiblingValues;
 pub mod snap;
+mod spring;
 mod text_box;
 mod transition;
 mod vars;
@@ -116,6 +117,7 @@ pub use media::{
 #[doc(hidden)]
 pub use registered::{CustomAnimationContext, Registration};
 pub use rgb_space::{convert_rgb, from_linear, to_linear, RgbSpace};
+pub use spring::{Spring, SpringShape};
 pub use text_box::{FieldSizing, LayoutValue, TextBoxEdge, TextBoxMetrics, TextBoxTrim};
 pub use transition::{
     covered, parse_easing, spec_for, Delay, Easing, StepPosition, TransitionProperty,

@@ -4,7 +4,7 @@
 // (the WGSL, a reflection file and the backend blobs redslangc translates the WGSL into, all keyed by the import),
 // the module the import evaluates to and its `.d.ts`.
 
-import { basename, dirname } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { fail, type Problem, problemAt } from "../common/problem";
 import { sha256 } from "../common/text";
 import { ShaderCompilerError } from "../redslangc";
@@ -59,6 +59,7 @@ interface Compiled {
   /** The source Slang compiled: the file as written, with a pass's block and stages. */
   text: string;
   helpers: Map<string, string>;
+  modules: string[];
 }
 
 /**
@@ -66,7 +67,7 @@ interface Compiled {
  * from the first compile, of the file as written; its block and stages go into a second.
  */
 async function compileWgsl(compiler: string, s: ShaderSource): Promise<Compiled> {
-  const { helpers } = shaderModules(s.file, s.source);
+  const helpers = shaderModules(s.file, s.source, { also: s.also ?? [] });
   const request = {
     "source-name": s.sourceName,
     module: basename(s.file)
@@ -115,7 +116,8 @@ async function compileWgsl(compiler: string, s: ShaderSource): Promise<Compiled>
   if (declaring && !declaring.ok) fail([unlaid(declaring.diagnostics.trim())]);
   const declared = declaring ? nagaReading(declaring, unlaid) : NOTHING_DECLARED;
   const c: Compilation = { s, pass, at, problems: [], reflection, wgsl, emitted, declared };
-  return { c, warnings, text, helpers };
+  const modules = (written.declarations ?? []).filter((m) => isAbsolute(m.file)).map((m) => resolve(m.file));
+  return { c, warnings, text, helpers, modules };
 }
 
 const NOTHING_DECLARED: WgslReflection = { structs: {}, globals: [], "entry-points": [], samples: [] };
@@ -170,7 +172,7 @@ export async function compileGpuShader(
   options: CompileOptions = {},
 ): Promise<CompiledShader> {
   checkKind(s);
-  const { c, warnings, text, helpers } = await compileWgsl(compiler, s);
+  const { c, warnings, text, helpers, modules } = await compileWgsl(compiler, s);
 
   const entryPoints = readEntryPoints(c);
   const structs = new StructTable(c);
@@ -215,6 +217,7 @@ export async function compileGpuShader(
     reflection,
     descriptor,
     dts: declarations(s.sourceName, descriptor, groups),
+    modules,
     warnings,
     ...built,
     ...(unvalidated !== undefined ? { unvalidated } : {}),
