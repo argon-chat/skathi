@@ -80,8 +80,9 @@ mod vn_clip;
 mod vn_effect_history;
 mod window;
 
-#[cfg(feature = "profiler")]
+#[cfg_attr(not(feature = "profiler"), allow(dead_code))]
 mod debug_overlay;
+pub use debug_overlay::vn_bitmap_text;
 #[cfg(feature = "profiler")]
 pub use debug_overlay::*;
 

@@ -57,14 +57,14 @@ fn scripted(
         writeln!(
             io.get_mut(),
             "{}",
-            json!({"ok":true,"data":{"proto":proto}})
+            json!({"ok":true,"data":{"proto":proto,"features":["sub"]}})
         )
         .unwrap();
         script(&mut io);
         std::fs::remove_file(dir.join("devtools.json")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     });
-    assert!(matches!(events.recv_blocking(),Ok(Event::Connected(p)) if p==proto));
+    assert!(matches!(events.recv_blocking(),Ok(Event::Connected(p, f)) if p==proto && f==["sub"]));
     (client, events, thread)
 }
 fn read(io: &mut BufReader<std::net::TcpStream>) -> Value {
@@ -137,7 +137,7 @@ fn reconnect_reads_a_new_handshake() {
     let mut io = BufReader::new(server.accept().unwrap().0);
     assert_eq!(read(&mut io)["cmd"], "ping");
     writeln!(io.get_mut(), "{}", json!({"ok":true,"data":{"proto":2}})).unwrap();
-    assert!(matches!(events.recv_blocking(), Ok(Event::Connected(2))));
+    assert!(matches!(events.recv_blocking(), Ok(Event::Connected(2, f)) if f.is_empty()));
     std::fs::remove_file(dir.join("devtools.json")).unwrap();
     std::fs::remove_dir(dir).unwrap();
     drop(io);

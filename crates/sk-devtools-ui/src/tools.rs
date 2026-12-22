@@ -212,6 +212,9 @@ impl Inspector {
             req["leaseMs"] = 15000.into();
             self.tools.lease = Some(std::time::Instant::now())
         }
+        if matches!(req["cmd"].as_str(), Some("emulate" | "rendering")) && req["window"].is_null() {
+            req["window"] = self.window.into()
+        }
         if let Some(panel) = owner(&req) {
             self.errors[panel] = None
         }
@@ -506,7 +509,7 @@ pub fn owner(req: &Value) -> Option<usize> {
         "trace" => 3,
         "mem" | "allocations" => 4,
         "storage" | "indexeddb" | "screenshot" | "permissions" | "power" | "dialog"
-        | "isolates" | "media" | "effects" | "shaders" | "idb-edit" | "emulate" => 5,
+        | "isolates" | "media" | "effects" | "shaders" | "idb-edit" | "emulate" | "rendering" => 5,
         "dom-edit" | "force-state" => 0,
         "components" => crate::components::COMPONENTS,
         "issues" => crate::issues::ISSUES,

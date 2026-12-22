@@ -517,6 +517,14 @@ commands! {
         value: String => "value", "its keyword, or system", false;
         reset: bool => "reset", "undo every emulation", false;
     }
+    Rendering("rendering", Pump, true) -> reply::Rendering {
+        paint: bool => "paint", "flash the regions that differ from the frame before", false;
+        shifts: bool => "shifts", "flash the elements layout moved within their parent", false;
+        layers: bool => "layers", "outline isolated layers, backdrop readers and shader effects", false;
+        hits: bool => "hits", "outline the hit-test boxes of elements with pointer listeners", false;
+        meter: bool => "meter", "a frame rate and frame time meter in a corner of the window", false;
+        reset: bool => "reset", "remove every overlay", false;
+    }
     Media("media", Pump, true) -> reply::Media {
         feature: String => "feature", "Media feature name", false;
         value: String => "value", "Feature keyword or system", false;

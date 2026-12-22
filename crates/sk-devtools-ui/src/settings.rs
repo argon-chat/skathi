@@ -72,6 +72,35 @@ const SIZES: [(&str, f64, f64); 3] = [
     ("Desktop 1280×800", 1280., 800.),
 ];
 
+/// The `rendering` arguments with their rows in Settings.
+pub const OVERLAYS: [(&str, &str, &str); 5] = [
+    (
+        "paint",
+        "Paint flashing",
+        "Flash in green what a frame drew differently from the frame before.",
+    ),
+    (
+        "shifts",
+        "Layout shift regions",
+        "Flash in violet the elements layout moved within their parent. Scrolling, CSS transforms and resizing the window do not count.",
+    ),
+    (
+        "layers",
+        "Layer borders",
+        "Outline what is composited apart: layers prerendered together (orange) or in a pass of their own (pink), backdrop readers (cyan) and shader effects (lime).",
+    ),
+    (
+        "hits",
+        "Hit-test boxes",
+        "Outline in blue the boxes that take the pointer for elements with mouse, pointer, touch or wheel listeners.",
+    ),
+    (
+        "meter",
+        "Frame meter",
+        "Frames drawn in the last second and the time each took, in the bottom right corner of the app. The line is the display's refresh interval.",
+    ),
+];
+
 const RATIOS: [f64; 4] = [1., 1.5, 2., 3.];
 
 impl Inspector {
@@ -212,6 +241,38 @@ impl Inspector {
             )
         })
     }
+    fn overlay_rows(&self, cx: &Context<Self>) -> Vec<Div> {
+        let t = self.theme;
+        if !self.has("rendering") {
+            return vec![column()
+                .px_3()
+                .py(px(10.))
+                .gap(px(2.))
+                .text_color(t.muted)
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Rendering overlays"),
+                )
+                .child(
+                    "Unavailable: this app runs a Skathi without paint flashing, borders and the frame meter.",
+                )];
+        }
+        let state = self.tools.get("rendering");
+        OVERLAYS
+            .iter()
+            .map(|(name, title, body)| {
+                div().child(self.setting_row(
+                    title,
+                    title,
+                    *body,
+                    state[*name] == true,
+                    Action::Overlay(name),
+                    cx,
+                ))
+            })
+            .collect()
+    }
     fn toggle_switch(&self, on: bool) -> Div {
         let t = self.theme;
         row()
@@ -345,6 +406,7 @@ impl Inspector {
                 Action::Setting(Setting::Awake),
                 cx,
             ))
+            .children(self.overlay_rows(cx))
             .child(self.settings_group(
                 "Emulation",
                 Some("Override the media features the app's stylesheets and matchMedia see, its window size and pixel ratio, and its CPU speed. All of it ends when DevTools disconnects."),

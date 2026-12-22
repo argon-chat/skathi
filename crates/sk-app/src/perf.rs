@@ -296,6 +296,22 @@ fn roll_frame(now: Instant) {
     });
 }
 
+/// The work of the last `count` finished frames that drew, in ms, the latest last.
+#[cfg(sk_devtools)]
+pub fn drawn_work(count: usize) -> Vec<f32> {
+    ROLL.with(|r| {
+        let r = r.borrow();
+        let mut out: Vec<f32> = (1..=r.filled)
+            .map(|back| (r.head + ROLL_LEN - back) % ROLL_LEN)
+            .filter(|&at| r.flags[at] & FLAG_DREW != 0)
+            .take(count)
+            .map(|at| r.work[at])
+            .collect();
+        out.reverse();
+        out
+    })
+}
+
 /// gpui's report of one frame request, charged to the pump frame in progress.
 #[cfg(sk_devtools)]
 fn on_frame_work(frame: gpui::FrameWork) {

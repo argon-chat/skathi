@@ -271,6 +271,13 @@ pub(crate) fn scroll_handle_of(id: u32) -> Option<ScrollHandle> {
     SCROLL_HANDLES.with(|m| m.borrow().get(&id).cloned())
 }
 
+pub(crate) fn scroll_offset(id: u32) -> Option<(f32, f32)> {
+    scroll_handle_of(id).map(|handle| {
+        let at = handle.offset();
+        (f32::from(at.x), f32::from(at.y))
+    })
+}
+
 /// The whole rectangle painted in the previous frame, origin included: what the cache's "did my
 /// parent reflow?" check compares.
 pub(crate) fn prev_rect_of(id: u32) -> Option<Rect> {

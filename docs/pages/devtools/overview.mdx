@@ -89,6 +89,18 @@ Choose **System** to follow the operating system’s theme, or pin the inspector
 
 <Shot src={settingsShot} alt="Settings with Dark selected, internal nodes hidden and Keep the app awake enabled." />
 
+## See what a frame does on screen
+
+The switches under **Rendering** in Settings draw over the app's window:
+
+- **Paint flashing** flashes in green what a frame drew differently from the frame before.
+- **Layout shift regions** flashes in violet the elements layout moved within their parent. Scrolling, CSS transforms and resizing the window do not count.
+- **Layer borders** outlines what is composited apart from the rest: layers prerendered together in orange, layers with a pass of their own in pink, `backdrop-filter` and other backdrop readers in cyan, and shader effects in lime.
+- **Hit-test boxes** outlines in blue the boxes that take the pointer for elements with mouse, pointer, touch or wheel listeners.
+- **Frame meter** shows, in the bottom right corner, how many frames the app drew in the last second and how long each took. The line across the bars is the display's refresh interval; a bar above it is red.
+
+The overlays are added as a frame is presented. They cause no layout and no frames of the app, so an idle app stays idle, and they are not in the hit test or the element tree. They follow the window you inspect and go when the inspector disconnects.
+
 ## Emulate a device or a preference
 
 Scroll to **Emulation** in Settings to try a different environment while the app runs.

@@ -19,7 +19,8 @@ use tokio::{
 
 #[derive(Debug)]
 pub enum Event {
-    Connected(u64),
+    /// The protocol version and the features the app names.
+    Connected(u64, Vec<String>),
     Reply {
         request: Value,
         result: Result<Value, Failure>,
@@ -123,8 +124,13 @@ async fn session(
         serde_json::from_str(&line.ok_or_else(|| io::Error::other("Target closed during ping"))?)?;
     let data = reply(ping).map_err(io::Error::other)?;
     let version = data["proto"].as_u64().unwrap_or(1).max(1);
+    let features = serde_json::from_value(data["features"].clone()).unwrap_or_default();
     *connected = true;
-    if events.send(Event::Connected(version)).await.is_err() {
+    if events
+        .send(Event::Connected(version, features))
+        .await
+        .is_err()
+    {
         return Ok(false);
     }
     loop {

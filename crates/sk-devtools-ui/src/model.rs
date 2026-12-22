@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::OVERLAYS;
 
 pub fn path(root: &Tree, id: u32) -> Vec<u32> {
     fn walk(n: &Tree, id: u32, path: &mut Vec<u32>) -> bool {
@@ -125,7 +126,7 @@ impl Inspector {
             "errors": self.errors, "rules": self.rules, "styles": self.styles,
             "styleHeights": style_heights,
             "components": self.components_state(), "issues": self.issues_state(),
-            "edit": self.edit_state(), "emulation": self.tools.get("emulate"),
+            "edit": self.edit_state(), "emulation": self.tools.get("emulate"), "rendering": self.tools.get("rendering"),
             "settings": {
                 "open": self.settings_open, "internal": self.settings.internal,
                 "awake": self.settings.awake, "awakeHolds": self.tools.get("awake")["holds"],
@@ -154,10 +155,28 @@ impl Inspector {
             if self.version == 1 {
                 self.refresh()
             } else {
-                self.reconcile(true)
+                self.reconcile(true);
+                self.move_overlays()
             }
         }
         self.menu = None;
+    }
+    pub fn has(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+    /// The overlays are on the inspected window, one at a time.
+    fn move_overlays(&mut self) {
+        let on = OVERLAYS.map(|(name, ..)| (name, self.tools.get("rendering")[name] == true));
+        if on.iter().any(|(_, on)| *on) {
+            let mut req = json!({"cmd":"rendering"});
+            for (name, on) in on {
+                req[name] = on.into()
+            }
+            self.send_tool(req)
+        }
+        if self.settings_open {
+            self.send_tool(json!({"cmd":"emulate"}))
+        }
     }
     pub fn refresh(&mut self) {
         if self.version >= 2 {
@@ -263,8 +282,9 @@ impl Inspector {
     }
     pub fn event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Connected(version) => {
+            Event::Connected(version, features) => {
                 self.version = version;
+                self.features = features;
                 self.offline = None;
                 self.disabled = false;
                 self.model = Model::default();

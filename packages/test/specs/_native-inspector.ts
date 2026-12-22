@@ -101,6 +101,8 @@ export interface InspectorState {
     cpu: number;
     media: Record<string, string>;
   } | null;
+  rendering:
+    (Record<"paint" | "shifts" | "layers" | "hits" | "meter", boolean> & { fps?: number; frameMs?: number }) | null;
 }
 
 export function controls(app: SkApp) {

@@ -750,6 +750,26 @@ pub struct Emulation {
     pub media: BTreeMap<String, String>,
 }
 
+/// The overlays drawn over one window until the connection that asked for them closes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rendering {
+    /// The window they are on, while any is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<f64>,
+    pub paint: bool,
+    pub shifts: bool,
+    pub layers: bool,
+    pub hits: bool,
+    pub meter: bool,
+    /// The frames of the last second, with the meter on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    /// The work of the last frame drawn, with the meter on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_ms: Option<f64>,
+}
+
 pub type MousePressure = bool;
 pub type Media = bool;
 pub type Isolates = Vec<Isolate>;

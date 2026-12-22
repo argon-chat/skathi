@@ -921,6 +921,24 @@ export const cli = {
         reset: flags.reset === true ? true : undefined,
       }),
   },
+  rendering: {
+    description:
+      "Overlays drawn over the window while this connection lasts: flashes on what a frame repainted " +
+      "(`paint`) and on elements layout moved (`shifts`), outlines of layers, backdrop readers and " +
+      "effects (`layers`) and of hit-test boxes with pointer listeners (`hits`), and a frame meter " +
+      "(`meter`). Without arguments it reports what is on; screenshots by render_to_image show them.",
+    usage: [
+      "  rendering paint meter --hold        exactly these overlays, until Ctrl+C",
+      "  rendering --reset                   none",
+    ],
+    cli: (rest, flags) => {
+      if (flags.reset === true) return { reset: true };
+      const known = ["paint", "shifts", "layers", "hits", "meter"];
+      const unknown = rest.find((name) => !known.includes(name));
+      if (unknown !== undefined) die(`rendering takes ${known.join(", ")}, not \`${unknown}\``);
+      return rest.length ? Object.fromEntries(known.map((name) => [name, rest.includes(name)])) : {};
+    },
+  },
 } satisfies Record<string, Cli>;
 
 export interface McpTool {

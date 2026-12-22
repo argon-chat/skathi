@@ -1,3 +1,4 @@
+mod present_overlay;
 mod replay;
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
@@ -31,6 +32,7 @@ use crate::{
     WindowTextSystem, WindowVisibility, blur_glyph_coverage, point, prelude::*, px, rems, size,
     transparent_black,
 };
+pub use present_overlay::{VnPresent, VnPresentOverlay};
 pub use replay::VnPaintPatch;
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
@@ -2216,6 +2218,7 @@ pub struct Window {
     /// vue-native fork: page frames handed to the platform so far.
     vn_frames_submitted: u64,
     vn_on_frame_submitted: Option<Box<dyn FnMut(VnSubmittedFrame<'_>)>>,
+    vn_present_overlay: Option<Box<present_overlay::PresentOverlay>>,
     /// The composed CSS `transform` of every ancestor currently being painted,
     /// in DEVICE space. Identity outside a `Style::vn_transform`.
     ///
@@ -3701,6 +3704,7 @@ impl Window {
             element_image_headroom: (1.0, false),
             vn_frames_submitted: 0,
             vn_on_frame_submitted: None,
+            vn_present_overlay: None,
             element_transform: TransformationMatrix::unit(),
             vn_hitbox_tag: 0,
             vn_tag_fresh: false,
@@ -6184,6 +6188,24 @@ impl Window {
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
+        if self.vn_present_overlay.is_some() {
+            self.vn_paint_present_overlay(false);
+        }
+        self.vn_submit();
+        #[cfg(feature = "profiler")]
+        self.window_profiler.record_present(
+            present_start,
+            Instant::now(),
+            self.active.get(),
+            !self.next_frame_callbacks.borrow().is_empty()
+                || self.scene_animation_interval.get().is_some(),
+            self.scene_animation_interval.get().is_some(),
+        );
+        self.needs_present.set(false);
+        profiling::finish_frame!();
+    }
+
+    fn vn_submit(&mut self) {
         let scene = &self.rendered_frame.scene;
         if self.vn_on_frame_submitted.is_some() {
             scene.vn_begin_underlay_frame();
@@ -6197,17 +6219,6 @@ impl Window {
                 pictures: &scene.vn_take_submitted_pictures(),
             });
         }
-        #[cfg(feature = "profiler")]
-        self.window_profiler.record_present(
-            present_start,
-            Instant::now(),
-            self.active.get(),
-            !self.next_frame_callbacks.borrow().is_empty()
-                || self.scene_animation_interval.get().is_some(),
-            self.scene_animation_interval.get().is_some(),
-        );
-        self.needs_present.set(false);
-        profiling::finish_frame!();
     }
 
     /// Presents the most recently drawn frame if it hasn't been presented yet.
@@ -10104,10 +10115,7 @@ impl Window {
                 }
             }
         };
-        Ok(match before {
-            Some(tile) if tile == after => TileWrite::InPlace,
-            _ => TileWrite::Placed,
-        })
+        Ok(self.vn_tile_write(before, after))
     }
 
     /// vue-native fork: [`Window::write_image_tile`] from RGBA half floats in linear extended
@@ -10135,10 +10143,7 @@ impl Window {
         else {
             return Ok(TileWrite::Refused);
         };
-        Ok(match before {
-            Some(tile) if tile == after => TileWrite::InPlace,
-            _ => TileWrite::Placed,
-        })
+        Ok(self.vn_tile_write(before, after))
     }
 
     /// Writes a GPU frame while retaining its producer until the asynchronous
@@ -10162,10 +10167,7 @@ impl Window {
         else {
             return Ok(TileWrite::Refused);
         };
-        Ok(match before {
-            Some(tile) if tile == after => TileWrite::InPlace,
-            _ => TileWrite::Placed,
-        })
+        Ok(self.vn_tile_write(before, after))
     }
 
     /// vue-native fork: [`Window::write_image_tile`] from a finished Metal
@@ -10194,10 +10196,7 @@ impl Window {
         else {
             return Ok(TileWrite::Refused);
         };
-        Ok(match before {
-            Some(tile) if tile == after => TileWrite::InPlace,
-            _ => TileWrite::Placed,
-        })
+        Ok(self.vn_tile_write(before, after))
     }
 
     /// vue-native fork: presents the frame already drawn once more, with no

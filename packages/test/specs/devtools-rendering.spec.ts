@@ -128,6 +128,98 @@ test.if(WINDOWS)(
   60000,
 );
 
+type Rgb = readonly [number, number, number];
+const REPAINTED: Rgb = [47, 191, 113];
+const SHIFTED: Rgb = [139, 92, 246];
+const PRERENDERED: Rgb = [255, 159, 28];
+const BACKDROP: Rgb = [34, 184, 207];
+const POINTER: Rgb = [76, 141, 255];
+const near = (a: readonly number[], b: Rgb) => b.every((v, i) => Math.abs(v - a[i]!) < 40);
+/** The pixel in the middle of a box's left edge, where an outline is. */
+const edgeOf = async (selector: string) => {
+  const b = await box(selector);
+  const scale: number = await app.eval("devicePixelRatio");
+  return (await capture("render_to_image")).at(Math.ceil(b.x * scale), Math.round((b.y + b.height / 2) * scale));
+};
+const overlay = async (name: string, key: "paint" | "shifts" | "layers" | "hits" | "meter", on: boolean) => {
+  await ui.palette(name);
+  await ui.wait((s) => s.rendering?.[key] === on);
+};
+
+test("borders, hit-test boxes and the meter cover the window and leave no trace", async () => {
+  await emulate({ dpr: 0 });
+  await until(ratio, (r) => !r.startsWith("2.5"));
+  const clean = await capture("render_to_image");
+
+  await overlay("Toggle layer borders", "layers", true);
+  expect(near(await edgeOf(".glass"), BACKDROP)).toBe(true);
+  // The layer of `.group` is outlined where it paints, not where it may.
+  expect(near(await edgeOf(".a"), PRERENDERED)).toBe(true);
+  const plain = await edgeOf(".press");
+  expect(near(plain, POINTER)).toBe(false);
+  await overlay("Toggle hit-test boxes", "hits", true);
+  expect(near(await edgeOf(".press"), POINTER)).toBe(true);
+  expect(near(await edgeOf(".ratio"), POINTER)).toBe(false);
+
+  await overlay("Toggle frame meter", "meter", true);
+  const corner = (p: typeof clean) => p.at(p.width - 40, p.height - 20);
+  expect(corner(await capture("render_to_image"))).not.toEqual(corner(clean));
+
+  await overlay("Toggle layer borders", "layers", false);
+  await overlay("Toggle hit-test boxes", "hits", false);
+  await overlay("Toggle frame meter", "meter", false);
+  const after = await capture("render_to_image");
+  let different = 0;
+  for (let y = 0; y < clean.height; y += 2)
+    for (let x = 0; x < clean.width; x += 2)
+      if (clean.at(x, y).some((v, i) => Math.abs(v - after.at(x, y)[i]!) > 2)) different++;
+  expect(different).toBe(0);
+}, 60000);
+
+test("a repaint and a layout shift flash where they happened, then fade", async () => {
+  // A flash lasts 0.4 s, which a capture can miss: the change is made again until one shows.
+  const flashes = async (change: (on: boolean) => string, selector: string, color: Rgb) => {
+    let on = false;
+    await until(
+      async () => {
+        await app.eval(change((on = !on)));
+        return edgeOf(selector);
+      },
+      (pixel) => near(pixel, color),
+    );
+  };
+  await overlay("Toggle paint flashing", "paint", true);
+  await flashes((on) => `setTint(${on}); 0`, ".square", REPAINTED);
+  expect(near(await edgeOf(".glass-row"), REPAINTED)).toBe(false);
+  await Bun.sleep(600);
+  expect(near(await edgeOf(".square"), REPAINTED)).toBe(false);
+  await overlay("Toggle paint flashing", "paint", false);
+
+  await overlay("Toggle layout shift regions", "shifts", true);
+  await flashes((on) => `setPushed(${on}); 0`, ".glass-row", SHIFTED);
+  expect(near(await edgeOf(".square"), SHIFTED)).toBe(false);
+  await Bun.sleep(600);
+  expect(near(await edgeOf(".glass-row"), SHIFTED)).toBe(false);
+  await overlay("Toggle layout shift regions", "shifts", false);
+}, 60000);
+
+test("overlays draw no frames of the app", async () => {
+  const frames = async (): Promise<number> => (await app.send("perf")).frames;
+  const all = { paint: true, shifts: true, layers: true, hits: true, meter: true };
+  await app.eval("setTint(false); 0");
+  await ui.action("tool", { request: { cmd: "rendering", ...all } });
+  await ui.wait((s) => s.rendering?.meter === true && s.rendering.paint);
+  // The app draws a few frames of its own as it settles; an overlay that causes any never stops.
+  await until(
+    async () => {
+      const before = await frames();
+      await Bun.sleep(1200);
+      return (await frames()) - before;
+    },
+    (drawn) => drawn === 0,
+  );
+}, 30000);
+
 test.if(WINDOWS || MACOS)(
   "the ratio goes back to the display's when the inspector disconnects",
   async () => {
@@ -159,3 +251,11 @@ test.if(WINDOWS || MACOS)(
   },
   30000,
 );
+
+test("overlays go with the connection that asked for them", async () => {
+  await inspector.close();
+  await until(
+    () => app.send("rendering"),
+    (r) => !r.meter && !r.paint && r.window === undefined,
+  );
+}, 30000);

@@ -12,6 +12,7 @@ pub(crate) mod emulation;
 mod eval;
 mod issues;
 mod native;
+mod rendering;
 mod shaders;
 mod sources;
 pub(crate) use net::{install as install_network, isolate_event};
@@ -691,6 +692,7 @@ fn read_next(window: &mut Window, cx: &mut App) -> bool {
     };
     clear_expired(&mut host);
     emulation::sweep(&mut host);
+    rendering::sweep(&mut host);
     components::watch(connection::wants_components());
     if NEXT_WAVE.get() {
         return false;
@@ -1252,6 +1254,7 @@ fn run(
             reply.map_or_else(err, ok)
         }
         Command::Emulate(a) => emulation::command(host, a, &connection).map_or_else(err, ok),
+        Command::Rendering(a) => rendering::command(host, a, &connection).map_or_else(err, ok),
         Command::Media(a) => crate::media_preferences::command(
             &a.feature.unwrap_or_default(),
             &a.value.unwrap_or_default(),

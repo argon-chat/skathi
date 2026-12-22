@@ -43,6 +43,8 @@ pub enum Action {
     RowMenu(Vec<(String, Action)>),
     Settings(bool),
     Setting(Setting),
+    /// One of the `rendering` overlays, on or off.
+    Overlay(&'static str),
     Comp(crate::components::CompOp),
     Issue(crate::issues::IssueOp),
     Editing(crate::editing::EditOp),
@@ -383,7 +385,18 @@ impl Inspector {
                 self.search = false;
                 if open && self.version >= 2 {
                     self.client.request(json!({"cmd":"awake"}));
-                    self.send_tool(json!({"cmd":"emulate"}))
+                    self.send_tool(json!({"cmd":"emulate"}));
+                    if self.has("rendering") {
+                        self.send_tool(json!({"cmd":"rendering"}))
+                    }
+                }
+            }
+            Action::Overlay(name) => {
+                if self.has("rendering") {
+                    let on = self.tools.get("rendering")[name] == true;
+                    self.send_tool(json!({"cmd":"rendering", name: !on}))
+                } else {
+                    self.act(Action::Settings(true), w, cx)
                 }
             }
             Action::Setting(Setting::Internal) => {

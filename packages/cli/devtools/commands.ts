@@ -386,6 +386,16 @@ export const COMMANDS: CommandSpec[] = [
       reset: { type: "boolean", description: "undo every emulation" },
     },
   },
+  { cmd: "rendering", ...cli["rendering"],
+    args: {
+      paint: { type: "boolean", description: "flash the regions that differ from the frame before" },
+      shifts: { type: "boolean", description: "flash the elements layout moved within their parent" },
+      layers: { type: "boolean", description: "outline isolated layers, backdrop readers and shader effects" },
+      hits: { type: "boolean", description: "outline the hit-test boxes of elements with pointer listeners" },
+      meter: { type: "boolean", description: "a frame rate and frame time meter in a corner of the window" },
+      reset: { type: "boolean", description: "remove every overlay" },
+    },
+  },
   { cmd: "media", ...cli["media"],
     args: {
       feature: { type: "string", description: "Media feature name" },
