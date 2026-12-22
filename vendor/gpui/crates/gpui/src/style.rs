@@ -784,11 +784,8 @@ pub struct Style {
     /// Gaussian shadow, whose middle must stay filled.
     pub vn_shadow_under_box: bool,
 
-    /// CSS `backdrop-filter: blur(<length>)` behind the element's border box.
-    pub backdrop_blur: Option<Pixels>,
-
-    /// CSS `backdrop-filter: saturate(<number> | <percentage>)`, defaulting to 1.
-    pub backdrop_saturation: f32,
+    /// CSS `backdrop-filter` behind the element's border box, empty for `none`.
+    pub vn_backdrop_filter: Vec<crate::VnFilterFunction>,
 
     /// The `--shading: <effect>(<args>)` custom property: shade this element's
     /// border box with one of the built-in effect pipelines.
@@ -948,6 +945,11 @@ pub struct Style {
 
     /// SVG color filtering of the whole painted subtree.
     pub vn_color_matrix: Option<crate::VnColorMatrix>,
+
+    /// vue-native fork: CSS `filter` over the element and its subtree, empty for `none`; it
+    /// replaces `vn_color_matrix` when it has functions. The embedder draws `blur()`. A
+    /// `drop-shadow()` is cast by the border box, and only when its background is opaque.
+    pub vn_filter: Vec<crate::VnFilterFunction>,
 
     /// vue-native fork: the brightest the element and its subtree may paint a colour, in units of
     /// SDR white ([`Window::vn_with_light_limit`]); `None` keeps the limit around it.
@@ -2394,30 +2396,56 @@ impl Style {
                         });
                     }
                     window.vn_with_mask(self, bounds, cx, |window, cx| {
-                        window.vn_with_color_matrix(self.vn_color_matrix, |window| {
-                            window.vn_with_isolation(self.vn_isolate, |window| {
-                                if let Some((text, clone)) = inline {
-                                    let align = self.text.text_align.unwrap_or_else(|| {
-                                        window.vn_text_style_unresolved().text_align
-                                    });
-                                    let rows = text.fragment_boxes(align);
-                                    if !rows.is_empty() {
-                                        let opened = group.map(|opacity| {
-                                            window.vn_push_group_opacity(opacity, element)
-                                        });
-                                        self.paint_fragments(
-                                            bounds, rows, clone, element, window, cx,
-                                        );
-                                        continuation(window, cx);
-                                        if let Some(opened) = opened {
-                                            window.vn_pop_group_opacity(opened);
-                                        }
-                                        return;
-                                    }
-                                }
-                                self.paint_shaded(bounds, group, element, window, cx, continuation)
+                        let rows = inline.and_then(|(text, clone)| {
+                            let align = self
+                                .text
+                                .text_align
+                                .unwrap_or_else(|| window.vn_text_style_unresolved().text_align);
+                            let rows = text.fragment_boxes(align);
+                            (!rows.is_empty()).then_some((rows, clone))
+                        });
+                        let Some(filters) = self.vn_filter_layers(element, window) else {
+                            return self.paint_isolated(
+                                bounds,
+                                group,
+                                rows,
+                                element,
+                                false,
+                                window,
+                                cx,
+                                continuation,
+                            );
+                        };
+                        self.paint_outside_filters(bounds, group, &rows, element, window, cx);
+                        let crate::VnFilterLayers {
+                            outer,
+                            shadow,
+                            inner,
+                        } = *filters;
+                        // The shadow fades with the element, so the group is around both.
+                        let opened = (group.filter(|_| shadow.is_some()))
+                            .map(|opacity| window.vn_push_group_opacity(opacity, element));
+                        let group = group.filter(|_| shadow.is_none());
+                        window.vn_with_color_filter(outer, |window| {
+                            if let Some(shadow) = shadow {
+                                self.paint_filter_shadow(bounds, &rows, shadow, window);
+                            }
+                            window.vn_with_color_filter(inner, |window| {
+                                self.paint_isolated(
+                                    bounds,
+                                    group,
+                                    rows,
+                                    element,
+                                    true,
+                                    window,
+                                    cx,
+                                    continuation,
+                                )
                             })
-                        })
+                        });
+                        if let Some(opened) = opened {
+                            window.vn_pop_group_opacity(opened);
+                        }
                     })
                 })
             })
@@ -2430,14 +2458,124 @@ impl Style {
         })
     }
 
-    fn paint_fragments(
+    /// The element inside its filters. `backdrop_painted` when they left its backdrop outside.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_isolated(
         &self,
         bounds: Bounds<Pixels>,
-        rows: Vec<Bounds<Pixels>>,
-        clone: bool,
+        group: Option<f32>,
+        rows: Option<(Vec<Bounds<Pixels>>, bool)>,
+        element: u64,
+        backdrop_painted: bool,
+        window: &mut Window,
+        cx: &mut App,
+        continuation: impl FnOnce(&mut Window, &mut App),
+    ) {
+        window.vn_with_isolation(self.vn_isolate, |window| {
+            let Some((rows, clone)) = rows else {
+                return self.paint_shaded(
+                    bounds,
+                    group,
+                    element,
+                    backdrop_painted,
+                    window,
+                    cx,
+                    continuation,
+                );
+            };
+            let opened = group.map(|opacity| window.vn_push_group_opacity(opacity, element));
+            self.for_fragments(bounds, &rows, clone, window, |fragment, window| {
+                self.paint_shaded(
+                    fragment,
+                    None,
+                    element,
+                    backdrop_painted,
+                    window,
+                    cx,
+                    |_, _| {},
+                )
+            });
+            continuation(window, cx);
+            if let Some(opened) = opened {
+                window.vn_pop_group_opacity(opened);
+            }
+        })
+    }
+
+    /// The element's backdrop is the page's, which a filter around the element would hide from
+    /// it, so it paints under the filter's layers.
+    fn paint_outside_filters(
+        &self,
+        bounds: Bounds<Pixels>,
+        group: Option<f32>,
+        rows: &Option<(Vec<Bounds<Pixels>>, bool)>,
         element: u64,
         window: &mut Window,
         cx: &mut App,
+    ) {
+        let effects = self.vn_effects(cx);
+        if !self.vn_reads_backdrop(&effects) {
+            return;
+        }
+        window.with_element_opacity(group, |window| {
+            self.for_boxes(bounds, rows, window, |bounds, window| {
+                let radii = self.corner_radii_for(bounds.size, window.rem_size());
+                self.paint_backdrop(bounds, radii, window, cx, &effects, element);
+            });
+        });
+    }
+
+    /// A `drop-shadow()` that other functions of the list precede: it is cast by what they give,
+    /// so they do not change its colour.
+    fn paint_filter_shadow(
+        &self,
+        bounds: Bounds<Pixels>,
+        rows: &Option<(Vec<Bounds<Pixels>>, bool)>,
+        shadow: crate::VnDropShadow,
+        window: &mut Window,
+    ) {
+        let shadow = [BoxShadow {
+            color: (shadow.color.or(self.text.color)).unwrap_or_else(|| window.text_style().color),
+            current_weight: 0.,
+            offset: shadow.offset,
+            blur_radius: shadow.blur,
+            spread_radius: px(0.),
+            inset: false,
+        }];
+        self.for_boxes(bounds, rows, window, |bounds, window| {
+            let radii = self.corner_radii_for(bounds.size, window.rem_size());
+            window.vn_paint_drop_shadows(
+                bounds,
+                radii,
+                self.vn_corner_shapes,
+                &shadow,
+                None,
+                false,
+            );
+        });
+    }
+
+    fn for_boxes(
+        &self,
+        bounds: Bounds<Pixels>,
+        rows: &Option<(Vec<Bounds<Pixels>>, bool)>,
+        window: &mut Window,
+        mut paint: impl FnMut(Bounds<Pixels>, &mut Window),
+    ) {
+        match rows {
+            Some((rows, clone)) => self.for_fragments(bounds, rows, *clone, window, paint),
+            None => paint(bounds, window),
+        }
+    }
+
+    /// Each line of an inline box, as the box its decoration covers there.
+    fn for_fragments(
+        &self,
+        bounds: Bounds<Pixels>,
+        rows: &[Bounds<Pixels>],
+        clone: bool,
+        window: &mut Window,
+        mut paint: impl FnMut(Bounds<Pixels>, &mut Window),
     ) {
         let rem = window.rem_size();
         let border = self.border_widths.to_pixels(rem);
@@ -2450,7 +2588,7 @@ impl Style {
             .fold(before.x + after.x, |sum, row| sum + row.size.width);
         let last = rows.len() - 1;
         let mut offset = px(0.);
-        for (i, row) in rows.into_iter().enumerate() {
+        for (i, row) in rows.iter().enumerate() {
             let mut fragment =
                 Bounds::from_corners(row.origin - before, row.bottom_right() + after);
             let clip = if clone {
@@ -2470,9 +2608,7 @@ impl Style {
                 offset += row.size.width;
                 Some(ContentMask::rect(clip))
             };
-            window.with_content_mask(clip, |window| {
-                self.paint_shaded(fragment, None, element, window, cx, |_, _| {});
-            });
+            window.with_content_mask(clip, |window| paint(fragment, window));
         }
     }
 
@@ -2483,6 +2619,10 @@ impl Style {
         if !mask.tint_leaf
             || mask.luminance
             || self.vn_color_matrix.is_some()
+            || self
+                .vn_filter
+                .iter()
+                .any(|function| !function.is_identity())
             || !self.background_layers.is_empty()
             || !self.box_shadow.is_empty()
             || self.is_border_visible()
@@ -2539,11 +2679,13 @@ impl Style {
     /// everything the element paints, its subtree included, into a group it
     /// composites in its place; the element's own backdrop filter and
     /// backdrop effects read the page, so they paint before it.
+    #[allow(clippy::too_many_arguments)]
     fn paint_shaded(
         &self,
         bounds: Bounds<Pixels>,
         group: Option<f32>,
         element: u64,
+        backdrop_painted: bool,
         window: &mut Window,
         cx: &mut App,
         continuation: impl FnOnce(&mut Window, &mut App),
@@ -2561,12 +2703,14 @@ impl Style {
                 continuation,
                 &effects,
                 element,
-                false,
+                backdrop_painted,
                 group,
             );
         }
         let corner_radii = self.corner_radii_for(bounds.size, window.rem_size());
-        self.paint_backdrop(bounds, corner_radii, window, cx, &effects, element);
+        if !backdrop_painted {
+            self.paint_backdrop(bounds, corner_radii, window, cx, &effects, element);
+        }
         let shaded: Vec<_> = effects
             .iter()
             .flatten()
@@ -2611,7 +2755,42 @@ impl Style {
     }
 
     fn has_backdrop_filter(&self) -> bool {
-        self.backdrop_blur.is_some_and(|r| r > px(0.)) || self.backdrop_saturation != 1.
+        self.vn_backdrop_filter
+            .iter()
+            .any(|function| !function.is_identity())
+    }
+
+    /// The isolated layers the element's `filter` paints it through. `element` tells them from
+    /// those of others.
+    pub(crate) fn vn_filter_layers(
+        &self,
+        element: u64,
+        window: &Window,
+    ) -> Option<Box<crate::VnFilterLayers>> {
+        if !self.vn_filter.is_empty() {
+            let light = window.vn_filter_light();
+            let casts = self.vn_casts_filter_shadow();
+            return crate::VnFilterLayers::new(&self.vn_filter, element, casts, light)
+                .map(Box::new);
+        }
+        self.vn_color_matrix.map(|matrix| {
+            Box::new(crate::VnFilterLayers {
+                outer: Some(Arc::new(matrix.into())),
+                shadow: None,
+                inner: None,
+            })
+        })
+    }
+
+    /// Whether a `drop-shadow()` is painted. Gpui casts the shadow of the border box, which is the
+    /// element's only when the box is opaque and whole.
+    fn vn_casts_filter_shadow(&self) -> bool {
+        (self.vn_filter.iter())
+            .any(|function| matches!(function, crate::VnFilterFunction::DropShadow(_)))
+            && !self.vn_mask_ring
+            && (self.background.as_ref())
+                .and_then(|fill| fill.color()?.as_solid())
+                .is_some_and(|color| color.a >= 0.99)
     }
 
     fn vn_reads_backdrop(&self, effects: &[Option<(EffectSpec, f32)>; 2]) -> bool {
@@ -2636,6 +2815,7 @@ impl Style {
                 && self.vn_mask.is_none()
                 && (has_children
                     || !self.box_shadow.is_empty()
+                    || self.vn_casts_filter_shadow()
                     || self.vn_paints_overlapping_quads())
         })
     }
@@ -2675,14 +2855,12 @@ impl Style {
         element: u64,
     ) {
         if self.has_backdrop_filter() && !self.vn_mask_ring {
-            window.vn_paint_backdrop_blur_rect(
+            window.vn_paint_backdrop_filter(
                 bounds,
                 corner_radii,
                 self.vn_corner_shapes,
-                crate::BackdropBlurEffect {
-                    saturation: self.backdrop_saturation,
-                    ..crate::BackdropBlurEffect::new(self.backdrop_blur.unwrap_or_default())
-                },
+                &crate::VnBackdropFilter::new(&self.vn_backdrop_filter, &self.vn_filter),
+                Hsla::transparent_black(),
             );
         }
         self.paint_effects(bounds, corner_radii, window, cx, effects, element, true);
@@ -2731,7 +2909,7 @@ impl Style {
         continuation: impl FnOnce(&mut Window, &mut App),
         effects: &[Option<(EffectSpec, f32)>; 2],
         element: u64,
-        in_content: bool,
+        backdrop_painted: bool,
         group: Option<f32>,
     ) {
         #[cfg(debug_assertions)]
@@ -2764,7 +2942,7 @@ impl Style {
         });
         let ring = ring_widths.is_some();
 
-        let backdrop = !in_content && self.vn_reads_backdrop(effects);
+        let backdrop = !backdrop_painted && self.vn_reads_backdrop(effects);
         let mut opened = group
             .filter(|_| !backdrop)
             .map(|opacity| window.vn_push_group_opacity(opacity, element));
@@ -2780,7 +2958,7 @@ impl Style {
                 );
             }
 
-            if !in_content {
+            if !backdrop_painted {
                 self.paint_backdrop(bounds, corner_radii, window, cx, effects, element);
             }
         });
@@ -3095,8 +3273,7 @@ impl Default for Style {
             corner_radii: Corners::default(),
             box_shadow: Default::default(),
             vn_shadow_under_box: false,
-            backdrop_blur: None,
-            backdrop_saturation: 1.,
+            vn_backdrop_filter: Vec::new(),
             vn_effect: None,
             vn_effect_quality: crate::EffectQuality::Auto,
             vn_effect_fade: None,
@@ -3128,6 +3305,7 @@ impl Default for Style {
             vn_mask_ring: false,
             vn_clip_path: VnClipPath::None,
             vn_color_matrix: None,
+            vn_filter: Vec::new(),
             vn_light_limit: None,
             vn_capture: None,
             vn_isolate: false,
@@ -5025,6 +5203,215 @@ mod vn_clip_path_tests {
                         .iter()
                         .any(|layer| colors(layer.group as usize).contains(&Hsla::blue()))
                 );
+            })
+            .unwrap();
+    }
+
+    /// A dimming backdrop and a filter on the same translucent box, a filtered box that casts a
+    /// shadow, and filters that change nothing.
+    struct Filtered;
+
+    impl Render for Filtered {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            use crate::VnFilterFunction::{Brightness, DropShadow, Grayscale};
+            let filtered = |filter: &[crate::VnFilterFunction]| {
+                let mut element = div();
+                element.style().vn_filter = Some(filter.to_vec());
+                element
+            };
+            let escaped = crate::deferred(
+                div()
+                    .absolute()
+                    .top(px(60.))
+                    .left_0()
+                    .size(px(20.))
+                    .bg(Hsla::black()),
+            );
+            let mut glass = filtered(&[Grayscale(1.), Brightness(2.)])
+                .id("glass")
+                .size(px(40.))
+                .bg(Hsla::red().opacity(0.5))
+                .child(escaped);
+            glass.style().vn_backdrop_filter = Some(vec![Brightness(0.5)]);
+            let shadow = DropShadow(crate::VnDropShadow {
+                offset: point(px(4.), px(4.)),
+                blur: px(0.),
+                color: Some(Hsla::blue()),
+            });
+            div()
+                .child(glass)
+                .child(
+                    filtered(&[Grayscale(1.), shadow, Brightness(0.5)])
+                        .id("casting")
+                        .size(px(20.))
+                        .bg(Hsla::green()),
+                )
+                .child(
+                    filtered(&[Grayscale(0.), Brightness(1.)])
+                        .size(px(20.))
+                        .bg(Hsla::white()),
+                )
+        }
+    }
+
+    /// Filtered and faded boxes: not displayed, scrolled away, holding only a deferred child, and
+    /// cut by rounded corners.
+    struct Unseen;
+
+    impl Render for Unseen {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let gray = |mut element: crate::Div| {
+                element.style().vn_filter = Some(vec![crate::VnFilterFunction::Grayscale(1.)]);
+                element
+            };
+            let filled = || {
+                div()
+                    .size(px(20.))
+                    .bg(Hsla::red())
+                    .child(div().size(px(10.)).bg(Hsla::green()))
+            };
+            let away = |element: crate::Div| element.absolute().top(px(500.));
+            let escaped = crate::deferred(div().absolute().size(px(10.)).bg(Hsla::blue()));
+            div()
+                .size(px(100.))
+                .overflow_hidden()
+                .rounded(px(20.))
+                .child(gray(filled()).hidden())
+                .child(filled().opacity(0.5).hidden())
+                .child(gray(away(filled())))
+                .child(away(filled()).opacity(0.5))
+                .child(gray(div()).id("holder").child(escaped))
+                .child(gray(div().size(px(30.)).bg(Hsla::black())))
+        }
+    }
+
+    #[gpui::test]
+    fn a_group_that_shows_nothing_composites_nothing(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| Unseen);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scene = &window.rendered_frame.scene;
+                assert_eq!(scene.vn_layers.len(), 2, "{:?}", scene.vn_layers);
+                for layer in &scene.vn_layers {
+                    // The corners are cut in what the layer holds, not again in its composite.
+                    assert_eq!(layer.content_mask.corner_radii, Default::default());
+                }
+                assert!(
+                    (scene.quads.iter()).any(|quad| quad.content_mask.corner_radii.top_left.0 > 0.)
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn filters_open_layers_only_where_they_change_colours(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| Filtered);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scale = window.scale_factor();
+                let scene = &window.rendered_frame.scene;
+                let quads = |group: usize| -> Vec<Hsla> {
+                    scene
+                        .vn_batches(group)
+                        .filter_map(|batch| match batch {
+                            crate::VnBatch::Primitives(crate::PrimitiveBatch::Quads(range)) => {
+                                Some(range)
+                            }
+                            _ => None,
+                        })
+                        .flat_map(|range| scene.quads[range].iter())
+                        .filter_map(|quad| quad.background.as_solid())
+                        .collect()
+                };
+                let holding = |color: Hsla| {
+                    let mut layers = (scene.vn_layers.iter())
+                        .filter(|layer| quads(layer.group as usize).contains(&color));
+                    let layer = layers.next().expect("a layer around the colour");
+                    assert!(layers.next().is_none());
+                    layer
+                };
+                assert_eq!(scene.vn_layers.len(), 3, "{:?}", scene.vn_layers);
+                assert_eq!(quads(0), vec![Hsla::white()]);
+
+                let glass = holding(Hsla::red().opacity(0.5));
+                assert_eq!(
+                    quads(glass.group as usize),
+                    vec![Hsla::red().opacity(0.5), Hsla::black()]
+                );
+                assert_eq!(glass.filter_count, 1);
+                assert_eq!(glass.bounds.size.width.0, (40. * scale).ceil());
+                let bottom = glass.bounds.origin.y.0 + glass.bounds.size.height.0;
+                assert_eq!(bottom, (80. * scale).ceil());
+                let backdrops: Vec<_> = scene
+                    .vn_batches(0)
+                    .filter(|batch| {
+                        matches!(
+                            batch,
+                            crate::VnBatch::Primitives(crate::PrimitiveBatch::BackdropBlurRects(_))
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    backdrops.len(),
+                    1,
+                    "the backdrop is the page under the filter"
+                );
+                // `brightness(0.5) grayscale(1) brightness(2)`, none but the last of which clips.
+                let backdrop = &scene.backdrop_blur_rects[0];
+                let gain = scene.vn_clip_segments[backdrop.vn_filter_records()][0];
+                assert_eq!(backdrop.vn_filter_records().len(), 5);
+                assert!((gain[0] - 0.2126).abs() < 1e-4, "{gain:?}");
+
+                // The shadow lies between the layer of what precedes it and that of what follows.
+                let casting = holding(Hsla::green());
+                let outer = (scene.vn_layers.iter())
+                    .find(|layer| ![glass.group, casting.group].contains(&layer.group))
+                    .expect("the layer of the last function");
+                let shadows = scene.vn_batches(outer.group as usize).any(|batch| {
+                    matches!(
+                        batch,
+                        crate::VnBatch::Primitives(crate::PrimitiveBatch::Shadows(_))
+                    )
+                });
+                assert!(shadows);
+            })
+            .unwrap();
+    }
+
+    /// A faded box that casts a filter's shadow, and one a mask leaves only the ring of.
+    struct Casting;
+
+    impl Render for Casting {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let casting = |color| {
+                let mut element = div().size(px(40.)).bg(color);
+                element.style().vn_filter = Some(vec![crate::VnFilterFunction::DropShadow(
+                    crate::VnDropShadow {
+                        offset: point(px(4.), px(4.)),
+                        ..Default::default()
+                    },
+                )]);
+                element
+            };
+            let mut ring = casting(Hsla::green()).p(px(2.));
+            ring.style().vn_mask_ring = Some(true);
+            div().child(casting(Hsla::red()).opacity(0.5)).child(ring)
+        }
+    }
+
+    #[gpui::test]
+    fn a_filter_shadow_fades_with_its_box_and_is_not_cast_by_a_ring(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| Casting);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scene = &window.rendered_frame.scene;
+                assert_eq!(scene.vn_layers.len(), 1);
+                assert_eq!(scene.vn_layers[0].opacity, 0.5);
+                assert_eq!(scene.shadows.len(), 1);
+                assert_eq!(scene.shadows[0].color.a, 1.);
             })
             .unwrap();
     }

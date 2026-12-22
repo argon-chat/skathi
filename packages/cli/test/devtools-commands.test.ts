@@ -51,6 +51,14 @@ describe("MCP parity", () => {
     });
   });
 
+  test("a debug session is named for its front-end, unless the caller names one", () => {
+    const debug = tools.find((t) => t.name === "sk_debug")!;
+    expect(debug.build({ op: "stack" }).session).toBe("mcp");
+    expect(debug.build({ op: "stack", session: "mine" }).session).toBe("mine");
+    const ctl = splitArgs(["debug", "stack"]);
+    expect(buildRequest(ctl.positional, ctl.flags).session).toBe("ctl");
+  });
+
   test("`window` rides through on the MCP path too", () => {
     const windows = tools.find((t) => t.name === "sk_windows")!;
     expect(windows.build({})).toEqual({ cmd: "windows" });
@@ -60,6 +68,26 @@ describe("MCP parity", () => {
 });
 
 describe("CLI parity", () => {
+  test("a debug place is a URL or a module, a line and an optional column", () => {
+    const place = (...argv: string[]) => {
+      const { positional, flags } = splitArgs(["debug", ...argv]);
+      const { url, script, line, column } = buildRequest(positional, flags);
+      return { url, script, line, column };
+    };
+    const [script, column] = [undefined, undefined];
+    expect(place("break", "src/App.vue:12")).toEqual({ url: "src/App.vue", script, line: 12, column });
+    expect(place("break", "sk://app.prod.js:1:90210")).toEqual({
+      url: "sk://app.prod.js",
+      script,
+      line: 1,
+      column: 90210,
+    });
+    expect(place("step", "to", "20")).toEqual({ url: undefined, script, line: 20, column });
+    expect(place("source", "src/App.vue")).toEqual({ url: "src/App.vue", script, line: undefined, column });
+    expect(place("break", "--script", "7", "--line", "3")).toEqual({ url: undefined, script: 7, line: 3, column });
+    expect(() => place("break", "src/App.vue")).toThrow(UsageError);
+  });
+
   test("actual mouse argv preserves held and shift switches without consuming following flags", () => {
     const { positional, flags } = splitArgs([
       "--json",

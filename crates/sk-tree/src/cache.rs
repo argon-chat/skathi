@@ -214,7 +214,7 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
     };
     // A referenced definition can change outside this subtree, so its matrix must be resolved
     // afresh; descendants still reuse the matrix-aware cache.
-    if cs.extras.filter_url.is_some() {
+    if cs.extras.filter_url().is_some() {
         return true;
     }
     if crate::text_box::depends_on_metrics(&cs.extras, tag) {

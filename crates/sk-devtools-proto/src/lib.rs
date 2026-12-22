@@ -3,6 +3,7 @@
 pub mod allocations;
 pub mod components;
 pub mod console;
+pub mod debug;
 pub mod effects;
 pub mod har;
 pub mod heap;
@@ -21,6 +22,7 @@ use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
 use std::io::{self, Write};
 
 pub const PROTO: u32 = 2;
+/// Of every app. One that can be debugged also lists [`debug::FEATURE`].
 pub const FEATURES: &[&str] = &[
     "ids",
     "sub",
@@ -54,6 +56,13 @@ pub enum Reply<T> {
         /// The command exists but this app or build cannot serve it: an expected state, not a failure.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unavailable: bool,
+        /// The app is stopped at this pause of its debugger.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paused: Option<u64>,
+        /// The command itself led to the pause. It goes on after it, and a `debug` event of the type
+        /// `finished` has its result.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pending: bool,
     },
     Success {
         ok: bool,

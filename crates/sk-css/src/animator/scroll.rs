@@ -300,8 +300,13 @@ impl Animator {
     }
 
     /// Carries a run over a change of `animation-timeline`: progress stays, as far as the new
-    /// timeline lets it.
-    pub(super) fn attach_run(run: &mut AnimRun, frames: &Rc<Keyframes>, now: Instant) {
+    /// timeline lets it. `through` is what the old one had, in its own range.
+    pub(super) fn attach_run(
+        run: &mut AnimRun,
+        frames: &Rc<Keyframes>,
+        through: Option<f64>,
+        now: Instant,
+    ) {
         match (run.spec.scroll_driven(), run.scroll.take()) {
             (true, Some(mut scroll)) => {
                 if !scroll.is_for(frames) {
@@ -318,7 +323,7 @@ impl Animator {
                     .spec
                     .total()
                     .unwrap_or_else(|| run.spec.iteration_time());
-                let elapsed = total.mul_f64(scroll.through(&run.spec));
+                let elapsed = total.mul_f64(through.unwrap_or(0.0));
                 run.frames = frames.clone();
                 run.start = now.checked_sub(elapsed).unwrap_or(now);
                 run.pending = false;
@@ -562,6 +567,18 @@ mod tests {
         assert_eq!(p.opacity(), Some(0.75), "after the subject moved");
         p.scroll(Some(at(500.0)));
         assert_eq!(p.opacity(), None, "a scroll timeline has no `entry`");
+
+        let mut p = Page::new();
+        p.style(
+            "@keyframes a { from { opacity: 0 } to { opacity: 0.2 } exit 100% { opacity: 0.8 } }",
+            "animation: a linear; animation-timeline: view()",
+        );
+        p.scroll(Some(view(500.0, 600.0)));
+        assert_eq!(
+            p.opacity(),
+            Some(0.8),
+            "the later keyframe wins at one offset"
+        );
     }
 
     #[test]
@@ -569,9 +586,9 @@ mod tests {
         let mut p = Page::new();
         p.style(
             FADE,
-            "animation: fade 10s linear; animation-timeline: scroll()",
+            "animation: fade 10s linear; animation-timeline: scroll(); animation-range: 100px 600px",
         );
-        p.to(400.0);
+        p.to(300.0);
         p.style(FADE, "animation: fade 10s linear");
         assert_eq!(p.opacity(), Some(0.4));
         assert!(!p.animator.any_scroll_driven());

@@ -24,6 +24,8 @@ mod background;
 mod bytecode;
 #[cfg(not(feature = "prod"))]
 mod dev;
+#[cfg(not(feature = "prod"))]
+mod dev_watch;
 mod idle;
 // `sk_devtools` is emitted by build.rs: every dev build, plus a release that asked for devtools.
 #[cfg(sk_devtools)]

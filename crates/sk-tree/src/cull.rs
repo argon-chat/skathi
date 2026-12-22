@@ -67,8 +67,8 @@ thread_local! {
     /// The focused and pointer-capturing nodes and their ancestors.
     static PINNED: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
     static BLOCKED: RefCell<IdMap<(u64, bool)>> = RefCell::new(IdMap::default());
-    /// How far a scroll-driven transform puts a node from its layout, at the size it had.
-    static DISPLACED: RefCell<IdMap<((f32, f32), f32)>> = RefCell::new(IdMap::default());
+    /// How far a scroll-driven transform puts a node from its layout, at the size and the style it had.
+    static DISPLACED: RefCell<IdMap<Displaced>> = RefCell::new(IdMap::default());
     /// The same for a node and everything in it: how far outside its box it may paint.
     static REACH: RefCell<IdMap<f32>> = RefCell::new(IdMap::default());
 }
@@ -137,6 +137,12 @@ pub(crate) fn forget_displacement(id: u32) {
     DISPLACED.with(|m| m.borrow_mut().remove(&id));
 }
 
+struct Displaced {
+    size: (f32, f32),
+    base: Rc<gpui::StyleRefinement>,
+    distance: f32,
+}
+
 fn measure_reach(window: &Window, now: std::time::Instant, k: WinKey) {
     REACH.with(|m| m.borrow_mut().clear());
     let mut nodes = HashSet::new();
@@ -146,22 +152,35 @@ fn measure_reach(window: &Window, now: std::time::Instant, k: WinKey) {
         return;
     }
     crate::tree::read_tree(|t| {
-        for id in nodes {
-            let distance = displacement(t, id, window, now, k).unwrap_or(f32::INFINITY);
-            REACH.with(|m| {
-                let mut m = m.borrow_mut();
-                let mut cur = id;
-                while cur != 0 {
-                    let reach = m.entry(cur).or_insert(0.0);
-                    if *reach >= distance {
-                        break;
-                    }
-                    *reach = distance;
-                    cur = t.node(cur).map_or(0, |n| n.parent);
-                }
+        let distances: IdMap<f32> = nodes
+            .into_iter()
+            .map(|id| {
+                let distance = displacement(t, id, window, now, k);
+                (id, distance.unwrap_or(f32::INFINITY))
+            })
+            .collect();
+        REACH.with(|m| {
+            spread(&distances, &mut m.borrow_mut(), |id| {
+                t.node(id).map_or(0, |n| n.parent)
             });
-        }
+        });
     });
+}
+
+/// Each ancestor reaches as far as the displacements on the way down to a node add up to.
+fn spread(distances: &IdMap<f32>, reach: &mut IdMap<f32>, parent: impl Fn(u32) -> u32) {
+    for &id in distances.keys() {
+        let (mut cur, mut sum) = (id, 0.0);
+        while cur != 0 {
+            sum += distances.get(&cur).copied().unwrap_or(0.0);
+            let known = reach.entry(cur).or_insert(-1.0);
+            if *known >= sum {
+                break;
+            }
+            *known = sum;
+            cur = parent(cur);
+        }
+    }
 }
 
 fn displacement(
@@ -173,11 +192,15 @@ fn displacement(
 ) -> Option<f32> {
     use gpui::Refineable as _;
     let (x, y, w, h) = windows::peek(k, |w| w.prev_rect(id)).flatten()?;
-    let known = DISPLACED.with(|m| m.borrow().get(&id).copied());
-    if let Some((_, distance)) = known.filter(|(size, _)| *size == (w, h)) {
-        return Some(distance);
-    }
     let cs = t.node(id)?.computed.as_ref()?;
+    let known = DISPLACED.with(|m| {
+        let m = m.borrow();
+        let known = m.get(&id)?;
+        (known.size == (w, h) && Rc::ptr_eq(&known.base, &cs.base)).then_some(known.distance)
+    });
+    if known.is_some() {
+        return known;
+    }
     let overlay = crate::tree::animation_overlay(id, &cs.base, now)?;
     let mut style = gpui::Style::default();
     style.refine(&cs.base);
@@ -192,7 +215,17 @@ fn displacement(
         .into_iter()
         .map(f32::abs)
         .fold(0.0, f32::max);
-    DISPLACED.with(|m| m.borrow_mut().insert(id, ((w, h), distance)));
+    DISPLACED.with(|m| {
+        let base = cs.base.clone();
+        m.borrow_mut().insert(
+            id,
+            Displaced {
+                size: (w, h),
+                base,
+                distance,
+            },
+        )
+    });
     Some(distance)
 }
 
@@ -993,5 +1026,21 @@ impl Element for Placeholder {
         cx: &mut App,
     ) {
         self.inner.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn displacements_add_up_along_a_path_and_not_across_siblings() {
+        // 1 > 2 > 3 > 4, 1 > 5
+        let parent = |id| [0, 0, 1, 2, 3, 1][id as usize];
+        let distances = [(2, 10.0), (4, 5.0), (5, 12.0)].into_iter().collect();
+        let mut reach = IdMap::default();
+        spread(&distances, &mut reach, parent);
+        let got = [1, 2, 3, 4, 5].map(|id| reach[&id]);
+        assert_eq!(got, [15.0, 15.0, 5.0, 5.0, 12.0]);
     }
 }

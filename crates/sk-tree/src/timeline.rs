@@ -489,6 +489,9 @@ pub(crate) fn after_layout(last: bool) -> bool {
         sk_runtime::frames::wake();
     }
     if !last {
+        if !again {
+            CHASED.set(0);
+        }
         return again;
     }
     if !moved {

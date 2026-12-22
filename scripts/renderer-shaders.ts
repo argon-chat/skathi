@@ -133,7 +133,7 @@ function requiredEntries(check: boolean): void {
     for (const name of names) lines.push(`    "${name}",`);
     lines.push("];", "");
   }
-  lines.push("pub(super) const METAL_PAIRS: &[(&str, &str)] = &[");
+  lines.push("#[rustfmt::skip]", "pub(super) const METAL_PAIRS: &[(&str, &str)] = &[");
   for (const primitive of primitives) {
     for (const { vertex, fragment } of rendererStages(primitive, "metal")) {
       lines.push(`    ("${vertex}", "${fragment}"),`);

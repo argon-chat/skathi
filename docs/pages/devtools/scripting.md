@@ -54,6 +54,8 @@ bunx sk ctl eval "localStorage.getItem('note')"
 bunx sk ctl net                            # the requests, as in the Network tab
 ```
 
+When that is not enough, [`debug`](/devtools/debugger/) stops the app at a line and shows its variables there.
+
 ## What it can do
 
 | Area                    | Commands                                                                                    |
@@ -63,7 +65,7 @@ bunx sk ctl net                            # the requests, as in the Network tab
 | Components and issues   | `components`, `issues`                                                                      |
 | Input                   | `click`, `focus`, `type`, `ime`, `key`, `mouse`, `pen`, `touch`, `pinch`, `scroll`, `wheel` |
 | Drag and drop           | `drag-files`, `drag-document`                                                               |
-| JavaScript              | `eval`, `complete`, `logs`, `stack`, `sources`, `isolates`                                  |
+| JavaScript              | `eval`, [`debug`](/devtools/debugger/), `complete`, `logs`, `stack`, `sources`, `isolates`  |
 | Network                 | `net`, `net_detail`, `net_frames`, `net_conditions`, `net_har`, `net_cache`                 |
 | Storage                 | `storage`, `indexeddb`, `idb-edit`, `clear-data`                                            |
 | Performance and memory  | `perf`, `trace`, `mem`, `allocations`, `heap`                                               |
@@ -107,7 +109,7 @@ For a live feed, read `port` and `token` from the app's `devtools.json` in its s
 
 The reply echoes `id` and reports the protocol version and features. Lines with `"event":"logs"` or `"event":"perf"` arrive on the same connection. Keep the log batch's `next` cursor to resume with `since`. Sending another `sub` replaces the list of streams. Send an empty list to stop them all.
 
-Protocol 2 also supports `tree`, `windows`, `net`, `status`, `pick`, `components` and `issues`. The tree starts with a snapshot followed by changes. The `components` and `issues` events tell you when to request fresh data with the corresponding command. If you receive `"event":"resync"`, subscribe again to get a fresh snapshot.
+Protocol 2 also supports `tree`, `windows`, `net`, `status`, `pick`, `components` and `issues`. The tree starts with a snapshot followed by changes. The `components` and `issues` events tell you when to request fresh data with the corresponding command. An app that lists the feature `debug` also has a stream of that name, for [pauses and breakpoints](/devtools/debugger/#for-your-own-client). If you receive `"event":"resync"`, subscribe again to get a fresh snapshot.
 
 ## Running beside someone at work
 

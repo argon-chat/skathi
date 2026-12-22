@@ -215,6 +215,20 @@ fn stack(js: &Scope) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+/// Adds what a logpoint printed, an array of values, as `console.log` would.
+#[cfg(sk_debugger)]
+pub(super) fn logged(context: &Context, values: Value, stack: Option<String>) {
+    let js = Scope::new(context);
+    let length = js.c.array_length(values).unwrap_or(0);
+    let values: Vec<Value> = (0..length)
+        .filter_map(|i| Some(js.keep(js.c.get_index(values, i).ok()?)))
+        .collect();
+    let replacer = replacer(&js);
+    if let Some(line) = call(&js, "log", &values, replacer) {
+        record_line(Record { stack, ..line });
+    }
+}
+
 fn elapsed(started: Instant) -> String {
     let ms = started.elapsed().as_secs_f64() * 1000.;
     if ms >= 1000. {

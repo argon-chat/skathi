@@ -2628,6 +2628,8 @@ struct InstanceBindings {
     path_tile_starts: Vec<usize>,
     shadows: InstanceBinding,
     backdrop_blur_rects: InstanceBinding,
+    /// The colour stages of the blur rects, only in a frame where one has any.
+    backdrop_filters: Option<InstanceBinding>,
     effect_quads: InstanceBinding,
     effect_colors: Option<InstanceBinding>,
     underlines: InstanceBinding,
@@ -2667,6 +2669,10 @@ fn write_instances(
         path_tile_starts,
         shadows: writer.write(&scene.shadows)?,
         backdrop_blur_rects: writer.write(&scene.backdrop_blur_rects)?,
+        backdrop_filters: (scene.backdrop_blur_rects.iter())
+            .any(gpui::BackdropBlurRect::filters_color)
+            .then(|| writer.write(&scene.vn_clip_segments))
+            .transpose()?,
         effect_quads: writer.write(effect_quads)?,
         effect_colors: (!scene.effect_colors.is_empty())
             .then(|| writer.write(&scene.effect_colors))
@@ -2896,6 +2902,7 @@ enum BackdropInputIndex {
     Globals = 0,
     Instances = 1,
     ViewportSize = 2,
+    Segments = 3,
 }
 
 /// Texture slots of the same pipelines, the generated stages' `[[texture(0)]]`
@@ -3315,6 +3322,35 @@ mod tests {
         hdr_tests::check_signed(&sdr, &output)?;
         assert!(renderer.set_hdr_output(None));
         assert_eq!(renderer.render_scene_to_image(&scene, size)?, sdr);
+        Ok(())
+    }
+
+    #[test]
+    fn css_filters_show_what_their_functions_give_in_order() -> Result<()> {
+        use gpui::filter_test_scene::{HEIGHT, encoded_to_output, page};
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        let atlas = renderer.sprite_atlas().clone();
+        for hdr in [false, true] {
+            let page = page(&*atlas, hdr)?;
+            let size = size(
+                DevicePixels(page.width() as i32),
+                DevicePixels(HEIGHT as i32),
+            );
+            if !hdr {
+                page.check_sdr(&renderer.render_scene_to_image(&page.scene, size)?)?;
+                continue;
+            }
+            assert!(renderer.set_hdr_output(Some(HdrOutput {
+                sdr_white: 1.0,
+                content_headroom: 100.0,
+            })));
+            let texture = objc2::rc::autoreleasepool(|_| {
+                renderer.render_offscreen_texture(&page.scene, size)
+            })?;
+            let mut output = gpui::hdr_test_scene::halves_to_pixels(&read_texture_halves(&texture));
+            encoded_to_output(&mut output);
+            page.check_hdr(&output)?;
+        }
         Ok(())
     }
 

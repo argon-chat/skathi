@@ -765,6 +765,7 @@ pub fn host_info_json() -> String {
         (cfg!(feature = "no-wasm"), "no-wasm"),
         (cfg!(feature = "no-interpreter"), "no-interpreter"),
         (cfg!(feature = "no-devtools"), "no-devtools"),
+        (cfg!(sk_debugger), "debugger"),
     ]
     .into_iter()
     .chain(FEATURES.iter().map(|&(name, on)| (on, name)))

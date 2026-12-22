@@ -3,6 +3,7 @@
 //
 //   dist/vendor.js           IIFE: src/runtime.ts (src/dom.ts for an app without vue) + src/loader.ts.
 //   dist/modules/<enc>.js    registration for one ES module; <enc> is the id with "/" -> "__".
+//   dist/modules/<enc>.js.<hash>.map   the source map of one version of an app module, named in its body.
 //   dist/manifest.json       { rev, vendorRev, entry, appRoot, modules, deps }
 //   dist/changes.json        { rev, vendorRev, changed: [{ id, kind }], history: [{ id, kind, rev }] }
 //
@@ -66,7 +67,17 @@ import { FrameworkWarnings } from "./check/frameworks";
 import { diagnosticLine } from "./check/finding";
 import { SVELTE_SOURCE, compileSvelte } from "./svelte";
 import { packageMaps, packageSubpath } from "./package-maps";
-import { alignment, composeBundleMap, mapperOf, type Edit, type Mapper, type RawSourceMap } from "./sourcemap";
+import {
+  alignment,
+  applyEdits,
+  composeBundleMap,
+  decodeMappings,
+  encodeMappings,
+  mapperOf,
+  type Edit,
+  type Mapper,
+  type RawSourceMap,
+} from "./sourcemap";
 import {
   assetSettings,
   viteConfigFile,
@@ -490,6 +501,8 @@ async function viteCss(text: string, from: string, label: string): Promise<strin
 
 /** How the text of the module being built that Bun was given maps back to its file, for the files a plugin compiled. */
 const MODULE_MAPS = new Map<string, Mapper>();
+/** The files of `MODULE_MAPS` as they were read. */
+const MODULE_TEXTS = new Map<string, string>();
 
 /** `MODULE_MAPS` of a file whose compiled text was rewritten once more. */
 function rewritten(file: string, before: string, after: string) {
@@ -603,6 +616,7 @@ async function compileVue(
   }
   if (captureCss) capturedCss = cssChunks.length ? pruneVendorPrefixes(cssChunks.join("\n")) : null;
 
+  MODULE_TEXTS.set(resolve(absPath), source);
   MODULE_MAPS.set(resolve(absPath), (line, column) => {
     const part = maps.findLast((m) => m.line <= line);
     return part ? part.lookup(line - part.line, column) : null;
@@ -747,6 +761,7 @@ const DEV_SHAPES = {
   sourceLoaded: (file: string, source: string, transformed: string) => {
     if (source === transformed) return;
     const back = alignment(source, transformed);
+    MODULE_TEXTS.set(resolve(file), source);
     MODULE_MAPS.set(resolve(file), (line, column) => {
       const at = back(line, column);
       return at && { source: resolve(file), ...at };
@@ -775,7 +790,9 @@ const appModulePlugin = {
     });
     build.onLoad({ filter: SVELTE_SOURCE }, async (args: Bun.OnLoadArgs) => {
       const id = toId(args.path);
-      const out = await compileSvelte(APP_ROOT, args.path, await Bun.file(args.path).text(), {
+      const source = await Bun.file(args.path).text();
+      MODULE_TEXTS.set(resolve(args.path), source);
+      const out = await compileSvelte(APP_ROOT, args.path, source, {
         dev: true,
         ...(TW4 && { style: (text: string) => viteCss(text, args.path, id) }),
         native: NATIVE_SVELTE,
@@ -950,6 +967,14 @@ const workerInputsMoved = (abs: string) => moved(moduleWorkerInputs, abs);
 /** Lines the dev loader puts before a module's body (`prepare` in packages/runtime/src/loader.ts). */
 const LOADER_LINES = 3;
 
+/** `body` with its dynamic imports as the dev loader calls them (`prepare` there), for the columns after them. */
+function dynamicImports(id: string, body: string, refs: ReturnType<typeof moduleReferences>): Edit[] {
+  let local = "__skBinding";
+  while (body.includes(local)) local += "_";
+  const text = `((specifier) => ${local}.importFrom(${J(id)}, specifier))`;
+  return refs.filter((ref) => ref.dynamic).map(({ start, end }) => ({ start, end, text }));
+}
+
 /** The map of one module as the loader evaluates it; its sources are absolute paths, which the devtools open. */
 function moduleMap(id: string, map: RawSourceMap, code: string, steps: Edit[][], output: string): string {
   const composed = composeBundleMap({
@@ -962,15 +987,44 @@ function moduleMap(id: string, map: RawSourceMap, code: string, steps: Edit[][],
     sourcePath: (source) => (existsSync(resolve(source)) ? resolve(source) : null),
     modules: MODULE_MAPS,
     sourceName: (path) => path.split(sep).join("/"),
-    readSource: () => null,
+    readSource: (path) => MODULE_TEXTS.get(path) ?? null,
   });
+  // Bun maps the indentation of a line to the end of the token before it, which would place code of the compiler there.
+  const lines = output.split("\n");
+  const tokens = decodeMappings(composed.mappings).map((segments, line) =>
+    segments.filter(([column]) => /\S/.test(lines[line]?.[column] ?? "")),
+  );
   return J({
     version: 3,
     file: composed.file,
     sources: composed.sources,
+    sourcesContent: composed.sourcesContent,
     names: [],
-    mappings: ";".repeat(LOADER_LINES) + composed.mappings,
+    mappings: ";".repeat(LOADER_LINES) + encodeMappings(tokens),
   });
+}
+
+/** How many versions of a module keep their map: code of an old one can run, or be paused, for long. */
+const KEPT_MAPS = 50;
+const moduleMapFiles = new Map<string, string[]>();
+
+/** Names the map in the module, where the debugger finds the one of the version it stopped in. */
+function writeModuleMap(id: string, body: string, map: string): string {
+  const name = `${encId(id)}.${Bun.hash(body).toString(16)}.map`;
+  writeAtomic(join(MODULES_DIR, name), map);
+  const kept = [...(moduleMapFiles.get(id) ?? []).filter((file) => file !== name), name];
+  for (const old of kept.splice(0, kept.length - KEPT_MAPS)) rmSync(join(MODULES_DIR, old), { force: true });
+  moduleMapFiles.set(id, kept);
+  return `${body}\n//# sourceMappingURL=${name}`;
+}
+
+/** Removes the maps of earlier runs. */
+function pruneModuleMaps() {
+  const day = Date.now() - 24 * 60 * 60 * 1000;
+  for (const name of readdirSync(MODULES_DIR)) {
+    const path = join(MODULES_DIR, name);
+    if (name.endsWith(".map") && statSync(path).mtimeMs < day) rmSync(path, { force: true });
+  }
 }
 
 const noteScripts = (built: { key: string; path: string }[]) => {
@@ -981,6 +1035,7 @@ async function buildModule(absPath: string, ids: Set<string>) {
   const id = toId(absPath);
   capturedCss = null;
   MODULE_MAPS.clear();
+  MODULE_TEXTS.clear();
   const inlined: Inputs = (inlinedNow = new Map());
   const workerInputs: Inputs = (workerInputsNow = new Map());
   let result: Awaited<ReturnType<typeof Bun.build>>;
@@ -1012,7 +1067,7 @@ async function buildModule(absPath: string, ids: Set<string>) {
   const tagged: Edit[] = [];
   // Without Bun's debug ID, which moves with the source and would make an unchanged module look new.
   const code = (await result.outputs[0]!.text()).replace(/\n\/\/# debugId=\w+\s*$/, "");
-  const body = tagModuleNamespaces(code, tagged).code;
+  let body = tagModuleNamespaces(code, tagged).code;
   const refs = moduleReferences(body);
   const specs = refs.map((ref) => ref.spec).filter(Boolean);
   if (!APP_VUE && specs.includes("vue")) throw new Error(id + ": " + VUE_MISSING);
@@ -1032,15 +1087,16 @@ async function buildModule(absPath: string, ids: Set<string>) {
   moduleDeps.set(id, deps);
   moduleBare.set(id, bareOf(specs, cssSpecs));
 
+  const map = result.outputs.find((o) => o.kind === "sourcemap");
+  if (map) {
+    const raw = JSON.parse(await map.text()) as RawSourceMap;
+    const imports = dynamicImports(id, body, refs);
+    body = writeModuleMap(id, body, moduleMap(id, raw, code, [tagged, imports], applyEdits(body, imports)));
+  }
   const out: string[] = [`// Skathi module: ${id}`];
   if (capturedCss !== null) out.push(`__SK__.setCss(${J(id)}, ${J(capturedCss)});`);
   out.push(`__SK__.setDeps && __SK__.setDeps(${J(id)}, ${J(deps)});`);
   out.push(defineModule(id, body, refs));
-  const map = result.outputs.find((o) => o.kind === "sourcemap");
-  if (map) {
-    const raw = JSON.parse(await map.text()) as RawSourceMap;
-    writeAtomic(join(MODULES_DIR, encId(id) + ".map"), moduleMap(id, raw, code, [tagged], body));
-  }
   writeAtomic(join(MODULES_DIR, encId(id)), out.join("\n"));
 }
 
@@ -1511,8 +1567,8 @@ function classify(prev: Blocks | undefined, next: Blocks): Kind | null {
   if (prev.src === next.src) return null;
   if (prev.script !== next.script || prev.styleShape !== next.styleShape) return "reload";
   if (prev.template !== next.template) return "rerender";
-  if (prev.styleText !== next.styleText) return "css-only";
-  return null; // whitespace between blocks etc.
+  // Else whitespace between the blocks, which moves the lines of the source map.
+  return "css-only";
 }
 
 function scanSources(dir: string, out: string[] = []): string[] {
@@ -1638,7 +1694,7 @@ function writeChanges(changed: { id: string; kind: Kind }[]) {
     history.delete(key);
     history.set(key, { id, kind, rev: publishedRev });
   }
-  // Written LAST, and it is the file the host polls: once its mtime moves, every module script
+  // Written LAST, and it is the file the host watches: once it is replaced, every module script
   // and the manifest are already on disk. A host that missed a revision finds its changes in `history`.
   writeAtomic(
     join(DIST, "changes.json"),
@@ -1683,7 +1739,10 @@ async function fullBuild(reason: string) {
   const bytes = await buildVendor(); // also refreshes vendorRev
   const files = scanSources(APP_SRC_DIR);
   const ids = new Set(files.map(toId));
-  if (!started) await refreshViteFiles(files);
+  if (!started) {
+    pruneModuleMaps();
+    await refreshViteFiles(files);
+  }
   prevBlocks.clear();
   moduleDeps.clear();
   moduleBare.clear();
