@@ -177,8 +177,9 @@ float4 vn_mesh_fragment(MeshVarying input) : SV_Target {
         ? float3(value.xy / value.a, value.z)
         : value.xyz / value.a;
     float4 background = float4(css_rgb(paint, mesh.color_space, mesh.light), alpha);
-    // The noise amplifies the last bit of its seed, which interpolation does not settle.
-    background = gradient_dither(background, floor(position) + 0.5);
+    // The noise amplifies the last bit of its seed, so an interpolated position is no seed.
+    float2 seed = is_off_grid(quad.transformation) ? input.position.xy : floor(position) + 0.5;
+    background = gradient_dither(background, seed);
     background.a *= mesh_rim_coverage(mesh, input.cell, input.uv, uv_step);
 
     float4 color = quad_shape_color(quad, background, hsla_to_rgba(quad.border_color), position, local_step);
