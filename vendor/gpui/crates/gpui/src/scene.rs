@@ -1557,6 +1557,7 @@ impl Scene {
             monochrome_sprites: self.monochrome_sprites[ranges.monochrome_sprites.clone()].to_vec(),
             subpixel_sprites: self.subpixel_sprites[ranges.subpixel_sprites.clone()].to_vec(),
             polychrome_sprites: self.polychrome_sprites[ranges.polychrome_sprites.clone()].to_vec(),
+            native_views: self.native_views[ranges.native_views.clone()].to_vec(),
             surfaces: self.surfaces[ranges.surfaces.clone()].to_vec(),
             vn_layers: ranges
                 .vn_layers

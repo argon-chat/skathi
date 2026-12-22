@@ -2297,6 +2297,8 @@ pub struct Window {
     /// Whether a queued next-frame callback asked for a frame (passive ones do
     /// not; see [`Window::on_next_frame_passive`]).
     pub(crate) next_frame_wanted: Rc<Cell<bool>>,
+    /// vue-native fork: the present overlay is to be painted again over the frame on screen.
+    vn_overlay_stale: Rc<Cell<bool>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
@@ -2849,6 +2851,7 @@ impl Window {
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let next_frame_wanted: Rc<Cell<bool>> = Default::default();
+        let vn_overlay_stale: Rc<Cell<bool>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
 
         platform_window
@@ -3028,6 +3031,7 @@ impl Window {
             let scene_animation_interval = scene_animation_interval.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let next_frame_wanted = next_frame_wanted.clone();
+            let vn_overlay_stale = vn_overlay_stale.clone();
             let input_rate_tracker = input_rate_tracker.clone();
             let mut deferred_force_render = false;
             let mut frame_pacer = FramePacer::default();
@@ -3070,6 +3074,7 @@ impl Window {
                     deferred_force_render |= request_frame_options.force_render;
                     if invalidator.is_dirty()
                         || next_frame_wanted.get()
+                        || vn_overlay_stale.get()
                         || scene_animation_interval.get().is_some()
                     {
                         invalidator.wake_platform();
@@ -3125,6 +3130,11 @@ impl Window {
                 let wants_frame =
                     wants_frame_besides_animation || scene_animation_interval.get().is_some();
                 let has_frame_demand = wants_frame || has_next_frame_callbacks;
+                // vue-native fork: no frame of the window, so passive callbacks keep waiting for one.
+                if vn_overlay_stale.get() && !wants_frame {
+                    present_overlay::present_alone(handle, &mut cx);
+                    return;
+                }
 
                 let should_throttle = !request_frame_options.require_presentation;
                 let inactive_without_high_rate_input =
@@ -3265,6 +3275,8 @@ impl Window {
                             format!("presenting frame for window {:?}", handle.window_id())
                         })
                         .log_err();
+                } else if vn_overlay_stale.get() {
+                    present_overlay::present_alone(handle, &mut cx);
                 }
                 if window_unavailable(&cx, handle.window_id()) {
                     return;
@@ -3730,6 +3742,7 @@ impl Window {
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
             next_frame_wanted,
+            vn_overlay_stale,
             next_hitbox_id: HitboxId(0),
             native_views: Vec::new(),
             next_native_view_id: 0,
@@ -5517,9 +5530,10 @@ impl Window {
     }
 
     fn vn_update_scale_factor(&mut self) {
-        let scale_factor = self
-            .vn_scale_override
-            .unwrap_or_else(|| self.platform_window.scale_factor());
+        let scale_factor = match self.vn_scale_override {
+            Some(asked) => crate::vn_render_scale(asked, self.platform_window.content_size()),
+            None => self.platform_window.scale_factor(),
+        };
         if self.scale_factor != scale_factor {
             self.scale_factor = scale_factor;
             if let Some(layout_engine) = self.layout_engine.as_mut() {
@@ -5529,8 +5543,9 @@ impl Window {
     }
 
     /// vue-native fork: renders the window at `scale` device pixels per logical pixel, shown at the
-    /// window's own size; `None` follows the display. False, and nothing changes, where the platform
-    /// cannot. Input and window geometry keep [`Self::vn_display_scale_factor`].
+    /// window's own size; `None` follows the display. While the window is too large for `scale` it is
+    /// drawn at a lower one. False, and nothing changes, where the platform cannot. Input and window
+    /// geometry keep [`Self::vn_display_scale_factor`].
     pub fn vn_set_scale_override(&mut self, scale: Option<f32>) -> bool {
         if self.vn_scale_override == scale {
             return true;

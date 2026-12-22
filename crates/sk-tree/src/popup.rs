@@ -1051,12 +1051,15 @@ fn apply(
                 Ok(h) => h.into(),
                 Err(e) => return give_up(&format!("opening its window failed: {e}"), owner, cx),
             };
-            if wanted(slot) != Some(anchor) || owner_handle.update(cx, |_, _, _| ()).is_err() {
+            let owner_scale = owner_handle.update(cx, |_, owner, _| owner.vn_scale_override());
+            let (true, Ok(render_scale)) = (wanted(slot) == Some(anchor), owner_scale) else {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
                 return;
-            }
+            };
             let attached = handle
                 .update(cx, |_, window, _| {
+                    // The owner's may have changed while this window opened.
+                    window.vn_set_scale_override(render_scale);
                     let native = plat::attach(window, &place, matches!(slot, Slot::Menu(_)))?;
                     if let Body::Menu(menu, _) = &content.borrow().body {
                         plat::style(window, menu.style);

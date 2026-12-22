@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::OVERLAYS;
 use sk_devtools_client::{Failure, Network};
 
 pub const FRAME_PAGE: u64 = 240;
@@ -61,7 +62,11 @@ pub struct Confirm {
 /// The `clear-data` arguments with their names and what they hold.
 pub const SITE_DATA: [(&str, &str, &str); 4] = [
     ("storage", "Local and session storage", ""),
-    ("indexeddb", "IndexedDB", "Every database"),
+    (
+        "indexeddb",
+        "IndexedDB",
+        "Every database. One the app has open is emptied and stays.",
+    ),
     (
         "caches",
         "Caches",
@@ -73,7 +78,14 @@ pub const SITE_DATA: [(&str, &str, &str); 4] = [
         "Answers given to the app's prompts",
     ),
 ];
+
+fn sets_overlays(req: &Value) -> bool {
+    OVERLAYS.iter().any(|(name, ..)| req[*name].is_boolean())
+}
+
 pub struct Tools {
+    /// The last request that switched overlays: replies to earlier ones are out of date.
+    pub overlays: Value,
     pub net: Network,
     pub detail: Option<u64>,
     pub tab: usize,
@@ -97,6 +109,7 @@ pub struct Tools {
 impl Default for Tools {
     fn default() -> Self {
         Self {
+            overlays: Value::Null,
             net: Network::default(),
             detail: None,
             tab: 0,
@@ -306,6 +319,17 @@ impl Inspector {
                     self.tools.after = Value::Null;
                 }
             }
+            ("rendering", _) if sets_overlays(&req) => {
+                // A second toggle or a switch of the window may come before the reply.
+                if let Some(Value::Object(shown)) = self.tools.data.get_mut("rendering") {
+                    for (name, ..) in OVERLAYS {
+                        if req[name].is_boolean() {
+                            shown.insert(name.into(), req[name].clone());
+                        }
+                    }
+                }
+                self.tools.overlays = req.clone();
+            }
             _ => {}
         }
         self.client.request(req)
@@ -328,6 +352,10 @@ impl Inspector {
         {
             return true;
         }
+        let overlays = cmd == "rendering" && sets_overlays(req);
+        if overlays && *req != self.tools.overlays {
+            return true;
+        }
         let mut data = match result {
             Err(e) if e.unavailable => {
                 let key = if cmd == "storage" {
@@ -346,6 +374,10 @@ impl Inspector {
                 }
                 if cmd == "issues" {
                     self.issues.waiting = false;
+                }
+                if overlays {
+                    self.client
+                        .request(json!({"cmd":"rendering","window":req["window"]}));
                 }
                 self.errors[panel] = Some(sentence(&e.message));
                 return true;

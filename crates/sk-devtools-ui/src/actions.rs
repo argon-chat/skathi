@@ -715,6 +715,8 @@ impl Inspector {
                 cx.notify();
                 return true;
             }
+            // The focused checkbox or button takes it.
+            "enter" if self.menu == Some(Menu::Confirm) => return false,
             "up" | "down" if self.menu.is_some() => {
                 let n = self.choices(cx).len().max(1);
                 self.cursor = (self.cursor + if key == "up" { n - 1 } else { 1 }) % n;

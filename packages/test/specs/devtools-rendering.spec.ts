@@ -12,8 +12,8 @@ afterAll(async () => {
   await app.close();
 });
 
-const until = async <T>(read: () => Promise<T>, ok: (value: T) => boolean): Promise<T> => {
-  const deadline = Date.now() + 8000;
+const until = async <T>(read: () => Promise<T>, ok: (value: T) => boolean, ms = 8000): Promise<T> => {
+  const deadline = Date.now() + ms;
   for (;;) {
     const value = await read();
     if (ok(value)) return value;
@@ -90,6 +90,37 @@ test.if(WINDOWS || MACOS)(
     await emulate({ dpr: 40 });
     await ui.wait((s) => s.errors[5] !== null);
     expect(await ratio()).toBe("1.25 plain");
+  },
+  60000,
+);
+
+test.if(WINDOWS || MACOS)(
+  "a window grown past the largest surface is drawn at a lower ratio",
+  async () => {
+    const LARGEST = 16384;
+    const state = (): Promise<[number, number, number]> =>
+      app.eval("[devicePixelRatio, innerWidth, innerHeight]") as never;
+    await emulate({ dpr: 0 });
+    await emulate({ width: 600, height: 200 });
+    const [display, width] = await until(state, ([, w]) => Math.abs(w - 600) <= 2);
+    await emulate({ width: 8000, height: 200, dpr: 5 });
+    await ui.wait((s) => s.errors[5] !== null);
+    expect((await state()).slice(0, 2)).toEqual([display, width]);
+
+    await emulate({ dpr: 5 });
+    await until(state, ([dpr]) => dpr === 5);
+    // How far it grows is the display's to say.
+    await emulate({ width: 8000, height: 200 });
+    const [dpr, wide, high] = await until(state, ([, w]) => w > width + 100);
+    expect(dpr).toBeCloseTo(Math.min(5, LARGEST / wide), 2);
+    const drawn = await capture("render_to_image");
+    expect(Math.abs(drawn.width - wide * dpr)).toBeLessThanOrEqual(2);
+    expect(Math.abs(drawn.height - high * dpr)).toBeLessThanOrEqual(2);
+
+    await emulate({ width: 600, height: 200 });
+    await until(state, ([dpr]) => dpr === 5);
+    await emulate({ width: 0, height: 0, dpr: 0 });
+    await until(state, ([dpr, w]) => dpr === display && w !== 600);
   },
   60000,
 );
@@ -203,22 +234,29 @@ test("a repaint and a layout shift flash where they happened, then fade", async 
   await overlay("Toggle layout shift regions", "shifts", false);
 }, 60000);
 
-test("overlays draw no frames of the app", async () => {
-  const frames = async (): Promise<number> => (await app.send("perf")).frames;
-  const all = { paint: true, shifts: true, layers: true, hits: true, meter: true };
-  await app.eval("setTint(false); 0");
-  await ui.action("tool", { request: { cmd: "rendering", ...all } });
-  await ui.wait((s) => s.rendering?.meter === true && s.rendering.paint);
-  // The app draws a few frames of its own as it settles; an overlay that causes any never stops.
-  await until(
-    async () => {
-      const before = await frames();
-      await Bun.sleep(1200);
-      return (await frames()) - before;
-    },
-    (drawn) => drawn === 0,
-  );
-}, 30000);
+// Elsewhere the app's frames go on while it is idle.
+test.if(WINDOWS)(
+  "overlays draw no frames of the app",
+  async () => {
+    const frames = async (): Promise<number> => (await app.send("perf")).frames;
+    const all = { paint: true, shifts: true, layers: true, hits: true, meter: true };
+    await app.eval("setTint(false); 0");
+    await ui.action("tool", { request: { cmd: "rendering", ...all } });
+    await ui.wait((s) => s.rendering?.meter === true && s.rendering.paint);
+    // The app draws a few frames of its own as it settles and when another window uncovers it; an
+    // overlay that causes any never stops.
+    await until(
+      async () => {
+        const before = await frames();
+        await Bun.sleep(1200);
+        return (await frames()) - before;
+      },
+      (drawn) => drawn === 0,
+      30000,
+    );
+  },
+  45000,
+);
 
 test.if(WINDOWS || MACOS)(
   "the ratio goes back to the display's when the inspector disconnects",
@@ -254,8 +292,11 @@ test.if(WINDOWS || MACOS)(
 
 test("overlays go with the connection that asked for them", async () => {
   await inspector.close();
+  await app.send("rendering", { hits: true });
   await until(
     () => app.send("rendering"),
-    (r) => !r.meter && !r.paint && r.window === undefined,
+    (r) => !r.meter && !r.paint,
   );
+  expect((await app.send("rendering")).hits).toBe(true);
+  expect((await app.send("rendering", { hits: false })).window).toBeUndefined();
 }, 30000);

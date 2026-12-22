@@ -39,12 +39,24 @@ pub(super) struct PresentOverlay {
     frame: u64,
 }
 
+/// Presents the last frame again under a newly painted overlay.
+pub(super) fn present_alone(window: AnyWindowHandle, cx: &mut crate::AsyncApp) {
+    window
+        .update(cx, |_, window, _| {
+            window.vn_paint_present_overlay(true);
+            window.vn_submit();
+        })
+        .with_context(|| format!("presenting the overlay of window {:?}", window.window_id()))
+        .log_err();
+}
+
 impl Window {
     /// vue-native fork: covers every frame presented from now on, until `None`.
     pub fn vn_set_present_overlay(&mut self, overlay: Option<VnPresentOverlay>) {
         if overlay.is_none() && self.vn_present_overlay.is_none() {
             return;
         }
+        self.vn_overlay_stale.set(false);
         self.rendered_frame.scene.vn_set_overlay(Vec::new());
         self.vn_present_overlay = overlay.map(|overlay| {
             Box::new(PresentOverlay {
@@ -57,24 +69,28 @@ impl Window {
         self.request_present();
     }
 
-    /// vue-native fork: presents the last frame again under a newly painted overlay. No frame is
-    /// requested: nothing is drawn and no next-frame callback runs.
+    /// vue-native fork: has the platform's next frame paint the overlay again. If nothing else asked
+    /// for that frame, it presents the last one again: nothing is drawn and no passive next-frame
+    /// callback runs.
     pub fn vn_refresh_present_overlay(&mut self) {
-        if self.vn_present_overlay.is_some() && !self.needs_present.get() {
-            self.vn_paint_present_overlay(true);
-            self.vn_submit();
+        if self.vn_present_overlay.is_some() {
+            self.vn_overlay_stale.set(true);
+            self.invalidator.wake_platform();
         }
     }
 
     pub(super) fn vn_paint_present_overlay(&mut self, overlay_only: bool) {
+        self.vn_overlay_stale.set(false);
         let Some(mut state) = self.vn_present_overlay.take() else {
             return;
         };
         let scene = &mut self.rendered_frame.scene;
         scene.vn_set_overlay(Vec::new());
-        state.frame += 1;
         let mut changed = Vec::new();
-        if state.overlay.track_changes {
+        // The frame of an `overlay_only` present is the last one: comparing it would find only the
+        // surfaces, which every frame redraws.
+        if state.overlay.track_changes && !overlay_only {
+            state.frame += 1;
             let mut ink = Vec::with_capacity(state.last.as_ref().map_or(0, Vec::len));
             vn_ink(
                 scene,
@@ -89,7 +105,9 @@ impl Window {
             }
             state.last = Some(ink);
         }
-        state.written.clear();
+        if !overlay_only {
+            state.written.clear();
+        }
         let quads = (state.overlay.paint)(&VnPresent {
             scene,
             hitboxes: &self.rendered_frame.vn_tagged_hitboxes,

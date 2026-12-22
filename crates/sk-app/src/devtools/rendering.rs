@@ -1,6 +1,6 @@
 //! Settings → Rendering: what a frame repainted, shifted, composited and can be clicked, and how long
-//! it took, drawn over the inspected window for the connection that asked. The quads join the frame as
-//! it is presented, so they are in no layout, recording or hit test of the app.
+//! it took, drawn over the inspected window, each for the connection that asked for it last. The quads
+//! join the frame as it is presented, so they are in no layout, recording or hit test of the app.
 
 use gpui::{point, px, rgba, size, Bounds, Hsla, Quad, ScaledPixels, VnPresent, Window};
 use sk_devtools_proto::reply::Rendering;
@@ -22,9 +22,9 @@ const POINTER: u32 = 0x4c8dffff;
 
 const FLASH: Duration = Duration::from_millis(400);
 const SECOND: Duration = Duration::from_secs(1);
-/// The characters across the meter, and the frames it draws a bar for.
+/// The characters across the meter.
 const COLUMNS: f32 = 16.;
-const BARS: usize = 48;
+const BARS: usize = crate::perf::METERED;
 
 type Rect = Bounds<ScaledPixels>;
 
@@ -40,6 +40,16 @@ struct Toggles {
 impl Toggles {
     fn any(self) -> bool {
         self != Self::default()
+    }
+
+    fn slots(&mut self) -> [&mut bool; 5] {
+        [
+            &mut self.paint,
+            &mut self.shifts,
+            &mut self.layers,
+            &mut self.hits,
+            &mut self.meter,
+        ]
     }
 }
 
@@ -65,7 +75,8 @@ struct Painter {
 
 #[derive(Default)]
 struct State {
-    owner: Option<Weak<()>>,
+    /// The connection behind each of [`Toggles::slots`] that is on.
+    owners: [Option<Weak<()>>; 5],
     window: Option<u64>,
     painter: Rc<RefCell<Painter>>,
 }
@@ -84,43 +95,46 @@ pub(super) fn command(
         return Ok(snapshot());
     }
     let mut on = STATE.with_borrow(|s| s.painter.borrow().on);
-    let asked = [
-        (&mut on.paint, args.paint),
-        (&mut on.shifts, args.shifts),
-        (&mut on.layers, args.layers),
-        (&mut on.hits, args.hits),
-        (&mut on.meter, args.meter),
-    ]
-    .into_iter()
-    .filter_map(|(slot, value)| value.map(|value| *slot = value))
-    .count();
-    if asked == 0 {
+    let asked = [args.paint, args.shifts, args.layers, args.hits, args.meter];
+    if asked.iter().all(Option::is_none) {
         return Ok(snapshot());
     }
     let id = host
         .target(|window, _| window.window_handle().window_id().as_u64())
         .ok_or("the target window is unavailable")?;
-    let (before, painter) = STATE.with_borrow_mut(|s| {
-        if s.owner.as_ref().is_none_or(|o| o.strong_count() == 0) {
-            s.owner = Some(connection.clone());
+    STATE.with_borrow_mut(|s| {
+        for ((slot, owner), value) in on.slots().into_iter().zip(&mut s.owners).zip(asked) {
+            if let Some(value) = value {
+                *slot = value;
+                *owner = value.then(|| connection.clone());
+            }
         }
-        (s.window.take(), s.painter.clone())
+    });
+    show(host, id, on);
+    Ok(snapshot())
+}
+
+/// Puts `on` over window `id` and nothing over any other.
+fn show(host: &mut super::Host<'_>, id: u64, on: Toggles) {
+    let (before, painter) = STATE.with_borrow_mut(|s| {
+        let before = s.window.take();
+        // A new one, as a task may still hold the old for its next wake-up.
+        if before != Some(id) {
+            s.painter = Rc::default();
+        }
+        (before, s.painter.clone())
     });
     if let Some(other) = before.filter(|other| *other != id) {
         host.window(other, |window, _| window.vn_set_present_overlay(None));
     }
-    if before != Some(id) {
-        *painter.borrow_mut() = Painter::default();
-    }
+    crate::perf::meter(on.meter.then_some(id));
+    painter.borrow_mut().set(on);
     if on.any() {
         STATE.with_borrow_mut(|s| s.window = Some(id));
-        painter.borrow_mut().set(on);
         host.window(id, |window, cx| attach(window, cx, painter));
     } else {
-        painter.borrow_mut().set(on);
         host.window(id, |window, _| window.vn_set_present_overlay(None));
     }
-    Ok(snapshot())
 }
 
 fn snapshot() -> Rendering {
@@ -137,23 +151,35 @@ fn snapshot() -> Rendering {
             meter: on.meter,
             fps,
             frame_ms: fps
-                .and_then(|_| crate::perf::drawn_work(1).pop())
+                .and_then(|_| crate::perf::metered_work().pop())
                 .map(f64::from),
         }
     })
 }
 
-/// Undoes what the inspector holds once its connection is gone.
+/// Undoes what a connection held once it is gone.
 pub(super) fn sweep(host: &mut super::Host<'_>) {
-    let gone = STATE.with_borrow(|s| s.owner.as_ref().is_some_and(|o| o.strong_count() == 0));
-    if gone {
-        reset(host);
+    let left = STATE.with_borrow_mut(|s| {
+        let gone = |owner: &Option<Weak<()>>| owner.as_ref().is_some_and(|o| o.strong_count() == 0);
+        if !s.owners.iter().any(gone) {
+            return None;
+        }
+        let mut on = s.painter.borrow().on;
+        for (slot, owner) in on.slots().into_iter().zip(&mut s.owners) {
+            if gone(owner) {
+                (*slot, *owner) = (false, None);
+            }
+        }
+        Some((s.window?, on))
+    });
+    if let Some((id, on)) = left {
+        show(host, id, on);
     }
 }
 
 fn reset(host: &mut super::Host<'_>) {
     let state = STATE.take();
-    *state.painter.borrow_mut() = Painter::default();
+    crate::perf::meter(None);
     if let Some(id) = state.window {
         host.window(id, |window, _| window.vn_set_present_overlay(None));
     }
@@ -296,11 +322,11 @@ impl Painter {
                 self.frames.push_back(now);
             }
             let fps = self.fps(now);
-            meter(fps, &crate::perf::drawn_work(BARS), whole, scale, &mut out);
+            meter(fps, &crate::perf::metered_work(), whole, scale, &mut out);
         }
 
         self.wake = [
-            self.flashes.iter().map(|f| f.at + FLASH).max(),
+            self.flashes.iter().map(|f| f.at + FLASH).min(),
             self.frames.back().map(|at| *at + SECOND),
         ]
         .into_iter()

@@ -279,16 +279,18 @@ impl WindowsWindowState {
         )
     }
 
-    /// Sizes the renderer for a client area, at the scale `Window::vn_set_scale_override` asked for.
+    /// Sizes the renderer for the client area `logical_size` holds, at the scale
+    /// `Window::vn_set_scale_override` asked for.
     pub(crate) fn resize_renderer(&self, client: Size<DevicePixels>) -> Result<()> {
         let mut renderer = self.renderer.borrow_mut();
         let Some(scale) = self.render_scale.get() else {
             renderer.set_shown_size(None)?;
             return renderer.resize(client);
         };
-        let ratio = scale / self.scale_factor.get();
+        let ratio = vn_render_scale(scale, self.logical_size.get()) / self.scale_factor.get();
         let rendered = client.map(|side| {
-            DevicePixels(((side.0 as f32 * ratio).round() as i32).clamp(1, MAX_SURFACE_SIDE))
+            let side = (side.0 as f32 * ratio).round();
+            DevicePixels(side.clamp(1., VN_MAX_SURFACE_SIDE) as i32)
         });
         renderer.set_shown_size(Some(client))?;
         renderer.resize(rendered)
@@ -1738,7 +1740,12 @@ impl PlatformWindow for WindowsWindow {
         if let Err(error) = state.resize_renderer(client) {
             log::error!("cannot render at a scale of {scale:?}: {error:#}");
             state.render_scale.set(previous);
-            state.resize_renderer(client).log_err();
+            if let Err(error) = state.resize_renderer(client) {
+                log::error!("Failed to resize renderer, invalidating devices: {error:#}");
+                state
+                    .invalidate_devices
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
             return false;
         }
         true
@@ -2578,9 +2585,6 @@ fn dwm_set_window_composition_attribute(hwnd: HWND, windows_build_number: u32, b
 }
 
 const WINDOWS_11: u32 = 22000;
-
-/// D3D's largest texture side.
-const MAX_SURFACE_SIDE: i32 = 16384;
 
 /// Whether DWM draws the window's frame dark. An embedder may have set it apart from the system's theme.
 fn dwm_dark_mode(hwnd: HWND) -> bool {

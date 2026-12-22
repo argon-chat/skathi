@@ -18,7 +18,7 @@ use gpui::{
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
     RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowParams,
-    WindowVisibility, point, px, size,
+    WindowVisibility, point, px, size, vn_render_scale,
 };
 use image::RgbaImage;
 
@@ -1331,9 +1331,13 @@ impl MacWindowState {
         get_scale_factor(self.native_window)
     }
 
-    /// Drawable pixels per point; the layer stretches a drawable of another scale over the view.
-    fn render_scale(&self) -> f32 {
-        self.render_scale.unwrap_or_else(|| self.scale_factor())
+    /// Drawable pixels per point at a content size; the layer stretches a drawable of another scale
+    /// over the view.
+    fn render_scale(&self, content: Size<Pixels>) -> f32 {
+        match self.render_scale {
+            Some(asked) => vn_render_scale(asked, content),
+            None => self.scale_factor(),
+        }
     }
 
     fn window_bounds(&self) -> WindowBounds {
@@ -3730,7 +3734,8 @@ impl PlatformWindow for MacWindow {
     fn vn_set_render_scale(&self, scale: Option<f32>) -> bool {
         let mut lock = self.0.lock();
         lock.render_scale = scale;
-        let drawable_size = lock.content_size().to_device_pixels(lock.render_scale());
+        let size = lock.content_size();
+        let drawable_size = size.to_device_pixels(lock.render_scale(size));
         lock.renderer.update_drawable_size(drawable_size);
         true
     }
@@ -4984,7 +4989,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
     let mut lock = window_state.as_ref().lock();
     let scale_factor = lock.scale_factor();
     let size = lock.content_size();
-    let drawable_size = size.to_device_pixels(lock.render_scale());
+    let drawable_size = size.to_device_pixels(lock.render_scale(size));
     let layer = lock.renderer.layer_ptr().cast::<AnyObject>();
     if !layer.is_null() {
         unsafe {
@@ -5236,7 +5241,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
         let _: () = msg_send![super(this, class!(NSView)), setFrameSize: size];
     }
 
-    let drawable_size = new_size.to_device_pixels(lock.render_scale());
+    let drawable_size = new_size.to_device_pixels(lock.render_scale(new_size));
     lock.renderer.update_drawable_size(drawable_size);
 
     if let Some(mut callback) = lock.resize_callback.take() {
