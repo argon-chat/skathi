@@ -2,7 +2,7 @@
   "version": 1,
   "files": {
     "specs/a11y.spec.ts": 100,
-    "specs/anchor.spec.ts": 8500,
+    "specs/anchor.spec.ts": 13000,
     "specs/aot.spec.ts": 100,
     "specs/app-root.spec.ts": 1518,
     "specs/audio-channels.spec.ts": 2598,

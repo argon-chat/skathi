@@ -935,7 +935,6 @@ const layout = section("Layout", [
     aliases: ["anchor positioning", "inset-area"],
   }),
   nativeProp("position-try-fallbacks", "Lists other positions for a positioned element that does not fit in its own.", {
-    since: "Unreleased",
     values: [
       v("flip-block, flip-inline, flip-start", OK, "Mirrors the box over its anchor, or over the diagonal."),
       v("flip-x, flip-y", OK, "The same as `flip-inline` and `flip-block`."),
@@ -951,18 +950,15 @@ const layout = section("Layout", [
     aliases: ["anchor positioning", "flip-block", "flip-inline", "flip-start"],
   }),
   nativeProp("position-try-order", "Sorts the positions a positioned element tries by the room they have.", {
-    since: "Unreleased",
     notes: ["The element's own position is sorted with the others."],
     related: ["position-try-fallbacks", "position-try"],
     aliases: ["anchor positioning"],
   }),
   nativeSh("position-try", "Sets `position-try-order` and `position-try-fallbacks` in one declaration.", {
-    since: "Unreleased",
     related: ["position-try-order", "position-try-fallbacks", "at-position-try"],
     aliases: ["anchor positioning"],
   }),
   nativeProp("position-visibility", "Hides a positioned element whose anchor cannot be seen, or that does not fit.", {
-    since: "Unreleased",
     values: [
       v("anchors-visible", OK, "The default: hidden while its default anchor is scrolled or clipped out of view."),
       v("anchors-valid", OK, "Hidden while it has no default anchor."),
@@ -3138,7 +3134,6 @@ const atRules = section("At-rules", [
     related: ["haptic", "haptic-intensity", "haptic-sharpness"],
   }),
   at("@position-try", OK, "Describes another position for an anchored element, for `position-try-fallbacks`.", {
-    since: "Unreleased",
     notes: [
       "Sets insets, margins, sizes, `align-self`, `justify-self`, `position-anchor` and `position-area`. Other properties and `!important` are dropped, with an advisory.",
       "`var()` reads the variables of the element that uses the rule.",
