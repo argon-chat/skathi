@@ -43,6 +43,20 @@ fn event_names(mask: tree::Listeners) -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether a window shows the subtree this node is in.
+pub fn is_attached(id: u32) -> bool {
+    tree::read_tree(|t| {
+        let mut at = id;
+        while at != 0 {
+            if at == t.root || crate::windows::window_of_root(at).is_some() {
+                return true;
+            }
+            at = t.node(at).map_or(0, |n| n.parent)
+        }
+        false
+    })
+}
+
 pub fn root_id() -> u32 {
     tree::read_tree(|t| t.root)
 }

@@ -1,8 +1,11 @@
 use super::*;
-use crate::timeline::{category_color, category_label, ms, nice, paint_text, Hit, BUDGET_MS};
+use crate::timeline::{
+    category_color, category_label, ms, nice, paint_text, Hit, SpanRow, BUDGET_MS,
+};
 use gpui::PathBuilder;
 use sk_devtools_client::series;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub const LIVE: usize = 120;
 const TABS: &[&str] = &["Summary", "Bottom-up", "Call tree"];
@@ -15,7 +18,7 @@ pub enum PerfOp {
     Fit,
     Tab(usize),
     Sort(usize),
-    Open(String),
+    Open(u64),
     ClearRange,
 }
 
@@ -27,14 +30,53 @@ struct Metric {
     floor: f64,
 }
 
-#[derive(Clone)]
-struct Node {
-    name: String,
-    category: String,
+/// The calls of one name under one parent row.
+struct Node<'a> {
+    name: &'a str,
+    category: &'a str,
+    /// Stays the same when the tree is built again from other spans.
+    key: u64,
     total: f64,
     self_ms: f64,
     count: usize,
-    children: Vec<String>,
+    children: Vec<usize>,
+}
+
+/// The rows of the call tree and which of them are at its top.
+fn call_nodes<'a>(spans: impl Iterator<Item = &'a SpanRow>) -> (Vec<Node<'a>>, Vec<usize>) {
+    let mut spans: Vec<_> = spans.collect();
+    spans.sort_by_key(|s| s.depth);
+    let mut nodes: Vec<Node> = vec![];
+    let mut roots = vec![];
+    let mut found: HashMap<(Option<usize>, &str), usize> = HashMap::new();
+    let mut of_span: HashMap<u64, usize> = HashMap::with_capacity(spans.len());
+    for s in spans {
+        let parent = s.parent.and_then(|p| of_span.get(&p)).copied();
+        let at = *found.entry((parent, &s.name)).or_insert_with(|| {
+            let mut key = DefaultHasher::new();
+            (parent.map(|p| nodes[p].key), &s.name).hash(&mut key);
+            nodes.push(Node {
+                name: &s.name,
+                category: &s.category,
+                key: key.finish(),
+                total: 0.,
+                self_ms: 0.,
+                count: 0,
+                children: vec![],
+            });
+            let at = nodes.len() - 1;
+            match parent {
+                Some(p) => nodes[p].children.push(at),
+                None => roots.push(at),
+            }
+            at
+        });
+        of_span.insert(s.id, at);
+        nodes[at].total += s.dur;
+        nodes[at].self_ms += s.self_ms;
+        nodes[at].count += 1;
+    }
+    (nodes, roots)
 }
 
 impl Inspector {
@@ -56,9 +98,9 @@ impl Inspector {
                     (i, true)
                 }
             }
-            PerfOp::Open(path) => {
-                if !tl.open.remove(&path) {
-                    tl.open.insert(path);
+            PerfOp::Open(key) => {
+                if !tl.open.remove(&key) {
+                    tl.open.insert(key);
                 }
             }
             PerfOp::ClearRange => tl.range = None,
@@ -76,7 +118,7 @@ impl Inspector {
     fn chart(
         &self,
         m: &Metric,
-        points: Vec<f64>,
+        points: Vec<(f32, f64)>,
         budget: Option<f64>,
         scale: f64,
     ) -> gpui::Canvas<()> {
@@ -96,9 +138,7 @@ impl Inspector {
                 let height = f32::from(bounds.size.height) - 8.;
                 let bottom = top + height;
                 let y_of = |v: f64| bottom - ((v / scale).clamp(0., 1.) as f32) * height;
-                let x_of = |i: usize, n: usize| {
-                    left + width - (n - 1 - i) as f32 / (LIVE - 1) as f32 * width
-                };
+                let x_of = |at: f32| left + at * width;
                 for frac in [0., 0.5, 1.] {
                     let y = (bottom - frac * height).round();
                     w.paint_quad(gpui::fill(
@@ -137,21 +177,20 @@ impl Inspector {
                         None,
                     );
                 }
-                let n = points.len();
-                if n >= 2 {
+                if let [first, .., last] = points[..] {
                     let mut area = PathBuilder::fill();
-                    area.move_to(point(px(x_of(0, n)), px(bottom)));
-                    for (i, v) in points.iter().enumerate() {
-                        area.line_to(point(px(x_of(i, n)), px(y_of(*v))));
+                    area.move_to(point(px(x_of(first.0)), px(bottom)));
+                    for (at, v) in &points {
+                        area.line_to(point(px(x_of(*at)), px(y_of(*v))));
                     }
-                    area.line_to(point(px(x_of(n - 1, n)), px(bottom)));
+                    area.line_to(point(px(x_of(last.0)), px(bottom)));
                     area.close();
                     if let Ok(path) = area.build() {
                         w.paint_path(path, color.opacity(0.14));
                     }
                     let mut line = PathBuilder::stroke(px(1.5));
-                    for (i, v) in points.iter().enumerate() {
-                        let p = point(px(x_of(i, n)), px(y_of(*v)));
+                    for (i, (at, v)) in points.iter().enumerate() {
+                        let p = point(px(x_of(*at)), px(y_of(*v)));
                         if i == 0 {
                             line.move_to(p)
                         } else {
@@ -163,7 +202,7 @@ impl Inspector {
                     }
                 }
                 if let Some(frac) = hover
-                    && n > 0
+                    && !points.is_empty()
                 {
                     let x = left + frac * width;
                     w.paint_quad(gpui::fill(
@@ -173,8 +212,8 @@ impl Inspector {
                         ),
                         t.muted.opacity(0.6),
                     ));
-                    if let Some(i) = hover_index(frac, n) {
-                        let (cx0, cy) = (x_of(i, n), y_of(points[i]));
+                    if let Some((at, v)) = nearest(frac, &points) {
+                        let (cx0, cy) = (x_of(at), y_of(v));
                         w.paint_quad(
                             gpui::fill(
                                 Bounds::new(point(px(cx0 - 4.), px(cy - 4.)), size(px(8.), px(8.))),
@@ -189,12 +228,53 @@ impl Inspector {
             },
         )
     }
+    /// A metric's readings as `(position across the chart, value)`.
+    fn readings(&self, key: &str) -> Vec<(f32, f64)> {
+        if let Some(file) = &self.recordings.opened {
+            let (a, z) = self.timeline.total();
+            return file
+                .samples
+                .iter()
+                .filter(|s| s.at_ms >= a && s.at_ms <= z)
+                .filter_map(|s| {
+                    let v = s.get(key)?;
+                    let v = if key.ends_with("Bytes") {
+                        v / 1048576.
+                    } else {
+                        v
+                    };
+                    Some((((s.at_ms - a) / (z - a)) as f32, v))
+                })
+                .collect();
+        }
+        let all = series(&self.model, key);
+        let shown = &all[all.len().saturating_sub(LIVE)..];
+        shown
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let back = (shown.len() - 1 - i) as f32 / (LIVE - 1) as f32;
+                (1. - back, *v)
+            })
+            .collect()
+    }
     fn monitor(&self, cx: &Context<Self>) -> Stateful<Div> {
         let t = self.theme;
-        let latest = self.model.perf.back();
-        let budget = latest
-            .and_then(|p| p["budgetMs"].as_f64())
-            .unwrap_or(BUDGET_MS);
+        let file = self.recordings.opened.as_ref();
+        if file.is_some_and(|f| f.samples.is_empty()) {
+            return self
+                .empty(
+                    Icon::Activity,
+                    "No monitor samples",
+                    "This recording was saved without them. Its frames are in Timeline.",
+                )
+                .id("monitor");
+        }
+        let budget = match file {
+            Some(file) => file.samples.iter().rev().find_map(|s| s.budget_ms),
+            None => self.model.perf.back().and_then(|p| p["budgetMs"].as_f64()),
+        }
+        .unwrap_or(BUDGET_MS);
         let metrics = [
             Metric {
                 key: "avgMs",
@@ -241,25 +321,17 @@ impl Inspector {
         ];
         let mut rows = column().flex_1().min_h_0();
         for m in &metrics {
-            let points: Vec<f64> = series(&self.model, m.key)
-                .into_iter()
-                .rev()
-                .take(LIVE)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            let peak = points.iter().copied().fold(0., f64::max);
+            let points = self.readings(m.key);
+            let peak = points.iter().map(|p| p.1).fold(0., f64::max);
             let scale = self.scale(m.key, peak, m.floor);
             let shown = self
                 .timeline
                 .chart_x
-                .and_then(|f| hover_index(f, points.len()))
-                .and_then(|i| points.get(i))
-                .or(points.last())
-                .copied();
+                .and_then(|f| nearest(f, &points))
+                .or(points.last().copied())
+                .map(|p| p.1);
             let stats = (!points.is_empty()).then(|| {
-                let avg = points.iter().sum::<f64>() / points.len() as f64;
+                let avg = points.iter().map(|p| p.1).sum::<f64>() / points.len() as f64;
                 format!(
                     "avg {}  ·  max {}",
                     fmt_value(avg, m.unit),
@@ -330,6 +402,12 @@ impl Inspector {
                         ),
                 );
         }
+        let labels = if file.is_some() {
+            let (a, z) = self.timeline.total();
+            [0., 1. / 3., 2. / 3., 1.].map(|part| ms((z - a) * part))
+        } else {
+            ["−30 s", "−20 s", "−10 s", "now"].map(String::from)
+        };
         let axis = row()
             .h(px(20.))
             .flex_none()
@@ -342,10 +420,7 @@ impl Inspector {
                     .justify_between()
                     .text_size(px(10.))
                     .text_color(t.subtle)
-                    .child("−30 s")
-                    .child("−20 s")
-                    .child("−10 s")
-                    .child("now"),
+                    .children(labels),
             );
         column()
             .id("monitor")
@@ -373,32 +448,36 @@ impl Inspector {
     pub fn performance(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let status = self.tools.get("trace");
-        let recording = status["recording"] == true;
+        let recording = status["recording"] == true && self.recordings.opened.is_none();
         let tl = &self.timeline;
         let has = !tl.frames.is_empty();
-        let mut bar = self.toolbar().child(
-            self.tip(
-                self.labeled(
-                    if recording { Icon::Stop } else { Icon::Record },
-                    if recording { "Stop" } else { "Record" },
-                    request(
-                        "trace",
-                        if recording {
-                            "recording-stop"
-                        } else {
-                            "recording-start"
-                        },
-                    ),
-                    cx,
-                )
-                .text_color(t.error),
-                if recording {
-                    "Stop recording and analyze"
-                } else {
-                    "Record frames, spans and markers"
-                },
-            ),
-        );
+        let record = self.offline.is_none() && !self.standalone;
+        let mut bar = self.toolbar().when(record, |b| {
+            b.child(
+                self.tip(
+                    self.labeled(
+                        if recording { Icon::Stop } else { Icon::Record },
+                        if recording { "Stop" } else { "Record" },
+                        request(
+                            "trace",
+                            if recording {
+                                "recording-stop"
+                            } else {
+                                "recording-start"
+                            },
+                        ),
+                        cx,
+                    )
+                    .text_color(t.error),
+                    if recording {
+                        "Stop recording and analyze"
+                    } else {
+                        "Record frames, spans and markers"
+                    },
+                ),
+            )
+            .child(self.divider())
+        });
         if recording {
             bar = bar.child(self.labeled(
                 Icon::Flag,
@@ -412,7 +491,6 @@ impl Inspector {
             ))
         }
         bar = bar
-            .child(self.divider())
             .child(self.chip("Monitor", tl.live, Action::Perf(PerfOp::Live(true)), cx))
             .child(self.chip("Timeline", !tl.live, Action::Perf(PerfOp::Live(false)), cx))
             .child(div().flex_1());
@@ -445,7 +523,10 @@ impl Inspector {
                     "Drag to select a range · Shift+drag or middle-drag to pan · Ctrl+wheel to zoom · click a frame to zoom to it",
                 ));
         }
-        let out = fill().child(bar);
+        if !recording {
+            bar = bar.child(self.recording_buttons(cx));
+        }
+        let out = fill().child(bar).children(self.recording_strips(cx));
         if tl.live {
             return out.child(self.monitor(cx));
         }
@@ -460,7 +541,11 @@ impl Inspector {
             return out.child(self.empty(
                 Icon::Activity,
                 "No recording yet",
-                "Record while you interact with the app. The timeline shows every frame, its main-thread spans, GPU submission and your markers.",
+                if record {
+                    "Record while you interact with the app. The timeline shows every frame, its main-thread spans, GPU submission and your markers."
+                } else {
+                    "Open a saved recording to see its frames, spans, markers and monitor samples."
+                },
             ));
         }
         out.child(self.overview(cx))
@@ -941,47 +1026,7 @@ impl Inspector {
     }
     fn call_tree(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
-        let spans: Vec<_> = self.in_range().collect();
-        let by_id: HashMap<u64, &crate::timeline::SpanRow> =
-            spans.iter().map(|s| (s.id, *s)).collect();
-        let mut nodes: HashMap<String, Node> = HashMap::new();
-        let mut roots: Vec<String> = vec![];
-        let mut paths: HashMap<u64, String> = HashMap::new();
-        let mut ordered = spans.clone();
-        ordered.sort_by_key(|s| s.depth);
-        for s in ordered {
-            let parent = s
-                .parent
-                .filter(|p| by_id.contains_key(p))
-                .and_then(|p| paths.get(&p).cloned());
-            let path = match &parent {
-                Some(p) => format!("{p}\u{1f}{}", s.name),
-                None => s.name.clone(),
-            };
-            paths.insert(s.id, path.clone());
-            let fresh = !nodes.contains_key(&path);
-            let node = nodes.entry(path.clone()).or_insert_with(|| Node {
-                name: s.name.clone(),
-                category: s.category.clone(),
-                total: 0.,
-                self_ms: 0.,
-                count: 0,
-                children: vec![],
-            });
-            node.total += s.dur;
-            node.self_ms += s.self_ms;
-            node.count += 1;
-            if fresh {
-                match parent {
-                    Some(p) => {
-                        if let Some(n) = nodes.get_mut(&p) {
-                            n.children.push(path)
-                        }
-                    }
-                    None => roots.push(path),
-                }
-            }
-        }
+        let (nodes, mut roots) = call_nodes(self.in_range());
         if roots.is_empty() {
             return self.empty(
                 Icon::Activity,
@@ -989,12 +1034,7 @@ impl Inspector {
                 "Select a busier range or zoom out.",
             );
         }
-        let total: f64 = roots
-            .iter()
-            .filter_map(|r| nodes.get(r))
-            .map(|n| n.total)
-            .sum::<f64>()
-            .max(1e-9);
+        let total = roots.iter().map(|&r| nodes[r].total).sum::<f64>().max(1e-9);
         let mut table = column().child(self.table_head(
             &[
                 ("Total time", 132., true),
@@ -1005,13 +1045,13 @@ impl Inspector {
             cx,
         ));
         let (sort, desc) = self.timeline.sort;
-        let order = |list: &mut Vec<String>| {
-            list.sort_by(|a, b| {
+        let order = |list: &mut Vec<usize>| {
+            list.sort_by(|&a, &b| {
                 let (a, b) = (&nodes[a], &nodes[b]);
                 let o = match sort {
                     1 => a.self_ms.total_cmp(&b.self_ms),
                     2 => a.count.cmp(&b.count),
-                    3 => b.name.cmp(&a.name),
+                    3 => b.name.cmp(a.name),
                     _ => a.total.total_cmp(&b.total),
                 };
                 if desc {
@@ -1021,19 +1061,16 @@ impl Inspector {
                 }
             })
         };
-        let mut stack: Vec<(String, usize)> = {
-            let mut r = roots.clone();
-            order(&mut r);
-            r.into_iter().rev().map(|p| (p, 0)).collect()
-        };
+        order(&mut roots);
+        let mut stack: Vec<_> = roots.into_iter().rev().map(|r| (r, 0)).collect();
         let mut shown = 0;
-        while let Some((path, depth)) = stack.pop() {
+        while let Some((at, depth)) = stack.pop() {
             if shown > 400 {
                 break;
             }
             shown += 1;
-            let n = &nodes[&path];
-            let open = (depth == 0) != self.timeline.open.contains(&path);
+            let n = &nodes[at];
+            let open = (depth == 0) != self.timeline.open.contains(&n.key);
             let branch = !n.children.is_empty();
             table = table.child(
                 row()
@@ -1077,8 +1114,8 @@ impl Inspector {
                             .font_family(t.ui)
                             .child(if branch {
                                 self.clickable(
-                                    SharedString::from(format!("tree-{path}")),
-                                    Action::Perf(PerfOp::Open(path.clone())),
+                                    SharedString::from(format!("tree-{:x}", n.key)),
+                                    Action::Perf(PerfOp::Open(n.key)),
                                     cx,
                                 )
                                 .aria_label(if open { "Collapse" } else { "Expand" })
@@ -1104,13 +1141,13 @@ impl Inspector {
                                     .size(px(8.))
                                     .flex_none()
                                     .rounded(px(2.))
-                                    .bg(category_color(&t, &n.category)),
+                                    .bg(category_color(&t, n.category)),
                             )
                             .child(
                                 div()
                                     .ml_1()
                                     .truncate()
-                                    .child(self.selectable(n.name.clone())),
+                                    .child(self.selectable(n.name.to_owned())),
                             ),
                     ),
             );
@@ -1124,12 +1161,13 @@ impl Inspector {
     }
 }
 
-fn hover_index(frac: f32, n: usize) -> Option<usize> {
-    if n == 0 {
-        return None;
-    }
-    let from_right = ((1. - frac) * (LIVE - 1) as f32).round() as usize;
-    (from_right < n).then(|| n - 1 - from_right)
+fn nearest(frac: f32, points: &[(f32, f64)]) -> Option<(f32, f64)> {
+    let away = |p: &(f32, f64)| (p.0 - frac).abs();
+    points
+        .iter()
+        .copied()
+        .min_by(|a, b| away(a).total_cmp(&away(b)))
+        .filter(|p| away(p) < 0.02)
 }
 fn fmt_axis(v: f64) -> String {
     if v >= 100. || v.fract() == 0. {
@@ -1148,5 +1186,55 @@ fn fmt_value(v: f64, unit: &str) -> String {
         n
     } else {
         format!("{n} {unit}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deep_chain_of_long_names_costs_a_row_per_call() {
+        let long = "n".repeat(1024);
+        let span = |id: u64, parent: Option<u64>, depth: usize, name: String| SpanRow {
+            id,
+            parent,
+            frame: 1,
+            category: "js".into(),
+            name,
+            start: 0.,
+            dur: 1.,
+            self_ms: 1.,
+            depth,
+            gpu: None,
+            site: None,
+        };
+        let (chains, deep) = (150, 129);
+        let spans: Vec<SpanRow> = (0..2 * chains)
+            .flat_map(|chain| {
+                let first = chain * deep;
+                (0..deep).map(move |d| (chain, first, d))
+            })
+            .map(|(chain, first, d)| {
+                // Every chain comes twice, under a name of its own.
+                let name = format!("{}{long}", if d == 0 { chain % chains } else { d });
+                span(first + d, (d > 0).then(|| first + d - 1), d as usize, name)
+            })
+            .rev()
+            .collect();
+        let (nodes, roots) = call_nodes(spans.iter());
+        assert_eq!((nodes.len(), roots.len()), (19350, 150));
+        assert!(nodes.iter().all(|n| (n.count, n.total) == (2, 2.)));
+        let keys: HashSet<u64> = nodes.iter().map(|n| n.key).collect();
+        assert_eq!(keys.len(), nodes.len());
+        let mut at = roots[0];
+        for _ in 1..deep {
+            assert_eq!(nodes[at].children.len(), 1);
+            at = nodes[at].children[0]
+        }
+        assert!(nodes[at].children.is_empty());
+
+        let some = spans.iter().filter(|s| s.depth < 3);
+        assert!(call_nodes(some).0.iter().all(|n| keys.contains(&n.key)));
     }
 }

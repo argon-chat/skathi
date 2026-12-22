@@ -44,8 +44,8 @@ export interface LaunchOptions {
    * name under `apps/` (`"hello"`). Paths are relative to the directory `bun test` runs in, or the checkout's root.
    */
   app: string;
-  /** Start this executable as a native inspector on the running app's slot. */
-  inspector?: SkApp;
+  /** Start this executable as a native inspector: on the running app's slot, or without an app. */
+  inspector?: SkApp | "standalone";
   /** `[width, height]` in CSS px — becomes `SK_WINDOW`. */
   window?: [number, number];
   /** The window's scale factor in place of the monitor's (Windows only), e.g. `1.25`. */
@@ -628,7 +628,9 @@ export async function launch(options: LaunchOptions): Promise<SkApp> {
   log(`[sk-test] ${label}: launching ${exe} on ${slotDir || "its own %TEMP% slot"}`);
   const startedAt = Date.now();
   const args = options.args ?? [];
-  const child = spawn(exe, options.inspector ? ["--devtools", "--target", options.inspector.slotDir, ...args] : args, {
+  const { inspector } = options;
+  const mode = inspector ? ["--devtools", ...(inspector === "standalone" ? [] : ["--target", inspector.slotDir])] : [];
+  const child = spawn(exe, [...mode, ...args], {
     windowsHide: true,
     cwd: REPO,
     // A Windows child in Bun's job dies with the runner even without SK_OWNER_PID.

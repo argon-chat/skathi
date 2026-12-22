@@ -6852,6 +6852,7 @@ dependencies = [
  "sk-clipboard",
  "sk-css",
  "sk-desktop",
+ "sk-devtools-client",
  "sk-devtools-proto",
  "sk-devtools-ui",
  "sk-effects",
@@ -6974,6 +6975,8 @@ name = "sk-devtools-client"
 version = "0.14.2"
 dependencies = [
  "async-channel",
+ "flate2",
+ "serde",
  "serde_json",
  "sk-devtools-proto",
  "tokio",

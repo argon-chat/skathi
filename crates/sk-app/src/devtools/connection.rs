@@ -16,6 +16,10 @@ pub(super) enum Tag {
 }
 
 impl Destination {
+    #[cfg(test)]
+    pub fn unread() -> Self {
+        Self(Arc::default(), Tag::Ordered(0))
+    }
     pub fn send(&self, text: String) {
         self.0.queue.lock().unwrap().reply(&self.1, text);
         self.0.changed.notify_all();
@@ -179,8 +183,12 @@ pub(super) fn serve(socket: TcpStream) {
     }
     if let Some(id) = subscription {
         drop_sub(id);
+        let gone = Arc::downgrade(&connection);
+        drop(connection);
+        super::heap::inspector_gone(&gone);
+    } else {
+        drop(connection);
     }
-    drop(connection);
     super::signal_reads();
     output.queue.lock().unwrap().eof = true;
     output.changed.notify_all();

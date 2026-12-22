@@ -371,6 +371,7 @@ strip = "symbols"
 
 [profile.release.package]
 sk-app.opt-level = 3
+sk-devtools-client.opt-level = 3
 sk-capi.opt-level = 3
 sk-iot-host.opt-level = 3
 sk-runtime.opt-level = 3
@@ -438,3 +439,7 @@ opt-level = 3
 
 [profile.dev.package.sk-intrinsics]
 opt-level = 3
+
+# Reads and analyses heap snapshots of millions of references.
+[profile.dev.package.sk-devtools-client]
+opt-level = 2

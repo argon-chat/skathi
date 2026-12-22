@@ -281,6 +281,11 @@ pub fn encode_with_capacity<C>(
                     w.id(*b);
                     w.id(*c);
                 }
+                Answer::Heap(micros, packed) => {
+                    w.byte(5);
+                    w.id(*micros);
+                    w.bytes(packed)?;
+                }
                 Answer::Error(e) => {
                     w.byte(3);
                     w.thrown(e)?;
@@ -312,6 +317,11 @@ pub fn encode_with_capacity<C>(
             w.byte(16);
             w.id(*i);
         }
+        Frame::Heap(i) => {
+            w.byte(27);
+            w.id(*i);
+        }
+        Frame::ForgetHeap => w.byte(28),
         Frame::Exit(e) => {
             w.byte(17);
             w.byte(*e as u8);
@@ -571,6 +581,12 @@ pub fn decode_from<'a, C>(
                 2 => Answer::Memory(r.u64()?, r.u64()?, r.u64()?),
                 3 => Answer::Error(r.thrown()?),
                 4 => Answer::ModuleError(r.text()?),
+                5 => {
+                    let micros = r.u64()?;
+                    let packed = r.bytes()?;
+                    r.charge(packed.len())?;
+                    Answer::Heap(micros, packed.to_vec())
+                }
                 _ => return Err(Invalid),
             },
         ),
@@ -584,6 +600,8 @@ pub fn decode_from<'a, C>(
         }
         15 => Frame::Uncaught(r.thrown()?),
         16 => Frame::Memory(r.id()?),
+        27 => Frame::Heap(r.id()?),
+        28 => Frame::ForgetHeap,
         17 => Frame::Exit(match r.byte()? {
             0 => Exit::Closed,
             1 => Exit::Terminated,

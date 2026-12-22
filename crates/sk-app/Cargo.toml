@@ -165,6 +165,7 @@ sk-elements.workspace = true
 sk-runtime = { workspace = true, features = ["net-h2"] }
 # Direct, so build.rs gets the engine pin (DEP_REDJS_WEBKIT_VERSION).
 redjs = { path = "../../vendor/redjs/redjs", version = "0.14.0", default-features = false, features = ["canvas"] }
+sk-devtools-client.workspace = true
 sk-devtools-proto.workspace = true
 sk-devtools-ui.workspace = true
 sk-tree.workspace = true

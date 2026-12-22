@@ -11,6 +11,8 @@ pub const FRAMES: f32 = 24.;
 pub const MARKS: f32 = 20.;
 pub const OVERVIEW: f32 = 44.;
 pub const BUDGET_MS: f64 = 16.67;
+/// Spans drawn at once.
+const SHOWN: usize = 20_000;
 
 #[derive(Clone)]
 pub struct FrameRow {
@@ -64,6 +66,8 @@ pub struct Lanes {
 
 pub struct Timeline {
     pub live: bool,
+    /// Every span of an opened file; a live recording loads the visible ones from the app.
+    pub all: Option<Rc<Vec<SpanRow>>>,
     pub session: f64,
     pub frames: Rc<Vec<FrameRow>>,
     pub spans: Rc<Vec<SpanRow>>,
@@ -76,7 +80,8 @@ pub struct Timeline {
     pub selected: Option<Hit>,
     pub tab: usize,
     pub sort: (usize, bool),
-    pub open: HashSet<String>,
+    /// The rows of the call tree that are not in their first state.
+    pub open: HashSet<u64>,
     pub area: Rc<Cell<Bounds<Pixels>>>,
     pub overview: Rc<Cell<Bounds<Pixels>>>,
     pub chart: Rc<Cell<Bounds<Pixels>>>,
@@ -89,6 +94,7 @@ impl Default for Timeline {
     fn default() -> Self {
         Self {
             live: true,
+            all: None,
             session: 0.,
             frames: Rc::default(),
             spans: Rc::default(),
@@ -241,7 +247,78 @@ fn mask(bounds: Bounds<Pixels>) -> Option<ContentMask<Pixels>> {
     })
 }
 
+pub fn frame_rows(page: &Value) -> Vec<FrameRow> {
+    array(&page["frames"])
+        .iter()
+        .map(|f| FrameRow {
+            id: count(&f["id"]),
+            start: f["startMs"].as_f64().unwrap_or_default(),
+            dur: f["durationMs"].as_f64().unwrap_or_default(),
+            cpu: f["cpuMs"].as_f64().unwrap_or_default(),
+            marks: array(&f["marks"]).iter().map(text).collect(),
+            categories: array(&f["categories"])
+                .iter()
+                .map(|c| {
+                    (
+                        text(&c["category"]),
+                        c["selfMs"].as_f64().unwrap_or_default(),
+                    )
+                })
+                .collect(),
+        })
+        .collect()
+}
+pub fn span_rows(data: &Value) -> Vec<SpanRow> {
+    let mut rows: Vec<SpanRow> = array(&data["spans"])
+        .iter()
+        .map(|s| {
+            let site = &s["callsite"];
+            SpanRow {
+                id: count(&s["id"]),
+                parent: s["parentId"].as_f64().map(|n| n as u64),
+                frame: count(&s["frameId"]),
+                category: text(&s["category"]),
+                name: text(&s["name"]),
+                start: s["startMs"].as_f64().unwrap_or_default(),
+                dur: s["durationMs"].as_f64().unwrap_or_default(),
+                self_ms: s["selfMs"].as_f64().unwrap_or_default(),
+                depth: count(&s["depth"]) as usize,
+                gpu: None,
+                site: site["url"].as_str().filter(|u| !u.is_empty()).map(|url| {
+                    let file = url.rsplit(['/', '\\']).next().unwrap_or(url);
+                    match site["line"].as_u64() {
+                        Some(line) => format!("{file}:{line}"),
+                        None => file.to_owned(),
+                    }
+                }),
+            }
+        })
+        .collect();
+    let is_gpu = |s: &SpanRow| s.category == "wait" || s.name.starts_with("D3D12");
+    let index: HashMap<u64, usize> = rows.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by_key(|&i| rows[i].depth);
+    let mut nested = vec![0; rows.len()];
+    for i in order {
+        let parent = rows[i].parent.and_then(|p| index.get(&p));
+        nested[i] = parent.map_or(0, |&p| nested[p]);
+        if is_gpu(&rows[i]) {
+            rows[i].gpu = Some(nested[i]);
+            nested[i] += 1;
+        }
+    }
+    rows
+}
+
 impl Timeline {
+    pub fn file(frames: Vec<FrameRow>, spans: Vec<SpanRow>) -> Self {
+        Self {
+            live: false,
+            all: Some(Rc::new(spans)),
+            frames: Rc::new(frames),
+            ..Self::default()
+        }
+    }
     pub fn reset(&mut self) {
         let live = self.live;
         let tab = self.tab;
@@ -269,25 +346,7 @@ impl Timeline {
             self.reset();
             self.session = session;
         }
-        let rows: Vec<FrameRow> = array(&page["frames"])
-            .iter()
-            .map(|f| FrameRow {
-                id: count(&f["id"]),
-                start: f["startMs"].as_f64().unwrap_or_default(),
-                dur: f["durationMs"].as_f64().unwrap_or_default(),
-                cpu: f["cpuMs"].as_f64().unwrap_or_default(),
-                marks: array(&f["marks"]).iter().map(text).collect(),
-                categories: array(&f["categories"])
-                    .iter()
-                    .map(|c| {
-                        (
-                            text(&c["category"]),
-                            c["selfMs"].as_f64().unwrap_or_default(),
-                        )
-                    })
-                    .collect(),
-            })
-            .collect();
+        let rows = frame_rows(page);
         let frames = Rc::make_mut(&mut self.frames);
         if rows
             .first()
@@ -299,54 +358,34 @@ impl Timeline {
         frames.extend(rows.into_iter().filter(|r| last.is_none_or(|l| r.id > l)));
     }
     pub fn ingest_spans(&mut self, data: &Value) {
-        let mut rows: Vec<SpanRow> = array(&data["spans"])
-            .iter()
-            .map(|s| {
-                let site = &s["callsite"];
-                SpanRow {
-                    id: count(&s["id"]),
-                    parent: s["parentId"].as_f64().map(|n| n as u64),
-                    frame: count(&s["frameId"]),
-                    category: text(&s["category"]),
-                    name: text(&s["name"]),
-                    start: s["startMs"].as_f64().unwrap_or_default(),
-                    dur: s["durationMs"].as_f64().unwrap_or_default(),
-                    self_ms: s["selfMs"].as_f64().unwrap_or_default(),
-                    depth: count(&s["depth"]) as usize,
-                    gpu: None,
-                    site: site["url"].as_str().filter(|u| !u.is_empty()).map(|url| {
-                        let file = url.rsplit(['/', '\\']).next().unwrap_or(url);
-                        match site["line"].as_u64() {
-                            Some(line) => format!("{file}:{line}"),
-                            None => file.to_owned(),
-                        }
-                    }),
-                }
-            })
-            .collect();
-        let is_gpu = |s: &SpanRow| s.category == "wait" || s.name.starts_with("D3D12");
-        let index: HashMap<u64, usize> = rows.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
-        for i in 0..rows.len() {
-            if !is_gpu(&rows[i]) {
-                continue;
-            }
-            let mut depth = 0;
-            let mut parent = rows[i].parent;
-            while let Some(p) = parent.and_then(|p| index.get(&p)) {
-                if is_gpu(&rows[*p]) {
-                    depth += 1;
-                }
-                parent = rows[*p].parent;
-            }
-            rows[i].gpu = Some(depth);
+        let at = |key: &str| data[key].as_f64().unwrap_or_default();
+        self.show(
+            span_rows(data),
+            data["truncated"] == true,
+            (at("fromMs"), at("toMs"), at("minMs")),
+        );
+    }
+    /// Shows the spans of an opened file that the view has room for.
+    pub fn load_file(&mut self) {
+        if let Some(all) = self.all.clone()
+            && let Some((a, b, min)) = self.wanted()
+        {
+            let visible = |s: &&SpanRow| s.dur >= min && s.start + s.dur >= a && s.start <= b;
+            let mut rows: Vec<SpanRow> = all
+                .iter()
+                .filter(visible)
+                .take(SHOWN + 1)
+                .cloned()
+                .collect();
+            let truncated = rows.len() > SHOWN;
+            rows.truncate(SHOWN);
+            self.show(rows, truncated, (a, b, min));
         }
+    }
+    fn show(&mut self, rows: Vec<SpanRow>, truncated: bool, loaded: (f64, f64, f64)) {
         self.spans = Rc::new(rows);
-        self.truncated = data["truncated"] == true;
-        self.loaded = Some((
-            data["fromMs"].as_f64().unwrap_or_default(),
-            data["toMs"].as_f64().unwrap_or_default(),
-            data["minMs"].as_f64().unwrap_or_default(),
-        ));
+        self.truncated = truncated;
+        self.loaded = Some(loaded);
         self.loading = false;
         if matches!(self.hover, Some(Hit::Span(_))) {
             self.hover = None
@@ -589,13 +628,19 @@ impl Timeline {
 
 impl Inspector {
     pub fn sync_timeline(&mut self) {
-        if self.panel != 3 || self.timeline.live || self.tools.get("trace")["recording"] == true {
+        if self.panel != 3 || self.timeline.live {
+            return;
+        }
+        if self.timeline.all.is_some() {
+            return self.timeline.load_file();
+        }
+        if self.tools.get("trace")["recording"] == true {
             return;
         }
         if let Some((a, b, min)) = self.timeline.wanted() {
             self.timeline.loading = true;
             self.send_tool(
-                json!({"cmd":"trace","op":"spans","fromMs":a,"toMs":b,"minMs":min,"limit":20000}),
+                json!({"cmd":"trace","op":"spans","fromMs":a,"toMs":b,"minMs":min,"limit":SHOWN}),
             );
         }
     }

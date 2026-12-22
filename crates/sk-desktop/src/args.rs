@@ -26,6 +26,8 @@ pub struct HostFlags {
     pub devtools: bool,
     pub toast_activation: bool,
     pub target: Option<String>,
+    /// `--recording <file>`: a saved Performance recording for the inspector to open.
+    pub recording: Option<String>,
     pub window: Option<String>,
     pub parent: Option<String>,
     pub devtools_open_ns: Option<u64>,
@@ -50,6 +52,7 @@ pub struct Args {
 
 const VALUE_FLAGS: &[&str] = &[
     "--target",
+    "--recording",
     "--window",
     "--parent",
     "--devtools-open-ns",
@@ -118,6 +121,7 @@ pub fn parse(argv: &[String], raw: Option<&str>) -> Args {
         match flag.as_str() {
             "--devtools" => out.host.devtools = true,
             "--target" => out.host.target = value,
+            "--recording" => out.host.recording = value,
             "--window" => out.host.window = value,
             "--parent" => out.host.parent = value,
             "--devtools-open-ns" => out.host.devtools_open_ns = value.and_then(|v| v.parse().ok()),
@@ -425,6 +429,16 @@ mod tests {
             .map(|t| t.text)
             .collect();
         parse(&argv, Some(raw))
+    }
+
+    #[test]
+    fn an_inspector_opens_a_recording_without_a_target() {
+        let a = parse(
+            &v(&["sk-app", "--devtools", "--recording", "a b.json"]),
+            None,
+        );
+        assert_eq!(a.host.recording.as_deref(), Some("a b.json"));
+        assert!(a.host.target.is_none());
     }
 
     #[test]

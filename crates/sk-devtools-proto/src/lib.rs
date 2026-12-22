@@ -3,10 +3,12 @@
 pub mod allocations;
 pub mod components;
 pub mod effects;
+pub mod heap;
 pub mod indexeddb;
 pub mod issues;
 pub mod memory;
 pub mod network;
+pub mod recording;
 pub mod reply;
 pub mod request;
 pub mod trace;
@@ -34,6 +36,7 @@ pub const FEATURES: &[&str] = &[
     "emulate",
     "rendering",
     "clear-data",
+    "heap",
 ];
 
 #[derive(Debug, Serialize, Deserialize)]

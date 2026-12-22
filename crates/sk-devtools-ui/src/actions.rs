@@ -46,7 +46,10 @@ pub enum Action {
     Escape,
     Perf(crate::performance::PerfOp),
     Mem(crate::memory::MemOp),
+    Heap(crate::heap::HeapOp),
+    Rec(crate::recording::RecOp),
     RowMenu(Vec<(String, Action)>),
+    Options(Vec<(String, Action)>),
     Settings(bool),
     Setting(Setting),
     /// One of the `rendering` overlays, on or off.
@@ -239,6 +242,8 @@ impl Inspector {
         if self.search && self.menu.is_none() {
             if self.panel == 2 {
                 self.tools.net.search = text.to_lowercase();
+            } else if self.panel == 4 {
+                self.heap.filter = text.to_lowercase()
             } else if self.panel == 1 {
                 self.stick_logs();
                 self.filter = text.to_lowercase();
@@ -415,6 +420,7 @@ impl Inspector {
                 self.panel = i;
                 self.settings_open = false;
                 self.tools.net.search.clear();
+                self.heap.filter.clear();
                 self.load_panel();
                 self.search = false;
                 self.menu = None;
@@ -483,7 +489,7 @@ impl Inspector {
                 if self.drawer && self.editor.focus_handle(cx).is_focused(w) {
                     self.panel = 1;
                 }
-                if self.panel > 2 {
+                if !self.searchable() {
                     return;
                 }
                 self.search = true;
@@ -574,6 +580,9 @@ impl Inspector {
             }
             Action::Perf(op) => self.perf_op(op),
             Action::Mem(op) => self.mem_op(op),
+            Action::Heap(op) => self.heap_op(op, cx),
+            Action::Rec(op) => self.rec_op(op, cx),
+            Action::Options(items) => self.open_menu(items),
             Action::RowMenu(mut items) => {
                 let selected = self.selected_text();
                 if !selected.is_empty() {
@@ -635,10 +644,14 @@ impl Inspector {
             }
         }
     }
+    pub fn searchable(&self) -> bool {
+        self.panel < 3 || (self.panel == 4 && self.heap.open)
+    }
     fn search_text(&self) -> String {
         match self.panel {
             1 => self.filter.clone(),
             2 => self.tools.net.search.clone(),
+            4 => self.heap.filter.clone(),
             _ => self.needle.clone(),
         }
     }
@@ -672,11 +685,13 @@ impl Inspector {
                     self.stick_logs();
                     self.filter.clear();
                     self.tools.net.search.clear();
+                    self.heap.filter.clear();
                     self.focus.focus(w, cx)
                 } else if self.panel == 2 && self.tools.detail.take().is_some() {
                     self.tools.data.remove("net_detail");
                 } else if self.panel == 3 && self.tools.data.remove("frame").is_some() {
                     self.tools.frame = None;
+                } else if self.panel == 4 && self.heap.close_object() {
                 } else if self.panel == 5 && self.tools.back() {
                 } else if self.picking {
                     self.pick()
