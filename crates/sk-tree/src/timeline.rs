@@ -13,10 +13,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use sk_css::timeline::{
-    AnimationTimeline, Declared, Scroller, TimelineAxis, TimelineGeometry, TimelineSample,
-    ViewGeometry, ViewInset,
+    AnimationTimeline, Declared, ScriptTimeline, Scroller, TimelineAxis, TimelineGeometry,
+    TimelineSample, ViewGeometry, ViewInset,
 };
-use sk_css::{Moved, ScrollKey};
+use sk_css::{Attachment, Moved, ScrollKey};
 
 use crate::tree::{self, Tree};
 use crate::{render, scroll, sticky, windows};
@@ -145,6 +145,42 @@ fn resolve(t: &Tree, node: u32, timeline: &AnimationTimeline) -> Option<Source> 
             (owner, Declared::View { axis, inset }) => view_of(t, owner, axis, inset),
         },
     }
+}
+
+fn source_of(t: &Tree, timeline: &ScriptTimeline) -> Option<Source> {
+    match *timeline {
+        ScriptTimeline::Scroll { source, axis } => t.node(source).map(|_| Source {
+            scroller: source,
+            horizontal: axis.horizontal(),
+            subject: None,
+        }),
+        ScriptTimeline::View {
+            subject,
+            axis,
+            inset,
+        } => view_of(t, subject, axis, inset),
+    }
+}
+
+/// The scroll container behind a script's timeline.
+pub(crate) fn scroller_of(timeline: &ScriptTimeline) -> Option<u32> {
+    tree::read_tree(|t| source_of(t, timeline)).map(|source| source.scroller)
+}
+
+/// A script's timeline where it is now, after the last layout.
+pub(crate) fn read(timeline: &ScriptTimeline) -> Option<TimelineSample> {
+    let source = tree::read_tree(|t| source_of(t, timeline))?;
+    position(&source, measure(&source)?)
+}
+
+fn position(source: &Source, geometry: TimelineGeometry) -> Option<TimelineSample> {
+    let handle = render::scroll_handle_of(source.scroller)?;
+    let zoom = f64::from(crate::zoom::factor(source.scroller));
+    let at = -along(handle.offset(), source.horizontal) / zoom;
+    Some(TimelineSample {
+        scroll: at.clamp(0.0, geometry.max_scroll),
+        geometry,
+    })
 }
 
 fn declared(t: &Tree, id: u32, name: &str) -> Option<Declared> {
@@ -325,7 +361,12 @@ fn bind(bindings: &mut Bindings) {
     bindings.list = tree::read_tree(|t| {
         runs.into_iter()
             .map(|(key, timeline)| {
-                let source = resolve(t, key.node, &timeline);
+                let source = match &timeline {
+                    Attachment::Css(timeline) => resolve(t, key.node, timeline),
+                    Attachment::Script(timeline) => timeline
+                        .as_ref()
+                        .and_then(|timeline| source_of(t, timeline)),
+                };
                 let geometry = known
                     .get(&key.node)
                     .into_iter()
@@ -379,17 +420,10 @@ pub(crate) fn sample() -> bool {
             .iter()
             .filter_map(|binding| {
                 let sample = binding
-                    .geometry
-                    .zip(binding.source)
-                    .and_then(|(geometry, source)| {
-                        let handle = render::scroll_handle_of(source.scroller)?;
-                        let zoom = f64::from(crate::zoom::factor(source.scroller));
-                        let at = -along(handle.offset(), source.horizontal) / zoom;
-                        Some(TimelineSample {
-                            scroll: at.clamp(0.0, geometry.max_scroll),
-                            geometry,
-                        })
-                    });
+                    .source
+                    .as_ref()
+                    .zip(binding.geometry)
+                    .and_then(|(source, geometry)| position(source, geometry));
                 let moved = tree::sample_scroll(binding.key, sample);
                 (moved != Moved::No).then_some((binding.key.node, moved))
             })

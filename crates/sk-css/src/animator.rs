@@ -1492,8 +1492,9 @@ pub struct Animator {
     keywords: HashSet<u32>,
     /// The densest screen the document is on, `None` for 1.
     device_scale: Option<f32>,
-    /// Nodes with a CSS animation on a scroll or view timeline.
+    /// Nodes with an animation on a scroll or view timeline.
     scroll_nodes: BTreeSet<u32>,
+    script_moves: Vec<(u32, bool)>,
     scroll_rev: u64,
 }
 
@@ -1501,6 +1502,7 @@ mod box_motion;
 mod custom;
 mod parts;
 mod script;
+mod script_scroll;
 mod scroll;
 mod spring;
 #[cfg(test)]
@@ -1508,7 +1510,7 @@ mod spring_tests;
 pub use script::{
     script_keyframes, ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
 };
-pub use scroll::{Moved, ScrollKey};
+pub use scroll::{Attachment, Moved, ScrollKey};
 
 impl Animator {
     pub fn new() -> Animator {
@@ -1983,6 +1985,10 @@ impl Animator {
         self.events.retain(|e| alive(e.node));
         // A script animation outlives its target in a browser (its clock and its promises are the
         // script's), and that half lives in JS; only the painting half goes with the node.
+        for (_, list) in self.scripts.iter().filter(|(node, _)| !alive(**node)) {
+            let driven = list.iter().filter(|a| a.scroll.is_some());
+            self.script_moves.extend(driven.map(|a| (a.id, true)));
+        }
         self.scripts.retain(|&id, _| alive(id));
         self.script_nodes.retain(|_, node| alive(*node));
         self.keywords.retain(|&id| alive(id));
@@ -2039,7 +2045,11 @@ impl Animator {
         self.states.clear();
         self.variables.clear();
         self.anims.clear();
-        self.scroll_nodes.clear();
+        let scripts = &self.scripts;
+        self.scroll_nodes.retain(|node| {
+            let list = scripts.get(node).into_iter().flatten();
+            list.into_iter().any(|a| a.scroll.is_some())
+        });
         self.scroll_rev += 1;
         self.events.clear();
     }

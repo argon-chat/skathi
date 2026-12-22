@@ -7,14 +7,29 @@ use std::time::Instant;
 
 use super::{AnimEvent, AnimEventKind, AnimRun, Animator};
 use crate::keyframes::{AnimationSpec, Keyframes, PlayState, ScrollPhase};
-use crate::timeline::{AnimationTimeline, TimelineGeometry, TimelineSample};
+use crate::timeline::{AnimationTimeline, ScriptTimeline, TimelineGeometry, TimelineSample};
 use crate::transition::TransitionProperty;
 
 /// Names one scroll-driven animation until [`Animator::scroll_rev`] moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScrollKey {
     pub node: u32,
-    index: usize,
+    run: Run,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Run {
+    /// A CSS animation, by its place in `animation-name`.
+    Css(usize),
+    Script(u32),
+}
+
+/// What ties an animation to its timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Attachment {
+    Css(AnimationTimeline),
+    /// `None` for a timeline without a source.
+    Script(Option<ScriptTimeline>),
 }
 
 /// What a new sample did to an animation.
@@ -77,7 +92,7 @@ impl Scrolled {
     }
 }
 
-fn paints_only(property: &TransitionProperty) -> bool {
+pub(super) fn paints_only(property: &TransitionProperty) -> bool {
     use TransitionProperty::*;
     matches!(
         property,
@@ -187,7 +202,11 @@ impl Animator {
         let any = self
             .anims
             .get(&node)
-            .is_some_and(|runs| runs.iter().any(|run| run.scroll.is_some()));
+            .is_some_and(|runs| runs.iter().any(|run| run.scroll.is_some()))
+            || self
+                .scripts
+                .get(&node)
+                .is_some_and(|list| list.iter().any(|a| a.scroll.is_some()));
         let changed = if any {
             self.scroll_nodes.insert(node);
             true
@@ -199,35 +218,59 @@ impl Animator {
         }
     }
 
-    /// Every scroll-driven animation with the timeline it names.
-    pub fn scroll_runs(&self) -> impl Iterator<Item = (ScrollKey, &AnimationTimeline)> {
+    /// Every scroll-driven animation with what it is attached to.
+    pub fn scroll_runs(&self) -> impl Iterator<Item = (ScrollKey, Attachment)> + '_ {
         self.scroll_nodes.iter().flat_map(|&node| {
-            self.anims
-                .get(&node)
-                .into_iter()
-                .flatten()
-                .enumerate()
+            let css = self.anims.get(&node).into_iter().flatten().enumerate();
+            let css = css
                 .filter(|(_, run)| run.scroll.is_some())
-                .map(move |(index, run)| (ScrollKey { node, index }, &run.spec.timeline))
+                .map(|(i, run)| (Run::Css(i), Attachment::Css(run.spec.timeline.clone())));
+            let scripts = self.scripts.get(&node).into_iter().flatten();
+            let scripts = scripts.filter_map(|a| {
+                let scroll = a.scroll.as_deref()?;
+                Some((Run::Script(a.id), Attachment::Script(scroll.timeline)))
+            });
+            css.chain(scripts)
+                .map(move |(run, to)| (ScrollKey { node, run }, to))
         })
     }
 
     /// Hands an animation its timeline's position, `None` while the timeline is inactive.
     pub fn sample_scroll(&mut self, key: ScrollKey, sample: Option<TimelineSample>) -> Moved {
-        let Some(run) = self
-            .anims
-            .get_mut(&key.node)
-            .and_then(|runs| runs.get_mut(key.index))
-        else {
+        let moved = match key.run {
+            Run::Css(index) => self.sample_css(key.node, index, sample),
+            Run::Script(id) => self.sample_script(key.node, id, sample),
+        };
+        if moved != Moved::No {
+            self.registered_samples.get_mut().remove(&key.node);
+        }
+        moved
+    }
+
+    fn sample_css(&mut self, node: u32, index: usize, sample: Option<TimelineSample>) -> Moved {
+        let runs = self.anims.get_mut(&node);
+        let Some(run) = runs.and_then(|runs| runs.get_mut(index)) else {
             return Moved::No;
         };
         match run.scroll.as_deref_mut() {
             Some(scroll) if scroll.sample != sample => scroll.sample = sample,
             _ => return Moved::No,
         }
-        let moved = run.follow(key.node, &mut self.events);
-        if moved != Moved::No {
-            self.registered_samples.get_mut().remove(&key.node);
+        run.follow(node, &mut self.events)
+    }
+
+    fn sample_script(&mut self, node: u32, id: u32, sample: Option<TimelineSample>) -> Moved {
+        let list = self.scripts.get_mut(&node).into_iter().flatten();
+        let Some(animation) = list.into_iter().find(|a| a.id == id) else {
+            return Moved::No;
+        };
+        match animation.scroll.as_deref_mut() {
+            Some(scroll) if scroll.sample != sample => scroll.sample = sample,
+            _ => return Moved::No,
+        }
+        let (moved, heard) = animation.follow();
+        if heard {
+            self.script_moves.push((id, false));
         }
         moved
     }
@@ -235,19 +278,21 @@ impl Animator {
     /// Whether a scroll-driven animation of `node` is transforming it.
     pub fn scroll_displaces(&self, node: u32) -> bool {
         use TransitionProperty::{Rotate, Scale, Transform, Translate};
-        self.anims.get(&node).is_some_and(|runs| {
-            runs.iter().any(|run| {
-                run.scroll.as_ref().is_some_and(|s| s.progress.is_some())
-                    && run
-                        .properties
-                        .iter()
-                        .any(|p| matches!(p, Translate | Rotate | Scale | Transform))
+        const DISPLACING: [TransitionProperty; 4] = [Translate, Rotate, Scale, Transform];
+        let css = self.anims.get(&node).into_iter().flatten();
+        let mut css = css.filter(|run| run.scroll.as_ref().is_some_and(|s| s.progress.is_some()));
+        let scripts = self.scripts.get(&node).into_iter().flatten();
+        let mut scripts =
+            scripts.filter(|a| a.scroll.as_ref().is_some_and(|s| s.progress().is_some()));
+        css.any(|run| run.properties.iter().any(|p| DISPLACING.contains(p)))
+            || scripts.any(|a| {
+                let mut steps = a.frames.steps.iter();
+                steps.any(|step| DISPLACING.iter().any(|p| super::declares_keyframe(step, p)))
             })
-        })
     }
 
     pub fn has_events(&self) -> bool {
-        !self.events.is_empty()
+        !self.events.is_empty() || !self.script_moves.is_empty()
     }
 
     pub fn scroll_nodes(&self) -> impl Iterator<Item = u32> + '_ {

@@ -577,7 +577,7 @@ defineProps<{ results: { id: string; title: string }[] }>();
       "`animationstart` and `animationend` fire each time the scroll crosses the range, in either direction, with an `elapsedTime` of 0.",
       "An animation that changes the layout can move its own range. Skathi lays such a frame out twice at most and stops following after a few frames.",
       "With reduced motion on in the system settings, CSS animations do not run, these included.",
-      "`element.animate()` with a `timeline` other than `document.timeline` runs on `document.timeline`, with an advisory.",
+      "`element.animate()` takes a `ScrollTimeline` or a `ViewTimeline` for the same from script.",
     ],
   },
   "animation-range": {
@@ -623,7 +623,7 @@ defineProps<{ results: { id: string; title: string }[] }>();
       "`entry` alone is `entry 0% entry 100%`; `entry exit` is `entry 0% exit 100%`.",
       "`entry` runs from the first pixel in view until the element is fully in view, or fills the visible area when it is taller. `entry-crossing` always runs until its end edge is in.",
       "On a `scroll()` timeline, which has no such parts, a name stands for the whole scroll, and keyframes with a name are left out.",
-      "`element.animate()` with `rangeStart` or `rangeEnd` runs on `document.timeline`, with an advisory.",
+      "`element.animate()` takes `rangeStart` and `rangeEnd`. The keyframes of a script have no range names in their `offset`.",
     ],
   },
   "scroll-timeline": {

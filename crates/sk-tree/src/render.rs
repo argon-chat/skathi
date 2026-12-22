@@ -612,6 +612,7 @@ pub(crate) fn ensure_root_focus(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn dispatch_anim_events(window: &mut Window, cx: &mut App) -> bool {
+    crate::timeline_js::dispatch(tree::take_script_moves(), window, cx);
     let events = tree::take_anim_events();
     if events.is_empty() {
         return false;

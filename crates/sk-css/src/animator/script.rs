@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use gpui::{Hsla, StyleRefinement};
 
+use super::script_scroll::ScriptScroll;
 use super::{
     initial, install, keyframe_pair, lerp, size_pair, slot_of, Animatable, Animator, Slot,
 };
@@ -18,6 +19,8 @@ pub struct ScriptTiming {
     pub delay: f64,
     pub end_delay: f64,
     pub duration: f64,
+    /// `duration` stands for `auto`.
+    pub auto_duration: bool,
     pub iterations: f64,
     pub iteration_start: f64,
     pub direction: Direction,
@@ -31,6 +34,7 @@ impl Default for ScriptTiming {
             delay: 0.0,
             end_delay: 0.0,
             duration: 0.0,
+            auto_duration: false,
             iterations: 1.0,
             iteration_start: 0.0,
             direction: Direction::Normal,
@@ -80,6 +84,15 @@ impl ScriptTiming {
     }
 
     pub fn sample(&self, local: Option<f64>, backwards: bool) -> ScriptSample {
+        self.sample_at(local, backwards, false)
+    }
+
+    pub(super) fn sample_at(
+        &self,
+        local: Option<f64>,
+        backwards: bool,
+        at_boundary: bool,
+    ) -> ScriptSample {
         let Some(local) = local else {
             return ScriptSample::default();
         };
@@ -87,9 +100,11 @@ impl ScriptTiming {
         let end = self.end_time();
         let before_active = self.delay.min(end).max(0.0);
         let active_after = (self.delay + active).min(end).max(0.0);
-        let phase = if local < before_active || (backwards && local == before_active) {
+        let phase = if local < before_active
+            || (backwards && local == before_active && !at_boundary)
+        {
             Phase::Before
-        } else if local > active_after || (!backwards && local == active_after) {
+        } else if local > active_after || (!backwards && local == active_after && !at_boundary) {
             Phase::After
         } else {
             Phase::Active
@@ -184,11 +199,12 @@ pub(super) struct ScriptAnim {
     pub(super) frames: Rc<Keyframes>,
     pub(super) timing: ScriptTiming,
     pub(super) clock: ScriptClock,
+    pub(super) scroll: Option<Box<ScriptScroll>>,
 }
 
 impl ScriptAnim {
     pub(super) fn running(&self, timeline: Option<f64>) -> bool {
-        if self.clock.hold.is_some() || self.clock.rate == 0.0 {
+        if self.scroll.is_some() || self.clock.hold.is_some() || self.clock.rate == 0.0 {
             return false;
         }
         let Some(current) = self.clock.current(timeline) else {
@@ -202,6 +218,9 @@ impl ScriptAnim {
     }
 
     fn progress(&self, timeline: Option<f64>) -> Option<f64> {
+        if let Some(scroll) = &self.scroll {
+            return scroll.progress();
+        }
         let current = self.clock.current(timeline)?;
         self.timing.progress(current, self.clock.rate < 0.0)
     }
@@ -219,15 +238,18 @@ impl Animator {
 
     pub fn script_set(&mut self, id: u32, node: u32, frames: Rc<Keyframes>, timing: ScriptTiming) {
         let mut clock = ScriptClock::default();
+        let mut scroll = None;
         if let Some(old) = self.script_nodes.get(&id).copied() {
             if let Some(list) = self.scripts.get_mut(&old) {
                 if let Some(a) = list.iter_mut().find(|a| a.id == id) {
                     if old == node {
                         a.frames = frames;
                         a.timing = timing;
+                        a.follow();
                         return;
                     }
                     clock = a.clock;
+                    scroll = a.scroll.take();
                 }
                 list.retain(|a| a.id != id);
                 if list.is_empty() {
@@ -235,20 +257,23 @@ impl Animator {
                 }
             }
         }
-        self.script_nodes.insert(id, node);
+        if let Some(old) = self.script_nodes.insert(id, node) {
+            self.note_scroll_runs(old);
+        }
         let list = self.scripts.entry(node).or_default();
         // Ids grow with creation order, so a target change keeps the animation at its composite
         // position.
         let at = list.iter().position(|a| a.id > id).unwrap_or(list.len());
-        list.insert(
-            at,
-            ScriptAnim {
-                id,
-                frames,
-                timing,
-                clock,
-            },
-        );
+        let mut animation = ScriptAnim {
+            id,
+            frames,
+            timing,
+            clock,
+            scroll,
+        };
+        animation.follow();
+        list.insert(at, animation);
+        self.note_scroll_runs(node);
     }
 
     pub fn has_script_animations(&self, node: u32) -> bool {
@@ -267,6 +292,7 @@ impl Animator {
             .iter_mut()
             .find(|a| a.id == id)?;
         a.clock = clock;
+        a.follow();
         Some(node)
     }
 
@@ -278,6 +304,7 @@ impl Animator {
                 self.scripts.remove(&node);
             }
         }
+        self.note_scroll_runs(node);
         Some(node)
     }
 

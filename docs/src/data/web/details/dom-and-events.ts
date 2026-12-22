@@ -904,6 +904,46 @@ onBeforeUnmount(() => document.removeEventListener("fullscreenchange", sync));
       "Composite `add` and `accumulate`, pseudo-element targets and properties the animator cannot interpolate log an advisory; timing, promises and events still run.",
     ],
   },
+  "scroll-timeline": {
+    examples: [
+      {
+        title: "Show how far an article has been read",
+        lang: "ts",
+        code: `export function trackReading(article: HTMLElement, bar: HTMLElement) {
+  return bar.animate(
+    { transform: ["scaleX(0)", "scaleX(1)"] },
+    { timeline: new ScrollTimeline({ source: article }) },
+  );
+}`,
+      },
+    ],
+    edgeCases: [
+      "Times are percentages: `currentTime` reads as `CSS.percent(50)` half way, and setting it to a number throws a `TypeError`.",
+      "The animation spans its range whatever its `duration`. With a `duration`, `delay` and `endDelay` take their share of the range.",
+      "`play()` ties the start to the range. While there is nothing to scroll, `ready` waits and the animation has no effect.",
+      "`finished` resolves when the scroll reaches the end of the range. Scrolling back plays the animation again, with a new `finished` promise.",
+      "The animation lives as long as its element or until `cancel()`, and a finished one is never replaced by a later one.",
+    ],
+  },
+  "view-timeline": {
+    examples: [
+      {
+        title: "Fade a card in as it enters",
+        lang: "ts",
+        code: `export function revealOnEntry(card: HTMLElement) {
+  return card.animate(
+    { opacity: [0, 1], transform: ["translateY(24px)", "none"] },
+    { timeline: new ViewTimeline({ subject: card }), rangeStart: "entry 10%", rangeEnd: "cover 40%", fill: "both" },
+  );
+}`,
+      },
+    ],
+    edgeCases: [
+      "The scroll container is the nearest one around the subject and follows it when it moves to another place in the page.",
+      "`startOffset` and `endOffset` are the scroll positions where the subject comes into view and has left it, or `null` while there is nothing to scroll.",
+      "Without an `inset` the visible area is the padding box less `scroll-padding`.",
+    ],
+  },
   "view-transitions": {
     examples: [
       {

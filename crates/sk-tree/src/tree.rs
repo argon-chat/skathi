@@ -3421,13 +3421,8 @@ pub(crate) fn scroll_rev() -> u64 {
     ANIMATOR.with(|a| a.borrow().scroll_rev())
 }
 
-pub(crate) fn scroll_runs() -> Vec<(sk_css::ScrollKey, sk_css::timeline::AnimationTimeline)> {
-    ANIMATOR.with(|a| {
-        a.borrow()
-            .scroll_runs()
-            .map(|(key, timeline)| (key, timeline.clone()))
-            .collect()
-    })
+pub(crate) fn scroll_runs() -> Vec<(sk_css::ScrollKey, sk_css::Attachment)> {
+    ANIMATOR.with(|a| a.borrow().scroll_runs().collect())
 }
 
 pub(crate) fn sample_scroll(
@@ -3537,9 +3532,29 @@ pub(crate) fn script_anim_set(
     notes
 }
 
-pub(crate) fn script_anim_clock(id: u32, clock: sk_css::ScriptClock) {
-    let node = ANIMATOR.with(|a| a.borrow_mut().script_clock(id, clock));
+/// `align` is whether the start follows the range, on a scroll or view timeline.
+pub(crate) fn script_anim_clock(id: u32, clock: sk_css::ScriptClock, align: bool) {
+    let node = ANIMATOR.with(|a| {
+        let mut a = a.borrow_mut();
+        a.script_align(id, align);
+        a.script_clock(id, clock)
+    });
     script_touched(node);
+}
+
+pub(crate) fn script_anim_attach(
+    id: u32,
+    to: Option<(
+        Option<sk_css::timeline::ScriptTimeline>,
+        sk_css::timeline::AnimationRange,
+    )>,
+) {
+    let node = ANIMATOR.with(|a| a.borrow_mut().script_attach(id, to));
+    script_touched(node);
+}
+
+pub(crate) fn take_script_moves() -> Vec<(u32, bool)> {
+    ANIMATOR.with(|a| a.borrow_mut().take_script_moves())
 }
 
 pub(crate) fn script_anim_drop(id: u32) {

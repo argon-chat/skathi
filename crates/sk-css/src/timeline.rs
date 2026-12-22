@@ -25,6 +25,10 @@ pub enum TimelineAxis {
 }
 
 impl TimelineAxis {
+    pub fn from_css(text: &str) -> Option<Self> {
+        list(text, |input| axis(input))?.pop()
+    }
+
     pub fn horizontal(self) -> bool {
         matches!(self, TimelineAxis::Inline | TimelineAxis::X)
     }
@@ -45,6 +49,20 @@ pub enum Scroller {
     #[default]
     Nearest,
     Own,
+}
+
+/// The boxes a `ScrollTimeline` or a `ViewTimeline` object was made from, by node id.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScriptTimeline {
+    Scroll {
+        source: u32,
+        axis: TimelineAxis,
+    },
+    View {
+        subject: u32,
+        axis: TimelineAxis,
+        inset: ViewInset,
+    },
 }
 
 /// `view-timeline-inset`: the start and the end edge.
@@ -149,14 +167,19 @@ impl TimelineScope {
     }
 }
 
+/// `fraction` in percent, without the digits its storage as an `f32` adds.
+pub fn percentage(fraction: f32) -> f64 {
+    (f64::from(fraction) * 1e6).round() / 1e4
+}
+
 fn length_css(px: f32, fraction: f32) -> String {
     if fraction == 0.0 {
         format!("{px}px")
     } else if px == 0.0 {
-        format!("{}%", fraction * 100.0)
+        format!("{}%", percentage(fraction))
     } else {
         let sign = if px < 0.0 { '-' } else { '+' };
-        format!("calc({}% {sign} {}px)", fraction * 100.0, px.abs())
+        format!("calc({}% {sign} {}px)", percentage(fraction), px.abs())
     }
 }
 
@@ -170,6 +193,11 @@ fn inset_css([start, end]: &ViewInset) -> String {
     } else {
         format!("{} {}", edge(start), edge(end))
     }
+}
+
+/// The offset of `edge` within its range.
+pub fn offset_css(edge: &RangeEdge) -> String {
+    length_css(edge.px, edge.fraction)
 }
 
 /// The computed value of `animation-range-start` (`default` 0) or `animation-range-end` (1).
@@ -539,6 +567,21 @@ pub(crate) fn parse_edges(value: &str, default: f32) -> Option<Vec<Option<RangeE
     list(value, |input| edge(input, default))
 }
 
+/// One end of a range, whose bare range name is at `default`; the inner `None` is `normal`.
+pub fn parse_range_edge(value: &str, default: f32) -> Option<Option<RangeEdge>> {
+    match &parse_edges(value, default)?[..] {
+        [edge] => Some(*edge),
+        _ => None,
+    }
+}
+
+pub fn parse_inset(value: &str) -> Option<ViewInset> {
+    match &list(value, |input| inset(input))?[..] {
+        [inset] => Some(*inset),
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_ranges(value: &str) -> Option<Vec<AnimationRange>> {
     if resets(value) {
         return Some(vec![[None; 2]]);
@@ -890,6 +933,19 @@ impl TimelineSample {
     pub fn progress(&self) -> f64 {
         let [start, end] = self.geometry.ends();
         (self.scroll - start) / (end - start)
+    }
+
+    /// The timeline's time and the ends of `range`, in percent of the timeline. At an end the time is
+    /// exactly that end.
+    pub fn percent(&self, range: &AnimationRange) -> [f64; 3] {
+        let [first, last] = self.geometry.ends();
+        let share = |at: f64| (at - first) / (last - first) * 100.0;
+        let ends = self.geometry.attach(range);
+        let at = [first, last, ends[0], ends[1]]
+            .into_iter()
+            .find(|end| (self.scroll - end).abs() < NEAR)
+            .unwrap_or(self.scroll);
+        [share(at), share(ends[0]), share(ends[1])]
     }
 
     /// The share of `range` scrolled through, below 0 before it and above 1 past it.

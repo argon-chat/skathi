@@ -152,6 +152,99 @@ describe("the frame that scrolls draws the new value", () => {
   );
 });
 
+describe("el.animate() on a ScrollTimeline or ViewTimeline", () => {
+  /** Runs `body` with `probe`, a new box, and removes the box. */
+  const withProbe = <R>(body: string): Promise<R> =>
+    run(`const probe = document.createElement("div"); probe.id = "probe"; probe.style.cssText = "width: 10px; height: 10px";
+      $("#root").append(probe);
+      const page = new ScrollTimeline({ source: $("#port") });
+      const to = (top) => after(() => { $("#port").scrollTop = top }, () => {});
+      try { ${body} } finally { probe.remove() }`);
+
+  test(
+    "draws the value of the scroll position and the layout of the frame",
+    async () => {
+      const got = await withProbe<[number, number, number][]>(`
+        const card = new ViewTimeline({ subject: $("#card4") });
+        probe.animate({ transform: ["translateX(0)", "translateX(200px)"] }, { timeline: page });
+        probe.animate({ opacity: [0, 1] }, { timeline: card, rangeStart: "entry", rangeEnd: "entry 100%", fill: "both" });
+        await frame();
+        const out = [], read = () => [shift("#probe"), shift("#bar"), opacity("#probe")];
+        for (const top of [170, 550, 1700, 600]) out.push(await after(() => { $("#port").scrollTop = top }, read));
+        out.push(await after(() => { $("#card1").style.height = "250px" }, read));
+        await after(() => { $("#card1").style.height = "" }, () => {});
+        return out;`);
+      for (const [x, bar] of got) expect(x).toBeCloseTo(bar, 1);
+      // Card 4 enters from 500 to 700, 50 later with a taller card above it.
+      [0, 0.25, 1, 0.5, 0.25].forEach((want, i) => expect(got[i]![2]).toBeCloseTo(want, 2));
+    },
+    T,
+  );
+
+  test(
+    "finishes at the end, resumes when the scroll turns back, and pauses, reverses and cancels",
+    async () => {
+      const got = await withProbe<Record<string, unknown>>(`
+        const out = { finishes: 0 };
+        const a = probe.animate({ transform: ["translateX(0)", "translateX(200px)"] }, { timeline: page, fill: "both" });
+        a.onfinish = () => out.finishes++;
+        await a.ready;
+        await to(850);
+        out.half = [a.playState, String(a.currentTime), a.effect.getComputedTiming().progress];
+        await to(1700); await a.finished; await frame(); await frame();
+        out.end = [a.playState, String(a.currentTime), out.finishes];
+        await to(425); await frame();
+        out.resumed = [a.playState, shift("#probe")];
+        a.pause(); await a.ready; await to(1275);
+        out.paused = [a.playState, shift("#probe")];
+        a.play(); await a.ready; await frame();
+        out.played = [a.playState, shift("#probe")];
+        a.reverse(); await a.ready; await frame();
+        out.reversed = [a.playState, shift("#probe")];
+        out.listed = probe.getAnimations().includes(a);
+        a.cancel(); await frame(); await frame();
+        out.cancelled = [a.playState, shift("#probe"), probe.getAnimations().length];
+        return out;`);
+      expect(got).toEqual({
+        finishes: 1,
+        half: ["running", "50%", 0.5],
+        end: ["finished", "100%", 1],
+        resumed: ["running", 50],
+        paused: ["paused", 50],
+        played: ["running", 150],
+        reversed: ["running", 50],
+        listed: true,
+        cancelled: ["idle", 0, 0],
+      });
+    },
+    T,
+  );
+
+  test(
+    "waits for something to scroll, and moves between timelines at the same progress",
+    async () => {
+      const got = await withProbe<unknown[]>(`
+        const out = [], cards = document.querySelectorAll(".card");
+        const show = (v) => after(() => { for (const c of cards) c.style.display = v }, () => {});
+        await show("none");
+        const a = probe.animate({ transform: ["translateX(20px)", "translateX(220px)"] }, { duration: 1000, fill: "both", timeline: page });
+        let ready = false; a.ready.then(() => { ready = true });
+        await frame(); await frame();
+        out.push(ready, a.currentTime, shift("#probe"));
+        await show(""); await a.ready; await to(850);
+        out.push(shift("#probe"));
+        a.pause(); await a.ready;
+        a.timeline = document.timeline;
+        out.push(a.currentTime, a.playState);
+        await frame();
+        out.push(shift("#probe"));
+        return out;`);
+      expect(got).toEqual([false, null, 0, 120, 500, "paused", 120]);
+    },
+    T,
+  );
+});
+
 test(
   "a sticky subject stays in view for as long as it travels",
   async () => {
@@ -203,7 +296,10 @@ async function rests(): Promise<boolean> {
 test(
   "a scroll restyles nothing, can replay the last frame, and a page at rest draws none",
   async () => {
-    await run(`$('#port').scrollTop = 700; await frame(); await frame();`);
+    await run(`$("#port").scrollTop = 700;
+      globalThis.scripted = $("#pushed").animate({ transform: ["none", "translateX(40px)"] },
+        { timeline: new ScrollTimeline({ source: $("#port") }) });
+      await scripted.ready; await frame();`);
     expect(await rests()).toBe(true);
 
     const port = await trace(() => app.eval(`($('#port').scrollTop = 800, 0)`));
@@ -211,6 +307,7 @@ test(
     expect(port.filter((f) => (f.restyle?.nodes ?? 0) > 0)).toEqual([]);
 
     expect(await rests()).toBe(true);
+    await app.eval(`(scripted.cancel(), 0)`);
     // #lime is the scroller's own child: it scrolls and animates, then only scrolls.
     for (const [top, dot, lime] of [
       [40, 80, 16],
