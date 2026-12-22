@@ -1,5 +1,5 @@
 use super::*;
-use sk_devtools_proto::reply::LogEntry;
+use sk_devtools_proto::{network::Entry, reply::LogEntry};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
@@ -286,15 +286,12 @@ fn subscriptions_bound_history_and_ignore_overlapping_snapshots() {
             .unwrap();
     }
     assert_eq!(model.logs.front().unwrap().seq, 10);
-    for _ in 0..2 {
-        model
-            .ingest(
-                "net",
-                json!({"entries":[{"seq":1,"kind":"fetch","url":"https://example.test/"}]}),
-            )
-            .unwrap();
+    for received in 1..3 {
+        let row = json!({"seq":1,"kind":"fetch","url":"https://example.test/","received":received});
+        model.ingest("net", json!({"entries":[row]})).unwrap();
     }
     assert_eq!(model.requests.len(), 1);
+    assert!(matches!(&model.requests[0], Entry::Row(row) if row.received == Some(2.)));
     for fps in 0..130 {
         model.ingest("perf", json!({"fps":fps})).unwrap();
     }

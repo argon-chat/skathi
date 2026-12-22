@@ -151,6 +151,7 @@ async fn flagged(flag: &AtomicBool, waker: &AtomicWaker) {
 }
 
 pub fn start(cx: &mut App) {
+    sk_runtime::redjs::web::set_prompt_hook(after_wake);
     cx.spawn(async move |cx| loop {
         flagged(&PROMPTED, &PROMPT).await;
         let Some(handle) = crate::MAIN_WINDOW.with(|w| w.get()) else {
@@ -224,13 +225,22 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
+/// A response or a piece of its body waits for the main context's pump.
+fn script_prompted() -> bool {
+    sk_runtime::JsRuntime::try_with(|rt| sk_runtime::redjs::web::is_prompted(rt.raw()))
+        .unwrap_or(false)
+}
+
 /// As a task between two frames in a browser. Not before the boot wave, which is a frame's; not
 /// inside a published phase (a nested message loop), where the frame pump drains it.
 fn prompt_wave(window: &mut gpui::Window, cx: &mut App) {
     if !pumped_once()
         || sk_runtime::with_app(|_| ()).is_some()
         || sk_runtime::bridge::poisoned()
-        || !(crate::embed::queued() || crate::stdlib::queued() || crate::stdlib::isolator::queued())
+        || !(crate::embed::queued()
+            || crate::stdlib::queued()
+            || crate::stdlib::isolator::queued()
+            || script_prompted())
     {
         return;
     }
