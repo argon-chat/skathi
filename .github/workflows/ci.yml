@@ -376,6 +376,7 @@ jobs:
           cargo test --locked -p skathi-gpui-macos --lib --target ${{ matrix.target }} \
             events::mouse_tests::appkit_drag_release_uses_its_buttons_press_count -- --exact
           cargo test --locked -p skathi-gpui-macos --test pause --target ${{ matrix.target }}
+          cargo test --locked -p skathi-gpui-macos --test panel_swap --target ${{ matrix.target }}
 
   # Its own job: the c_api builds would otherwise add twenty minutes to Rust (Windows x64).
   capi-windows:
