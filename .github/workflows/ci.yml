@@ -171,12 +171,13 @@ jobs:
         run: bun scripts/aot/verify-macho.ts --verify-hardened
       # sk-video loads GStreamer at runtime: its end-to-end test needs the plugins, not -dev packages.
       - if: runner.os == 'Linux'
-        name: GStreamer runtime
+        name: GStreamer runtime and CJK fonts
         run: |
           sudo -n apt-get update -q
           sudo -n apt-get install -y -q --no-install-recommends gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good gstreamer1.0-libav
+            gstreamer1.0-plugins-good gstreamer1.0-libav fonts-noto-cjk
           echo "SK_VIDEO_REQUIRE_GSTREAMER=1" >> "$GITHUB_ENV"
+          echo "SK_TEST_CJK_FONTS=1" >> "$GITHUB_ENV"
       # Compile the standalone effect fixtures as well as the packed renderer below.
       - if: runner.os == 'macOS'
         name: Generated MSL compiles
@@ -269,6 +270,12 @@ jobs:
         run: cargo test --locked -p sk-iot-crypto --test wpt --target ${{ matrix.target }} -- --ignored
       - name: Tests
         run: cargo test --locked --workspace --exclude "skathi-gpui*" --target ${{ matrix.target }}
+      - name: Generic font families
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in Linux) fonts=wgpu ;; macOS) fonts=apple ;; Windows) fonts=windows ;; esac
+          cargo test --locked -p skathi-gpui -p "skathi-gpui-$fonts" --lib --target ${{ matrix.target }} -- \
+            generic_famil ideographs_ font_list
       # redjs's CI has no Windows job. Besides rjs_/redjs_, a COFF archive defines only the
       # compiler's COMDAT constants (__real@, __xmm@, __ymm@, ??_C@ string literals).
       - if: runner.os == 'Windows'

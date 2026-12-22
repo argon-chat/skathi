@@ -156,6 +156,22 @@ impl FontLanguage {
         }
     }
 
+    /// The language whose fonts draw `character` in text of this one, for a `user` of that one:
+    /// theirs for an ideograph, when this language writes none and theirs does.
+    pub fn drawing(self, character: char, user: Self) -> Self {
+        let ideographic = matches!(character,
+            '\u{2E80}'..='\u{303F}'
+            | '\u{3400}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FFEF}'
+            | '\u{20000}'..='\u{3FFFF}');
+        if ideographic && self.cjk().is_none() && user.cjk().is_some() {
+            user
+        } else {
+            self
+        }
+    }
+
     /// The tag platforms know the language by; a Chinese one is `zh` with its script. Empty when
     /// the language is unknown.
     pub fn tag(&self) -> String {
@@ -214,6 +230,26 @@ mod tests {
         }
         for tag in ["", " ", "x-private", "und", "english"] {
             assert!(FontLanguage::parse(tag).is_unknown(), "{tag}");
+        }
+    }
+
+    #[test]
+    fn ideographs_in_a_language_without_them_are_drawn_in_the_users() {
+        let language = FontLanguage::parse;
+        for (text, user, latin, han) in [
+            ("en", "zh-CN", "en", "zh-CN"),
+            ("", "ja", "", "ja"),
+            ("ja", "zh-CN", "ja", "ja"),
+            ("en", "de", "en", "en"),
+            ("en", "", "en", "en"),
+        ] {
+            for (character, drawn) in [('a', latin), ('\u{76F4}', han), ('\u{3002}', han)] {
+                assert_eq!(
+                    language(text).drawing(character, language(user)),
+                    language(drawn),
+                    "{character} of {text:?} for {user:?}"
+                );
+            }
         }
     }
 

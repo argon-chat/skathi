@@ -187,6 +187,7 @@ struct Drawn {
     families: Option<std::rc::Rc<[sk_css::FontCandidate]>>,
     weight: f32,
     italic: bool,
+    language: gpui::FontLanguage,
 }
 
 /// Registrations arriving this close together fold into one recompile.
@@ -380,6 +381,7 @@ fn ask(drawn: Drawn, text: &str, missing: impl Fn(&gpui::Font, &str) -> String) 
             sk_css::FontCandidate::Installed(name) => {
                 let mut font = gpui::font(name.clone());
                 font.weight = gpui::FontWeight(drawn.weight);
+                font.language = drawn.language;
                 if drawn.italic {
                     font.style = gpui::FontStyle::Italic;
                 }
@@ -423,6 +425,7 @@ fn effective(t: &crate::tree::Tree, id: u32) -> Drawn {
             families: None,
             weight: 400.0,
             italic: false,
+            language: gpui::FontLanguage::default(),
         };
         while at != 0 {
             if let Some(hit) = m.get(&at) {
@@ -434,6 +437,7 @@ fn effective(t: &crate::tree::Tree, id: u32) -> Drawn {
         }
         for &n in chain.iter().rev() {
             if let Some(cs) = t.node(n).and_then(|n| n.computed.as_ref()) {
+                drawn.language = cs.computed_font.language;
                 if let Some(families) = &cs.extras.web_font {
                     drawn.families = (!families.is_empty()).then(|| families.clone());
                 }
@@ -2053,12 +2057,18 @@ mod tests {
             ),
             weight: 400.,
             italic: false,
+            language: gpui::FontLanguage::parse("hy"),
         };
-        let missing = |_: &gpui::Font, text: &str| text.chars().filter(|c| !c.is_ascii()).collect();
-        ask(fallback.clone(), "Hello", missing);
+        let asked_in = RefCell::new(Vec::new());
+        let missing = |font: &gpui::Font, text: &str| {
+            asked_in.borrow_mut().push(font.language);
+            text.chars().filter(|c| !c.is_ascii()).collect()
+        };
+        ask(fallback.clone(), "Hello", &missing);
         assert_eq!(status_of("r.ttf"), (Status::Unloaded, false));
-        ask(fallback, "Hello Հայ", missing);
+        ask(fallback.clone(), "Hello Հայ", &missing);
         assert_eq!(status_of("r.ttf"), (Status::Unloaded, true));
+        assert_eq!(asked_in.into_inner(), [fallback.language; 2]);
         note_sheet("");
     }
 

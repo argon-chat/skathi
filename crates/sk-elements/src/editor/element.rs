@@ -797,8 +797,7 @@ impl EditorElement {
         if has_text {
             let style_key = {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                text_font.family.hash(&mut h);
-                text_font.weight.hash(&mut h);
+                window.text_system().resolve_font(&text_font).hash(&mut h);
                 f32::from(text_size).to_bits().hash(&mut h);
                 h.finish()
             };

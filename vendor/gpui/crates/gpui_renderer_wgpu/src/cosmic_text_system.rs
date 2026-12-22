@@ -75,6 +75,8 @@ struct CosmicTextSystemState {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     sorted_fonts: FxHashMap<GenericRequest, Option<crate::fontconfig::SortedFonts>>,
     system_fonts: bool,
+    /// vue-native fork: unknown when the environment names none.
+    user_language: FontLanguage,
 }
 
 /// What the desktop's choice of fonts for a generic family depends on.
@@ -179,7 +181,10 @@ impl CosmicTextSystem {
     }
 
     pub fn new(system_font_fallback: &str) -> Self {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        crate::fontconfig::preload();
         let font_system = FontSystem::new();
+        let user_language = FontLanguage::parse(font_system.locale());
 
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
@@ -200,6 +205,7 @@ impl CosmicTextSystem {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             sorted_fonts: FxHashMap::default(),
             system_fonts: true,
+            user_language,
         }))
     }
 
@@ -228,6 +234,7 @@ impl CosmicTextSystem {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             sorted_fonts: FxHashMap::default(),
             system_fonts: false,
+            user_language: FontLanguage::default(),
         }))
     }
 }
@@ -443,7 +450,7 @@ impl CosmicTextSystemState {
         let request = GenericRequest {
             language: match request.language.cjk() {
                 Some(_) => request.language,
-                None => FontLanguage::default(),
+                None => self.user_language,
             },
             ..request
         };
@@ -555,6 +562,10 @@ impl CosmicTextSystemState {
     }
 
     fn generic_fallback(&mut self, request: GenericRequest, c: char) -> Option<FontId> {
+        let request = GenericRequest {
+            language: request.language.drawing(c, self.user_language),
+            ..request
+        };
         if let Some(&font_id) = self.generic_fallbacks.get(&(request, c)) {
             return font_id;
         }
@@ -3368,6 +3379,14 @@ mod generic_family_tests {
             .collect()
     }
 
+    fn family_of(system: &CosmicTextSystem, font_id: FontId) -> String {
+        let state = system.0.read();
+        let id = state.loaded_font(font_id).font.id();
+        state.font_system.db().face(id).unwrap().families[0]
+            .0
+            .clone()
+    }
+
     fn installed(system: &CosmicTextSystem, c: char) -> bool {
         let mut state = system.0.write();
         let ids: Vec<_> = state.font_system.db().faces().map(|face| face.id).collect();
@@ -3429,25 +3448,47 @@ mod generic_family_tests {
     }
 
     #[test]
-    fn ideographs_are_drawn_with_a_font_of_the_texts_language() {
-        let system = CosmicTextSystem::new("IBM Plex Sans");
-        for language in ["ja", "ko", "zh-CN", "zh-TW"] {
-            let sample = FontLanguage::parse(language).cjk().unwrap().sample();
-            if !installed(&system, sample) {
+    fn ideographs_in_a_language_without_them_are_drawn_for_the_user() {
+        for user in ["ja", "ko", "zh-CN", "zh-TW"] {
+            let system = CosmicTextSystem::new("IBM Plex Sans");
+            let language = FontLanguage::parse(user);
+            if !installed(&system, language.cjk().unwrap().sample()) {
                 continue;
             }
-            for family in GENERIC {
+            system.0.write().user_language = language;
+            let family = |language: &str| {
+                let font = generic(GenericFamily::SansSerif, language);
+                family_of(&system, drawn(&system, "\u{76F4}", &font)[0])
+            };
+            assert_eq!(family("en"), family(user), "{user}");
+            assert_eq!(family(""), family(user), "{user}");
+        }
+    }
+
+    #[test]
+    fn ideographs_are_drawn_with_a_font_of_the_texts_language() {
+        let system = CosmicTextSystem::new("IBM Plex Sans");
+        for family in GENERIC {
+            let mut families = std::collections::HashSet::new();
+            for language in ["ja", "ko", "zh-CN", "zh-TW"] {
+                let sample = FontLanguage::parse(language).cjk().unwrap().sample();
+                if !installed(&system, sample) {
+                    continue;
+                }
                 let font = generic(family, language);
                 let id = drawn(&system, "\u{5B57}", &font)[0];
+                let drawn_with = family_of(&system, id);
                 assert!(
                     system.glyph_for_char(id, sample).is_some(),
-                    "{font:?} {:?}",
-                    system
-                        .0
-                        .read()
-                        .font_match_properties(id)
-                        .map(|p| p.primary_family_name)
+                    "{font:?} {drawn_with}"
                 );
+                families.insert(drawn_with);
+            }
+            // Fonts that all claim the four languages are told apart by the fontconfig rules a
+            // distribution's package brings, which name no `system-ui`.
+            if std::env::var_os("SK_TEST_CJK_FONTS").is_some() && family != GenericFamily::SystemUi
+            {
+                assert_eq!(families.len(), 4, "{family:?} {families:?}");
             }
         }
     }

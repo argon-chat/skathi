@@ -57,6 +57,18 @@ unsafe impl Send for Fontconfig {}
 // SAFETY: as above.
 unsafe impl Sync for Fontconfig {}
 
+/// Reads the configuration and the font caches on a thread, ahead of the first [`SortedFonts`].
+pub(crate) fn preload() {
+    let loading = std::thread::Builder::new()
+        .name("fontconfig".into())
+        .spawn(|| {
+            Fontconfig::get();
+        });
+    if let Err(error) = loading {
+        log::warn!("fontconfig loads with the first text: {error}");
+    }
+}
+
 impl Fontconfig {
     fn get() -> Option<&'static Self> {
         static LOADED: OnceLock<Option<Fontconfig>> = OnceLock::new();

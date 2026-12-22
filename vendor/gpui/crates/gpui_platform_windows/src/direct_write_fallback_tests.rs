@@ -78,7 +78,11 @@ fn listed(family: &str, fallbacks: &[&str]) -> Font {
 /// "VN Han": SimSun for the CJK Unified Ideographs. "VN Wide": Consolas for every code point,
 /// as a web face without `unicode-range` is.
 fn text_systems() -> Result<(Arc<TextSystem>, WindowTextSystem)> {
-    let platform = Arc::new(DirectWriteTextSystem::new()?);
+    text_systems_on(DirectWriteTextSystem::new()?)
+}
+
+fn text_systems_on(platform: DirectWriteTextSystem) -> Result<(Arc<TextSystem>, WindowTextSystem)> {
+    let platform = Arc::new(platform);
     let text_system = Arc::new(TextSystem::new(platform));
     let han: FamilyComposer = Arc::new(|_: &Font| {
         vec![ComposedFace {
@@ -216,6 +220,36 @@ fn the_generic_families_are_different_fonts() -> Result<()> {
     assert_eq!(mono[0], mono[1]);
     assert!(sans[0] < sans[1] && serif[0] < serif[1]);
     assert_ne!(sans, serif);
+    Ok(())
+}
+
+#[test]
+fn ideographs_in_a_language_without_them_are_drawn_for_the_user() -> Result<()> {
+    for user in ["ja-JP", "ko-KR", "zh-CN", "zh-TW"] {
+        let language = FontLanguage::parse(user);
+        let mut platform = DirectWriteTextSystem::new()?;
+        if !installed(&platform, language.cjk().unwrap().sample()) {
+            continue;
+        }
+        platform.components.locale = user.into();
+        platform.components.user_language = language;
+        let (_, window) = text_systems_on(platform)?;
+        let drawn = |language: &str, text: &str| {
+            fonts_of(&drawn_with(
+                &window,
+                text,
+                &generic(GenericFamily::SystemUi, language),
+            ))
+        };
+        for text in ["\u{76F4}", "a\u{76F4}\u{3002} b\u{76F4}"] {
+            assert_eq!(drawn("en", text), drawn(user, text), "{user} {text}");
+        }
+        assert_eq!(
+            drawn("ja", "\u{76F4}"),
+            drawn("ja-JP", "\u{76F4}"),
+            "{user}"
+        );
+    }
     Ok(())
 }
 

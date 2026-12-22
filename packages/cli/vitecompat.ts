@@ -1503,13 +1503,15 @@ export function liftIndexHtml(htmlPath: string, docRoot: string, checkSource?: (
   if (htmlTag) {
     const a = attrsOf(htmlTag[0]);
     if (a.class) out.rootClasses.push(...a.class.split(/\s+/).filter(Boolean));
+    if (a.lang) out.rootAttrs.lang = a.lang;
   }
   const bodyTag = /<body\b[^>]*>/i.exec(html);
   if (bodyTag) {
     const a = attrsOf(bodyTag[0]);
     if (a.class) out.rootClasses.push(...a.class.split(/\s+/).filter(Boolean));
-    const other = Object.keys(a).filter((k) => k !== "class");
-    if (other.length) out.advisories.push(`<body ${other.join(" ")}>: only "class" is carried to the root`);
+    if (a.lang) out.rootAttrs.lang = a.lang;
+    const other = Object.keys(a).filter((k) => k !== "class" && k !== "lang");
+    if (other.length) out.advisories.push(`<body ${other.join(" ")}>: only "class" and "lang" are carried to the root`);
   }
 
   const re = /<style\b([^>]*)>([\s\S]*?)<\/style\s*>|<link\b[^>]*>|<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;

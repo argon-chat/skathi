@@ -35,7 +35,7 @@ export const details: Details = {
     ],
     edgeCases: [
       "`sans-serif`, `serif` and `monospace` are Arial, Times New Roman and Consolas on Windows, Helvetica, Times and Menlo on macOS, and what fontconfig prefers on Linux; `system-ui` is the platform UI font. A character that font lacks is drawn by the platform's own fallback for its script.",
-      "The `lang` attribute of the element or an ancestor chooses among fonts: in Japanese, Korean and Chinese text `sans-serif` and `serif` are fonts made for that language, and every fallback prefers one. Without `lang` the user's own languages decide.",
+      "The `lang` attribute of the element or an ancestor chooses among fonts: in Japanese, Korean and Chinese text `sans-serif` and `serif` are fonts made for that language, and every fallback prefers one. Without `lang` the user's own languages decide, as they do for ideographs in text of any other language.",
       "When the first family in the list is neither installed nor declared by `@font-face` or `FontFace`, a `missing-font` advisory names the family that draws the text instead.",
       "A `@font-face` family listed after an installed family draws only the characters the installed one lacks, and loads when the text has one.",
     ],

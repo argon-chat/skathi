@@ -100,8 +100,9 @@ struct FontInfo {
     /// vue-native fork: the face is a variable font instanced at the coordinates asked for, which
     /// only its axis values name to DirectWrite.
     instanced: bool,
-    /// vue-native fork: the language DirectWrite's fallback and shaping go by, when it is not the
-    /// user's.
+    /// vue-native fork: the language of the text, and the locale DirectWrite's fallback and shaping
+    /// know it by; `None` for the user's.
+    language: FontLanguage,
     locale: Option<HSTRING>,
 }
 
@@ -112,6 +113,7 @@ pub(crate) struct DirectWriteTextSystem {
 
 struct DirectWriteComponents {
     locale: HSTRING,
+    user_language: FontLanguage,
     factory: IDWriteFactory5,
     in_memory_loader: IDWriteInMemoryFontFileLoader,
     builder: IDWriteFontSetBuilder1,
@@ -170,6 +172,7 @@ impl DirectWriteTextSystem {
         }
         let system_ui_font_name = get_system_ui_font_name();
         let components = DirectWriteComponents {
+            user_language: FontLanguage::parse(&locale.to_string_lossy()),
             locale,
             factory,
             in_memory_loader,
@@ -328,6 +331,45 @@ impl PlatformTextSystem for DirectWriteTextSystem {
     }
 }
 
+/// vue-native fork: gives the characters of `text`, at `range` of `layout`, that are drawn in the
+/// user's language rather than the text's ([`FontLanguage::drawing`]) the user's locale.
+fn set_ideograph_locale(
+    layout: &IDWriteTextLayout,
+    text: &str,
+    range: DWRITE_TEXT_RANGE,
+    font: &FontInfo,
+    components: &DirectWriteComponents,
+) -> Result<()> {
+    let user = components.user_language;
+    if font.locale.is_none()
+        || font.language.cjk().is_some()
+        || user.cjk().is_none()
+        || text.is_ascii()
+    {
+        return Ok(());
+    }
+    let mut position = range.startPosition;
+    let mut pieces = text.chars().peekable();
+    while let Some(first) = pieces.next() {
+        let is_users = |c: char| font.language.drawing(c, user) == user;
+        let users = is_users(first);
+        let mut length = first.len_utf16() as u32;
+        while let Some(next) = pieces.next_if(|&c| is_users(c) == users) {
+            length += next.len_utf16() as u32;
+        }
+        if users {
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: position,
+                length,
+            };
+            // SAFETY: the locale is a nul-terminated string DirectWrite copies.
+            unsafe { layout.SetLocaleName(&components.locale, range)? };
+        }
+        position += length;
+    }
+    Ok(())
+}
+
 /// vue-native fork: resolves `font-family` lists and composed families.
 struct ListHost<'a> {
     state: &'a mut DirectWriteState,
@@ -450,6 +492,7 @@ impl DirectWriteState {
             font_resource,
             has_optical_size,
             instanced: false,
+            language: FontLanguage::default(),
             locale: None,
         });
         Some(font_id)
@@ -626,6 +669,7 @@ impl DirectWriteState {
                     font_resource,
                     has_optical_size,
                     instanced,
+                    language,
                     locale: (!language.is_unknown()).then(|| HSTRING::from(language.tag())),
                 };
                 Some(font_info)
@@ -878,6 +922,7 @@ impl DirectWriteState {
                     length: current_text_utf16_length,
                 };
                 layout.SetTypography(&font_info.features, text_range)?;
+                set_ideograph_locale(&layout, current_text, text_range, font_info, components)?;
                 utf16_offset += current_text_utf16_length;
 
                 layout
@@ -924,6 +969,13 @@ impl DirectWriteState {
                     let locale = font_info.locale.as_ref().unwrap_or(&components.locale);
                     text_layout.SetLocaleName(locale, text_range)?;
                 }
+                set_ideograph_locale(
+                    &text_layout,
+                    current_text,
+                    text_range,
+                    font_info,
+                    components,
+                )?;
                 // …and once axes are in play, the two calls above are INERT:
                 // axis matching stops consulting a range's weight and style, so
                 // this run would silently shape at the FIRST run's weight. It

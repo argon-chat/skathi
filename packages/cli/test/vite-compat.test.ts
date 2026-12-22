@@ -400,11 +400,11 @@ describe("index.html", () => {
   });
   test("app classes and attributes stay separate from html/body theme classes", () => {
     const root = scratch({
-      "index.html": `<html class="dark"><body class="body-theme"><main id="app" class="app-layout" vaul-drawer-wrapper style="height:100%"></main></body></html>`,
+      "index.html": `<html lang="ja" class="dark"><body class="body-theme"><main id="app" class="app-layout" vaul-drawer-wrapper style="height:100%"></main></body></html>`,
     });
     const lifted = liftIndexHtml(join(root, "index.html"), root);
     expect(lifted.rootClasses).toEqual(["dark", "body-theme"]);
-    expect(lifted.rootAttrs).toEqual({});
+    expect(lifted.rootAttrs).toEqual({ lang: "ja" });
     expect(lifted.mountElement).toEqual({
       tag: "main",
       attrs: {
@@ -424,7 +424,7 @@ describe("index.html", () => {
     expect(lifted.bodyCss).toEqual([]);
     expect(lifted.scripts.map((s) => s.text.trim())).toEqual([`window.__fixTheme = "dark";`]);
     expect(lifted.rootClasses).toEqual(["body-cls"]);
-    expect(lifted.rootAttrs).toEqual({});
+    expect(lifted.rootAttrs).toEqual({ lang: "en" });
     expect(lifted.mountElement).toEqual({ tag: "div", attrs: { id: "app", "data-wrapper": "" } });
     expect(lifted.advisories.join("\n")).toContain("https://example.invalid/remote.css");
     expect(lifted.svgDefinitions).toEqual(['<svg width="0" height="0"><filter id="f"></filter></svg>']);
