@@ -821,9 +821,11 @@ impl Builder {
         self
     }
 
-    /// On Windows, reports frames once the compositor has finished each refresh (default `false`):
-    /// every `FrameEvent::Presented` is `Exact` and no frame misses its refresh to another
-    /// application's update, but every window present reaches the screen one refresh later.
+    /// On Windows, reads frame feedback once the compositor has finished each refresh (default
+    /// `false`): more `FrameEvent::Presented` are `Exact` and no frame misses its refresh to another
+    /// application's update, but every window present reaches the screen one refresh later. Best
+    /// effort: each event's `precision` says whether it is exact, and with displays that refresh out
+    /// of step many stay `Estimated`.
     pub fn exact_frame_feedback(mut self, on: bool) -> Self {
         self.exact_frame_feedback = on;
         self

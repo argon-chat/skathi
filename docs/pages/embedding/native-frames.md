@@ -497,11 +497,11 @@ On Windows, a frame presented in time can still reach the screen a refresh late.
 
 `Builder::exact_frame_feedback(true)` has a thread of its own read each refresh's statistics once DWM has composed it (`DwmFlush`). Then:
 
-- every `Presented` is `Exact`, late frames included;
+- far more `Presented` events are `Exact`, late frames included. This is best effort: a frame whose statistics do not come in time is still `Estimated`, so read each event's `precision`;
 - no frame misses its refresh to another application's update;
 - every window present reaches the screen one refresh later: 4.2 ms at 240 Hz, 16.7 ms at 60 Hz. A player can make up for it with `audio-delay`.
 
-Measured by one user with mpv at 240 Hz, on one display:
+On a single display nearly every event is exact. Measured by one user with mpv at 240 Hz:
 
 |                                    | Default        | `exact_frame_feedback` |
 | ---------------------------------- | -------------- | ---------------------- |
@@ -511,7 +511,7 @@ Measured by one user with mpv at 240 Hz, on one display:
 | Event after `shown_at`             | 4.2 ms         | 0.15 ms                |
 | Present to the desktop frame       | 0.65 refreshes | 1.55 refreshes         |
 
-DWM keeps time by one display. With several displays that are not in step, a window on another display gained nothing in our tests at 165 Hz: `Estimated` frames stayed at 35–98 % with the option on or off, and no frame came later.
+With several displays that are not in step, such as monitors with different refresh rates, expect many `Estimated` events: DWM keeps time by one display, and a window on another gained nothing in our tests at 165 Hz. `Estimated` frames stayed at 35–98 % with the option on or off, and no frame came later.
 
 The option is off by default and applies to the whole process. It costs nothing while no frame waits for its event, and macOS and Linux ignore it.
 
