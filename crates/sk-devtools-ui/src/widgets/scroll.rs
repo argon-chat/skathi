@@ -73,12 +73,15 @@ impl Inspector {
         let area = area.into();
         let handle = self.scrolls.item(area.clone(), item);
         let style = ScrollbarStyle::from_text_color(self.theme.muted).thin();
+        let texts = self.texts.clone();
+        let clicked = area.clone();
         fill()
             .relative()
             .id(ElementId::NamedChild(
                 Arc::new(ElementId::Name(AREA.into())),
                 area.clone(),
             ))
+            .capture_any_mouse_down(move |_, _, _| texts.borrow_mut().click_in(&clicked))
             .child(
                 content
                     .id(SharedString::from(format!("{area}/{item}")))

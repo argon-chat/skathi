@@ -570,7 +570,9 @@ impl Inspector {
     }
     pub fn key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let editor = self.editor.focus_handle(cx).is_focused(w);
-        let field = self.field.read(cx).is_focused(w) || self.style_field.read(cx).is_focused(w);
+        let field = [&self.field, &self.style_field, &self.comp_field]
+            .iter()
+            .any(|f| f.read(cx).is_focused(w));
         let pending = std::mem::take(&mut self.completing);
         let action = match key {
             "escape" | "esc" if pending => return true,

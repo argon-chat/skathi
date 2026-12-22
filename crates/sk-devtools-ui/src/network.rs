@@ -354,7 +354,7 @@ impl Inspector {
         if self.tools.detail.is_some() {
             panel = panel.child(self.network_detail(cx))
         }
-        let summary = if cache.is_null() {
+        let summary: String = if cache.is_null() {
             "No disk cache".into()
         } else {
             format!(
@@ -377,7 +377,7 @@ impl Inspector {
                 .border_color(t.border)
                 .text_size(px(11.))
                 .text_color(t.muted)
-                .child(format!(
+                .child(self.selectable(format!(
                     "{} {}",
                     rows.len(),
                     if rows.len() == 1 {
@@ -385,16 +385,21 @@ impl Inspector {
                     } else {
                         "requests"
                     }
-                ))
-                .child(format!(
+                )))
+                .child(self.selectable(format!(
                     "{} transferred",
                     bytes(rows.iter().map(|r| client::bytes(r)).sum())
-                ))
+                )))
                 .when(end > start, |r| {
-                    r.child(format!("Finished in {}", crate::timeline::ms(end - start)))
+                    r.child(
+                        self.selectable(format!(
+                            "Finished in {}",
+                            crate::timeline::ms(end - start)
+                        )),
+                    )
                 })
                 .child(div().flex_1())
-                .child(summary),
+                .child(self.selectable(summary)),
         )
     }
     fn header_list(&self, title: &str, headers: &[Value]) -> Div {

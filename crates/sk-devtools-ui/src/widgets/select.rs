@@ -169,6 +169,12 @@ impl TextSelection {
         self.dragging = false;
         self.resolved = None;
     }
+    /// "Select all" goes for the area clicked last, also where the click met no text.
+    pub fn click_in(&mut self, area: &SharedString) {
+        if self.anchor.is_none() {
+            self.area = area.clone();
+        }
+    }
     pub fn bounds_of(&self, text: &str) -> Option<Bounds<Pixels>> {
         let f = self.fragments.iter().find(|f| f.text.as_ref() == text)?;
         Some(f.hitbox.bounds)
@@ -523,8 +529,9 @@ impl Inspector {
                 return;
             };
             let selected = texts.text();
-            texts.area = area;
             let copy = if selected.is_empty() {
+                texts.clear();
+                texts.area = area;
                 whole.to_string()
             } else {
                 selected

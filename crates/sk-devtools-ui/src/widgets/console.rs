@@ -369,6 +369,7 @@ impl Inspector {
                     )
                     .on_key_down(cx.listener(move |v, k: &KeyDownEvent, _, cx| {
                         if matches!(k.keystroke.key.as_str(), "enter" | "space") {
+                            v.texts.borrow_mut().clear();
                             v.selection.select(i, k.keystroke.modifiers.shift);
                             cx.notify()
                         }

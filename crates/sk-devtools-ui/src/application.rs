@@ -1074,9 +1074,10 @@ impl Inspector {
         }
         let tools = &self.tools;
         let (area, item) = match section {
-            2 if !tools.store.is_empty() => {
-                ("app-records", format!("{}/{}", tools.database, tools.store))
-            }
+            2 if !tools.store.is_empty() => (
+                "app-records",
+                json!([tools.database, tools.store]).to_string(),
+            ),
             2 if !tools.database.is_empty() => ("app-stores", tools.database.clone()),
             9 => ("app-Effects", text(&data("node")["id"])),
             _ => ("", String::new()),

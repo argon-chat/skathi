@@ -264,8 +264,11 @@ impl Inspector {
                 self.tools.data.remove("records");
             }
             ("indexeddb", "records") => {
-                self.tools.store = text(&req["store"]);
-                self.tools.after = req["after"].clone();
+                let store = text(&req["store"]);
+                if self.tools.store != store {
+                    self.tools.store = store;
+                    self.tools.after = Value::Null;
+                }
             }
             _ => {}
         }
@@ -362,12 +365,15 @@ impl Inspector {
                     .request(json!({"cmd":"effects","op":"node","node":req["node"]}));
             }
             ("idb-edit", _) => {
-                self.tools.after = Value::Null;
                 self.client.request(json!({
                     "cmd":"indexeddb", "op":"records", "database":req["database"], "store":req["store"]
                 }));
             }
-            ("indexeddb", "schema" | "records") => key = op,
+            ("indexeddb", "schema") => key = op,
+            ("indexeddb", "records") => {
+                key = op;
+                self.tools.after = req["after"].clone();
+            }
             ("trace", "frames" | "frame" | "spans") => {
                 key = op;
                 if data["sessionId"] != self.tools.get("trace")["sessionId"] {

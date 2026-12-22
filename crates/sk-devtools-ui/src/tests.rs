@@ -242,6 +242,9 @@ impl Shell<'_> {
     }
     fn copied(&mut self) -> String {
         self.cx.simulate_keystrokes("ctrl-c");
+        self.clipboard()
+    }
+    fn clipboard(&mut self) -> String {
         let item = self.cx.read_from_clipboard();
         item.and_then(|c| c.text()).unwrap_or_default()
     }
@@ -363,9 +366,86 @@ fn dragging_selects_text_and_a_click_stays_a_click() {
         ui.press(inside(message, 5.), MouseButton::Right);
         ui.update(|v, w, cx| {
             assert_eq!(v.menu, Some(Menu::Actions));
+            cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
             v.act(Action::Choose(0), w, cx)
         });
-        assert_eq!(ui.copied(), "Not supported.\nUse another property.");
+        assert_eq!(ui.clipboard(), "Not supported.\nUse another property.");
+    });
+}
+
+#[test]
+fn select_all_and_copy_follow_the_last_click() {
+    shell(|ui| {
+        ui.act(Action::Panel(1));
+        ui.push(logs(0..3));
+        let line = ui.bounds("line 0");
+        ui.drag(line.origin, point(line.right(), line.center().y));
+        assert_eq!(ui.copied(), "line 0");
+        ui.update(|v, w, cx| {
+            v.editor.focus_handle(cx).focus(w, cx);
+            v.key("shift+tab", w, cx)
+        });
+        ui.cx.simulate_keystrokes("space");
+        assert_eq!(ui.copied(), "line 2");
+        assert_eq!(ui.update(|v, _, _| v.selected_text()), "");
+
+        ui.push(json!({"event":"net","entries":[
+            {"seq":1,"kind":"fetch","url":"http://host/item","at":1,"ms":2}]}));
+        ui.act(Action::Panel(2));
+        ui.act(Action::Send(json!({"cmd":"net_detail","seq":1})));
+        ui.update(|v, _, cx| {
+            let headers = json!([["accept", "x-first"]]);
+            let result = Ok(json!({
+                "entry":{"url":"http://host/item","kind":"fetch"},
+                "request":{"headers":headers},"response":{"headers":[]},
+            }));
+            let request = json!({"cmd":"net_detail","seq":1});
+            v.event(Event::Reply { request, result }, cx)
+        });
+        let cell = ui.bounds("item");
+        ui.drag(cell.origin, point(cell.right(), cell.center().y));
+        assert_eq!(ui.copied(), "item");
+        let value = ui.bounds("x-first");
+        ui.press(value.center(), MouseButton::Right);
+        assert_eq!(ui.update(|v, _, _| v.selected_text()), "item");
+        ui.act(Action::Escape);
+
+        let area = ui.update(|v, _, _| v.scrolls.find("net-detail-Headers").unwrap().bounds());
+        let blank = point(area.right() - px(40.), area.bottom() - px(6.));
+        ui.press(blank, MouseButton::Left);
+        ui.cx.simulate_keystrokes("ctrl-a");
+        assert!(ui.copied().contains("x-first"));
+
+        ui.update(|v, w, cx| {
+            v.comp_field.update(cx, |f, cx| f.focus(w, cx));
+            assert!(!v.key("ctrl+a", w, cx));
+        });
+    });
+}
+
+#[test]
+fn a_page_of_records_that_does_not_load_leaves_the_cursor() {
+    shell(|ui| {
+        let page = |after: Value| json!({"cmd":"indexeddb","op":"records","database":"a/b","store":"c","after":after});
+        let reply = |ui: &mut Shell, request: Value, result| {
+            ui.update(|v, _, cx| v.event(Event::Reply { request, result }, cx))
+        };
+        let after = |ui: &mut Shell| ui.update(|v, _, _| v.tools.after.clone());
+        ui.act(Action::Send(
+            json!({"cmd":"indexeddb","op":"schema","database":"a/b"}),
+        ));
+        ui.act(Action::Send(page(Value::Null)));
+        reply(ui, page(Value::Null), Ok(json!({"records":[]})));
+        ui.act(Action::Send(page("01".into())));
+        reply(ui, page("01".into()), Ok(json!({"records":[]})));
+        assert_eq!(after(ui), "01");
+        ui.act(Action::Send(page("02".into())));
+        let failure = sk_devtools_client::Failure {
+            message: "gone".into(),
+            unavailable: false,
+        };
+        reply(ui, page("02".into()), Err(failure));
+        assert_eq!(after(ui), "01");
     });
 }
 
