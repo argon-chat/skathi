@@ -15,3 +15,9 @@
     --trail-length: 120px;
   }
 }
+
+@keyframes trail-progress {
+  from {
+    transform: scaleX(0);
+  }
+}

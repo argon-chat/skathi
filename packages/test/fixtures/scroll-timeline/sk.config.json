@@ -1,0 +1,13 @@
+{
+  "$comment": "Scroll-driven animations: a named scroll timeline, view timelines, a nested scroller and a sticky subject.",
+
+  "name": "sk-test-scroll-timeline",
+
+  "window": {
+    "title": "Skathi — scroll-timeline (fixture)",
+    "width": 900,
+    "height": 700,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

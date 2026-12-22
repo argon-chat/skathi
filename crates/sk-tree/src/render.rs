@@ -671,6 +671,7 @@ pub(crate) fn ensure_root_focus(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn dispatch_anim_events(window: &mut Window, cx: &mut App) -> bool {
+    crate::timeline_js::dispatch(tree::take_script_moves(), window, cx);
     let events = tree::take_anim_events();
     if events.is_empty() {
         return false;
@@ -2093,6 +2094,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
     LAYOUTS.with(|c| c.set(c.get().wrapping_add(1)));
     // A press or a focus move after the last flush still draws from what the animator holds.
     tree::settle_states(false);
+    crate::timeline::before_build(crate::containers::laying_out());
     // One clock read per frame: nodes animating together must sample the same instant.
     let now = crate::containers::layout_time();
     let span = crate::perf::Span::start();
@@ -2354,6 +2356,8 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
     LAYOUTS.with(|c| c.set(c.get().wrapping_add(1)));
     // A press or a focus move after the last flush still draws from what the animator holds.
     tree::settle_states(false);
+    // Nothing measures a pop-out's layout before it is painted; the primary window's next frame does.
+    crate::timeline::before_build(false);
     let now = crate::containers::layout_time();
     arm_pick_hitboxes(window);
     let win = windows::key(window);

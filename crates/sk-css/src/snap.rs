@@ -221,7 +221,7 @@ fn snap_align(words: &[&str]) -> Option<(SnapAlign, SnapAlign)> {
     }
 }
 
-fn inset(v: &LengthPercentageOrAuto) -> Option<ScrollInset> {
+pub(crate) fn inset(v: &LengthPercentageOrAuto) -> Option<ScrollInset> {
     use gpui::{AbsoluteLength, DefiniteLength};
     let LengthPercentageOrAuto::LengthPercentage(lp) = v else {
         return Some(ScrollInset::Auto);

@@ -185,18 +185,19 @@ pub(crate) fn scroller_of(t: &Tree, node: &Node, root: u32) -> u32 {
             break;
         }
         let Some(n) = t.node(cur) else { break };
-        let scrolls = n.computed.as_ref().is_some_and(|cs| {
-            cs.extras
-                .overflow_names(&cs.base)
-                .iter()
-                .any(|k| matches!(*k, "hidden" | "scroll" | "auto"))
-        });
-        if scrolls {
+        if n.computed.as_ref().is_some_and(scroll_container) {
             return cur;
         }
         cur = n.parent;
     }
     root
+}
+
+pub(crate) fn scroll_container(cs: &sk_css::ComputedStates) -> bool {
+    cs.extras
+        .overflow_names(&cs.base)
+        .iter()
+        .any(|k| matches!(*k, "hidden" | "scroll" | "auto"))
 }
 
 /// One sticky box as last prepainted: what a rectangle read after a scroll, before the next paint,
@@ -258,6 +259,64 @@ pub(crate) fn unpainted(id: u32, moved: impl Fn(u32) -> (f32, f32)) -> (f32, f32
         cur = crate::tree::read_tree(|t| crate::scroll::scroll_parent(t, cur));
     }
     (dx, dy)
+}
+
+/// The sticky boxes at or above `id` that travel with `scroller`, which was painted `scrolled` px
+/// in: how far they had moved `id` then from where it lies before any travel, and each travel.
+pub(crate) fn travels(
+    id: u32,
+    scroller: u32,
+    horizontal: bool,
+    scrolled: f64,
+) -> (f64, Vec<sk_css::timeline::Travel>) {
+    let mut travels = Vec::new();
+    let mut held = 0.0;
+    STUCK.with(|m| {
+        let m = m.borrow();
+        if m.is_empty() {
+            return;
+        }
+        let mut cur = id;
+        for _ in 0..4096 {
+            if cur == 0 || cur == scroller {
+                break;
+            }
+            if let Some(s) = m.get(&cur).filter(|s| s.scroller == scroller) {
+                held += f64::from(if horizontal { s.shift.0 } else { s.shift.1 });
+                let side = |a: Area| {
+                    if horizontal {
+                        (a.left, a.right)
+                    } else {
+                        (a.top, a.bottom)
+                    }
+                };
+                let (b, cb, port) = (side(s.b), side(s.cb), side(s.port));
+                let (start, end) = if horizontal {
+                    (s.insets.left, s.insets.right)
+                } else {
+                    (s.insets.top, s.insets.bottom)
+                };
+                if let Some(end) = end {
+                    // Held up until the scroll brings its own place into view.
+                    let length = f64::from((b.0 - cb.0).max(0.0));
+                    let until = f64::from(b.1 - port.1 + end) + scrolled;
+                    held += length;
+                    travels.push(sk_css::timeline::Travel {
+                        from: until - length,
+                        length,
+                    });
+                }
+                if let Some(start) = start {
+                    travels.push(sk_css::timeline::Travel {
+                        from: f64::from(b.0 - port.0 - start) + scrolled,
+                        length: f64::from((cb.1 - b.1).max(0.0)),
+                    });
+                }
+            }
+            cur = crate::tree::read_tree(|t| crate::scroll::scroll_parent(t, cur));
+        }
+    });
+    (held, travels)
 }
 
 pub(crate) fn wrap(id: u32, spec: Option<Spec>, inner: AnyElement) -> AnyElement {
@@ -528,6 +587,52 @@ mod tests {
             t.node_mut(inner).unwrap().computed = Some(scroll_box(gpui::Overflow::Visible));
             assert_eq!(at(t), outer);
         });
+    }
+
+    #[test]
+    fn travels_say_where_the_shift_begins_and_how_long_it_lasts() {
+        let stuck = |insets: Insets, b: Area, cb: Area| {
+            let shift = offset(b, cb, PORT, insets);
+            STUCK.with(|m| {
+                m.borrow_mut().insert(
+                    9,
+                    Stuck {
+                        win: windows::UNBOUND,
+                        scroller: 3,
+                        b,
+                        cb,
+                        port: PORT,
+                        insets,
+                        shift,
+                    },
+                )
+            });
+            let out = travels(9, 3, false, 250.0);
+            STUCK.with(|m| m.borrow_mut().clear());
+            (shift.1, out)
+        };
+        // Lies 300px into the content, scrolled by 250; sticks 10px in, with 170px of room.
+        let (shift, (held, list)) = stuck(
+            top(60.0),
+            area(0.0, 150.0, 400.0, 30.0),
+            area(0.0, 150.0, 400.0, 200.0),
+        );
+        assert_eq!((shift, held), (10.0, 10.0));
+        assert_eq!((list[0].from, list[0].length), (240.0, 170.0));
+        // 40px under the bottom edge, with 100px of room above.
+        let bottom = Insets {
+            bottom: Some(0.0),
+            ..Default::default()
+        };
+        let (shift, (held, list)) = stuck(
+            bottom,
+            area(0.0, 510.0, 400.0, 30.0),
+            area(0.0, 410.0, 400.0, 130.0),
+        );
+        assert_eq!(shift, -40.0);
+        assert_eq!((list[0].from, list[0].length), (190.0, 100.0));
+        // Before any travel it lies as high as it can go.
+        assert_eq!(held, 60.0);
     }
 
     #[test]

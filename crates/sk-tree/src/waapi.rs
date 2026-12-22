@@ -632,7 +632,8 @@ fn resolved(scope: &Scope<'_>, object: Value) -> Result<sk_css::ScriptTiming> {
             .ok_or_else(|| scope.error(&format!("normalized timing {name} is not a number")))
     };
     let duration = scope.get(object, "duration")?;
-    let duration = if scope.ctx.kind(duration) == 5 && scope.text(duration)? == "auto" {
+    let auto_duration = scope.ctx.kind(duration) == 5 && scope.text(duration)? == "auto";
+    let duration = if auto_duration {
         0.0
     } else {
         duration
@@ -660,6 +661,7 @@ fn resolved(scope: &Scope<'_>, object: Value) -> Result<sk_css::ScriptTiming> {
         delay: number("delay")?,
         end_delay: number("endDelay")?,
         duration,
+        auto_duration,
         iterations: number("iterations")?,
         iteration_start: number("iterationStart")?,
         direction,
@@ -677,11 +679,35 @@ fn local_time(scope: &Scope<'_>, value: Value) -> Result<Option<f64>> {
             .ok_or_else(|| scope.error("local time must be a number or null"))
     }
 }
-fn computed(scope: &Scope<'_>, timing: Value, local: Value, backwards: Value) -> Result<Value> {
+fn computed(
+    scope: &Scope<'_>,
+    [timing, local, backwards, length, boundary]: [Value; 5],
+) -> Result<Value> {
     let timing = resolved(scope, timing)?;
     let local = local_time(scope, local)?;
-    let sampled = timing.sample(local, scope.truth(backwards));
+    let backwards = scope.truth(backwards);
     let result = scope.new_object();
+    let (sampled, [duration, active, end]) = match length.as_number() {
+        Some(length) => {
+            let [delay, end_delay, times @ ..] = timing.percentages(length);
+            for (key, value) in [("delay", delay), ("endDelay", end_delay)] {
+                scope.put(result, key, Value::number(value))?;
+            }
+            let boundary = scope.truth(boundary);
+            (
+                timing.sample_scrolled(local, length, backwards, boundary),
+                times,
+            )
+        }
+        None => (
+            timing.sample(local, backwards),
+            [
+                timing.iteration_duration(),
+                timing.active_duration(),
+                timing.end_time(),
+            ],
+        ),
+    };
     let fill = match timing.fill {
         sk_css::FillMode::None => "none",
         sk_css::FillMode::Forwards => "forwards",
@@ -690,9 +716,9 @@ fn computed(scope: &Scope<'_>, timing: Value, local: Value, backwards: Value) ->
     };
     scope.put(result, "fill", scope.literal(fill))?;
     for (key, value) in [
-        ("duration", Some(timing.iteration_duration())),
-        ("endTime", Some(timing.end_time())),
-        ("activeDuration", Some(timing.active_duration())),
+        ("duration", Some(duration)),
+        ("endTime", Some(end)),
+        ("activeDuration", Some(active)),
         ("localTime", local),
         ("progress", sampled.progress),
         ("currentIteration", sampled.current_iteration),
@@ -719,7 +745,7 @@ fn run(g: *mut c_void, body: impl FnOnce(&Scope<'_>) -> Result<Value>) -> u64 {
 }
 host_fn!(fn native_keyframes(g, args) { run(g, |s| keyframes(s, args.arg(0), &s.where_(args.arg(1))?)) });
 host_fn!(fn native_timing(g, args) { run(g, |s| timing(s, args.arg(0), args.arg(1), &s.where_(args.arg(2))?)) });
-host_fn!(fn native_computed(g, args) { run(g, |s| computed(s, args.arg(0), args.arg(1), args.arg(2))) });
+host_fn!(fn native_computed(g, args) { run(g, |s| computed(s, [0, 1, 2, 3, 4].map(|i| args.arg(i)))) });
 host_fn!(fn native_end_time(g, args) { run(g, |s| Ok(Value::number(resolved(s, args.arg(0))?.end_time()))) });
 host_fn!(fn native_in_effect(g, args) { run(g, |s| Ok(Value::boolean(resolved(s, args.arg(0))?.sample(local_time(s, args.arg(1))?, s.truth(args.arg(2))).progress.is_some()))) });
 host_fn!(fn native_valid_easing(g, args) { run(g, |s| {
@@ -891,7 +917,7 @@ host_fn!(fn native_clock(_g, args) {
     let number = |index| args.arg(index).as_number().filter(|value| !value.is_nan());
     crate::tree::script_anim_clock(args.arg(0).as_number().unwrap_or(0.0) as u32, sk_css::ScriptClock {
         start: number(1), hold: number(2), rate: number(3).unwrap_or(1.0),
-    });
+    }, args.arg(4).as_bool() == Some(true));
     Value::undefined().0
 });
 host_fn!(fn native_drop(_g, args) {
@@ -923,13 +949,13 @@ pub(crate) fn install(runtime: &JsRuntime) {
     for (name, arity, function) in [
         ("keyframes", 2, native_keyframes as *const c_void),
         ("timing", 3, native_timing as *const c_void),
-        ("computed", 3, native_computed as *const c_void),
+        ("computed", 5, native_computed as *const c_void),
         ("endTime", 1, native_end_time as *const c_void),
         ("inEffect", 3, native_in_effect as *const c_void),
         ("validEasing", 1, native_valid_easing as *const c_void),
         ("evaluateEasing", 2, native_evaluate_easing as *const c_void),
         ("setEffect", 4, native_set_effect as *const c_void),
-        ("clock", 4, native_clock as *const c_void),
+        ("clock", 5, native_clock as *const c_void),
         ("drop", 1, native_drop as *const c_void),
         ("values", 1, native_values as *const c_void),
     ] {

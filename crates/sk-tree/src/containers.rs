@@ -281,6 +281,11 @@ pub(crate) fn layout_time() -> Instant {
     LAYOUT_TIME.get().unwrap_or_else(Instant::now)
 }
 
+/// Whether the build under way is one whose layout [`layout_and_settle`] looks at.
+pub(crate) fn laying_out() -> bool {
+    LAYOUT_TIME.get().is_some()
+}
+
 pub(crate) fn layout(draw: impl FnMut()) {
     layout_and_settle(true, draw);
 }
@@ -293,7 +298,13 @@ fn layout_and_settle(draw_first: bool, mut draw: impl FnMut()) {
         draw();
     }
     if !draw_first || render::layout_count() != before {
-        settle(draw);
+        settle(&mut draw);
+        if crate::timeline::after_layout(false) {
+            crate::flush_changes();
+            draw();
+            settle(&mut draw);
+            crate::timeline::after_layout(true);
+        }
     }
     LAYOUT_TIME.set(previous);
 }
@@ -327,10 +338,13 @@ fn settle(mut draw: impl FnMut()) {
 }
 
 /// The frame's container step, after the pump and before gpui draws: lays the window out now when
-/// it will draw anyway, then settles. Nothing runs while no container is watched.
+/// it will draw anyway, then settles. Nothing runs while no container is watched and no animation
+/// follows a scroll.
 pub fn settle_frame(window: &mut Window, cx: &mut App) {
     let dirty = window.vn_is_dirty();
-    if watching() && (dirty || CHECKED_AT.get() != render::layout_count()) {
+    if watching() && (dirty || CHECKED_AT.get() != render::layout_count())
+        || crate::timeline::active() && (dirty || crate::timeline::unmeasured())
+    {
         layout_and_settle(dirty, || window.draw(cx).clear(cx));
     }
     end_frame();

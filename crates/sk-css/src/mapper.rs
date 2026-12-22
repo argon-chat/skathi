@@ -236,6 +236,7 @@ pub struct Extras {
     /// blend.
     pub plus_lighter: Option<bool>,
     pub snap: crate::snap::SnapPatch,
+    pub timelines: Option<Rc<crate::timeline::TimelinePatch>>,
     pub haptics: Option<Rc<crate::haptics::Haptics>>,
     pub anchor: Option<Rc<crate::anchor::AnchorStyle>>,
     /// `align-self` and `justify-self` as declared, for a box an anchor places.
@@ -828,6 +829,9 @@ impl Extras {
             self.plus_lighter = other.plus_lighter;
         }
         self.snap.refine(&other.snap);
+        if let Some(other) = &other.timelines {
+            Rc::make_mut(self.timelines.get_or_insert_with(Default::default)).refine(other);
+        }
         if let Some(patch) = &other.haptics {
             match &mut self.haptics {
                 Some(current) => Rc::make_mut(current).refine(patch),
@@ -2090,6 +2094,7 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
     }
     let body = format!("{name}: {value}");
     let body = crate::rgb_space::rewrite(&body).unwrap_or(body);
+    let body = crate::timeline::complete_ranges(&body);
     let Ok(block) = DeclarationBlock::parse_string(&body, ParserOptions::default()) else {
         return Verdict::Invalid;
     };
@@ -2108,14 +2113,16 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
         return Verdict::Dropped;
     }
     let mut diagnostics = Vec::new();
-    let animated_spring = name.starts_with("animation") && crate::spring::mentioned(value);
+    let animated = name.starts_with("animation");
     let changed = match p {
         Some(property) if crate::transition::is_transition_id(&property.property_id()) => {
             let mut collector = crate::transition::Collector::default();
             collector.take(property, &mut diagnostics);
             collector.finish().is_some()
         }
-        Some(Property::Unparsed(u)) if !animated_spring => {
+        Some(Property::Unparsed(u))
+            if !animated || has_substitution(&u.value) || is_css_wide_keyword(&u.value) =>
+        {
             if matches!(u.property_id, PropertyId::ImageRendering)
                 && single_ident_is(&u.value, "pixelated")
             {
@@ -2175,6 +2182,7 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
 pub fn parse_inline_style(body: &str, diagnostics: &mut Vec<String>) -> InlineStyle {
     let rewritten = crate::rgb_space::rewrite(body);
     let body = rewritten.as_deref().unwrap_or(body);
+    let body = &*crate::timeline::complete_ranges(body);
     let mut r = StyleRefinement::default();
     let mut extras = Extras::default();
     let mut normal_transitions = Collector::default();
@@ -8185,6 +8193,15 @@ fn apply_with_interpolation(
                 ) =>
             {
                 crate::snap::apply_keywords(name.0.as_ref(), &c.value, &mut x.snap, diagnostics);
+            }
+            lightningcss::properties::custom::CustomPropertyName::Unknown(name)
+                if crate::timeline::property(name.0.as_ref()) =>
+            {
+                match crate::timeline::declaration(&name.0, &value_text(p).unwrap_or_default()) {
+                    Ok(patch) => Rc::make_mut(x.timelines.get_or_insert_with(Default::default))
+                        .refine(&patch),
+                    Err(reason) => once(diagnostics, reason),
+                }
             }
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if name.0.as_ref() == "layout-transition" =>

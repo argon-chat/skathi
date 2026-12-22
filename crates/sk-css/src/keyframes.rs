@@ -9,10 +9,19 @@ use std::time::Duration;
 
 use gpui::StyleRefinement;
 
+use crate::timeline::{
+    AnimationRange, AnimationTimeline, RangeEdge, RangeOffset, TimelineGeometry,
+};
 use crate::transition::{Delay, Easing};
 
+#[derive(Clone)]
 pub struct Keyframe {
     pub offset: f32,
+    /// Its place in the block: of two at one offset the later one wins.
+    pub order: usize,
+    /// A selector like `entry 25%`: the offset follows from the timeline ([`Keyframes::placed`]),
+    /// and without one the keyframe does not apply.
+    pub range: Option<RangeOffset>,
     pub easing: Option<Easing>,
     pub style: Rc<StyleRefinement>,
     pub outline: crate::mapper::OutlinePatch,
@@ -64,11 +73,56 @@ pub struct AnimationSpec {
     pub fill: FillMode,
     pub easing: Easing,
     pub play_state: PlayState,
+    pub timeline: AnimationTimeline,
+    pub range: AnimationRange,
 }
 
 impl AnimationSpec {
     pub fn is_inert(&self) -> bool {
-        self.name.is_empty() || (self.iteration_time().is_zero() && self.delay.is_zero())
+        self.name.is_empty()
+            || match self.timeline {
+                AnimationTimeline::Auto => self.iteration_time().is_zero() && self.delay.is_zero(),
+                AnimationTimeline::None => true,
+                _ => false,
+            }
+    }
+
+    /// Whether a scroll drives the animation instead of the clock.
+    pub fn scroll_driven(&self) -> bool {
+        !matches!(
+            self.timeline,
+            AnimationTimeline::Auto | AnimationTimeline::None
+        )
+    }
+
+    /// The phase of a scroll-driven animation `through` its range, and what it paints there. The
+    /// range is the whole active interval: a duration and a delay in time mean nothing on it.
+    /// `at_boundary` is whether the timeline is at one of its ends.
+    pub fn scrolled(&self, through: f64, at_boundary: bool) -> (ScrollPhase, Option<f32>) {
+        let active = if self.iterations.is_finite() && self.iterations > 0.0 {
+            1.0
+        } else {
+            0.0
+        };
+        let phase = if through < 0.0 {
+            ScrollPhase::Before
+        } else if through > active || (through == active && !at_boundary) {
+            ScrollPhase::After
+        } else {
+            ScrollPhase::Active
+        };
+        let progress = match phase {
+            ScrollPhase::Before => matches!(self.fill, FillMode::Backwards | FillMode::Both)
+                .then(|| self.direct(0.0, 0.0)),
+            ScrollPhase::Active if through < active => {
+                let overall = through * f64::from(self.iterations);
+                Some(self.direct(overall.floor() as f32, overall.fract() as f32))
+            }
+            ScrollPhase::Active => Some(self.final_progress()),
+            ScrollPhase::After => matches!(self.fill, FillMode::Forwards | FillMode::Both)
+                .then(|| self.final_progress()),
+        };
+        (phase, progress)
     }
 
     /// One iteration: the declared duration, or the time a spring takes to settle.
@@ -147,6 +201,14 @@ impl AnimationSpec {
     }
 }
 
+/// Where a scroll is relative to an animation's range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollPhase {
+    Before,
+    Active,
+    After,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
     Delayed,
@@ -155,6 +217,34 @@ pub enum Phase {
 }
 
 impl Keyframes {
+    /// The keyframes with those attached to a named range at the offsets `geometry` gives them;
+    /// the ones whose range the timeline lacks drop out.
+    pub fn placed(self: &Rc<Self>, geometry: &TimelineGeometry, range: [f64; 2]) -> Rc<Self> {
+        if self.steps.iter().all(|step| step.range.is_none()) {
+            return self.clone();
+        }
+        let mut steps: Vec<Keyframe> = self
+            .steps
+            .iter()
+            .filter_map(|step| {
+                let offset = match step.range {
+                    None => step.offset,
+                    Some(attached) => geometry.keyframe(attached, range)?,
+                };
+                Some(Keyframe {
+                    offset,
+                    range: None,
+                    ..step.clone()
+                })
+            })
+            .collect();
+        steps.sort_by(|a, b| a.offset.total_cmp(&b.offset).then(a.order.cmp(&b.order)));
+        Rc::new(Keyframes {
+            steps,
+            dynamic: self.dynamic,
+        })
+    }
+
     pub fn segment<'a>(
         &'a self,
         declares: &dyn Fn(&StyleRefinement) -> bool,
@@ -170,11 +260,16 @@ impl Keyframes {
     ) -> Option<Segment<'a>> {
         let mut before: Option<&Keyframe> = None;
         let mut after: Option<&Keyframe> = None;
-        for step in self.steps.iter().filter(|s| declares(s)) {
+        for step in self
+            .steps
+            .iter()
+            .filter(|s| s.range.is_none() && declares(s))
+        {
             if step.offset <= progress {
                 before = Some(step);
-            } else {
+            } else if after.is_none_or(|a| a.offset == step.offset) {
                 after = Some(step);
+            } else {
                 break;
             }
         }
@@ -297,6 +392,7 @@ impl AnimationPatch {
         into: &mut AnimationPatch,
         vars: &crate::Vars,
         env: &crate::Env,
+        font_size: f32,
         diagnostics: &mut Vec<String>,
     ) {
         let Some(declarations) = self
@@ -311,6 +407,19 @@ impl AnimationPatch {
         let mut merged = into.declarations.as_deref().cloned().unwrap_or_default();
         merged.merge(declarations);
         for (name, raw) in &declarations.deferred {
+            if attachment(name) {
+                let value = crate::vars::substitute_with(raw, vars, env).unwrap_or_default();
+                if !crate::mapper::with_font_basis(font_size, || {
+                    merged.take_attachment(name, &value)
+                }) {
+                    crate::mapper::once(
+                        diagnostics,
+                        format!("invalid '{name}: {value}' after substitution"),
+                    );
+                    merged.take_attachment(name, "unset");
+                }
+                continue;
+            }
             let parse = |value: &str| {
                 let property = Property::parse_string(
                     PropertyId::from(name.as_str()),
@@ -318,7 +427,9 @@ impl AnimationPatch {
                     Default::default(),
                 )
                 .ok()?;
-                (!matches!(property, Property::Unparsed(_)) || crate::spring::mentioned(value))
+                (!matches!(property, Property::Unparsed(_))
+                    || crate::spring::mentioned(value)
+                    || name == "animation-duration")
                     .then_some(property)
                     .map(|property| {
                         use lightningcss::traits::IntoOwned as _;
@@ -414,6 +525,9 @@ pub struct AnimationDeclarations {
     directions: Option<Vec<Direction>>,
     fills: Option<Vec<FillMode>>,
     play_states: Option<Vec<PlayState>>,
+    timelines: Option<Vec<AnimationTimeline>>,
+    range_starts: Option<Vec<Option<RangeEdge>>>,
+    range_ends: Option<Vec<Option<RangeEdge>>>,
     pub(crate) deferred: Vec<(String, String)>,
     seen: bool,
     named: bool,
@@ -479,12 +593,35 @@ impl AnimationDeclarations {
                 | "animation-direction"
                 | "animation-fill-mode"
                 | "animation-play-state"
-        ) && (!self.deferred.is_empty()
+                | "animation-timeline"
+                | "animation-range"
+                | "animation-range-start"
+                | "animation-range-end"
+        ) && (!self.deferred.is_empty() && !attachment(name)
             || matches!(p, P::Unparsed(u) if crate::mapper::has_substitution(&u.value)))
         {
             if let Some(value) = crate::mapper::value_text(p) {
                 self.deferred.push((name.to_owned(), value));
                 self.seen = true;
+            }
+            return true;
+        }
+
+        if attachment(name) {
+            self.seen = true;
+            let value = crate::mapper::value_text(p).unwrap_or_default();
+            let mut parsed = self.clone();
+            let (valid, by_element) =
+                crate::mapper::noting_font_units(|| parsed.take_attachment(name, &value));
+            if !valid {
+                crate::mapper::once(
+                    diagnostics,
+                    format!("invalid '{name}: {value}' — the declaration was dropped"),
+                );
+            } else if by_element || !self.deferred.is_empty() {
+                self.deferred.push((name.to_owned(), value));
+            } else {
+                *self = parsed;
             }
             return true;
         }
@@ -521,17 +658,9 @@ impl AnimationDeclarations {
                 self.directions = Some(list.iter().map(|e| dir_of(&e.direction)).collect());
                 self.fills = Some(list.iter().map(|e| fill_of(&e.fill_mode)).collect());
                 self.play_states = Some(list.iter().map(|e| play_of(&e.play_state)).collect());
-                if list
-                    .iter()
-                    .any(|e| !matches!(e.timeline, a::AnimationTimeline::Auto))
-                {
-                    crate::mapper::once(
-                        diagnostics,
-                        "`animation-timeline` is not supported (v1) — scroll/view timelines have \
-                         no clock here; the animation runs on the document timeline instead"
-                            .into(),
-                    );
-                }
+                self.timelines = Some(vec![AnimationTimeline::Auto]);
+                self.range_starts = Some(vec![None]);
+                self.range_ends = Some(vec![None]);
                 true
             }
             P::AnimationName(list, _) => {
@@ -589,19 +718,9 @@ impl AnimationDeclarations {
                 self.play_states = Some(list.iter().map(play_of).collect());
                 true
             }
-            P::AnimationTimeline(..) => {
-                self.seen = true;
-                crate::mapper::once(
-                    diagnostics,
-                    "`animation-timeline` is not supported (v1) — scroll/view timelines have no \
-                     clock here; the animation runs on the document timeline instead"
-                        .into(),
-                );
-                true
-            }
             P::Unparsed(u) if u.property_id.name().starts_with("animation") => {
                 self.seen = true;
-                if self.take_springs(p, diagnostics) {
+                if self.take_springs(p, diagnostics) || self.take_auto_durations(p, diagnostics) {
                     return true;
                 }
                 crate::spring::explain(p, diagnostics);
@@ -613,6 +732,56 @@ impl AnimationDeclarations {
             }
             _ => false,
         }
+    }
+
+    /// `animation-timeline` and `animation-range*`; `false` when the value is not one of theirs.
+    fn take_attachment(&mut self, name: &str, value: &str) -> bool {
+        use crate::timeline::{parse_edges, parse_ranges, parse_timelines};
+        match name {
+            "animation-timeline" => parse_timelines(value).map(|list| self.timelines = Some(list)),
+            "animation-range-start" => {
+                parse_edges(value, 0.0).map(|list| self.range_starts = Some(list))
+            }
+            "animation-range-end" => {
+                parse_edges(value, 1.0).map(|list| self.range_ends = Some(list))
+            }
+            _ => parse_ranges(value).map(|list| {
+                self.range_starts = Some(list.iter().map(|range| range[0]).collect());
+                self.range_ends = Some(list.iter().map(|range| range[1]).collect());
+            }),
+        }
+        .is_some()
+    }
+
+    /// `animation-duration` with an `auto`, which on the document timeline is no time at all.
+    fn take_auto_durations(
+        &mut self,
+        p: &lightningcss::properties::Property,
+        diagnostics: &mut Vec<String>,
+    ) -> bool {
+        use lightningcss::traits::Parse as _;
+        if p.property_id().name() != "animation-duration" {
+            return false;
+        }
+        let Some(value) = crate::mapper::value_text(p) else {
+            return false;
+        };
+        let durations: Option<Vec<Duration>> = value
+            .split(',')
+            .map(|item| {
+                let item = item.trim();
+                if item.eq_ignore_ascii_case("auto") {
+                    return Some(Duration::ZERO);
+                }
+                let time = lightningcss::values::time::Time::parse_string(item).ok()?;
+                Some(crate::transition::duration_of(
+                    &time,
+                    "animation-duration",
+                    diagnostics,
+                ))
+            })
+            .collect();
+        durations.map(|list| self.durations = Some(list)).is_some()
     }
 
     /// `animation` and `animation-timing-function` with a `spring()`, which lightningcss refuses.
@@ -676,6 +845,9 @@ impl AnimationDeclarations {
         field!(directions);
         field!(fills);
         field!(play_states);
+        field!(timelines);
+        field!(range_starts);
+        field!(range_ends);
         self.seen |= later.seen;
         self.named |= later.named;
     }
@@ -690,6 +862,9 @@ impl AnimationDeclarations {
             directions: Some(specs.iter().map(|spec| spec.direction).collect()),
             fills: Some(specs.iter().map(|spec| spec.fill).collect()),
             play_states: Some(specs.iter().map(|spec| spec.play_state).collect()),
+            timelines: Some(specs.iter().map(|spec| spec.timeline.clone()).collect()),
+            range_starts: Some(specs.iter().map(|spec| spec.range[0]).collect()),
+            range_ends: Some(specs.iter().map(|spec| spec.range[1]).collect()),
             deferred: Vec::new(),
             seen: true,
             named: true,
@@ -739,15 +914,28 @@ impl AnimationDeclarations {
                 fill: cycle(&self.fills, i, FillMode::None),
                 easing: cycle(&self.easings, i, Easing::Ease),
                 play_state: cycle(&self.play_states, i, PlayState::Running),
+                timeline: cycle(&self.timelines, i, AnimationTimeline::Auto),
+                range: [
+                    cycle(&self.range_starts, i, None),
+                    cycle(&self.range_ends, i, None),
+                ],
             });
         }
         out
     }
 }
 
-fn cycle<T: Copy>(list: &Option<Vec<T>>, i: usize, default: T) -> T {
+/// The longhands that tie an animation to a timeline, read by [`crate::timeline`].
+fn attachment(name: &str) -> bool {
+    matches!(
+        name,
+        "animation-timeline" | "animation-range" | "animation-range-start" | "animation-range-end"
+    )
+}
+
+fn cycle<T: Clone>(list: &Option<Vec<T>>, i: usize, default: T) -> T {
     match list {
-        Some(l) if !l.is_empty() => l[i % l.len()],
+        Some(l) if !l.is_empty() => l[i % l.len()].clone(),
         _ => default,
     }
 }
@@ -766,6 +954,8 @@ mod tests {
             fill: FillMode::None,
             easing: Easing::Linear,
             play_state: PlayState::Running,
+            timeline: AnimationTimeline::Auto,
+            range: [None; 2],
         }
     }
 
@@ -924,6 +1114,8 @@ mod tests {
                     outline: Default::default(),
                     filter_url: false,
                     offset: 0.0,
+                    order: 0,
+                    range: None,
                     easing: None,
                     style: Rc::new(zero),
                     dynamic: None,
@@ -933,6 +1125,8 @@ mod tests {
                     outline: Default::default(),
                     filter_url: false,
                     offset: 0.5,
+                    order: 1,
+                    range: None,
                     easing: None,
                     style: Rc::new(mid),
                     dynamic: None,
@@ -942,6 +1136,8 @@ mod tests {
                     outline: Default::default(),
                     filter_url: false,
                     offset: 1.0,
+                    order: 2,
+                    range: None,
                     easing: None,
                     style: Rc::new(one),
                     dynamic: None,

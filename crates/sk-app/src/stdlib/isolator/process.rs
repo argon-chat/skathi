@@ -1458,6 +1458,9 @@ impl isolate::ByteBudget for Hold {
     fn held_bytes(&self) -> usize {
         self.0.held()
     }
+    fn free_bytes(&self) -> usize {
+        self.0.free()
+    }
     fn reserve(&self, bytes: usize) -> bool {
         if self.0.reserve(bytes) {
             return true;
