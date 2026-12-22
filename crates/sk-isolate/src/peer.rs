@@ -9,6 +9,7 @@ enum Reply {
     Read,
     Module(String),
     Memory,
+    Heap,
 }
 
 #[derive(Default)]
@@ -50,6 +51,7 @@ impl Peer {
             Frame::Get(i, _, _) | Frame::Evaluate(i, _) => Some((*i, Reply::Read)),
             Frame::Import(i, key) => Some((*i, Reply::Module(key.clone()))),
             Frame::Memory(i) => Some((*i, Reply::Memory)),
+            Frame::Heap(i) => Some((*i, Reply::Heap)),
             Frame::Settled(i, a) => {
                 if !self.incoming.remove(i) {
                     return Err(Invalid);
@@ -69,7 +71,7 @@ impl Peer {
                 release(&mut self.received, *i, *n)?;
                 None
             }
-            Frame::Message(_) | Frame::Define(..) => None,
+            Frame::Message(_) | Frame::Define(..) | Frame::ForgetHeap => None,
             _ => return Err(Invalid),
         };
         if let Some((id, reply)) = request
@@ -120,6 +122,7 @@ impl Peer {
                     (Reply::Module(key), Answer::Module(k, _)) if &key == k => (),
                     (Reply::Module(_), Answer::ModuleError(_))
                     | (Reply::Memory, Answer::Memory(..))
+                    | (Reply::Heap, Answer::Heap(..))
                     | (_, Answer::Error(_)) => (),
                     _ => return Err(Invalid),
                 }

@@ -1,5 +1,7 @@
 use super::*;
+use crate::heap::HeapOp;
 use crate::performance::PerfOp;
+use crate::recording::RecOp;
 use gpui::{MouseUpEvent, PlatformInput};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -213,6 +215,44 @@ impl Inspector {
                         w,
                         cx,
                     ),
+                    "recording" => {
+                        let path = || req["path"].as_str().map(PathBuf::from).ok_or("Pass a path");
+                        self.act(
+                            Action::Rec(match req["op"].as_str().unwrap_or_default() {
+                                "save" => RecOp::SaveTo(path()?),
+                                "open" => RecOp::Load(path()?),
+                                "close" => RecOp::Close,
+                                op => return Err(format!("Unknown recording op {op}")),
+                            }),
+                            w,
+                            cx,
+                        )
+                    }
+                    "heap" => {
+                        let at = |name: &str| req[name].as_u64().map(|n| n as usize);
+                        let named = || req["name"].as_str().map(str::to_owned).ok_or("Pass a name");
+                        self.act(
+                            Action::Heap(match req["op"].as_str().unwrap_or_default() {
+                                "open" => HeapOp::Show(true),
+                                "overview" => HeapOp::Show(false),
+                                "source" => HeapOp::Source(named()?),
+                                "take" => HeapOp::Take,
+                                "select" => {
+                                    HeapOp::Current(at("snapshot").ok_or("Pass a snapshot")?)
+                                }
+                                "base" => HeapOp::Base(at("snapshot")),
+                                "detached" => HeapOp::Detached(req["on"] != false),
+                                "engine" => HeapOp::Engine,
+                                "sort" => HeapOp::Sort(at("column").ok_or("Pass a column")?),
+                                "expand" => HeapOp::Expand(named()?),
+                                "object" => HeapOp::Object(at("node").ok_or("Pass a node")? as u32),
+                                "delete" => HeapOp::Delete,
+                                op => return Err(format!("Unknown heap op {op}")),
+                            }),
+                            w,
+                            cx,
+                        )
+                    }
                     "section" => {
                         self.act(Action::Section(index(SECTIONS, &req["section"])?), w, cx)
                     }

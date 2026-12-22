@@ -125,7 +125,8 @@ The settings above trim what is held in reserve. What is live is the app's own:
 
 - **JS objects.** A list of 100,000 rows kept in reactive state costs memory whether it is on screen
   or not. [Virtualize long lists](/guides/best-practices/#virtualize-long-lists) so that only the
-  visible rows have elements.
+  visible rows have elements. [Heap snapshots](/devtools/performance/#heap-snapshots-what-is-holding-javascript-objects)
+  show which objects are alive and what holds them.
 - **Images.** A decoded image is width × height × 4 bytes whatever the file weighs. Ship images at
   the size they are shown.
 - **Native memory that grows.** The

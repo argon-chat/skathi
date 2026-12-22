@@ -19,7 +19,7 @@ const MAX_ROWS: usize = 1000;
 const MAX_COLUMNS: usize = 64;
 const MAX_CELL: usize = 300;
 /// Bytes of a whole table, about as it goes over the wire.
-const MAX_TABLE: usize = 256 << 10;
+const MAX_TABLE: usize = 512 << 10;
 /// How long the call may hold the app up; the rows read by then are the table.
 const MAX_TIME: Duration = Duration::from_millis(250);
 const PREVIEWED: usize = 5;

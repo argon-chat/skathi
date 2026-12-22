@@ -288,7 +288,8 @@ impl Inspector {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let read = cx.background_spawn(async move { har::read(&path) });
+                let read =
+                    cx.background_spawn(async move { sk_devtools_client::read_archive(&path) });
                 cx.spawn(async move |view, cx| {
                     let result = read.await;
                     let _ = view.update(cx, |v, cx| {

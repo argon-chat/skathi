@@ -5,5 +5,11 @@ fn main() {
     let slot = std::env::temp_dir()
         .join("skathi/devtools")
         .join(std::process::id().to_string());
-    sk_devtools_ui::run(target.into(), slot, None, Default::default());
+    sk_devtools_ui::run(sk_devtools_ui::Launch {
+        target: Some(target.into()),
+        recording: None,
+        slot,
+        window: None,
+        hooks: Default::default(),
+    });
 }

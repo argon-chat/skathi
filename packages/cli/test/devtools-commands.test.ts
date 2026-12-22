@@ -244,4 +244,28 @@ describe("paged recordings and native inspection arguments", () => {
     expect(() => parse(["allocations", "snapshot", "--min-size", "100", "--max-size", "10"])).toThrow(UsageError);
     expect(() => parse(["allocations", "start", "--max-events", "65537"])).toThrow(UsageError);
   });
+  test("heap takes its subject as an argument", () => {
+    expect(parse(["heap"])).toEqual({ cmd: "heap", op: "list" });
+    expect(parse(["heap", "take", "worker:3"])).toEqual({ cmd: "heap", op: "take", source: "worker:3" });
+    expect(parse(["heap", "summary", "--snapshot", "2", "--base", "1"])).toEqual({
+      cmd: "heap",
+      op: "summary",
+      snapshot: 2,
+      base: 1,
+    });
+    expect(parse(["heap", "objects", "div", "--detached"])).toEqual({
+      cmd: "heap",
+      op: "objects",
+      name: "div",
+      detached: true,
+    });
+    expect(parse(["heap", "retainers", "44", "--limit", "3"])).toEqual({
+      cmd: "heap",
+      op: "retainers",
+      node: 44,
+      limit: 3,
+    });
+    for (const bad of [["shrink"], ["objects"], ["retainers"], ["summary", "--base", "1", "--detached"]])
+      expect(() => parse(["heap", ...bad])).toThrow(UsageError);
+  });
 });

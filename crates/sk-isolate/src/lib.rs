@@ -53,6 +53,8 @@ pub enum Answer<C> {
     Value(Packet<C>),
     Module(String, Vec<String>),
     Memory(u64, u64, u64),
+    /// A packed heap snapshot, after the microseconds the isolate stood still for it.
+    Heap(u64, Vec<u8>),
     Error(Thrown),
     ModuleError(String),
 }
@@ -76,6 +78,10 @@ pub enum Frame<C> {
     Network(String),
     Uncaught(Thrown),
     Memory(u64),
+    /// App to isolate: take a heap snapshot.
+    Heap(u64),
+    /// App to isolate: forget the objects of earlier heap snapshots.
+    ForgetHeap,
     Exit(Exit),
     /// Isolate to app: request `.1` waits for a free slot of granted pool `.0`.
     SlotAcquire(u32, u64),

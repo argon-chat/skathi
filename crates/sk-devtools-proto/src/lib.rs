@@ -5,10 +5,12 @@ pub mod components;
 pub mod console;
 pub mod effects;
 pub mod har;
+pub mod heap;
 pub mod indexeddb;
 pub mod issues;
 pub mod memory;
 pub mod network;
+pub mod recording;
 pub mod reply;
 pub mod request;
 pub mod trace;
@@ -38,6 +40,7 @@ pub const FEATURES: &[&str] = &[
     "net-conditions",
     "net-frames",
     "net-har",
+    "heap",
 ];
 
 #[derive(Debug, Serialize, Deserialize)]

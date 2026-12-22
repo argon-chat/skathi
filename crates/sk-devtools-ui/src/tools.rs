@@ -172,7 +172,7 @@ impl Inspector {
     }
     pub fn load_panel(&mut self) {
         self.errors[self.panel] = None;
-        if matches!(self.panel, 1 | 2 | 5) && self.version >= 2 {
+        if matches!(self.panel, 1 | 2 | 4 | 5) && self.version >= 2 {
             self.client.request(json!({"cmd":"sources"}))
         }
         match self.panel {
@@ -186,7 +186,8 @@ impl Inspector {
             }
             4 => {
                 self.send_tool(json!({"cmd":"mem","regions":true}));
-                self.send_tool(json!({"cmd":"allocations","op":"status"}))
+                self.send_tool(json!({"cmd":"allocations","op":"status"}));
+                self.heap_load()
             }
             5 => {
                 let cmd = [
@@ -223,7 +224,8 @@ impl Inspector {
         }
     }
     pub fn trace_frames(&mut self) {
-        self.send_tool(frame_page(self.timeline.frames.len() as u64))
+        let next = self.app_timeline().frames.len() as u64;
+        self.send_tool(frame_page(next))
     }
     pub fn send_tool(&mut self, mut req: Value) {
         if (req["cmd"] == "trace" && req["op"] == "recording-start")
@@ -254,6 +256,7 @@ impl Inspector {
                 }
             }
             ("trace", "recording-start") => {
+                self.recording_started();
                 self.timeline.reset();
                 self.timeline.live = false;
                 self.tools.frame = None;
@@ -395,17 +398,17 @@ impl Inspector {
                 key = op;
                 if data["sessionId"] != self.tools.get("trace")["sessionId"] {
                     if op == "spans" {
-                        self.timeline.loading = false;
+                        self.app_timeline().loading = false;
                     }
                     return true;
                 }
                 match op {
                     "spans" => {
-                        self.timeline.ingest_spans(&data);
+                        self.app_timeline().ingest_spans(&data);
                         return true;
                     }
                     "frames" => {
-                        self.timeline.merge(&data);
+                        self.app_timeline().merge(&data);
                         let offset = count(&data["offset"]) as usize;
                         if offset > 0
                             && let Some(prev) = self.tools.data.get_mut("frames")
@@ -440,17 +443,18 @@ impl Inspector {
                             }
                         } else {
                             let id = count(&data["frame"]["id"]);
-                            if let Some(i) = self.timeline.frames.iter().position(|f| f.id == id) {
-                                let f = &self.timeline.frames[i];
+                            let timeline = self.app_timeline();
+                            if let Some(i) = timeline.frames.iter().position(|f| f.id == id) {
+                                let f = &timeline.frames[i];
                                 let (start, end) = (f.start, f.start + f.dur);
-                                let (a, b) = self.timeline.visible();
+                                let (a, b) = timeline.visible();
                                 if start < a || end > b {
                                     let half = (b - a) / 2.;
                                     let mid = (start + end) / 2.;
-                                    self.timeline.set_view(mid - half, mid + half);
+                                    timeline.set_view(mid - half, mid + half);
                                 }
-                                self.timeline.live = false;
-                                self.timeline.selected = Some(timeline::Hit::Frame(i));
+                                timeline.live = false;
+                                timeline.selected = Some(timeline::Hit::Frame(i));
                             }
                         }
                         if let Some(next) = data["nextOffset"].as_u64().filter(|n| *n > offset) {
@@ -466,10 +470,11 @@ impl Inspector {
                 return true;
             }
             ("trace", "recording-stop") => {
-                self.timeline.live = false;
-                self.timeline.loaded = None;
-                self.timeline.view = None;
-                self.timeline.range = None;
+                let timeline = self.app_timeline();
+                timeline.live = false;
+                timeline.loaded = None;
+                timeline.view = None;
+                timeline.range = None;
                 if count(&data["frameCount"]) > 0 {
                     self.trace_frames();
                 }

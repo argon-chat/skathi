@@ -164,6 +164,115 @@ test.skipIf(!WINDOWS || !process.env.CI)(
 );
 
 test.skipIf(!WINDOWS || !process.env.CI)(
+  "native inspector saved recording images",
+  async () => {
+    const app = await launch({ app: "hello", label: "dt-review-recording" });
+    const inspector = await launch({ app: "devtools", inspector: app });
+    const path = join(inspector.slotDir, "hello-performance.json.gz");
+    try {
+      const ui = controls(inspector);
+      await ui.action("panel", { panel: "Performance" });
+      await ui.action("tool", { request: { cmd: "trace", op: "recording-start" } });
+      await ui.wait((s) => s.tools.data.trace?.recording === true);
+      await app.eval(BUSY);
+      await ui.wait((s) => s.recording.samples > 3);
+      await ui.action("tool", { request: { cmd: "trace", op: "mark", label: "Menu opened" } });
+      await Bun.sleep(400);
+      await ui.action("tool", { request: { cmd: "trace", op: "recording-stop" } });
+      await ui.wait((s) => s.tools.data.trace?.recording === false && s.perf.spans > 0);
+      await ui.action("perf", { op: "timeline" });
+      await ui.action("recording", { op: "save", path });
+      await ui.wait((s) => s.recording.failed === false);
+      await Bun.sleep(150);
+      await inspector.screenshot(join(ARTIFACTS_DIR, "native-inspector", "Performance-saved.png"));
+    } finally {
+      await app.close();
+    }
+    const viewer = await launch({ app: "devtools", inspector: "standalone", args: ["--recording", path] });
+    try {
+      const ui = controls(viewer);
+      await ui.wait((s) => s.recording.file !== null);
+      for (const theme of ["light", "dark"]) {
+        await ui.palette(`${theme} theme`);
+        for (const op of ["timeline", "monitor"]) {
+          await ui.action("perf", { op });
+          await Bun.sleep(300);
+          await viewer.screenshot(join(ARTIFACTS_DIR, "native-inspector", `Recording-${op}-${theme}.png`));
+        }
+      }
+    } finally {
+      await viewer.close();
+      await inspector.close();
+    }
+  },
+  60000,
+);
+
+test.skipIf(!WINDOWS || !process.env.CI)(
+  "native inspector heap snapshot images",
+  async () => {
+    const app = await launch({ app: "hello", label: "dt-review-heap" });
+    const inspector = await launch({ app: "devtools", inspector: app });
+    try {
+      const ui = controls(inspector);
+      const heap = (op: string, args: Record<string, unknown> = {}) => ui.action("heap", { op, ...args });
+      const shot = async (name: string) => {
+        await Bun.sleep(300);
+        await inspector.screenshot(join(ARTIFACTS_DIR, "native-inspector", `Heap-${name}.png`));
+      };
+      const take = async (count: number) => {
+        await heap("take");
+        await ui.wait((s) => s.heap.shots.length === count && !s.heap.busy);
+      };
+      await ui.action("panel", { panel: "Memory" });
+      await heap("open");
+      await shot("empty");
+      await app.eval(
+        `class ChatMessage { constructor(i) { this.id = i; this.text = "Message number " + i; this.tags = ["unread", i]; } }
+         globalThis.store = { messages: new Map(), panels: [] };
+         globalThis.receive = (from, n) => { for (let i = from; i < from + n; i++) store.messages.set(i, new ChatMessage(i)); };
+         receive(0, 400); 0`,
+      );
+      await take(1);
+      await app.eval(
+        `receive(400, 250); for (let i = 0; i < 40; i++) store.messages.delete(i);
+         for (let i = 0; i < 6; i++) {
+           const panel = document.createElement("section");
+           for (let k = 0; k < 4; k++) panel.appendChild(document.createElement("button"));
+           document.body.appendChild(panel); panel.remove(); store.panels.push(panel);
+         } 0`,
+      );
+      await take(2);
+      for (const theme of ["light", "dark"]) {
+        await ui.palette(`${theme} theme`);
+        await heap("base");
+        await ui.wait((s) => !s.heap.busy);
+        await shot(`summary-${theme}`);
+        await heap("base", { snapshot: 0 });
+        await ui.wait((s) => !s.heap.busy);
+        await heap("expand", { name: "ChatMessage" });
+        const open = await ui.wait((s) => s.heap.objects.length > 0);
+        await shot(`comparison-${theme}`);
+        await heap("object", { node: open.heap.objects[0]!.node });
+        await ui.wait((s) => s.heap.selected !== null);
+        await shot(`retainers-${theme}`);
+        await heap("detached");
+        await ui.wait((s) => !s.heap.busy);
+        await heap("expand", { name: "section" });
+        const elements = await ui.wait((s) => s.heap.objects.length > 0);
+        await heap("object", { node: elements.heap.objects[0]!.node });
+        await ui.wait((s) => s.heap.selected !== null);
+        await shot(`detached-${theme}`);
+      }
+    } finally {
+      await inspector.close();
+      await app.close();
+    }
+  },
+  60000,
+);
+
+test.skipIf(!WINDOWS || !process.env.CI)(
   "native inspector components, issues, editing and emulation images",
   async () => {
     const app = await launch({

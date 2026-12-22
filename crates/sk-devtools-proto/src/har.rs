@@ -356,8 +356,6 @@ fn redact(entry: &mut Value) {
     }
 }
 
-/// The largest file [`read`] opens.
-pub const MAX_FILE: u64 = 64 << 20;
 pub const MAX_REQUESTS: usize = 1000;
 /// Per socket.
 pub const MAX_MESSAGES: usize = 500;
@@ -372,29 +370,6 @@ pub struct Archive {
     pub details: BTreeMap<u64, Value>,
     /// What of the file is not here, for the user to read.
     pub cut: Vec<String>,
-}
-
-pub fn read(path: &std::path::Path) -> Result<Archive, String> {
-    use std::io::Read;
-    let too_large = || {
-        let most = MAX_FILE >> 20;
-        format!("it is larger than {most} MB, the most the inspector opens")
-    };
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let size = file.metadata().map_err(|e| e.to_string())?.len();
-    if size > MAX_FILE {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::with_capacity(size as usize);
-    file.take(MAX_FILE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_FILE {
-        return Err(too_large());
-    }
-    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let har = serde_json::from_slice(json).map_err(|e| format!("it is not JSON: {e}"))?;
-    import(&har)
 }
 
 pub fn import(har: &Value) -> Result<Archive, String> {
@@ -743,19 +718,6 @@ mod tests {
         let kept = text(&first["response"]["body"]["data"]).len();
         assert_eq!((kept % 4, kept / 4 * 3 <= MAX_BODY), (0, true));
         assert_eq!(read.details[&2]["request"]["body"]["stored"], MAX_BODY);
-    }
-
-    #[test]
-    fn a_file_over_the_limit_is_not_read() {
-        let path = std::env::temp_dir().join(format!("sk-large-{}.har", std::process::id()));
-        let file = std::fs::File::create(&path).unwrap();
-        file.set_len(MAX_FILE + 1).unwrap();
-        drop(file);
-        let started = std::time::Instant::now();
-        let result = read(&path);
-        std::fs::remove_file(&path).unwrap();
-        assert!(result.is_err());
-        assert!(started.elapsed().as_millis() < 100);
     }
 
     #[test]
