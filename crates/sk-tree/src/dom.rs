@@ -283,6 +283,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "border-left-width",
     "direction",
     "interpolate-size",
+    "layout-transition",
     "dynamic-range-limit",
     "field-sizing",
     "text-box",
@@ -1077,6 +1078,17 @@ fn computed_with(
             }
         }
         .into(),
+        "layout-transition" => match cs.extras.layout_transition.flatten() {
+            None => "none".into(),
+            Some(s) => {
+                let mut out = format!("{} {}", secs(s.duration), easing(s.easing));
+                if !s.delay.is_zero() {
+                    out.push(' ');
+                    out.push_str(&signed_secs(s.delay));
+                }
+                out
+            }
+        },
         "dynamic-range-limit" => crate::inherit::dynamic_range_limit_in(t, id).to_css(),
         "touch-action" => crate::inherit::layout_value(t, id, false, |x| x.touch_action).to_css(),
         "field-sizing" => crate::inherit::layout_value(t, id, false, |x| x.field_sizing)
@@ -1395,6 +1407,15 @@ fn easing(value: sk_css::Easing) -> String {
             JumpStart => format!("steps({n}, start)"),
             JumpNone => format!("steps({n}, jump-none)"),
             JumpBoth => format!("steps({n}, jump-both)"),
+        },
+        Spring(spring) => match spring.shape() {
+            sk_css::SpringShape::Bounce(0.) => "spring()".into(),
+            sk_css::SpringShape::Bounce(bounce) => format!("spring({bounce})"),
+            sk_css::SpringShape::Physical {
+                mass,
+                stiffness,
+                damping,
+            } => format!("spring({mass} {stiffness} {damping})"),
         },
     }
 }

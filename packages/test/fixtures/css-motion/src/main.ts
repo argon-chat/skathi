@@ -36,6 +36,9 @@ mountDocument(() => {
   root.appendChild(panelSlot);
   root.appendChild(tiles);
   root.appendChild(shadows);
+  const slider = document.createElement("div");
+  slider.id = "slider";
+  root.appendChild(slider);
   document.body.appendChild(root);
   return () => root.remove();
 });

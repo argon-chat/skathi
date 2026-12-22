@@ -9,20 +9,25 @@
 // the host runs from a dev `.app` (dev-bundle.ts), whose Info.plist carries the app's usage descriptions.
 //
 // An app with shaders/*.slang has them compiled into <dist>/effects, which the host reads through
-// SK_EFFECTS_DIR, and recompiled on every change, the first shader of an app that had none too. A
-// good rebuild reaches the running app as a message beside the HMR changes.json and replaces its
+// SK_EFFECTS_DIR, and recompiled on every change, the first shader of an app that had none too.
+//
+// The host starts when both builds of this run are complete, never on a previous run's output: a build that fails
+// says so, and the app starts once an edit fixes it. Without a shader compiler it starts without its effects.
+//
+// A good rebuild reaches the running app as a message beside the HMR changes.json and replaces its
 // effects in place; a host that predates that (its --sk-host-info has no `devReload: ["effects"]`)
 // is restarted. A failed rebuild prints the diagnostics and keeps the last good build running.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { compileAppEffects, EffectsError, formatProblems, hasAppEffects, writeEffectFiles } from "../effects/compile";
+import { hasAppEffects } from "../effects/compile";
 import { cachedCompiler, resolveCompiler } from "../effects/redslangc";
 import { requireAppDependencies } from "./app-deps";
 import { DESKTOP, type Edition, loadAppConfig, requireBuildableEdition, type AppConfig } from "./config";
 import { devBundle } from "./dev-bundle";
-import { devEffectsWatch, type EffectsWatch } from "./effects";
+import { STARTUP_BUILT, STARTUP_FAILED, STARTUP_NO_COMPILER } from "./dev-messages";
+import { devEffectsWatch, EFFECTS_CHANGED } from "./effects";
 import {
   cachedHost,
   checkHost,
@@ -193,10 +198,12 @@ export async function dev(
 
   const effectsDir = join(dist, "effects");
   const overridden = !!process.env.SK_EFFECTS_DIR;
-  let useEffects = !overridden && hasAppEffects(config.appRoot);
+  const hasEffects = !overridden && hasAppEffects(config.appRoot);
+  /** This run compiled the effects in `effectsDir`. */
+  let effectsBuilt = false;
   let compiler: string | null = null;
-  if (useEffects) {
-    progress.step("effects");
+  if (hasEffects) {
+    progress.step("effect compiler");
     try {
       compiler = (
         await resolveCompiler({
@@ -205,14 +212,9 @@ export async function dev(
           onBytes: (done, total) => progress.bytes(done, total),
         })
       ).path;
-      const effects = await compileAppEffects(config.appRoot, compiler);
-      writeEffectFiles(effectsDir, effects.files);
-      progress.detail(effects.names.join(", "));
-    } catch (e) {
+    } catch {
+      // The build below asks for it again and reports why there is none.
       progress.fail();
-      const text = e instanceof EffectsError ? formatProblems(e.problems) : e instanceof Error ? e.message : String(e);
-      console.error(`${c.red("effects")}: ${text}`);
-      if (existsSync(join(effectsDir, "effects.json"))) console.error(c.dim("the app starts with the last good build"));
     }
   }
   // The dev host compiles WebGPU's WGSL with the DXC redslangc brought; a built app does not get it.
@@ -252,27 +254,112 @@ export async function dev(
   }
   progress.end();
 
-  const manifest = join(dist, "manifest.json");
-  const previous = statSync(manifest, { throwIfNoEntry: false });
+  // The last message of a previous run.
+  rmSync(join(dist, EFFECTS_CHANGED), { force: true });
+  let host: ChildProcess | null = null;
+  let restarting = false;
+  let dxcArrived = false;
+  let inPlace: boolean | null = null;
+  let effectsSettled = () => {};
+  const effectsReady = new Promise<void>((done) => (effectsSettled = done));
+  const effects = overridden
+    ? null
+    : devEffectsWatch({
+        appRoot: config.appRoot,
+        dist,
+        out: effectsDir,
+        compiler: async () => {
+          compiler ??= (
+            await resolveCompiler({ named: options.shaderCompiler, log: (line) => console.log(c.dim(line)) })
+          ).path;
+          // The host reads SK_DXCOMPILER only when it starts, so the build that brought it restarts the app.
+          if (!dxcompiler && (dxcompiler = findDxc())) dxcArrived = true;
+          return compiler;
+        },
+        get started() {
+          return host !== null;
+        },
+        get inPlace() {
+          inPlace ??= managed ? !!managed.info.devReload?.includes("effects") : reloadsEffects(exe);
+          return inPlace && !dxcArrived;
+        },
+        restart: () => {
+          restarting = true;
+          host?.kill();
+        },
+        log: (line) => console.log(`${c.cyan("↻")} ${line}`),
+        onBuilt: () => {
+          effectsBuilt = true;
+          effectsSettled();
+        },
+        onError: (text, broken) => {
+          console.error(`${c.red("effects")}: ${text}`);
+          if (host || effectsBuilt) console.error(c.dim("the app keeps running the last good build"));
+          else if (broken) console.error(c.dim("the app starts once its effects compile"));
+          else {
+            console.error(c.dim("the app starts without its effects"));
+            effectsSettled();
+          }
+        },
+      });
+
   const watcher = spawn(process.execPath, [join(PKG_DIR, "build.ts"), config.entry, dist, "--watch"], {
     cwd: PKG_DIR,
-    stdio: "inherit",
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
     env: { ...process.env, SK_OWNER_PID: String(process.pid) },
   });
-  const deadline = Date.now() + 120_000;
-  for (;;) {
-    const current = statSync(manifest, { throwIfNoEntry: false });
-    if (current && (current.ino !== previous?.ino || current.mtimeMs !== previous?.mtimeMs)) break;
-    if (watcher.exitCode !== null) throw new Error(`bun build.ts exited with ${watcher.exitCode}`);
-    if (Date.now() > deadline) {
+  let stopping = false;
+  const built = new Promise<void>((done, failed) => {
+    watcher.on("message", (message) => {
+      if (message === STARTUP_BUILT) done();
+      else if (message === STARTUP_FAILED)
+        console.error(`${c.red("the start-up build failed")}${c.dim(": the app starts once it succeeds")}`);
+      else if (message === STARTUP_NO_COMPILER)
+        console.error(
+          c.red("the start-up build has no shader compiler") +
+            c.dim(
+              process.env.SK_REDSLANGC
+                ? ": set SK_REDSLANGC to a redslangc that runs, then start sk dev again"
+                : ": it is downloaded once; when that is possible, save a file to try again, or set SK_REDSLANGC to a " +
+                    "redslangc and start sk dev again",
+            ),
+        );
+    });
+    watcher.on("error", failed);
+    watcher.on("exit", (code, signal) => {
+      failed(new Error(`bun build.ts exited with ${code}`));
+      if (host && !stopping)
+        console.error(
+          c.red(`the builder stopped (${signal ?? `exit code ${code}`})`) +
+            c.dim(": edits no longer reach the app; start sk dev again"),
+        );
+    });
+  });
+  const stop = () => {
+    stopping = true;
+    effects?.close();
+    try {
       watcher.kill();
-      throw new Error("bun build.ts produced no manifest within 2 minutes");
-    }
-    await Bun.sleep(100);
+    } catch {}
+    try {
+      host?.kill();
+    } catch {}
+  };
+  process.on("SIGINT", () => {
+    stop();
+    process.exit(130);
+  });
+
+  const ready = Promise.all([built, hasEffects ? Promise.all([effects?.build(), effectsReady]) : null]);
+  let run = exe;
+  try {
+    if (process.platform === "darwin") run = macDevApp(config, exe, !!managed);
+    await ready;
+  } catch (e) {
+    stop();
+    throw e;
   }
-  const run = process.platform === "darwin" ? macDevApp(config, exe, !!managed) : exe;
   console.log(`${c.green("▶")} ${c.bold(config.name)} ${c.dim(`dist ${dist}, workload ${exe}`)}`);
-  let dxcArrived = false;
   const start = (): ChildProcess => {
     dxcArrived = false;
     dxcompiler ??= findDxc();
@@ -286,63 +373,17 @@ export async function dev(
         SK_APP_ROOT: config.appRoot,
         SK_OWNER_PID: String(process.pid),
         ...(dxcompiler ? { SK_DXCOMPILER: dxcompiler } : {}),
-        ...(useEffects && existsSync(join(effectsDir, "effects.json")) ? { SK_EFFECTS_DIR: effectsDir } : {}),
+        ...(effectsBuilt ? { SK_EFFECTS_DIR: effectsDir } : {}),
       },
     });
   };
-  let host = start();
-  let restarting = false;
-  let effectsWatch: EffectsWatch | null = null;
-  if (!overridden) {
-    const shaderCompiler = async (): Promise<string> => {
-      compiler ??= (await resolveCompiler({ named: options.shaderCompiler, log: (line) => console.log(c.dim(line)) }))
-        .path;
-      // The host reads SK_DXCOMPILER only when it starts, so the build that brought it restarts the app.
-      if (!dxcompiler && (dxcompiler = findDxc())) dxcArrived = true;
-      return compiler;
-    };
-    const inPlace = managed ? !!managed.info.devReload?.includes("effects") : reloadsEffects(exe);
-    effectsWatch = devEffectsWatch({
-      appRoot: config.appRoot,
-      dist,
-      out: effectsDir,
-      compiler: shaderCompiler,
-      get inPlace() {
-        return inPlace && !dxcArrived;
-      },
-      restart: () => {
-        useEffects = true;
-        restarting = true;
-        host.kill();
-      },
-      log: (line) => console.log(`${c.cyan("↻")} ${line}`),
-      onError: (text) => {
-        console.error(`${c.red("effects")}: ${text}`);
-        console.error(c.dim("the app keeps running the last good build"));
-      },
-    });
-  }
-  const stop = () => {
-    effectsWatch?.close();
-    try {
-      watcher.kill();
-    } catch {}
-    try {
-      host.kill();
-    } catch {}
-  };
-  process.on("SIGINT", () => {
-    stop();
-    process.exit(130);
-  });
   const code: number = await new Promise((done) => {
-    const exited = (status: number | null) => {
-      if (!restarting) return done(status ?? 0);
+    const launch = () => {
       restarting = false;
       host = start();
-      host.on("exit", exited);
+      host.on("exit", (status) => (restarting ? launch() : done(status ?? 0)));
     };
-    host.on("exit", exited);
+    launch();
   });
   stop();
   return code;
