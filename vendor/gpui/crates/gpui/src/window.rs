@@ -11008,7 +11008,13 @@ impl Window {
         self.vn_pen.as_ref()
     }
 
-    fn vn_pin_to_pointer_lock(&mut self, mut event: PlatformInput) -> PlatformInput {
+    /// `event` at the lock's position, and for a locked move the platform did not measure (the
+    /// lock is simulated, or the move is scripted), its motion for the input tap.
+    fn vn_pin_to_pointer_lock(
+        &mut self,
+        mut event: PlatformInput,
+    ) -> (PlatformInput, Option<crate::LockedMotionEvent>) {
+        let mut unmeasured = None;
         let system = matches!(
             self.vn_pointer_lock,
             Some((VnPointerLock::System { .. }, _))
@@ -11019,13 +11025,20 @@ impl Window {
         }
         if let PlatformInput::MouseMove(mouse_move) = &event {
             let previous = self.vn_raw_mouse_position.replace(mouse_move.position);
-            let motion = system.then(|| self.platform_window.take_pointer_motion());
-            self.vn_mouse_movement = motion.flatten().unwrap_or_else(|| {
+            let measured = system
+                .then(|| self.platform_window.take_pointer_motion())
+                .flatten();
+            self.vn_mouse_movement = measured.unwrap_or_else(|| {
                 previous.map_or_else(Point::default, |previous| mouse_move.position - previous)
             });
+            if measured.is_none() {
+                unmeasured = Some(crate::LockedMotionEvent {
+                    delta: self.vn_mouse_movement.map(|v| v.0 * self.scale_factor),
+                });
+            }
         }
         let Some((_, anchor)) = self.vn_pointer_lock else {
-            return event;
+            return (event, None);
         };
         match &mut event {
             PlatformInput::MouseMove(e) => e.position = anchor,
@@ -11035,7 +11048,7 @@ impl Window {
             PlatformInput::MouseExited(e) => e.position = anchor,
             _ => {}
         }
-        event
+        (event, unmeasured)
     }
 
     /// vue-native fork: will this frame draw the window? `true` once anything
@@ -11588,14 +11601,9 @@ impl Window {
         // Handlers may set this to true by calling `prevent_default`.
         self.default_prevented = false;
 
-        let event = self.vn_pin_to_pointer_lock(event);
+        let (event, unmeasured) = self.vn_pin_to_pointer_lock(event);
         if let Some(tap) = self.vn_input_tap.clone() {
-            if let (PlatformInput::MouseMove(_), Some((VnPointerLock::Simulated, _))) =
-                (&event, self.vn_pointer_lock)
-            {
-                let motion = crate::LockedMotionEvent {
-                    delta: self.vn_mouse_movement.map(|v| v.0 * self.scale_factor),
-                };
+            if let Some(motion) = unmeasured {
                 tap(Some(&PlatformInput::LockedMotion(motion)), self, cx);
             }
             tap(Some(&event), self, cx);
@@ -18425,6 +18433,53 @@ mod vn_rounded_mask_tests {
             translation: [0., 0.],
         };
         assert!(!transform_mask(rotated, card, 1.).is_rounded());
+    }
+}
+
+/// vue-native fork: what the input tap hears of moves under `Window::vn_lock_pointer`.
+#[cfg(test)]
+mod vn_pointer_lock_tests {
+    use crate::{
+        Empty, MouseMoveEvent, PlatformInput, TestAppContext, VnPointerLock, point, px, size,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    #[gpui::test]
+    fn a_scripted_move_under_a_system_lock_tells_its_motion(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| Empty);
+        let platform = cx.test_window(window.into());
+        let motions = Rc::new(RefCell::new(Vec::new()));
+        let heard = motions.clone();
+        window
+            .update(cx, |_, window, cx| {
+                window.scale_factor = 2.;
+                window.set_vn_input_tap(Some(Rc::new(move |event, _, _| {
+                    if let Some(PlatformInput::LockedMotion(motion)) = event {
+                        heard.borrow_mut().push(motion.delta);
+                    }
+                })));
+                window
+                    .vn_lock_pointer(VnPointerLock::System { unadjusted: false })
+                    .unwrap();
+                let mut to = |x: f32, y: f32| {
+                    let event = MouseMoveEvent {
+                        position: point(px(x), px(y)),
+                        ..Default::default()
+                    };
+                    window.dispatch_event(PlatformInput::MouseMove(event), cx);
+                };
+                to(10., 10.);
+                to(40., 5.);
+                // The platform reports the motion of the moves it measures itself.
+                platform.set_pointer_motion(point(px(7.), px(7.)));
+                to(40., 5.);
+                to(41., 5.);
+            })
+            .unwrap();
+        assert_eq!(
+            *motions.borrow(),
+            [point(0., 0.), point(60., -10.), point(2., 0.)]
+        );
     }
 }
 
