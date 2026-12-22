@@ -25,6 +25,10 @@ pub mod hdr_test_scene;
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
+pub mod filter_test_scene;
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub mod underlay_test_scene;
 
 #[cfg(all(

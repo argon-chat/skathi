@@ -1,0 +1,11 @@
+{
+  "name": "sk-test-dev-changes",
+
+  "window": {
+    "title": "Skathi — changes of two dev builds at once (fixture)",
+    "width": 420,
+    "height": 160,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

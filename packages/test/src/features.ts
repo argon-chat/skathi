@@ -187,7 +187,11 @@ export async function bareHost(variant: HostVariant, log: (l: string) => void = 
   } catch (e) {
     if (!(e instanceof HostError) || !CHECKOUT) throw e;
     log(`[sk-test] no prebuilt ${variant} host (${e.message.split("\n")[0]}) — building a debug one`);
-    return featureExe({ features: variant === "standard" ? ["prod"] : ["prod", "no-devtools"], log });
+    return featureExe(
+      variant === "standard"
+        ? { features: ["prod"], log }
+        : { features: ["full", "prod", "no-devtools"], noDefaultFeatures: true, log },
+    );
   }
 }
 

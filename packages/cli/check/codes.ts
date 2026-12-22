@@ -329,8 +329,8 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "a CSS value Skathi does not apply",
     explanation:
-      "The property is supported, but not with this value or function: for example the colour functions of `filter`, 3D functions of `transform`, or `width: fit-content`. The declaration is dropped and the app prints an advisory for it while it runs.",
-    example: ".avatar {\n  filter: grayscale(1);\n}",
+      "The property is supported, but not with this value or function: for example `sepia()` in `filter`, 3D functions of `transform`, or `width: fit-content`. The declaration is dropped and the app prints an advisory for it while it runs.",
+    example: ".avatar {\n  filter: sepia(1);\n}",
     fix: "Use a value the help line names, or remove the declaration. Keep it for a browser build inside `@supports`.",
   },
   {

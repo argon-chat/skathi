@@ -49,7 +49,7 @@ global that is not there does not exist.
 | File dialogs                                      | `showOpenFilePicker()` and its siblings, or `<input type="file">`                      |
 | `electron-store`, `safeStorage`                   | `localStorage`, IndexedDB, `appStorage`                                                |
 | WebGL                                             | WebGPU on `<canvas>`, shaders in Slang                                                 |
-| `filter: brightness()` and other colour functions | A `--shading` effect, or an SVG `feColorMatrix` through `filter: url(#id)`             |
+| `filter: contrast()`, `sepia()`, `hue-rotate()`   | A `--shading` effect, or an SVG `feColorMatrix` through `filter: url(#id)`             |
 | A CSS effect that does not exist (glass, grain)   | A `--shading` effect in `shaders/`                                                     |
 | `SharedWorker`, `SharedArrayBuffer` across threads | A Web Worker with messages; each worker has its own VM                                |
 

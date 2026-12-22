@@ -10,6 +10,8 @@ use lightningcss::traits::Parse as _;
 use lightningcss::values::easing::{EasingFunction, StepPosition as CssStepPosition};
 use lightningcss::values::time::Time;
 
+use crate::spring::{self, Spring};
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TransitionProperty {
     Opacity,
@@ -23,6 +25,7 @@ pub enum TransitionProperty {
     TextShadow,
     BoxShadow,
     BackdropFilter,
+    Filter,
     /// Used value is the element's `color`: gpui tints SVG sprites with one colour; `fill: none` is
     /// a discrete endpoint.
     Fill,
@@ -76,11 +79,18 @@ pub enum TransitionProperty {
     /// Excluded from `all`: a custom property is not an animatable property without an `@property`
     /// registration.
     Shading,
+    /// The insets run only for a box an anchor places ([`Animator::anchor_length`]).
+    ///
+    /// [`Animator::anchor_length`]: crate::Animator::anchor_length
+    Top,
+    Right,
+    Bottom,
+    Left,
     All,
     Other(Rc<str>),
 }
 
-pub const ANIMATABLE_COUNT: usize = 48;
+pub const ANIMATABLE_COUNT: usize = 49;
 
 impl TransitionProperty {
     /// By value: the enum carries an `Rc`, so it is neither `Sync` nor const-promotable.
@@ -98,6 +108,7 @@ impl TransitionProperty {
             TextShadow,
             BoxShadow,
             BackdropFilter,
+            Filter,
             Fill,
             Stroke,
             Width,
@@ -157,6 +168,10 @@ impl TransitionProperty {
         ]
     }
 
+    pub fn is_inset(&self) -> bool {
+        matches!(self, Self::Top | Self::Right | Self::Bottom | Self::Left)
+    }
+
     pub fn is_discrete(&self) -> bool {
         Self::discrete().contains(self)
     }
@@ -175,6 +190,7 @@ impl TransitionProperty {
             TextShadow => "text-shadow",
             BoxShadow => "box-shadow",
             BackdropFilter => "backdrop-filter",
+            Filter => "filter",
             Fill => "fill",
             Stroke => "stroke",
             Width => "width",
@@ -220,6 +236,10 @@ impl TransitionProperty {
             Scale => "scale",
             Transform => "transform",
             Shading => "--shading",
+            Top => "top",
+            Right => "right",
+            Bottom => "bottom",
+            Left => "left",
             All => "all",
             Other(name) => name,
         }
@@ -243,6 +263,7 @@ pub enum Easing {
     EaseInOut,
     CubicBezier(f32, f32, f32, f32),
     Steps(u32, StepPosition),
+    Spring(Spring),
 }
 
 impl Default for Easing {
@@ -268,7 +289,29 @@ impl Easing {
                 cubic_bezier(x1 as f64, y1 as f64, x2 as f64, y2 as f64, t)
             }
             Easing::Steps(count, position) => steps(count, position, t),
+            Easing::Spring(spring) => spring.eval(t),
         }
+    }
+
+    /// How long a run declared as `duration` takes: a spring's goes on until it settles.
+    pub(crate) fn run_time(self, duration: Duration) -> Duration {
+        match self {
+            Easing::Spring(spring) => {
+                Duration::try_from_secs_f64(spring.run_secs(duration.as_secs_f64()))
+                    .unwrap_or(duration)
+            }
+            _ => duration,
+        }
+    }
+
+    /// Progress gained per unit of time at `t`. A jump has no speed.
+    pub(crate) fn slope(self, t: f64) -> f64 {
+        const H: f64 = 1e-3;
+        if matches!(self, Easing::Steps(..)) {
+            return 0.0;
+        }
+        let (a, b) = ((t - H).max(0.0), (t + H).min(1.0));
+        (self.eval_f64(b) - self.eval_f64(a)) / (b - a)
     }
 }
 
@@ -284,7 +327,7 @@ pub struct TransitionSpec {
 impl TransitionSpec {
     /// A combined duration (duration plus delay) of zero or less runs no transition.
     pub fn is_instant(&self) -> bool {
-        self.delay.wait().is_zero() && self.delay.skip() >= self.duration
+        self.delay.wait().is_zero() && self.delay.skip() >= self.easing.run_time(self.duration)
     }
 }
 
@@ -310,6 +353,7 @@ pub fn covered(specs: &[TransitionSpec]) -> Vec<TransitionProperty> {
                 }
             }
             TransitionProperty::Other(_) => {}
+            p if p.is_inset() => {}
             p => {
                 if !out.contains(p) {
                     out.push(p.clone());
@@ -479,6 +523,7 @@ impl Collector {
             return true;
         }
         if !self.take_literal(p, diagnostics) {
+            spring::explain(p, diagnostics);
             crate::mapper::once(
                 diagnostics,
                 format!("invalid transition declaration '{name}'"),
@@ -568,7 +613,7 @@ impl Collector {
                 }
                 durations.push(duration_of(&duration, "transition-duration", diagnostics));
                 delays.push(delay_of(&delay, "transition-delay", diagnostics));
-                easings.push(easing_of(&easing, diagnostics));
+                easings.push(easing.resolve(diagnostics));
                 behaviors.push(allow_discrete);
             }
             self.properties = Some(properties);
@@ -625,6 +670,14 @@ impl Collector {
             Property::TransitionTimingFunction(list, _) => {
                 self.seen = true;
                 self.easings = Some(list.iter().map(|e| easing_of(e, diagnostics)).collect());
+                true
+            }
+            Property::Unparsed(_) if matches!(id, PropertyId::TransitionTimingFunction(_)) => {
+                let Some(easings) = parse_easings(p, diagnostics) else {
+                    return false;
+                };
+                self.seen = true;
+                self.easings = Some(easings);
                 true
             }
             _ => false,
@@ -726,7 +779,8 @@ enum Expansion {
     Props(Vec<TransitionProperty>),
 }
 
-type ParseError<'i> = lightningcss_parser::ParseError<'i, lightningcss::error::ParserError<'i>>;
+pub(crate) type ParseError<'i> =
+    lightningcss_parser::ParseError<'i, lightningcss::error::ParserError<'i>>;
 
 fn parse_behavior<'i>(
     input: &mut lightningcss_parser::Parser<'i, '_>,
@@ -742,9 +796,100 @@ fn parse_behavior<'i>(
     }
 }
 
+enum TimingFunction {
+    Css(EasingFunction),
+    Spring(Spring),
+}
+
+impl TimingFunction {
+    fn parse<'i>(input: &mut lightningcss_parser::Parser<'i, '_>) -> Result<Self, ParseError<'i>> {
+        if let Ok(spring) = input.try_parse(spring::parse) {
+            return Ok(Self::Spring(spring));
+        }
+        EasingFunction::parse(input).map(Self::Css)
+    }
+
+    fn resolve(&self, diagnostics: &mut Vec<String>) -> Easing {
+        match self {
+            Self::Css(easing) => easing_of(easing, diagnostics),
+            Self::Spring(spring) => Easing::Spring(*spring),
+        }
+    }
+}
+
+/// `layout-transition`: how an element moves to the box a new layout gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutTransition {
+    pub duration: Duration,
+    pub easing: Easing,
+    pub delay: Delay,
+}
+
+impl LayoutTransition {
+    pub(crate) fn as_transition(&self) -> TransitionSpec {
+        TransitionSpec {
+            property: TransitionProperty::All,
+            duration: self.duration,
+            delay: self.delay,
+            easing: self.easing,
+            allow_discrete: false,
+        }
+    }
+}
+
+/// `none | <time> <timing-function>? <delay>?`; a spring that sets its own duration needs no time.
+pub(crate) fn parse_layout_transition(
+    value: &str,
+    diagnostics: &mut Vec<String>,
+) -> Option<Option<LayoutTransition>> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Some(None);
+    }
+    let mut input = lightningcss_parser::ParserInput::new(value);
+    let mut input = lightningcss_parser::Parser::new(&mut input);
+    let (mut duration, mut delay, mut easing) = (None, None, None);
+    while !input.is_exhausted() {
+        if easing.is_none() {
+            if let Ok(found) = input.try_parse(TimingFunction::parse) {
+                easing = Some(found.resolve(diagnostics));
+                continue;
+            }
+        }
+        let slot = if duration.is_none() {
+            &mut duration
+        } else {
+            &mut delay
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(input.try_parse(Time::parse).ok()?);
+    }
+    let easing = easing.unwrap_or(Easing::Ease);
+    if duration.is_none() && easing.run_time(Duration::ZERO).is_zero() {
+        return None;
+    }
+    let what = "layout-transition";
+    Some(Some(LayoutTransition {
+        duration: duration.map_or(Duration::ZERO, |t| duration_of(&t, what, diagnostics)),
+        easing,
+        delay: delay.map_or(Delay::ZERO, |t| delay_of(&t, what, diagnostics)),
+    }))
+}
+
+/// A `*-timing-function` list with a `spring()` in it.
+pub(crate) fn parse_easings(p: &Property, diagnostics: &mut Vec<String>) -> Option<Vec<Easing>> {
+    let value = crate::mapper::value_text(p)?;
+    let mut input = lightningcss_parser::ParserInput::new(&value);
+    let list = lightningcss_parser::Parser::new(&mut input)
+        .parse_comma_separated(TimingFunction::parse)
+        .ok()?;
+    Some(list.iter().map(|e| e.resolve(diagnostics)).collect())
+}
+
 fn parse_shorthand_entry<'i>(
     input: &mut lightningcss_parser::Parser<'i, '_>,
-) -> Result<(PropertyId<'i>, Time, Time, EasingFunction, bool), ParseError<'i>> {
+) -> Result<(PropertyId<'i>, Time, Time, TimingFunction, bool), ParseError<'i>> {
     let (mut property, mut duration, mut delay, mut easing, mut behavior) =
         (None, None, None, None, None);
     while !input.is_exhausted() {
@@ -759,7 +904,7 @@ fn parse_shorthand_entry<'i>(
             };
         }
         take!(duration, Time::parse);
-        take!(easing, EasingFunction::parse);
+        take!(easing, TimingFunction::parse);
         take!(delay, Time::parse);
         take!(behavior, parse_behavior);
         if property.is_some() {
@@ -774,7 +919,7 @@ fn parse_shorthand_entry<'i>(
         property.unwrap_or(PropertyId::All),
         duration.unwrap_or(Time::Seconds(0.0)),
         delay.unwrap_or(Time::Seconds(0.0)),
-        easing.unwrap_or(EasingFunction::Ease),
+        easing.unwrap_or(TimingFunction::Css(EasingFunction::Ease)),
         behavior.unwrap_or_default(),
     ))
 }
@@ -824,6 +969,7 @@ fn expand(id: &PropertyId) -> Expansion {
         "text-shadow" => one(TextShadow),
         "box-shadow" => one(BoxShadow),
         "backdrop-filter" => one(BackdropFilter),
+        "filter" => one(Filter),
         "fill" => one(Fill),
         "stroke" => one(Stroke),
         "width" => one(Width),
@@ -899,6 +1045,13 @@ fn expand(id: &PropertyId) -> Expansion {
         // lightningcss parses an unknown property id — including a custom property — into
         // `PropertyId::Custom`, whose `name()` keeps the leading dashes.
         "--shading" => one(Shading),
+        "top" | "inset-block-start" => one(Top),
+        "right" | "inset-inline-end" => one(Right),
+        "bottom" | "inset-block-end" => one(Bottom),
+        "left" | "inset-inline-start" => one(Left),
+        "inset" => Expansion::Props(vec![Top, Right, Bottom, Left]),
+        "inset-block" => Expansion::Props(vec![Top, Bottom]),
+        "inset-inline" => Expansion::Props(vec![Left, Right]),
         other => one(Other(Rc::from(other))),
     }
 }
@@ -913,7 +1066,15 @@ pub(crate) fn animates(name: &str) -> bool {
 pub fn parse_easing(text: &str) -> Option<Easing> {
     use lightningcss::stylesheet::ParserOptions;
     let id = PropertyId::from("animation-timing-function");
-    match Property::parse_string(id, text.trim(), ParserOptions::default()).ok()? {
+    let property = Property::parse_string(id, text.trim(), ParserOptions::default()).ok()?;
+    match &property {
+        Property::Unparsed(_) => {
+            let mut diagnostics = Vec::new();
+            match parse_easings(&property, &mut diagnostics)?.as_slice() {
+                [easing] if diagnostics.is_empty() => Some(*easing),
+                _ => None,
+            }
+        }
         Property::AnimationTimingFunction(list, _) if list.len() == 1 => {
             let mut diagnostics = Vec::new();
             let easing = easing_of(&list[0], &mut diagnostics);
@@ -1242,7 +1403,7 @@ mod tests {
     fn covered_expands_all_and_skips_unsupported() {
         let s = specs("transition: all 1s, transform 1s");
         assert_eq!(covered(&s).len(), ANIMATABLE_COUNT);
-        let s = specs("transition: filter 1s");
+        let s = specs("transition: cursor 1s");
         assert!(covered(&s).is_empty());
         let s = specs("transition: transform 1s");
         assert_eq!(covered(&s), vec![TransitionProperty::Transform]);

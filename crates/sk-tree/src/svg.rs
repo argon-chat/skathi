@@ -313,8 +313,8 @@ fn replayable_geometry(t: &Tree, id: u32, root: bool, metadata: bool) -> bool {
         return false;
     }
     if let Some(cs) = &node.computed {
-        if cs.extras.drop_shadow.is_some()
-            || cs.extras.filter_url.is_some()
+        if crate::filter::drop_shadow(&cs.base.vn_filter).is_some()
+            || cs.extras.filter_url().is_some()
             || !cs.animations.is_empty()
             || cs
                 .extras
@@ -768,32 +768,62 @@ pub(crate) struct RasterKey {
     pub(crate) scale_milli: u32,
     /// What `currentColor` resolved to, 8 bits a channel; `None` when the document never says it.
     pub(crate) color: Option<[u8; 4]>,
-    pub(crate) shadow: Option<([u32; 3], [u8; 4])>,
+    /// The shadow, and a hash of what recolours the picture before it is cast.
+    pub(crate) shadow: Option<([u32; 3], [u8; 4], u64)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Shadow {
     pub(crate) dx: f32,
     pub(crate) dy: f32,
     pub(crate) sigma: f32,
     pub(crate) color: [u8; 4],
+    /// The colour functions written before the `drop-shadow()`.
+    pub(crate) before: Vec<gpui::VnColorStage>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ShadowSpec {
-    pub(crate) dx: f32,
-    pub(crate) dy: f32,
-    pub(crate) blur: f32,
-    pub(crate) color: Option<gpui::Hsla>,
+    shadow: gpui::VnDropShadow,
+    before: Vec<gpui::VnColorStage>,
+}
+
+impl ShadowSpec {
+    /// `None` without a `drop-shadow()`. The picture is all the element paints unless it
+    /// `paints_box`; the functions before the shadow then stay with the whole element.
+    pub(crate) fn new(
+        filter: &Option<Vec<gpui::VnFilterFunction>>,
+        paints_box: bool,
+    ) -> Option<Self> {
+        let (at, shadow) = crate::filter::drop_shadow(filter)?;
+        let before = &filter.as_ref()?[..if paints_box { 0 } else { at }];
+        Some(Self {
+            shadow,
+            before: gpui::vn_color_stages(before),
+        })
+    }
+}
+
+/// Leaves in `filter` what the raster does not draw: it has the `drop-shadow()` and, when
+/// `before`, the functions ahead of it.
+pub(crate) fn outside_raster(filter: &mut Vec<gpui::VnFilterFunction>, before: bool) {
+    let shadow = |function: &gpui::VnFilterFunction| {
+        matches!(function, gpui::VnFilterFunction::DropShadow(_))
+    };
+    if let Some(at) = filter.iter().position(shadow) {
+        filter.drain(if before { 0 } else { at }..=at);
+    }
 }
 
 impl Shadow {
-    pub(crate) fn of(shadow: &ShadowSpec, color: Option<gpui::Hsla>) -> Shadow {
+    pub(crate) fn of(spec: &ShadowSpec, color: Option<gpui::Hsla>) -> Shadow {
+        let ShadowSpec { shadow, before } = spec;
         Shadow {
-            dx: shadow.dx,
-            dy: shadow.dy,
-            sigma: shadow.blur.max(0.0),
+            dx: shadow.offset.x.into(),
+            dy: shadow.offset.y.into(),
+            sigma: f32::from(shadow.blur).max(0.0),
             color: rgba8(shadow.color.or(color).unwrap_or_else(gpui::black)),
+            before: before.clone(),
         }
     }
 
@@ -803,10 +833,15 @@ impl Shadow {
         [side(-self.dx), side(-self.dy), side(self.dx), side(self.dy)]
     }
 
-    fn key(&self) -> ([u32; 3], [u8; 4]) {
+    fn key(&self) -> ([u32; 3], [u8; 4], u64) {
+        let mut before = std::hash::DefaultHasher::new();
+        for value in self.before.iter().flatten() {
+            value.to_bits().hash(&mut before);
+        }
         (
             [self.dx.to_bits(), self.dy.to_bits(), self.sigma.to_bits()],
             self.color,
+            before.finish(),
         )
     }
 }
@@ -874,10 +909,17 @@ pub(crate) fn raster_source(
     let [l, t, r, b] = s.margins();
     let (w, h) = (css_w + l + r, css_h + t + b);
     let [cr, cg, cb, ca] = s.color;
+    let mut before = String::new();
+    for stage in &s.before {
+        let values = stage.map(|value| value.to_string()).join(" ");
+        before.push_str(&format!(
+            "<feColorMatrix type=\"matrix\" values=\"{values}\"/>"
+        ));
+    }
     format!(
         "<svg xmlns=\"{SVG_NS}\" width=\"{w}\" height=\"{h}\">\
          <filter id=\"{SHADOW_ID}\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\" \
-         color-interpolation-filters=\"sRGB\">\
+         color-interpolation-filters=\"sRGB\">{before}\
          <feDropShadow dx=\"{dx}\" dy=\"{dy}\" stdDeviation=\"{sd}\" flood-color=\"rgb({cr},{cg},{cb})\" \
          flood-opacity=\"{fo}\"/></filter>\
          <g filter=\"url(#{SHADOW_ID})\">{inner}</g></svg>",
@@ -1155,7 +1197,7 @@ impl gpui::Element for SvgRaster {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (id, doc, shadow) = (self.id, self.doc.clone(), self.shadow);
+        let (id, doc, shadow) = (self.id, self.doc.clone(), self.shadow.clone());
         self.interactivity.paint(
             global_id,
             inspector_id,
@@ -1883,6 +1925,7 @@ mod tests {
             dy: 10.0,
             sigma: 0.0,
             color: [255, 0, 0, 255],
+            before: Vec::new(),
         };
         assert_eq!(shadow.margins(), [0.0, 0.0, 10.0, 10.0]);
         let key = raster_key(
@@ -1905,11 +1948,23 @@ mod tests {
             0,
             "the box's shadow corner stays empty"
         );
+
+        let recoloured = Shadow {
+            before: gpui::vn_color_stages(&[gpui::VnFilterFunction::Brightness(0.0)]),
+            ..shadow.clone()
+        };
+        assert_ne!(recoloured.key(), shadow.key());
+        let src = raster_source(&doc, 20.0, 20.0, key.color, Some(&recoloured));
+        let image =
+            rasterize(&gpui::SvgRenderer::new(Arc::new(())), &src, &key).expect("resvg renders it");
+        assert_eq!(pixel(&image, 5, 5), [0, 0, 0, 255], "the shape is darkened");
+        assert_eq!(pixel(&image, 15, 15), [255, 0, 0, 255], "its shadow is not");
         let soft = Shadow {
             dx: 0.0,
             dy: 18.0,
             sigma: 30.0,
             color: [0, 0, 0, 115],
+            before: Vec::new(),
         };
         assert_eq!(soft.margins(), [90.0, 72.0, 90.0, 108.0]);
     }

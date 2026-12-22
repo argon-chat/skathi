@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { artifactPath, launch, MACOS, readPng, REPO, WINDOWS } from "../src/index";
 import { controls } from "./_native-inspector";
@@ -31,6 +31,36 @@ const box = (selector: string): Promise<{ x: number; y: number; width: number; h
       "return { x: r.x, y: r.y, width: r.width, height: r.height }; })()",
   );
 
+type Shot = Awaited<ReturnType<typeof capture>>;
+/**
+ * The window on the screen, once `current` holds for it. macOS can keep an older picture of a covered window, or none,
+ * until the window draws again. One in sight has to show its frame by itself.
+ */
+const onScreen = async (current: (shot: Shot) => boolean): Promise<Shot> => {
+  const deadline = Date.now() + 8000;
+  for (let turn = 0; ; turn++) {
+    const shot = await capture("print_window");
+    if (current(shot)) return shot;
+    const covered = (await app.send("windows", { native: true })).windows[0].native?.occlusion_state_visible === false;
+    if (Date.now() > deadline)
+      throw new Error(`the window on the screen does not show its last frame (covered: ${covered})`);
+    if (covered) await app.eval(`document.querySelector(".group").style.opacity = ${turn % 2 ? 0.6 : 0.61}; 0`);
+    await Bun.sleep(50);
+  }
+};
+const pin = (on: boolean) => app.eval(`__SK_WINDOW__.appWindow.alwaysOnTop = ${on}; 0`);
+
+// A test that failed midway leaves its emulation on, and in a low window the next ones would fail for it.
+beforeEach(async () => {
+  await app.send("emulate", { reset: true });
+  if (MACOS) await pin(false);
+  await until(
+    () => app.eval('document.querySelector(".group").getBoundingClientRect().bottom < innerHeight'),
+    (inView) => inView === true,
+    4000,
+  );
+});
+
 test.if(WINDOWS || MACOS)(
   "a device pixel ratio changes what is drawn and seen, not the window",
   async () => {
@@ -38,8 +68,14 @@ test.if(WINDOWS || MACOS)(
     await ui.action("panel", { panel: "Elements" });
     const display: number = await app.eval("devicePixelRatio");
     const css = await box(".square");
+    const centre = [css.x + css.width / 2, css.y + css.height / 2] as const;
+    const blue = (p: Shot, x = Math.round(centre[0] * display)) => {
+      const [r, , b] = p.at(x, Math.round(centre[1] * display));
+      return b > 150 && r < 90;
+    };
     const size = await app.eval("[innerWidth, innerHeight, outerWidth, outerHeight, screen.width].join()");
-    const native = await capture("print_window");
+    if (MACOS) await pin(true);
+    const native = await onScreen(blue);
     const drawn = await capture("render_to_image");
 
     await emulate({ dpr: 3 });
@@ -54,24 +90,22 @@ test.if(WINDOWS || MACOS)(
 
     const scaled = await capture("render_to_image");
     expect(Math.abs(scaled.width - (drawn.width / display) * 3)).toBeLessThanOrEqual(2);
-    const centre = [css.x + css.width / 2, css.y + css.height / 2] as const;
     expect(scaled.at(Math.round(centre[0] * 3), Math.round(centre[1] * 3))).toEqual([0, 90, 200]);
     // The window on the screen: the same size, with the square where it was.
-    const shown = await until(
-      () => capture("print_window"),
-      (p) => p.width === native.width,
-    );
+    const text = await box(".ratio");
+    const retold = (p: Shot) => {
+      for (let y = Math.ceil(text.y * display); y < (text.y + text.height) * display; y++)
+        for (let x = Math.ceil(text.x * display); x < (text.x + text.width) * display; x++)
+          if (p.at(x, y).some((v, i) => Math.abs(v - native.at(x, y)[i]!) > 60)) return true;
+      return false;
+    };
+    const shown = await onScreen((p) => p.width === native.width && blue(p) && retold(p));
     expect(shown.height).toBe(native.height);
-    const edge = (p: typeof shown) => {
-      const y = Math.round(centre[1] * display);
-      const blue = (x: number) => {
-        const [r, , b] = p.at(x, y);
-        return b > 150 && r < 90;
-      };
+    const edge = (p: Shot) => {
       let from = Math.round(centre[0] * display);
       let to = from;
-      while (blue(from - 1)) from--;
-      while (blue(to + 1)) to++;
+      while (blue(p, from - 1)) from--;
+      while (blue(p, to + 1)) to++;
       return [from, to];
     };
     const [before, after] = [edge(native), edge(shown)];

@@ -1,0 +1,121 @@
+.page {
+  position: relative;
+  width: 100%;
+  height: 520px;
+  font-size: 12px;
+}
+.list {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  width: 160px;
+}
+.row {
+  height: 30px;
+  background: #3b6ea5;
+  layout-transition: 600ms linear;
+}
+.nest {
+  position: absolute;
+  left: 200px;
+  top: 10px;
+  width: 300px;
+}
+.nest .spacer {
+  height: 0;
+}
+.nest.down .spacer {
+  height: 120px;
+}
+.outer {
+  padding: 10px;
+  background: #555;
+  layout-transition: 600ms linear;
+}
+.inner {
+  width: 40px;
+  height: 20px;
+  background: #d08020;
+  layout-transition: 600ms linear;
+}
+.nest.aside .inner {
+  margin-left: 100px;
+}
+.port {
+  position: absolute;
+  left: 10px;
+  top: 220px;
+  width: 160px;
+  height: 100px;
+  overflow: auto;
+}
+.port.far {
+  left: 200px;
+}
+.cell {
+  width: 100px;
+  height: 40px;
+  background: #4a8f5a;
+  layout-transition: 600ms linear;
+}
+.card {
+  position: absolute;
+  left: 380px;
+  top: 220px;
+  width: 100px;
+  height: 40px;
+  overflow: hidden;
+  border: 2px solid #ffffff;
+  background: #7a4fa0;
+  layout-transition: 600ms linear;
+}
+.card.wide {
+  width: 260px;
+}
+.card .label {
+  width: 60px;
+}
+.ball {
+  position: absolute;
+  left: 10px;
+  top: 400px;
+  width: 20px;
+  height: 20px;
+  background: #ff5050;
+  layout-transition: 600ms spring();
+}
+.ball.on {
+  left: 410px;
+}
+.pusher {
+  position: absolute;
+  left: 380px;
+  top: 300px;
+  width: 100px;
+}
+.pusher .above {
+  height: 0;
+  transition: height 300ms linear;
+}
+.pusher.open .above {
+  height: 80px;
+}
+.pusher .pushed {
+  height: 20px;
+  background: #909020;
+  layout-transition: 600ms linear;
+}
+.edge {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 30px;
+  height: 20px;
+  background: #20a0a0;
+  layout-transition: 600ms linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .row {
+    layout-transition: none;
+  }
+}

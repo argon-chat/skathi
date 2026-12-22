@@ -226,9 +226,26 @@ fn number_and_string_spelling() {
             ok: false,
             error: "\u{8}\u{c}".into(),
             unavailable: false,
+            paused: None,
+            pending: false,
         }),
         r#"{"ok":false,"error":"\u0008\u000c"}"#
     );
+}
+
+#[test]
+fn a_command_that_led_to_a_pause_says_so() {
+    let text = r#"{"ok":false,"error":"paused","paused":3,"pending":true}"#;
+    let reply: Reply<()> = serde_json::from_str(text).unwrap();
+    assert!(matches!(
+        reply,
+        Reply::Error {
+            paused: Some(3),
+            pending: true,
+            ..
+        }
+    ));
+    assert_eq!(to_wire(&reply), text);
 }
 
 #[test]

@@ -164,8 +164,20 @@ pub(crate) fn record_bounds(
     matrix: gpui::TransformationMatrix,
     window: &Window,
 ) {
+    record_drawn(id, bounds, bounds, matrix, window)
+}
+
+/// [`record_bounds`] of a box that is drawn at another size than it is laid out at.
+fn record_drawn(
+    id: u32,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    drawn: gpui::Bounds<gpui::Pixels>,
+    matrix: gpui::TransformationMatrix,
+    window: &Window,
+) {
     let rect = rect_of(bounds);
-    let moved = (!matrix.is_unit()).then(|| rect_of(window.transformed_bounds(matrix, bounds)));
+    let moved = (!matrix.is_unit() || drawn != bounds)
+        .then(|| rect_of(window.transformed_bounds(matrix, drawn)));
     windows::here(window, |w| {
         w.bounds.insert(id, rect);
         match moved {
@@ -298,12 +310,13 @@ struct BoundsProbe {
     /// The root probe brackets the whole recursion in each of gpui's three element phases, so it is
     /// the one place that can time them ([`crate::perf::Phases`]).
     root: bool,
+    moves: Option<sk_css::LayoutTransition>,
     inner: AnyElement,
 }
 
 impl gpui::Element for BoundsProbe {
     type RequestLayoutState = gpui::LayoutId;
-    type PrepaintState = ();
+    type PrepaintState = Option<gpui::TransformationMatrix>;
 
     fn id(&self) -> Option<gpui::ElementId> {
         None
@@ -322,6 +335,9 @@ impl gpui::Element for BoundsProbe {
     ) -> (gpui::LayoutId, gpui::LayoutId) {
         if !self.root {
             let layout = self.inner.request_layout(window, cx);
+            if crate::layout_move::watching() {
+                crate::layout_move::note_layout(self.id, layout, window);
+            }
             return (layout, layout);
         }
         let _profile_window =
@@ -330,6 +346,9 @@ impl gpui::Element for BoundsProbe {
         let span = crate::perf::Span::start();
         let layout = self.inner.request_layout(window, cx);
         crate::perf::note_layout_req(span.ms());
+        if crate::layout_move::watching() {
+            crate::layout_move::note_layout(self.id, layout, window);
+        }
         (layout, layout)
     }
 
@@ -341,12 +360,21 @@ impl gpui::Element for BoundsProbe {
         layout: &mut gpui::LayoutId,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Option<gpui::TransformationMatrix> {
+        let moved = self
+            .moves
+            .as_ref()
+            .and_then(|spec| crate::layout_move::place(self.id, spec, bounds, window));
         // Recorded before the subtree prepaints (which may read it) as where the ancestors'
         // transforms put the box; its own transform is amended below once its element has
         // prepainted.
         let ancestors = window.element_transform();
-        record_bounds(self.id, bounds, ancestors, window);
+        let (ancestors, drawn) = match &moved {
+            Some(moved) => (ancestors.compose(moved.matrix), moved.bounds),
+            None => (ancestors, bounds),
+        };
+        record_drawn(self.id, bounds, drawn, ancestors, window);
+        crate::anchor::note_clip(self.id, window);
         if let Some(size) = window.vn_unrounded_layout_size(*layout) {
             let size = (f32::from(size.width), f32::from(size.height));
             let lanes = window.grid_lane_tracks(*layout);
@@ -375,13 +403,22 @@ impl gpui::Element for BoundsProbe {
             .root
             .then(|| sk_runtime::redjs::profiling::span("paint", "Prepaint native tree"));
         let span = self.root.then(crate::perf::Span::start);
-        let (_, own) = window.with_hitbox_tag(self.id, |window| self.inner.prepaint(window, cx));
+        let inner = &mut self.inner;
+        let (_, own) = window.with_hitbox_tag(self.id, |window| match &moved {
+            Some(moved) => window.with_element_transform(moved.matrix, |window| {
+                window.vn_with_drawn_size(*layout, moved.bounds.size, |window| {
+                    inner.prepaint(window, cx)
+                })
+            }),
+            None => inner.prepaint(window, cx),
+        });
         if let Some(span) = span {
             crate::perf::note_prepaint(span.ms());
         }
         if let Some(matrix) = own {
-            record_bounds(self.id, bounds, matrix, window);
+            record_drawn(self.id, bounds, drawn, matrix, window);
         }
+        moved.map(|moved| moved.matrix)
     }
 
     fn paint(
@@ -390,11 +427,16 @@ impl gpui::Element for BoundsProbe {
         _inspector_id: Option<&gpui::InspectorElementId>,
         _bounds: gpui::Bounds<gpui::Pixels>,
         _request_layout: &mut gpui::LayoutId,
-        _prepaint: &mut (),
+        moved: &mut Option<gpui::TransformationMatrix>,
         window: &mut Window,
         cx: &mut App,
     ) {
         let tag = window.set_hitbox_tag(self.id);
+        if let Some(matrix) = *moved {
+            window.with_element_transform(matrix, |window| self.inner.paint(window, cx));
+            window.set_hitbox_tag(tag);
+            return;
+        }
         if !self.root {
             let start = window.vn_paint_position();
             self.inner.paint(window, cx);
@@ -414,23 +456,31 @@ impl gpui::Element for BoundsProbe {
     }
 }
 
+/// What moves a box away from where layout has it, besides scrolling and transforms.
+struct Placing {
+    sticky: Option<crate::sticky::Spec>,
+    moves: Option<sk_css::LayoutTransition>,
+}
+
 /// The probe, shifted by `position: sticky` when the box has a [`crate::sticky::Spec`]: outside the
 /// probe, so rectangles and hit tests see where it is painted.
-fn placed(
+fn placed(id: u32, by: Placing, root: bool, inner: AnyElement) -> AnyElement {
+    crate::sticky::wrap(id, by.sticky, probe_at(id, root, by.moves, inner))
+}
+
+pub(crate) fn probe_at(
     id: u32,
-    sticky: Option<crate::sticky::Spec>,
     root: bool,
+    moves: Option<sk_css::LayoutTransition>,
     inner: AnyElement,
 ) -> AnyElement {
-    crate::sticky::wrap(id, sticky, probe_at(id, root, inner))
-}
-
-pub(crate) fn probe(id: u32, inner: AnyElement) -> AnyElement {
-    probe_at(id, false, inner)
-}
-
-fn probe_at(id: u32, root: bool, inner: AnyElement) -> AnyElement {
-    BoundsProbe { id, root, inner }.into_any_element()
+    BoundsProbe {
+        id,
+        root,
+        moves,
+        inner,
+    }
+    .into_any_element()
 }
 
 pub(crate) fn gc_node_state() {
@@ -448,6 +498,8 @@ pub(crate) fn gc_node_state() {
     crate::cull::gc(&live);
     crate::scroll::gc(&live);
     crate::sticky::gc(&live);
+    crate::anchor::gc(&live);
+    crate::layout_move::gc(&live);
     img_src::gc(live);
     crate::lottie::gc(live);
     crate::video::gc(live);
@@ -1137,6 +1189,11 @@ fn inherited_light(t: &Tree, id: u32) -> f32 {
         crate::inherit::dynamic_range_limit_in(t, parent)
     };
     limit.headroom(PAGE_LIGHT.with(Cell::get))
+}
+
+/// How bright `id` itself may paint on this window.
+pub(crate) fn own_light(t: &Tree, id: u32) -> f32 {
+    crate::inherit::dynamic_range_limit_in(t, id).headroom(PAGE_LIGHT.with(Cell::get))
 }
 
 pub fn set_repaint_all(f: fn(&mut App)) {
@@ -1995,6 +2052,8 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
     }
     reset_bounds(win);
     crate::sticky::begin_frame(win);
+    crate::anchor::begin_frame(win);
+    crate::layout_move::begin_frame(window, now);
     crate::iframe::drawing(win);
     crate::layer::drawing(win);
     windows::of(win, |w| {
@@ -2177,15 +2236,6 @@ fn build_fullscreen<V: 'static>(
         .track_focus(&handle);
     document.style().text = text;
     document.style().vn_light_limit = Some(inherited_light(t, id));
-    if id != document_root {
-        if let Some(url) = t
-            .node(document_root)
-            .and_then(|node| node.computed.as_ref())
-            .and_then(|computed| computed.extras.filter_url.as_ref())
-        {
-            document.style().vn_color_matrix = crate::filter::resolve(t, url, document_root);
-        }
-    }
     if let Some(root) = t.node(document_root) {
         let mask = root_mask(t, root) | (1 << tree::EV_KEYDOWN);
         document = bind_events(document, document_root, mask, None, false, true, cx);
@@ -2205,7 +2255,12 @@ fn build_fullscreen<V: 'static>(
             Stacking::default(),
         ))
         .into_any_element();
-    probe_at(document_root, true, element)
+    let element = if id == document_root {
+        element
+    } else {
+        crate::filter::around(t, document_root, now, element)
+    };
+    probe_at(document_root, true, None, element)
 }
 
 fn build_detached_subtree<V: 'static>(
@@ -2252,6 +2307,8 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
     windows::set_painted_root(win, id);
     reset_bounds(win);
     crate::sticky::begin_frame(win);
+    crate::anchor::begin_frame(win);
+    crate::layout_move::begin_frame(window, now);
     crate::iframe::drawing(win);
     crate::layer::drawing(win);
     crate::aria::reset_frame();
@@ -2279,16 +2336,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
         };
         let mut ancestor = t.node(id).map_or(0, |node| node.parent);
         while let Some(node) = t.node(ancestor) {
-            if let Some(matrix) = node
-                .computed
-                .as_ref()
-                .and_then(|computed| computed.extras.filter_url.as_ref())
-                .and_then(|url| crate::filter::resolve(t, url, ancestor))
-            {
-                let mut layer = div().size_full();
-                layer.style().vn_color_matrix = Some(matrix);
-                element = layer.child(element).into_any_element();
-            }
+            element = crate::filter::around(t, ancestor, now, element);
             ancestor = node.parent;
         }
         element
@@ -2443,10 +2491,37 @@ fn build_node<V: 'static>(
     let (drag, control_area) = window_control_of(&extras, parent_drag);
     advise_interactive_in_drag_region(t, node, &extras, drag);
     advise_double_action(t, node, &extras);
-    advise_out_of_flow(t, id, node, &extras, windows::key(window));
     let sticky = (extras.sticky == Some(true) && id != root)
         .then(|| crate::sticky::spec(t, node, root))
         .flatten();
+    let anchored = node
+        .computed
+        .as_ref()
+        .filter(|cs| id != root && (cs.extras.anchor.is_some() || crate::anchor::was_placed(id)))
+        .and_then(|cs| {
+            let of = crate::anchor::Positioned {
+                node: id,
+                pseudo: crate::anchor::Pseudo::None,
+            };
+            crate::anchor::spec(t, of, &cs.base, &extras, win)
+        });
+    advise_out_of_flow(
+        t,
+        id,
+        node,
+        &extras,
+        anchored.is_some(),
+        windows::key(window),
+    );
+    let placing = Placing {
+        sticky,
+        moves: crate::layout_move::spec_of(&extras).filter(|_| {
+            let display = node.computed.as_ref().and_then(|cs| cs.base.display);
+            id != root
+                && display != Some(gpui::Display::None)
+                && !crate::inline::is_inline_box(t, id, node)
+        }),
+    };
     let split = Cell::new(false);
     match node.kind {
         // An empty text node takes no space in a browser but gpui lays it out as a full line box,
@@ -2477,10 +2552,11 @@ fn build_node<V: 'static>(
         // and the hit test follows the paint (`Stacking`).
         Kind::Element if t.name(node.tag) == "img" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_img(t, id, node, window, cx, now, control_area),
             ),
@@ -2488,10 +2564,11 @@ fn build_node<V: 'static>(
         #[cfg(feature = "lottie")]
         Kind::Element if t.name(node.tag) == "lottie" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_lottie(t, id, node, window, cx, now, control_area),
             ),
@@ -2499,10 +2576,11 @@ fn build_node<V: 'static>(
         #[cfg(feature = "video")]
         Kind::Element if t.name(node.tag) == "video" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_video(t, id, node, window, cx, now, control_area),
             ),
@@ -2510,20 +2588,22 @@ fn build_node<V: 'static>(
         #[cfg(not(all(feature = "lottie", feature = "video")))]
         Kind::Element if crate::absent::is_absent(t.name(node.tag)) => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_absent(t, id, node, window, cx, now, control_area),
             ),
         ),
         Kind::Element if t.name(node.tag) == "iframe" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_iframe(t, id, node, window, cx, now, control_area),
             ),
@@ -2531,40 +2611,44 @@ fn build_node<V: 'static>(
         #[cfg(feature = "lottie")]
         Kind::Element if t.name(node.tag) == "sk-sticker" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 sticker::build(t, id, node, window, cx, now, control_area),
             ),
         ),
         Kind::Element if t.name(node.tag) == "sk-layer" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_layer(t, id, node, window, cx, now, control_area),
             ),
         ),
         Kind::Element if t.name(node.tag) == "sk-surface" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_surface(t, id, node, window, cx, now, control_area),
             ),
         ),
         Kind::Element if t.name(node.tag) == "canvas" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 canvas::build(t, id, node, window, cx, now, control_area),
             ),
@@ -2573,21 +2657,23 @@ fn build_node<V: 'static>(
         // its children must not also become taffy nodes (see crate::svg).
         Kind::Element if t.name(node.tag) == "svg" => stack(
             own.clone(),
+            anchored,
             &extras,
             placed(
                 id,
-                sticky,
+                placing,
                 false,
                 build_svg(t, id, node, window, cx, now, control_area),
             ),
         ),
         Kind::Element => stack_box(
             own,
+            anchored,
             &split,
             id == root,
             &stacking,
             &extras,
-            placed(id, sticky, id == root, {
+            placed(id, placing, id == root, {
                 let mut d = with_control_area(div().id(id as usize), id, control_area, win);
                 if let Some(cs) = &node.computed {
                     d = apply_computed_style(d, cs, id, now);
@@ -2606,14 +2692,12 @@ fn build_node<V: 'static>(
                 let bg_stack = extras.resolve_background_stack();
                 apply_background_layers(d.style(), &extras, bg_stack.is_some());
                 apply_background_clip_text(d.style(), &extras, id as u64);
-                apply_self_blur(d.style(), t, id, node, &extras);
-                apply_drop_shadow(
-                    d.style(),
-                    &extras,
-                    node.computed.as_ref().and_then(|cs| cs.color),
-                    id,
-                    || node_prefix(t, id),
-                );
+                apply_self_blur(d.style(), t, id, node);
+                if crate::filter::drop_shadow(&d.style().vn_filter).is_some()
+                    && !sk_css::diagnostics::opaque_background(d.style())
+                {
+                    advise_drop_shadow_shape(id, || node_prefix(t, id));
+                }
                 apply_mask_ring(
                     d.style(),
                     &extras,
@@ -3029,7 +3113,16 @@ fn build_node<V: 'static>(
                         };
                         if let Some(pb) = before {
                             crate::fonts::want_for_pseudo(t, id, &pb, cx.text_system());
-                            flow.push(pseudo_element(t, id, node, &pb, case, &stacking, window));
+                            flow.push(pseudo_element(
+                                t,
+                                id,
+                                node,
+                                crate::anchor::Pseudo::Before,
+                                &pb,
+                                case,
+                                &stacking,
+                                window,
+                            ));
                         }
                         if is_file_input {
                             let dark = crate::scheme::declared(t, id, window) == Some(true);
@@ -3163,7 +3256,16 @@ fn build_node<V: 'static>(
                         }
                         if let Some(pb) = after {
                             crate::fonts::want_for_pseudo(t, id, &pb, cx.text_system());
-                            flow.push(pseudo_element(t, id, node, &pb, case, &stacking, window));
+                            flow.push(pseudo_element(
+                                t,
+                                id,
+                                node,
+                                crate::anchor::Pseudo::After,
+                                &pb,
+                                case,
+                                &stacking,
+                                window,
+                            ));
                         }
                         let before_block = flow.first().is_some_and(|b| b.level == Level::Block);
                         if let Some(marker) =
@@ -3450,9 +3552,12 @@ fn apply_self_blur(
     t: &Tree,
     node_id: u32,
     node: &crate::tree::Node,
-    extras: &sk_css::Extras,
 ) {
-    let Some(radius) = extras.blur.filter(|r| *r > 0.0) else {
+    let radius = (style.vn_filter.iter().flatten()).find_map(|function| match function {
+        gpui::VnFilterFunction::Blur(radius) if *radius > gpui::px(0.0) => Some(*radius),
+        _ => None,
+    });
+    let Some(radius) = radius else {
         return;
     };
     let is_leaf = node.text.is_empty() && laid_out_children(t, node).is_empty();
@@ -3468,7 +3573,7 @@ fn apply_self_blur(
                 current_weight: 0.,
                 color,
                 offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
-                blur_radius: gpui::px(radius),
+                blur_radius: radius,
                 spread_radius: gpui::px(0.0),
                 inset: false,
             }]);
@@ -3487,41 +3592,6 @@ fn apply_self_blur(
              or a gradient. This element kept its sharp edges",
         ),
     }
-}
-
-/// `filter: drop-shadow(...)` on a box whose painted output is its own rectangle: gpui's shadow
-/// primitive. Needs an opaque solid background: CSS carries a translucent alpha into the shadow but
-/// gpui's is full strength, and with no background the silhouette is glyphs. Children do not
-/// disqualify it. It appends, so `box-shadow` also draws.
-fn apply_drop_shadow(
-    style: &mut gpui::StyleRefinement,
-    extras: &sk_css::Extras,
-    inherited_color: Option<gpui::Hsla>,
-    id: u32,
-    at: impl Fn() -> String,
-) {
-    let Some(shadow) = extras.drop_shadow else {
-        return;
-    };
-    if !sk_css::diagnostics::opaque_background(style) {
-        advise_drop_shadow_shape(id, at);
-        return;
-    }
-    let color = shadow
-        .color
-        .or_else(|| style.text.color.or(inherited_color))
-        .unwrap_or_else(gpui::black);
-    style
-        .box_shadow
-        .get_or_insert_with(Vec::new)
-        .push(gpui::BoxShadow {
-            current_weight: 0.,
-            color,
-            offset: gpui::point(gpui::px(shadow.dx), gpui::px(shadow.dy)),
-            blur_radius: gpui::px(shadow.blur),
-            spread_radius: gpui::px(0.0),
-            inset: false,
-        });
 }
 
 /// CSS `mask` as the gradient-border idiom: the background paints only in the padding and border
@@ -3589,6 +3659,7 @@ fn pseudo_element(
     t: &Tree,
     owner: u32,
     node: &crate::tree::Node,
+    pseudo: crate::anchor::Pseudo,
     pb: &sk_css::PseudoBox,
     parent_case: Option<sk_css::TextTransform>,
     stacking: &Stacking,
@@ -3624,8 +3695,18 @@ fn pseudo_element(
     if entered.negative {
         note_negative_z();
     }
+    let anchored = pb.extras.anchor.as_ref().and_then(|_| {
+        tree::read_tree(|t| {
+            let of = crate::anchor::Positioned {
+                node: owner,
+                pseudo,
+            };
+            let win = windows::window_of_node_in(t, owner);
+            crate::anchor::spec(t, of, &pb.style, &pb.extras, win)
+        })
+    });
     Built {
-        element: stack(entered.own, &pb.extras, e),
+        element: stack(entered.own, anchored, &pb.extras, e),
         level,
         align,
     }
@@ -3801,12 +3882,14 @@ fn laid_out_children(t: &Tree, node: &crate::tree::Node) -> Vec<u32> {
 
 /// `position: fixed`, which taffy cannot express, advised only where it comes out different: taffy
 /// resolves it against the parent, CSS against the viewport; they agree when the parent is the
-/// viewport (app root, `<Teleport to="body">`).
+/// viewport (app root, `<Teleport to="body">`). A box an anchor places is laid out against the
+/// viewport itself.
 fn advise_out_of_flow(
     t: &Tree,
     id: u32,
     node: &crate::tree::Node,
     extras: &sk_css::Extras,
+    anchored: bool,
     win: WinKey,
 ) {
     // The behaviour is the browser's (a fixed element in a second window anchors to that window's
@@ -3817,7 +3900,9 @@ fn advise_out_of_flow(
             "A-M03: `position: fixed` inside a pop-out resolves against THAT window's viewport, not the main window's — the element anchors to the edges of the window that paints it. That is what a second browser window does too, and it is still a behaviour change for an element that was pinned to the document's viewport a moment ago.",
         );
     }
-    if extras.fixed == Some(true) && settled(id, !fixed_lands_on_the_viewport(t, node, win)) {
+    if extras.fixed == Some(true)
+        && settled(id, !anchored && !fixed_lands_on_the_viewport(t, node, win))
+    {
         warn_compat_at(
             "position-fixed-not-portalled",
             Some(id),
@@ -3977,6 +4062,52 @@ fn pointer_mask(node: &crate::tree::Node) -> tree::Listeners {
     }
 }
 
+/// The style of the element in the states it is drawn in, before `zoom` and with no animation.
+pub(crate) fn resting_style(cs: &sk_css::ComputedStates, id: u32) -> gpui::StyleRefinement {
+    let mut style = (*cs.base).clone();
+    refine_held(&mut style, cs, id, |rung| rung.clone());
+    style
+}
+
+/// Folds in the bucket of every state the element is drawn in, also the ones gpui applies itself.
+fn refine_held(
+    style: &mut gpui::StyleRefinement,
+    cs: &sk_css::ComputedStates,
+    id: u32,
+    rung_of: impl Fn(&std::rc::Rc<gpui::StyleRefinement>) -> std::rc::Rc<gpui::StyleRefinement>,
+) {
+    use gpui::Refineable as _;
+    use sk_css::Interaction;
+    let inert = cs.extras.pointer_events_none == Some(true);
+    for (key, state, rung) in cs.rungs(id.into()) {
+        let holds = tree::read_tree(|t| match state {
+            Interaction::Hover => tree::is_hovered(key as u32),
+            Interaction::Active => {
+                !inert && crate::live_state::HeldStates::take(t).holds(key as u32, state)
+            }
+            _ => crate::live_state::drawn_focus_holds(t, key as u32, state),
+        });
+        if holds {
+            style.refine(&rung_of(rung));
+        }
+    }
+}
+
+/// [`resting_style`] with what animates; `None` when nothing does.
+pub(crate) fn animated_style(
+    cs: &sk_css::ComputedStates,
+    id: u32,
+) -> Option<gpui::StyleRefinement> {
+    use gpui::Refineable as _;
+    let overlay = tree::animation_overlay(id, &cs.base, crate::containers::layout_time())?;
+    let mut style = (*cs.base).clone();
+    style.refine(&overlay);
+    refine_held(&mut style, cs, id, |rung| tree::painted_rung(cs, rung));
+    // `painted_rung` leaves the insets in.
+    style.inset.refine(&overlay.inset);
+    Some(style)
+}
+
 fn apply_computed_style<E>(
     mut e: E,
     cs: &sk_css::ComputedStates,
@@ -3993,7 +4124,7 @@ where
     if let Some(capture) = crate::view_transition::capture_of(id) {
         e.style().vn_capture = Some(capture);
     }
-    if let Some(url) = &cs.extras.filter_url {
+    if let Some(url) = cs.extras.filter_url() {
         e.style().vn_color_matrix = tree::read_tree(|tree| crate::filter::resolve(tree, url, id));
     }
     refine_drawn_states(e.style(), cs, id, now, |key, state| {
@@ -4061,7 +4192,7 @@ fn active_rung(
     }
 }
 
-fn refine_drawn_states(
+pub(crate) fn refine_drawn_states(
     style: &mut gpui::StyleRefinement,
     cs: &sk_css::ComputedStates,
     id: u32,
@@ -4072,6 +4203,16 @@ fn refine_drawn_states(
     if let Some(overlay) = tree::animation_overlay(id, &cs.base, now) {
         style.refine(&overlay);
     }
+    refine_rungs(style, cs, id, focus_holds);
+}
+
+fn refine_rungs(
+    style: &mut gpui::StyleRefinement,
+    cs: &sk_css::ComputedStates,
+    id: u32,
+    focus_holds: impl Fn(u32, sk_css::Interaction) -> bool,
+) {
+    use gpui::Refineable as _;
     if let Some((anchor, rung)) = &cs.group_hover {
         if tree::is_hovered(*anchor as u32) {
             style.refine(&tree::painted_rung(cs, rung));
@@ -4276,11 +4417,11 @@ pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinem
             .into_iter()
             .flatten()
             .any(|t| !t.is_identity())
-        || style.backdrop_blur.is_some_and(|r| r > gpui::px(0.0))
-        || style.backdrop_saturation.is_some_and(|s| s != 1.0)
-        || extras.blur.is_some_and(|b| b > 0.0)
-        || extras.filter_url.is_some()
-        || extras.drop_shadow.is_some()
+        || [&style.vn_filter, &style.vn_backdrop_filter]
+            .into_iter()
+            .flatten()
+            .any(|list| !list.is_empty())
+        || extras.filter_url().is_some()
         || extras.isolate == Some(true)
         || reads_content(style)
         || extras.mask.as_ref().is_some_and(|m| {
@@ -4449,7 +4590,15 @@ fn split_in_flow(kids: Vec<AnyElement>, keep: usize, inside: &Stacking) -> Vec<A
         .collect()
 }
 
-fn stack(key: Option<std::rc::Rc<[u128]>>, extras: &sk_css::Extras, el: AnyElement) -> AnyElement {
+fn stack(
+    key: Option<std::rc::Rc<[u128]>>,
+    anchored: Option<crate::anchor::Spec>,
+    extras: &sk_css::Extras,
+    el: AnyElement,
+) -> AnyElement {
+    if let Some(spec) = anchored {
+        return crate::anchor::wrap(spec, key, el);
+    }
     match key {
         Some(key) => gpui::deferred(el)
             .with_stack_key(key)
@@ -4465,6 +4614,7 @@ fn stack(key: Option<std::rc::Rc<[u128]>>, extras: &sk_css::Extras, el: AnyEleme
 
 fn stack_box(
     own: Option<std::rc::Rc<[u128]>>,
+    anchored: Option<crate::anchor::Spec>,
     split: &Cell<bool>,
     is_root: bool,
     inside: &Stacking,
@@ -4472,7 +4622,7 @@ fn stack_box(
     el: AnyElement,
 ) -> AnyElement {
     let own = own.or_else(|| (split.get() && !is_root).then(|| inside.key.clone()));
-    stack(own, extras, el)
+    stack(own, anchored, extras, el)
 }
 
 /// Claims the key event gpui is dispatching for one DOM event: `true` for the first caller. gpui
@@ -5443,13 +5593,7 @@ fn build_svg<V: 'static>(
     let shadow = node
         .computed
         .as_ref()
-        .and_then(|cs| cs.extras.drop_shadow)
-        .map(|d| crate::svg::ShadowSpec {
-            dx: d.dx,
-            dy: d.dy,
-            blur: d.blur,
-            color: d.color,
-        });
+        .and_then(|cs| crate::svg::ShadowSpec::new(&cs.base.vn_filter, paints_own_box(node)));
     if shadow.is_some() && paints_own_box(node) {
         warn_compat_at(
             "filter-drop-shadow-svg-box",
@@ -5467,7 +5611,7 @@ fn build_svg<V: 'static>(
 
     // No `with_transformation` here: `transform` is a paint-level style property, and setting it
     // here too would apply it twice.
-    match (doc.paint, shadow) {
+    match (doc.paint, &shadow) {
         (crate::svg::Paint::Mono, None) => {
             crate::svg::forget_raster(id);
             let e = with_control_area(
@@ -5526,6 +5670,10 @@ where
     if let Some(cs) = &node.computed {
         e = apply_computed_style(e, cs, id, now);
         inherit = e.style().text.color.is_none();
+        let rastered = crate::filter::drop_shadow(&cs.base.vn_filter).is_some();
+        if let Some(filter) = &mut e.style().vn_filter {
+            crate::svg::outside_raster(filter, rastered && !paints_own_box(node));
+        }
     }
     let auto_ratio = crate::svg::intrinsic_size(t, id, e.style());
 
@@ -5682,8 +5830,7 @@ fn build_lottie<V: 'static>(
             .unwrap_or(sk_lottie::LottieFit::Contain);
 
         // The tile the worker's frames are written into (`crate::lottie`) and the box the next one
-        // is drawn for. TODO: wire `filter: grayscale(1)` (gpui's image element does it natively)
-        // once `Extras` carries `filter`.
+        // is drawn for.
         let position = object_position_of(d.style());
         d = d.child(
             match crate::lottie::paint(id, win, size, window.scale_factor()) {
@@ -7485,6 +7632,37 @@ mod tests {
     }
 
     #[test]
+    fn an_ancestors_filter_around_a_detached_subtree_is_the_one_drawn_now() {
+        let id = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let id = t.create_element(div);
+            t.insert(id, root, 0);
+            id
+        });
+        tree::set_engine(sk_css::Engine::compile(
+            "div { transition: filter 1s linear 60s; filter: brightness(0.5);
+                   dynamic-range-limit: standard }
+             .on { filter: brightness(0) }",
+        ));
+        tree::restyle_all();
+        with_tree(|t| t.set_class(id, "on"));
+        tree::flush_pending_style();
+        PAGE_LIGHT.with(|c| c.set(16.));
+        let mut style = gpui::StyleRefinement::default();
+        let now = std::time::Instant::now();
+        assert!(with_tree(|t| crate::filter::apply_around(
+            t, id, now, &mut style
+        )));
+        PAGE_LIGHT.with(|c| c.set(1.));
+        assert_eq!(
+            style.vn_filter,
+            Some(vec![gpui::VnFilterFunction::Brightness(0.5)])
+        );
+        assert_eq!(style.vn_light_limit, Some(1.));
+    }
+
+    #[test]
     fn a_detached_subtree_inherits_the_nearest_text_declarations() {
         with_tree(|t| {
             let root = t.create_root();
@@ -7922,11 +8100,15 @@ mod tests {
         ));
         assert!(effect_context(
             &none,
-            &style(&|s| s.backdrop_blur = Some(gpui::px(8.0)))
+            &style(&|s| s.vn_filter = Some(vec![gpui::VnFilterFunction::Brightness(2.0)]))
         ));
         assert!(effect_context(
             &none,
-            &style(&|s| s.backdrop_saturation = Some(0.0))
+            &style(&|s| s.vn_backdrop_filter = Some(vec![gpui::VnFilterFunction::Saturate(0.0)]))
+        ));
+        assert!(!effect_context(
+            &none,
+            &style(&|s| s.vn_filter = Some(Vec::new()))
         ));
         let isolated = sk_css::Extras {
             isolate: Some(true),
@@ -8875,7 +9057,7 @@ mod tests {
             let overlay = t.create_element(div);
             t.insert(overlay, root, 0);
             for _ in 0..4 {
-                advise_out_of_flow(t, overlay, t.node(overlay).unwrap(), &fixed(), win);
+                advise_out_of_flow(t, overlay, t.node(overlay).unwrap(), &fixed(), false, win);
             }
             assert!(
                 !spoke(KEY),
@@ -8890,7 +9072,14 @@ mod tests {
             let full_bleed = t.create_element(div);
             t.insert(full_bleed, wrapper, 0);
             for _ in 0..4 {
-                advise_out_of_flow(t, full_bleed, t.node(full_bleed).unwrap(), &fixed(), win);
+                advise_out_of_flow(
+                    t,
+                    full_bleed,
+                    t.node(full_bleed).unwrap(),
+                    &fixed(),
+                    false,
+                    win,
+                );
             }
             assert!(
                 !spoke(KEY),
@@ -8905,10 +9094,10 @@ mod tests {
             });
             let child = t.create_element(div);
             t.insert(child, squashed, 0);
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), win);
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), win);
+            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
+            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
             assert!(!spoke(KEY), "two builds is not settled");
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), win);
+            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
             assert!(spoke(KEY), "three consecutive builds is");
         });
     }
@@ -8944,12 +9133,19 @@ mod tests {
         });
         with_tree(|t| {
             for _ in 0..4 {
-                advise_out_of_flow(t, toolbar, t.node(toolbar).unwrap(), &fixed(), popout);
+                advise_out_of_flow(
+                    t,
+                    toolbar,
+                    t.node(toolbar).unwrap(),
+                    &fixed(),
+                    false,
+                    popout,
+                );
             }
             assert!(!spoke(KEY), "the pop-out's painted root IS its viewport");
 
             for _ in 0..3 {
-                advise_out_of_flow(t, pinned, t.node(pinned).unwrap(), &fixed(), popout);
+                advise_out_of_flow(t, pinned, t.node(pinned).unwrap(), &fixed(), false, popout);
             }
             assert!(
                 spoke(KEY),

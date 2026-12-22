@@ -14,6 +14,17 @@ pub(super) fn evaluate(
     source: &str,
     selected: Option<f64>,
 ) -> Result<String, String> {
+    with_selected(context, selected, |context| {
+        context.eval_named(source, "sk://devtools-eval.js")
+    })
+}
+
+/// The answer to an `eval` that `run` does with `$0` set to the `selected` node.
+pub(super) fn with_selected(
+    context: &Context,
+    selected: Option<f64>,
+    run: impl FnOnce(&Context) -> crate::js::Result<Value>,
+) -> Result<String, String> {
     let js = Scope::new(context);
     let global = context.global();
     let binding = if let Some(id) = selected {
@@ -29,7 +40,7 @@ pub(super) fn evaluate(
     } else {
         None
     };
-    let result = context.eval_named(source, "sk://devtools-eval.js");
+    let result = run(context);
     if let Some((old, key)) = binding {
         match &result {
             Ok(v) | Err(Error::Exception(v)) => {
@@ -61,6 +72,22 @@ pub(super) fn stringify(js: &Scope, v: Value) -> crate::js::Result<String> {
     js.c.to_rust_string(v)
 }
 
+fn describe(js: &Scope, thrown: Value) -> crate::js::Result<String> {
+    let name = js.field(thrown, "name");
+    if name.is_empty() {
+        stringify(js, thrown)
+    } else {
+        Ok(format!("{name}: {}", js.field(thrown, "message")))
+    }
+}
+
+/// What script threw, on one line.
+#[cfg(sk_debugger)]
+pub(super) fn thrown(context: &Context, value: Value) -> String {
+    let js = Scope::new(context);
+    describe(&js, js.keep(value)).unwrap_or_else(|e| js.error(e))
+}
+
 pub(super) fn format_value(
     context: &Context,
     value: Value,
@@ -70,14 +97,8 @@ pub(super) fn format_value(
     let value = js.keep(value);
     let exception = |v: Value| -> Result<String, String> {
         let v = js.keep(v);
-        let name = js.field(v, "name");
-        let exception = if name.is_empty() {
-            stringify(&js, v).map_err(|e| js.error(e))?
-        } else {
-            format!("{name}: {}", js.field(v, "message"))
-        };
         Ok(super::proto::to_wire(&super::wire::Eval::Exception {
-            exception,
+            exception: describe(&js, v).map_err(|e| js.error(e))?,
             stack: js.field(v, "stack"),
         }))
     };

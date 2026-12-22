@@ -20,6 +20,8 @@ const OFF = "packages/test/fixtures/devtools-off/src/main.ts";
  * cannot be there by accident, because nothing else in the process spells it.
  */
 const MARKER = "Skathi devtools";
+/** The name of a thread of the debugger. */
+const DEBUGGER_MARKER = "sk-debug-leases";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -158,11 +160,13 @@ describe.skipIf(EDITION !== "desktop")("a shipped build carries its own devtools
   test(
     "`--features no-devtools` compiles, and the image has none of it",
     async () => {
-      const without = await featureExe({ features: ["prod", "no-devtools"] });
+      const without = await featureExe({ features: ["full", "prod", "no-devtools"], noDefaultFeatures: true });
       const with_ = await featureExe({ features: ["prod"] });
 
       bunExpect(await fileContains(with_, MARKER)).toBe(true);
       bunExpect(await fileContains(without, MARKER)).toBe(false);
+      bunExpect(await fileContains(with_, DEBUGGER_MARKER)).toBe(process.platform !== "linux");
+      bunExpect(await fileContains(without, DEBUGGER_MARKER)).toBe(false);
 
       // A bare host exits at once ("no app inside"), so the claim is made on a packaged one — the
       // thing that would actually ship.

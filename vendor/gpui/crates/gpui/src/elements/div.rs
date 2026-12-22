@@ -2241,6 +2241,7 @@ impl Element for Div {
         };
         self.interactivity.out_of_flow_extent = out_of_flow_extent;
         self.interactivity.vn_has_children = !self.children.is_empty();
+        self.interactivity.vn_laid_out = window.vn_take_laid_out(bounds);
 
         self.interactivity.prepaint(
             global_id,
@@ -2375,6 +2376,8 @@ pub struct Interactivity {
     pub(crate) vn_has_children: bool,
     /// vue-native fork: set for an inline box of the [`crate::Paragraph`] around the element.
     pub vn_inline_box: Option<Box<crate::VnInlineBox>>,
+    /// vue-native fork: the size layout gave the element when it is drawn at another one.
+    pub(crate) vn_laid_out: Option<Size<Pixels>>,
     pub(crate) key_context: Option<KeyContext>,
     pub(crate) focusable: bool,
     pub(crate) tracked_focus_handle: Option<FocusHandle>,
@@ -2679,8 +2682,9 @@ impl Interactivity {
                                     window.with_content_mask(clip, |window| {
                                         window.vn_with_clip_shape(outline.as_ref(), |window| {
                                             window.vn_with_mask(&style, bounds, cx, |window, cx| {
-                                                window.vn_with_color_matrix_grouped(
-                                                    style.vn_color_matrix,
+                                                let filters = style.vn_filter_layers(key, window);
+                                                window.vn_with_filters_grouped(
+                                                    filters,
                                                     group.map(|group| (group, key)),
                                                     |window| {
                                                         window.with_content_mask(
@@ -2839,6 +2843,7 @@ impl Interactivity {
         _cx: &mut App,
     ) -> Point<Pixels> {
         if let Some(scroll_offset) = self.scroll_offset.as_ref() {
+            let bounds = Bounds::new(bounds.origin, self.vn_laid_out.unwrap_or(bounds.size));
             let mut scroll_to_bottom = false;
             if let Some(scroll_handle) = self.tracked_scroll_handle.as_ref() {
                 {

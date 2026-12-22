@@ -157,6 +157,9 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
     {
         return true;
     }
+    if crate::anchor::places_pseudo(cs) {
+        return true;
+    }
     // A sticky box never leaves its parent, so an ancestor wholly outside the clip hides it too;
     // the box itself is refused in `placeholder`, where its shift can bring it into view.
     if cs.extras.sticky == Some(true) {
@@ -184,7 +187,10 @@ fn blocked(t: &Tree, id: u32) -> bool {
             return hit;
         }
     }
-    let out = node_blocks(t, id, node) || node.children.iter().any(|&c| blocked(t, c));
+    // A placeholder samples the box of its own node only, for `layout-transition`.
+    let tracked = |c: u32| t.node(c).is_some_and(crate::layout_move::tracked);
+    let out =
+        node_blocks(t, id, node) || node.children.iter().any(|&c| tracked(c) || blocked(t, c));
     BLOCKED.with(|m| m.borrow_mut().insert(id, (rev, out)));
     out
 }
@@ -455,6 +461,11 @@ impl windows::WindowState {
         }
     }
 
+    /// How many boxes this frame has placed so far.
+    pub(crate) fn placed_count(&self) -> usize {
+        self.bounds.len() + self.runs.len()
+    }
+
     pub(crate) fn rect(&self, id: u32) -> Option<Rect> {
         self.bounds.get(&id).copied().or_else(|| {
             self.runs
@@ -512,6 +523,7 @@ impl Column {
             if n.kind != Kind::Element
                 || n.menu_popup
                 || blocked(t, id)
+                || crate::layout_move::tracked(n)
                 || cs.base.vn_transform.is_some()
                 || cs.base.vn_translate.is_some()
                 || cs.base.vn_scale.is_some()
@@ -820,7 +832,12 @@ pub(crate) fn placeholder(
         Placeholder {
             id,
             run: None,
-            inner: crate::render::probe(id, boxed.into_any_element()),
+            inner: crate::render::probe_at(
+                id,
+                false,
+                crate::layout_move::spec_of(&cs.extras),
+                boxed.into_any_element(),
+            ),
         }
         .into_any_element(),
     )

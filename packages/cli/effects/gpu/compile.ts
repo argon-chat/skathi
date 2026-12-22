@@ -4,17 +4,17 @@
 // (the WGSL, a reflection file and the backend blobs redslangc translates the WGSL into, all keyed by the import),
 // the module the import evaluates to and its `.d.ts`.
 
-import { basename, dirname } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { fail, type Problem, problemAt } from "../common/problem";
 import { sha256 } from "../common/text";
 import { ShaderCompilerError } from "../redslangc";
 import { checkFiltering, checkStageLimits, readGroups } from "./bindings";
-import { buildBlobs } from "./blobs";
+import { type BlobOptions, buildBlobs } from "./blobs";
 import type { Compilation } from "./context";
 import { declarations, descriptorOf } from "./descriptor";
 import { problemsOf } from "./diagnostics";
 import { readEntryPoints, setPass } from "./entry-points";
-import { GPU_FEATURES } from "./features";
+import { DXIL_SHADER_MODELS, GPU_FEATURES } from "./features";
 import { layoutEntry, LAYOUT_ENTRY } from "./layout-probe";
 import { libraryModules, shaderModules, sourceHash } from "./library";
 import { Locator } from "./locate";
@@ -59,6 +59,7 @@ interface Compiled {
   /** The source Slang compiled: the file as written, with a pass's block and stages. */
   text: string;
   helpers: Map<string, string>;
+  modules: string[];
 }
 
 /**
@@ -66,7 +67,7 @@ interface Compiled {
  * from the first compile, of the file as written; its block and stages go into a second.
  */
 async function compileWgsl(compiler: string, s: ShaderSource): Promise<Compiled> {
-  const { helpers } = shaderModules(s.file, s.source);
+  const helpers = shaderModules(s.file, s.source, { also: s.also ?? [] });
   const request = {
     "source-name": s.sourceName,
     module: basename(s.file)
@@ -115,7 +116,8 @@ async function compileWgsl(compiler: string, s: ShaderSource): Promise<Compiled>
   if (declaring && !declaring.ok) fail([unlaid(declaring.diagnostics.trim())]);
   const declared = declaring ? nagaReading(declaring, unlaid) : NOTHING_DECLARED;
   const c: Compilation = { s, pass, at, problems: [], reflection, wgsl, emitted, declared };
-  return { c, warnings, text, helpers };
+  const modules = (written.declarations ?? []).filter((m) => isAbsolute(m.file)).map((m) => resolve(m.file));
+  return { c, warnings, text, helpers, modules };
 }
 
 const NOTHING_DECLARED: WgslReflection = { structs: {}, globals: [], "entry-points": [], samples: [] };
@@ -170,7 +172,7 @@ export async function compileGpuShader(
   options: CompileOptions = {},
 ): Promise<CompiledShader> {
   checkKind(s);
-  const { c, warnings, text, helpers } = await compileWgsl(compiler, s);
+  const { c, warnings, text, helpers, modules } = await compileWgsl(compiler, s);
 
   const entryPoints = readEntryPoints(c);
   const structs = new StructTable(c);
@@ -204,19 +206,34 @@ export async function compileGpuShader(
   if (c.problems.length) fail(c.problems);
   if (needed.length) reflection.features = needed;
   const descriptor = descriptorOf(reflection);
-  const backends = options.backends ?? [];
-  const built = backends.length
-    ? await buildBlobs(compiler, s, output, reflection, checked, backends, vertexBuffers, options.asked === true)
-    : { blobs: [], advisories: [] };
-  return {
+  const blobs = (target: SetReflection, how: BlobOptions) =>
+    buildBlobs(compiler, s, output, target, checked, vertexBuffers, how);
+  const none = { blobs: [], advisories: [] };
+  const { backends = [], background = [] } = options;
+  const compiled: CompiledShader = {
     file: s.file,
     key: s.key,
     wgsl: output,
     reflection,
     descriptor,
     dts: declarations(s.sourceName, descriptor, groups),
+    modules,
     warnings,
-    ...built,
+    ...none,
     ...(unvalidated !== undefined ? { unvalidated } : {}),
   };
+  if (backends.length) {
+    return { ...compiled, ...(await blobs(reflection, { backends, asked: options.asked === true })) };
+  }
+  if (!background.length) return compiled;
+  // What has no blob runs from its WGSL, as under any sk dev, so its advisories are left to sk build.
+  const how = { backends: background, asked: false, models: DXIL_SHADER_MODELS.slice(-1) };
+  const kept = await blobs(reflection, { ...how, run: "kept" });
+  if (kept) return { ...compiled, blobs: kept.blobs };
+  const later = async () => {
+    const target = structuredClone(reflection);
+    const built = await blobs(target, { ...how, run: "idle" });
+    return { ...compiled, reflection: target, blobs: built?.blobs ?? [] };
+  };
+  return { ...compiled, later };
 }

@@ -187,6 +187,14 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "border-width",
     "border-style",
     "top",
+    "anchor-name",
+    "anchor-scope",
+    "position-anchor",
+    "position-area",
+    "position-try",
+    "position-try-fallbacks",
+    "position-try-order",
+    "position-visibility",
     "right",
     "bottom",
     "left",
@@ -283,6 +291,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "border-left-width",
     "direction",
     "interpolate-size",
+    "layout-transition",
     "dynamic-range-limit",
     "field-sizing",
     "text-box",
@@ -328,7 +337,14 @@ pub(crate) fn computed_for(id: u32, name: &str, pseudo: &str) -> Option<String> 
     if matches!(
         name,
         "width" | "height" | "top" | "bottom" | "left" | "right" | "inset" | "transform-origin"
-    ) {
+    ) || (["margin", "min-", "max-"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        && tree::read_tree(|t| {
+            let computed = t.node(id).and_then(|n| n.computed.as_ref());
+            computed.is_some_and(|cs| cs.extras.anchor.is_some())
+        }))
+    {
         current_bounds(id);
     }
     tree::read_tree(|t| {
@@ -478,6 +494,57 @@ fn computed_in(t: &Tree, id: u32, name: &str) -> Option<String> {
     computed_with(t, id, name, cs, false)
 }
 
+/// Used px of the lengths a box takes from its anchors, and its `anchor-center`.
+fn anchored_value(
+    id: u32,
+    name: &str,
+    cs: &sk_css::ComputedStates,
+    pseudo: bool,
+) -> Option<String> {
+    use sk_css::anchor::{alignment_css, is_pending, Field};
+    match name {
+        "align-self" => return alignment_css(cs.extras.align_self).map(str::to_owned),
+        "justify-self" => return alignment_css(cs.extras.justify_self).map(str::to_owned),
+        _ => {}
+    }
+    if cs.extras.anchor.is_none() && !crate::anchor::was_placed(id) {
+        return None;
+    }
+    let field = match name {
+        "top" => Field::Top,
+        "right" => Field::Right,
+        "bottom" => Field::Bottom,
+        "left" => Field::Left,
+        "margin-top" => Field::MarginTop,
+        "margin-right" => Field::MarginRight,
+        "margin-bottom" => Field::MarginBottom,
+        "margin-left" => Field::MarginLeft,
+        "min-width" => Field::MinWidth,
+        "min-height" => Field::MinHeight,
+        "max-width" => Field::MaxWidth,
+        "max-height" => Field::MaxHeight,
+        _ => return None,
+    };
+    if field.is_size_bound() && !pseudo {
+        let now = std::time::Instant::now();
+        let running = tree::animation_overlay(id, &cs.base, now);
+        if running.is_some_and(|style| field.of(&style).is_some()) {
+            return None;
+        }
+    }
+    let used = crate::anchor::used(id, field).filter(|_| !pseudo);
+    if used.is_none() && is_pending(field.of(&cs.base)) {
+        return Some(
+            match field {
+                Field::MaxWidth | Field::MaxHeight => "none",
+                _ => "auto",
+            }
+            .into(),
+        );
+    }
+    used.map(|px| format!("{px}px"))
+}
+
 fn computed_with(
     t: &Tree,
     id: u32,
@@ -496,6 +563,19 @@ fn computed_with(
             .unwrap_or(&Default::default())
             .css(name);
     }
+    if let Some(name) = sk_css::anchor::property(name) {
+        let turned = crate::anchor::turned(id).filter(|_| !pseudo);
+        let anchor = match &turned {
+            Some(look) => look.anchor.as_deref(),
+            None => cs.extras.anchor.as_deref(),
+        };
+        if let Some(value) = sk_css::anchor::AnchorStyle::css(anchor, name) {
+            return Some(value);
+        }
+    }
+    if let Some(value) = anchored_value(id, name, cs, pseudo) {
+        return Some(value);
+    }
     let animations = |f: &dyn Fn(&sk_css::AnimationSpec) -> String| {
         cs.animations.iter().map(f).collect::<Vec<_>>().join(", ")
     };
@@ -513,6 +593,7 @@ fn computed_with(
                 | "max-width"
                 | "max-height"
                 | "backdrop-filter"
+                | "filter"
                 | "color"
                 | "background-color"
                 | "box-shadow"
@@ -985,7 +1066,7 @@ fn computed_with(
                 },
             }
         }
-        "perspective" | "filter" => "none".into(),
+        "perspective" => "none".into(),
         "will-change" => "auto".into(),
         "contain" => "none".into(),
         "container-type" => match cs.extras.container_type.unwrap_or(0) {
@@ -998,18 +1079,25 @@ fn computed_with(
             Some(names) => names.join(" "),
             None => "none".into(),
         },
-        "backdrop-filter" => sk_css::backdrop_filter_css(
-            overlay
-                .as_ref()
-                .and_then(|style| style.backdrop_blur)
-                .or(cs.base.backdrop_blur)
-                .unwrap_or_default(),
-            overlay
-                .as_ref()
-                .and_then(|style| style.backdrop_saturation)
-                .or(cs.base.backdrop_saturation)
-                .unwrap_or(1.0),
-        ),
+        "filter" => {
+            let animated = overlay.as_ref().and_then(|style| style.vn_filter.as_ref());
+            // As it is painted: a list that runs over a `url()` replaces it.
+            let runs = animated.is_some_and(|list| !list.is_empty());
+            match cs.extras.filter_url().filter(|_| !runs) {
+                Some(url) => format!("url(\"{url}\")"),
+                None => (animated.or(cs.base.vn_filter.as_ref())).map_or("none".into(), |list| {
+                    sk_css::filter_css(list, current_color())
+                }),
+            }
+        }
+        "backdrop-filter" => {
+            let list = (overlay.as_ref())
+                .and_then(|style| style.vn_backdrop_filter.as_ref())
+                .or(cs.base.vn_backdrop_filter.as_ref());
+            list.map_or("none".into(), |list| {
+                sk_css::filter_css(list, gpui::black())
+            })
+        }
         // reka-ui's `Presence` reads `animationName` to decide whether to wait for `animationend`, so
         // this must be the truth or an exit animation never plays or never finishes.
         "animation-name" if cs.animations.is_empty() => "none".into(),
@@ -1067,6 +1155,17 @@ fn computed_with(
             }
         }
         .into(),
+        "layout-transition" => match cs.extras.layout_transition.flatten() {
+            None => "none".into(),
+            Some(s) => {
+                let mut out = format!("{} {}", secs(s.duration), easing(s.easing));
+                if !s.delay.is_zero() {
+                    out.push(' ');
+                    out.push_str(&signed_secs(s.delay));
+                }
+                out
+            }
+        },
         "dynamic-range-limit" => crate::inherit::dynamic_range_limit_in(t, id).to_css(),
         "touch-action" => crate::inherit::layout_value(t, id, false, |x| x.touch_action).to_css(),
         "field-sizing" => crate::inherit::layout_value(t, id, false, |x| x.field_sizing)
@@ -1386,6 +1485,15 @@ fn easing(value: sk_css::Easing) -> String {
             JumpNone => format!("steps({n}, jump-none)"),
             JumpBoth => format!("steps({n}, jump-both)"),
         },
+        Spring(spring) => match spring.shape() {
+            sk_css::SpringShape::Bounce(0.) => "spring()".into(),
+            sk_css::SpringShape::Bounce(bounce) => format!("spring({bounce})"),
+            sk_css::SpringShape::Physical {
+                mass,
+                stiffness,
+                damping,
+            } => format!("spring({mass} {stiffness} {damping})"),
+        },
     }
 }
 
@@ -1502,7 +1610,7 @@ mod tests {
     }
 
     #[test]
-    fn computed_backdrop_filter_reads_the_running_transition() {
+    fn computed_filters_read_the_running_transition() {
         let id = tree::with_tree(|t| {
             let root = t.create_root();
             let div = t.intern("div");
@@ -1511,13 +1619,28 @@ mod tests {
             id
         });
         tree::set_engine(sk_css::Engine::compile(
-            "div { backdrop-filter: blur(4px) saturate(0.5); transition: backdrop-filter 1s linear 60s }
-             .on { backdrop-filter: blur(12px) saturate(2) }",
+            "div { color: red; transition: backdrop-filter 1s linear 60s, filter 1s linear 60s;
+                   backdrop-filter: blur(4px) saturate(0.5);
+                   filter: grayscale(50%) drop-shadow(0 1px 2px) }
+             .on { backdrop-filter: blur(12px) saturate(2); filter: none }
+             .url { filter: url(#f) }
+             @keyframes dim { from { filter: brightness(0.5) } to { filter: brightness(0) } }
+             .dim { filter: url(#f); animation: dim 1s paused }",
         ));
         tree::restyle_all();
         tree::with_tree(|t| t.set_class(id, "on"));
         tree::flush_pending_style();
         assert_eq!(prop(id, "backdrop-filter"), "blur(4px) saturate(0.5)");
+        assert_eq!(
+            prop(id, "filter"),
+            "grayscale(0.5) drop-shadow(rgb(255, 0, 0) 0px 1px 2px)"
+        );
+        tree::with_tree(|t| t.set_class(id, "url"));
+        tree::flush_pending_style();
+        assert_eq!(prop(id, "filter"), "url(\"#f\")");
+        tree::with_tree(|t| t.set_class(id, "dim"));
+        tree::flush_pending_style();
+        assert_eq!(prop(id, "filter"), "brightness(0.5)");
     }
 
     #[test]

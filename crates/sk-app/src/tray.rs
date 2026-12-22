@@ -387,6 +387,8 @@ impl<'a> Decoder<'a> {
                 }) {
                     eprintln!("[tray] quit delivery: {error}");
                 }
+                #[cfg(sk_devtools)]
+                crate::devtools::debugger::quit_asked();
             })),
         };
         options

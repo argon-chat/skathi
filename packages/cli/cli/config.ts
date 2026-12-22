@@ -101,8 +101,11 @@ const CARGO_FEATURES: Record<Variant, string> = {
 };
 
 /** A published host links only the root ICU locale; `sk build` ships the rest beside the app (`"intl"`). */
-export function cargoFeatureArgs(variant: Variant): string[] {
-  return ["--features", CARGO_FEATURES[parseVariant(variant, "cargo")]!];
+export function cargoFeatureArgs(variant: Variant, edition: Edition = DESKTOP): string[] {
+  const features = CARGO_FEATURES[parseVariant(variant, "cargo")]!;
+  // The desktop host has the debugger by default, and only the standard variant can use it.
+  if (edition === DESKTOP && variant !== "standard") return ["--no-default-features", "--features", `full,${features}`];
+  return ["--features", features];
 }
 
 export interface WindowsConfig {

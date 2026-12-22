@@ -214,7 +214,7 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
     };
     // A referenced definition can change outside this subtree, so its matrix must be resolved
     // afresh; descendants still reuse the matrix-aware cache.
-    if cs.extras.filter_url.is_some() {
+    if cs.extras.filter_url().is_some() {
         return true;
     }
     if crate::text_box::depends_on_metrics(&cs.extras, tag) {
@@ -231,6 +231,8 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
     if cs.base.position == Some(gpui::Position::Absolute)
         || cs.extras.may_defer()
         || cs.extras.sticky == Some(true)
+        || crate::anchor::places_pseudo(cs)
+        || crate::layout_move::tracked(node)
     {
         return true;
     }
