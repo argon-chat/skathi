@@ -2647,6 +2647,10 @@ impl Interactivity {
                         window.with_element_opacity(opacity, |window| {
                             // vue-native fork: the light limit too, for the same reason.
                             let outer_light = window.vn_enter_light_limit(style.vn_light_limit);
+                            // vue-native fork: a hidden element's paint stops at itself, which a
+                            // draw deferred from in here would not notice.
+                            let outer_hidden = window.vn_hidden;
+                            window.vn_hidden |= style.visibility == Visibility::Hidden;
                             let result =
                                 window.with_text_style(
                                     style.text_style_for_bounds(bounds, window),
@@ -2718,6 +2722,7 @@ impl Interactivity {
                                     },
                                 );
                             window.vn_leave_light_limit(outer_light);
+                            window.vn_hidden = outer_hidden;
                             result
                         })
                     })

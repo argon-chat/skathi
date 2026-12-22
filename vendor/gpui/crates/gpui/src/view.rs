@@ -342,6 +342,8 @@ struct ViewElementCacheKey {
     vn_clip: Option<std::sync::Arc<crate::VnClipNode>>,
     /// vue-native fork: [`Window::vn_light_limits`], which clipped the colours recorded.
     vn_light: [Option<f32>; 2],
+    /// vue-native fork: [`Window::vn_hidden`], which the draws deferred inside the view carry.
+    vn_hidden: bool,
     /// vue-native fork: how far the view's unrounded layout origin lies from its snapped one,
     /// in device pixels, which decides where the edges inside it snap.
     layout_fract: Point<f32>,
@@ -573,6 +575,7 @@ fn prepaint_view(
                 let transform = window.element_transform();
                 let vn_clip = window.vn_clip_stack.clone();
                 let vn_light = window.vn_light_limits();
+                let vn_hidden = window.vn_hidden;
 
                 // Opacity is compared by bits so that a NaN opacity still matches itself
                 // and the view keeps using its cache.
@@ -588,6 +591,7 @@ fn prepaint_view(
                         .vn_light
                         .map(|l| l.map(f32::to_bits))
                         == vn_light.map(|l| l.map(f32::to_bits))
+                    && element_state.cache_key.vn_hidden == vn_hidden
                     && element_state.cache_key.layout_fract.map(f32::to_bits)
                         == layout_fract.map(f32::to_bits)
                     && element_state.cache_key.layout_size.map(|v| v.0.to_bits())
@@ -638,6 +642,7 @@ fn prepaint_view(
                             transform,
                             vn_clip,
                             vn_light,
+                            vn_hidden,
                             layout_fract,
                             layout_size,
                         },

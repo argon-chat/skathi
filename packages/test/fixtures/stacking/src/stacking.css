@@ -97,3 +97,33 @@
   height: 60px;
   background: #00c800;
 }
+
+.veil {
+  position: absolute;
+  left: 40px;
+  top: 360px;
+  width: 200px;
+  height: 140px;
+}
+.veiled {
+  visibility: hidden;
+}
+.patch {
+  width: 40px;
+  height: 40px;
+  background: #ff0000;
+}
+.relative {
+  position: relative;
+}
+.absolute {
+  position: absolute;
+  left: 100px;
+  top: 0;
+}
+.row {
+  display: flex;
+}
+.lifted-item {
+  z-index: 1;
+}
