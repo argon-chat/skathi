@@ -947,7 +947,7 @@ const layout = section("Layout", [
       ],
       notes: [
         "`anchor(--name bottom)` reads a named anchor, `anchor(bottom)` the one in `position-anchor`.",
-        "The second argument is used when there is no such anchor. Without it the property is `auto`.",
+        "The second argument is used when there is no such anchor. Without it the property is `auto`, and a margin is 0.",
         "Works in `calc()` and the other math functions.",
         "Transitions of an inset that reads an anchor run when the anchor or its position changes.",
       ],
@@ -3556,7 +3556,7 @@ const valuesAndUnits = section("Values and units", [
     notes: [
       "Works in `width`, `height`, their `min-*` and `max-*`, the insets and the margins of an `absolute` or `fixed` box.",
       "`anchor-size(--name width)` names the anchor and the size. Without a name it reads the one in `position-anchor`; without a size, the one of the property's own axis.",
-      "The second argument is used when there is no such anchor. Without it the property is `auto`.",
+      "The second argument is used when there is no such anchor. Without it the property is `auto`, and a margin is 0.",
     ],
     limitations: ["Not applied in `@keyframes` and `element.animate()`."],
     related: ["function-anchor", "anchor-name", "position-anchor"],

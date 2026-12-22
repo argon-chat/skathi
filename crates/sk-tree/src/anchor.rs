@@ -403,20 +403,6 @@ impl Lookup<'_> {
     }
 }
 
-/// Whether the style places the box by an anchor. One that only names its default anchor stays an
-/// ordinary out-of-flow box.
-fn reads_anchor(style: &StyleRefinement, x: &sk_css::Extras) -> bool {
-    let Some(anchor) = x.anchor.as_deref() else {
-        return false;
-    };
-    let centers = |a: Option<SelfAlign>| a.is_some_and(|a| a.to == AlignTo::AnchorCenter);
-    style.position == Some(gpui::Position::Absolute)
-        && (anchor.area.flatten().is_some()
-            || anchor.values.iter().any(Option::is_some)
-            || (anchor.position_anchor.is_some()
-                && (centers(x.align_self) || centers(x.justify_self))))
-}
-
 pub(crate) fn spec(
     t: &Tree,
     of: Positioned,
@@ -424,7 +410,14 @@ pub(crate) fn spec(
     x: &sk_css::Extras,
     win: WinKey,
 ) -> Option<Spec> {
-    if !reads_anchor(style, x) || !crate::tree::displayed(of.node, style) {
+    let places = match of.pseudo {
+        Pseudo::None => t
+            .node(of.node)
+            .and_then(|n| n.computed.as_ref())
+            .is_some_and(sk_css::anchor::places),
+        _ => sk_css::anchor::places_style(style, x),
+    };
+    if !places || !crate::tree::displayed(of.node, style) {
         return None;
     }
     let anchor = x.anchor.as_deref()?;
@@ -501,22 +494,30 @@ pub(crate) fn unpainted(id: u32, moved: impl Fn(u32) -> (f32, f32)) -> (f32, f32
     if PLACED.with(|m| m.borrow().is_empty()) {
         return (0., 0.);
     }
-    let (mut x, mut y) = (0., 0.);
+    followed(id, &moved, 0)
+}
+
+fn followed(id: u32, moved: &dyn Fn(u32) -> (f32, f32), depth: u32) -> (f32, f32) {
     let mut cur = id;
     while cur != 0 {
+        let up = read_tree(|t| crate::scroll::scroll_parent(t, cur));
         let follows = placed(cur, |p| p.default.map(|a| (a, p.follows))).flatten();
-        if let Some((anchor, (fx, fy))) = follows {
+        if let Some((anchor, (fx, fy))) = follows.filter(|_| depth < MAX_WAIT) {
             let (to, own) = (moved(anchor), moved(cur));
-            if fx {
-                x += to.0 - own.0;
-            }
-            if fy {
-                y += to.1 - own.1;
-            }
+            let with = followed(anchor, moved, depth + 1);
+            let above = if fx && fy {
+                (0., 0.)
+            } else {
+                followed(up, moved, depth + 1)
+            };
+            return (
+                if fx { to.0 + with.0 - own.0 } else { above.0 },
+                if fy { to.1 + with.1 - own.1 } else { above.1 },
+            );
         }
-        cur = read_tree(|t| crate::scroll::scroll_parent(t, cur));
+        cur = up;
     }
-    (x, y)
+    (0., 0.)
 }
 
 /// The used value of a length of a box an anchor places, in the box's own px. A size bound has one
