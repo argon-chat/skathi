@@ -52,3 +52,5 @@ pub(crate) fn close_answered(_: bool) {}
 pub(crate) fn quitting() {}
 pub(crate) fn reload_requested() {}
 pub(crate) fn reloading() {}
+pub(crate) fn files_changed() {}
+pub(crate) fn quit_asked() {}

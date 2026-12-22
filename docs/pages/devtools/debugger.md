@@ -24,14 +24,14 @@ paused (1, breakpoint 1) in checkout at src/cart.ts:18:17
 breakpoint 1  src/cart.ts:18:17
 ```
 
-Line numbers are those of **the code the app runs**, after the compiler. For a `.vue` file and for most TypeScript they differ from the file in your editor. `debug source` prints that code with its numbers:
+With `sk dev`, lines are those of your `.ts`, `.vue` and `.svelte` files. `debug source` prints a file as the app loaded it:
 
 ```bash
 bunx sk ctl debug source src/cart.ts --limit 30
 bunx sk ctl debug source                   # around the selected frame, during a pause
 ```
 
-A module is named by its path from the folder `sk dev` runs in, or the end of that path. In a packaged app every module is in the script `sk://app.prod.js`. `debug scripts` lists what has loaded. A breakpoint may come before its module: it waits, and it finds its place again after a reload or a hot update.
+A module is named by its path from the folder `sk dev` runs in, the end of that path, or its absolute path. `debug scripts` lists what has loaded. A breakpoint may come before its module: it waits for it.
 
 | Command                                 | What it does                                                             |
 | --------------------------------------- | ------------------------------------------------------------------------ |
@@ -46,6 +46,22 @@ A module is named by its path from the folder `sk dev` runs in, or the end of th
 
 A command that leads to a pause, such as the `click` above, says so at once and exits with 0. Its own result follows after the resume, in the output of `debug`.
 
+### Which place a line is
+
+- A line without code of its own, such as a comment or a type, stands for the next one that has some. A line inside a longer statement stands for that statement.
+- A template line stops in what the compiler made of it. A line with `@click` or `onclick` stops in the handler, one with text where the component renders it, and one with two handlers in both. Add a column to choose one.
+- The answer names every place that was found, or says that nothing in the file can stop there.
+
+### Edits while you debug
+
+A breakpoint moves with its line when a hot update changes the file. If you delete the line, the breakpoint stays without a place, and `debug` says so.
+
+A paused app keeps the version it runs. The stack and `debug source` show that version, with a note that the file was edited since. The new version loads after the resume, and the breakpoint is in it.
+
+### Code without a source map
+
+A packaged app has none, and all its modules are in the script `sk://app.prod.js`. There, lines are those of **the code the app runs**, after the compiler. The same goes for packages, and for a module whose map is missing; each place then says why. `--generated` with `break`, `source` and `step to` uses those lines where there is a map too.
+
 ## Look around and go on
 
 ```bash
@@ -58,6 +74,8 @@ bunx sk ctl debug set total 0
 bunx sk ctl debug step                     # over, into, out, or `to 24`
 bunx sk ctl debug resume
 ```
+
+A step ends in your code. It passes over what the compiler added, the runtime and packages, and `step into` goes through them to the function of yours they call. From a pause inside a package it steps through that package.
 
 A step over an `await` ends behind it, in the same call, however long it takes. Frame numbers and object numbers belong to one pause: used after it, they give an error and not other data.
 
@@ -95,20 +113,21 @@ The [devtools protocol](/devtools/scripting/#follow-updates-over-tcp) has one co
 { "id": 7, "token": "<token>", "cmd": "debug", "op": "break", "url": "src/cart.ts", "line": 18 }
 ```
 
-| `op`                                  | Arguments                                                       | `data` of the reply                                  |
-| ------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------- |
-| `status`, `enable`, `detach`, `pause` | `statements: false` with `enable`: ignore `debugger` statements | the state: `paused`, `breakpoints`, `exceptions`     |
-| `wait`                                | `timeoutMs`, at most 5000                                       | the state, at the pause or after that time           |
-| `break`                               | `url` or `script`, `line`, `column`, `condition`, `log`         | the breakpoint, with the `places` found so far       |
-| `unbreak`, `exceptions`               | `breakpoint`; `mode`                                            | the state                                            |
-| `resume`, `step`                      | `kind`: `over`, `into`, `out`, or `to` with a place             | the state                                            |
-| `stack`, `select`                     | `offset`, `limit`; `frame`                                      | `frames`, `selected`, `awaiting`                     |
-| `scopes`, `properties`                | `frame`, `scope`, `limit`; `object`                             | `this` and `scopes`; `properties` and `prototype`    |
-| `eval`, `set`                         | `expression`, `frame`; `name`, `scope`                          | `result`, and `threw` if that is what the code threw |
-| `scripts`, `source`                   | `url` or `script`, `line`, `limit`                              | `scripts`; `text` from `line` on                     |
-| `stop`                                |                                                                 | `stopped`                                            |
+| `op`                                  | Arguments                                                       | `data` of the reply                                            |
+| ------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------- |
+| `status`, `enable`, `detach`, `pause` | `statements: false` with `enable`: ignore `debugger` statements | the state: `paused`, `breakpoints`, `exceptions`               |
+| `wait`                                | `timeoutMs`, at most 5000                                       | the state, at the pause or after that time                     |
+| `break`                               | `url` or `script`, `line`, `column`, `condition`, `log`         | the breakpoint, with its `places`, or a `note` why it has none |
+| `unbreak`, `exceptions`               | `breakpoint`; `mode`                                            | the state                                                      |
+| `resume`, `step`                      | `kind`: `over`, `into`, `out`, or `to` with a place             | the state                                                      |
+| `stack`, `select`                     | `offset`, `limit`; `frame`                                      | `frames`, `selected`, `awaiting`                               |
+| `scopes`, `properties`                | `frame`, `scope`, `limit`; `object`                             | `this` and `scopes`; `properties` and `prototype`              |
+| `eval`, `set`                         | `expression`, `frame`; `name`, `scope`                          | `result`, and `threw` if that is what the code threw           |
+| `scripts`, `source`                   | `url` or `script`, `line`, `limit`                              | `scripts`; `text` from `line` on                               |
+| `stop`                                |                                                                 | `stopped`                                                      |
 
-- Lines and columns count from 1.
+- Lines and columns count from 1. A place with a `file`, an absolute path, is in that source file, and `generated` has the line and column in the code the app runs. Without `file` the place is in that code, and `unmapped` says why if it is the app's. `outdated` marks a file that was edited since.
+- `"generated": true` with `break`, `source` and `step` makes `line` one of the code the app runs.
 - Every pause has a number. Send it as `pause`, and a request that arrives after the app went on is an error.
 - A command that hits a breakpoint is answered with `"ok":false`, `"pending":true` and the pause's number in `paused`. Commands the pause refuses have `paused` without `pending`.
 - Without `session`, breakpoints last as long as the connection.

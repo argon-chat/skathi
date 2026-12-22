@@ -1,7 +1,8 @@
 //! `debug`: breakpoints, stepping and inspection of the app's JavaScript.
 //!
-//! Lines and columns count from 1 and are those of the code the app runs. What belongs to a pause
-//! carries its number, so that a request that comes late gets an error and not other data.
+//! Lines and columns count from 1. In a module of a dev build they are those of the file it was
+//! written in, elsewhere those of the code the app runs. What belongs to a pause carries its number,
+//! so that a request that comes late gets an error and not other data.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,25 @@ pub struct Place {
     /// The module a dev build loaded from there, whose `url` changes with every load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
+    /// The source file that `line` and `column` are in, an absolute path. Without it they are in the
+    /// code the app runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub line: u32,
+    pub column: u32,
+    /// With `file`: where that is in the code the app runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<Position>,
+    /// `file` was edited since: the line is one of the version the app runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outdated: bool,
+    /// Why the code of an app has no `file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmapped: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Position {
     pub line: u32,
     pub column: u32,
 }
@@ -24,7 +44,7 @@ pub struct Breakpoint {
     pub breakpoint: u32,
     /// Whose it is: a named session, or `connection` for one that lasts as long as its connection.
     pub session: String,
-    /// What was asked for; `places` has where that is.
+    /// What was asked for; `places` has where that is. The line moves with an edit of the file.
     pub url: String,
     pub line: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,8 +54,12 @@ pub struct Breakpoint {
     /// The expression it prints to the console instead of stopping.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
-    /// Empty until a script with this URL has loaded.
+    /// Empty until a script with this URL has loaded, or with a `note`. A line of a template can be
+    /// in several.
     pub places: Vec<Place>,
+    /// Why it cannot stop in the script that has loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// What its condition or its expression threw last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -104,7 +128,7 @@ pub struct Frame {
     pub frame: u32,
     pub function: String,
     pub place: Option<Place>,
-    /// Code of the runtime, not of the app.
+    /// Code of the runtime or of a package, not of the app.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub internal: bool,
 }
@@ -226,9 +250,17 @@ pub struct Source {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
+    /// The source file `text` is from, as it was when the app loaded it. Without it, `text` is the
+    /// code the app runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outdated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmapped: Option<String>,
     /// The number of the first line of `text`.
     pub line: u32,
-    /// How many lines the script has.
+    /// How many lines there are.
     pub lines: u32,
     pub text: String,
 }

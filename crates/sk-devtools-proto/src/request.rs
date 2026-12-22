@@ -406,8 +406,9 @@ commands! {
         session: String => "session", "whose breakpoints these are: a name keeps them for five minutes after its last command; without one they last as long as the connection", false;
         url: String => "url", "for op=break, source and step to a place: the script's URL, or the path of a module of a dev build, such as src/App.vue; it may still have to load", false;
         script: f64 => "script", "instead of `url`: a script's number, from op=scripts or a place", false;
-        line: f64 => "line", "a line of the code the app runs, from 1; for op=source: the first line to return", false;
+        line: f64 => "line", "a line of the source file, from 1, or of the code the app runs where that has no source map; for op=source: the first line to return", false;
         column: f64 => "column", "from 1; without it, the first place in the line that can stop", false;
+        generated: bool => "generated", "for op=break, source and step to a place: `line` is one of the code the app runs, also where that has a source map", false;
         condition: String => "condition", "for op=break: stop only where this expression is true", false;
         log: String => "log", "for op=break: print these expressions, separated by commas, to the console and never stop", false;
         breakpoint: f64 => "breakpoint", "for op=unbreak: its number; without one, every breakpoint of the session", false;

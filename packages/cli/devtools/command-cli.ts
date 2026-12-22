@@ -90,6 +90,7 @@ const place = (at: string | undefined, flags: Flags): Record<string, unknown> =>
     script: integerFlag(flags.script, "--script"),
     line: num(line) ?? integerFlag(flags.line, "--line", 1),
     column: num(column) ?? integerFlag(flags.column, "--column", 1),
+    generated: flags.generated === true ? true : undefined,
   };
 };
 
@@ -559,8 +560,9 @@ export const cli = {
     description:
       "Debug the app's JavaScript: breakpoints with conditions and logpoints, pauses on exceptions, " +
       "stepping, the stack, scopes, and code run in a frame. op=break sets a breakpoint at a line of " +
-      "the code the app runs (op=source shows it); then make the app run it, op=wait for the pause, " +
-      "look at op=stack and op=scopes, and op=step or op=resume. While the app is paused, sk_eval runs " +
+      "a source file (op=source shows it as the app loaded it); then make the app run it, op=wait for the " +
+      "pause, look at op=stack and op=scopes, and op=step or op=resume. A breakpoint follows its line " +
+      "through hot updates. While the app is paused, sk_eval runs " +
       "in the selected frame, sk_ping, sk_logs, sk_net, sk_issues, sk_sources and sk_perf answer, and " +
       "everything else says that it is paused. Always end with op=detach: an attached debugger slows " +
       "the app down. Object numbers and frames are valid during their pause only.",
@@ -581,10 +583,12 @@ export const cli = {
       '  debug set name "EXPR"               give a variable another value',
       "  debug stop                          end an evaluation that hangs",
       "  debug scripts                       what the app has loaded",
-      "  debug source [src/App.vue[:LINE]] [--limit N]   the code as the app runs it",
+      "  debug source [src/App.vue[:LINE]] [--limit N]   a file as the app loaded it",
+      "                                      --generated here, with break and step to: the code",
+      "                                      the app runs, after the compiler",
       "  debug enable [--no-statements]      attach, for `debugger` statements",
       "  debug detach                        end the session: its breakpoints go, the app resumes",
-      "                                      it also ends five minutes after its last command;",
+      "                                      it also ends five minutes after its last debug command;",
       "                                      --session NAME keeps several apart",
     ],
     mcp: { session: "mcp" },

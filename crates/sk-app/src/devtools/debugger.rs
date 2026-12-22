@@ -5,6 +5,8 @@
 //! into script, so nothing here may touch gpui's state until that returns.
 
 use super::connection::{self, Destination};
+use super::lines::{self, Code};
+use super::maps::{self, internal, module_of, Map};
 use super::{err, eval, wire, Command, Job, Reply};
 use crate::js::{Context, Error as JsError, Value as JsValue};
 use gpui_platform::pause::{self, PauseEnd, PauseWaker};
@@ -13,11 +15,11 @@ use sk_devtools_proto::debug as proto;
 use sk_devtools_proto::request::{Debug, Eval};
 use sk_runtime::JsRuntime;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const MAIN: &str = "main";
 /// How long a named session outlives its last command.
@@ -31,6 +33,8 @@ const ABANDONED_TICK: Duration = Duration::from_millis(20);
 /// How long `stop` tries: an evaluation may be in native code.
 const LONGEST_STOP: Duration = Duration::from_secs(1);
 const LONGEST_CODE: usize = 160;
+/// How many places a step may pass over before the app just runs on.
+const LONGEST_WALK: u32 = 50_000;
 
 #[derive(Clone)]
 enum Owner {
@@ -81,8 +85,13 @@ impl Session {
 
 struct Entry {
     owner: Owner,
-    /// What the engine knows it by.
-    id: engine::BreakpointId,
+    /// What the engine knows it by: one for each place, in each version of the file that is loaded.
+    ids: Vec<engine::BreakpointId>,
+    target: Target,
+    /// The file as it was when `target.line` was a line of it.
+    text: Option<std::sync::Arc<str>>,
+    /// The version it was looked for in last.
+    newest: Option<engine::ScriptId>,
     wire: proto::Breakpoint,
 }
 
@@ -120,6 +129,8 @@ static REMOTE: Mutex<Option<engine::Remote>> = Mutex::new(None);
 static PAUSED: AtomicU64 = AtomicU64::new(0);
 /// The evaluation a paused app runs, or 0.
 static EVALUATION: AtomicU64 = AtomicU64::new(0);
+/// The tray asked the paused app to quit.
+static QUIT: AtomicBool = AtomicBool::new(false);
 /// The engine may do more than the sessions want: [`sweep`] looks.
 static STALE: AtomicBool = AtomicBool::new(false);
 
@@ -140,7 +151,10 @@ thread_local! {
     static STEP: Cell<Option<Resume>> = const { Cell::new(None) };
     static SELECTED: Cell<u32> = const { Cell::new(0) };
     /// Where a `step` with `to` runs to, and whose it is.
-    static RUN_TO: RefCell<Option<(Owner, engine::BreakpointId)>> = const { RefCell::new(None) };
+    static RUN_TO: RefCell<Option<(Owner, Vec<engine::BreakpointId>)>> = const { RefCell::new(None) };
+    static WALK: RefCell<Option<Walk>> = const { RefCell::new(None) };
+    static MAPS: RefCell<HashMap<String, KnownMap>> = RefCell::default();
+    static CODES: RefCell<HashMap<engine::ScriptId, Rc<Code>>> = RefCell::default();
     static LAST_ID: Cell<u32> = const { Cell::new(0) };
     static QUIET: Cell<Quiet> = const { Cell::new(Quiet::No) };
     static HUSHED: Cell<u32> = const { Cell::new(0) };
@@ -372,7 +386,13 @@ pub(super) fn sweep() {
 fn forget(ended: impl Fn(&Owner) -> bool) {
     remove_breakpoints(|entry| ended(&entry.owner));
     let run_to = RUN_TO.with_borrow_mut(|to| to.take_if(|(owner, _)| ended(owner)));
-    if let (Some((_, id)), Some(debugger)) = (run_to, debugger()) {
+    if let (Some((_, ids)), Some(debugger)) = (run_to, debugger()) {
+        remove_all(&debugger, &ids);
+    }
+}
+
+fn remove_all(debugger: &Debugger, ids: &[engine::BreakpointId]) {
+    for &id in ids {
         debugger.remove_breakpoint(id);
     }
 }
@@ -387,7 +407,7 @@ fn remove_breakpoints(which: impl Fn(&Entry) -> bool) -> usize {
     };
     if let Some(debugger) = debugger() {
         for entry in &gone {
-            debugger.remove_breakpoint(entry.id);
+            remove_all(&debugger, &entry.ids);
         }
     }
     gone.len()
@@ -395,7 +415,7 @@ fn remove_breakpoints(which: impl Fn(&Entry) -> bool) -> usize {
 
 /// Brings the engine in line with what the sessions want, and lets go of it when that is nothing.
 fn settle() {
-    let (wanted, exceptions, statements) = {
+    let (wanted, exceptions, statements, breakpoints) = {
         let shared = shared();
         let wanting: Vec<&Session> = shared
             .sessions
@@ -406,12 +426,15 @@ fn settle() {
             !wanting.is_empty(),
             shared.exceptions(),
             wanting.iter().any(|session| session.statements),
+            !shared.breakpoints.is_empty(),
         )
     };
     let Some(debugger) = debugger() else { return };
     if wanted || paused().is_some() {
         debugger.set_pause_on_exceptions(exceptions);
         debugger.set_pause_on_debugger_statements(statements);
+        // A script that is still to load has to be compiled to stop on its first run.
+        debugger.set_keep_active(breakpoints);
     } else {
         detach();
     }
@@ -425,6 +448,9 @@ fn detach() {
     }
     // The next debugger counts its breakpoints from the start again.
     RUN_TO.take();
+    WALK.take();
+    MAPS.take();
+    CODES.take();
     let mut shared = shared();
     shared.attached = false;
     shared.requested = false;
@@ -507,6 +533,14 @@ pub(crate) fn close_answered(closing: bool) {
 pub(crate) fn quitting() {
     quiet(Quiet::Quitting);
     gpui::pause::request_end(PauseEnd::Resume);
+}
+
+/// From any thread: the quit waits in a queue that a paused app does not read.
+pub(crate) fn quit_asked() {
+    if paused().is_some() {
+        QUIT.store(true, Ordering::SeqCst);
+        wake();
+    }
 }
 
 /// `location.reload()`, which runs once script is off the stack.
@@ -600,21 +634,30 @@ pub(super) fn state_event() -> proto::Event {
 struct Host;
 
 impl engine::Handler for Host {
+    fn script_parsed(&self, debugger: &Debugger, script: &engine::Script) {
+        let wanted: Vec<u32> = shared()
+            .breakpoints
+            .iter()
+            .filter(|entry| entry.target.is_for(script))
+            .map(|entry| entry.wire.breakpoint)
+            .collect();
+        for number in wanted {
+            bind(debugger, number, script, true);
+            changed(debugger, |entry| entry.wire.breakpoint == number, |_| {});
+        }
+    }
+
     fn breakpoint_resolved(&self, debugger: &Debugger, id: engine::BreakpointId, _: engine::Place) {
-        changed(debugger, id, |_| {});
+        changed(debugger, |entry| entry.ids.contains(&id), |_| {});
     }
 
     fn logged(&self, context: &Context, id: engine::BreakpointId, value: JsValue) {
-        let place = shared()
-            .breakpoints
-            .iter()
-            .find(|entry| entry.id == id)
-            .and_then(|entry| entry.wire.places.last().cloned());
-        super::console::logged(
-            context,
-            value,
-            place.map(|at| format!("@{}:{}:{}", at.url, at.line, at.column)),
-        );
+        let place = debugger().and_then(|debugger| {
+            let at = *debugger.breakpoint_places(id).last()?;
+            let script = debugger.script(at.script)?;
+            Some(format!("@{}:{}:{}", script.url, at.line + 1, at.column + 1))
+        });
+        super::console::logged(context, value, place);
     }
 
     fn breakpoint_failed(&self, context: &Context, id: engine::BreakpointId, error: JsValue) {
@@ -623,11 +666,12 @@ impl engine::Handler for Host {
         let known = shared()
             .breakpoints
             .iter()
-            .any(|entry| entry.id == id && entry.wire.error.as_ref() == Some(&text));
+            .any(|entry| entry.ids.contains(&id) && entry.wire.error.as_ref() == Some(&text));
         if known {
             return;
         }
-        changed(&debugger, id, |wire| {
+        let failed = |entry: &Entry| entry.ids.contains(&id);
+        changed(&debugger, failed, |wire| {
             let what = if wire.log.is_some() {
                 "expression"
             } else {
@@ -647,11 +691,17 @@ impl engine::Handler for Host {
     fn paused(&self, pause: &engine::Pause) -> Resume {
         let number = pause.number();
         let debugger = pause.debugger();
-        let ran_to = RUN_TO.take().map(|(_, id)| id);
-        if let Some(id) = ran_to {
-            debugger.remove_breakpoint(id);
+        if let Some(mut walk) = WALK.take()
+            && pause.reason() == Reason::Step
+            && let Some(next) = walk.go_on(pause)
+        {
+            WALK.set(Some(walk));
+            return next;
         }
-        let info = describe(pause, ran_to);
+        let ran_to = RUN_TO.take().map(|(_, ids)| ids).unwrap_or_default();
+        remove_all(debugger, &ran_to);
+        QUIT.store(false, Ordering::SeqCst);
+        let info = describe(pause, &ran_to);
         PAUSE.set(Some(pause.clone()));
         SELECTED.set(0);
         STEP.set(None);
@@ -729,21 +779,38 @@ impl engine::Handler for Host {
 }
 
 /// Brings the wire's copy of a breakpoint up to date and tells the subscribers.
-fn changed(debugger: &Debugger, id: engine::BreakpointId, f: impl FnOnce(&mut proto::Breakpoint)) {
-    let places = places(debugger, &debugger.breakpoint_places(id));
+fn changed(
+    debugger: &Debugger,
+    which: impl Fn(&Entry) -> bool,
+    f: impl FnOnce(&mut proto::Breakpoint),
+) -> Option<proto::Breakpoint> {
+    let (number, ids, newest) = {
+        let shared = shared();
+        let entry = shared.breakpoints.iter().find(|entry| which(entry))?;
+        (entry.wire.breakpoint, entry.ids.clone(), entry.newest)
+    };
+    let mut all: Vec<_> = ids
+        .iter()
+        .flat_map(|&id| debugger.breakpoint_places(id))
+        .collect();
+    // What stops in the code of an old version is no place in the file.
+    if let Some(newest) = newest {
+        all.retain(|at| at.script == newest);
+    }
+    let places = places(debugger, &all);
     let wire = {
         let mut shared = shared();
-        let Some(entry) = shared.breakpoints.iter_mut().find(|entry| entry.id == id) else {
-            return;
-        };
+        let mut all = shared.breakpoints.iter_mut();
+        let entry = all.find(|entry| entry.wire.breakpoint == number)?;
         entry.wire.places = places;
         f(&mut entry.wire);
         entry.wire.clone()
     };
     announce(&proto::Event::Breakpoint {
         context: MAIN.into(),
-        breakpoint: wire,
+        breakpoint: wire.clone(),
     });
+    Some(wire)
 }
 
 /// Answers what waits in the devtools' queue. The pause loop calls it, with gpui's state locked.
@@ -752,6 +819,9 @@ fn answer() -> Option<PauseEnd> {
         sweep();
         if shared().sessions.is_empty() {
             break Some(PauseEnd::Disconnect);
+        }
+        if QUIT.swap(false, Ordering::SeqCst) {
+            break Some(PauseEnd::Close);
         }
         let Some(job) = super::take_job() else {
             break None;
@@ -1060,6 +1130,7 @@ pub(super) fn command(args: Debug, connection: &Weak<()>) -> Result<Done, String
                 }
             };
             STEP.set(Some(kind));
+            WALK.set(Walk::from(&pause, kind));
             let end = Some(PauseEnd::Step);
             return Ok((ending(end), end));
         }
@@ -1160,9 +1231,56 @@ fn on() -> Result<Debugger, String> {
 
 // -- places ----------------------------------------------------------------------------------------------
 
-/// The module id in `sk://dev/<generation>/<id>`, the URL the dev loader gives a module.
-fn module_of(url: &str) -> Option<&str> {
-    super::stack::module_of(url)
+/// A source map and when it was written: the builder writes it again when the file changed and the
+/// code made from it did not.
+type KnownMap = (Option<SystemTime>, Result<Rc<Map>, &'static str>);
+
+/// The map of a script, or why it has none.
+fn map_of(script: &engine::Script) -> Result<Rc<Map>, &'static str> {
+    let name = &script.source_map_url;
+    let path = module_of(&script.url).and_then(|_| Map::path(name));
+    let path = path.ok_or("it has no source map")?;
+    let written = maps::modified(&path);
+    MAPS.with_borrow_mut(|known| {
+        if let Some((at, map)) = known.get(name)
+            && *at == written
+        {
+            return map.clone();
+        }
+        let map = match (written, Map::read(name)) {
+            (None, _) => Err("the source map of this version is gone"),
+            (_, None) => Err("its source map cannot be read"),
+            (_, Some(map)) => Ok(Rc::new(map)),
+        };
+        known.insert(name.clone(), (written, map.clone()));
+        map
+    })
+}
+
+fn code_of(debugger: &Debugger, script: engine::ScriptId) -> Option<Rc<Code>> {
+    if let Some(code) = CODES.with_borrow(|known| known.get(&script).cloned()) {
+        return Some(code);
+    }
+    let stops = debugger.places(script, (0, 0), (u32::MAX, 0)).ok()?;
+    let stops = stops.into_iter().map(|at| (at.line, at.column)).collect();
+    let code = Rc::new(Code::new(&debugger.source(script).ok()?, stops));
+    CODES.with_borrow_mut(|known| {
+        known.retain(|&id, _| debugger.script(id).is_some());
+        known.insert(script, code.clone());
+    });
+    Some(code)
+}
+
+/// The source of a map that a module is made of; what it inlines comes along in others.
+fn own_source(map: &Map, id: &str) -> u32 {
+    let own = |file: &str| file.strip_suffix(id).is_some_and(|dir| dir.ends_with('/'));
+    let at = map.sources.iter().position(|source| own(&source.file));
+    at.unwrap_or(0) as u32
+}
+
+/// Code of the runtime or of a package.
+fn library(script: &engine::Script) -> bool {
+    internal(&script.url) || (module_of(&script.url).is_some() && script.source_map_url.is_empty())
 }
 
 /// `sk://<module id>`: the script that hands a module's code to the dev loader.
@@ -1173,58 +1291,92 @@ fn loads_a_module(url: &str) -> bool {
             .is_some_and(|rest| rest.contains('/'))
 }
 
-fn internal(url: &str) -> bool {
-    super::stack::internal(url)
-}
-
-/// Whether a script is the one a person means by `wanted`: its URL, that without `sk://`, or the
-/// path of a module from the app's folder, or its end.
+/// Whether a script is the one a person means by `wanted`: its URL, that without `sk://`, the path
+/// of a module from the app's folder, the end of that, or its absolute path.
 fn named(url: &str, wanted: &str) -> bool {
     if url == wanted {
         return true;
     }
     let wanted = wanted.replace('\\', "/");
     let wanted = wanted.trim_start_matches("./");
+    let ends = |long: &str, short: &str| {
+        let rest = long.strip_suffix(short);
+        rest.is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+    };
     match module_of(url) {
         Some(id) => {
-            id == wanted
-                || id
-                    .strip_suffix(wanted)
-                    .is_some_and(|rest| rest.ends_with('/'))
+            let absolute = std::path::Path::new(wanted).is_absolute();
+            // The id of a file on another drive has its letter without the colon.
+            ends(id, wanted) || (absolute && ends(&wanted.replacen(':', "", 1), id))
         }
         None => !loads_a_module(url) && url.strip_prefix("sk://") == Some(wanted),
     }
 }
 
-fn place(debugger: &Debugger, at: engine::Place) -> Option<proto::Place> {
-    let script = debugger.script(at.script)?;
-    Some(proto::Place {
-        script: at.script.0,
+/// A place in a script, in the file it was written in if there is a map.
+fn place(script: &engine::Script, at: lines::Generated) -> proto::Place {
+    let (line, column) = (at.0 + 1, at.1 + 1);
+    let mut place = proto::Place {
+        script: script.id.0,
         module: module_of(&script.url).map(str::to_owned),
         url: script.url.clone(),
-        line: at.line + 1,
-        column: at.column + 1,
-    })
+        file: None,
+        line,
+        column,
+        generated: None,
+        outdated: false,
+        unmapped: None,
+    };
+    if internal(&script.url) {
+        return place;
+    }
+    let map = match map_of(script) {
+        Ok(map) => map,
+        Err(why) => {
+            place.unmapped = Some(why.into());
+            return place;
+        }
+    };
+    match lines::shown(&map, at).and_then(|at| Some((at, map.source(at)?))) {
+        Some((at, source)) => {
+            place.file = Some(source.file.clone());
+            (place.line, place.column) = (at.line + 1, at.column + 1);
+            place.generated = Some(proto::Position { line, column });
+            place.outdated = source.outdated();
+        }
+        None => place.unmapped = Some("the compiler added this code".into()),
+    }
+    place
 }
 
 /// Of a file that was loaded again only the newest copy counts.
 fn places(debugger: &Debugger, all: &[engine::Place]) -> Vec<proto::Place> {
-    let mut newest: BTreeMap<String, proto::Place> = BTreeMap::new();
-    for place in all.iter().filter_map(|&at| place(debugger, at)) {
+    let mut newest: BTreeMap<String, Vec<proto::Place>> = BTreeMap::new();
+    for at in all {
+        let Some(script) = debugger.script(at.script) else {
+            continue;
+        };
+        let place = place(&script, (at.line, at.column));
         let name = place.module.clone().unwrap_or_else(|| place.url.clone());
-        if newest
-            .get(&name)
-            .is_none_or(|old| old.script < place.script)
-        {
-            newest.insert(name, place);
+        let known = newest.entry(name).or_default();
+        let version = known.first().map_or(place.script, |other| other.script);
+        if version < place.script {
+            known.clear();
+        }
+        if version <= place.script {
+            known.push(place);
         }
     }
-    newest.into_values().collect()
+    newest.into_values().flatten().collect()
 }
 
+#[derive(Clone)]
 struct Target {
-    scripts: Scripts,
     url: String,
+    /// Only this script, not every version of the file.
+    script: Option<engine::ScriptId>,
+    /// The line is one of the code the app runs.
+    generated: bool,
     line: u32,
     column: Option<u32>,
 }
@@ -1233,37 +1385,69 @@ fn target(args: &Debug, op: &str) -> Result<Target, String> {
     let number = |n: Option<f64>| n.filter(|n| *n >= 1.0 && *n < f64::from(u32::MAX));
     let line = number(args.line).ok_or_else(|| format!("{op} needs a `line`, from 1"))? as u32;
     let column = number(args.column).map(|n| n as u32);
-    let (scripts, url) = match (&args.url, args.script) {
+    let (script, url) = match (&args.url, args.script) {
         (_, Some(id)) => {
             let id = engine::ScriptId(id as u32);
             let known = debugger().and_then(|d| d.script(id));
             let script = known.ok_or_else(|| format!("there is no script {}", id.0))?;
-            (Scripts::One(id), script.url.clone())
+            (Some(id), script.url.clone())
         }
-        (Some(url), None) if !url.is_empty() => {
-            let wanted = url.clone();
-            (
-                Scripts::Matching(Rc::new(move |script| named(&script.url, &wanted))),
-                url.clone(),
-            )
-        }
+        (Some(url), None) if !url.is_empty() => (None, url.clone()),
         _ => return Err(format!("{op} needs a `url` or a `script`")),
     };
     Ok(Target {
-        scripts,
         url,
+        script,
+        generated: args.generated == Some(true),
         line,
         column,
     })
 }
 
 impl Target {
-    fn breakpoint(&self) -> engine::Breakpoint {
-        engine::Breakpoint::new(
-            self.scripts.clone(),
-            self.line - 1,
-            self.column.map_or(0, |column| column - 1),
+    fn is_for(&self, script: &engine::Script) -> bool {
+        match self.script {
+            Some(id) => id == script.id,
+            None => named(&script.url, &self.url),
+        }
+    }
+
+    fn nowhere(&self) -> String {
+        format!(
+            "nothing in `{}` can stop at or after line {}",
+            self.url, self.line
         )
+    }
+
+    /// Where to ask the engine to stop in one script.
+    fn places(&self, debugger: &Debugger, script: &engine::Script) -> Vec<lines::Generated> {
+        let (line, column) = (self.line - 1, self.column.map(|column| column - 1));
+        let id = module_of(&script.url).filter(|_| !self.generated);
+        let Some((id, map)) = id.and_then(|id| Some((id, map_of(script).ok()?))) else {
+            return vec![(line, column.unwrap_or(0))];
+        };
+        let code = code_of(debugger, script.id);
+        code.and_then(|code| code.find(&map, own_source(&map, id), line, column))
+            .unwrap_or_default()
+    }
+
+    /// Sets it in one script.
+    fn set(
+        &self,
+        debugger: &Debugger,
+        script: &engine::Script,
+        condition: Option<&String>,
+        log: Option<&String>,
+    ) -> Vec<engine::BreakpointId> {
+        let set = |(line, column)| {
+            let mut at = engine::Breakpoint::new(Scripts::One(script.id), line, column);
+            at.condition = condition.cloned();
+            // An array, to take several like `console.log`; the line break ends a trailing comment.
+            at.log = log.map(|log| format!("[{log}\n]"));
+            Some(debugger.set_breakpoint(at).ok()?.0)
+        };
+        let places = self.places(debugger, script);
+        places.into_iter().filter_map(set).collect()
     }
 }
 
@@ -1273,40 +1457,156 @@ fn set_breakpoint(args: Debug, owner: Owner) -> Result<proto::Reply, String> {
     if args.log.as_ref().is_some_and(blank) {
         return Err("`log` needs an expression".into());
     }
-    let (condition, log) = (args.condition.filter(|text| !blank(text)), args.log);
-    let mut breakpoint = target.breakpoint();
-    breakpoint.condition = condition.clone();
-    // An array, to take several like `console.log`; the line break ends a trailing comment.
-    breakpoint.log = log.as_ref().map(|log| format!("[{log}\n]"));
     let debugger = attach()?;
-    let set = debugger.set_breakpoint(breakpoint);
-    let (id, at) = match set {
-        Ok(set) => set,
-        Err(e) => {
-            settle();
-            return Err(e.to_string());
-        }
-    };
+    let scripts: Vec<_> = debugger
+        .scripts()
+        .into_iter()
+        .filter(|script| target.is_for(script))
+        .collect();
+    // The line is one of the file as it is now, which the app may not run yet.
+    let text = scripts
+        .last()
+        .filter(|_| !target.generated)
+        .and_then(|script| {
+            let map = map_of(script).ok()?;
+            let own = own_source(&map, module_of(&script.url)?);
+            let source = map.sources.get(own as usize)?;
+            Some(std::fs::read_to_string(&source.file).ok()?.into())
+        });
     let number = LAST_ID.get() + 1;
     LAST_ID.set(number);
     let wire = proto::Breakpoint {
         breakpoint: number,
         session: owner.name(),
-        url: target.url,
+        url: target.url.clone(),
         line: target.line,
         column: target.column,
-        condition,
-        log,
-        places: places(&debugger, &at),
+        condition: args.condition.filter(|text| !blank(text)),
+        log: args.log,
+        places: Vec::new(),
+        note: None,
         error: None,
     };
+    let nowhere = target.script.is_some().then(|| target.nowhere());
     shared().breakpoints.push(Entry {
         owner,
-        id,
+        ids: Vec::new(),
+        target,
+        text,
+        newest: None,
         wire: wire.clone(),
     });
+    for script in &scripts {
+        bind(&debugger, number, script, false);
+    }
+    let mine = |entry: &Entry| entry.wire.breakpoint == number;
+    let wire = changed(&debugger, mine, |_| {}).unwrap_or(wire);
+    if let (true, Some(nowhere)) = (wire.places.is_empty(), nowhere) {
+        remove_breakpoints(mine);
+        settle();
+        return Err(nowhere);
+    }
     settle();
     Ok(proto::Reply::Breakpoint(wire))
+}
+
+/// Sets a breakpoint in a script it is for, at the line that the one asked for is there. `update`:
+/// the script loads now, and the lines of the file are those of this version from here on.
+fn bind(debugger: &Debugger, number: u32, script: &engine::Script, update: bool) {
+    let entry = {
+        let shared = shared();
+        let mut all = shared.breakpoints.iter();
+        let entry = all.find(|entry| entry.wire.breakpoint == number);
+        entry.map(|e| (e.target.clone(), e.text.clone(), e.wire.clone()))
+    };
+    let Some((mut target, text, wire)) = entry else {
+        return;
+    };
+    let map = module_of(&script.url).and_then(|id| Some((id, map_of(script).ok()?)));
+    let now = map
+        .as_ref()
+        .filter(|_| !target.generated)
+        .and_then(|(id, map)| {
+            map.sources
+                .get(own_source(map, id) as usize)?
+                .text
+                .as_deref()
+        });
+    let followed = match (&text, now) {
+        (Some(text), Some(now)) => lines::follow(text, now, target.line - 1),
+        _ => Some(target.line - 1),
+    };
+    let mut note = None;
+    let ids = match followed {
+        Some(line) => {
+            target.line = line + 1;
+            target.set(debugger, script, wire.condition.as_ref(), wire.log.as_ref())
+        }
+        None => {
+            note = Some(format!(
+                "line {} is gone from the version of `{}` the app runs",
+                target.line, wire.url
+            ));
+            Vec::new()
+        }
+    };
+    if ids.is_empty() && note.is_none() {
+        note = Some(target.nowhere());
+    }
+    let mut shared = shared();
+    let mut all = shared.breakpoints.iter_mut();
+    let Some(entry) = all.find(|entry| entry.wire.breakpoint == number) else {
+        return;
+    };
+    entry.ids.extend(ids);
+    entry.newest = Some(script.id);
+    entry.wire.note = note;
+    if let (Some(line), Some(now)) = (followed, now)
+        && (update || text.is_none())
+    {
+        (entry.target.line, entry.wire.line) = (line + 1, line + 1);
+        entry.text = Some(now.into());
+    }
+}
+
+/// The app took the builder's changes. A file whose code stayed the same was not loaded again, but
+/// its lines may have moved.
+pub(crate) fn files_changed() {
+    let Some(debugger) = debugger() else { return };
+    let all: Vec<_> = shared()
+        .breakpoints
+        .iter()
+        .filter_map(|entry| Some((entry.wire.breakpoint, entry.newest?, entry.ids.clone())))
+        .collect();
+    for (number, script, ids) in all {
+        let gone: Vec<_> = ids
+            .into_iter()
+            .filter(|&id| debugger.breakpoint_places(id).is_empty())
+            .collect();
+        remove_all(&debugger, &gone);
+        let script = debugger.script(script);
+        let map = script.and_then(|s| Some((module_of(&s.url)?.to_owned(), map_of(&s).ok()?)));
+        {
+            let mut shared = shared();
+            let mut all = shared.breakpoints.iter_mut();
+            let Some(entry) = all.find(|entry| entry.wire.breakpoint == number) else {
+                continue;
+            };
+            entry.ids.retain(|id| !gone.contains(id));
+            let now = map.as_ref().and_then(|(id, map)| {
+                let source = map.sources.get(own_source(map, id) as usize)?;
+                source.text.as_deref()
+            });
+            if let (Some(text), Some(now)) = (&entry.text, now)
+                && **text != *now
+                && let Some(line) = lines::follow(text, now, entry.target.line - 1)
+            {
+                (entry.target.line, entry.wire.line) = (line + 1, line + 1);
+                entry.text = Some(now.into());
+            }
+        }
+        changed(&debugger, |entry| entry.wire.breakpoint == number, |_| {});
+    }
 }
 
 fn run_to(pause: &engine::Pause, mut args: Debug, owner: Owner) -> Result<(), String> {
@@ -1315,18 +1615,95 @@ fn run_to(pause: &engine::Pause, mut args: Debug, owner: Owner) -> Result<(), St
     }
     let target = target(&args, "step to")?;
     let debugger = pause.debugger();
-    let (id, places) = debugger
-        .set_breakpoint(target.breakpoint())
-        .map_err(|e| e.to_string())?;
-    if places.is_empty() {
-        debugger.remove_breakpoint(id);
-        return Err(format!(
-            "nothing in `{}` can stop at or after line {}",
-            target.url, target.line
-        ));
+    let scripts = debugger.scripts().into_iter();
+    let ids: Vec<_> = scripts
+        .filter(|script| target.is_for(script))
+        .flat_map(|script| target.set(debugger, &script, None, None))
+        .collect();
+    if ids.is_empty() {
+        return Err(target.nowhere());
     }
-    RUN_TO.set(Some((owner, id)));
+    RUN_TO.set(Some((owner, ids)));
     Ok(())
+}
+
+// -- steps ------------------------------------------------------------------------------------------------
+
+/// A step on its way: it passes over what the compiler added and through what is not the app's.
+struct Walk {
+    kind: Resume,
+    from: (engine::ScriptId, lines::Generated),
+    /// The statement it left, which the compiler may have made several of.
+    origin: Option<maps::Origin>,
+    /// How many calls there were then.
+    depth: u32,
+    /// The last stop was in a call from there.
+    deeper: bool,
+    left: u32,
+}
+
+impl Walk {
+    /// None for a step that begins in the runtime or a package, where it stops everywhere.
+    fn from(pause: &engine::Pause, kind: Resume) -> Option<Self> {
+        let page = pause.frames(0, 1).ok()?;
+        let top = page.list.first()?;
+        let script = pause.debugger().script(top.script?)?;
+        let at = (top.line, top.column);
+        (!library(&script)).then(|| Self {
+            kind,
+            from: (script.id, at),
+            origin: map_of(&script)
+                .ok()
+                .and_then(|map| lines::written(&map, at)),
+            depth: page.total,
+            deeper: false,
+            left: LONGEST_WALK,
+        })
+    }
+
+    /// How to go on from here, or None if this is where the step ends.
+    fn go_on(&mut self, pause: &engine::Pause) -> Option<Resume> {
+        let page = pause.frames(0, 1).ok()?;
+        let top = page.list.first()?;
+        let script = top.script.and_then(|id| pause.debugger().script(id));
+        let inside = self.kind == Resume::Into && page.total >= self.depth;
+        let returned = std::mem::replace(&mut self.deeper, page.total > self.depth);
+        let next = match script.filter(|script| !library(script)) {
+            // Into it, for the function of the app that it may call.
+            None if inside => Resume::Into,
+            None => Resume::Out,
+            Some(script) => {
+                let at = (top.line, top.column);
+                let map = map_of(&script).ok()?;
+                let origin = lines::written(&map, at);
+                // A call returns into the middle of the statement that made it.
+                let middle = || {
+                    let code = code_of(pause.debugger(), script.id);
+                    returned && code.is_some_and(|code| !code.stops_at(at))
+                };
+                let again = page.total == self.depth
+                    && if origin == self.origin {
+                        returned || (script.id, at) != self.from
+                    } else {
+                        middle()
+                    };
+                if origin.is_some() && !again {
+                    return None;
+                }
+                if inside {
+                    Resume::Into
+                } else {
+                    Resume::Over
+                }
+            }
+        };
+        self.left = self.left.saturating_sub(1);
+        Some(if self.left == 0 {
+            Resume::Continue
+        } else {
+            next
+        })
+    }
 }
 
 fn selected_script(pause: &engine::Pause) -> Option<Rc<engine::Script>> {
@@ -1334,11 +1711,14 @@ fn selected_script(pause: &engine::Pause) -> Option<Rc<engine::Script>> {
     pause.debugger().script(frames.list.first()?.script?)
 }
 
-fn selected_line() -> u32 {
-    let pause = PAUSE.with_borrow(Clone::clone);
-    let frames = pause.and_then(|pause| pause.frames(SELECTED.get(), 1).ok());
-    frames.map_or(1, |page| {
-        page.list.first().map_or(1, |frame| frame.line + 1)
+/// The line of the selected frame, in its file or in the code the app runs.
+fn selected_line(generated: bool) -> Option<u32> {
+    let pause = PAUSE.with_borrow(Clone::clone)?;
+    let page = pause.frames(SELECTED.get(), 1).ok()?;
+    let at = frame_place(pause.debugger(), page.list.first()?)?;
+    Some(match at.generated {
+        Some(code) if generated => code.line,
+        _ => at.line,
     })
 }
 
@@ -1355,14 +1735,32 @@ fn source(args: &Debug) -> Result<proto::Source, String> {
             .and_then(|p| selected_script(&p)),
     }
     .ok_or("there is no such script; op \"scripts\" lists them")?;
-    let text = debugger.source(script.id).map_err(|e| e.to_string())?;
+    let id = module_of(&script.url).filter(|_| args.generated != Some(true));
+    let map = id.map(|id| (id, map_of(&script)));
+    let unmapped = match &map {
+        Some((_, Err(why))) if !library(&script) => Some((*why).to_owned()),
+        _ => None,
+    };
+    let map = map.and_then(|(id, map)| Some((id, map.ok()?)));
+    let written = map.as_ref().and_then(|(id, map)| {
+        let source = map.sources.get(own_source(map, id) as usize)?;
+        Some((source, source.text.clone()?))
+    });
+    let (file, outdated, text) = match written {
+        Some((source, text)) => (Some(source.file.clone()), source.outdated(), text),
+        None => {
+            let text = debugger.source(script.id).map_err(|e| e.to_string())?;
+            (None, false, text)
+        }
+    };
     let limit = args
         .limit
         .map_or(usize::MAX, |limit| limit.max(1.0) as usize);
     let first = match args.line {
         Some(line) => line.max(1.0) as u32,
         // The part around the frame.
-        None if args.url.is_none() && args.script.is_none() => selected_line()
+        None if args.url.is_none() && args.script.is_none() => selected_line(file.is_none())
+            .unwrap_or(1)
             .saturating_sub((limit / 2).min(u32::MAX as usize) as u32)
             .max(1),
         None => 1,
@@ -1372,11 +1770,15 @@ fn source(args: &Debug) -> Result<proto::Source, String> {
         .split('\n')
         .skip(first as usize - 1)
         .take(limit)
+        .map(|line| line.trim_end_matches('\r'))
         .collect();
     Ok(proto::Source {
         script: script.id.0,
         url: script.url.clone(),
         module: module_of(&script.url).map(str::to_owned),
+        file,
+        outdated,
+        unmapped,
         line: first,
         lines,
         text: text.join("\n"),
@@ -1385,14 +1787,14 @@ fn source(args: &Debug) -> Result<proto::Source, String> {
 
 // -- what a pause shows ------------------------------------------------------------------------------------
 
-fn describe(pause: &engine::Pause, ran_to: Option<engine::BreakpointId>) -> proto::Paused {
+fn describe(pause: &engine::Pause, ran_to: &[engine::BreakpointId]) -> proto::Paused {
     let debugger = pause.debugger();
     let reason = pause.reason();
     let breakpoint = match reason {
-        Reason::Breakpoint(id) if Some(id) != ran_to => shared()
+        Reason::Breakpoint(id) if !ran_to.contains(&id) => shared()
             .breakpoints
             .iter()
-            .find(|entry| entry.id == id)
+            .find(|entry| entry.ids.contains(&id))
             .map(|entry| entry.wire.breakpoint),
         _ => None,
     };
@@ -1408,7 +1810,7 @@ fn describe(pause: &engine::Pause, ran_to: Option<engine::BreakpointId>) -> prot
     proto::Paused {
         pause: pause.number(),
         reason: match reason {
-            Reason::Breakpoint(id) if Some(id) == ran_to => "step",
+            Reason::Breakpoint(id) if ran_to.contains(&id) => "step",
             Reason::Breakpoint(_) => "breakpoint",
             Reason::Exception => "exception",
             Reason::DebuggerStatement | Reason::Here => "debugger-statement",
@@ -1428,7 +1830,18 @@ fn describe(pause: &engine::Pause, ran_to: Option<engine::BreakpointId>) -> prot
 }
 
 fn line_of(debugger: &Debugger, at: &proto::Place) -> Option<String> {
-    let source = debugger.source(engine::ScriptId(at.script)).ok()?;
+    let script = debugger.script(engine::ScriptId(at.script))?;
+    let map = at.file.as_ref().and_then(|_| map_of(&script).ok());
+    let source = match &map {
+        Some(map) => {
+            let mut sources = map.sources.iter();
+            sources
+                .find(|s| Some(&s.file) == at.file.as_ref())?
+                .text
+                .clone()?
+        }
+        None => debugger.source(script.id).ok()?,
+    };
     let line = source.split('\n').nth(at.line as usize - 1)?.trim_end();
     if line.chars().count() <= LONGEST_CODE {
         return Some(line.trim_start().to_owned());
@@ -1439,13 +1852,7 @@ fn line_of(debugger: &Debugger, at: &proto::Place) -> Option<String> {
 
 fn frame_place(debugger: &Debugger, frame: &engine::Frame) -> Option<proto::Place> {
     let script = debugger.script(frame.script?)?;
-    Some(proto::Place {
-        script: script.id.0,
-        module: module_of(&script.url).map(str::to_owned),
-        url: script.url.clone(),
-        line: frame.line + 1,
-        column: frame.column + 1,
-    })
+    Some(place(&script, (frame.line, frame.column)))
 }
 
 fn limit(args: &Debug, default: u32) -> u32 {
@@ -1474,9 +1881,10 @@ fn stack(pause: &engine::Pause, args: &Debug) -> Result<proto::Stack, String> {
             .into_iter()
             .map(|frame| {
                 let place = frame_place(debugger, &frame);
+                let script = frame.script.and_then(|id| debugger.script(id));
                 proto::Frame {
                     frame: frame.id.to_parts().1,
-                    internal: place.as_ref().is_none_or(|at| internal(&at.url)),
+                    internal: script.is_none_or(|script| library(&script)),
                     function: frame.function,
                     place,
                 }
@@ -1485,16 +1893,8 @@ fn stack(pause: &engine::Pause, args: &Debug) -> Result<proto::Stack, String> {
         awaiting: awaiting
             .into_iter()
             .map(|frame| proto::Awaiting {
-                place: frame.script.zip(frame.at).and_then(|(script, at)| {
-                    let script = debugger.script(script)?;
-                    Some(proto::Place {
-                        script: script.id.0,
-                        module: module_of(&script.url).map(str::to_owned),
-                        url: script.url.clone(),
-                        line: at.0 + 1,
-                        column: at.1 + 1,
-                    })
-                }),
+                place: (frame.script.zip(frame.at))
+                    .and_then(|(script, at)| Some(place(&*debugger.script(script)?, at))),
                 function: match frame.function.strip_prefix("async ") {
                     Some(name) => name.to_owned(),
                     None => frame.function,

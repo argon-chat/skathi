@@ -298,6 +298,8 @@ pub(crate) fn install_module_loader(ctx: &crate::js::Context) -> crate::js::Resu
         let key = ctx.read_string(args.arg(0))?;
         let source = ctx.read_string(args.arg(1))?;
         ctx.provide_module(&key, &source)?;
+        #[cfg(sk_devtools)]
+        crate::devtools::maps::loaded(&key, &source);
         Ok(Value::undefined())
     })?;
     ctx.global_set("__sk_provide_module", provide)?;
@@ -497,5 +499,7 @@ pub fn poll_frame(frame_no: u32) {
         if let Err(e) = eval_update(rt, &format!("__SK__.hmrApply({text});"), "sk://hmr.js") {
             eprintln!("[dev] hmrApply: {e}");
         }
+        #[cfg(sk_devtools)]
+        crate::devtools::debugger::files_changed();
     });
 }

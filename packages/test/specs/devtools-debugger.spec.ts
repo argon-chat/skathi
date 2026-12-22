@@ -534,6 +534,7 @@ if (LINUX) {
     const WM_CLOSE = 0x0010;
     const user32 = dlopen("user32.dll", {
       PostMessageW: { args: [FFIType.u64, FFIType.u32, FFIType.u64, FFIType.i64], returns: FFIType.i32 },
+      FindWindowW: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.u64 },
     });
     afterAll(() => user32.close());
 
@@ -577,6 +578,29 @@ if (LINUX) {
           await click(c, ".handle");
           await c.pause();
           user32.symbols.PostMessageW(hwnd, WM_CLOSE, 0n, 0n);
+          await until("the end of the app", async () => own.child.exitCode !== null);
+          expect(own.child.exitCode).toBe(0);
+        } finally {
+          await own.close();
+        }
+      },
+      T,
+    );
+
+    test(
+      "a quit from the tray during a pause ends the app",
+      async () => {
+        const own = await start("dt-debugger-tray");
+        try {
+          await own.eval("__sk_appTray.set({ tooltip: 'Fixture', menu: [] })");
+          const name = Buffer.from(`Skathi.Tray.${own.pid}.1\0`, "utf16le");
+          const tray = await until("the tray", async () => user32.symbols.FindWindowW(name, null));
+          const c = client(own);
+          await c.debug("break", { url: LOGIC, line: await lineOf("add(order.count, 1)") });
+          await click(c, ".handle");
+          await c.pause();
+          const WM_ENDSESSION = 0x0016;
+          user32.symbols.PostMessageW(tray, WM_ENDSESSION, 1n, 0n);
           await until("the end of the app", async () => own.child.exitCode !== null);
           expect(own.child.exitCode).toBe(0);
         } finally {

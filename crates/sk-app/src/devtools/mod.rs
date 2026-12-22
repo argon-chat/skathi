@@ -20,6 +20,10 @@ mod heap;
 mod hold;
 pub(crate) use heap::Taking as HeapSnapshotRequest;
 mod issues;
+#[cfg(sk_debugger)]
+mod lines;
+#[cfg_attr(not(sk_debugger), allow(dead_code))]
+pub(crate) mod maps;
 mod native;
 mod rendering;
 mod shaders;

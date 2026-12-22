@@ -11,8 +11,11 @@ export interface Reply {
 interface Place {
   url: string;
   module?: string;
+  file?: string;
   line: number;
   column: number;
+  outdated?: boolean;
+  unmapped?: string;
 }
 
 interface Value {
@@ -32,6 +35,7 @@ interface Breakpoint {
   condition?: string;
   log?: string;
   places: Place[];
+  note?: string;
   error?: string;
 }
 
@@ -96,6 +100,9 @@ interface Scripts {
 interface Source {
   url: string;
   module?: string;
+  file?: string;
+  outdated?: boolean;
+  unmapped?: string;
   line: number;
   lines: number;
   text: string;
@@ -126,8 +133,20 @@ export async function follow(request: Request, send: (wire: Request) => Promise<
   }
 }
 
-const at = (place: Place | null): string =>
-  place ? `${place.module ?? place.url}:${place.line}:${place.column}` : "native code";
+const OUTDATED = "the file was edited since this version was loaded";
+
+function named({ url, module, file }: Pick<Place, "url" | "module" | "file">): string {
+  // What a module inlines is in a file of its own.
+  if (file && module && !`/${file}`.endsWith(`/${module}`)) return file;
+  return module ?? url;
+}
+
+function at(place: Place | null): string {
+  if (!place) return "native code";
+  const { line, column, outdated, unmapped } = place;
+  const note = unmapped ? `  in the code the app runs: ${unmapped}` : outdated ? `  ${OUTDATED}` : "";
+  return `${named(place)}:${line}:${column}${note}`;
+}
 
 function value(v: Value): string {
   const number = v.object ? `  (${v.object})` : "";
@@ -158,7 +177,7 @@ const variable = (v: Variable): string =>
 function breakpoint(b: Breakpoint): string {
   const asked = `${b.url}:${b.line}${b.column ? `:${b.column}` : ""}`;
   return [
-    `breakpoint ${b.breakpoint}  ${b.places.map(at).join(", ") || `${asked}, waiting for its script to load`}`,
+    `breakpoint ${b.breakpoint}  ${b.places.map(at).join(", ") || `${asked}, ${b.note ?? "waiting for its script to load"}`}`,
     ...(b.condition ? [`  if ${b.condition}`] : []),
     ...(b.log ? [`  logs ${b.log}`] : []),
     ...(b.error ? [`  threw ${b.error}`] : []),
@@ -188,7 +207,7 @@ function stack(s: Stack): string {
   const lines: string[] = [];
   let hidden = 0;
   const flush = () => {
-    if (hidden) lines.push(`       ${hidden} of the runtime`);
+    if (hidden) lines.push(`       ${hidden} of the runtime and packages`);
     hidden = 0;
   };
   for (const f of s.frames) {
@@ -233,7 +252,8 @@ function properties(p: Properties): string {
 function source(s: Source): string {
   const width = String(s.lines).length;
   const lines = s.text.split("\n").map((line, i) => `${String(s.line + i).padStart(width)}  ${line}`);
-  return [`${s.module ?? s.url}, ${s.lines} lines`, ...lines].join("\n");
+  const note = s.unmapped ? `, the code the app runs: ${s.unmapped}` : s.outdated ? `, ${OUTDATED}` : "";
+  return [`${named(s)}, ${s.lines} lines${note}`, ...lines].join("\n");
 }
 
 /** What a `debug` command answered, as text. */
