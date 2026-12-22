@@ -12,14 +12,18 @@ pub(crate) struct Mapped {
     pub(crate) list: Vec<VnFilterFunction>,
     pub(crate) url: Option<Rc<str>>,
     pub(crate) dropped: Vec<&'static str>,
+    /// A value outside a function's range makes the whole declaration invalid.
+    pub(crate) invalid: bool,
 }
 
 /// `backdrop` tells the functions of the two properties apart.
 pub(crate) fn map(filters: &[Filter<'_>], backdrop: bool) -> Mapped {
     let mut out = Mapped::default();
-    let factor = |value: &NumberOrPercentage| {
+    let mut invalid = false;
+    let mut factor = |value: &NumberOrPercentage| {
         let value: f32 = value.into();
-        (value >= 0.0).then_some(value)
+        invalid |= value < 0.0;
+        value.max(0.0)
     };
     for filter in filters {
         let has = |f: fn(&VnFilterFunction) -> bool| out.list.iter().any(f);
@@ -30,15 +34,9 @@ pub(crate) fn map(filters: &[Filter<'_>], backdrop: bool) -> Mapped {
             Filter::Blur(length) => css_length_px(length)
                 .map(|radius| VnFilterFunction::Blur(px(radius.max(0.0))))
                 .ok_or("blur() with a non-absolute length"),
-            Filter::Brightness(value) => factor(value)
-                .map(VnFilterFunction::Brightness)
-                .ok_or("brightness() with a negative factor"),
-            Filter::Grayscale(value) => factor(value)
-                .map(|amount| VnFilterFunction::Grayscale(amount.min(1.0)))
-                .ok_or("grayscale() with a negative amount"),
-            Filter::Saturate(value) if backdrop => factor(value)
-                .map(VnFilterFunction::Saturate)
-                .ok_or("saturate() with a negative factor"),
+            Filter::Brightness(value) => Ok(VnFilterFunction::Brightness(factor(value))),
+            Filter::Grayscale(value) => Ok(VnFilterFunction::Grayscale(factor(value).min(1.0))),
+            Filter::Saturate(value) if backdrop => Ok(VnFilterFunction::Saturate(factor(value))),
             Filter::DropShadow(_) if backdrop => Err("drop-shadow()"),
             Filter::DropShadow(_) if has(|f| matches!(f, VnFilterFunction::DropShadow(_))) => {
                 Err("a second drop-shadow()")
@@ -64,6 +62,7 @@ pub(crate) fn map(filters: &[Filter<'_>], backdrop: bool) -> Mapped {
             Err(what) => out.dropped.push(what),
         }
     }
+    out.invalid = invalid;
     out
 }
 
@@ -246,7 +245,6 @@ mod tests {
                 "blur(4px) sepia(1) grayscale(1)",
                 "blur(4px) grayscale(1)",
             ),
-            ("filter", "brightness(-1) grayscale(1)", "grayscale(1)"),
             ("filter", "saturate(2) brightness(2)", "brightness(2)"),
             (
                 "backdrop-filter",
@@ -264,6 +262,25 @@ mod tests {
             assert_eq!(diagnostics.len(), 1, "{value}: {diagnostics:?}");
             let list = style.vn_filter.or(style.vn_backdrop_filter).expect(value);
             assert_eq!(filter_css(&list, gpui::black()), computed, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_negative_value_drops_its_declaration() {
+        for invalid in ["brightness(-1)", "blur(2px) grayscale(-10%)"] {
+            let css = format!("filter: grayscale(1); filter: {invalid}");
+            let css = format!("{css}; backdrop-filter: blur(4px); backdrop-filter: {invalid}");
+            let mut diagnostics = Vec::new();
+            let style = crate::parse_inline(&css, &mut diagnostics);
+            assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+            assert_eq!(
+                style.vn_filter,
+                Some(vec![VnFilterFunction::Grayscale(1.0)])
+            );
+            assert_eq!(
+                style.vn_backdrop_filter,
+                Some(vec![VnFilterFunction::Blur(px(4.0))])
+            );
         }
     }
 

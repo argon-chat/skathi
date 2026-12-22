@@ -58,7 +58,15 @@ const cells: Record<string, (props: Record<string, unknown>) => VNode> = {
   video: (at) => h("video", { ...at, src: "/src/clip-tiny.mp4", muted: true }),
   "gray-video": (at) =>
     h("video", { ...at, src: "/src/clip-tiny.mp4", muted: true, style: `${at.style};filter:grayscale(1)` }),
+  round: (at) => rounded(at, ""),
+  "round-filtered": (at) => rounded(at, "filter:brightness(0.5)"),
 };
+
+function rounded(at: Record<string, unknown>, style: string) {
+  return h("div", { ...at, style: `${at.style};border-radius:20px;overflow:hidden` }, [
+    h("div", { class: "fill", style: `background:black;${style}` }),
+  ]);
+}
 
 function glass(at: Record<string, unknown>, behind: string, props: Record<string, unknown>, children: VNode[] = []) {
   return h("div", { ...at, class: `cell ${behind}` }, [h("div", { class: "fill", ...props }, children)]);

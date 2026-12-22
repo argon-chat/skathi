@@ -7228,21 +7228,12 @@ impl Window {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let Some(filter) = filter else { return f(self) };
-        let bounds = self.snapped_content_mask().bounds;
-        let left = bounds.origin.x.0;
-        let top = bounds.origin.y.0;
-        let right = left + bounds.size.width.0;
-        let bottom = top + bounds.size.height.0;
-        let geometry = Arc::new(crate::VnClipGeometry {
-            fill_rule: crate::VnFillRule::NonZero,
-            segments: vec![
-                [left, top, right, top],
-                [right, top, right, bottom],
-                [right, bottom, left, bottom],
-                [left, bottom, left, top],
-            ],
-            bounds,
-        });
+        let geometry = if filter.keeps_alpha {
+            self.vn_unclipped_geometry(filter.group_id)
+        } else {
+            let bounds = self.snapped_content_mask().bounds;
+            Arc::new(crate::VnClipGeometry::rect(bounds))
+        };
         let node = Arc::new(crate::VnClipNode {
             geometry,
             color_filter: Some(filter),
@@ -7451,6 +7442,40 @@ impl Window {
         ))
     }
 
+    /// vue-native fork: the mask `node`'s layer is composited under. One that
+    /// clips nothing takes no rounded mask: what it holds is cut by it already,
+    /// and a second time would thin the antialiased edge.
+    fn vn_layer_mask(&self, node: &crate::VnClipNode) -> ContentMask<ScaledPixels> {
+        if node.clips_nothing() {
+            ContentMask::rect(node.geometry.bounds)
+        } else {
+            self.snapped_content_mask()
+        }
+    }
+
+    /// vue-native fork: the geometry of a group that clips nothing: the window.
+    /// Its primitives carry their own masks, and a deferred descendant that
+    /// escapes the element's overflow joins it.
+    fn vn_unclipped_geometry(&mut self, group_id: u64) -> Arc<crate::VnClipGeometry> {
+        let bounds = self.cover_bounds(Bounds {
+            origin: Point::default(),
+            size: self.viewport_size,
+        });
+        // A group without a key is told apart from its siblings by its
+        // geometry (`VnIsolation::identity`), so it takes geometry of its own.
+        if group_id == 0 {
+            return Arc::new(crate::VnClipGeometry::rect(bounds));
+        }
+        match &self.vn_group_geometry {
+            Some(geometry) if geometry.bounds == bounds => geometry.clone(),
+            _ => {
+                let geometry = Arc::new(crate::VnClipGeometry::rect(bounds));
+                self.vn_group_geometry = Some(geometry.clone());
+                geometry
+            }
+        }
+    }
+
     /// vue-native fork: `f` inside an isolated layer for `node`'s shape when
     /// painting, and as it is otherwise.
     fn vn_with_clip_layer<R>(
@@ -7461,7 +7486,7 @@ impl Window {
         if !self.invalidator.is_painting() {
             return f(self);
         }
-        let content_mask = self.snapped_content_mask();
+        let content_mask = self.vn_layer_mask(node);
         self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
             geometry: node.geometry.clone(),
             color_filter: node.color_filter.clone(),
@@ -7506,7 +7531,7 @@ impl Window {
         let chain = crate::VnClipNode::inside_of(&innermost, base);
         self.vn_with_absolute_clip_stack(clip, |window| {
             for node in &chain {
-                let content_mask = window.snapped_content_mask();
+                let content_mask = window.vn_layer_mask(node);
                 window
                     .next_frame
                     .scene
@@ -7613,12 +7638,6 @@ impl Window {
             self.element_opacity *= opacity;
             return VnGroupOpacity::Multiplied(previous);
         }
-        // The group clips nothing: its primitives carry their own masks, and a
-        // deferred descendant that escapes the element's overflow joins it.
-        let content_mask = self.vn_snap_mask(ContentMask::rect(Bounds {
-            origin: Point::default(),
-            size: self.viewport_size,
-        }));
         // Two elements that share a key but not an opacity never share a group.
         let group_id = match element {
             0 => 0,
@@ -7630,21 +7649,8 @@ impl Window {
             group_id,
             value: opacity,
         });
-        // A group without a key is told apart from its siblings by its
-        // geometry (`VnIsolation::identity`), so it takes geometry of its own.
-        let geometry = match &self.vn_group_geometry {
-            Some(geometry) if group_id != 0 && geometry.bounds == content_mask.bounds => {
-                geometry.clone()
-            }
-            _ if group_id == 0 => Arc::new(crate::VnClipGeometry::rect(content_mask.bounds)),
-            _ => {
-                let geometry = Arc::new(crate::VnClipGeometry::rect(content_mask.bounds));
-                self.vn_group_geometry = Some(geometry.clone());
-                geometry
-            }
-        };
         let node = Arc::new(crate::VnClipNode {
-            geometry,
+            geometry: self.vn_unclipped_geometry(group_id),
             color_filter: None,
             capture: None,
             mask: None,
@@ -7657,7 +7663,7 @@ impl Window {
                 geometry: node.geometry.clone(),
                 color_filter: None,
                 text_paint: None,
-                content_mask,
+                content_mask: self.vn_layer_mask(&node),
                 capture: None,
                 opacity: group,
             });

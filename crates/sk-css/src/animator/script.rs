@@ -521,6 +521,7 @@ pub fn script_keyframes(
         }
         steps.push(Keyframe {
             outline: extras.outline,
+            filter_url: extras.filter_url().is_some(),
             offset: frame.offset,
             easing: frame.easing,
             style: Rc::new(style),
@@ -745,6 +746,23 @@ mod tests {
         assert_eq!(
             ring.color,
             super::super::lerp_color(gpui::red(), gpui::blue(), 0.5)
+        );
+    }
+
+    #[test]
+    fn a_referenced_filter_does_not_interpolate_in_keyframes() {
+        let (mut animator, start) = animator();
+        animator.script_set(
+            1,
+            7,
+            frames(&[(0., "filter:url(#m)"), (1., "filter:grayscale(1)")]),
+            timing(1000.),
+        );
+        animator.script_clock(1, playing(0.));
+        let style = animator.overlay(7, &StyleRefinement::default(), at(start, 250));
+        assert_eq!(
+            style.unwrap().vn_filter,
+            Some(vec![gpui::VnFilterFunction::Grayscale(1.)])
         );
     }
 

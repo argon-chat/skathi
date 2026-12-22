@@ -2231,6 +2231,7 @@ impl Engine {
                     outline: step.outline,
                     ..Default::default()
                 };
+                let mut filter_url = step.filter_url;
                 if let Some(list) = &step.dynamic {
                     for (property, raw) in list.iter() {
                         with_keyframe_basis(property, || {
@@ -2246,8 +2247,12 @@ impl Engine {
                         });
                     }
                 }
+                if let Some(url) = &extras.filter_url {
+                    filter_url = url.is_some();
+                }
                 keyframes::Keyframe {
                     outline: extras.outline,
+                    filter_url,
                     offset: step.offset,
                     easing: step.easing,
                     style: Rc::new(style),
@@ -4540,6 +4545,9 @@ impl Engine {
             let dynamic = (!deferred.is_empty()).then(|| Rc::new(deferred));
             let mut outline = converted.normal_extras.outline;
             outline.refine(&converted.important_extras.outline);
+            let filter_url = (converted.important_extras.filter_url.as_ref())
+                .or(converted.normal_extras.filter_url.as_ref())
+                .is_some_and(Option::is_some);
             let custom = converted.normal_custom;
             if !any && easing.is_none() && dynamic.is_none() && custom.is_none() {
                 continue;
@@ -4562,6 +4570,7 @@ impl Engine {
                 };
                 steps.push(keyframes::Keyframe {
                     outline,
+                    filter_url,
                     offset: offset.clamp(0.0, 1.0),
                     easing,
                     style: style.clone(),

@@ -172,8 +172,8 @@ impl MetalRenderer {
         let masked = layer.fill_rule >> 1 != 0;
         if depth + usize::from(masked) >= MAX_DEPTH {
             effects_advisory(&format!(
-                "`clip-path` shapes and masks nested more than {MAX_DEPTH} deep are not applied \
-                 below that depth — the content inside paints unclipped"
+                "`clip-path` shapes, masks and `filter` nested more than {MAX_DEPTH} deep are not \
+                 applied below that depth: the content inside paints without them"
             ));
             return inline(self, writer, surface_textures);
         }

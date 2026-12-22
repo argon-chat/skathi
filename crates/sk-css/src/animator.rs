@@ -397,6 +397,7 @@ fn keyframe_slot(step: &crate::Keyframe, p: &TransitionProperty, base: &StyleRef
         }
         TransitionProperty::BoxShadow => slot_box_shadow(r),
         TransitionProperty::TextShadow => slot_text_shadow(r, current()),
+        TransitionProperty::Filter if step.filter_url => Slot::Opaque(Opaque::ReferencedFilter),
         TransitionProperty::Filter => slot_filters(&r.vn_filter, current()),
         _ => slot_of(r, p),
     }

@@ -363,6 +363,13 @@ impl std::fmt::Debug for VnClipMask {
 }
 
 impl VnClipNode {
+    /// Whether the node's layer only recolours or fades what paints into it, so
+    /// that its geometry is its whole reach and nothing is clipped at it.
+    pub(crate) fn clips_nothing(&self) -> bool {
+        self.opacity.is_some()
+            || (self.color_filter.as_ref()).is_some_and(|filter| filter.keeps_alpha)
+    }
+
     /// Whether the window device pixel `p` is inside this clip and every
     /// one around it.
     pub fn contains(&self, p: [f32; 2]) -> bool {

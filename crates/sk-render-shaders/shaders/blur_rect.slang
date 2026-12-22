@@ -93,28 +93,18 @@ BackdropFilterVarying backdrop_filter_vertex(VertexIndices indices) {
     return output;
 }
 
-// The first downsample, over texels that went through the functions written before `blur()`.
-// Its five bilinear taps read four by four texels, each filtered on its own: one that clips
-// must do so before texels mix.
+// `blur_downsample_fragment`, with each tap going through the functions written before `blur()`.
+// A tap is the mean of two by two texels, the only mixing ahead of a function that clips.
 float4 filter_downsample(BackdropFilterVarying input, bool extended) {
     BackdropBlurRect rect = load_backdrop_blur_rect(input.blur_rect_id);
     uint width, height;
     processed.GetDimensions(width, height);
-    int2 last = int2(int(width), int(height)) - 1;
-    float2 position = input.uv * float2(float(width), float(height)) - 0.5;
-    float2 base = floor(position);
-    float2 f = position - base;
+    float2 texel = 1.0 / float2(width, height);
     float4 color = 0.0;
-    for (int y = -1; y <= 2; ++y) {
-        for (int x = -1; x <= 2; ++x) {
-            float2 at = float2(float(x), float(y));
-            float2 center = saturate(1.0 - abs(at - f));
-            float2 corners = saturate(1.0 - abs(at - 1.0 - f)) + saturate(1.0 - abs(at + 1.0 - f));
-            float weight = 0.5 * center.x * center.y + 0.125 * corners.x * corners.y;
-            if (weight <= 0.0) continue;
-            int2 texel = clamp(int2(base) + int2(x, y), int2(0, 0), last);
-            color += weight * filter_backdrop(processed.Load(int3(texel, 0)), rect, 0u, rect.filter_before, extended);
-        }
+    for (uint tap = 0u; tap < 5u; ++tap) {
+        float2 offset = tap == 4u ? 0.0 : float2(tap & 1u, tap >> 1u) * 2.0 - 1.0;
+        float4 sampled = sample_backdrop(processed, input.uv + offset * texel);
+        color += (tap == 4u ? 0.5 : 0.125) * filter_backdrop(sampled, rect, 0u, rect.filter_before, extended);
     }
     return clamp_premultiplied(color, extended);
 }

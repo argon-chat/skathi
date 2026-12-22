@@ -1258,8 +1258,8 @@ impl Renderer {
         let exceeded = depth > MAX_LAYER_DEPTH;
         if exceeded && !self.layer_limit_exceeded {
             let message = format!(
-                "`clip-path` shapes, masks, group `opacity` and layer effects nested more than \
-                 {MAX_LAYER_DEPTH} deep (a mask counts twice) are not applied below that depth: \
+                "`clip-path` shapes, masks, group `opacity`, `filter` and layer effects nested more \
+                 than {MAX_LAYER_DEPTH} deep (a mask counts twice) are not applied below that depth: \
                  the content inside paints without them. Nest fewer of them."
             );
             log::warn!("{message}");

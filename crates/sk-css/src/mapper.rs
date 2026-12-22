@@ -9281,6 +9281,9 @@ fn apply_backdrop_filter(
         return;
     };
     let mapped = crate::filter::map(filters, true);
+    if mapped.invalid {
+        return negative_filter("backdrop-filter", diagnostics);
+    }
     if !mapped.list.is_empty() {
         r.vn_backdrop_filter = Some(mapped.list);
     }
@@ -9296,6 +9299,13 @@ fn apply_backdrop_filter(
     }
 }
 
+fn negative_filter(property: &str, diagnostics: &mut Vec<String>) {
+    once(
+        diagnostics,
+        format!("`{property}`: a function takes no negative value; the declaration was dropped"),
+    );
+}
+
 fn apply_filter(
     list: &lightningcss::properties::effects::FilterList,
     r: &mut StyleRefinement,
@@ -9308,6 +9318,9 @@ fn apply_filter(
         FilterList::None => Default::default(),
         FilterList::Filters(filters) => crate::filter::map(filters, false),
     };
+    if mapped.invalid {
+        return negative_filter("filter", diagnostics);
+    }
     r.vn_filter = Some(mapped.list);
     x.filter_url = Some(mapped.url);
     if !mapped.dropped.is_empty() {
