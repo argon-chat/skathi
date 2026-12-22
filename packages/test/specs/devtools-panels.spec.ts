@@ -165,8 +165,8 @@ test("Memory takes heap snapshots, compares them and shows what keeps an object 
 
   await target.eval(
     `heapProbe.rows.splice(0,5);heapProbe.rows.push(...Array.from({length:12},(_,i)=>new ProbeRow(i)));
-     const figure=document.createElement("figure");figure.appendChild(document.createElement("figcaption"));
-     heapProbe.nodes=new Map([["figure",figure]]);
+     {const figure=document.createElement("figure");figure.appendChild(document.createElement("figcaption"));
+     heapProbe.nodes=new Map([["figure",figure]])}
      document.body.appendChild(document.createElement("output")).id="heap-attached";0`,
   );
   const second = await take(2);
