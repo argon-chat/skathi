@@ -159,8 +159,8 @@ fn resolve(t: &Tree, node: u32, timeline: &AnimationTimeline) -> Option<Source> 
 
 fn source_of(t: &Tree, timeline: &ScriptTimeline) -> Option<Source> {
     match *timeline {
-        ScriptTimeline::Scroll { source, axis } => t.node(source).map(|_| Source {
-            scroller: source,
+        ScriptTimeline::Scroll { source, axis } => t.held_node(source).map(|scroller| Source {
+            scroller,
             horizontal: axis.horizontal(),
             subject: None,
         }),
@@ -168,7 +168,7 @@ fn source_of(t: &Tree, timeline: &ScriptTimeline) -> Option<Source> {
             subject,
             axis,
             inset,
-        } => view_of(t, subject, axis, inset),
+        } => view_of(t, t.held_node(subject)?, axis, inset),
     }
 }
 
@@ -648,6 +648,36 @@ mod tests {
         with_tree(|t| t.remove(a));
         crate::flush_changes();
         assert!(tree::read_tree(|t| t.timeline_nodes.is_empty()));
+    }
+
+    #[test]
+    fn a_scripts_timeline_does_not_pass_to_a_later_node_with_the_same_id() {
+        let [_, b, c, _] = page(["", "scroll", "", ""], ".scroll { overflow: auto }");
+        let axis = TimelineAxis::Block;
+        let [source, subject] = with_tree(|t| [b, c].map(|id| t.hold_node(id)));
+        let scroll = ScriptTimeline::Scroll { source, axis };
+        let view = ScriptTimeline::View {
+            subject,
+            axis,
+            inset: sk_css::timeline::NO_INSET,
+        };
+        assert_eq!([scroller_of(&scroll), scroller_of(&view)], [Some(b); 2]);
+
+        let root = with_tree(|t| {
+            t.remove(b);
+            t.root
+        });
+        crate::flush_changes();
+        let mut again = with_tree(|t| {
+            let div = t.intern("div");
+            [(); 2].map(|()| t.create_element(div))
+        });
+        with_tree(|t| again.iter().for_each(|&id| t.insert(id, root, 0)));
+        crate::flush_changes();
+        again.sort();
+        assert_eq!(again, [b.min(c), b.max(c)], "the ids are used again");
+        with_tree(|t| again.map(|id| t.hold_node(id)));
+        assert_eq!([scroller_of(&scroll), scroller_of(&view)], [None; 2]);
     }
 
     #[test]

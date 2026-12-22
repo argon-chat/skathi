@@ -1,8 +1,10 @@
-import { createApp, h } from "@skathi-native/runtime";
+import { createApp, h, ref } from "@skathi-native/runtime";
 import "./timeline.css";
 
 const log: string[] = [];
-Object.assign(globalThis, { animationLog: log });
+/** Above 0, a scroller of that key. */
+const scroller = ref(0);
+Object.assign(globalThis, { animationLog: log, scroller });
 const note = (e: AnimationEvent) => log.push(`${e.type.replace("animation", "")} ${e.animationName}`);
 
 const cards = Array.from({ length: 10 }, (_, i) => h("div", { class: "card", id: `card${i}` }));
@@ -22,6 +24,7 @@ createApp({
         h("div", { id: "section" }, [h("div", { id: "stuck" })]),
         h("div", { class: "space" }),
       ]),
+      scroller.value > 0 ? h("div", { id: "passing", key: scroller.value }, [h("div")]) : null,
       h("div", { id: "strip" }, [h("div", { id: "red" }), h("div", { id: "lime" })]),
       h("div", { id: "dot" }),
       h("div", { id: "pushed" }, [h("div", { id: "growing" }), h("div", { id: "follower" })]),

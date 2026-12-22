@@ -51,15 +51,23 @@ pub enum Scroller {
     Own,
 }
 
-/// The boxes a `ScrollTimeline` or a `ViewTimeline` object was made from, by node id.
+/// A node a script's timeline holds on to. A freed node's id goes to a later one, which has another
+/// `mark`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldNode {
+    pub id: u32,
+    pub mark: u64,
+}
+
+/// The boxes a `ScrollTimeline` or a `ViewTimeline` object was made from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScriptTimeline {
     Scroll {
-        source: u32,
+        source: HeldNode,
         axis: TimelineAxis,
     },
     View {
-        subject: u32,
+        subject: HeldNode,
         axis: TimelineAxis,
         inset: ViewInset,
     },

@@ -465,6 +465,9 @@ pub struct Tree {
     viewport_styles: std::collections::BTreeSet<u32>,
     /// Boxes that name or scope a scroll or view timeline.
     pub(crate) timeline_nodes: std::collections::BTreeSet<u32>,
+    /// The nodes the timelines of scripts hold on to, with their marks, until they are freed.
+    held_nodes: HashMap<u32, u64>,
+    held_marks: u64,
     scheme_readers: std::collections::BTreeSet<u32>,
     #[cfg(test)]
     pub(crate) cascade_count: Cell<usize>,
@@ -757,6 +760,20 @@ impl Tree {
 
     pub fn node(&self, id: u32) -> Option<&Node> {
         self.nodes.get(id as usize).and_then(Option::as_ref)
+    }
+
+    pub(crate) fn hold_node(&mut self, id: u32) -> sk_css::timeline::HeldNode {
+        let mark = *self.held_nodes.entry(id).or_insert_with(|| {
+            self.held_marks += 1;
+            self.held_marks
+        });
+        sk_css::timeline::HeldNode { id, mark }
+    }
+
+    /// The id of `node` until it is freed.
+    pub(crate) fn held_node(&self, node: sk_css::timeline::HeldNode) -> Option<u32> {
+        let held = self.held_nodes.get(&node.id) == Some(&node.mark);
+        (held && self.node(node.id).is_some()).then_some(node.id)
     }
 
     /// Whether `id` is in the document: its parent chain reaches the root.
@@ -1190,6 +1207,7 @@ impl Tree {
         self.viewport_inline.remove(&id);
         self.viewport_styles.remove(&id);
         self.timeline_nodes.remove(&id);
+        self.held_nodes.remove(&id);
         self.scheme_readers.remove(&id);
         self.custom_marks.remove(&id);
         self.anchor_labels.remove(&id);

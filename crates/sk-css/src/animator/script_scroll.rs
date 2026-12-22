@@ -208,13 +208,13 @@ impl Animator {
 mod tests {
     use super::*;
     use crate::keyframes::FillMode;
-    use crate::timeline::{parse_range_edge, TimelineAxis, TimelineGeometry};
+    use crate::timeline::{parse_range_edge, HeldNode, TimelineAxis, TimelineGeometry};
     use crate::{script_keyframes, ScriptFrame};
     use gpui::StyleRefinement;
     use std::time::Instant;
 
     const SCROLL: ScriptTimeline = ScriptTimeline::Scroll {
-        source: 9,
+        source: HeldNode { id: 9, mark: 1 },
         axis: TimelineAxis::Block,
     };
 

@@ -240,7 +240,10 @@ host_fn!(fn scroll_construct(g, args) {
                 None => return throw_type_error(g, "Failed to construct 'ScrollTimeline': source is not an Element"),
             },
         };
-        let of = node.map(|source| ScriptTimeline::Scroll { source, axis });
+        let of = node.map(|id| ScriptTimeline::Scroll {
+            source: tree::with_tree(|t| t.hold_node(id)),
+            axis,
+        });
         create(g, args.this().0, c.scroll_proto, Timeline { axis, of }, (c.source, source))
     }
 });
@@ -296,7 +299,11 @@ host_fn!(fn view_construct(g, args) {
         let Some(node) = node_id(g, subject) else {
             return throw_type_error(g, "Failed to construct 'ViewTimeline': subject is not an Element");
         };
-        let of = Some(ScriptTimeline::View { subject: node, axis, inset });
+        let of = Some(ScriptTimeline::View {
+            subject: tree::with_tree(|t| t.hold_node(node)),
+            axis,
+            inset,
+        });
         create(g, args.this().0, c.view_proto, Timeline { axis, of }, (c.subject, subject))
     }
 });

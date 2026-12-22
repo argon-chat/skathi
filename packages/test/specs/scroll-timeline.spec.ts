@@ -358,6 +358,30 @@ test(
 
 describe("boxes that come and go", () => {
   test(
+    "the timeline of a removed box does not follow the next one",
+    async () => {
+      const got: Record<string, unknown> = await run(`const out = {}, probe = document.createElement("div");
+        probe.id = "probe"; $("#root").append(probe);
+        const to = (top) => after(() => { $("#passing").scrollTop = top }, () => shift("#probe"));
+        scroller.value = 1; await frame(); await frame();
+        const first = $("#passing"), id = first.__skId;
+        const slide = { transform: ["translateX(0)", "translateX(200px)"] };
+        const a = probe.animate(slide, { timeline: new ScrollTimeline({ source: first }), fill: "both" });
+        const b = probe.animate({ opacity: [0, 1] }, { timeline: new ViewTimeline({ subject: first.firstChild }), fill: "both" });
+        await a.ready;
+        out.before = await to(100);
+        scroller.value = 0; await frame(); await frame();
+        scroller.value = 2; await frame(); await frame();
+        out.reused = $("#passing").__skId === id;
+        out.after = [await to(150), opacity("#probe"), a.currentTime, b.currentTime, a.timeline.currentTime];
+        scroller.value = 0; probe.remove();
+        return out;`);
+      expect(got).toEqual({ before: 100, reused: true, after: [0, 1, null, null, null] });
+    },
+    T,
+  );
+
+  test(
     "hidden, shown, moved to another scroller and removed",
     async () => {
       const got: Record<string, number> = await run(`const out = {};
@@ -425,16 +449,20 @@ describe("boxes that come and go", () => {
       `@keyframes fold { ${GROW} } #folder > div { height: 600px; animation: fold linear both; \
       animation-timeline: scroll() }`,
     ],
+    ["a ScrollTimeline", 1, "#folder > div { height: 600px }"],
   ])(
     "an animation on %s that leaves nothing to scroll comes to rest",
-    async (_, count, css) => {
+    async (timeline, count, css) => {
+      const script = timeline === "a ScrollTimeline";
       await run(`const sheet = document.createElement("style"), port = document.createElement("div");
         globalThis.folding = sheet; port.id = "folder";
         port.style.cssText = "left: 820px; top: 20px; width: 60px; height: 300px; overflow-y: scroll";
         sheet.textContent = ${JSON.stringify(css)};
         document.head.append(sheet);
         for (let i = 0; i < ${count}; i++) port.append(document.createElement("div"));
-        $("#root").append(port); await frame();`);
+        $("#root").append(port);
+        if (${script}) port.firstChild.animate({ height: ["50px", "600px"] }, { timeline: new ScrollTimeline({ source: port }) });
+        await frame();`);
       try {
         expect(await rests()).toBe(true);
       } finally {
