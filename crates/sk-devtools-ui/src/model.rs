@@ -106,7 +106,7 @@ impl Inspector {
             .filter_map(|i| self.style_scroll.bounds_for_item(i))
             .map(|bounds| f32::from(bounds.size.height))
             .collect();
-        json!({
+        let mut state = json!({
             "tools":self.tools.state(), "source":self.source, "objects":self.objects,
             "network":self.network_rows().iter().map(|r|r.seq).collect::<Vec<_>>(),
             "samples":self.model.perf.len(),
@@ -133,7 +133,9 @@ impl Inspector {
             },
             "input": self.shared.core.borrow().doc().text(), "field": self.field.read(cx).text(),
             "editorFocused": self.editor.focus_handle(cx).is_focused(w)
-        })
+        });
+        state["confirm"] = self.confirm_state();
+        state
     }
     pub fn switch(&mut self, id: u64) {
         if self.window != Some(id) {
@@ -160,6 +162,14 @@ impl Inspector {
             }
         }
         self.menu = None;
+    }
+    fn confirm_state(&self) -> Value {
+        match &self.tools.confirm {
+            Some(c) if self.menu == Some(Menu::Confirm) => {
+                json!({"title": c.title, "request": c.req, "may": self.may(c)})
+            }
+            _ => Value::Null,
+        }
     }
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)

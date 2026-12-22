@@ -214,3 +214,53 @@ fn important_layer_reversal_and_inline_styles() {
         HashSet::from([(u32::MAX, 1), (u32::MAX, 0)])
     );
 }
+
+#[test]
+fn what_destroys_data_is_confirmed_first() {
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(19),
+        None,
+        gpui_platform_windows::test_text_system().unwrap(),
+    );
+    cx.update(sk_elements::init);
+    let handle = cx.add_window(|w, cx| {
+        let (client, _) = Client::connect(std::env::temp_dir().join("sk-missing-test-slot"));
+        Inspector::new(client, None, PathBuf::new(), Hooks::default(), w, cx)
+    });
+    handle
+        .update(&mut cx, |v, w, cx| {
+            let part = |name: &str, kind: &str, preview: &str| {
+                json!({"name":name,"value":{"type":kind,"preview":preview,"truncated":false,"children":[]}})
+            };
+            let key = json!({"type":"Array","preview":"Array(3)","truncated":false,"children":[
+                part("0", "String", "a"), part("1", "Date", "Date(5)"), part("2", "Binary", "00ff")]});
+            let menu = v.record_menu("db", "store", &json!({"primaryKey":key,"value":{"type":"Map","preview":"Map(1)"}}));
+            let [(_, delete)] = &menu[..] else {
+                panic!("{menu:?}")
+            };
+            v.act(delete.clone(), w, cx);
+            let confirm = v.state(w, cx)["confirm"].take();
+            assert_eq!(confirm["request"]["op"], "remove");
+            assert_eq!(
+                serde_json::from_str::<Value>(confirm["request"]["key"].as_str().unwrap()).unwrap(),
+                json!(["a", {"date":5.0}, {"binary":"00ff"}])
+            );
+            v.act(Action::Escape, w, cx);
+            assert!(v.state(w, cx)["confirm"].is_null());
+
+            // An app without the command: the dialog opens, and there is nothing to accept.
+            v.act(Action::ClearSiteData, w, cx);
+            v.act(Action::Accept, w, cx);
+            assert_eq!(v.menu, Some(Menu::Confirm));
+            v.features = vec!["clear-data".into()];
+            for (choice, ..) in SITE_DATA {
+                assert_eq!(v.state(w, cx)["confirm"]["may"], true);
+                v.act(Action::ClearChoice(choice), w, cx);
+            }
+            assert_eq!(v.state(w, cx)["confirm"]["may"], false);
+            v.act(Action::ClearChoice("caches"), w, cx);
+            v.act(Action::Accept, w, cx);
+            assert_eq!(v.menu, None);
+        })
+        .unwrap();
+}

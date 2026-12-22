@@ -33,6 +33,7 @@ pub const FEATURES: &[&str] = &[
     "force-state",
     "emulate",
     "rendering",
+    "clear-data",
 ];
 
 #[derive(Debug, Serialize, Deserialize)]

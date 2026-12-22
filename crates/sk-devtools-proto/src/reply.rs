@@ -710,6 +710,23 @@ pub enum PermissionReply {
     Reset(Reset),
 }
 
+/// What `clear-data` did, by the names of its arguments.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ClearData {
+    pub cleared: Vec<String>,
+    /// The databases deleted.
+    pub databases: Vec<String>,
+    pub failed: Vec<ClearFailure>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClearFailure {
+    pub what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    pub error: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DomEdit {

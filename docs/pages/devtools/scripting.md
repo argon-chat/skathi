@@ -65,7 +65,7 @@ bunx sk ctl net                            # the requests, as in the Network tab
 | Drag and drop           | `drag-files`, `drag-document`                                                               |
 | JavaScript              | `eval`, `complete`, `logs`, `isolates`                                                      |
 | Network                 | `net`, `net_detail`, `net_cache`                                                            |
-| Storage                 | `storage`, `indexeddb`                                                                      |
+| Storage                 | `storage`, `indexeddb`, `idb-edit`, `clear-data`                                            |
 | Performance and memory  | `perf`, `trace`, `mem`, `allocations`                                                       |
 | Windows                 | `windows`, `screenshot`, `raise`                                                            |
 | Rendering and emulation | `effects`, `emulate`, `media`, `rendering`                                                  |

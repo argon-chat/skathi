@@ -295,6 +295,23 @@ export const COMMANDS: CommandSpec[] = [
       value: { type: "string", description: "the value, for op=set. Use \\ud800 for a lone surrogate and \\\\ud800 for literal text" },
     },
   },
+  { cmd: "idb-edit", ...cli["idb-edit"],
+    args: {
+      op: { type: "string", description: "\"set\" or \"remove\" a record, \"clear\" an object store or \"delete\" a database", required: true },
+      database: { type: "string", description: "database name", required: true },
+      store: { type: "string", description: "object store name; not for op=delete" },
+      key: { type: "string", description: "the record's primary key as JSON; {\"date\": ms} and {\"binary\": \"hex\"} for the kinds JSON lacks" },
+      value: { type: "string", description: "for op=set: the new value as JSON" },
+    },
+  },
+  { cmd: "clear-data", ...cli["clear-data"],
+    args: {
+      storage: { type: "boolean", description: "localStorage and sessionStorage" },
+      indexeddb: { type: "boolean", description: "every IndexedDB database" },
+      caches: { type: "boolean", description: "the HTTP cache" },
+      permissions: { type: "boolean", description: "the answers given to the app's permission prompts" },
+    },
+  },
   { cmd: "indexeddb", ...cli["indexeddb"],
     args: {
       op: { type: "string", description: "\"list\" (default), \"schema\" or \"records\"" },

@@ -440,12 +440,18 @@ commands! {
         key: String => "key", "the entry to set or remove, using the spelling from list", false;
         value: String => "value", "the value, for op=set. Use \\ud800 for a lone surrogate and \\\\ud800 for literal text", false;
     }
-    IndexedEdit("idb-edit", Pump, false) -> bool {
-        op: String => "op";
-        database: String => "database";
-        store: String => "store";
-        key: String => "key";
-        value: String => "value";
+    IndexedEdit("idb-edit", Pump, true) -> bool {
+        op: String => "op", "\"set\" or \"remove\" a record, \"clear\" an object store or \"delete\" a database", true;
+        database: String => "database", "database name", true;
+        store: String => "store", "object store name; not for op=delete", false;
+        key: String => "key", "the record's primary key as JSON; {\"date\": ms} and {\"binary\": \"hex\"} for the kinds JSON lacks", false;
+        value: String => "value", "for op=set: the new value as JSON", false;
+    }
+    ClearData("clear-data", Pump, true) -> reply::ClearData {
+        storage: bool => "storage", "localStorage and sessionStorage", false;
+        indexeddb: bool => "indexeddb", "every IndexedDB database", false;
+        caches: bool => "caches", "the HTTP cache", false;
+        permissions: bool => "permissions", "the answers given to the app's permission prompts", false;
     }
     IndexedDb("indexeddb", Listener, true) -> indexeddb::Reply {
         op: String => "op", "\"list\" (default), \"schema\" or \"records\"", false;

@@ -101,6 +101,7 @@ export interface InspectorState {
     cpu: number;
     media: Record<string, string>;
   } | null;
+  confirm: { title: string; request: Record<string, unknown>; may: boolean } | null;
   rendering:
     (Record<"paint" | "shifts" | "layers" | "hits" | "meter", boolean> & { fps?: number; frameMs?: number }) | null;
 }

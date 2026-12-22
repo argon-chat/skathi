@@ -50,6 +50,29 @@ impl Slider {
         req
     }
 }
+/// A request that destroys an app's data, with what to say before it is sent.
+#[derive(Clone, Debug)]
+pub struct Confirm {
+    pub title: String,
+    pub body: String,
+    pub button: &'static str,
+    pub req: Value,
+}
+/// The `clear-data` arguments with their names and what they hold.
+pub const SITE_DATA: [(&str, &str, &str); 4] = [
+    ("storage", "Local and session storage", ""),
+    ("indexeddb", "IndexedDB", "Every database"),
+    (
+        "caches",
+        "Caches",
+        "The HTTP cache. Skathi apps have no Cache Storage.",
+    ),
+    (
+        "permissions",
+        "Permissions",
+        "Answers given to the app's prompts",
+    ),
+];
 pub struct Tools {
     pub net: Network,
     pub detail: Option<u64>,
@@ -61,6 +84,7 @@ pub struct Tools {
     pub section: usize,
     pub data: BTreeMap<String, Value>,
     pub prompt: Option<(&'static str, Value)>,
+    pub confirm: Option<Confirm>,
     pub frame: Option<u64>,
     pub waiting: bool,
     pub lease: Option<std::time::Instant>,
@@ -81,6 +105,7 @@ impl Default for Tools {
             section: 0,
             data: BTreeMap::new(),
             prompt: None,
+            confirm: None,
             frame: None,
             waiting: false,
             lease: None,
@@ -349,9 +374,28 @@ impl Inspector {
                     .request(json!({"cmd":"effects","op":"node","node":req["node"]}));
             }
             ("idb-edit", _) => {
-                self.client.request(json!({
-                    "cmd":"indexeddb", "op":"records", "database":req["database"], "store":req["store"]
-                }));
+                let (db, store) = (&req["database"], &req["store"]);
+                let tools = &mut self.tools;
+                if op == "delete" {
+                    if *db == tools.database {
+                        tools.database.clear();
+                        tools.store.clear();
+                        tools.data.remove("records");
+                        tools.data.remove("schema");
+                    }
+                    self.client.request(json!({"cmd":"indexeddb","op":"list"}));
+                } else {
+                    self.client
+                        .request(json!({"cmd":"indexeddb","op":"schema","database":db}));
+                    self.client.request(
+                        json!({"cmd":"indexeddb","op":"records","database":db,"store":store}),
+                    );
+                }
+                return true;
+            }
+            ("clear-data", _) => {
+                self.cleared(&data);
+                return true;
             }
             ("indexeddb", "schema" | "records") => key = op,
             ("trace", "frames" | "frame" | "spans") => {
@@ -449,6 +493,38 @@ impl Inspector {
         }
         true
     }
+    /// Reads again what a `clear-data` changed, and says what it could not clear.
+    fn cleared(&mut self, data: &Value) {
+        for area in ["local", "session"] {
+            self.client
+                .request(json!({"cmd":"storage","op":"list","area":area}));
+        }
+        for key in ["records", "schema"] {
+            self.tools.data.remove(key);
+        }
+        self.tools.database.clear();
+        self.tools.store.clear();
+        for cmd in ["indexeddb", "permissions"] {
+            self.client.request(json!({"cmd":cmd,"op":"list"}));
+        }
+        let failed: Vec<_> = array(&data["failed"])
+            .iter()
+            .map(|f| {
+                let what = SITE_DATA
+                    .iter()
+                    .find(|(key, ..)| f["what"] == *key)
+                    .map_or_else(|| text(&f["what"]), |(_, name, _)| (*name).to_owned());
+                let name = match f["database"].as_str() {
+                    Some(db) => format!("{what} “{db}”"),
+                    None => what,
+                };
+                format!("{name}: {}", sentence(&text(&f["error"])))
+            })
+            .collect();
+        if !failed.is_empty() {
+            self.errors[5] = Some(failed.join(" "))
+        }
+    }
     pub fn heading(&self, label: impl Into<SharedString>) -> Div {
         let t = self.theme;
         row()
@@ -509,7 +585,8 @@ pub fn owner(req: &Value) -> Option<usize> {
         "trace" => 3,
         "mem" | "allocations" => 4,
         "storage" | "indexeddb" | "screenshot" | "permissions" | "power" | "dialog"
-        | "isolates" | "media" | "effects" | "shaders" | "idb-edit" | "emulate" | "rendering" => 5,
+        | "isolates" | "media" | "effects" | "shaders" | "idb-edit" | "emulate" | "rendering"
+        | "clear-data" => 5,
         "dom-edit" | "force-state" => 0,
         "components" => crate::components::COMPONENTS,
         "issues" => crate::issues::ISSUES,

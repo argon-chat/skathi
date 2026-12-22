@@ -691,6 +691,45 @@ export const cli = {
       });
     },
   },
+  "idb-edit": {
+    description:
+      "Edits IndexedDB through its own transactions: `set` replaces a record's value, `remove` deletes " +
+      "a record, `clear` empties an object store and `delete` deletes a database. A database the app " +
+      "keeps open is deleted once the app closes it, and the reply says so. Keys and values are JSON; " +
+      '`{"date": ms}` and `{"binary": "hex"}` are Date and binary keys.',
+    usage: [
+      "  idb-edit set <database> <store> --key '1' --value '{\"done\":true}'",
+      "  idb-edit remove <database> <store> --key '[\"a\",2]'",
+      "  idb-edit clear <database> <store>   delete every record",
+      "  idb-edit delete <database>",
+    ],
+    cli: (rest, flags) => {
+      const [op, database, store] = rest;
+      if (!op || !["set", "remove", "clear", "delete"].includes(op))
+        die("idb-edit op must be set, remove, clear or delete");
+      if (database === undefined) die(`idb-edit ${op} needs a database name`);
+      if (op !== "delete" && store === undefined) die(`idb-edit ${op} needs an object store name`);
+      const key = stringFlag(flags.key),
+        value = stringFlag(flags.value);
+      if ((op === "set" || op === "remove") && key === undefined) die(`idb-edit ${op} needs --key`);
+      if (op === "set" && value === undefined) die("idb-edit set needs --value");
+      return compact({ op, database, store, key, value });
+    },
+  },
+  "clear-data": {
+    description:
+      "Deletes what the app stored, for good: `storage` (localStorage and sessionStorage), `indexeddb` " +
+      "(every database), `caches` (the HTTP cache) and `permissions` (the answers given to its prompts). " +
+      "The reply lists what was cleared and what could not be, with the reason.",
+    usage: ["  clear-data storage indexeddb caches permissions   any of the four"],
+    cli: (rest) => {
+      const known = ["storage", "indexeddb", "caches", "permissions"];
+      const unknown = rest.find((name) => !known.includes(name));
+      if (unknown !== undefined || rest.length === 0)
+        die("clear-data takes one or more of: storage, indexeddb, caches, permissions");
+      return Object.fromEntries(rest.map((name) => [name, true]));
+    },
+  },
   allocations: {
     description:
       "Bounded Rust allocator event capture: start/stop/status/snapshot, explicit scoped sites and " +
