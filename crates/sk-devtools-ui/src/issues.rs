@@ -8,7 +8,6 @@ pub struct IssuesView {
     pub list: Option<Issues>,
     pub by_file: bool,
     pub open: HashSet<String>,
-    pub scroll: ScrollHandle,
     pub waiting: bool,
     pub stale: bool,
 }
@@ -130,7 +129,7 @@ impl Inspector {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(issue.title.clone()),
+                    .child(self.selectable(issue.title.clone()).on_button()),
             )
             .when_some(issue.property.clone(), |r, p| {
                 r.child(
@@ -139,7 +138,7 @@ impl Inspector {
                         .font_family(t.mono)
                         .text_size(px(11.))
                         .text_color(t.property)
-                        .child(p),
+                        .child(self.selectable(p).on_button()),
                 )
             })
             .when(!issue.nodes.is_empty(), |r| {
@@ -158,7 +157,7 @@ impl Inspector {
                         .flex_none()
                         .text_size(px(11.))
                         .text_color(t.subtle)
-                        .child(p),
+                        .child(self.selectable(p).on_button()),
                 )
             });
         let mut block = column()
@@ -171,9 +170,13 @@ impl Inspector {
                 .pr_3()
                 .pb_2()
                 .gap_2()
-                .child(div().text_color(t.text).child(issue.message.clone()))
+                .child(
+                    div()
+                        .text_color(t.text)
+                        .child(self.selectable(issue.message.clone())),
+                )
                 .when_some(issue.help.clone(), |c, h| {
-                    c.child(div().text_color(t.muted).child(h))
+                    c.child(div().text_color(t.muted).child(self.selectable(h)))
                 });
             if let Some(file) = &issue.file {
                 body = body.child(
@@ -182,11 +185,11 @@ impl Inspector {
                         .text_color(t.muted)
                         .child(icon(Icon::File).size(px(14.)))
                         .child(div().font_family(t.mono).text_size(px(11.)).child(
-                            match (issue.line, issue.column) {
+                            self.selectable(match (issue.line, issue.column) {
                                 (Some(l), Some(c)) => format!("{file}:{l}:{c}"),
                                 (Some(l), None) => format!("{file}:{l}"),
                                 _ => file.clone(),
-                            },
+                            }),
                         )),
                 );
             }
@@ -314,9 +317,12 @@ impl Inspector {
             }
         }
         fill().child(bar).child(self.scroll(
-            "issues",
-            &self.issues.scroll,
-            content.id("issue-list"),
+            if self.issues.by_file {
+                "issues-by-file"
+            } else {
+                "issues"
+            },
+            content,
         ))
     }
 }

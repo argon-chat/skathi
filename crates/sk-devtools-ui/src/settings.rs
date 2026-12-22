@@ -254,9 +254,9 @@ impl Inspector {
                         .font_weight(FontWeight::MEDIUM)
                         .child("Rendering overlays"),
                 )
-                .child(
+                .child(self.selectable(
                     "Unavailable: this app runs a Skathi without paint flashing, borders and the frame meter.",
-                )];
+                ))];
         }
         let state = self.tools.get("rendering");
         OVERLAYS
@@ -420,7 +420,7 @@ impl Inspector {
                         .bg(t.error.opacity(0.08))
                         .text_color(t.error)
                         .child(icon(Icon::Error).size(px(14.)))
-                        .child(e),
+                        .child(self.selectable(e)),
                 )
             })
             .children(self.media_rows(cx))
@@ -454,15 +454,6 @@ impl Inspector {
                         Some("Esc"),
                     )),
             )
-            .child(
-                div()
-                    .id("settings")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.settings_scroll)
-                    .px_4()
-                    .child(content),
-            )
+            .child(self.scroll("settings", div().px_4().child(content)))
     }
 }

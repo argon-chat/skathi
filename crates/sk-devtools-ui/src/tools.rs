@@ -90,6 +90,8 @@ pub struct Tools {
     pub lease: Option<std::time::Instant>,
     pub database: String,
     pub store: String,
+    /// The cursor the page of records on screen was read from.
+    pub after: Value,
     pub media: BTreeMap<String, String>,
 }
 impl Default for Tools {
@@ -111,6 +113,7 @@ impl Default for Tools {
             lease: None,
             database: String::new(),
             store: String::new(),
+            after: Value::Null,
             media: BTreeMap::new(),
         }
     }
@@ -121,6 +124,14 @@ impl Tools {
     }
     pub fn state(&self) -> Value {
         json!({"section":SECTIONS[self.section],"tab":NET_TABS[self.tab],"detail":self.detail,"data":self.data,"frame":self.frame,"media":self.media})
+    }
+    /// Goes back to the list of databases.
+    fn leave_database(&mut self) {
+        self.database.clear();
+        self.store.clear();
+        self.after = Value::Null;
+        self.data.remove("records");
+        self.data.remove("schema");
     }
     pub fn back(&mut self) -> bool {
         match self.section {
@@ -216,7 +227,16 @@ impl Inspector {
                     "effects",
                     "shaders",
                 ][self.tools.section];
-                if cmd == "storage" {
+                let tools = &self.tools;
+                if cmd == "indexeddb" && !tools.store.is_empty() {
+                    let mut req = json!({"cmd":cmd,"op":"records","database":tools.database,"store":tools.store});
+                    if !tools.after.is_null() {
+                        req["after"] = tools.after.clone();
+                    }
+                    self.send_tool(req)
+                } else if cmd == "indexeddb" && !tools.database.is_empty() {
+                    self.send_tool(json!({"cmd":cmd,"op":"schema","database":tools.database}))
+                } else if cmd == "storage" {
                     self.send_tool(json!({"cmd":cmd,"area":if self.tools.section==0{"local"}else{"session"},"op":"list"}))
                 } else if !cmd.is_empty() {
                     self.send_tool(json!({"cmd":cmd,"op":"list"}))
@@ -248,10 +268,13 @@ impl Inspector {
             req["op"].as_str().unwrap_or_default(),
         ) {
             ("net_detail", _) => {
-                self.tools.detail = req["seq"].as_u64();
-                self.tools.data.remove("net_detail");
-                self.tools.tab = 0;
-                self.tools.format = 0;
+                let seq = req["seq"].as_u64();
+                if self.tools.detail != seq {
+                    self.tools.data.remove("net_detail");
+                    self.tools.tab = 0;
+                    self.tools.format = 0;
+                }
+                self.tools.detail = seq;
             }
             ("trace", "recording-start") => {
                 self.timeline.reset();
@@ -277,7 +300,11 @@ impl Inspector {
                 self.tools.data.remove("records");
             }
             ("indexeddb", "records") => {
-                self.tools.store = text(&req["store"]);
+                let store = text(&req["store"]);
+                if self.tools.store != store {
+                    self.tools.store = store;
+                    self.tools.after = Value::Null;
+                }
             }
             _ => {}
         }
@@ -378,10 +405,7 @@ impl Inspector {
                 let tools = &mut self.tools;
                 if op == "delete" {
                     if *db == tools.database {
-                        tools.database.clear();
-                        tools.store.clear();
-                        tools.data.remove("records");
-                        tools.data.remove("schema");
+                        tools.leave_database()
                     }
                     self.client.request(json!({"cmd":"indexeddb","op":"list"}));
                 } else {
@@ -394,10 +418,14 @@ impl Inspector {
                 return true;
             }
             ("clear-data", _) => {
-                self.cleared(&data);
+                self.cleared(req, &data);
                 return true;
             }
-            ("indexeddb", "schema" | "records") => key = op,
+            ("indexeddb", "schema") => key = op,
+            ("indexeddb", "records") => {
+                key = op;
+                self.tools.after = req["after"].clone();
+            }
             ("trace", "frames" | "frame" | "spans") => {
                 key = op;
                 if data["sessionId"] != self.tools.get("trace")["sessionId"] {
@@ -494,18 +522,16 @@ impl Inspector {
         true
     }
     /// Reads again what a `clear-data` changed, and says what it could not clear.
-    fn cleared(&mut self, data: &Value) {
+    fn cleared(&mut self, req: &Value, data: &Value) {
         for area in ["local", "session"] {
             self.client
                 .request(json!({"cmd":"storage","op":"list","area":area}));
         }
-        for key in ["records", "schema"] {
-            self.tools.data.remove(key);
-        }
-        self.tools.database.clear();
-        self.tools.store.clear();
-        for cmd in ["indexeddb", "permissions"] {
-            self.client.request(json!({"cmd":cmd,"op":"list"}));
+        self.client
+            .request(json!({"cmd":"permissions","op":"list"}));
+        if req["indexeddb"] == true {
+            self.tools.leave_database();
+            self.client.request(json!({"cmd":"indexeddb","op":"list"}));
         }
         let failed: Vec<_> = array(&data["failed"])
             .iter()
@@ -554,14 +580,14 @@ impl Inspector {
                     .flex_shrink_0()
                     .text_color(t.muted)
                     .truncate()
-                    .child(label.into()),
+                    .child(self.selectable(label)),
             )
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .text_color(t.text)
-                    .child(value.into()),
+                    .child(self.selectable(value)),
             )
     }
     pub fn toolbar(&self) -> Div {
@@ -575,7 +601,10 @@ impl Inspector {
             .border_color(self.theme.border)
     }
     pub fn note(&self, label: impl Into<SharedString>) -> Div {
-        div().p_3().text_color(self.theme.muted).child(label.into())
+        div()
+            .p_3()
+            .text_color(self.theme.muted)
+            .child(self.selectable(label))
     }
 }
 pub fn owner(req: &Value) -> Option<usize> {

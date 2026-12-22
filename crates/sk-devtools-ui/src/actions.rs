@@ -37,6 +37,7 @@ pub enum Action {
     Fold(u32),
     Object(String),
     Copy,
+    SelectAll,
     Run,
     Close,
     Min,
@@ -144,6 +145,7 @@ impl Inspector {
                 }
             }
             Some(Menu::Levels | Menu::Sources) => {
+                self.stick_logs();
                 let value = if i == 0 { String::new() } else { choice };
                 if menu == Some(Menu::Levels) {
                     self.level = value
@@ -238,6 +240,7 @@ impl Inspector {
             if self.panel == 2 {
                 self.tools.net.search = text.to_lowercase();
             } else if self.panel == 1 {
+                self.stick_logs();
                 self.filter = text.to_lowercase();
                 self.selection = Selection::default()
             } else {
@@ -314,6 +317,7 @@ impl Inspector {
                 }
             }
             Action::Prompt(title, req, value) => {
+                self.texts.borrow_mut().clear();
                 self.menu = Some(Menu::Value);
                 self.tools.prompt = Some((title, req));
                 self.field(&value, w, cx);
@@ -359,6 +363,7 @@ impl Inspector {
                 }
             }
             Action::Confirm(confirm) => {
+                self.texts.borrow_mut().clear();
                 self.menu = Some(Menu::Confirm);
                 self.tools.confirm = Some(confirm);
                 self.focus.focus(w, cx);
@@ -416,9 +421,9 @@ impl Inspector {
                 self.filter.clear();
                 self.needle.clear();
                 self.matches.clear();
+                self.stick_logs();
                 if i == 1 {
-                    self.editor.focus_handle(cx).focus(w, cx);
-                    self.log_scroll.scroll_to_bottom()
+                    self.editor.focus_handle(cx).focus(w, cx)
                 } else {
                     self.focus.focus(w, cx)
                 }
@@ -461,6 +466,7 @@ impl Inspector {
             }
             Action::Pick => self.pick(),
             Action::Drawer => {
+                self.stick_logs();
                 if self.panel == 1 {
                     self.panel = 0;
                     self.drawer = false
@@ -549,6 +555,9 @@ impl Inspector {
                 }
             }
             Action::Copy => self.copy(cx),
+            Action::SelectAll => {
+                self.select_all();
+            }
             Action::Run => self.evaluate(w, cx),
             Action::Close => w.remove_window(),
             Action::Min => w.minimize_window(),
@@ -565,11 +574,12 @@ impl Inspector {
             }
             Action::Perf(op) => self.perf_op(op),
             Action::Mem(op) => self.mem_op(op),
-            Action::RowMenu(items) => {
-                self.menu_items = items;
-                self.anchor = (self.mouse.0, self.mouse.1 + 4.);
-                self.cursor = 0;
-                self.menu = Some(Menu::Actions);
+            Action::RowMenu(mut items) => {
+                let selected = self.selected_text();
+                if !selected.is_empty() {
+                    items.insert(0, ("Copy selection".into(), Action::CopyText(selected)));
+                }
+                self.open_menu(items)
             }
             Action::Comp(op) => self.comp_op(op),
             Action::Issue(op) => self.issue_op(op, cx),
@@ -634,7 +644,9 @@ impl Inspector {
     }
     pub fn key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let editor = self.editor.focus_handle(cx).is_focused(w);
-        let field = self.field.read(cx).is_focused(w) || self.style_field.read(cx).is_focused(w);
+        let field = [&self.field, &self.style_field, &self.comp_field]
+            .iter()
+            .any(|f| f.read(cx).is_focused(w));
         let pending = std::mem::take(&mut self.completing);
         let action = match key {
             "escape" | "esc" if pending => return true,
@@ -657,6 +669,7 @@ impl Inspector {
                     self.search = false;
                     self.needle.clear();
                     self.matches.clear();
+                    self.stick_logs();
                     self.filter.clear();
                     self.tools.net.search.clear();
                     self.focus.focus(w, cx)
@@ -679,6 +692,7 @@ impl Inspector {
             "ctrl+l" => Action::Clear,
             "ctrl+f" => Action::Search,
             "ctrl+c" if !editor && !field => Action::Copy,
+            "ctrl+a" if !editor && !field && self.menu.is_none() => Action::SelectAll,
             "ctrl+1" | "ctrl+2" | "ctrl+3" | "ctrl+4" | "ctrl+5" | "ctrl+6" | "ctrl+7"
             | "ctrl+8" => Action::Panel((key.as_bytes()[5] - b'1') as usize),
             "ctrl+z" if !editor && !field && self.menu.is_none() => {
