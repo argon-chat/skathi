@@ -3712,6 +3712,15 @@ impl DirectXRenderer {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn size(&self) -> [i32; 2] {
+        let (width, height) = match &self.live {
+            Some(live) => (live.width, live.height),
+            None => (self.width, self.height),
+        };
+        [width as i32, height as i32]
+    }
+
     pub fn draw(&mut self, scene: &Scene, appearance: WindowBackgroundAppearance) -> Result<bool> {
         match self.live.as_mut() {
             Some(live) => live.draw(scene, appearance),

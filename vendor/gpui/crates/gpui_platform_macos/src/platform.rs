@@ -292,13 +292,17 @@ impl MacPlatform {
     // synchronously, including waiting for every quit observer future. Only
     // after it returns true may the platform loop return to the embedding host.
     fn request_quit(&self, session_quit: bool) -> NSApplicationTerminateReply {
+        // AppKit waits for a later answer inside this call, above the pause's loop, and the app
+        // answers only once the pause is over. So the session's end is called off, and the app
+        // quits after the resume.
+        let answers_later = session_quit && !gpui::pause::suspended();
         let schedule = {
             let mut state = self.0.lock();
             if session_quit && state.quit_state == QuitState::Finished {
                 return NSApplicationTerminateReply::TerminateNow;
             }
             let schedule = state.quit_state == QuitState::Running;
-            if session_quit {
+            if answers_later {
                 state.quit_state = QuitState::EndingSession;
             } else if schedule {
                 state.quit_state = QuitState::Requested;
@@ -308,7 +312,7 @@ impl MacPlatform {
         if schedule {
             self.defer_quit();
         }
-        if session_quit {
+        if answers_later {
             NSApplicationTerminateReply::TerminateLater
         } else {
             // Unwind terminate: before stopping the outer loop. The host owns

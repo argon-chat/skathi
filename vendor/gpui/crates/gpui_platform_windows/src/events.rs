@@ -572,7 +572,7 @@ impl WindowsWindowInner {
         let new_logical_size = device_size.to_pixels(scale_factor);
 
         self.state.logical_size.set(new_logical_size);
-        if should_resize_renderer
+        if (self.renderer_size_stale.take() || should_resize_renderer)
             && let Err(error) = self.state.renderer.borrow_mut().resize(device_size)
         {
             log::error!("Failed to resize renderer, invalidating devices: {error}");
@@ -601,7 +601,11 @@ impl WindowsWindowInner {
                 let mut client = RECT::default();
                 // SAFETY: a destroyed window only fails the calls.
                 unsafe {
-                    if IsIconic(handle).as_bool() || GetClientRect(handle, &mut client).is_err() {
+                    if IsIconic(handle).as_bool() {
+                        this.renderer_size_stale.set(true);
+                        return;
+                    }
+                    if GetClientRect(handle, &mut client).is_err() {
                         return;
                     }
                 }
@@ -922,6 +926,21 @@ impl WindowsWindowInner {
         Some(0)
     }
 
+    /// Gives the app an input that a pause inside its input listener kept from it.
+    pub(crate) fn input_after_resume(&self, event: PlatformInput) {
+        let Some(this) = window_from_hwnd(self.hwnd) else {
+            return;
+        };
+        self.executor
+            .spawn(async move {
+                if let Some(mut input) = this.state.callbacks.input.take() {
+                    input(event);
+                    this.state.callbacks.input.set(Some(input));
+                }
+            })
+            .detach();
+    }
+
     /// An end the window cannot take now (a nested message loop holds its input callback) is
     /// delivered as a cancel with the next touch event, so no contact stays down for the app.
     fn deliver_touch(&self, event: TouchEvent) {
@@ -985,6 +1004,17 @@ impl WindowsWindowInner {
                 .pen_ended(pointer_id, leaving);
         }
         let readings = crate::pen::read(handle, pointer_id)?;
+        self.deliver_pen(handle, msg, pointer_id, &readings)
+    }
+
+    pub(crate) fn deliver_pen(
+        &self,
+        handle: HWND,
+        msg: u32,
+        pointer_id: u32,
+        readings: &[crate::pen::PenReading],
+    ) -> Option<isize> {
+        let leaving = matches!(msg, WM_POINTERLEAVE | WM_POINTERCAPTURECHANGED);
         let latest = *readings.last()?;
         if latest.pointer_flags & windows::Win32::UI::Input::Pointer::POINTER_FLAG_CANCELED.0 != 0 {
             self.state.haptics.borrow_mut().pen_ended(pointer_id, true);
@@ -1006,13 +1036,25 @@ impl WindowsWindowInner {
             DevicePixels(latest.x.round() as i32),
             DevicePixels(latest.y.round() as i32),
         );
-        let steps = crate::pen::steps(
+        let mut steps = crate::pen::steps(
             msg,
             latest.in_contact(),
             latest.barrel(),
             self.state.pen.down.get(),
         );
-        let mut func = self.state.callbacks.input.take()?;
+        let paused = gpui::pause::suspended();
+        let mut func = self.state.callbacks.input.take();
+        if paused {
+            // A pen the app saw go down has to come up for it; the rest is not for the app.
+            steps.retain(|step| {
+                matches!(
+                    step,
+                    crate::pen::PenStep::Up(_) | crate::pen::PenStep::Exited
+                )
+            });
+        } else if func.is_none() {
+            return None;
+        }
         self.state.mouse_position.set(Some(position));
         let modifiers = current_modifiers();
         for step in steps {
@@ -1033,7 +1075,12 @@ impl WindowsWindowInner {
                         button,
                         position,
                         modifiers,
-                        click_count: self.state.click_state.current_count.get(),
+                        // Lifted during a pause, it cancels the press as a mouse button does.
+                        click_count: if paused {
+                            0
+                        } else {
+                            self.state.click_state.current_count.get()
+                        },
                     })
                 }
                 crate::pen::PenStep::Move(pressed_button) => PenAction::Move(MouseMoveEvent {
@@ -1049,7 +1096,7 @@ impl WindowsWindowInner {
             };
             let in_contact = matches!(action, PenAction::Down(_))
                 || matches!(&action, PenAction::Move(m) if m.pressed_button.is_some());
-            func(PlatformInput::Pen(PenEvent {
+            let event = PlatformInput::Pen(PenEvent {
                 action,
                 pen: PenInput {
                     pointer_id,
@@ -1059,9 +1106,17 @@ impl WindowsWindowInner {
                     sample,
                     history: std::mem::take(&mut samples),
                 },
-            }));
+            });
+            match &mut func {
+                Some(func) => {
+                    func(event);
+                }
+                None => self.input_after_resume(event),
+            }
         }
-        self.state.callbacks.input.set(Some(func));
+        if func.is_some() {
+            self.state.callbacks.input.set(func);
+        }
         Some(0)
     }
 

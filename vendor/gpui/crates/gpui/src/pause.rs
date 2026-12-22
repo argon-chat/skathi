@@ -202,8 +202,9 @@ pub(crate) fn hold_close(
 mod tests {
     use super::*;
     use crate::{
-        DragOffer, EmptyView, FileDropEvent, MouseButton, MouseDownEvent, MouseUpEvent,
-        PlatformInput, RequestFrameOptions, TestAppContext, point, px,
+        DragOffer, EmptyView, FileDropEvent, MouseButton, MouseDownEvent, MouseExitEvent,
+        MouseUpEvent, PenAction, PenEvent, PenInput, PlatformInput, RequestFrameOptions,
+        TestAppContext, point, px,
     };
 
     fn suspend() -> Suspension {
@@ -410,6 +411,82 @@ mod tests {
         heard.sort_unstable();
         assert_eq!(heard, ["left the drop", "up"]);
         assert_eq!(crate::support::LOGGED_ERRORS.get(), logged);
+    }
+
+    #[crate::test]
+    fn a_pen_and_a_drag_that_end_during_a_pause_end_for_the_app_after_it(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let tap = heard.clone();
+        window
+            .update(cx, |_, window, _| {
+                window.set_vn_input_tap(Some(Rc::new(move |event, _, _| {
+                    tap.borrow_mut().push(match event {
+                        Some(PlatformInput::MouseDown(_)) => "down",
+                        Some(PlatformInput::MouseUp(_)) => "up",
+                        Some(PlatformInput::MouseExited(_)) => "exited",
+                        Some(PlatformInput::FileDrop(FileDropEvent::Ended)) => "drag ended",
+                        _ => return,
+                    })
+                })));
+            })
+            .unwrap();
+        let mut test_window = cx.test_window(window.into());
+        let mut pen = |action, in_contact| {
+            test_window.simulate_input(PlatformInput::Pen(PenEvent {
+                action,
+                pen: PenInput {
+                    in_contact,
+                    ..Default::default()
+                },
+            }))
+        };
+        let down = || PenAction::Down(MouseDownEvent::default());
+        pen(down(), true);
+        let pause = suspend();
+        pen(PenAction::Up(MouseUpEvent::default()), false);
+        pen(down(), true);
+        pen(PenAction::Exited(MouseExitEvent::default()), false);
+        for ended in [
+            PlatformInput::FileDrop(FileDropEvent::Ended),
+            PlatformInput::ExternalDrop(FileDropEvent::Ended, DragOffer::default()),
+        ] {
+            test_window.simulate_input(ended);
+        }
+        assert_eq!(*heard.borrow(), ["down"]);
+        drop(pause);
+        cx.run_until_parked();
+        assert_eq!(
+            *heard.borrow(),
+            ["down", "up", "exited", "drag ended", "drag ended"]
+        );
+    }
+
+    #[crate::test]
+    fn the_cancelled_press_of_a_pen_is_released_as_the_pens(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        let mut test_window = cx.test_window(window.into());
+        test_window.simulate_input(PlatformInput::Pen(PenEvent {
+            action: PenAction::Down(MouseDownEvent::default()),
+            pen: PenInput {
+                pointer_id: 7,
+                in_contact: true,
+                ..Default::default()
+            },
+        }));
+        let mut cancel_and_read = |cx: &mut TestAppContext| {
+            test_window.simulate_input(PlatformInput::MouseUp(MouseUpEvent {
+                click_count: 0,
+                ..Default::default()
+            }));
+            window
+                .update(cx, |_, window, _| {
+                    window.vn_pen().map(|pen| (pen.pointer_id, pen.in_contact))
+                })
+                .unwrap()
+        };
+        assert_eq!(cancel_and_read(cx), Some((7, false)));
+        assert_eq!(cancel_and_read(cx), None, "the mouse's own");
     }
 
     #[crate::test]

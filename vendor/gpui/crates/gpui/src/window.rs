@@ -19,17 +19,17 @@ use crate::{
     ImageId, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
     Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent,
     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path,
-    Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
-    Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams,
-    RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
-    ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation, SpriteAnimationId,
-    StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
-    SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
-    TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TileSource, TileWrite,
-    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams,
-    WindowTextSystem, WindowVisibility, blur_glyph_coverage, point, prelude::*, px, rems, size,
-    transparent_black,
+    PenAction, PenEvent, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority, PromptButton,
+    PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams,
+    Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, ScaledPixels, Scene, Shadow, SharedString, Size,
+    SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
+    SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
+    TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
+    TileSource, TileWrite, TransformationMatrix, Underline, UnderlineStyle, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations, WindowInsets,
+    WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, blur_glyph_coverage, point,
+    prelude::*, px, rems, size, transparent_black,
 };
 pub use replay::VnPaintPatch;
 
@@ -3540,11 +3540,19 @@ impl Window {
                 if crate::pause::suspended() {
                     // What the app entered before the pause it has to leave after it.
                     let left = match event {
-                        PlatformInput::MouseExited(_) => Some(event),
-                        PlatformInput::ExternalDrop(
-                            FileDropEvent::Exited | FileDropEvent::Submit { .. },
-                            offer,
-                        ) => Some(PlatformInput::ExternalDrop(FileDropEvent::Exited, offer)),
+                        PlatformInput::MouseExited(_)
+                        | PlatformInput::Pen(PenEvent {
+                            action: PenAction::Up(_) | PenAction::Exited(_),
+                            ..
+                        })
+                        | PlatformInput::FileDrop(FileDropEvent::Exited | FileDropEvent::Ended)
+                        | PlatformInput::ExternalDrop(
+                            FileDropEvent::Exited | FileDropEvent::Ended,
+                            _,
+                        ) => Some(event),
+                        PlatformInput::ExternalDrop(FileDropEvent::Submit { .. }, offer) => {
+                            Some(PlatformInput::ExternalDrop(FileDropEvent::Exited, offer))
+                        }
                         _ => None,
                     };
                     if let Some(left) = left {
@@ -11541,6 +11549,15 @@ impl Window {
                 let (mouse, pen) = pen.into_mouse();
                 self.vn_pen = Some(pen);
                 mouse
+            }
+            // The platform cancels a press, which was the pen's if it is still down.
+            PlatformInput::MouseUp(MouseUpEvent { click_count: 0, .. })
+                if self.vn_pen.as_ref().is_some_and(|pen| pen.in_contact) =>
+            {
+                if let Some(pen) = &mut self.vn_pen {
+                    pen.in_contact = false;
+                }
+                event
             }
             PlatformInput::MouseMove(_)
             | PlatformInput::MouseDown(_)

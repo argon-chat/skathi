@@ -4549,6 +4549,8 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                 callback(key);
             }
             window_state.lock().event_callback = Some(callback);
+        } else if gpui::pause::suspended() {
+            pause::input_after_resume(&window_state, &lock, event);
         }
     }
 }
@@ -6363,6 +6365,19 @@ fn send_file_drop_event(
         }
         Some(result.drop_operation)
     } else {
+        let left = match file_drop_event {
+            FileDropEvent::Submit { .. } => FileDropEvent::Exited,
+            FileDropEvent::Entered { .. } | FileDropEvent::Pending { .. } => return None,
+            left => left,
+        };
+        if gpui::pause::suspended() {
+            lock.external_files_dragged = false;
+            pause::input_after_resume(
+                &window_state,
+                &lock,
+                PlatformInput::ExternalDrop(left, offer),
+            );
+        }
         None
     }
 }

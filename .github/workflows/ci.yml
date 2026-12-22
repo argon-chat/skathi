@@ -335,12 +335,13 @@ jobs:
           -p skathi-gpui --lib --target ${{ matrix.target }}
           app_effects::tests -- --test-threads=1
       - if: runner.os == 'Windows'
+        name: Debugger pause
+        run: cargo test --locked -p skathi-gpui --lib --target ${{ matrix.target }} pause::tests
+      - if: runner.os == 'Windows'
         name: Debugger pause loop
-        shell: bash
-        run: |
-          cargo test --locked -p skathi-gpui --lib --target ${{ matrix.target }} pause::tests
-          cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }} \
-            pause::tests -- --test-threads=1
+        run: >-
+          cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
+          pause::tests -- --test-threads=1
       - if: runner.os == 'Windows'
         name: Offscreen D3D12 renderer tests
         env:

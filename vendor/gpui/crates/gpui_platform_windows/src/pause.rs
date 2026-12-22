@@ -78,7 +78,7 @@ pub fn run(commands: PauseCommands) -> Result<PauseEnd, PauseError> {
     let platform = PLATFORM
         .with_borrow(Weak::upgrade)
         .ok_or(PauseError::WrongThread)?;
-    let suspension = Suspension::begin(leave_move_loop)?;
+    let suspension = Suspension::begin(leave_native_loops)?;
     let mailbox = Rc::new(PauseMailbox::new(commands));
     MAILBOX.set(Some(mailbox.clone()));
     let mut paused = Paused {
@@ -120,10 +120,14 @@ pub fn run(commands: PauseCommands) -> Result<PauseEnd, PauseError> {
 
 const INFINITE: u32 = u32::MAX;
 
-/// The system runs it inside a message until the button is up or the capture is gone.
-fn leave_move_loop() {
-    // SAFETY: always safe to call.
-    unsafe { ReleaseCapture() }.log_err();
+/// The system moves a window and shows a menu inside a message, until the button is up or an item
+/// is chosen.
+fn leave_native_loops() {
+    // SAFETY: always safe to call. Without a menu the first call only fails.
+    unsafe {
+        EndMenu().ok();
+        ReleaseCapture().log_err();
+    }
 }
 
 pub(crate) fn answer_commands() {
@@ -496,13 +500,19 @@ mod tests {
     };
 
     use gpui::{
-        AnyWindowHandle, AppContext, Application, AsyncApp, Bounds, EmptyView, PlatformInput,
-        WindowBounds, WindowOptions, point, px, size,
+        AnyWindowHandle, AppContext, Application, AsyncApp, Bounds, DragOffer, DropOperation,
+        EmptyView, FileDropEvent, PlatformInput, WindowBounds, WindowOptions, point, px, size,
     };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        System::Threading::GetCurrentThreadId, UI::Input::Pointer::POINTER_FLAG_INCONTACT,
+    };
 
     use super::*;
-    use crate::{WM_GPUI_KEYBOARD_LAYOUT_CHANGED, WindowsPlatform};
+    use crate::{
+        WM_GPUI_KEYBOARD_LAYOUT_CHANGED, WindowsPlatform, pen::PenReading,
+        window::WindowsDragDropHandler,
+    };
 
     fn with_window(
         test: impl AsyncFnOnce(AnyWindowHandle, Rc<WindowsWindowInner>, &mut AsyncApp) + 'static,
@@ -624,7 +634,7 @@ mod tests {
                     post(hwnd, WM_MOUSEMOVE, 0, 0x0040_0040);
                     post(hwnd, WM_KEYDOWN, 0x41, 0);
                     post(hwnd, WM_PAINT, 0, 0);
-                    let (heard, ran, executor) = (heard.clone(), ran.clone(), executor.clone());
+                    let (ran, executor) = (ran.clone(), executor.clone());
                     let mut clicked = false;
                     let end = pause(move || {
                         if !std::mem::replace(&mut clicked, true) {
@@ -763,6 +773,197 @@ mod tests {
                 inner.state.logical_size.get() != before && !inner.size_held.get()
             })
             .await;
+        });
+    }
+
+    #[test]
+    fn a_resize_before_a_minimize_reaches_the_renderer_on_restore() {
+        with_window(async |_, inner, cx| {
+            let hwnd = inner.hwnd;
+            let before = inner.state.renderer.borrow().size();
+            cx.update(|_| {
+                let end = pause(move || {
+                    // SAFETY: a window of this thread, which stays off screen and inactive.
+                    unsafe {
+                        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+                        SetWindowPos(hwnd, None, 0, 0, 900, 700, flags).unwrap();
+                        _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+                    }
+                    Some(PauseEnd::Resume)
+                });
+                assert_eq!(end, PauseEnd::Resume);
+            });
+            until(cx, || !inner.size_held.get()).await;
+            assert_eq!(inner.state.renderer.borrow().size(), before);
+            let mut client = RECT::default();
+            // SAFETY: as above.
+            unsafe {
+                _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                GetClientRect(hwnd, &mut client).unwrap();
+            }
+            let size = inner.state.renderer.borrow().size();
+            assert_ne!(size, before);
+            assert_eq!(size, [client.right, client.bottom]);
+        });
+    }
+
+    #[test]
+    fn a_pen_lifted_during_a_pause_comes_up_for_the_app_after_it() {
+        with_window(async |window, inner, cx| {
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let pause_on_down = Rc::new(Cell::new(true));
+            let pen = {
+                let inner = inner.clone();
+                move |msg, contact| {
+                    let pointer_flags = if contact { POINTER_FLAG_INCONTACT.0 } else { 0 };
+                    let reading = PenReading {
+                        pointer_flags,
+                        ..Default::default()
+                    };
+                    inner.deliver_pen(inner.hwnd, msg, 7, &[reading]);
+                }
+            };
+            let lift = {
+                let pen = pen.clone();
+                move || {
+                    pen(WM_POINTERUP, false);
+                    pen(WM_POINTERDOWN, true);
+                    pen(WM_POINTERUP, false);
+                    pen(WM_POINTERLEAVE, false);
+                    Some(PauseEnd::Resume)
+                }
+            };
+            window
+                .update(cx, |_, window, _| {
+                    let (heard, pause_on_down, lift) =
+                        (heard.clone(), pause_on_down.clone(), lift.clone());
+                    window.set_vn_input_tap(Some(Rc::new(move |event, window, _| {
+                        let id = window.vn_pen().map(|pen| pen.pointer_id);
+                        match event {
+                            Some(PlatformInput::MouseDown(_)) => {
+                                heard.borrow_mut().push(("down", 1, id));
+                                if pause_on_down.get() {
+                                    pause(lift.clone());
+                                }
+                            }
+                            Some(PlatformInput::MouseUp(up)) => {
+                                heard.borrow_mut().push(("up", up.click_count, id))
+                            }
+                            Some(PlatformInput::MouseExited(_)) => {
+                                heard.borrow_mut().push(("exited", 0, id))
+                            }
+                            _ => {}
+                        }
+                    })));
+                })
+                .unwrap();
+            let all = [
+                ("down", 1, Some(7)),
+                ("up", 0, Some(7)),
+                ("exited", 0, Some(7)),
+            ];
+
+            pen(WM_POINTERDOWN, true);
+            assert_eq!(*heard.borrow(), all[..1]);
+            until(cx, || heard.borrow().len() == 3).await;
+            assert_eq!(*heard.borrow(), all);
+
+            pause_on_down.set(false);
+            heard.borrow_mut().clear();
+            pen(WM_POINTERDOWN, true);
+            cx.update(|_| pause(lift));
+            until(cx, || heard.borrow().len() == 3).await;
+            assert_eq!(*heard.borrow(), all);
+        });
+    }
+
+    #[test]
+    fn a_drop_during_a_pause_is_refused_and_leaves_the_app() {
+        with_window(async |window, inner, cx| {
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let pauses = Rc::new(Cell::new(0));
+            let handler = Rc::new(WindowsDragDropHandler(inner, Default::default()));
+            let offer = || DragOffer {
+                allowed: 1,
+                ..Default::default()
+            };
+            let position = point(px(1.), px(1.));
+            let drop_it = {
+                let handler = handler.clone();
+                move || {
+                    let done = handler.dispatch(FileDropEvent::Submit { position }, offer());
+                    assert_eq!(done, DropOperation::None);
+                    Some(PauseEnd::Resume)
+                }
+            };
+            window
+                .update(cx, |_, window, _| {
+                    let (heard, pauses, drop_it) = (heard.clone(), pauses.clone(), drop_it.clone());
+                    window.set_vn_input_tap(Some(Rc::new(move |event, _, _| match event {
+                        Some(PlatformInput::FileDrop(FileDropEvent::Pending { .. })) => {
+                            pause(drop_it.clone());
+                            pauses.set(pauses.get() + 1);
+                        }
+                        Some(PlatformInput::FileDrop(FileDropEvent::Exited)) => {
+                            heard.borrow_mut().push("left")
+                        }
+                        Some(PlatformInput::FileDrop(FileDropEvent::Submit { .. })) => {
+                            heard.borrow_mut().push("dropped")
+                        }
+                        _ => {}
+                    })));
+                })
+                .unwrap();
+
+            cx.update(|_| pause(drop_it));
+            until(cx, || heard.borrow().len() == 1).await;
+            handler.dispatch(FileDropEvent::Pending { position }, offer());
+            assert_eq!(pauses.get(), 1);
+            until(cx, || heard.borrow().len() == 2).await;
+            assert_eq!(*heard.borrow(), ["left", "left"]);
+        });
+    }
+
+    #[test]
+    fn a_command_ends_a_pause_under_an_open_menu() {
+        /// Opens a menu as a tray icon does, inside the pause's own loop.
+        unsafe extern "system" fn open_menu(hwnd: HWND, _: u32, timer: usize, _: u32) {
+            // SAFETY: a window of this thread, and a menu that is gone after the call.
+            unsafe {
+                KillTimer(Some(hwnd), timer).unwrap();
+                let menu = CreatePopupMenu().unwrap();
+                AppendMenuW(menu, MF_STRING, 1, w!("Item")).unwrap();
+                _ = TrackPopupMenu(menu, TPM_NOANIMATION, 0, 0, None, hwnd, None);
+                DestroyMenu(menu).unwrap();
+            }
+        }
+        fn menu_open() -> bool {
+            let mut info = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: a sized struct.
+            unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) }.unwrap();
+            info.flags.contains(GUI_INMENUMODE)
+        }
+
+        with_window(async |_, inner, cx| {
+            cx.update(|_| {
+                // SAFETY: a window of this thread.
+                unsafe { SetTimer(Some(inner.hwnd), 77, 10, Some(open_menu)) };
+                let waker = waker().unwrap();
+                let (_ended, end) = mpsc::channel::<()>();
+                std::thread::spawn(move || {
+                    while end.recv_timeout(Duration::from_millis(20))
+                        == Err(RecvTimeoutError::Timeout)
+                    {
+                        waker.wake();
+                    }
+                });
+                let end = pause(|| menu_open().then_some(PauseEnd::Resume));
+                assert_eq!(end, PauseEnd::Resume);
+                assert!(!menu_open());
+            });
         });
     }
 

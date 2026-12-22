@@ -17,8 +17,8 @@ mod macos {
     };
 
     use gpui::{
-        AnyWindowHandle, AppContext, Application, AsyncApp, Bounds, EmptyView, PlatformInput,
-        WindowBounds, WindowOptions, point, px, size,
+        AnyWindowHandle, AppContext, Application, AsyncApp, Bounds, EmptyView, FileDropEvent,
+        PlatformInput, WindowBounds, WindowOptions, point, px, size,
     };
     use gpui_platform_macos::{
         MacPlatform,
@@ -27,17 +27,29 @@ mod macos {
     use objc2::{
         MainThreadMarker, class, msg_send,
         rc::Retained,
-        runtime::{AnyObject, NSObjectProtocol},
+        runtime::{AnyClass, AnyObject, NSObjectProtocol, Sel},
+        sel,
     };
     use objc2_app_kit::{
-        NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow,
+        NSApplication, NSApplicationTerminateReply, NSDragOperation, NSEvent, NSEventModifierFlags,
+        NSEventType, NSMenu, NSMenuDidBeginTrackingNotification, NSView, NSWindow,
     };
-    use objc2_foundation::{NSPoint, NSRect, NSRunLoop, NSSize};
+    use objc2_core_services::{
+        kAELogOut, kAEQuitApplication, kAEQuitReason, kCoreEventClass, typeEnumerated,
+    };
+    use objc2_foundation::{
+        NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSPoint,
+        NSRect, NSRunLoop, NSSize, NSString,
+    };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     use gpui::pause::PauseEnd;
 
+    /// The app ends with its quit, so the end of a session is asked for in a process of its own.
+    const SESSION_END: &str = "session-end";
+
     pub(super) fn run() {
+        let session_end = std::env::args().any(|arg| arg == SESSION_END);
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(60));
             eprintln!("a pause did not end");
@@ -73,20 +85,28 @@ mod macos {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
-                test.holds_tasks_and_notices(cx).await;
-                test.asks_once_to_close(cx).await;
-                test.ends_the_press(cx).await;
-                test.holds_a_resize(cx).await;
-                test.steps_and_answers_commands(cx).await;
+                if !session_end {
+                    test.holds_tasks_and_notices(cx).await;
+                    test.asks_once_to_close(cx).await;
+                    test.ends_the_press(cx).await;
+                    test.ends_a_file_drag(cx).await;
+                    test.holds_a_resize(cx).await;
+                    test.steps_and_answers_commands(cx).await;
+                    test.leaves_an_open_menu(cx).await;
+                }
                 done.set(true);
                 // Last, because the app ends with it.
                 cx.update(|_| {
                     let mut asked = false;
                     let end = pause::run(Box::new(move || {
                         if !std::mem::replace(&mut asked, true) {
-                            let app = app();
-                            // SAFETY: what the menu's Quit item sends.
-                            let _: () = unsafe { msg_send![&app, terminate: None::<&AnyObject>] };
+                            if session_end {
+                                ask_to_end_the_session();
+                            } else {
+                                // SAFETY: what the menu's Quit item sends.
+                                let _: () =
+                                    unsafe { msg_send![&app(), terminate: None::<&AnyObject>] };
+                            }
                         }
                         None
                     }));
@@ -98,7 +118,49 @@ mod macos {
         });
         assert!(finished.get());
         assert!(pause::waker().is_none());
-        println!("ok");
+        if !session_end {
+            let test = std::env::current_exe().unwrap();
+            let ended = std::process::Command::new(test).arg(SESSION_END).status();
+            assert!(ended.unwrap().success());
+            println!("ok");
+        }
+    }
+
+    /// Calls the app's delegate as AppKit does for a logout. No Apple event is sent: the one the
+    /// delegate looks at is made here and returned in place of the current one.
+    fn ask_to_end_the_session() {
+        extern "C-unwind" fn current(_: &AnyObject, _: Sel) -> *mut NSAppleEventDescriptor {
+            let event = NSAppleEventDescriptor::appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID(
+                kCoreEventClass,
+                kAEQuitApplication,
+                None,
+                -1,
+                0,
+            );
+            let reason = NSAppleEventDescriptor::descriptorWithEnumCode(kAELogOut);
+            event.setAttributeDescriptor_forKeyword(&reason, kAEQuitReason);
+            Retained::autorelease_return(event)
+        }
+        let method = AnyClass::instance_method(
+            <NSAppleEventManager as objc2::ClassType>::class(),
+            sel!(currentAppleEvent),
+        )
+        .unwrap();
+        // SAFETY: `current` has the signature of the method it stands in for.
+        let original = unsafe {
+            method.set_implementation(std::mem::transmute::<
+                extern "C-unwind" fn(&AnyObject, Sel) -> *mut NSAppleEventDescriptor,
+                objc2::runtime::Imp,
+            >(current))
+        };
+        let app = app();
+        let delegate = app.delegate().unwrap();
+        // SAFETY: a method of AppKit's delegate protocol, which GPUI's delegate has.
+        let reply: NSApplicationTerminateReply =
+            unsafe { msg_send![&*delegate, applicationShouldTerminate: &*app] };
+        // SAFETY: the method's own implementation.
+        unsafe { method.set_implementation(original) };
+        assert_eq!(reply, NSApplicationTerminateReply::TerminateCancel);
     }
 
     fn app() -> Retained<NSApplication> {
@@ -349,6 +411,95 @@ mod macos {
             until("the end of the press", cx, || heard.borrow().len() == 2).await;
             assert_eq!(*heard.borrow(), [("down", 1), ("up", 0)]);
             self.tap(cx, |_| {});
+        }
+
+        async fn ends_a_file_drag(&self, cx: &mut AsyncApp) {
+            let heard = Rc::new(Cell::new(0));
+            let ended = heard.clone();
+            let native = self.native();
+            let end_drag = move || {
+                // SAFETY: GPUI's window class answers this method of a dragging source.
+                let _: () = unsafe {
+                    msg_send![
+                        &native,
+                        draggingSession: std::ptr::null_mut::<AnyObject>(),
+                        endedAtPoint: NSPoint::new(0., 0.),
+                        operation: NSDragOperation::None
+                    ]
+                };
+            };
+            let in_listener = end_drag.clone();
+            self.tap(cx, move |event| match event {
+                PlatformInput::MouseDown(_) => {
+                    let end_drag = in_listener.clone();
+                    pause(move |_| {
+                        end_drag();
+                        Some(PauseEnd::Resume)
+                    });
+                }
+                PlatformInput::FileDrop(FileDropEvent::Ended) => ended.set(ended.get() + 1),
+                _ => {}
+            });
+            cx.update(|_| {
+                pause(move |_| {
+                    end_drag();
+                    Some(PauseEnd::Resume)
+                });
+                assert_eq!(heard.get(), 0);
+            });
+            until("the end of a drag", cx, || heard.get() == 1).await;
+            self.post_mouse(NSEventType::LeftMouseDown, NSPoint::new(60., 60.));
+            until("the end of a drag in a listener", cx, || heard.get() == 2).await;
+            self.tap(cx, |_| {});
+        }
+
+        async fn leaves_an_open_menu(&self, cx: &mut AsyncApp) {
+            let opened = Rc::new(Cell::new(false));
+            let seen = opened.clone();
+            let tracking = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+                seen.set(true);
+                let waker = pause::waker().unwrap();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    waker.wake();
+                });
+            });
+            // SAFETY: AppKit posts it on this thread, where the block runs at once.
+            let observer = unsafe {
+                NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                    Some(NSMenuDidBeginTrackingNotification),
+                    None,
+                    None,
+                    &tracking,
+                )
+            };
+            let show = block2::RcBlock::new(|| {
+                let menu = NSMenu::new(MainThreadMarker::new().unwrap());
+                // SAFETY: an item without an action.
+                unsafe {
+                    menu.addItemWithTitle_action_keyEquivalent(
+                        &NSString::from_str("Item"),
+                        None,
+                        &NSString::new(),
+                    )
+                };
+                menu.popUpMenuPositioningItem_atLocation_inView(
+                    None,
+                    NSPoint::new(100., 100.),
+                    None,
+                );
+            });
+            cx.update(|_| {
+                // SAFETY: the run loop copies the block and runs it on this thread.
+                unsafe { NSRunLoop::mainRunLoop().performBlock(&show) };
+                let open = opened.clone();
+                let end = pause::run(Box::new(move || open.get().then_some(PauseEnd::Resume)));
+                assert_eq!(end, Ok(PauseEnd::Resume));
+            });
+            assert!(opened.get());
+            let observer: &AnyObject = (*observer).as_ref();
+            // SAFETY: the observer from above.
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer) };
         }
 
         async fn holds_a_resize(&self, cx: &mut AsyncApp) {

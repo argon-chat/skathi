@@ -7,13 +7,19 @@ use core_foundation_sys::runloop::{
     CFRunLoopSourceRef, CFRunLoopSourceSignal, CFRunLoopWakeUp, kCFRunLoopCommonModes,
 };
 use gpui::pause::{PauseCommands, PauseEnd, PauseError, PauseMailbox, Suspension, request_end};
-use objc2::{ClassType, DefinedClass, MainThreadOnly, define_class};
+use objc2::{
+    ClassType, DefinedClass, MainThreadOnly, define_class,
+    runtime::{NSObjectProtocol, ProtocolObject},
+};
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSApplication, NSEvent, NSEventMask, NSFont,
-    NSFontAttributeName, NSForegroundColorAttributeName, NSRectFill, NSStringDrawing,
-    NSViewLayerContentsPlacement,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSMenu,
+    NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification, NSRectFill,
+    NSStringDrawing, NSViewLayerContentsPlacement,
 };
-use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSDictionary};
+use objc2_foundation::{
+    NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotification, NSNotificationCenter,
+};
 
 use super::*;
 use crate::{AppleDispatcher, MacPlatform, main_thread_marker};
@@ -25,6 +31,8 @@ thread_local! {
     static MAILBOX: RefCell<Option<Rc<PauseMailbox>>> = const { RefCell::new(None) };
     static BARS: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
     static QUIT_HELD: Cell<bool> = const { Cell::new(false) };
+    /// The menu that opened during the pause and runs a loop of its own.
+    static MENU: RefCell<Option<Retained<NSMenu>>> = const { RefCell::new(None) };
 }
 
 /// Makes a paused app call its command callback. Works from any thread, and does nothing while the
@@ -100,6 +108,7 @@ pub fn run(commands: PauseCommands) -> Result<PauseEnd, PauseError> {
     let mut paused = Paused {
         suspension: Some(suspension),
         windows: Vec::new(),
+        menus: observe_menus(),
         end: None,
     };
     let app = NSApplication::sharedApplication(marker);
@@ -135,13 +144,47 @@ pub fn run(commands: PauseCommands) -> Result<PauseEnd, PauseError> {
 
 /// The pause ends once the event or the menu it is waiting in returns.
 fn leave_native_loops() {
-    let Some(marker) = main_thread_marker() else {
-        return;
-    };
-    if let Some(menu) = NSApplication::sharedApplication(marker).mainMenu() {
+    if let Some(menu) = MENU.with_borrow(Clone::clone) {
         menu.cancelTrackingWithoutAnimation();
     }
     crate::platform::post_empty_event();
+}
+
+/// Any menu, because a status item's is not the app's main menu.
+fn observe_menus() -> [Retained<ProtocolObject<dyn NSObjectProtocol>>; 2] {
+    fn menu(notification: NonNull<NSNotification>) -> Option<Retained<NSMenu>> {
+        // SAFETY: the notification is alive during the call.
+        unsafe { notification.as_ref() }
+            .object()?
+            .downcast::<NSMenu>()
+            .ok()
+    }
+    let opened = RcBlock::new(|notification| {
+        MENU.set(menu(notification));
+    });
+    let closed = RcBlock::new(|notification| {
+        if menu(notification) == MENU.with_borrow(Clone::clone) {
+            MENU.take();
+        }
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: AppKit posts both on the main thread, where the blocks run at once.
+    unsafe {
+        [
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSMenuDidBeginTrackingNotification),
+                None,
+                None,
+                &opened,
+            ),
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSMenuDidEndTrackingNotification),
+                None,
+                None,
+                &closed,
+            ),
+        ]
+    }
 }
 
 /// Keeps a quit for the end of the pause, and ends it.
@@ -153,6 +196,7 @@ pub(crate) fn hold_quit() {
 struct Paused {
     suspension: Option<Suspension>,
     windows: Vec<PausedWindow>,
+    menus: [Retained<ProtocolObject<dyn NSObjectProtocol>>; 2],
     end: Option<PauseEnd>,
 }
 
@@ -166,6 +210,12 @@ impl Drop for Paused {
     fn drop(&mut self) {
         self.suspension = None;
         MAILBOX.take();
+        for observer in &self.menus {
+            let observer: &AnyObject = observer.as_ref();
+            // SAFETY: an observer the center gave out.
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer) };
+        }
+        MENU.take();
         // The next stop is often in the same call: the bars stay until the app is idle, so they do
         // not flash at every step.
         match self.windows.first() {
@@ -258,6 +308,24 @@ async fn cancel_presses(state: Weak<Mutex<MacWindowState>>, pressed: Vec<MouseBu
         }));
     }
     state.lock().event_callback = Some(callback);
+}
+
+/// Gives the app what a pause inside its input listener kept from it.
+pub(super) fn input_after_resume(
+    state: &Rc<Mutex<MacWindowState>>,
+    lock: &MacWindowState,
+    event: PlatformInput,
+) {
+    let state = state.clone();
+    lock.foreground_executor
+        .spawn(async move {
+            let callback = state.lock().event_callback.take();
+            if let Some(mut callback) = callback {
+                callback(event);
+                state.lock().event_callback = Some(callback);
+            }
+        })
+        .detach();
 }
 
 /// During a pause the drawable keeps its size, and with it the last frame.
