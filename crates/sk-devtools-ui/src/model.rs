@@ -287,6 +287,7 @@ impl Inspector {
                 self.query_hits.clear();
                 self.matches.clear();
                 self.errors = Default::default();
+                self.heap_reset();
                 self.objects.clear();
                 self.selection = Selection::default();
                 self.rules = None;
@@ -314,7 +315,7 @@ impl Inspector {
                 self.picking = false;
                 self.menu = None;
                 self.save_interrupted();
-                self.heap_offline()
+                self.heap_reset()
             }
             Event::Push(data) => {
                 let stream = data["event"].as_str().unwrap_or_default().to_owned();

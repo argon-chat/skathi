@@ -90,6 +90,8 @@ bunx sk ctl heap clear
 
 `take` also accepts a worker or isolate, such as `worker:1`; `sk ctl sources` lists them. The other commands read the newest snapshot unless you pass `--snapshot`. The app holds up to eight snapshots until `clear`, and they take memory in the app while they are there.
 
+The output names property keys and the string keys of a `Map`, which can be tokens or addresses. Read it before you paste it into an issue or a build log.
+
 ## Follow updates over TCP
 
 For a live feed, read `port` and `token` from the app's `devtools.json` in its slot. Connect to `127.0.0.1` on that port. The native inspector and `sk ctl` use newline-delimited JSON. Send one object per line, including the token on each request.

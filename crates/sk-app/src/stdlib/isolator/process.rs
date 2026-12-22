@@ -380,13 +380,24 @@ struct Activity {
     front_since: Option<Instant>,
     /// Idle time the oldest unstarted request waited in idle periods that have ended.
     waited: Duration,
-    /// Until when the devtools' heap snapshot holds the isolate up, for which it is not to blame.
+    /// The devtools' heap snapshots the isolate still owes. They hold it up, for which it is not to
+    /// blame until `capturing`.
+    captures: Vec<u64>,
     capturing: Option<Instant>,
 }
 
 impl Activity {
-    fn captured(&mut self, now: Instant) {
-        if self.capturing.take().is_none() {
+    fn capture(&mut self, request: u64, now: Instant) {
+        self.captures.push(request);
+        self.capturing = now.checked_add(CAPTURE_TIME);
+    }
+
+    fn settled(&mut self, request: u64, now: Instant) {
+        let Some(i) = self.captures.iter().position(|&id| id == request) else {
+            return;
+        };
+        self.captures.swap_remove(i);
+        if !self.captures.is_empty() || self.capturing.take().is_none() {
             return;
         }
         self.waited = Duration::ZERO;
@@ -800,8 +811,9 @@ impl Process {
                     self.peer_exit(why);
                     return Ok(());
                 }
-                Frame::Settled(_, Answer::Heap(..) | Answer::Error(_)) => {
-                    self.state.lock().unwrap().activity.captured(Instant::now())
+                Frame::Settled(id, Answer::Heap(..) | Answer::Error(_)) => {
+                    let mut s = self.state.lock().unwrap();
+                    s.activity.settled(id, Instant::now())
                 }
                 Frame::Console(level, line) => {
                     let Some(line) = console.accept(line, Instant::now()) else {
@@ -1193,8 +1205,8 @@ impl Backend for Process {
         if starts_task(&envelope.frame) {
             s.activity.queue();
         }
-        if matches!(envelope.frame, Frame::Heap(_)) {
-            s.activity.capturing = Instant::now().checked_add(CAPTURE_TIME);
+        if let Frame::Heap(id) = envelope.frame {
+            s.activity.capture(id, Instant::now());
         }
         let Some(tx) = s.sender.as_ref() else {
             return false;
@@ -1866,6 +1878,27 @@ mod tests {
         };
         silent.active(start);
         assert!(silent.expired(start + ms(100)));
+    }
+
+    #[test]
+    fn only_the_last_snapshots_own_answer_ends_its_grace() {
+        let start = Instant::now();
+        let mut a = Activity {
+            limit: Some(ms(100)),
+            ..Activity::default()
+        };
+        a.active(start);
+        a.capture(7, start);
+        a.capture(8, start);
+        a.settled(3, start + ms(50));
+        a.settled(7, start + ms(60));
+        assert!(!a.expired(start + ms(500)));
+        a.settled(8, start + ms(500));
+        assert!(!a.expired(start + ms(599)));
+        assert!(a.expired(start + ms(600)));
+
+        a.capture(9, start);
+        assert!(a.expired(start + CAPTURE_TIME));
     }
 
     #[test]

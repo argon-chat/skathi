@@ -24,7 +24,7 @@ struct Stored {
     opened: Opened,
 }
 
-/// A source whose VM remembers its snapshots' objects, and the connection that asked for it.
+/// A source whose VM remembers its snapshots' objects, with the connection of each capture.
 struct Traced {
     source: String,
     epoch: u64,
@@ -55,47 +55,86 @@ pub(crate) struct Taking {
     generation: u64,
     connection: Weak<()>,
     source: String,
+    epoch: u64,
 }
 impl Taking {
-    fn live(&self) -> bool {
-        enabled() && self.generation == ACCEPT_GEN.load(Ordering::SeqCst)
-    }
-    fn answer(&mut self, text: String) {
-        if let Some(reply) = self.reply.take() {
-            reply.send(text)
-        }
-    }
-    pub(crate) fn finish(mut self, pause: Duration, packed: Result<Vec<u8>, String>) {
-        let text = match packed {
-            _ if !self.live() => err("the app revoked this devtools session"),
-            Err(why) => err(why),
-            Ok(packed) => ok(self.keep(pause, packed)),
-        };
-        self.answer(text)
-    }
-    fn keep(&self, pause: Duration, packed: Vec<u8>) -> wire::Snapshot {
+    /// On the main thread, which also clears: what it asks of a source's thread arrives in order.
+    fn new(source: String, reply: Destination, generation: u64, connection: Weak<()>) -> Self {
         let mut store = store();
-        store.next += 1;
-        let epoch = match store.traced.iter_mut().find(|t| t.source == self.source) {
+        let epoch = match store.traced.iter_mut().find(|t| t.source == source) {
             Some(traced) => {
-                traced.connections.push(self.connection.clone());
+                traced.connections.push(connection.clone());
                 traced.epoch
             }
             None => {
                 store.epochs += 1;
                 let epoch = store.epochs;
                 store.traced.push(Traced {
-                    source: self.source.clone(),
+                    source: source.clone(),
                     epoch,
-                    connections: vec![self.connection.clone()],
+                    connections: vec![connection.clone()],
                 });
                 epoch
             }
         };
+        Self {
+            reply: Some(reply),
+            generation,
+            connection,
+            source,
+            epoch,
+        }
+    }
+    fn live(&self) -> bool {
+        enabled() && self.generation == ACCEPT_GEN.load(Ordering::SeqCst)
+    }
+    pub(crate) fn finish(mut self, pause: Duration, packed: Result<Vec<u8>, String>) {
+        let kept = match packed {
+            _ if !self.live() => Err("the app revoked this devtools session".into()),
+            Err(why) => Err(why),
+            Ok(packed) => self.keep(pause, packed),
+        };
+        match kept {
+            Err(why) => self.fail(why),
+            Ok(meta) => {
+                if let Some(reply) = self.reply.take() {
+                    reply.send(ok(meta))
+                }
+            }
+        }
+    }
+    fn fail(&mut self, why: String) {
+        let Some(reply) = self.reply.take() else {
+            return;
+        };
+        reply.send(err(why));
+        let mut store = store();
+        if let Some(traced) = store.traced.iter_mut().find(|t| t.epoch == self.epoch) {
+            let own = |c: &Weak<()>| c.ptr_eq(&self.connection);
+            if let Some(i) = traced.connections.iter().position(own) {
+                traced.connections.swap_remove(i);
+            }
+            if traced.connections.is_empty() {
+                abandon()
+            }
+        }
+    }
+    fn keep(&self, pause: Duration, packed: Vec<u8>) -> Result<wire::Snapshot, String> {
+        let mut store = store();
+        if self.connection.strong_count() == 0 {
+            return Err("the connection closed before the snapshot was ready".into());
+        }
+        if store.traced.iter().all(|t| t.epoch != self.epoch) {
+            return Err(
+                "The snapshots of this source were cleared while this one was taken. Take it again."
+                    .into(),
+            );
+        }
+        store.next += 1;
         let meta = wire::Snapshot {
             id: store.next as f64,
             source: self.source.clone(),
-            epoch: epoch as f64,
+            epoch: self.epoch as f64,
             taken_at_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0., |d| d.as_secs_f64() * 1000.),
@@ -110,14 +149,12 @@ impl Taking {
             packed: Arc::new(packed),
             opened: Opened::default(),
         });
-        meta
+        Ok(meta)
     }
 }
 impl Drop for Taking {
     fn drop(&mut self) {
-        self.answer(err(
-            "Source unavailable. Refresh sources and select a live context.",
-        ))
+        self.fail("Source unavailable. Refresh sources and select a live context.".into())
     }
 }
 
@@ -150,12 +187,7 @@ pub(super) fn take(
     let source = source
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "main".into());
-    let taking = Taking {
-        reply: Some(reply),
-        generation,
-        connection,
-        source: source.clone(),
-    };
+    let taking = Taking::new(source.clone(), reply, generation, connection);
     if source == "main" {
         let taken = JsRuntime::try_with(|rt| {
             let start = Instant::now();
@@ -235,20 +267,24 @@ pub(super) fn clear(source: Option<&str>) -> usize {
 
 static ABANDONED: AtomicBool = AtomicBool::new(false);
 
+fn abandon() {
+    ABANDONED.store(true, Ordering::Relaxed);
+    signal_reads()
+}
+
 /// An inspector's connection ended: [`sweep`] drops what only it asked for. A script's snapshots
 /// outlive its connections, as each `sk ctl` command makes a new one.
 pub(super) fn inspector_gone(connection: &Weak<()>) {
     let mut store = store();
-    let mut abandoned = false;
     for traced in &mut store.traced {
-        let before = traced.connections.len();
         traced.connections.retain(|c| !c.ptr_eq(connection));
-        abandoned |= before > 0 && traced.connections.is_empty();
     }
-    ABANDONED.fetch_or(abandoned, Ordering::Relaxed);
+    if store.traced.iter().any(|t| t.connections.is_empty()) {
+        abandon()
+    }
 }
 
-/// On the main thread, before each command.
+/// On the main thread, before each command and when [`abandon`] asks for it.
 pub(super) fn sweep() {
     if !ABANDONED.swap(false, Ordering::Relaxed) {
         return;
@@ -376,5 +412,63 @@ fn answer(args: &Args) -> Result<Heap, String> {
         op => Err(format!(
             "unknown heap op `{op}`: use list, take, summary, objects, retainers, read, drop or clear"
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_source_is_forgotten_once_nobody_waits_for_or_holds_its_snapshots() {
+        let source = "worker:heap-test";
+        let taking =
+            |by: &Arc<()>| Taking::new(source.into(), Destination::unread(), 0, Arc::downgrade(by));
+        let traced = || store().traced.iter().any(|t| t.source == source);
+        let held = || {
+            let store = store();
+            store
+                .stored
+                .iter()
+                .filter(|s| s.meta.source == source)
+                .count()
+        };
+        let keep = |taking: &mut Taking| {
+            taking.reply = None;
+            taking.keep(Duration::ZERO, vec![1])
+        };
+
+        let (a, b) = (Arc::new(()), Arc::new(()));
+        let mut first = taking(&a);
+        let first = keep(&mut first).unwrap();
+        drop(taking(&a));
+        sweep();
+        assert_eq!((traced(), held()), (true, 1));
+
+        // It ends while a capture runs.
+        let mut late = taking(&a);
+        let gone = Arc::downgrade(&a);
+        drop(a);
+        inspector_gone(&gone);
+        assert!(late.keep(Duration::ZERO, vec![1]).is_err());
+        late.fail(String::new());
+        sweep();
+        assert_eq!((traced(), held()), (false, 0));
+
+        drop(taking(&b));
+        sweep();
+        assert!(!traced());
+
+        // Someone else clears while a capture runs.
+        let mut cleared = taking(&b);
+        clear(Some(source));
+        let mut next = taking(&b);
+        let next = keep(&mut next).unwrap();
+        assert!(cleared.keep(Duration::ZERO, vec![1]).is_err());
+        cleared.fail(String::new());
+        sweep();
+        assert_ne!(next.epoch, first.epoch);
+        assert_eq!((traced(), held()), (true, 1));
+        assert_eq!(clear(Some(source)), 1);
     }
 }

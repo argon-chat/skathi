@@ -450,6 +450,32 @@ fn a_page_of_records_that_does_not_load_leaves_the_cursor() {
 }
 
 #[test]
+fn a_heap_snapshot_is_only_awaited_from_the_connection_that_was_asked() {
+    shell(|ui| {
+        let busy = |ui: &mut Shell| ui.update(|v, _, _| v.heap_state()["busy"] == true);
+        let event = |ui: &mut Shell, event| ui.update(|v, _, cx| v.event(event, cx));
+        let offline = || Event::Offline {
+            disabled: false,
+            reason: "Disconnected".into(),
+        };
+        let take = || Action::Heap(heap::HeapOp::Take);
+        event(ui, Event::Connected(2));
+        ui.act(take());
+        assert!(busy(ui));
+        event(ui, offline());
+        assert!(!busy(ui));
+        ui.act(take());
+        assert!(!busy(ui));
+
+        event(ui, Event::Connected(2));
+        ui.act(take());
+        assert!(busy(ui));
+        event(ui, Event::Connected(2));
+        assert!(!busy(ui));
+    });
+}
+
+#[test]
 fn important_layer_reversal_and_inline_styles() {
     let rule = |order, layer| {
         json!({"order":order,"selector":"div","specificity":1,"state":"base","layer":layer,

@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { launch } from "../src/index";
@@ -248,6 +249,31 @@ test("heap snapshots reach workers and isolates", async () => {
   await expect(target.send("heap", { op: "summary", snapshot: 99999 })).rejects.toThrow();
   await target.send("heap", { op: "clear" });
 }, 60000);
+
+test("an inspector that disconnects during a heap snapshot leaves none behind", async () => {
+  await target.send("heap", { op: "clear" });
+  const { port, token }: { port: number; token: string } = JSON.parse(
+    readFileSync(join(target.slotDir, "devtools.json"), "utf8"),
+  );
+  const line = (request: Record<string, unknown>) => JSON.stringify({ token, ...request }) + "\n";
+  const take = line({ cmd: "heap", op: "take" });
+  await new Promise<void>((done, fail) => {
+    const socket = connect({ host: "127.0.0.1", port }, () => socket.write(line({ sub: ["status"] }) + take + take));
+    let text = "";
+    socket.on("data", (data) => {
+      text += data.toString();
+      if (!text.includes('"pauseMs"')) return;
+      socket.destroy();
+      done();
+    });
+    socket.on("error", fail);
+  });
+  // `list` is answered without the main thread, which has to drop them on its own.
+  const held = async () => (await target.send("heap", { op: "list" })).snapshots.length;
+  for (const end = Date.now() + 10000; (await held()) && Date.now() < end;) await Bun.sleep(50);
+  await Bun.sleep(500);
+  expect(await held()).toBe(0);
+}, 30000);
 
 test("Application edits storage and loads runtime sections", async () => {
   await panel("Application");

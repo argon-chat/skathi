@@ -80,7 +80,8 @@ pub struct Timeline {
     pub selected: Option<Hit>,
     pub tab: usize,
     pub sort: (usize, bool),
-    pub open: HashSet<String>,
+    /// The rows of the call tree that are not in their first state.
+    pub open: HashSet<u64>,
     pub area: Rc<Cell<Bounds<Pixels>>>,
     pub overview: Rc<Cell<Bounds<Pixels>>>,
     pub chart: Rc<Cell<Bounds<Pixels>>>,
@@ -295,19 +296,16 @@ pub fn span_rows(data: &Value) -> Vec<SpanRow> {
         .collect();
     let is_gpu = |s: &SpanRow| s.category == "wait" || s.name.starts_with("D3D12");
     let index: HashMap<u64, usize> = rows.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
-    for i in 0..rows.len() {
-        if !is_gpu(&rows[i]) {
-            continue;
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by_key(|&i| rows[i].depth);
+    let mut nested = vec![0; rows.len()];
+    for i in order {
+        let parent = rows[i].parent.and_then(|p| index.get(&p));
+        nested[i] = parent.map_or(0, |&p| nested[p]);
+        if is_gpu(&rows[i]) {
+            rows[i].gpu = Some(nested[i]);
+            nested[i] += 1;
         }
-        let mut depth = 0;
-        let mut parent = rows[i].parent;
-        while let Some(p) = parent.and_then(|p| index.get(&p)) {
-            if is_gpu(&rows[*p]) {
-                depth += 1;
-            }
-            parent = rows[*p].parent;
-        }
-        rows[i].gpu = Some(depth);
     }
     rows
 }

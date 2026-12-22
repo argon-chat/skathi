@@ -17,7 +17,8 @@ const MAX_LIST: usize = 256;
 /// About 115 days: past it, adding a ruler step to an `f64` time could stop making progress.
 const MAX_MS: f64 = 1e10;
 const MAX_VALUE: f64 = 1e15;
-const MAX_DEPTH: f64 = 4096.;
+/// The recorder opens at most 128 spans in each other and may measure one more inside.
+const MAX_DEPTH: f64 = 128.;
 
 #[derive(Debug)]
 pub enum ReadError {
@@ -156,7 +157,7 @@ fn check(r: &mut Recording) -> Result<(), String> {
     }
     let mut depths = HashMap::with_capacity(r.spans.len());
     for s in &mut r.spans {
-        if !id(s.id) || !(0. ..=MAX_DEPTH).contains(&s.depth) {
+        if !id(s.id) || !id(s.depth) || s.depth > MAX_DEPTH {
             return Err("a span has an impossible id or depth".into());
         }
         if ![s.start_ms, s.duration_ms, s.self_ms].into_iter().all(time) {
@@ -283,14 +284,15 @@ mod tests {
 
     #[test]
     fn hostile_values_are_refused() {
-        let edits: [(&str, Value); 9] = [
+        let edits: [(&str, Value); 10] = [
             ("/frames", json!([])),
             ("/frames/0/startMs", json!(-1)),
             ("/frames/0/durationMs", json!(1e300)),
             ("/frames/0/id", json!(1.5)),
             ("/spans/0/parentId", json!(2)),
             ("/spans/0/parentId", json!(1)),
-            ("/spans/1/depth", json!(1e12)),
+            ("/spans/1/depth", json!(MAX_DEPTH + 1.)),
+            ("/spans/1/depth", json!(0.5)),
             ("/spans/1/startMs", json!(1e11)),
             ("/samples/0/fps", json!(-4)),
         ];

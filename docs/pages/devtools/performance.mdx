@@ -56,7 +56,11 @@ A file opens without a running app too:
 sk recording hello-performance.json.gz
 ```
 
-Span names can contain function names and file paths from the app. Keep that in mind when you share a file.
+A recording holds more than timings. Before you share one, check these parts for anything private:
+
+- the window's title, which is also part of the suggested file name
+- the labels of your markers and the messages of performance hints
+- function names, file paths and the full URLs of the scripts that spans were called from
 
 ## Memory
 
@@ -88,6 +92,8 @@ To find a leak, take a snapshot, use the feature and return to where you started
 - Ctrl+F filters the table by name.
 
 The source collects garbage and stands still while its objects are recorded, for about 0.1 seconds in a small app and longer in a large one. The toolbar shows how long it took. The transfer and the analysis do not hold up the app. Scripts can take and read snapshots too, with [`sk ctl heap`](/devtools/scripting/#find-a-leak-from-a-script).
+
+The paths show the keys of objects and the string keys of a `Map` as they are. If the app uses tokens or e-mail addresses as keys, they appear there, so look before you share a screenshot.
 
 An isolate's memory limit still applies during the snapshot, so one that is close to its limit can run out of memory. An isolate at the `realm` level shares the window's heap. Take a snapshot of `main` to see its objects.
 

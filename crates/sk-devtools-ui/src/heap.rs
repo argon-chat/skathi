@@ -220,7 +220,8 @@ impl Inspector {
             self.heap.unavailable = Some(TOO_OLD.into())
         }
     }
-    pub fn heap_offline(&mut self) {
+    /// The connection ended or a new one began: no reply to an earlier request arrives any more.
+    pub fn heap_reset(&mut self) {
         self.heap.session += 1;
         self.heap.capture += 1;
         if self.heap.stage.take().is_some() {
@@ -254,7 +255,7 @@ impl Inspector {
             }
             HeapOp::Source(source) => h.source = source,
             HeapOp::Take => {
-                if h.stage.is_some() || h.unavailable.is_some() {
+                if h.stage.is_some() || h.unavailable.is_some() || self.offline.is_some() {
                     return;
                 }
                 h.capture += 1;

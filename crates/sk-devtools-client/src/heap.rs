@@ -17,6 +17,10 @@ use std::{
 const MAX_BYTES: u64 = 1 << 30;
 const MAX_NODES: usize = 30_000_000;
 const MAX_EDGES: usize = 150_000_000;
+/// Entries and bytes in one list of names.
+const MAX_LABELS: usize = 4_000_000;
+const MAX_LABEL_BYTES: usize = 256 << 20;
+/// Characters kept of a name.
 const MAX_LABEL: usize = 256;
 /// Steps of a path next to the object and next to the root.
 const NEAR: usize = 40;
@@ -131,7 +135,9 @@ impl Graph {
         }
         let line = text.iter().position(|&b| b == b'\n').unwrap_or_default();
         let broken = |e: serde_json::Error| format!("The snapshot is damaged: {e}.");
-        let detached: Vec<(u32, String)> = serde_json::from_slice(&text[..line]).map_err(broken)?;
+        let detached = labels(|(node, Label(tag)): (u32, Label)| (tag.len(), (node, tag)))
+            .deserialize(&mut serde_json::Deserializer::from_slice(&text[..line]))
+            .map_err(broken)?;
         let raw: Raw = serde_json::from_slice(&text[line..]).map_err(broken)?;
         drop(text);
         Self::new(raw, detached).map_err(|e| format!("The snapshot is damaged: {e}."))
@@ -139,9 +145,9 @@ impl Graph {
 
     fn new(raw: Raw, detached: Vec<(u32, String)>) -> Result<Self, &'static str> {
         let Raw {
-            mut classes,
+            classes,
             edge_types,
-            mut names,
+            names,
             nodes,
             edges,
         } = raw;
@@ -151,7 +157,6 @@ impl Graph {
         if nodes.iter().any(|n| n.class as usize >= classes.len()) {
             return Err("an object has no constructor");
         }
-        classes.iter_mut().chain(&mut names).for_each(clip);
         let by_id = if nodes.is_sorted_by(|a, b| a.id < b.id) {
             None
         } else {
@@ -532,12 +537,6 @@ fn is_identifier(s: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
         && !s.is_empty()
 }
-fn clip(s: &mut String) {
-    if let Some((at, _)) = s.char_indices().nth(MAX_LABEL) {
-        s.truncate(at)
-    }
-}
-
 /// A named reference explains more than one inside the engine, so a path prefers it.
 fn weight(edge: &Edge) -> u32 {
     if edge.kind == EDGE_INTERNAL && edge.from != 0 {
@@ -674,9 +673,9 @@ impl<'de> Deserialize<'de> for Raw {
                             return Err(de::Error::custom("its format is not supported"))
                         }
                         "version" => {}
-                        "nodeClassNames" => raw.classes = map.next_value()?,
-                        "edgeTypes" => raw.edge_types = map.next_value()?,
-                        "edgeNames" => raw.names = map.next_value()?,
+                        "nodeClassNames" => raw.classes = map.next_value_seed(names())?,
+                        "edgeTypes" => raw.edge_types = map.next_value_seed(names())?,
+                        "edgeNames" => raw.names = map.next_value_seed(names())?,
                         "nodes" => {
                             raw.nodes = map.next_value_seed(Records {
                                 max: MAX_NODES,
@@ -708,6 +707,60 @@ impl<'de> Deserialize<'de> for Raw {
             }
         }
         d.deserialize_map(Fields)
+    }
+}
+
+/// A string cut to [`MAX_LABEL`] before it is copied.
+struct Label(String);
+impl<'de> Deserialize<'de> for Label {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Text;
+        impl Visitor<'_> for Text {
+            type Value = Label;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a name")
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Label, E> {
+                let end = s.char_indices().nth(MAX_LABEL).map_or(s.len(), |c| c.0);
+                Ok(Label(s[..end].to_owned()))
+            }
+        }
+        d.deserialize_str(Text)
+    }
+}
+
+/// A list of at most [`MAX_LABELS`] entries. `make` turns what was read into its text's length and
+/// the entry.
+struct Labels<T, U>(fn(T) -> (usize, U));
+fn labels<T, U>(make: fn(T) -> (usize, U)) -> Labels<T, U> {
+    Labels(make)
+}
+fn names() -> Labels<Label, String> {
+    labels(|Label(name)| (name.len(), name))
+}
+impl<'de, T: Deserialize<'de>, U> DeserializeSeed<'de> for Labels<T, U> {
+    type Value = Vec<U>;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Vec<U>, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+impl<'de, T: Deserialize<'de>, U> Visitor<'de> for Labels<T, U> {
+    type Value = Vec<U>;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of names")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<U>, A::Error> {
+        let mut all = vec![];
+        let mut bytes = 0;
+        while let Some(entry) = seq.next_element()? {
+            let (len, entry) = self.0(entry);
+            bytes += len;
+            if all.len() == MAX_LABELS || bytes > MAX_LABEL_BYTES {
+                return Err(de::Error::custom("it has too many names"));
+            }
+            all.push(entry)
+        }
+        Ok(all)
     }
 }
 
@@ -748,6 +801,7 @@ impl<'de, T, F: Fn([u32; 4]) -> T> Visitor<'de> for Records<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     struct Build {
         nodes: Vec<[u32; 4]>,
@@ -784,7 +838,7 @@ mod tests {
             self
         }
         fn json(&self) -> String {
-            serde_json::json!({
+            json!({
                 "version": 3, "type": "Inspector",
                 "nodes": self.nodes.concat(), "nodeClassNames": self.classes,
                 "edges": self.edges.concat(), "edgeNames": self.names,
@@ -954,6 +1008,30 @@ mod tests {
         assert_eq!(path.steps.last().unwrap().node, 0);
         let left_out = path.omitted.unwrap();
         assert_eq!(left_out.count as usize + NEAR + FAR, n as usize);
+    }
+
+    #[test]
+    fn lists_of_names_are_bounded() {
+        let long = "é".repeat(5000);
+        let json = json!({
+            "version": 3, "nodes": [0, 0, 0, 0, 1, 0, 0, 0], "nodeClassNames": [&long],
+            "edgeTypes": [], "edgeNames": [], "edges": [],
+        });
+        let g = Graph::unpack(&pack(&[(1, long)], &json.to_string()).unwrap()).unwrap();
+        let clipped = "é".repeat(MAX_LABEL);
+        assert_eq!(g.summary(None)[0].name, clipped);
+        assert_eq!(g.detached_groups()[0].name, clipped);
+
+        let list = |entry: &str| format!("[{}{entry}]", format!("{entry},").repeat(MAX_LABELS));
+        let refused = |text: String| {
+            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gzip.write_all(text.as_bytes()).unwrap();
+            Graph::unpack(&gzip.finish().unwrap()).is_err_and(|e| e.contains("too many"))
+        };
+        assert!(refused(format!("{}\n{json}", list("[0,\"\"]"))));
+        for key in ["nodeClassNames", "edgeNames"] {
+            assert!(refused(format!("[]\n{{\"{key}\":{}}}", list("\"\""))));
+        }
     }
 
     #[test]

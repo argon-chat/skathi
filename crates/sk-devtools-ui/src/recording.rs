@@ -314,7 +314,13 @@ impl Inspector {
             let result = task.await;
             let _ = view.update(cx, |v, cx| {
                 match result {
-                    Ok(()) => v.recordings.notice = Some((false, format!("Saved to {name}"))),
+                    Ok(()) => {
+                        let text = format!(
+                            "Saved to {name}. It can contain window titles, markers, messages, \
+                             file paths and URLs from the app. Check them before you share it."
+                        );
+                        v.recordings.notice = Some((false, text))
+                    }
                     Err(e) => v.save_failed(&sentence(&e.to_string())),
                 }
                 cx.notify()
