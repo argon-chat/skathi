@@ -9,6 +9,7 @@ const app = await launch({
   label: "layout-transition",
 });
 afterAll(() => app.close());
+await steady(app);
 
 interface Box {
   x: number;
@@ -17,6 +18,24 @@ interface Box {
   h: number;
 }
 type Sample = { t: number } & Record<string, Box>;
+
+/** On a CI machine a motion started while a new window warms up can lose most of its frames. */
+async function steady(host: SkApp) {
+  await host.eval(`(() => {
+    globalThis.steady = 0;
+    let last = performance.now();
+    const step = () => {
+      const now = performance.now();
+      steady = now - last < 50 ? steady + 1 : 0;
+      last = now;
+      if (steady < 20) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+    return 0;
+  })()`);
+  const deadline = Date.now() + 10_000;
+  while ((await host.eval("steady")) < 20 && Date.now() < deadline) await Bun.sleep(30);
+}
 
 /** Runs `change`, then reads the drawn boxes of `ids` in every frame for `ms`. */
 async function film(host: SkApp, change: string, ids: string[], ms: number): Promise<Sample[]> {
@@ -72,21 +91,22 @@ function near(actual: number, expected: number) {
 }
 
 /** Drawn on its way from `from` to `to`, without a step past either end or back. */
-function travels(values: number[], from: number, to: number) {
+function travels(values: number[], from: number, to: number, times: number[] = []) {
   const sign = Math.sign(to - from);
   expect(values[0]).toBeCloseTo(from, 0);
   expect(values.at(-1)).toBeCloseTo(to, 0);
   const between = values.filter((v) => Math.abs(v - from) > 2 && Math.abs(v - to) > 2);
-  expect(between.length).toBeGreaterThan(4);
+  expect(between.length, `frames at ${times.map(Math.round).join(" ")} ms`).toBeGreaterThan(4);
   for (let i = 1; i < values.length; i++) expect((values[i]! - values[i - 1]!) * sign).toBeGreaterThan(-1.1);
 }
 
 async function reorders(host: SkApp, change: string) {
   const samples = await film(host, change, ["row-a", "row-b", "row-c", "row-d", "row-e"], 800);
+  const times = samples.map((s) => s.t);
   const top = samples[0]!["row-a"]!.y;
-  travels(track(samples, "row-a", "y"), top, top + 120);
-  travels(track(samples, "row-e", "y"), top + 120, top);
-  travels(track(samples, "row-b", "y"), top + 30, top + 90);
+  travels(track(samples, "row-a", "y"), top, top + 120, times);
+  travels(track(samples, "row-e", "y"), top + 120, top, times);
+  travels(track(samples, "row-b", "y"), top + 30, top + 90, times);
   for (const y of track(samples, "row-c", "y")) expect(y).toBeCloseTo(top + 60, 0);
 }
 
@@ -109,6 +129,7 @@ test("a keyed each reorder moves every row in Svelte", async () => {
     label: "layout-transition-svelte",
   });
   try {
+    await steady(svelte);
     await reorders(svelte, `setRows(["e", "d", "c", "b", "a"])`);
     await svelte.expectNoErrors();
   } finally {
