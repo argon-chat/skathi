@@ -10632,6 +10632,15 @@ mod tests {
             animations("animation-timeline: view(1em); animation-range: 2em 50%"),
             animations("animation-timeline: view(20px); animation-range: 40px 50%"),
         );
+        for earlier in ["20% 80%", "1em 80%"] {
+            assert_eq!(
+                animations(&format!(
+                    "animation-range: {earlier}; animation-range: 1em garbage"
+                )),
+                animations(&format!("animation-range: {earlier}")),
+                "an invalid value leaves the one before it"
+            );
+        }
     }
 
     #[test]

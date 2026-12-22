@@ -274,11 +274,16 @@ impl Animator {
                 run.paused_at = None;
             }
             (false, Some(scroll)) => {
-                let total = run
-                    .spec
-                    .total()
-                    .unwrap_or_else(|| run.spec.iteration_time());
-                let elapsed = total.mul_f64(through.unwrap_or(0.0));
+                let elapsed = if scroll.idle() {
+                    std::time::Duration::ZERO
+                } else {
+                    let count = Some(run.spec.iterations).filter(|count| count.is_finite());
+                    let active = run.spec.iteration_time().as_secs_f64()
+                        * f64::from(count.unwrap_or(1.0).max(0.0))
+                        * through.unwrap_or(0.0);
+                    let active = std::time::Duration::try_from_secs_f64(active);
+                    (run.spec.delay.end_after(active.unwrap_or_default())).unwrap_or_default()
+                };
                 run.frames = frames.clone();
                 run.start = now.checked_sub(elapsed).unwrap_or(now);
                 run.pending = false;
@@ -528,12 +533,14 @@ mod tests {
             "@keyframes a { from { opacity: 0 } to { opacity: 0.2 } exit 100% { opacity: 0.8 } }",
             "animation: a linear; animation-timeline: view()",
         );
-        p.scroll(Some(view(500.0, 600.0)));
-        assert_eq!(
-            p.opacity(),
-            Some(0.8),
-            "the later keyframe wins at one offset"
-        );
+        for (scroll, opacity) in [(400.0, 0.4), (600.0, 0.8)] {
+            p.scroll(Some(view(500.0, scroll)));
+            assert_eq!(
+                p.opacity(),
+                Some(opacity),
+                "the later keyframe wins at one offset"
+            );
+        }
     }
 
     #[test]
@@ -549,6 +556,15 @@ mod tests {
         assert!(!p.animator.any_scroll_driven());
         p.now += std::time::Duration::from_secs(1);
         assert_eq!(p.opacity(), Some(0.5));
+
+        for delay in ["2s", "-2s"] {
+            let time = format!("animation: fade 10s {delay} linear");
+            let mut p = Page::new();
+            p.style(FADE, &format!("{time}; animation-timeline: scroll()"));
+            p.to(500.0);
+            p.style(FADE, &time);
+            assert_eq!(p.opacity(), Some(0.5), "with a delay of {delay}");
+        }
     }
 
     #[test]
