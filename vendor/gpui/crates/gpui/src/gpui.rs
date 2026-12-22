@@ -80,6 +80,7 @@ mod util;
 mod view;
 mod vn_clip;
 mod vn_effect_history;
+mod vn_filter;
 mod window;
 
 #[cfg_attr(not(feature = "profiler"), allow(dead_code))]
@@ -177,6 +178,7 @@ pub use util::{FutureExt, Timeout};
 pub use view::*;
 pub use vn_clip::*;
 pub use vn_effect_history::*;
+pub use vn_filter::*;
 pub use window::*;
 
 #[cfg(not(target_family = "wasm"))]

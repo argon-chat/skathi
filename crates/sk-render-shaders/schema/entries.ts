@@ -74,6 +74,12 @@ export const programs: readonly Program[] = [
     metal: native("blur_rect_extended", "main", "blur_rect"),
     wgpu: wgsl("blur_rect_extended", "backdrop", "blur_rect"),
   },
+  primitive("backdrop_filter", "backdrop_filter", "backdrop"),
+  {
+    name: "backdrop_filter_extended",
+    metal: native("backdrop_filter_extended", "main", "backdrop_filter"),
+    wgpu: wgsl("backdrop_filter_extended", "backdrop", "backdrop_filter"),
+  },
   fullscreen("frame_copy"),
   { name: "vn_light_limit", metal: native("vn_light_limit", "main", "backdrop_pass") },
   { name: "hdr_output", d3d12: native("hdr_output", "hdr"), wgpu: wgsl("hdr_output", "hdr") },

@@ -236,6 +236,38 @@ fn lists_of_shadows_and_registered_properties_keep_their_speed() {
 }
 
 #[test]
+fn each_function_of_a_filter_keeps_its_speed() {
+    use gpui::VnFilterFunction::{Brightness, DropShadow, Grayscale};
+    let css = |list: &str| format!("filter: {list}; transition: filter 400ms spring(0.6)");
+    let read = |e: &Element, ms: f64| match e.drawn(ms).vn_filter.unwrap()[..] {
+        [Brightness(k), DropShadow(s), Grayscale(g)] => [k, f32::from(s.offset.x), g],
+        ref other => panic!("{other:?}"),
+    };
+    let speed = |e: &Element, ms: f64| {
+        let (a, b) = (read(e, ms), read(e, ms + 0.5));
+        [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+    };
+    let mut e = Element::new(&css("none"));
+    e.set(
+        0.0,
+        &css("brightness(3) drop-shadow(80px 0 4px red) grayscale(0.9)"),
+    );
+    let before = speed(&e, 79.5);
+    e.set(80.0, &css("none"));
+    for (before, after) in before.into_iter().zip(speed(&e, 80.0)) {
+        assert!((after - before).abs() < before * 0.1, "{before} {after}");
+    }
+    for ms in 80..1500 {
+        let list = e.drawn(f64::from(ms)).vn_filter.unwrap();
+        assert!(list.iter().all(|function| match *function {
+            Brightness(k) => k >= 0.0,
+            Grayscale(g) => (0.0..=1.0).contains(&g),
+            _ => true,
+        }));
+    }
+}
+
+#[test]
 fn the_transition_ends_when_nothing_visible_is_left() {
     let run = |distance: i32, scale: f32| {
         let mut e = Element::new(&moved(0, 0, "400ms spring()"));

@@ -474,6 +474,22 @@ export const cases: Case[] = [
     ],
     watch: ["anchor", "box", "other"],
   },
+  ...["none", "grayscale(1)"].map((filter): Case => ({
+    name: `a fixed box in a box with filter: ${filter}`,
+    tree: [
+      [
+        "stage",
+        "width: 800px; height: 600px",
+        ["anchor", "position: absolute; left: 200px; top: 200px; width: 100px; height: 40px; anchor-name: --a"],
+        [
+          "inner",
+          `position: absolute; left: 50px; top: 70px; width: 400px; height: 300px; filter: ${filter}`,
+          ["box", `position: fixed; position-anchor: --a; top: anchor(bottom); right: 10px; ${SIZE}`],
+        ],
+      ],
+    ],
+    watch: ["box"],
+  })),
   one("a moved and turned box", `position-anchor: --a; position-area: bottom; transform: translate(7px, 9px); ${SIZE}`),
   ...(["flex", "grid"] as const).map((display): Case => ({
     name: `beside its button in a centred ${display}`,

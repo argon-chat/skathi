@@ -1,7 +1,7 @@
 //! Animated values as lists of numbers that move independently, which is what a spring needs to
 //! keep a velocity: colours are premultiplied, shadows weighted, corners in half corners.
 
-use gpui::{Hsla, Rgba, TransformLength, TransformSpec};
+use gpui::{Hsla, Rgba, TransformLength, TransformSpec, VnFilterFunction};
 
 use super::{Animatable, Shadow};
 use crate::registered::Value;
@@ -130,6 +130,45 @@ fn transform_from(was: &TransformSpec, parts: &[f32]) -> TransformSpec {
 const TEXT_SHADOW_PARTS: usize = 7;
 const BOX_SHADOW_PARTS: usize = 9;
 
+fn filter_parts(out: &mut Vec<Part>, function: VnFilterFunction, current: Hsla) {
+    match function {
+        VnFilterFunction::Blur(radius) => out.push(part(radius.as_f32(), Unit::Length)),
+        VnFilterFunction::Brightness(n)
+        | VnFilterFunction::Grayscale(n)
+        | VnFilterFunction::Saturate(n) => out.push(part(n, Unit::Level)),
+        VnFilterFunction::DropShadow(shadow) => {
+            color_parts(out, shadow.color.unwrap_or(current), 1.0);
+            out.extend(
+                [shadow.offset.x, shadow.offset.y, shadow.blur]
+                    .map(|v| part(v.as_f32(), Unit::Length)),
+            );
+        }
+    }
+}
+
+/// `was` with the first of `parts`, which it takes its own from.
+fn filter_from(was: VnFilterFunction, parts: &mut &[f32]) -> VnFilterFunction {
+    let mut next = || {
+        let (value, rest) = parts.split_first().unwrap_or((&0.0, &[]));
+        *parts = rest;
+        *value
+    };
+    match was {
+        VnFilterFunction::Blur(_) => VnFilterFunction::Blur(gpui::px(next().max(0.0))),
+        VnFilterFunction::Brightness(_) => VnFilterFunction::Brightness(next().max(0.0)),
+        VnFilterFunction::Grayscale(_) => VnFilterFunction::Grayscale(next().clamp(0.0, 1.0)),
+        VnFilterFunction::Saturate(_) => VnFilterFunction::Saturate(next().max(0.0)),
+        VnFilterFunction::DropShadow(shadow) => {
+            let color: [f32; 4] = std::array::from_fn(|_| next());
+            VnFilterFunction::DropShadow(gpui::VnDropShadow {
+                color: (shadow.color).map(|c| color_from(&color, 1.0, c, brightest(&[c]))),
+                offset: gpui::point(gpui::px(next()), gpui::px(next())),
+                blur: gpui::px(next().max(0.0)),
+            })
+        }
+    }
+}
+
 impl Parts for Animatable {
     fn parts(&self) -> Vec<Part> {
         use Animatable::*;
@@ -153,10 +192,8 @@ impl Parts for Animatable {
                 part(p.y_offset.as_f32(), Unit::Length),
             ]),
             CornerShape(shape) => out.push(part(shape.half_corner(), Unit::Share)),
-            Backdrop(radius, saturation) => out.extend([
-                part(radius.as_f32(), Unit::Length),
-                part(*saturation, Unit::Level),
-            ]),
+            Filters(list) => (list.functions.iter())
+                .for_each(|function| filter_parts(&mut out, *function, list.current)),
             TextShadows(list) => {
                 for s in list.list() {
                     color_parts(&mut out, s.color.unwrap_or(list.current), 1.0);
@@ -217,7 +254,14 @@ impl Parts for Animatable {
                 y_offset: px(3),
             }),
             CornerShape(_) => CornerShape(gpui::CornerShape::from_half_corner(parts[0])),
-            Backdrop(..) => Backdrop(px(0), parts[1]),
+            Filters(was) => {
+                let mut rest = parts;
+                let functions = was.functions.iter();
+                Filters(crate::filter::FilterList {
+                    functions: functions.map(|was| filter_from(*was, &mut rest)).collect(),
+                    current: was.current,
+                })
+            }
             TextShadows(was) => {
                 let mut out = *was;
                 for index in 0..was.len {

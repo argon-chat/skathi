@@ -191,6 +191,21 @@ test("a name from a :hover rule moves the box to the hovered element", async () 
   expect(await wrong("after", { box: [0, 5, 60, 30] })).toEqual([]);
 });
 
+test("a fixed box inside another is not told to move to the root when an anchor places it", async () => {
+  const { next } = await app.logs(0);
+  await show([
+    "stage",
+    STAGE,
+    ["anchor", "width: 100px; height: 40px; anchor-name: --a"],
+    ["small", "width: 50px; height: 50px", ["box", "position: fixed; position-anchor: --a; position-area: bottom"]],
+  ]);
+  for (let width = 61; width < 67; width++) {
+    await change(["box", `width: ${width}px`]);
+    await Bun.sleep(40);
+  }
+  expect((await app.logs(next)).entries.filter((e) => /position: fixed/.test(e.text))).toEqual([]);
+});
+
 test("a box shown again starts from where its anchor is", async () => {
   await show([
     "stage",

@@ -320,16 +320,6 @@ impl VnColorMatrix {
     pub const IDENTITY: [f32; 20] = [
         1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 1., 0.,
     ];
-
-    /// Four float4 coefficient rows followed by a float4 bias, for the GPU.
-    pub fn gpu_values(self) -> [f32; 20] {
-        let mut packed = [0.; 20];
-        for row in 0..4 {
-            packed[row * 4..row * 4 + 4].copy_from_slice(&self.values[row * 5..row * 5 + 4]);
-            packed[16 + row] = self.values[row * 5 + 4];
-        }
-        packed
-    }
 }
 
 /// vue-native fork: a clip shape in force, and the ones around it — what a
@@ -340,7 +330,7 @@ pub struct VnClipNode {
     /// This clip's shape, in window device pixels.
     pub geometry: Arc<VnClipGeometry>,
     /// A color transform applied when this isolated layer is composited.
-    pub color_matrix: Option<VnColorMatrix>,
+    pub color_filter: Option<Arc<crate::VnColorFilter>>,
     /// A captured group ([`crate::VnIsolation::capture`]); it has no parent.
     pub capture: Option<crate::VnCaptureInfo>,
     /// A CSS `mask` this layer composites through; it does not cut the hit test.
@@ -373,6 +363,13 @@ impl std::fmt::Debug for VnClipMask {
 }
 
 impl VnClipNode {
+    /// Whether the node's layer only recolours or fades what paints into it, so
+    /// that its geometry is its whole reach and nothing is clipped at it.
+    pub(crate) fn clips_nothing(&self) -> bool {
+        self.opacity.is_some()
+            || (self.color_filter.as_ref()).is_some_and(|filter| filter.keeps_alpha)
+    }
+
     /// Whether the window device pixel `p` is inside this clip and every
     /// one around it.
     pub fn contains(&self, p: [f32; 2]) -> bool {
@@ -410,7 +407,7 @@ impl VnClipNode {
         let same = |a: &Arc<VnClipNode>, b: &Arc<VnClipNode>| {
             Arc::ptr_eq(a, b)
                 || (Arc::ptr_eq(&a.geometry, &b.geometry)
-                    && a.color_matrix == b.color_matrix
+                    && a.color_filter == b.color_filter
                     && a.capture == b.capture
                     && a.opacity == b.opacity)
         };
@@ -427,10 +424,10 @@ impl VnClipNode {
         let Some(clip) = clip else { return None };
         let mut parent = None;
         for node in Self::outermost_first(clip) {
-            if node.color_matrix.is_some() || node.capture.is_some() || node.opacity.is_some() {
+            if node.color_filter.is_some() || node.capture.is_some() || node.opacity.is_some() {
                 parent = Some(Arc::new(Self {
                     geometry: node.geometry.clone(),
-                    color_matrix: node.color_matrix,
+                    color_filter: node.color_filter.clone(),
                     capture: node.capture,
                     mask: None,
                     opacity: node.opacity,
@@ -448,7 +445,7 @@ impl VnClipNode {
             (Some(a), Some(b)) => {
                 Arc::ptr_eq(a, b)
                     || (a.geometry == b.geometry
-                        && a.color_matrix == b.color_matrix
+                        && a.color_filter == b.color_filter
                         && a.capture == b.capture
                         && a.opacity == b.opacity
                         && a.mask.as_ref().map(|m| &m.mask) == b.mask.as_ref().map(|m| &m.mask)
@@ -572,25 +569,6 @@ mod tests {
         }
         v.push(Close);
         v
-    }
-
-    #[test]
-    fn color_matrix_gpu_rows_and_bias_match_the_layer_shader() {
-        let matrix = VnColorMatrix {
-            group_id: 1,
-            values: std::array::from_fn(|index| index as f32),
-            linear_rgb: true,
-        };
-        assert_eq!(
-            matrix.gpu_values(),
-            [
-                0., 1., 2., 3., 5., 6., 7., 8., 10., 11., 12., 13., 15., 16., 17., 18., 4., 9.,
-                14., 19.,
-            ]
-        );
-        assert_eq!(std::mem::size_of::<crate::VnLayer>(), 240);
-        assert_eq!(std::mem::offset_of!(crate::VnLayer, color_matrix), 32);
-        assert_eq!(std::mem::offset_of!(crate::VnLayer, bounds), 112);
     }
 
     #[test]
@@ -784,7 +762,7 @@ mod tests {
         ));
         let outer = Arc::new(VnClipNode {
             geometry: left.clone(),
-            color_matrix: None,
+            color_filter: None,
             capture: None,
             mask: None,
             opacity: None,
@@ -792,7 +770,7 @@ mod tests {
         });
         let inner = Arc::new(VnClipNode {
             geometry: right.clone(),
-            color_matrix: None,
+            color_filter: None,
             capture: None,
             mask: None,
             opacity: None,
@@ -805,13 +783,13 @@ mod tests {
         // The same shapes rebuilt are the same clip; a different one is not.
         let rebuilt = Some(Arc::new(VnClipNode {
             geometry: Arc::new((*right).clone()),
-            color_matrix: None,
+            color_filter: None,
             capture: None,
             mask: None,
             opacity: None,
             parent: Some(Arc::new(VnClipNode {
                 geometry: Arc::new((*left).clone()),
-                color_matrix: None,
+                color_filter: None,
                 capture: None,
                 mask: None,
                 opacity: None,
@@ -831,7 +809,7 @@ mod tests {
         ));
         let clip = Arc::new(VnClipNode {
             geometry: geometry.clone(),
-            color_matrix: None,
+            color_filter: None,
             capture: None,
             mask: None,
             opacity: None,
@@ -839,11 +817,14 @@ mod tests {
         });
         let filter = Arc::new(VnClipNode {
             geometry: geometry.clone(),
-            color_matrix: Some(VnColorMatrix {
-                group_id: 7,
-                values: VnColorMatrix::IDENTITY,
-                linear_rgb: true,
-            }),
+            color_filter: Some(Arc::new(
+                VnColorMatrix {
+                    group_id: 7,
+                    values: VnColorMatrix::IDENTITY,
+                    linear_rgb: true,
+                }
+                .into(),
+            )),
             capture: None,
             mask: None,
             opacity: None,
@@ -851,14 +832,14 @@ mod tests {
         });
         let inside = Some(Arc::new(VnClipNode {
             geometry,
-            color_matrix: None,
+            color_filter: None,
             capture: None,
             mask: None,
             opacity: None,
             parent: Some(filter),
         }));
         let retained = VnClipNode::color_filters(&inside).expect("filter retained");
-        assert_eq!(retained.color_matrix.expect("matrix").group_id, 7);
+        assert_eq!(retained.color_filter.as_ref().expect("filter").group_id, 7);
         assert!(retained.parent.is_none(), "geometric clipping is escaped");
     }
 }

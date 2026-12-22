@@ -13,8 +13,8 @@ use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::support::collections::FxHashMap;
 use gpui::{
-    AtlasTextureId, DevicePixels, GpuSpecs, HdrOutput, PrimitiveBatch, Scene, Size, SurfaceBounds,
-    VnBatch, get_gamma_correction_ratios,
+    AtlasTextureId, BackdropBlurRect, DevicePixels, GpuSpecs, HdrOutput, PrimitiveBatch, Scene,
+    Size, SurfaceBounds, VnBatch, get_gamma_correction_ratios,
 };
 #[cfg(test)]
 use gpui::{Bounds, ScaledPixels};
@@ -1694,11 +1694,7 @@ impl WgpuRendererCore {
                 &scene.shadows,
             )?,
             path_tiles: self.write_path_tiles(scene, instance_offset)?,
-            backdrop_blur_rects: self.write_instance_binding(
-                "backdrop_blur_rects_bind_group",
-                instance_offset,
-                &scene.backdrop_blur_rects,
-            )?,
+            backdrop_blur_rects: self.write_backdrop_blur_rects(scene, instance_offset)?,
             effect_quads: self.write_instance_binding(
                 "effect_quads_bind_group",
                 instance_offset,
@@ -1912,6 +1908,36 @@ impl WgpuRendererCore {
             curve_base,
             paint_base,
         })
+    }
+
+    /// The rects, then the colour stages of those that have some, as the blur
+    /// rect shader reads them.
+    fn write_backdrop_blur_rects(
+        &mut self,
+        scene: &Scene,
+        instance_offset: &mut u64,
+    ) -> Result<InstanceBinding> {
+        const LABEL: &str = "backdrop_blur_rects_bind_group";
+        const _: () = assert!(size_of::<BackdropBlurRect>() % 4 == 0);
+        let rects = &scene.backdrop_blur_rects;
+        if !rects.iter().any(BackdropBlurRect::filters_color) {
+            return self.write_instance_binding(LABEL, instance_offset, rects);
+        }
+        let records_word = size_of_val(rects.as_slice()) / 4;
+        let mut rects = rects.clone();
+        let mut records = Vec::new();
+        for rect in rects.iter_mut().filter(|rect| rect.filters_color()) {
+            let stages = &scene.vn_clip_segments[rect.vn_filter_records()];
+            rect.filter_start = (records_word + records.len() * vn_layer::SEGMENT_WORDS) as u32;
+            records.extend_from_slice(stages);
+        }
+        let mut bytes = Vec::with_capacity(size_of_val(&*rects) + size_of_val(&*records));
+        // SAFETY: both are `#[repr(C)]` records of 4-byte fields without padding.
+        unsafe {
+            bytes.extend_from_slice(Self::instance_bytes(&rects));
+            bytes.extend_from_slice(Self::instance_bytes(&records));
+        }
+        self.write_instance_binding(LABEL, instance_offset, &bytes)
     }
 
     fn write_instance_binding<T>(
@@ -3238,6 +3264,30 @@ mod tests {
     }
 
     #[test]
+    fn css_filters_show_what_their_functions_give_in_order() -> anyhow::Result<()> {
+        use gpui::PlatformHeadlessRenderer as _;
+        use gpui::hdr_test_scene::SDR_WHITE;
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        for hdr in [false, true] {
+            let page = gpui::filter_test_scene::page(&*renderer.core.atlas, hdr)?;
+            let size = gpui::size(
+                gpui::DevicePixels(page.width() as i32),
+                gpui::DevicePixels(gpui::filter_test_scene::HEIGHT as i32),
+            );
+            if !hdr {
+                page.check_sdr(&renderer.render_scene_to_image(&page.scene, size)?)?;
+                continue;
+            }
+            let output = HdrOutput {
+                sdr_white: SDR_WHITE,
+                content_headroom: 100.0,
+            };
+            page.check_hdr(&renderer.render_hdr(&page.scene, size, output)?.1)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn wgsl_preparation_keeps_parse_and_validation_errors_for_wgpu() {
         let invalid = "invalid wgsl";
         let wrong_stage = "@compute @workgroup_size(1) fn main() { discard; }";
@@ -3365,7 +3415,7 @@ mod tests {
                 sampler,
                 (GROUP_TEXTURES, TEXTURE_CONTENT, "texture"),
             ],
-            "blur_rect_vertex" => vec![
+            "blur_rect_vertex" | "backdrop_filter_vertex" => vec![
                 frame,
                 instances,
                 source,

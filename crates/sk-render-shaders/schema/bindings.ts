@@ -181,7 +181,10 @@ export function verifyBindings(slots: Slots, json: Record<string, unknown>, targ
       check("clamp_sampler", "NativeSampler.Clamp", "samplerState");
     } else if (primitive === "blur_rect" || primitive === "blur") {
       texture("processed", metal ? "BackdropTextureIndex.Processed" : "D3dResource.Texture");
-      if (primitive === "blur_rect") texture("backdrop_page", metal ? "BackdropTextureIndex.Page" : "D3dResource.Page");
+      if (primitive === "blur_rect") {
+        buffer("segments", metal ? "BackdropInputIndex.Segments" : "D3dResource.Segments");
+        texture("backdrop_page", metal ? "BackdropTextureIndex.Page" : "D3dResource.Page");
+      }
       if (!metal) check("clamp_sampler", "NativeSampler.Clamp", "samplerState");
     }
   }

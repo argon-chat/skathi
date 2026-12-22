@@ -191,11 +191,11 @@ fn contains_positioned(t: &Tree, id: u32, fixed: bool) -> bool {
         .any(|t| !t.is_identity())
         || s.vn_scale.flatten().is_some()
         || s.text.will_change_transform == Some(true)
-        || x.blur.is_some_and(|b| b > 0.)
-        || x.filter_url.is_some()
-        || x.drop_shadow.is_some()
-        || s.backdrop_blur.is_some_and(|b| b > px(0.))
-        || s.backdrop_saturation.is_some_and(|s| s != 1.)
+        || [&s.vn_filter, &s.vn_backdrop_filter]
+            .into_iter()
+            .flatten()
+            .any(|list| !list.is_empty())
+        || x.filter_url().is_some()
         || x.contain_paint == Some(true)
 }
 

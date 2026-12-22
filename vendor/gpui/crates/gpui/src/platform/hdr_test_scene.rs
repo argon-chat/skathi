@@ -368,11 +368,14 @@ pub fn signed_scene(atlas: &dyn PlatformAtlas) -> Result<Scene> {
                     [x, boundary, x, 0.],
                 ],
             }),
-            color_matrix: Some(VnColorMatrix {
-                group_id: x as u64,
-                values,
-                linear_rgb,
-            }),
+            color_filter: Some(std::sync::Arc::new(
+                VnColorMatrix {
+                    group_id: x as u64,
+                    values,
+                    linear_rgb,
+                }
+                .into(),
+            )),
             text_paint: None,
             content_mask,
             capture: None,

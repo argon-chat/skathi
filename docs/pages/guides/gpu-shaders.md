@@ -303,14 +303,21 @@ the file in the repository, so the app type-checks before its first build. `sk c
 
 `sk dev` compiles a shader when the app imports it and again on every save, and the app reloads with the new import.
 Saving a module or an included file does the same for every shader that uses it, directly or through other modules.
-It makes WGSL only, so a save costs one compile per shader. A shader that does not compile reports the compiler's errors with
-file and line.
+A save waits for the WGSL only, so it costs one compile per shader. A shader that does not compile reports the compiler's
+errors with file and line.
+
+On Windows, `sk dev` then compiles the shaders to DXIL in the background at a low priority, once no shader has changed
+for two seconds. The app picks the blobs up the next time it loads the shader, so later starts skip the WGSL compile
+of every shader that did not change.
 
 `sk build` and `sk publish` also compile every entry point ahead of time for the platform's GPU API: DXIL for
 Direct3D 12 on Windows, SPIR-V for Vulkan on Linux, and a metallib for Metal when the macOS build runs on a Mac with
 Xcode's Metal toolchain. A pipeline made from these blobs skips the WGSL compile when the app creates it.
 `SK_SHADER_BLOBS` overrides the choice for either command: `SK_SHADER_BLOBS=0` builds none, and a list such as
-`SK_SHADER_BLOBS=spirv,dxil` builds those. Set it for `sk dev` to try the blobs while developing.
+`SK_SHADER_BLOBS=spirv,dxil` builds those. Set it for `sk dev` to have the blobs before the app starts.
+
+Both commands keep the blobs they build in `skathi/shaders` in the user's cache folder, up to 256 MB, and reuse them
+until the shader or the compiler changes. The folder can be deleted at any time.
 
 When an entry point gets no blob, the build prints an advisory with the reason. A reason in the shader itself, such
 as workgroup memory or a runtime-sized array on Metal, is printed only when `SK_SHADER_BLOBS` names the format.
@@ -320,7 +327,7 @@ as workgroup memory or a runtime-sized array on Metal, is printed only when `SK_
 The WGSL of a shader is always in the app, and a pipeline runs from it whenever the blobs cannot be used. The image is
 the same either way; what changes is the time it takes to create the pipeline. A pipeline runs from WGSL when:
 
-- **The app has no blobs for this GPU API**: a dev build, `SK_SHADER_BLOBS=0`, a macOS build made on another system,
+- **The app has no blobs for this GPU API**: a dev build whose blobs are not built yet, `SK_SHADER_BLOBS=0`, a macOS build made on another system,
   a backend other than Direct3D 12, Vulkan or Metal, or an entry point the build reported without a blob.
 - **The adapter cannot run precompiled shaders**: its wgpu backend does not offer passthrough shaders.
 - **The pipeline's layout has other groups than the shader's**: `layout: "auto"`, or a layout whose groups differ.
@@ -351,7 +358,26 @@ bunx sk ctl mem
 
 `webgpuShaderSets` in the reply counts the pipelines of shader sets that run from blobs (`blobPipelines`) and from
 WGSL (`wgslPipelines`), and the pipelines that fell back after the device refused their blobs (`fallbacks`). A dev
-build counts every pipeline as WGSL; a built app should count none there unless one of the reasons above applies.
+build counts a pipeline as WGSL until its blobs are built; a built app should count none there unless one of the reasons
+above applies.
+
+## Create pipelines before the frame that needs them
+
+The driver compiles a pipeline the first time it sees it, from a blob as well as from WGSL, and a large shader can take
+it seconds. `createRenderPipeline()` and `createComputePipeline()` return at once and compile on other threads, several
+pipelines at a time. The app waits only when it submits commands that use a pipeline still compiling, or calls
+`getBindGroupLayout()` on one, and its window does not respond meanwhile.
+
+`createRenderPipelineAsync()` and `createComputePipelineAsync()` never make it wait. Create every pipeline while the app
+loads, and draw with each once it is there:
+
+```ts
+const pipelines = await Promise.all(passes.map((pass) => device.createRenderPipelineAsync(pass)));
+requestAnimationFrame(frame);
+```
+
+A pipeline made inside the first frame that draws with it holds that frame until it has compiled. Prefer
+`shader.pipelineLayout` to `layout: "auto"`: bind groups made from it do not need the pipeline.
 
 ## createShaderModule or a shader set
 

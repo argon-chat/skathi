@@ -23,6 +23,8 @@ thread_local! {
 
 fn request() {
     REQUESTED.with(|r| r.set(true));
+    #[cfg(sk_devtools)]
+    crate::devtools::debugger::reload_requested();
     sk_runtime::frames::wake_at(std::time::Instant::now());
     sk_runtime::frames::wake();
 }
@@ -67,7 +69,10 @@ fn run(rt: &JsRuntime) {
     crate::pressure_observer::clear(rt);
     crate::js::reload(rt.ctx());
     #[cfg(sk_devtools)]
-    crate::devtools::mark_reload("location.reload()");
+    {
+        crate::devtools::mark_reload("location.reload()");
+        crate::devtools::debugger::reloading();
+    }
     crate::boot_mode::reboot(rt);
 }
 

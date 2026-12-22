@@ -132,6 +132,8 @@ export const rects: Record<string, Rects[]> = {
     { row3: [50, 80, 300, 40], box: [350, 85, 60, 30] },
   ],
   "a zoomed page": [{ anchor: [60, 60, 200, 80], box: [60, 150, 200, 60], other: [160, 160, 120, 60] }],
+  "a fixed box in a box with filter: none": [{ box: [730, 240, 60, 30] }],
+  "a fixed box in a box with filter: grayscale(1)": [{ box: [380, 70, 60, 30] }],
   "a moved and turned box": [{ box: [327, 249, 60, 30] }],
   "beside its button in a centred flex": [{ box: [226, 110, 60, 30], over: [60, 80, 200, 20] }],
   "beside its button in a centred grid": [{ box: [226, 110, 60, 30], over: [60, 80, 200, 20] }],

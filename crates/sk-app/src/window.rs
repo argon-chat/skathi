@@ -2254,7 +2254,10 @@ pub fn content_loaded() {
 
 /// A user close request: `close-requested`, then `beforeunload`; either may keep the window.
 pub fn should_close() -> bool {
-    app::close_requested()
+    let closing = app::close_requested();
+    #[cfg(sk_devtools)]
+    crate::devtools::debugger::close_answered(closing);
+    closing
 }
 
 #[derive(Clone)]
