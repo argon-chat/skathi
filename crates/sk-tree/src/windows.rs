@@ -304,6 +304,16 @@ pub fn env_of(k: WinKey) -> Option<sk_css::Env> {
     peek(k, |w| w.env).flatten()
 }
 
+/// The highest device scale of any window, `primary` being the main one's.
+pub(crate) fn densest_scale(primary: f32) -> f32 {
+    if !any_secondary() {
+        return primary;
+    }
+    keys().into_iter().fold(primary, |scale, k| {
+        env_of(k).map_or(scale, |env| scale.max(env.scale_factor))
+    })
+}
+
 pub fn env_for_node(t: &crate::tree::Tree, node: u32, fallback: &sk_css::Env) -> sk_css::Env {
     if !any_secondary() {
         return *fallback;

@@ -10,6 +10,8 @@ use lightningcss::traits::Parse as _;
 use lightningcss::values::easing::{EasingFunction, StepPosition as CssStepPosition};
 use lightningcss::values::time::Time;
 
+use crate::spring::{self, Spring};
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TransitionProperty {
     Opacity,
@@ -243,6 +245,7 @@ pub enum Easing {
     EaseInOut,
     CubicBezier(f32, f32, f32, f32),
     Steps(u32, StepPosition),
+    Spring(Spring),
 }
 
 impl Default for Easing {
@@ -268,7 +271,29 @@ impl Easing {
                 cubic_bezier(x1 as f64, y1 as f64, x2 as f64, y2 as f64, t)
             }
             Easing::Steps(count, position) => steps(count, position, t),
+            Easing::Spring(spring) => spring.eval(t),
         }
+    }
+
+    /// How long a run declared as `duration` takes: a spring's goes on until it settles.
+    pub(crate) fn run_time(self, duration: Duration) -> Duration {
+        match self {
+            Easing::Spring(spring) => {
+                Duration::try_from_secs_f64(spring.run_secs(duration.as_secs_f64()))
+                    .unwrap_or(duration)
+            }
+            _ => duration,
+        }
+    }
+
+    /// Progress gained per unit of time at `t`. A jump has no speed.
+    pub(crate) fn slope(self, t: f64) -> f64 {
+        const H: f64 = 1e-3;
+        if matches!(self, Easing::Steps(..)) {
+            return 0.0;
+        }
+        let (a, b) = ((t - H).max(0.0), (t + H).min(1.0));
+        (self.eval_f64(b) - self.eval_f64(a)) / (b - a)
     }
 }
 
@@ -284,7 +309,7 @@ pub struct TransitionSpec {
 impl TransitionSpec {
     /// A combined duration (duration plus delay) of zero or less runs no transition.
     pub fn is_instant(&self) -> bool {
-        self.delay.wait().is_zero() && self.delay.skip() >= self.duration
+        self.delay.wait().is_zero() && self.delay.skip() >= self.easing.run_time(self.duration)
     }
 }
 
@@ -479,6 +504,7 @@ impl Collector {
             return true;
         }
         if !self.take_literal(p, diagnostics) {
+            spring::explain(p, diagnostics);
             crate::mapper::once(
                 diagnostics,
                 format!("invalid transition declaration '{name}'"),
@@ -568,7 +594,7 @@ impl Collector {
                 }
                 durations.push(duration_of(&duration, "transition-duration", diagnostics));
                 delays.push(delay_of(&delay, "transition-delay", diagnostics));
-                easings.push(easing_of(&easing, diagnostics));
+                easings.push(easing.resolve(diagnostics));
                 behaviors.push(allow_discrete);
             }
             self.properties = Some(properties);
@@ -625,6 +651,14 @@ impl Collector {
             Property::TransitionTimingFunction(list, _) => {
                 self.seen = true;
                 self.easings = Some(list.iter().map(|e| easing_of(e, diagnostics)).collect());
+                true
+            }
+            Property::Unparsed(_) if matches!(id, PropertyId::TransitionTimingFunction(_)) => {
+                let Some(easings) = parse_easings(p, diagnostics) else {
+                    return false;
+                };
+                self.seen = true;
+                self.easings = Some(easings);
                 true
             }
             _ => false,
@@ -726,7 +760,8 @@ enum Expansion {
     Props(Vec<TransitionProperty>),
 }
 
-type ParseError<'i> = lightningcss_parser::ParseError<'i, lightningcss::error::ParserError<'i>>;
+pub(crate) type ParseError<'i> =
+    lightningcss_parser::ParseError<'i, lightningcss::error::ParserError<'i>>;
 
 fn parse_behavior<'i>(
     input: &mut lightningcss_parser::Parser<'i, '_>,
@@ -742,9 +777,40 @@ fn parse_behavior<'i>(
     }
 }
 
+enum TimingFunction {
+    Css(EasingFunction),
+    Spring(Spring),
+}
+
+impl TimingFunction {
+    fn parse<'i>(input: &mut lightningcss_parser::Parser<'i, '_>) -> Result<Self, ParseError<'i>> {
+        if let Ok(spring) = input.try_parse(spring::parse) {
+            return Ok(Self::Spring(spring));
+        }
+        EasingFunction::parse(input).map(Self::Css)
+    }
+
+    fn resolve(&self, diagnostics: &mut Vec<String>) -> Easing {
+        match self {
+            Self::Css(easing) => easing_of(easing, diagnostics),
+            Self::Spring(spring) => Easing::Spring(*spring),
+        }
+    }
+}
+
+/// A `*-timing-function` list with a `spring()` in it.
+pub(crate) fn parse_easings(p: &Property, diagnostics: &mut Vec<String>) -> Option<Vec<Easing>> {
+    let value = crate::mapper::value_text(p)?;
+    let mut input = lightningcss_parser::ParserInput::new(&value);
+    let list = lightningcss_parser::Parser::new(&mut input)
+        .parse_comma_separated(TimingFunction::parse)
+        .ok()?;
+    Some(list.iter().map(|e| e.resolve(diagnostics)).collect())
+}
+
 fn parse_shorthand_entry<'i>(
     input: &mut lightningcss_parser::Parser<'i, '_>,
-) -> Result<(PropertyId<'i>, Time, Time, EasingFunction, bool), ParseError<'i>> {
+) -> Result<(PropertyId<'i>, Time, Time, TimingFunction, bool), ParseError<'i>> {
     let (mut property, mut duration, mut delay, mut easing, mut behavior) =
         (None, None, None, None, None);
     while !input.is_exhausted() {
@@ -759,7 +825,7 @@ fn parse_shorthand_entry<'i>(
             };
         }
         take!(duration, Time::parse);
-        take!(easing, EasingFunction::parse);
+        take!(easing, TimingFunction::parse);
         take!(delay, Time::parse);
         take!(behavior, parse_behavior);
         if property.is_some() {
@@ -774,7 +840,7 @@ fn parse_shorthand_entry<'i>(
         property.unwrap_or(PropertyId::All),
         duration.unwrap_or(Time::Seconds(0.0)),
         delay.unwrap_or(Time::Seconds(0.0)),
-        easing.unwrap_or(EasingFunction::Ease),
+        easing.unwrap_or(TimingFunction::Css(EasingFunction::Ease)),
         behavior.unwrap_or_default(),
     ))
 }
@@ -913,7 +979,15 @@ pub(crate) fn animates(name: &str) -> bool {
 pub fn parse_easing(text: &str) -> Option<Easing> {
     use lightningcss::stylesheet::ParserOptions;
     let id = PropertyId::from("animation-timing-function");
-    match Property::parse_string(id, text.trim(), ParserOptions::default()).ok()? {
+    let property = Property::parse_string(id, text.trim(), ParserOptions::default()).ok()?;
+    match &property {
+        Property::Unparsed(_) => {
+            let mut diagnostics = Vec::new();
+            match parse_easings(&property, &mut diagnostics)?.as_slice() {
+                [easing] if diagnostics.is_empty() => Some(*easing),
+                _ => None,
+            }
+        }
         Property::AnimationTimingFunction(list, _) if list.len() == 1 => {
             let mut diagnostics = Vec::new();
             let easing = easing_of(&list[0], &mut diagnostics);

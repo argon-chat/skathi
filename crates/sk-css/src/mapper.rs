@@ -2096,13 +2096,14 @@ pub fn verdict(name: &str, value: &str) -> Verdict {
         return Verdict::Dropped;
     }
     let mut diagnostics = Vec::new();
+    let animated_spring = name.starts_with("animation") && crate::spring::mentioned(value);
     let changed = match p {
         Some(property) if crate::transition::is_transition_id(&property.property_id()) => {
             let mut collector = crate::transition::Collector::default();
             collector.take(property, &mut diagnostics);
             collector.finish().is_some()
         }
-        Some(Property::Unparsed(u)) => {
+        Some(Property::Unparsed(u)) if !animated_spring => {
             if matches!(u.property_id, PropertyId::ImageRendering)
                 && single_ident_is(&u.value, "pixelated")
             {

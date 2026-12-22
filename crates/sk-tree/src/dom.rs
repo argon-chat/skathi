@@ -1396,6 +1396,15 @@ fn easing(value: sk_css::Easing) -> String {
             JumpNone => format!("steps({n}, jump-none)"),
             JumpBoth => format!("steps({n}, jump-both)"),
         },
+        Spring(spring) => match spring.shape() {
+            sk_css::SpringShape::Bounce(0.) => "spring()".into(),
+            sk_css::SpringShape::Bounce(bounce) => format!("spring({bounce})"),
+            sk_css::SpringShape::Physical {
+                mass,
+                stiffness,
+                damping,
+            } => format!("spring({mass} {stiffness} {damping})"),
+        },
     }
 }
 

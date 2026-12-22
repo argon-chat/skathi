@@ -157,3 +157,56 @@ test("animated rings resolve currentColor on the parent", async () => {
   })()`);
   expect(await shadowOf("script-ring")).toBe("rgb(128, 0, 128) 0px 0px 0px 8px");
 });
+
+test("a spring turned around in flight carries on before it comes back, and ends when it has settled", async () => {
+  await app.eval(`(() => {
+    const slider = document.getElementById("slider");
+    const home = slider.getBoundingClientRect().left;
+    const read = () => slider.getBoundingClientRect().left - home;
+    const run = (globalThis.springRun = { turn: null, peak: 0, first: null, end: null, cancelled: 0, x: 0 });
+    slider.addEventListener("transitioncancel", () => run.cancelled++);
+    slider.addEventListener("transitionend", (event) => (run.end = event.elapsedTime));
+    slider.classList.add("on");
+    const step = () => {
+      run.x = read();
+      if (run.turn === null && run.x > 100) {
+        slider.classList.remove("on");
+        run.turn = run.x;
+        run.first = read();
+      }
+      if (run.turn !== null) run.peak = Math.max(run.peak, run.x);
+      if (run.end === null) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+    return 0;
+  })()`);
+  const read = (): Promise<{ turn: number; first: number; peak: number; end: number | null; cancelled: number }> =>
+    app.eval("globalThis.springRun");
+  const run = await until(read, (r) => r.end !== null);
+  expect(Math.abs(run.first - run.turn)).toBeLessThan(15);
+  expect(run.peak).toBeGreaterThan(run.turn + 15);
+  expect(run.cancelled).toBe(1);
+  expect(run.end).toBeGreaterThan(1);
+  expect(run.end).toBeLessThan(3);
+  expect(await app.eval("springRun.x")).toBeCloseTo(0, 0);
+});
+
+test("spring() is known to CSS.supports(), getComputedStyle() and animate()", async () => {
+  const answers = await app.eval(`(() => {
+    const slider = document.getElementById("slider");
+    const animation = slider.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 400, easing: "spring(0.3)" });
+    const { duration, endTime } = animation.effect.getComputedTiming();
+    animation.cancel();
+    let refused = "";
+    try { slider.animate([{ opacity: 0 }], { duration: 400, easing: "spring(2)" }); } catch (error) { refused = error.name; }
+    return [
+      CSS.supports("transition", "transform 400ms spring(0.3)"),
+      CSS.supports("transition-timing-function", "spring(1 170 26)"),
+      CSS.supports("animation-timing-function", "spring(1)"),
+      getComputedStyle(slider).transitionTimingFunction,
+      duration > 400 && duration === endTime,
+      refused,
+    ];
+  })()`);
+  expect(answers).toEqual([true, true, false, "spring()", true, "TypeError"]);
+});

@@ -2113,7 +2113,7 @@ const transitions = section("Transitions and animations", [
     "transition",
     "Animates changes of property values over time, setting every transition property in one declaration.",
     {
-      notes: ["Interrupted transitions retarget from the value on screen."],
+      notes: ["Interrupted transitions retarget from the value on screen. With `spring()` they also keep its speed."],
       values: [
         v("composed with var()", OK, "The shorthand and longhands resolve custom properties on each element.", "0.6.0"),
       ],
@@ -2220,10 +2220,23 @@ const transitions = section("Transitions and animations", [
       v("keywords (ease, linear, ease-in, …)", OK),
       v("cubic-bezier()", OK),
       v("steps()", OK),
+      v("spring()", OK, "A damped spring that keeps its speed when it is interrupted; see `spring()`.", "Unreleased"),
       v("linear(…)", NO),
     ],
     aliases: ["cubic-bezier()", "steps()", "linear()", "ease", "ease-in-out", "timing function"],
-    related: ["transition-timing-function", "animation-timing-function"],
+    related: ["function-spring", "transition-timing-function", "animation-timing-function"],
+  }),
+  fn("spring()", OK, "Moves a value like a damped spring, which keeps its speed when the target changes.", {
+    since: "Unreleased",
+    skathiOnly: true,
+    notes: [
+      "`spring()` arrives without passing the target. `spring(0.3)` takes a bounce, from 0 to below 1. `spring(1 170 26)` takes a mass, a stiffness and a damping, and the duration follows from them.",
+      "With no argument or a bounce, the declared duration is the perceived one: the value is about there after it, and the rest is settling. The transition ends, and fires `transitionend`, when what is left cannot be seen: a tenth of a device pixel for a length.",
+      "A transition with a `spring()` that is interrupted continues from the value on screen at the speed it has, for each property and each part of it: `x` and `y` of a transform, the channels of a colour, every length of a shadow.",
+      "Works wherever a timing function does: `transition`, `animation`, `@keyframes` and `element.animate()`.",
+    ],
+    aliases: ["spring animation", "bounce", "stiffness", "damping"],
+    related: ["easing-functions", "transition", "transition-timing-function", "animation-timing-function"],
   }),
   feat(
     "feature-web-animations",

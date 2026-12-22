@@ -12,6 +12,8 @@ use gpui::{
     Rems, StyleRefinement, TransformSpec,
 };
 
+use self::parts::Parts;
+use self::spring::SpringRun;
 use crate::keyframes::{AnimationSpec, FillMode, Keyframes, Phase, PlayState};
 use crate::transition::{covered, spec_for, Delay, Easing, TransitionProperty, TransitionSpec};
 use crate::ComputedStates;
@@ -568,8 +570,32 @@ fn slot_paint(paint: Option<crate::SvgPaint>, color: Option<Hsla>) -> Slot {
     }
 }
 
+fn can_be_negative(p: &TransitionProperty) -> bool {
+    use TransitionProperty::*;
+    matches!(
+        p,
+        MarginTop | MarginRight | MarginBottom | MarginLeft | OutlineOffset
+    )
+}
+
 fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProperty, v: Animatable) {
     use TransitionProperty::*;
+    // A curve that overshoots must not turn a size, a padding or a width of a border negative.
+    let v = if can_be_negative(p) {
+        v
+    } else {
+        match v {
+            Animatable::Pixels(px) => Animatable::Pixels(px.max(gpui::px(0.0))),
+            Animatable::Rems(rems) => Animatable::Rems(Rems(rems.0.max(0.0))),
+            Animatable::Size(form) if form.basis.is_none() && form.fraction == 0.0 => {
+                Animatable::Size(SizeForm {
+                    pixels: form.pixels.max(0.0),
+                    ..form
+                })
+            }
+            v => v,
+        }
+    };
     let definite = || to_absolute(&v).map(DefiniteLength::Absolute);
     let length = || match v {
         Animatable::Size(form) => Some(form.length()),
@@ -1250,10 +1276,86 @@ struct TransitionClock {
     delay: Delay,
     duration: Duration,
     easing: Easing,
+    /// Set for a `spring()` over a value with parts; `duration` is then the time it settles in.
+    spring: Option<Box<SpringRun>>,
     started: bool,
 }
 
 impl TransitionClock {
+    /// `velocity` is what the value moves with now, per second; only a spring takes it over.
+    fn new<T: Parts>(
+        spec: &TransitionSpec,
+        now: Instant,
+        from: &T,
+        to: &T,
+        velocity: Vec<f32>,
+        device_scale: f32,
+    ) -> Self {
+        let mut clock = TransitionClock {
+            start: now,
+            delay: spec.delay,
+            duration: spec.easing.run_time(spec.duration),
+            easing: spec.easing,
+            spring: None,
+            started: false,
+        };
+        // The value stands still while a delay runs, so there is no speed left to carry over.
+        let velocity = if spec.delay.wait().is_zero() {
+            velocity
+        } else {
+            Vec::new()
+        };
+        if let Some((run, duration)) = SpringRun::start(spec, from, to, velocity, device_scale) {
+            clock.duration = duration;
+            clock.spring = Some(Box::new(run));
+        }
+        clock
+    }
+
+    /// The share of the way covered at `now`, past 1 where the curve overshoots.
+    fn fraction(&self, now: Instant) -> f32 {
+        let Some(active) = self.elapsed(now) else {
+            return 0.0;
+        };
+        if active >= self.duration {
+            return 1.0;
+        }
+        match &self.spring {
+            Some(run) => run.fraction(active),
+            None => self
+                .easing
+                .eval(active.as_secs_f32() / self.duration.as_secs_f32()),
+        }
+    }
+
+    fn value<T: Parts>(&self, from: &T, to: &T, now: Instant) -> T {
+        let mixed = T::mix(from, to, self.fraction(now));
+        match (&self.spring, self.elapsed(now)) {
+            (Some(run), Some(active)) if active < self.duration => {
+                run.carried(mixed, from, to, active)
+            }
+            _ => mixed,
+        }
+    }
+
+    /// Per part and second; empty while the value stands still.
+    fn velocity<T: Parts>(&self, from: &T, to: &T, now: Instant) -> Vec<f32> {
+        match self.elapsed(now) {
+            Some(active) if active < self.duration => match &self.spring {
+                Some(run) => run.velocity(from, to, active),
+                None => {
+                    let duration = self.duration.as_secs_f64();
+                    let rate = self.easing.slope(active.as_secs_f64() / duration) / duration;
+                    spring::differences(from, to)
+                        .into_iter()
+                        .map(|(a, b)| (rate * f64::from(b.value - a.value)) as f32)
+                        .collect()
+                }
+            },
+            _ => Vec::new(),
+        }
+    }
+
     pub fn end(&self) -> Instant {
         self.start + self.delay.end_after(self.duration).unwrap_or(self.duration)
     }
@@ -1313,22 +1415,10 @@ impl TransitionClock {
 }
 
 impl Track {
-    fn progress(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.clock.start);
-        let Some(running) = self.clock.delay.active(elapsed) else {
-            return 0.0;
-        };
-        if self.clock.duration.is_zero() {
-            return 1.0;
-        }
-        (running.as_secs_f32() / self.clock.duration.as_secs_f32()).clamp(0.0, 1.0)
-    }
-
     fn value(&self, now: Instant) -> Animatable {
         if now.saturating_duration_since(self.clock.start) < self.clock.delay.wait() {
             return self.from.clone();
         }
-        let progress = self.progress(now);
         match (&self.from, &self.to) {
             (Animatable::Display(gpui::Display::None), Animatable::Display(_))
             | (Animatable::ContentHidden(true), Animatable::ContentHidden(false)) => {
@@ -1343,18 +1433,18 @@ impl Track {
                 }
             }
             _ if self.property.is_discrete() => {
-                if self.clock.easing.eval(progress) < 0.5 {
+                if self.clock.fraction(now) < 0.5 {
                     self.from.clone()
                 } else {
                     self.to.clone()
                 }
             }
-            _ => lerp(
-                self.from.clone(),
-                self.to.clone(),
-                self.clock.easing.eval(progress),
-            ),
+            _ => self.clock.value(&self.from, &self.to, now),
         }
+    }
+
+    fn velocity(&self, now: Instant) -> Vec<f32> {
+        self.clock.velocity(&self.from, &self.to, now)
     }
 
     fn end(&self) -> Instant {
@@ -1399,10 +1489,16 @@ pub struct Animator {
     reduce_motion: bool,
     /// Nodes under `interpolate-size: allow-keywords`.
     keywords: HashSet<u32>,
+    /// The densest screen the document is on, `None` for 1.
+    device_scale: Option<f32>,
 }
 
 mod custom;
+mod parts;
 mod script;
+mod spring;
+#[cfg(test)]
+mod spring_tests;
 pub use script::{
     script_keyframes, ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
 };
@@ -1435,6 +1531,11 @@ impl Animator {
             }
         }
         self.reduce_motion = reduce_motion;
+    }
+
+    /// Device pixels per CSS pixel: a spring has settled when what is left cannot be seen.
+    pub fn set_device_scale(&mut self, scale: f32) {
+        self.device_scale = Some(scale);
     }
 
     /// The node's inherited `interpolate-size`: whether `auto` sizes interpolate with lengths.
@@ -1553,17 +1654,36 @@ impl Animator {
             let Some(spec) = spec_for(&new.transitions, property) else {
                 continue;
             };
-            let from_slot = match tracks.iter().find(|t| t.property == *property) {
+            let track = tracks.iter().find(|t| t.property == *property);
+            let from_slot = match track {
                 Some(track) => Slot::Value(track.value(now)),
                 None => from(property),
+            };
+            let velocity = match (track, spec.easing) {
+                (Some(track), Easing::Spring(_)) => track.velocity(now),
+                _ => Vec::new(),
             };
             let to_slot = match self.states.get(&node) {
                 Some(hold) => hold.slot(&target, property, new.color, &new.extras),
                 None => slot_inherited(&target, property, new.color, &new.extras),
             };
 
-            let endpoints = self.endpoints(node, from_slot, to_slot, property);
-            self.retarget(node, now, &mut tracks, property, spec, endpoints);
+            let shown = match &from_slot {
+                Slot::Value(value) if !velocity.is_empty() => Some(value.clone()),
+                _ => None,
+            };
+            let endpoints = match (&shown, &to_slot) {
+                // Passing its target at speed: a spring still has to turn around.
+                (Some(value), Slot::Value(to)) if value == to => {
+                    Endpoints::Pair(value.clone(), to.clone())
+                }
+                _ => self.endpoints(node, from_slot, to_slot, property),
+            };
+            let velocity = match (&shown, &endpoints) {
+                (Some(value), Endpoints::Pair(from, _)) => parts::convert(velocity, value, from),
+                _ => Vec::new(),
+            };
+            self.retarget(node, now, &mut tracks, property, spec, endpoints, velocity);
         }
 
         if !tracks.is_empty() {
@@ -1579,6 +1699,7 @@ impl Animator {
         property: &TransitionProperty,
         spec: &TransitionSpec,
         endpoints: Endpoints,
+        velocity: Vec<f32>,
     ) {
         if let Some(i) = tracks.iter().position(|t| t.property == *property) {
             if matches!(&endpoints, Endpoints::Pair(_, to) if &tracks[i].to == to) {
@@ -1587,14 +1708,15 @@ impl Animator {
             tracks.remove(i).cancel(node, now, &mut self.events);
         }
         if let Endpoints::Pair(from, to) = endpoints {
-            if from != to && !spec.is_instant() {
-                let mut clock = TransitionClock {
-                    start: now,
-                    delay: spec.delay,
-                    duration: spec.duration,
-                    easing: spec.easing,
-                    started: false,
-                };
+            if (from != to || !velocity.is_empty()) && !spec.is_instant() {
+                let mut clock = TransitionClock::new(
+                    spec,
+                    now,
+                    &from,
+                    &to,
+                    velocity,
+                    self.device_scale.unwrap_or(1.0),
+                );
                 self.events.push(clock.event(
                     node,
                     property.name(),
