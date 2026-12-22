@@ -208,7 +208,100 @@ requires(missing ?? (await webgpu({ timestamps: true })))(
   T,
 );
 
+requires(missing)(
+  "animation frames slow down to the GPU's rate on a canvas the window does not show",
+  async () => {
+    const got = await inPage(`
+    const d = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 64;
+    canvas.style.cssText = 'position:absolute; top:5000px';
+    document.body.appendChild(canvas);
+    try {
+      const context = canvas.getContext('webgpu');
+      context.configure({ device: d, format: 'rgba8unorm' });
+      const module = d.createShaderModule({ code: \`
+        @group(0) @binding(0) var<uniform> rounds: vec4u;
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+          let xy = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3)); return vec4f(xy[i], 0, 1); }
+        @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+          var x = p.x; for (var i = 0u; i < rounds.x; i++) { x = fract(sin(x * 12.9898 + p.y) * 43758.5453); }
+          return vec4f(x); }\` });
+      const pipeline = await d.createRenderPipelineAsync({ layout: 'auto', vertex: { module },
+        fragment: { module, targets: [{ format: 'rgba8unorm' }] } });
+      const uniform = d.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const group = d.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: uniform } }] });
+      const draw = () => {
+        const encoder = d.createCommandEncoder();
+        const pass = encoder.beginRenderPass({ colorAttachments: [
+          { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] });
+        pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.draw(3); pass.end();
+        d.queue.submit([encoder.finish()]);
+        return d.queue.onSubmittedWorkDone();
+      };
+      for (let rounds = 64; ; rounds *= 2) {
+        d.queue.writeBuffer(uniform, 0, new Uint32Array([rounds, 0, 0, 0]));
+        const started = performance.now();
+        await draw();
+        if (performance.now() - started > 60) break;
+      }
+      let drawn = 0, finished = 0, ahead = 0;
+      const until = performance.now() + 1500;
+      await new Promise((resolve, reject) => {
+        const frame = () => {
+          if (performance.now() > until) return resolve();
+          drawn++;
+          ahead = Math.max(ahead, drawn - finished);
+          draw().then(() => finished++, reject);
+          requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      });
+      return { drew: drawn > 3, bounded: ahead <= 5 || ahead };
+    } finally { canvas.remove(); d.destroy(); }
+  `);
+    expect(got).toEqual({ ok: { drew: true, bounded: true } });
+  },
+  T,
+);
+
 if (process.platform === "win32" && process.env.SK_GPU_SHARED !== "0" && process.env.SK_GPU_PRESENT !== "readback") {
+  requires(missing)(
+    "a canvas drawn by a timer keeps a minimised window on its slow tick",
+    async () => {
+      const drawn = await inPage(`
+      const d = await (await navigator.gpu.requestAdapter()).requestDevice();
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 32;
+      document.body.appendChild(canvas);
+      const context = canvas.getContext('webgpu');
+      context.configure({ device: d, format: 'rgba8unorm' });
+      const { appWindow } = __SK_WINDOW__;
+      let drawn = 0, timer;
+      const draw = () => {
+        const encoder = d.createCommandEncoder();
+        encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(),
+          loadOp: 'clear', storeOp: 'store' }] }).end();
+        d.queue.submit([encoder.finish()]);
+        drawn++;
+        timer = setTimeout(draw);
+      };
+      try {
+        appWindow.minimize();
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        draw();
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        return drawn;
+      } finally { clearTimeout(timer); appWindow.restore(); canvas.remove(); d.destroy(); }
+    `);
+      const frames = (drawn as { ok: number }).ok;
+      expect(frames).toBeGreaterThan(2);
+      expect(frames).toBeLessThan(60);
+    },
+    T,
+  );
+
   requires(missing ?? (await webgpu({ features: ["float32-filterable"] })))(
     "a separate validation context shares the renderer's native D3D12 canvas path",
     async () => {
