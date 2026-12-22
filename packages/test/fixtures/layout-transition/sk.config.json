@@ -1,0 +1,10 @@
+{
+  "name": "sk-test-layout-transition",
+  "window": {
+    "title": "Layout transition",
+    "width": 700,
+    "height": 520,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

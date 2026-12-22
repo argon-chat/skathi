@@ -35,15 +35,40 @@ export function libraryModules(): Record<string, string> {
 const IMPORT =
   /(?:\b(?:__exported\s+)?import|\b__include)\s+(?:"([^"]+)"|([A-Za-z_][\w.]*))\s*;|#\s*include\s*"([^"]+)"/g;
 
-/** The app's own modules a shader imports, directly or through each other, and the files it names that do not exist. */
-export function shaderModules(file: string, source: string): { helpers: Map<string, string>; missing: string[] } {
+/**
+ * The app's own modules a shader imports, directly or through each other; `also` are files its last compile read.
+ * `root` is searched after the importer's folder.
+ * `visit` gets every file before it is read, and every path Slang tries first that does not exist: a file created
+ * there takes the import.
+ */
+export function shaderModules(
+  file: string,
+  source: string,
+  {
+    also = [],
+    visit,
+    root = dirname(file),
+  }: { also?: Iterable<string>; visit?: ((file: string) => void) | undefined; root?: string } = {},
+): Map<string, string> {
   const known = libraryModules();
   const helpers = new Map<string, string>();
-  const missing: string[] = [];
   const queue: Array<[string, string]> = [[file, source]];
+  const add = (path: string) => {
+    if (path === file || helpers.has(path)) return;
+    visit?.(path);
+    let text: string;
+    try {
+      text = readText(path);
+    } catch {
+      return;
+    }
+    helpers.set(path, text);
+    queue.push([path, text]);
+  };
+  for (const path of also) add(path);
   for (let next = queue.shift(); next; next = queue.shift()) {
     const [from, text] = next;
-    const dirs = [...new Set([dirname(from), dirname(file)])];
+    const dirs = [...new Set([dirname(from), root])];
     for (const m of codeOf(text).matchAll(IMPORT)) {
       const name = m[2];
       if (name && Object.hasOwn(known, name)) continue;
@@ -54,18 +79,16 @@ export function shaderModules(file: string, source: string): { helpers: Map<stri
       const candidates = literal
         ? dirs.map((d) => join(d, literal))
         : stems.flatMap((s) => dirs.map((d) => join(d, `${s}.slang`)));
-      const found = candidates.find((c) => existsSync(c));
-      if (!found) {
-        missing.push(candidates[0]!);
-        continue;
+      for (const candidate of candidates) {
+        if (existsSync(candidate)) {
+          add(candidate);
+          break;
+        }
+        visit?.(candidate);
       }
-      if (found === file || helpers.has(found)) continue;
-      const text = readText(found);
-      helpers.set(found, text);
-      queue.push([found, text]);
     }
   }
-  return { helpers, missing };
+  return helpers;
 }
 
 const compilerIds = new Map<string, string>();

@@ -231,6 +231,7 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
     if cs.base.position == Some(gpui::Position::Absolute)
         || cs.extras.may_defer()
         || cs.extras.sticky == Some(true)
+        || crate::layout_move::tracked(node)
     {
         return true;
     }

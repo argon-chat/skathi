@@ -290,7 +290,7 @@ worker.postMessage(1 << 20);
 
 The worker's buffers, pipelines and bind groups belong to its device: the page cannot use them, and the worker
 cannot use the page's. `sk build` packs the shader sets a worker imports, blobs included, as it packs the page's.
-Under `sk dev`, saving a shader a worker imports restarts the app.
+Under `sk dev`, saving a shader a worker imports, or a module that shader imports, restarts the app.
 
 ## TypeScript
 
@@ -302,8 +302,9 @@ the file in the repository, so the app type-checks before its first build. `sk c
 ## What sk dev and sk build do
 
 `sk dev` compiles a shader when the app imports it and again on every save, and the app reloads with the new import.
-A save waits for the WGSL only, so it costs one compile. A shader that does not compile reports the compiler's errors
-with file and line.
+Saving a module or an included file does the same for every shader that uses it, directly or through other modules.
+A save waits for the WGSL only, so it costs one compile per shader. A shader that does not compile reports the compiler's
+errors with file and line.
 
 On Windows, `sk dev` then compiles the shaders to DXIL in the background at a low priority, once no shader has changed
 for two seconds. The app picks the blobs up the next time it loads the shader, so later starts skip the WGSL compile

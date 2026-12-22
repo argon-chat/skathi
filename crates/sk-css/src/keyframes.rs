@@ -66,7 +66,12 @@ pub struct AnimationSpec {
 
 impl AnimationSpec {
     pub fn is_inert(&self) -> bool {
-        self.name.is_empty() || (self.duration.is_zero() && self.delay.is_zero())
+        self.name.is_empty() || (self.iteration_time().is_zero() && self.delay.is_zero())
+    }
+
+    /// One iteration: the declared duration, or the time a spring takes to settle.
+    pub fn iteration_time(&self) -> Duration {
+        self.easing.run_time(self.duration)
     }
 
     pub fn total(&self) -> Option<Duration> {
@@ -75,7 +80,7 @@ impl AnimationSpec {
         }
         // A count that carries the end past what a `Duration` holds never ends as far as anyone
         // watching can tell; `mul_f32` would panic.
-        let run = self.duration.as_secs_f64() * self.iterations.max(0.0) as f64;
+        let run = self.iteration_time().as_secs_f64() * self.iterations.max(0.0) as f64;
         let run = Duration::try_from_secs_f64(run).ok()?;
         self.delay.end_after(run)
     }
@@ -89,12 +94,13 @@ impl AnimationSpec {
         let Some(running) = self.delay.active(elapsed) else {
             return Phase::Delayed;
         };
-        if self.duration.is_zero() {
+        let iteration_time = self.iteration_time();
+        if iteration_time.is_zero() {
             return Phase::Finished {
                 progress: self.final_progress(),
             };
         }
-        let raw = running.as_secs_f64() / self.duration.as_secs_f64();
+        let raw = running.as_secs_f64() / iteration_time.as_secs_f64();
         if raw >= self.iterations as f64 {
             return Phase::Finished {
                 progress: self.final_progress(),
@@ -310,7 +316,7 @@ impl AnimationPatch {
                     Default::default(),
                 )
                 .ok()?;
-                (!matches!(property, Property::Unparsed(_)))
+                (!matches!(property, Property::Unparsed(_)) || crate::spring::mentioned(value))
                     .then_some(property)
                     .map(|property| {
                         use lightningcss::traits::IntoOwned as _;
@@ -593,10 +599,59 @@ impl AnimationDeclarations {
             }
             P::Unparsed(u) if u.property_id.name().starts_with("animation") => {
                 self.seen = true;
+                if self.take_springs(p, diagnostics) {
+                    return true;
+                }
+                crate::spring::explain(p, diagnostics);
                 crate::mapper::once(
                     diagnostics,
                     format!("invalid animation declaration '{}'", u.property_id.name()),
                 );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `animation` and `animation-timing-function` with a `spring()`, which lightningcss refuses.
+    fn take_springs(
+        &mut self,
+        p: &lightningcss::properties::Property,
+        diagnostics: &mut Vec<String>,
+    ) -> bool {
+        use lightningcss::properties::Property;
+        let id = p.property_id();
+        let Some(value) = crate::mapper::value_text(p) else {
+            return false;
+        };
+        if !crate::spring::mentioned(&value) {
+            return false;
+        }
+        match id.name() {
+            "animation-timing-function" => {
+                let Some(easings) = crate::transition::parse_easings(p, diagnostics) else {
+                    return false;
+                };
+                self.easings = Some(easings);
+                true
+            }
+            "animation" => {
+                let Some((value, springs)) = crate::spring::take_from_list(&value) else {
+                    return false;
+                };
+                let Ok(property @ Property::Animation(..)) =
+                    Property::parse_string(id, &value, Default::default())
+                else {
+                    return false;
+                };
+                if !self.take(&property, diagnostics) {
+                    return false;
+                }
+                for (easing, spring) in self.easings.iter_mut().flatten().zip(springs) {
+                    if let Some(spring) = spring {
+                        *easing = Easing::Spring(spring);
+                    }
+                }
                 true
             }
             _ => false,

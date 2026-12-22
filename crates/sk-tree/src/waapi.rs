@@ -690,7 +690,7 @@ fn computed(scope: &Scope<'_>, timing: Value, local: Value, backwards: Value) ->
     };
     scope.put(result, "fill", scope.literal(fill))?;
     for (key, value) in [
-        ("duration", Some(timing.duration)),
+        ("duration", Some(timing.iteration_duration())),
         ("endTime", Some(timing.end_time())),
         ("activeDuration", Some(timing.active_duration())),
         ("localTime", local),
