@@ -39,6 +39,8 @@ pub struct Target {
     pub version: u64,
     pub features: Vec<String>,
     pub pid: u64,
+    /// When the process started; absent for an older app.
+    pub started: Option<u64>,
 }
 impl Target {
     pub fn has(&self, feature: &str) -> bool {
@@ -167,6 +169,7 @@ async fn session(
         version,
         features: serde_json::from_value(data["features"].clone()).unwrap_or_default(),
         pid: data["pid"].as_u64().unwrap_or_default(),
+        started: data["started"].as_u64(),
     };
     if events.send(Event::Connected(target)).await.is_err() {
         return Ok(false);

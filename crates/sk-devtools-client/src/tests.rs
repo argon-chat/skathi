@@ -193,6 +193,21 @@ fn a_restart_empties_the_log_unless_it_is_preserved() {
 }
 
 #[test]
+fn clearing_the_console_of_a_worker_leaves_the_others() {
+    let mut model = Model::default();
+    let line = |seq: u64, kind: &str, source: &str| json!({"seq":seq,"at":0,"kind":kind,"text":"x","source":source});
+    let entries = json!([
+        line(0, "log", "main"),
+        line(1, "log", "worker:1"),
+        line(2, "log", "isolate:2"),
+        line(3, "clear", "worker:1"),
+    ]);
+    model.ingest("logs", json!({"entries":entries})).unwrap();
+    let left: Vec<_> = model.logs.iter().map(|l| l.seq).collect();
+    assert_eq!(left, [0, 2, 3]);
+}
+
+#[test]
 fn a_journal_keeps_the_lines_of_earlier_runs() {
     let dir = std::env::temp_dir().join(format!("sk-journal-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -201,28 +216,39 @@ fn a_journal_keeps_the_lines_of_earlier_runs() {
         ..LogEntry::default()
     };
     let texts = |entries: Vec<LogEntry>| entries.into_iter().map(|e| e.text).collect::<Vec<_>>();
-    assert!(Journal::open(&dir, 1).is_none());
+    let app = |pid: u64, started: Option<u64>| Target {
+        version: 2,
+        features: vec![],
+        pid,
+        started,
+    };
+    assert!(Journal::open(&dir, &app(1, None)).is_none());
     std::fs::write(dir.join("manifest.json"), "{}").unwrap();
 
-    let (mut journal, earlier) = Journal::open(&dir, 1).unwrap();
-    assert!(earlier.is_empty());
+    let (mut journal, saved) = Journal::open(&dir, &app(1, None)).unwrap();
+    assert!(saved.earlier.is_empty() && saved.run.is_empty());
     journal.append([&entry("a"), &entry("b")]);
     drop(journal);
-    // The app replays the lines of a run that is still going.
-    assert!(Journal::open(&dir, 1).unwrap().1.is_empty());
+    let saved = Journal::open(&dir, &app(1, None)).unwrap().1;
+    assert!(saved.earlier.is_empty() && saved.run.is_empty());
 
-    let (mut journal, _) = Journal::open(&dir, 1).unwrap();
-    journal.append([&entry("c")]);
-    let (mut journal, earlier) = Journal::open(&dir, 2).unwrap();
-    assert_eq!(texts(earlier), ["c"]);
+    let (mut journal, _) = Journal::open(&dir, &app(1, Some(50))).unwrap();
+    journal.append([&entry("c"), &entry("d")]);
+    let (mut journal, saved) = Journal::open(&dir, &app(1, Some(50))).unwrap();
+    assert_eq!(texts(saved.run), ["c", "d"]);
+    journal.append([&entry("e")]);
+    // The same process id, given out again.
+    let (mut journal, saved) = Journal::open(&dir, &app(1, Some(60))).unwrap();
+    assert_eq!((texts(saved.earlier).len(), saved.run.len()), (3, 0));
     for n in 0..5000 {
         journal.append([&entry(&n.to_string())]);
     }
-    let kept = texts(Journal::open(&dir, 3).unwrap().1);
+    let kept = texts(Journal::open(&dir, &app(3, None)).unwrap().1.earlier);
     assert_eq!(kept.len(), MAX_LOGS);
     assert_eq!(kept.last().unwrap(), "4999");
     Journal::remove(&dir);
-    assert!(Journal::open(&dir, 4).unwrap().1.is_empty());
+    let saved = Journal::open(&dir, &app(1, Some(60))).unwrap().1;
+    assert!(saved.earlier.is_empty() && saved.run.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

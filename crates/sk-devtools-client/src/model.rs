@@ -184,8 +184,12 @@ impl Model {
         Ok(Update::None)
     }
     pub fn log(&mut self, entry: LogEntry) {
-        if !self.preserve && matches!(entry.kind.as_str(), "clear" | "reload") {
-            self.logs.clear()
+        if !self.preserve {
+            match entry.kind.as_str() {
+                "reload" => self.logs.clear(),
+                "clear" => self.logs.retain(|l| l.source != entry.source),
+                _ => {}
+            }
         }
         self.logs.push_back(entry);
         if self.logs.len() > MAX_LOGS {

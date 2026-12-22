@@ -229,6 +229,7 @@ impl Inspector {
                         let op = match req["op"].as_str().unwrap_or_default() {
                             "group" => LogOp::Group(seq),
                             "stack" => LogOp::Stack(seq),
+                            "rows" => LogOp::Rows(seq),
                             "sort" => LogOp::Sort(
                                 seq,
                                 req["column"].as_u64().ok_or("Pass a column")? as usize,

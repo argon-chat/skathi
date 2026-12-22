@@ -251,6 +251,10 @@ impl Shell<'_> {
 }
 
 fn shell(run: impl FnOnce(&mut Shell)) {
+    shell_of(std::env::temp_dir().join("sk-missing-test-slot"), run)
+}
+
+fn shell_of(slot: PathBuf, run: impl FnOnce(&mut Shell)) {
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(11),
         None,
@@ -258,7 +262,7 @@ fn shell(run: impl FnOnce(&mut Shell)) {
     );
     cx.update(sk_elements::init);
     let handle = cx.open_window(size(px(1100.), px(700.)), |w, cx| {
-        let (client, _) = Client::connect(std::env::temp_dir().join("sk-missing-test-slot"));
+        let (client, _) = Client::connect(slot);
         let mut v = Inspector::new(client, None, PathBuf::new(), Hooks::default(), w, cx);
         v.version = 2;
         v
@@ -338,6 +342,7 @@ fn connected(ui: &mut Shell, pid: u64) {
         version: 2,
         features: vec!["stack".into()],
         pid,
+        started: None,
     };
     ui.update(|v, _, cx| v.event(Event::Connected(target), cx));
 }
@@ -379,12 +384,86 @@ fn a_table_sorts_by_value_and_keeps_missing_cells_last() {
     .unwrap();
     let order = |sort| -> Vec<String> {
         let rows = logs::sorted(&table, sort);
-        rows.iter().map(|r| r.index.clone()).collect()
+        rows.iter().map(|i| i.to_string()).collect()
     };
     assert_eq!(order(None), ["0", "1", "2", "3"]);
     assert_eq!(order(Some((1, false))), ["2", "0", "3", "1"]);
     assert_eq!(order(Some((1, true))), ["3", "0", "2", "1"]);
     assert_eq!(order(Some((0, true))), ["3", "2", "1", "0"]);
+}
+
+#[test]
+fn a_large_table_draws_only_what_is_on_screen() {
+    shell(|ui| {
+        ui.act(Action::Panel(1));
+        let cell = |text: String| json!({"kind":"string","text":text});
+        let rows: Vec<Value> = (0..1000)
+            .map(|r| {
+                let cells: Vec<_> = (0..64).map(|c| cell(format!("cell {r}/{c}"))).collect();
+                json!({"index":r.to_string(),"cells":cells})
+            })
+            .collect();
+        let columns: Vec<_> = (0..64).map(|c| format!("c{c}")).collect();
+        let table = json!({"columns":columns,"rows":rows,"total":5000});
+        ui.push(json!({"event":"logs","entries":[
+            {"seq":0,"at":0,"kind":"log","text":"","depth":0,"table":table},
+        ]}));
+        let drawn = |ui: &mut Shell| {
+            let texts = ui.update(|v, _, _| v.texts.clone());
+            let n = texts
+                .borrow()
+                .shown()
+                .filter(|t| t.starts_with("cell "))
+                .count();
+            n
+        };
+        assert_eq!(drawn(ui), 200);
+        ui.act(Action::Log(LogOp::Rows(0)));
+        let started = std::time::Instant::now();
+        let all = drawn(ui);
+        println!("{all} cells in {:?}", started.elapsed());
+        assert!(all > 200 && all <= 64 * 30, "{all}");
+        ui.act(Action::Log(LogOp::Sort(0, 0)));
+        ui.act(Action::Log(LogOp::Sort(0, 0)));
+        ui.bounds("cell 999/0");
+    });
+}
+
+#[test]
+fn a_reopened_inspector_keeps_lines_the_app_no_longer_has() {
+    let slot = std::env::temp_dir().join(format!("sk-reopened-{}", std::process::id()));
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::write(slot.join("manifest.json"), "{}").unwrap();
+    shell_of(slot.clone(), |ui| {
+        let target = || Target {
+            version: 2,
+            features: vec![],
+            pid: 1,
+            started: Some(77),
+        };
+        let connect = |ui: &mut Shell| {
+            ui.update(|v, _, cx| {
+                v.model = Default::default();
+                v.logs = Default::default();
+                v.event(Event::Connected(target()), cx)
+            })
+        };
+        ui.update(|v, _, _| v.preserve_log(true));
+        connect(ui);
+        ui.push(logs(0..600));
+        connect(ui);
+        ui.push(logs(300..610));
+        let shown = texts(ui);
+        assert_eq!(shown.len(), 610);
+        assert_eq!(
+            (shown[0].as_str(), shown[609].as_str()),
+            ("line 0", "line 609")
+        );
+        connect(ui);
+        assert_eq!(texts(ui), shown);
+        ui.update(|v, _, _| v.preserve_log(false));
+    });
+    std::fs::remove_dir_all(slot).unwrap();
 }
 
 #[test]

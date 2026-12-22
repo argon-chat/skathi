@@ -43,6 +43,20 @@ test("groups, tables, counts and failed assertions read as in a browser", async 
   expect(sorted.console.lines[String(table.seq)]!.rows).toEqual(["1", "0", "2"]);
 }, 40000);
 
+test("a table of rows that point at a large store stays small", async () => {
+  await target.eval(`
+    const store = { items: Array.from({ length: 20000 }, (_, i) => ({ i, text: "x".repeat(50) })) };
+    console.table(Array.from({ length: 1000 }, (_, i) => ({ i, store })));
+    0`);
+  const shown = await ui.wait((s) => s.lines.some((l) => l.table?.columns.includes("store")));
+  const line = shown.lines.find((l) => l.table?.columns.includes("store"))!;
+  expect(line.table!.rows.length).toBe(1000);
+  expect(line.table!.rows[999]!.cells[1]!.text).toBe("{items: Array(20000)}");
+  expect(JSON.stringify(line).length).toBeLessThan(300_000);
+  await ui.action("log", { op: "rows", seq: line.seq });
+  await inspector.screenshot(join(ARTIFACTS_DIR, "native-inspector", "console-table.png"));
+}, 20000);
+
 test("the frames of a trace and of an error link to the lines they were written on", async () => {
   const mapped = (s: InspectorState, text: string, key: "stack" | "caller") =>
     detail(s, text)?.[key]?.filter((f) => f.url !== null) ?? [];

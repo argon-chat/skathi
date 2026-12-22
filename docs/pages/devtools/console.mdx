@@ -26,7 +26,9 @@ Links open VS Code. Choose Cursor, Windsurf or a custom URL under **Editor** in 
 
 ## Tables, groups and timers
 
-`console.table` draws a table. Click a column header to sort by it, again to reverse the order and once more to go back to the original order.
+`console.table` draws a table. Click a column header to sort by it, again to reverse the order and once more to go back to the original order. Choose **Show all** under a long or wide table for the rest of it.
+
+A table shows an object in a cell by its first few values, and a getter as `(getter)`: drawing it runs none of your code. It holds up to 1000 rows and 64 columns, and says how many rows there were.
 
 `console.group` and `console.groupCollapsed` fold the messages up to the matching `console.groupEnd`. Each worker and isolate has its own groups. Finding text or choosing a level looks inside closed groups as well.
 
@@ -61,4 +63,4 @@ The clock in the toolbar shows when each message was logged.
 
 ## Keep messages across a restart
 
-Reloading the app empties the console. Turn on **Preserve log** to keep earlier messages, with a line where the app started over. It also keeps them when `console.clear()` runs. Under `sk dev` they outlast the app itself: stop it, start it again, and the console opens with the messages of the last run. A hot update never empties the console.
+Reloading the app empties the console. Turn on **Preserve log** to keep earlier messages, with a line where the app started over. It also keeps them when `console.clear()` runs, which otherwise removes the messages of the worker or isolate that called it. Under `sk dev` they outlast the app itself: stop it, start it again, and the console opens with the messages of the last run. A hot update never empties the console.

@@ -1,9 +1,10 @@
 use super::*;
-use gpui::StyleRefinement;
+use gpui::{uniform_list, StyleRefinement, UniformListScrollHandle};
 use jiff::{tz::TimeZone, Timestamp};
-use sk_devtools_client::Journal;
+use sk_devtools_client::{Journal, Saved};
 use sk_devtools_proto::console::{split_stack, Cell, Frame, Place, Stack, Table, TableRow};
-use std::{cmp::Ordering, collections::HashMap};
+use sk_elements::{Scrollbar, ScrollbarStyle};
+use std::{cell::RefCell, cmp::Ordering, collections::HashMap, ops::Range, rc::Rc};
 
 pub const EDITORS: [(&str, &str); 3] = [
     ("VS Code", "vscode://file/{file}:{line}:{column}"),
@@ -11,7 +12,12 @@ pub const EDITORS: [(&str, &str); 3] = [
     ("Windsurf", "windsurf://file/{file}:{line}:{column}"),
 ];
 
-const TABLE_ROWS: usize = 100;
+/// What a table shows until it is expanded.
+const TABLE_ROWS: usize = 20;
+const TABLE_COLUMNS: usize = 10;
+/// Rows of an expanded table on screen; more of them scroll.
+const TABLE_VIEW: usize = 24;
+const TABLE_ROW: f32 = 21.;
 /// Stacks kept resolved; a page that logs more different ones starts over.
 const MAX_STACKS: usize = 500;
 
@@ -35,10 +41,55 @@ pub struct LogsView {
     internal: HashSet<u64>,
     all_rows: HashSet<u64>,
     sorts: HashMap<u64, (usize, bool)>,
+    drawn: RefCell<HashMap<u64, Rc<Drawn>>>,
     /// By stack text; `None` until the app answers.
     stacks: HashMap<String, Option<Vec<Frame>>>,
     journal: Option<Journal>,
     run: u64,
+}
+
+/// How a table is drawn, worked out once for each order of its rows.
+struct Drawn {
+    order: Vec<usize>,
+    /// Of the index and then of each column.
+    widths: Vec<Pixels>,
+    scroll: UniformListScrollHandle,
+}
+
+impl LogsView {
+    fn forget_lines(&mut self) {
+        self.flipped.clear();
+        self.internal.clear();
+        self.all_rows.clear();
+        self.sorts.clear();
+        self.drawn.get_mut().clear();
+    }
+    fn drawn(&self, seq: u64, table: &Table) -> Rc<Drawn> {
+        let mut drawn = self.drawn.borrow_mut();
+        if let Some(known) = drawn.get(&seq) {
+            return known.clone();
+        }
+        if drawn.len() >= 200 {
+            drawn.clear()
+        }
+        let width = |name: &str, cells: &mut dyn Iterator<Item = &str>| {
+            let widest = cells.map(|c| c.chars().count()).max().unwrap_or_default();
+            let widest = widest.max(name.chars().count() + 2);
+            px((widest as f32 * 7. + 18.).clamp(56., 340.))
+        };
+        let index = width("(index)", &mut table.rows.iter().map(|r| r.index.as_str()));
+        let columns = table.columns.iter().enumerate().map(|(i, name)| {
+            let cells = table.rows.iter().filter_map(|r| r.cells.get(i)?.as_ref());
+            width(name, &mut cells.map(|c| c.text.as_str()))
+        });
+        let new = Rc::new(Drawn {
+            order: sorted(table, self.sorts.get(&seq).copied()),
+            widths: std::iter::once(index).chain(columns).collect(),
+            scroll: UniformListScrollHandle::new(),
+        });
+        drawn.insert(seq, new.clone());
+        new
+    }
 }
 
 pub fn editor_url(template: &str, place: &Place) -> String {
@@ -110,9 +161,9 @@ fn order(a: Option<&Cell>, b: Option<&Cell>, descending: bool) -> Ordering {
     }
 }
 
-/// The rows as sorted by a column; column 0 is the index.
-pub fn sorted(table: &Table, sort: Option<(usize, bool)>) -> Vec<&TableRow> {
-    let mut rows: Vec<_> = table.rows.iter().collect();
+/// The places of the rows as sorted by a column; column 0 is the index.
+pub fn sorted(table: &Table, sort: Option<(usize, bool)>) -> Vec<usize> {
+    let mut rows: Vec<_> = (0..table.rows.len()).collect();
     if let Some((column, descending)) = sort {
         let index = |row: &TableRow| Cell {
             kind: if row.index.parse::<f64>().is_ok() {
@@ -122,11 +173,14 @@ pub fn sorted(table: &Table, sort: Option<(usize, bool)>) -> Vec<&TableRow> {
             },
             text: row.index.clone(),
         };
-        rows.sort_by(|a, b| match column.checked_sub(1) {
-            None => order(Some(&index(a)), Some(&index(b)), descending),
-            Some(i) => {
-                let cell = |row: &TableRow| row.cells.get(i).cloned().flatten();
-                order(cell(a).as_ref(), cell(b).as_ref(), descending)
+        rows.sort_by(|a, b| {
+            let (a, b) = (&table.rows[*a], &table.rows[*b]);
+            match column.checked_sub(1) {
+                None => order(Some(&index(a)), Some(&index(b)), descending),
+                Some(i) => {
+                    let cell = |row: &'_ TableRow| row.cells.get(i).cloned().flatten();
+                    order(cell(a).as_ref(), cell(b).as_ref(), descending)
+                }
             }
         });
     }
@@ -184,9 +238,12 @@ impl Inspector {
 
     /// Takes over the log of the app process that just answered; `kept` is what this window showed.
     pub fn connect_logs(&mut self, mut kept: Model) {
-        let run = self.target.pid;
+        let run = self.target.started.unwrap_or(self.target.pid);
         let same = std::mem::replace(&mut self.logs.run, run) == run;
         self.logs.stacks.clear();
+        if !same {
+            self.logs.forget_lines()
+        }
         self.model.preserve = self.settings.preserve_log;
         if !self.settings.preserve_log {
             return;
@@ -198,30 +255,35 @@ impl Inspector {
         }
         let saved = self.open_journal();
         let earlier = if kept.logs.is_empty() {
-            saved
+            saved.earlier
         } else {
             kept.logs.into()
         };
-        if earlier.is_empty() {
-            return;
+        if !earlier.is_empty() {
+            // The new process counts its lines from the start.
+            for mut entry in earlier {
+                entry.seq = self.next_local();
+                self.model.log(entry);
+            }
+            let seq = self.next_local();
+            self.model.log(LogEntry {
+                seq,
+                source: "main".into(),
+                time: saved.run.first().map_or_else(now, |l| l.time),
+                kind: "reload".into(),
+                text: format!("App started (process {})", self.target.pid),
+                ..LogEntry::default()
+            });
         }
-        // The new process counts its lines from the start.
-        for mut entry in earlier {
-            entry.seq = self.next_local();
+        // The app sends again what it still has, which starts at or before the end of these.
+        for entry in saved.run {
+            self.resolve(&entry);
+            self.model.next_log = entry.seq + 1;
             self.model.log(entry);
         }
-        let seq = self.next_local();
-        self.model.log(LogEntry {
-            seq,
-            source: "main".into(),
-            time: now(),
-            kind: "reload".into(),
-            text: format!("App started (process {run})"),
-            ..LogEntry::default()
-        });
     }
-    fn open_journal(&mut self) -> Vec<LogEntry> {
-        let (journal, saved) = Journal::open(self.client.slot(), self.target.pid).unzip();
+    fn open_journal(&mut self) -> Saved {
+        let (journal, saved) = Journal::open(self.client.slot(), &self.target).unzip();
         self.logs.journal = journal;
         saved.unwrap_or_default()
     }
@@ -282,10 +344,7 @@ impl Inspector {
         self.selection = Selection::default();
         self.objects.clear();
         self.errors[1] = None;
-        self.logs.flipped.clear();
-        self.logs.internal.clear();
-        self.logs.all_rows.clear();
-        self.logs.sorts.clear();
+        self.logs.forget_lines();
         if self.logs.journal.is_some() {
             Journal::remove(self.client.slot());
             self.open_journal();
@@ -296,6 +355,7 @@ impl Inspector {
         self.settings.save();
         self.model.preserve = on;
         if on && self.version > 0 {
+            Journal::remove(self.client.slot());
             self.open_journal();
             if let Some(journal) = &mut self.logs.journal {
                 journal.append(&self.model.logs)
@@ -320,6 +380,7 @@ impl Inspector {
                     Some((c, true)) if *c == column => self.logs.sorts.remove(&seq),
                     _ => self.logs.sorts.insert(seq, (column, false)),
                 };
+                self.logs.drawn.get_mut().remove(&seq);
             }
             LogOp::Open(place) => cx.open_url(&editor_url(&self.settings.editor, &place)),
             LogOp::Editor(template) => {
@@ -361,8 +422,8 @@ impl Inspector {
                 state["open"] = self.call_open(line).into()
             }
             if let Some(table) = &line.table {
-                let rows = sorted(table, self.logs.sorts.get(&line.seq).copied());
-                state["rows"] = rows.iter().map(|r| r.index.clone()).collect();
+                let rows = &self.logs.drawn(line.seq, table).order;
+                state["rows"] = rows.iter().map(|i| table.rows[*i].index.clone()).collect();
             }
             if state != json!({}) {
                 lines.insert(line.seq.to_string(), state);
@@ -488,50 +549,78 @@ impl Inspector {
         .hover(move |s| s.text_color(t.text))
         .child(label)
     }
+    fn table_cell(&self, width: Pixels, first: bool) -> Div {
+        div()
+            .w(width)
+            .flex_none()
+            .h_full()
+            .px_2()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .when(!first, |c| c.border_l_1().border_color(self.theme.border))
+    }
+    fn table_rows(
+        &self,
+        table: &Table,
+        at: &Drawn,
+        columns: usize,
+        rows: Range<usize>,
+    ) -> Vec<Div> {
+        let t = self.theme;
+        let entries = at.order.get(rows).unwrap_or_default().iter();
+        entries
+            .map(|i| {
+                let entry = &table.rows[*i];
+                let index = self
+                    .table_cell(at.widths[0], true)
+                    .text_color(t.muted)
+                    .child(self.selectable(entry.index.clone()));
+                let cells = entry.cells.iter().take(columns).zip(&at.widths[1..]);
+                row()
+                    .h(px(TABLE_ROW))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .child(index)
+                    .children(cells.map(|(value, width)| {
+                        let slot = self.table_cell(*width, false);
+                        let Some(value) = value else { return slot };
+                        slot.text_color(match value.kind.as_str() {
+                            "string" => t.string,
+                            "number" | "bigint" => t.number,
+                            "boolean" | "function" | "symbol" => t.keyword,
+                            "null" | "undefined" => t.subtle,
+                            _ => t.text,
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(self.selectable(value.text.clone())),
+                        )
+                    }))
+            })
+            .collect()
+    }
     fn table(&self, seq: u64, table: &Table, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let sort = self.logs.sorts.get(&seq).copied();
-        let rows = sorted(table, sort);
+        let at = self.logs.drawn(seq, table);
         let all = self.logs.all_rows.contains(&seq);
-        let shown = if all {
-            rows.len()
+        let (rows, columns) = (table.rows.len(), table.columns.len());
+        let (shown, across) = if all {
+            (rows, columns)
         } else {
-            rows.len().min(TABLE_ROWS)
+            (rows.min(TABLE_ROWS), columns.min(TABLE_COLUMNS))
         };
-        let headers: Vec<&str> = std::iter::once("(index)")
-            .chain(table.columns.iter().map(String::as_str))
-            .collect();
-        let widths: Vec<_> = headers
-            .iter()
-            .enumerate()
-            .map(|(i, header)| {
-                let chars = |row: &&TableRow| match i.checked_sub(1) {
-                    None => row.index.chars().count(),
-                    Some(i) => row.cells[i].as_ref().map_or(0, |c| c.text.chars().count()),
-                };
-                let cells = rows.iter().map(chars).max().unwrap_or_default();
-                let widest = cells.max(header.chars().count() + 2);
-                px((widest as f32 * 7. + 18.).clamp(56., 340.))
-            })
-            .collect();
-        let cell = |i: usize| {
-            div()
-                .w(widths[i])
-                .flex_none()
-                .h_full()
-                .px_2()
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .when(i > 0, |c| c.border_l_1().border_color(t.border))
-        };
+        let headers = std::iter::once("(index)").chain(table.columns.iter().map(String::as_str));
         let head = row()
             .h(px(22.))
             .bg(t.bar)
-            .children(headers.iter().enumerate().map(|(i, name)| {
+            .children(headers.take(across + 1).enumerate().map(|(i, name)| {
                 let direction = sort.filter(|(c, _)| *c == i).map(|(_, down)| down);
-                cell(i).px_0().child(
+                self.table_cell(at.widths[i], i == 0).px_0().child(
                     self.clickable(
                         SharedString::from(format!("table-{seq}-{i}")),
                         Action::Log(LogOp::Sort(seq, i)),
@@ -556,35 +645,45 @@ impl Inspector {
                     }),
                 )
             }));
-        let body = rows.iter().take(shown).map(|entry| {
-            row()
-                .h(px(21.))
-                .border_t_1()
-                .border_color(t.border)
-                .child(
-                    cell(0)
-                        .text_color(t.muted)
-                        .child(self.selectable(entry.index.clone())),
-                )
-                .children(entry.cells.iter().enumerate().map(|(i, value)| {
-                    let slot = cell(i + 1);
-                    let Some(value) = value else { return slot };
-                    slot.text_color(match value.kind.as_str() {
-                        "string" => t.string,
-                        "number" | "bigint" => t.number,
-                        "boolean" | "function" | "symbol" => t.keyword,
-                        "null" | "undefined" => t.subtle,
-                        _ => t.text,
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(self.selectable(value.text.clone())),
-                    )
-                }))
-        });
+        let scrolls = shown > TABLE_VIEW;
+        let body = if scrolls {
+            let list = uniform_list(
+                ("table-rows", seq),
+                shown,
+                cx.processor(move |v, range: Range<usize>, _, _| {
+                    let line = v.model.logs.iter().find(|l| l.seq == seq);
+                    let Some(table) = line.and_then(|l| l.table.as_ref()) else {
+                        return vec![];
+                    };
+                    v.table_rows(table, &v.logs.drawn(seq, table), across, range)
+                }),
+            );
+            list.h(px(TABLE_ROW * TABLE_VIEW as f32))
+                .w_full()
+                .track_scroll(&at.scroll)
+                .into_any_element()
+        } else {
+            column()
+                .children(self.table_rows(table, &at, across, 0..shown))
+                .into_any_element()
+        };
         let handle = self.scrolls.get(format!("table-{seq}"));
+        let grid = div()
+            .id(("table", seq))
+            .max_w_full()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&handle)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(3.))
+            .child(
+                column()
+                    .w(at.widths[..=across].iter().copied().sum::<Pixels>())
+                    .child(head)
+                    .child(body),
+            );
+        let folds = rows > TABLE_ROWS || columns > TABLE_COLUMNS;
         column()
             .w_full()
             .items_start()
@@ -592,35 +691,33 @@ impl Inspector {
             .gap(px(2.))
             .child(
                 div()
-                    .id(("table", seq))
+                    .relative()
                     .max_w_full()
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .track_scroll(&handle)
-                    .border_1()
-                    .border_color(t.border)
-                    .rounded(px(3.))
-                    .child(
-                        column()
-                            .w(widths.iter().copied().sum::<Pixels>())
-                            .child(head)
-                            .children(body),
-                    ),
+                    .child(grid)
+                    .when(scrolls, |d| {
+                        d.child(Scrollbar::new(
+                            SharedString::from(format!("scroll-table-{seq}")),
+                            at.scroll.0.borrow().base_handle.clone(),
+                            ScrollbarStyle::from_text_color(t.muted).thin(),
+                        ))
+                    }),
             )
-            .when(rows.len() > TABLE_ROWS, |c| {
-                let label = if all {
-                    format!("Show the first {TABLE_ROWS} rows")
-                } else {
-                    format!("Show all {} rows", rows.len())
+            .when(folds, |c| {
+                let label = match (rows > TABLE_ROWS, columns > TABLE_COLUMNS) {
+                    _ if all => "Show less".to_owned(),
+                    (true, true) => format!("Show all {rows} rows and {columns} columns"),
+                    (true, false) => format!("Show all {rows} rows"),
+                    _ => format!("Show all {columns} columns"),
                 };
                 c.child(self.more(label, LogOp::Rows(seq), cx))
             })
-            .when(table.total > rows.len(), |c| {
-                c.child(div().font_family(t.ui).text_color(t.muted).child(format!(
-                    "The first {} of {} rows",
-                    rows.len(),
-                    table.total
-                )))
+            .when(table.total > rows, |c| {
+                c.child(
+                    div()
+                        .font_family(t.ui)
+                        .text_color(t.muted)
+                        .child(format!("The first {rows} of {} rows", table.total)),
+                )
             })
     }
 

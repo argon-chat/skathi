@@ -1,23 +1,18 @@
+mod table;
+
 use super::native::Scope;
 use crate::js::{Context, Value};
 use redjs::{
     context::{self, ContextId},
     glue,
 };
-use sk_devtools_proto::{
-    console::{Cell, Table, TableRow},
-    reply::LogEntry,
-};
+use sk_devtools_proto::reply::LogEntry;
 use sk_tree::log::{record_line, Entry, Line as Record};
 use std::{
-    cell::{Cell as Flag, RefCell},
+    cell::{Cell, RefCell},
     collections::HashMap,
     time::Instant,
 };
-
-const MAX_ROWS: u32 = 1000;
-const MAX_COLUMNS: usize = 64;
-const MAX_CELL: usize = 1000;
 
 /// What `console` keeps between calls, until the app starts over.
 #[derive(Default)]
@@ -29,7 +24,7 @@ struct Page {
 
 thread_local! {
     static PAGES: RefCell<HashMap<ContextId, Page>> = RefCell::new(HashMap::new());
-    static ASSERTING: Flag<bool> = const { Flag::new(false) };
+    static ASSERTING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn page<T>(js: &Scope, f: impl FnOnce(&mut Page) -> T) -> T {
@@ -212,111 +207,6 @@ fn replacer(js: &Scope) -> Value {
     })
 }
 
-fn cell(js: &Scope, v: Value, replacer: Value) -> Cell {
-    let kind = match js.c.kind(v) {
-        0 => "undefined",
-        1 => "null",
-        2 => "boolean",
-        3 | 4 => "number",
-        5 => "string",
-        6 => "symbol",
-        7 => "bigint",
-        9 => "function",
-        _ => "object",
-    };
-    let mut text = match kind {
-        "object" => show(js, v, replacer),
-        _ if v.is_undefined() || v.is_null() => kind.into(),
-        "function" => format!("ƒ {}", js.field(v, "name")),
-        _ => super::eval::stringify(js, v).unwrap_or_default(),
-    };
-    if let Some((end, _)) = text.char_indices().nth(MAX_CELL) {
-        text.truncate(end);
-        text.push('…');
-    }
-    Cell {
-        kind: kind.into(),
-        text,
-    }
-}
-
-fn pairs(js: &Scope, v: Value) -> (u32, Vec<(String, Value)>) {
-    let Ok(list) = js.builtin("Object", "entries", &[v]) else {
-        return (0, vec![]);
-    };
-    let total = js.c.array_length(list).unwrap_or_default();
-    let items = (0..total.min(MAX_ROWS)).map(|i| {
-        let pair = js.index(list, i);
-        (js.text(js.index(pair, 0)), js.index(pair, 1))
-    });
-    (total, items.collect())
-}
-
-fn table(js: &Scope, data: Value, only: Value, replacer: Value) -> Option<Table> {
-    if js.c.kind(data) < 8 || js.c.kind(data) == 9 {
-        return None;
-    }
-    let map = js.instance(data, "Map");
-    let (total, rows) = if map || js.instance(data, "Set") {
-        let list = js.builtin("Array", "from", &[data]).ok()?;
-        pairs(js, list)
-    } else {
-        pairs(js, data)
-    };
-    let only: Option<Vec<String>> = (js.c.kind(only) == 10).then(|| {
-        (0..js.c.array_length(only).unwrap_or_default().min(64))
-            .map(|i| js.text(js.index(only, i)))
-            .collect()
-    });
-    let mut columns = only.clone().unwrap_or_default();
-    let mut values = false;
-    let mut read = Vec::new();
-    for (index, v) in rows {
-        let fields = if map {
-            vec![
-                ("Key".to_owned(), js.index(v, 0)),
-                ("Value".to_owned(), js.index(v, 1)),
-            ]
-        } else if js.c.kind(v) >= 8 && js.c.kind(v) != 9 && error_head(js, v).is_none() {
-            pairs(js, v).1
-        } else {
-            values = true;
-            read.push((index, HashMap::new(), Some(cell(js, v, replacer))));
-            continue;
-        };
-        let mut cells = HashMap::new();
-        for (key, v) in fields {
-            if !columns.contains(&key) {
-                if only.is_some() || columns.len() >= MAX_COLUMNS {
-                    continue;
-                }
-                columns.push(key.clone());
-            }
-            cells.insert(key, cell(js, v, replacer));
-        }
-        read.push((index, cells, None));
-    }
-    let rows = read
-        .into_iter()
-        .map(|(index, mut cells, value)| TableRow {
-            index,
-            cells: columns
-                .iter()
-                .map(|key| cells.remove(key))
-                .chain(values.then_some(value))
-                .collect(),
-        })
-        .collect();
-    if values {
-        columns.push("Value".into());
-    }
-    Some(Table {
-        columns,
-        rows,
-        total: total as usize,
-    })
-}
-
 /// The JS stack of the `console` call this runs in.
 fn stack(js: &Scope) -> Option<String> {
     let e = js.keep(js.c.error(0, ""));
@@ -415,15 +305,15 @@ fn call(js: &Scope, method: &'static str, args: &[Value], replacer: Value) -> Op
             out
         }
         "table" => {
-            let mut out = line("log", &args[..args.len().min(1)]);
-            out.table = table(
-                js,
-                first,
-                args.get(1).copied().unwrap_or(Value::undefined()),
-                replacer,
-            )
-            .map(|t| super::proto::to_wire(&t));
-            out
+            let only = args.get(1).copied().unwrap_or(Value::undefined());
+            match table::read(js, first, only) {
+                Some(table) => Record {
+                    text: table::written(&table),
+                    table: Some(super::proto::to_wire(&table)),
+                    ..line("log", &[])
+                },
+                None => line("log", &args[..args.len().min(1)]),
+            }
         }
         "group" | "groupCollapsed" => {
             page(js, |p| p.depth += 1);
@@ -518,7 +408,12 @@ pub(super) fn install(c: &Context) {
                 }
                 let values: Vec<_> = (0..args.argc()).map(|i| args.arg(i)).collect();
                 if let Some(line) = call(js, method, &values, js.slot(args.callee(), "replacer")) {
+                    // The engine would write the data out whole.
+                    let table = line.table.is_some().then(|| js.str(&line.text));
                     record_line(line);
+                    if let Some(text) = table {
+                        return js.forward_with(args, &[text]);
+                    }
                 }
                 // The engine's `assert` reports through `console.error`, which this wraps as well.
                 ASSERTING.set(method == "assert");
@@ -627,41 +522,6 @@ mod tests {
                     .unwrap();
                 assert_eq!(frame.function.as_deref(), Some("outer"));
                 assert_eq!((frame.url.as_deref(), frame.line), (Some("sk://t.js"), 2));
-            })
-        });
-    }
-
-    #[test]
-    fn tables_take_their_columns_from_the_rows() {
-        sk_runtime::testing::on_js_thread(|| {
-            sk_runtime::JsRuntime::with(|rt| {
-                let js = Scope::new(rt.ctx());
-                let read = |data: &str, only: &str| {
-                    let data = js.keep(js.c.eval(&format!("({data})")).unwrap());
-                    let only = js.keep(js.c.eval(&format!("({only})")).unwrap());
-                    table(&js, data, only, replacer(&js))
-                };
-                let rows = "[{a:1,b:'x'},{b:'y',c:{d:2}},7]";
-                let t = read(rows, "0").unwrap();
-                assert_eq!(t.columns, ["a", "b", "c", "Value"]);
-                let texts = |i: usize| -> Vec<_> {
-                    t.rows[i]
-                        .cells
-                        .iter()
-                        .map(|c| c.as_ref().map(|c| c.text.clone()))
-                        .collect()
-                };
-                assert_eq!(texts(0), [Some("1".into()), Some("x".into()), None, None]);
-                assert_eq!(texts(1)[2].as_deref(), Some(r#"{"d":2}"#));
-                assert_eq!(texts(2)[3].as_deref(), Some("7"));
-                assert_eq!(read(rows, "['b']").unwrap().columns, ["b", "Value"]);
-                let map = read("new Map([['k', 1]])", "0").unwrap();
-                assert_eq!(map.columns, ["Key", "Value"]);
-                assert_eq!(
-                    read("new Array(1500).fill({a:1})", "0").unwrap().total,
-                    1500
-                );
-                assert!(read("'text'", "0").is_none());
             })
         });
     }

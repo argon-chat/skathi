@@ -263,6 +263,12 @@ fn stop_listener() {
     sk_tree::log::record("dev", msg);
 }
 
+/// Taken at the first question for it, and the same from then on.
+static STARTED: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap_or_default().as_millis() as u64
+});
+
 struct AppDevtools;
 
 impl sk_runtime::app_devtools::DevtoolsHost for AppDevtools {
@@ -895,6 +901,7 @@ fn run(
             proto: Some(proto::PROTO),
             features: proto::FEATURES.iter().map(|s| s.to_string()).collect(),
             pid: std::process::id(),
+            started: Some(*STARTED),
             root: sk_tree::devtools::root_id(),
             entry_error: crate::crash_window::entry_error(),
         }),

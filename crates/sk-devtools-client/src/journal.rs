@@ -1,4 +1,4 @@
-use crate::MAX_LOGS;
+use crate::{Target, MAX_LOGS};
 use sk_devtools_proto::reply::LogEntry;
 use std::{
     collections::VecDeque,
@@ -11,6 +11,14 @@ use std::{
 struct Line {
     run: u64,
     entry: LogEntry,
+}
+
+/// What a journal had when it was opened.
+#[derive(Default)]
+pub struct Saved {
+    pub earlier: Vec<LogEntry>,
+    /// Lines of the run it was opened for, which the app may no longer have.
+    pub run: Vec<LogEntry>,
 }
 
 /// The preserved log of a dev build, in a file beside it: the inspector F12 opens ends with its app,
@@ -50,15 +58,20 @@ impl Journal {
     fn file(slot: &Path) -> PathBuf {
         slot.join("console.jsonl")
     }
-    /// The journal of the build in `slot` for the app process `run`, and what earlier runs left in it.
-    /// `None` for an app without a dev build.
-    pub fn open(slot: &Path, run: u64) -> Option<(Self, Vec<LogEntry>)> {
+    /// The journal of the build in `slot` for the app process `target`. `None` for an app without a
+    /// dev build.
+    pub fn open(slot: &Path, target: &Target) -> Option<(Self, Saved)> {
         if !slot.join("manifest.json").exists() {
             return None;
         }
         let path = Self::file(slot);
+        // Process ids come round again, so without a start time the lines of this one are left out:
+        // the app sends those it still has.
+        let run = target.started.unwrap_or(target.pid);
         let mut lines = read(&path);
-        lines.retain(|line| line.run != run);
+        if target.started.is_none() {
+            lines.retain(|line| line.run != run);
+        }
         std::fs::write(&path, text(&lines)).ok()?;
         let file = File::options().append(true).open(&path).ok()?;
         let journal = Self {
@@ -67,7 +80,15 @@ impl Journal {
             run,
             lines: lines.len(),
         };
-        Some((journal, lines.into_iter().map(|l| l.entry).collect()))
+        let mut saved = Saved::default();
+        for line in lines {
+            if line.run == run {
+                saved.run.push(line.entry)
+            } else {
+                saved.earlier.push(line.entry)
+            }
+        }
+        Some((journal, saved))
     }
     pub fn append<'a>(&mut self, entries: impl IntoIterator<Item = &'a LogEntry>) {
         let lines: Vec<_> = entries

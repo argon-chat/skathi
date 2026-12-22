@@ -30,6 +30,9 @@ pub struct Ping {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     pub pid: u32,
+    /// Milliseconds since the epoch; with the process id it names one run of the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
     pub root: u32,
     pub entry_error: Option<String>,
 }
