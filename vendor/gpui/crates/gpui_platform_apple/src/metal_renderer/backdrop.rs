@@ -900,6 +900,11 @@ fn bind_backdrop_filters(
     // SAFETY: The binding is at an aligned offset, a rect with stages indexes
     // within it, and Metal retains the buffer.
     unsafe {
+        encoder.setVertexBuffer_offset_atIndex(
+            Some(&filters.buffer),
+            filters.offset,
+            BackdropInputIndex::Segments as usize,
+        );
         encoder.setFragmentBuffer_offset_atIndex(
             Some(&filters.buffer),
             filters.offset,
