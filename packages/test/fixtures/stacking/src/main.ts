@@ -1,10 +1,14 @@
 // CSS paints the popover whole, layers included, before the menu; ours painted the layers over the
 // menu's items, and the glass zone took their clicks.
-import { createApp, defineComponent, h } from "@skathi-native/runtime";
+import { createApp, defineComponent, h, ref } from "@skathi-native/runtime";
 import "./stacking.css";
 
+const veiled = ref(true);
 const state = {
   clicks: [] as string[],
+  veil: (on: boolean) => {
+    veiled.value = on;
+  },
 };
 (globalThis as { __SK_TEST_STACKING__?: unknown }).__SK_TEST_STACKING__ = state;
 
@@ -32,6 +36,12 @@ const Root = defineComponent({
         h("div", { class: "flow" }, [
           h("div", { id: "faded", class: "faded" }, [h("div", { class: "lifted" })]),
           h("div", { id: "cover", class: "cover" }),
+        ]),
+        h("div", { class: ["veil", { veiled: veiled.value }] }, [
+          h("div", { class: "patch" }),
+          h("div", { class: "patch relative" }),
+          h("div", { class: "patch absolute" }),
+          h("div", { class: "row" }, [h("div", { class: "patch lifted-item" })]),
         ]),
       ]);
   },

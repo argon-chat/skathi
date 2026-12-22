@@ -67,6 +67,8 @@ pub(crate) struct TestWindowState {
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
     external_drag_point_covered: bool,
+    pointer_locked: bool,
+    pointer_motion: Option<Point<Pixels>>,
 }
 
 #[derive(Clone)]
@@ -161,6 +163,8 @@ impl TestWindow {
             external_drag_files: Vec::new(),
             start_external_drag_result: false,
             external_drag_point_covered: false,
+            pointer_locked: false,
+            pointer_motion: None,
         })))
     }
     pub fn simulate_close(&self) {
@@ -187,6 +191,12 @@ impl TestWindow {
         callback(RequestFrameOptions::default());
         self.0.lock().request_frame_callback = Some(callback);
         true
+    }
+
+    /// The motion the platform measured for the next move under a pointer lock.
+    #[cfg(test)]
+    pub(crate) fn set_pointer_motion(&self, by: Point<Pixels>) {
+        self.0.lock().pointer_motion = Some(by);
     }
 
     pub fn frame_scheduled(&self) -> bool {
@@ -409,6 +419,23 @@ impl TestWindow {
 }
 
 impl PlatformWindow for TestWindow {
+    fn lock_pointer(&self, _unadjusted: bool) -> Result<(), crate::PointerLockError> {
+        self.0.lock().pointer_locked = true;
+        Ok(())
+    }
+
+    fn unlock_pointer(&self) {
+        self.0.lock().pointer_locked = false;
+    }
+
+    fn is_pointer_locked(&self) -> bool {
+        self.0.lock().pointer_locked
+    }
+
+    fn take_pointer_motion(&self) -> Option<Point<Pixels>> {
+        self.0.lock().pointer_motion.take()
+    }
+
     fn a11y_init(&self, callbacks: crate::A11yCallbacks) {
         self.0.lock().a11y_callbacks = Some(callbacks);
     }

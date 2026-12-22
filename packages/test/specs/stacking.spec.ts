@@ -88,3 +88,29 @@ describe("`opacity < 1` at z auto", () => {
     T,
   );
 });
+
+describe("`visibility: hidden`", () => {
+  const patches = {
+    "in flow": [60, 380],
+    relative: [60, 420],
+    absolute: [160, 380],
+    "z-index item": [60, 460],
+  } as const;
+
+  test.skipIf(!SCREENSHOTS)(
+    "hides positioned and z-index descendants with the in-flow ones",
+    async () => {
+      await painted();
+      const reds = async (veiled: boolean) => {
+        await app.eval(`__SK_TEST_STACKING__.veil(${veiled})`);
+        await sleep(300);
+        const at = await shoot();
+        return Object.entries(patches).flatMap(([name, [x, y]]) => (red(at(x, y)) ? [name] : []));
+      };
+      bunExpect(await reds(true)).toEqual([]);
+      bunExpect(await reds(false)).toEqual(Object.keys(patches));
+      bunExpect(await reds(true)).toEqual([]);
+    },
+    T,
+  );
+});
