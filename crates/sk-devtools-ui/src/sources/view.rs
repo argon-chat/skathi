@@ -1,13 +1,17 @@
-use super::*;
-use gpui::Edges;
+use super::{watch::Watch, *};
+use gpui::{Edges, Size};
 use sk_elements::editor::{
     editor, EditorHandlers, EditorOptions, GutterStyle, LineNumberStyle, RunStyle,
 };
+use sk_elements::{Scrollbar, ScrollbarStyle};
 use std::rc::Rc;
 
 /// Where the marks of a line are, left of its number.
 const MARKS: f32 = 20.;
 const DEEPEST: usize = 24;
+/// About the height of the box at a line. Less room than this below the line puts it above.
+const BOX: f32 = 132.;
+pub const SECTIONS: [&str; 4] = ["breakpoints", "watches", "stack", "scopes"];
 const LOCAL: &str = "Local";
 
 /// One line of the scopes, in the order they are drawn.
@@ -199,9 +203,26 @@ impl Inspector {
             self.value(rows, path, "[[Prototype]]", prototype, depth)
         }
     }
+    /// A watch and what is open of its value.
+    pub fn watch_rows(&self, watch: &Watch) -> Vec<Row> {
+        let path = format!("watch {}", watch.id);
+        let mut rows = vec![];
+        match &watch.value {
+            Some(Ok(value)) => self.value(&mut rows, path, &watch.text, value, 0),
+            Some(Err(why)) => rows.push(note(path, &watch.text, why, 0)),
+            None => rows.push(note(path, &watch.text, "", 0)),
+        }
+        rows
+    }
+    pub fn all_values(&self) -> Vec<Row> {
+        let watches = self.sources.watches.list.iter();
+        let mut rows: Vec<_> = watches.flat_map(|watch| self.watch_rows(watch)).collect();
+        rows.extend(self.values());
+        rows
+    }
     /// The open objects, by path.
     pub fn open_objects(&self) -> Vec<(String, String)> {
-        let rows = self.values().into_iter().filter(|row| row.open);
+        let rows = self.all_values().into_iter().filter(|row| row.open);
         rows.filter_map(|row| Some((row.path, row.object?)))
             .collect()
     }
@@ -312,6 +333,9 @@ impl Inspector {
 
     pub fn sources_panel(&mut self, cx: &mut Context<Self>) -> Div {
         self.watch_files(cx);
+        if self.sources.held && self.breakpoint_prompt().is_none() {
+            self.show_frame(cx)
+        }
         self.reveal();
         let why = self.why_no_debugger();
         fill()
@@ -499,7 +523,8 @@ impl Inspector {
         } else {
             None
         };
-        let line = self.sources.marked.map_or(1, |(line, _)| line);
+        let marked = self.sources.marked.map(|(line, _)| line);
+        let line = marked.or(open.found).unwrap_or(1);
         let header = row()
             .h(px(28.))
             .pl_3()
@@ -542,10 +567,37 @@ impl Inspector {
             None => fill().into_any_element(),
         })
     }
+    /// Where the box for a line goes: its left edge, its width, and the distance of its top from the top
+    /// of the window or of its bottom from the bottom.
+    pub fn at_line(&self, line: u32, window: Size<Pixels>) -> Option<(f32, f32, Result<f32, f32>)> {
+        let open = self
+            .sources
+            .open
+            .as_ref()
+            .filter(|_| self.panel == SOURCES)?;
+        let handle = self.scrolls.item(CODE, &open.file.url);
+        let view = handle.bounds();
+        let (top, bottom) = (f32::from(view.top()), f32::from(view.bottom()));
+        if bottom - top < LINE {
+            return None;
+        }
+        let y = top + f32::from(handle.offset().y) + line.saturating_sub(1) as f32 * LINE;
+        let y = y.clamp(top, bottom - LINE);
+        let left = f32::from(view.left()) + gutter_width(open);
+        let width = (f32::from(view.right()) - left - 12.).clamp(260., 480.);
+        let height = f32::from(window.height);
+        let below = height - y - LINE;
+        let place = if below >= BOX || below >= y {
+            Ok(y + LINE + 2.)
+        } else {
+            Err(height - y + 2.)
+        };
+        Some((left, width, place))
+    }
     fn code(&self, open: &Open, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
-        let digits = open.lines.to_string().len().max(2);
-        let gutter = MARKS + digits as f32 * 7. + 12.;
+        let gutter = gutter_width(open);
+        let prompted = self.breakpoint_prompt();
         let color = |color| RunStyle {
             color: Some(color),
             ..Default::default()
@@ -557,6 +609,7 @@ impl Inspector {
         let lines = [
             ("paused".to_owned(), line(t.warn.opacity(0.24))),
             ("waits".to_owned(), line(t.accent.opacity(0.16))),
+            ("found".to_owned(), line(t.accent.opacity(0.16))),
         ];
         let options = EditorOptions {
             font_size: px(12.),
@@ -602,6 +655,17 @@ impl Inspector {
                 .h(px(height))
                 .font_family(t.mono)
                 .line_height(px(LINE))
+                .when_some(prompted, |c, line| {
+                    c.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(line.saturating_sub(1) as f32 * LINE))
+                            .h(px(LINE))
+                            .bg(t.accent.opacity(0.16)),
+                    )
+                })
                 .child(editor(
                     &self.code,
                     options,
@@ -742,18 +806,165 @@ impl Inspector {
 
     // -- beside the code ------------------------------------------------------------------------------------
 
-    fn debugger_column(&self, cx: &Context<Self>) -> Div {
+    /// The breakpoints stay in place; the rest scrolls below them.
+    fn debugger_column(&self, cx: &mut Context<Self>) -> Div {
         let paused = self.paused().is_some();
+        let open = |name: &str| !self.sources.folded.contains(name);
         let list = div()
+            .child(self.watches_heading(cx))
+            .when(open("watches"), |c| c.child(self.watch_list(cx)))
             .when(paused, |c| {
-                c.child(self.heading("Call stack"))
-                    .child(self.call_stack(cx))
-                    .child(self.heading("Scopes"))
-                    .child(self.scope_rows(cx))
-            })
+                c.child(self.folding("stack", "Call stack", None, cx))
+                    .when(open("stack"), |c| c.child(self.call_stack(cx)))
+                    .child(self.folding("scopes", "Scopes", None, cx))
+                    .when(open("scopes"), |c| {
+                        c.child(
+                            column()
+                                .py_1()
+                                .children(self.draw_values(self.values(), cx)),
+                        )
+                    })
+            });
+        let most = if paused { 0.3 } else { 0.6 };
+        fill()
             .child(self.breakpoints_heading(cx))
-            .child(self.breakpoint_rows(cx));
-        fill().child(self.scroll("debugger", list))
+            .when(open("breakpoints"), |c| {
+                let handle = self.scrolls.get("breakpoints");
+                let style = ScrollbarStyle::from_text_color(self.theme.muted).thin();
+                c.child(
+                    column()
+                        .relative()
+                        .flex_none()
+                        .max_h(relative(most))
+                        .child(
+                            div()
+                                .id("breakpoints")
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&handle)
+                                .child(self.breakpoint_rows(cx)),
+                        )
+                        .child(Scrollbar::new("scroll-breakpoints", handle, style)),
+                )
+            })
+            .child(self.scroll("debugger", list))
+    }
+    /// A heading that opens and closes what is below it.
+    fn folding(
+        &self,
+        name: &'static str,
+        label: &'static str,
+        count: Option<usize>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let t = self.theme;
+        let open = !self.sources.folded.contains(name);
+        let glyph = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        let action = Action::Debug(SourceOp::Section(name));
+        let title = self
+            .clickable(format!("section-{name}").into(), action, cx)
+            .aria_label(label)
+            .aria_expanded(open)
+            .flex_1()
+            .h_full()
+            .pl_2()
+            .gap_1()
+            .rounded(px(0.))
+            .hover(move |s| s.text_color(t.text))
+            .child(icon(glyph).size(px(12.)).text_color(t.subtle))
+            .child(label)
+            .when_some(count.filter(|n| *n > 0), |r, n| {
+                r.child(div().ml_1().text_color(t.subtle).child(n.to_string()))
+            });
+        row()
+            .flex_none()
+            .h(px(28.))
+            .pr_1()
+            .bg(t.bar)
+            .border_b_1()
+            .border_color(t.border)
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.muted)
+            .child(title)
+    }
+    fn watches_heading(&self, cx: &Context<Self>) -> Div {
+        let add = Action::Debug(SourceOp::Watch(None));
+        let count = self.sources.watches.list.len();
+        self.folding("watches", "Watches", Some(count), cx)
+            .child(self.tip(
+                self.icon_button(Icon::Plus, "Add a watch", add, cx),
+                "Add an expression",
+            ))
+    }
+    fn watch_list(&self, cx: &mut Context<Self>) -> Div {
+        let watches = &self.sources.watches;
+        if watches.list.is_empty() && watches.editing.is_none() {
+            return div().child(
+                self.note("Add an expression to see its value in the selected call at every stop."),
+            );
+        }
+        let mut out = column().py_1();
+        for watch in &watches.list {
+            if watches.editing == Some(Some(watch.id)) {
+                out = out.child(self.watch_input(cx));
+                continue;
+            }
+            let mut rows = self.draw_values(self.watch_rows(watch), cx).into_iter();
+            let edit = Action::Debug(SourceOp::Watch(Some(watch.id)));
+            let remove = Action::Debug(SourceOp::Unwatch(watch.id));
+            out = out
+                .children(rows.next().map(|first| {
+                    row()
+                        .pr_1()
+                        .child(first.flex_1().min_w_0())
+                        .child(
+                            self.icon_button(Icon::Pencil, "Edit the watch", edit, cx)
+                                .size(px(20.)),
+                        )
+                        .child(
+                            self.icon_button(Icon::Close, "Remove the watch", remove, cx)
+                                .size(px(20.)),
+                        )
+                }))
+                .children(rows);
+        }
+        if watches.editing == Some(None) {
+            out = out.child(self.watch_input(cx))
+        }
+        out
+    }
+    fn watch_input(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        div().px_2().py(px(2.)).child(
+            row()
+                .h(px(24.))
+                .px_2()
+                .rounded(px(4.))
+                .bg(t.surface)
+                .border_1()
+                .border_color(t.focus)
+                .font_family(t.mono)
+                .child(div().flex_1().min_w_0().child(sk_elements::text_input(
+                    &self.watch_field,
+                    sk_elements::TextInputOptions {
+                        font_size: px(12.),
+                        tab_index: Some(0),
+                        placeholder: "A JavaScript expression".into(),
+                        text_color: t.text,
+                        placeholder_color: t.subtle,
+                        caret_color: t.accent,
+                        selection_color: t.selected,
+                        ..Default::default()
+                    },
+                    sk_elements::TextInputHandlers::default(),
+                    cx,
+                ))),
+        )
     }
     fn call_stack(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
@@ -865,11 +1076,11 @@ impl Inspector {
         }
         out
     }
-    fn scope_rows(&self, cx: &Context<Self>) -> Div {
+    fn draw_values(&self, values: Vec<Row>, cx: &Context<Self>) -> Vec<Stateful<Div>> {
         let t = self.theme;
-        column()
-            .py_1()
-            .children(self.values().into_iter().enumerate().map(|(i, value)| {
+        values
+            .into_iter()
+            .map(|value| {
                 let scope = value.look == Look::Scope;
                 let color = match value.look {
                     Look::Scope | Look::Object => t.text,
@@ -905,20 +1116,21 @@ impl Inspector {
                             )
                         })
                         .when(!scope, |r| {
+                            let empty = value.text.is_empty();
                             r.font_family(t.mono)
                                 .when(!value.name.is_empty(), |r| {
                                     let name = div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(t.property)
+                                        .text_color(if empty { t.muted } else { t.property })
                                         .child(self.selectable(value.name.clone()));
                                     let colon = div().flex_none().text_color(t.subtle).child(":");
                                     r.child(
                                         row()
-                                            .max_w(relative(0.5))
+                                            .max_w(relative(if empty { 1. } else { 0.5 }))
                                             .min_w_0()
                                             .child(name)
-                                            .child(colon),
+                                            .when(!empty, |r| r.child(colon)),
                                     )
                                 })
                                 .child(
@@ -941,14 +1153,15 @@ impl Inspector {
                             .hover(move |s| s.bg(t.hover)),
                     )
                 } else {
-                    body(row().id(("value", i)))
+                    body(row().id(SharedString::from(format!("value-{}", value.path))))
                 }
-            }))
+            })
+            .collect()
     }
     fn breakpoints_heading(&self, cx: &Context<Self>) -> Div {
-        self.heading("Breakpoints").justify_between().pr_1().when(
-            !self.sources.breakpoints.is_empty(),
-            |r| {
+        let count = self.sources.breakpoints.len();
+        self.folding("breakpoints", "Breakpoints", Some(count), cx)
+            .when(count > 0, |r| {
                 r.child(self.tip(
                     self.icon_button(
                         Icon::Trash,
@@ -958,8 +1171,7 @@ impl Inspector {
                     ),
                     "Remove all",
                 ))
-            },
-        )
+            })
     }
     fn breakpoint_rows(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
@@ -1039,6 +1251,10 @@ impl Inspector {
     }
 }
 
+fn gutter_width(open: &Open) -> f32 {
+    let digits = open.lines.to_string().len().max(2);
+    MARKS + digits as f32 * 7. + 12.
+}
 fn note(path: String, name: &str, text: &str, depth: usize) -> Row {
     Row {
         path,

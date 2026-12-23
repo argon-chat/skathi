@@ -12,12 +12,12 @@ The basket shows the wrong total. Open **Sources** (Ctrl+9), click beside the li
 
 <Shot
   src={sourcesShot}
-  alt="The app is paused in cart.ts. The call stack shows checkout and the handler that awaits it, and Scopes shows the customer and the total."
+  alt="The app is paused in cart.ts. Beside the code are the breakpoint, four watches with their values, the call stack with checkout and the handler that awaits it, and the scopes."
 />
 
 ## Find a file
 
-The list has the app's own files. Press **Ctrl+P** in any panel to open one by a part of its name. The pencil above the code opens it in your editor, the one chosen in [Settings](/devtools/overview/#settings).
+The list has the app's own files. Press **Ctrl+P** in any panel to open one by a part of its name. A click on a stack trace in the [Console](/devtools/console/) opens its line here. The pencil above the code opens it in your editor, the one chosen in [Settings](/devtools/overview/#settings).
 
 A packaged app has no source files. Turn on **Debugger** to read the one script it runs.
 
@@ -40,7 +40,10 @@ While the app is paused, a bar in every panel says where. What the panels show i
 
 - **Call stack** lists the calls, and below them the functions that wait for this one at an `await`. Select a call to see its line and variables. Calls in packages and the runtime are folded into one row.
 - **Scopes** has the variables. Expand an object to see its properties. What you opened stays open at the next stop.
+- **Watches** are expressions of your own, such as `items.length * price`. They run in the selected call at every stop, and never while the app runs. One that changes something does so each time. One that takes longer than a second is ended.
 - The **Console** runs what you enter in the selected call, with its variables. Press Ctrl+&#96; to have it below the code.
+
+Click a heading to close its section. Watches and closed sections are saved for each app, as breakpoints are.
 
 | Key       | Action                                                  |
 | --------- | ------------------------------------------------------- |

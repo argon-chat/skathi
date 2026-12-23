@@ -197,8 +197,19 @@ export interface InspectorState {
     selected: number | null;
     awaiting: { function: string; at: SourceLine | null }[];
     /** The scopes as they are drawn: scopes, variables and the properties of open objects. */
-    values: { path: string; name: string; text: string; object: string | null }[];
+    values: SourceValue[];
+    /** The line a link led to. */
+    found: number | null;
+    folded: string[];
+    watches: { expression: string; error: string | null; values: SourceValue[] }[];
   };
+}
+
+interface SourceValue {
+  path: string;
+  name: string;
+  text: string;
+  object: string | null;
 }
 
 interface SourceLine {

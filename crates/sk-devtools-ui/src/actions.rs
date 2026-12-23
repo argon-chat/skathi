@@ -241,6 +241,11 @@ impl Inspector {
             s.replace_range(f.selected_range(), text);
             self.field(&s, w, cx);
             self.changed(&s);
+        } else if self.watch_field.read(cx).is_focused(w) {
+            let f = self.watch_field.read(cx);
+            let mut s = f.text().to_string();
+            s.replace_range(f.selected_range(), text);
+            self.write_watch(&s, w, cx);
         } else if self.editor.focus_handle(cx).is_focused(w) {
             let sel = self.shared.core.borrow().selection();
             let mut s: Vec<_> = self
@@ -627,6 +632,7 @@ impl Inspector {
             Action::Comp(op) => self.comp_op(op),
             Action::Issue(op) => self.issue_op(op, cx),
             Action::Debug(op) => self.source_op(op, w, cx),
+            Action::Log(LogOp::Show(place)) => self.show_place(place, w, cx),
             Action::Log(op) => self.log_op(op, cx),
             Action::Net(op) => self.net_op(op, w, cx),
             Action::Editing(op) => self.edit_op(op, w, cx),
@@ -697,15 +703,19 @@ impl Inspector {
     }
     pub fn key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let editor = self.editor.focus_handle(cx).is_focused(w);
+        let watch = self.watch_field.read(cx).is_focused(w);
         let field = [&self.field, &self.style_field, &self.comp_field]
             .iter()
-            .any(|f| f.read(cx).is_focused(w));
+            .any(|f| f.read(cx).is_focused(w))
+            || watch;
         let code = self.code.focus_handle(cx).is_focused(w);
         let paused = self.paused().is_some();
         let pending = std::mem::take(&mut self.completing);
         let action = match key {
             "escape" | "esc" if pending => return true,
             "f12" => return true,
+            "enter" if watch && self.menu.is_none() => Action::Debug(SourceOp::SaveWatch),
+            "escape" | "esc" if watch && self.menu.is_none() => Action::Debug(SourceOp::LeaveWatch),
             "escape" | "esc" => {
                 if let Some(menu) = self.menu.take() {
                     if menu == Menu::Completion {

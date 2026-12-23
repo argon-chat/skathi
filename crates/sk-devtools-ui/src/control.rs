@@ -270,6 +270,10 @@ impl Inspector {
                             "group" => LogOp::Group(seq),
                             "stack" => LogOp::Stack(seq),
                             "rows" => LogOp::Rows(seq),
+                            "show" => {
+                                let i = req["frame"].as_u64().unwrap_or_default() as usize;
+                                LogOp::Show(self.frame_place(seq, i).ok_or("No such frame")?)
+                            }
                             "sort" => LogOp::Sort(
                                 seq,
                                 req["column"].as_u64().ok_or("Pass a column")? as usize,

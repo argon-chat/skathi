@@ -161,7 +161,13 @@ impl Inspector {
                 self.move_overlays()
             }
         }
-        self.menu = None;
+        self.close_menu();
+    }
+    /// For what the app did: the box at a line of code keeps what a person typed.
+    fn close_menu(&mut self) {
+        if self.breakpoint_prompt().is_none() {
+            self.menu = None
+        }
     }
     fn confirm_state(&self) -> Value {
         match &self.tools.confirm {
@@ -317,7 +323,11 @@ impl Inspector {
                 self.disabled = false;
                 let kept = std::mem::take(&mut self.model);
                 self.connect_logs(kept);
-                self.tools = Tools::default();
+                let prompt = self.tools.prompt.take();
+                self.tools = Tools {
+                    prompt,
+                    ..Default::default()
+                };
                 self.traffic.disconnected();
                 self.source.clear();
                 self.load_panel();
@@ -353,7 +363,7 @@ impl Inspector {
                 self.disabled = disabled;
                 self.offline = Some(reason);
                 self.picking = false;
-                self.menu = None;
+                self.close_menu();
                 self.save_interrupted();
                 self.sources_offline();
                 self.heap_reset()
@@ -507,6 +517,7 @@ impl Inspector {
                         }
                         "eval" if request["silent"] == true => {}
                         "eval" => {
+                            self.read_frame(cx);
                             let selected = std::mem::replace(
                                 &mut self.source,
                                 request["source"].as_str().unwrap_or("main").to_owned(),

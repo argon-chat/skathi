@@ -27,6 +27,10 @@ export async function price(n: number): Promise<number> {
   const each = 3;
   return n * each;
 }
+
+export function refund(): never {
+  throw new Error("nothing to refund");
+}
 `;
 
 const app = new EditedApp("dt-sources", {
@@ -37,12 +41,14 @@ createApp(App).mount();
 `,
   "App.vue": `<script setup lang="ts">
 import { checkout, log } from "./cart";
+import { refund } from "./lib/price";
 
 Object.assign(globalThis, { log });
 </script>
 
 <template>
   <button class="buy" @click="checkout(2)">Buy</button>
+  <button class="refund" @click="refund()">Refund</button>
 </template>
 `,
   "cart.ts": CART,
@@ -112,6 +118,23 @@ describe("the Sources panel", () => {
     const s = await act("toggle", { line: 6 });
     expect(s).toMatchObject({ available: false, breakpoints: [] });
   });
+
+  test(
+    "a frame of an error in the console opens its line",
+    async () => {
+      await open("cart.ts");
+      app.click(".refund");
+      const failed = (s: InspectorState) =>
+        s.lines.find((l) => l.text.includes("nothing to refund") && s.console.lines[l.seq]?.stack?.[0]?.url);
+      const line = failed(await ui.wait((s) => !!failed(s)))!;
+      await ui.action("panel", { panel: "Console" });
+      const shown = await ui.action("log", { op: "show", seq: line.seq, frame: 0 });
+      expect(shown.panel).toBe("Sources");
+      const s = await wait((s) => s.open?.file === file(s, "lib/price.ts") && s.open.shown);
+      expect(s.found).toBe(app.line("lib/price.ts", "nothing to refund"));
+    },
+    T,
+  );
 
   // Nothing pauses on Linux.
   describe.skipIf(LINUX)("debugs the window", () => {
@@ -218,6 +241,49 @@ describe("the Sources panel", () => {
     );
 
     test(
+      "watches have the values of the selected call, and run only in a pause",
+      async () => {
+        const watch = async (code: string) => {
+          await act("watch");
+          await ui.type(code);
+          await ui.key("enter");
+        };
+        const counter = "globalThis.watched = (globalThis.watched ?? 0) + 1";
+        const watched = (): Promise<number | null> => app.app.eval("globalThis.watched ?? null");
+        await open("lib/price.ts");
+        await watch("n");
+        await watch("order.tags");
+        await watch(counter);
+        await Bun.sleep(100);
+        expect(await watched()).toBeNull();
+
+        const value = (s: Sources, i: number) => s.watches[i]?.values[0]?.text;
+        await stopAt(4);
+        app.click(".buy");
+        let s = await wait((s) => value(s, 0) === "2" && !!s.watches[1]?.error);
+        await act("frame", { frame: s.frames.find((f) => f.function === "checkout")!.frame });
+        s = await wait((s) => value(s, 1) === "Array(2)" && !!s.watches[0]?.error);
+        await act("flip", { path: s.watches[1]!.values[0]!.path });
+        await wait((s) => s.watches[1]!.values.some((v) => v.text === '"ripe"'));
+
+        // One that never ends does not hold the app.
+        await watch("(() => { for (;;); })()");
+        await wait((s) => !!s.watches[3]?.error);
+        await act("unwatch", { expression: "(() => { for (;;); })()" });
+        await act("unwatch", { expression: counter });
+        await open("lib/price.ts");
+        await clear(4);
+        await ui.key("f8");
+        await wait((s) => !s.paused);
+        const before = await watched();
+        app.click(".buy");
+        await Bun.sleep(100);
+        expect(await watched()).toBe(before);
+      },
+      T,
+    );
+
+    test(
       "a hot update keeps the open file and moves the breakpoint",
       async () => {
         await open("cart.ts");
@@ -235,11 +301,13 @@ describe("the Sources panel", () => {
     );
 
     test(
-      "breakpoints return with the next inspector",
+      "breakpoints and watches return with the next inspector",
       async () => {
         const settings = join(inspector.slotDir, "devtools-settings.json");
         const saved = JSON.parse(readFileSync(join(inspector.slotDir, "breakpoints.json"), "utf8"));
-        expect(Object.values(saved)).toMatchObject([{ breakpoints: [{ line: 9, on: true }] }]);
+        expect(Object.values(saved)).toMatchObject([
+          { breakpoints: [{ line: 9, on: true }], watches: ["n", "order.tags"] },
+        ]);
         const again = await launch({
           app: "devtools",
           inspector: app.app,
@@ -250,6 +318,7 @@ describe("the Sources panel", () => {
           const other = controls(again);
           const s = await other.wait((s) => s.sources.breakpoints[0]?.set === true);
           expect(s.sources.breakpoints).toMatchObject([{ shown: 9 }]);
+          expect(s.sources.watches.map((w) => w.expression)).toEqual(["n", "order.tags"]);
         } finally {
           await again.close();
         }
