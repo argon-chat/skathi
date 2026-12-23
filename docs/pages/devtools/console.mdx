@@ -18,11 +18,11 @@ The console also shows `console.log`, `info`, `warn`, `error` and `debug` calls,
 
 ## From an error to its source
 
-An error shows its stack below the message, and each frame names the function and the line you wrote in the `.vue`, `.svelte` or `.ts` file. Click a frame to open it in your editor, or right-click it to copy the location. Frames of the runtime and the engine are folded away; **Show internal frames** brings them back.
+An error shows its stack below the message, and each frame names the function and the line you wrote in the `.vue`, `.svelte` or `.ts` file. Click a frame to open it at its line in [Sources](/devtools/sources/), or with Ctrl held in your editor. Right-click it to copy the location. Frames of the runtime and the engine are folded away; **Show internal frames** brings them back.
 
 Warnings, errors and failed assertions also link to the line that logged them, at the right of the message. Expand one to see the whole call stack. `console.trace` shows its stack at once.
 
-Links open VS Code. Choose Cursor, Windsurf or a custom URL under **Editor** in [Settings](/devtools/overview/#settings). Links need a build with source maps, which `sk dev` makes; in a packaged app frames keep their position in the bundle.
+The editor is VS Code. Choose Cursor, Windsurf or a custom URL under **Editor** in [Settings](/devtools/overview/#settings). Links need a build with source maps, which `sk dev` makes; in a packaged app frames keep their position in the bundle.
 
 ## Tables, groups and timers
 

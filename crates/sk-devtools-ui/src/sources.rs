@@ -3,6 +3,7 @@
 
 mod highlight;
 mod view;
+mod watch;
 
 use super::*;
 use gpui::Task;
@@ -101,6 +102,8 @@ struct Open {
     lines: u32,
     cut: bool,
     reveal: Option<u32>,
+    /// The line a link or a breakpoint led to.
+    found: Option<u32>,
     modified: Option<SystemTime>,
 }
 
@@ -120,6 +123,9 @@ pub struct SourcesView {
     exceptions: Exceptions,
     breakpoints: Vec<Breakpoint>,
     last_id: u64,
+    watches: watch::Watches,
+    /// Closed sections beside the code.
+    folded: HashSet<String>,
     requested: bool,
     paused: Option<proto::Paused>,
     /// How many pauses there were. The app numbers its own from 1 again when the debugger is turned on.
@@ -137,6 +143,9 @@ pub struct SourcesView {
     /// A command was refused in this pause, so a panel may show old data after it.
     refused: bool,
     marked: Option<(u32, bool)>,
+    drawn: Option<(Option<(u32, bool)>, Option<u32>)>,
+    /// A pause waits for the box at a line to close before it shows another line.
+    held: bool,
     hover: Option<u32>,
     pub narrow: bool,
     watching: bool,
@@ -183,6 +192,12 @@ pub enum SourceOp {
     Frames(u32),
     Flip(String, Option<String>),
     ShowPause,
+    Section(&'static str),
+    /// Opens the field of a watch, or of a new one.
+    Watch(Option<u64>),
+    SaveWatch,
+    LeaveWatch,
+    Unwatch(u64),
 }
 
 /// What the builder of `sk dev` says of the app, and the name its breakpoints are saved under.
@@ -340,8 +355,14 @@ impl Inspector {
             }
             v.last_id = v.breakpoints.len() as u64;
             v.on = saved["on"] != false && v.breakpoints.iter().any(|b| b.on);
+            v.watches.load(&saved["watches"]);
+            let folded = array(&saved["folded"]).iter().filter_map(Value::as_str);
+            v.folded = folded.map(str::to_owned).collect();
             v.app = app;
             v.open = None;
+            if self.breakpoint_prompt().is_some() {
+                self.menu = None
+            }
         }
         if self.sources.on && self.debugs() {
             self.turn(true)
@@ -366,7 +387,7 @@ impl Inspector {
         }
         self.pause_over();
     }
-    fn save_breakpoints(&self) {
+    fn save_app(&self) {
         let (Some(path), v) = (store(), &self.sources) else {
             return;
         };
@@ -375,10 +396,13 @@ impl Inspector {
             all = json!({});
         }
         // Another inspector may have written for its app.
-        if v.breakpoints.is_empty() {
+        if v.breakpoints.is_empty() && v.watches.list.is_empty() && v.folded.is_empty() {
             all.as_object_mut().map(|all| all.remove(&v.app));
         } else {
-            all[&v.app] = json!({"on": v.on, "breakpoints": to_json(&v.breakpoints)});
+            all[&v.app] = json!({
+                "on": v.on, "breakpoints": to_json(&v.breakpoints),
+                "watches": v.watches.saved(), "folded": v.folded,
+            });
         }
         let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
         if let Err(e) = made.and_then(|()| std::fs::write(&path, format!("{all:#}\n"))) {
@@ -479,7 +503,7 @@ impl Inspector {
             }
         }
         self.settle();
-        self.save_breakpoints()
+        self.save_app()
     }
     fn breakpoint_at(&self, line: u32) -> Option<usize> {
         let open = self.sources.open.as_ref()?;
@@ -493,7 +517,7 @@ impl Inspector {
                 if self.panel != SOURCES {
                     self.act(Action::Panel(SOURCES), w, cx)
                 }
-                self.open_file(file, line, cx)
+                self.find_line(file, line, cx)
             }
             SourceOp::ShowPause => {
                 self.act(Action::Panel(SOURCES), w, cx);
@@ -509,6 +533,27 @@ impl Inspector {
                 let line = core.doc().line_at(core.selection().head) as u32 + 1;
                 drop(core);
                 self.source_op(SourceOp::Toggle(line), w, cx)
+            }
+            SourceOp::Section(name) => {
+                if !self.sources.folded.remove(name) {
+                    self.sources.folded.insert(name.into());
+                }
+                self.save_app()
+            }
+            SourceOp::Watch(id) => self.edit_watch(id, w, cx),
+            SourceOp::SaveWatch => {
+                self.save_watch(cx);
+                self.focus.focus(w, cx)
+            }
+            SourceOp::LeaveWatch => {
+                self.sources.watches.editing = None;
+                self.focus.focus(w, cx)
+            }
+            SourceOp::Unwatch(id) => {
+                let watches = &mut self.sources.watches;
+                watches.list.retain(|w| w.id != id);
+                watches.editing.take_if(|of| *of == Some(id));
+                self.save_app()
             }
             _ if !self.debugs() => {}
             SourceOp::Toggle(line) => {
@@ -553,7 +598,11 @@ impl Inspector {
                 } else {
                     "Stop only when this is true"
                 };
-                let req = json!({"cmd": "breakpoint", "line": line, "log": log});
+                let id = there.map(|i| self.sources.breakpoints[i].id);
+                let req = json!({"cmd": "breakpoint", "line": line, "log": log, "id": id});
+                if let Some(open) = &mut self.sources.open {
+                    open.reveal = Some(line)
+                }
                 self.act(Action::Prompt(title, req, text), w, cx)
             }
             SourceOp::Remove(id) => {
@@ -561,7 +610,7 @@ impl Inspector {
                     let old = self.sources.breakpoints.remove(i);
                     self.unset(&old);
                     self.settle();
-                    self.save_breakpoints()
+                    self.save_app()
                 }
             }
             SourceOp::RemoveAll => {
@@ -569,7 +618,7 @@ impl Inspector {
                     self.unset(&old)
                 }
                 self.settle();
-                self.save_breakpoints()
+                self.save_app()
             }
             SourceOp::Turn(id, on) => {
                 let Some(i) = self.sources.breakpoints.iter().position(|b| b.id == id) else {
@@ -587,7 +636,7 @@ impl Inspector {
                     self.set_breakpoint(i)
                 }
                 self.settle();
-                self.save_breakpoints()
+                self.save_app()
             }
             SourceOp::Reveal(id) => {
                 if let Some(b) = self.sources.breakpoints.iter().find(|b| b.id == id) {
@@ -597,14 +646,14 @@ impl Inspector {
                         url: b.url.clone(),
                         script: script.map(|s| s.script),
                     };
-                    self.open_file(file, Some(line), cx)
+                    self.find_line(file, Some(line), cx)
                 }
             }
             SourceOp::Debugger(on) => {
                 self.sources.kept = on;
                 self.turn(on);
                 self.load_open(cx);
-                self.save_breakpoints()
+                self.save_app()
             }
             SourceOp::Exceptions(mode) => {
                 self.sources.exceptions = mode;
@@ -617,6 +666,7 @@ impl Inspector {
             }
             SourceOp::Go => {
                 if self.sources.paused.is_some() {
+                    self.stop_watches();
                     self.debug_pause("resume", json!({}));
                 } else if !self.sources.requested {
                     self.need_debugger(cx);
@@ -627,6 +677,7 @@ impl Inspector {
             SourceOp::Step(kind) => {
                 if self.sources.paused.is_some() && !self.sources.stepping {
                     self.sources.stepping = true;
+                    self.stop_watches();
                     self.debug_pause("step", json!({"kind": kind}))
                 }
             }
@@ -646,9 +697,15 @@ impl Inspector {
             }
         }
     }
+    /// An update may have moved the breakpoint while its box was open.
+    pub fn prompted_line(&self, req: &Value) -> u32 {
+        let mut all = self.sources.breakpoints.iter();
+        let there = all.find(|b| req["id"] == b.id);
+        there.map_or(req["line"].as_u64().unwrap_or(1) as u32, Breakpoint::shown)
+    }
     /// The answer of the box [`SourceOp::Edit`] opens. An empty one makes it stop every time.
     pub fn edit_breakpoint(&mut self, req: &Value, text: &str, cx: &mut Context<Self>) {
-        let line = req["line"].as_u64().unwrap_or(1) as u32;
+        let line = self.prompted_line(req);
         let kind = match text.trim() {
             "" => Kind::Stop,
             text if req["log"] == true => Kind::Log(text.into()),
@@ -705,7 +762,7 @@ impl Inspector {
             b.line = now.line;
             b.set = Some(now);
             if moved {
-                self.save_breakpoints()
+                self.save_app()
             }
         }
     }
@@ -719,6 +776,7 @@ impl Inspector {
         v.stepping = false;
         v.requested = false;
         v.unfolded.clear();
+        v.watches.asked.clear();
         self.debug_pause("stack", json!({}));
         self.show_frame(cx)
     }
@@ -748,6 +806,7 @@ impl Inspector {
         v.stack = None;
         v.scopes = None;
         v.properties.clear();
+        v.watches.pause_over();
         self.mark_lines();
         if was && std::mem::take(&mut self.sources.refused) {
             self.load_panel();
@@ -785,6 +844,9 @@ impl Inspector {
         cx: &mut Context<Self>,
     ) {
         let op = req["op"].as_str().unwrap_or_default();
+        if op == "eval" {
+            return self.watch_reply(req, result);
+        }
         let data = match result {
             Ok(data) => data,
             Err(e) => {
@@ -830,8 +892,8 @@ impl Inspector {
             "stack" | "select" => {
                 let stack = read::<proto::Stack>(data).filter(|s| Some(s.pause) == now);
                 if let Some(stack) = stack {
-                    self.debug_pause("scopes", json!({"frame": stack.selected}));
                     self.sources.stack = Some(stack);
+                    self.read_frame(cx);
                     self.show_frame(cx)
                 }
             }
@@ -868,11 +930,19 @@ impl Inspector {
                     self.show_text(&source.text)
                 }
             }
+            "stop" => {}
             _ => {
                 if let Some(state) = read(data) {
                     self.debug_state(state)
                 }
             }
+        }
+    }
+    /// Asks for what the selected call has. What a person evaluated may have changed it.
+    pub fn read_frame(&mut self, cx: &mut Context<Self>) {
+        if let Some(frame) = self.selected_frame().map(|f| f.frame) {
+            self.debug_pause("scopes", json!({"frame": frame}));
+            self.ask_watches(None, cx)
         }
     }
     /// Asks for the properties of values that were open at the last pause, or are now.
@@ -943,6 +1013,7 @@ impl Inspector {
         let same = self.sources.open.as_mut().filter(|o| o.file == file);
         if let Some(open) = same {
             open.reveal = line.or(open.reveal);
+            open.found = None;
             if matches!(open.loaded, Some(Ok(()))) {
                 self.mark_lines();
                 return;
@@ -957,12 +1028,62 @@ impl Inspector {
                 lines: 0,
                 cut: false,
                 reveal: line,
+                found: None,
                 modified: None,
                 file,
             });
             self.sources.hover = None;
         }
         self.load_open(cx)
+    }
+    /// Opens a file at a line and marks it.
+    fn find_line(&mut self, file: File, line: Option<u32>, cx: &mut Context<Self>) {
+        self.open_file(file, line, cx);
+        if let Some(open) = &mut self.sources.open {
+            open.found = line
+        }
+        self.mark_lines()
+    }
+    /// The file at a path on this disk, if it is one of the app's or of a package beside it.
+    fn file_at(&self, path: &str) -> Option<File> {
+        let same = |a: &str, b: &str| {
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
+        let path = path.replace('\\', "/");
+        let root = self.sources.root.to_str()?.replace('\\', "/");
+        let root = root.trim_end_matches('/');
+        let (dir, id) = path.split_at_checked(root.len())?;
+        let id = id
+            .strip_prefix('/')
+            .filter(|_| !root.is_empty() && same(dir, root))?;
+        let own = self.sources.modules.iter().find(|own| same(own, id));
+        match own {
+            Some(own) => Some(File::module(own)),
+            None => self
+                .sources
+                .root
+                .join(id)
+                .is_file()
+                .then(|| File::module(id)),
+        }
+    }
+    /// Follows a link: to the file here, or with Ctrl held to a person's own editor.
+    pub fn show_place(
+        &mut self,
+        place: sk_devtools_proto::console::Place,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.file_at(&place.file) {
+            Some(file) if !w.modifiers().secondary(cx) => {
+                self.source_op(SourceOp::Open(file, Some(place.line)), w, cx)
+            }
+            _ => self.log_op(LogOp::Open(place), cx),
+        }
     }
     fn is_open(&self, req: &Value) -> bool {
         let open = self.sources.open.as_ref();
@@ -1052,12 +1173,19 @@ impl Inspector {
             if text.len() <= LARGEST_COLOURED {
                 core.set_decorations("syntax", highlight::highlight(&open.file.url, &text));
             }
-            self.sources.marked = None;
+            if !fresh {
+                open.found = None
+            }
+            self.sources.drawn = None;
         }
         drop(core);
         self.mark_lines()
     }
     fn show_frame(&mut self, cx: &mut Context<Self>) {
+        self.sources.held = self.breakpoint_prompt().is_some();
+        if self.sources.held {
+            return self.mark_lines();
+        }
         let paused = self.paused().and_then(|p| p.place.clone());
         let selected = self.selected_frame().map(|frame| frame.place.clone());
         if let Some(place) = selected.unwrap_or(paused) {
@@ -1065,7 +1193,7 @@ impl Inspector {
         }
         self.mark_lines()
     }
-    /// The line the app is paused in, or the one a caller waits in.
+    /// The line the app is paused in, or the one a caller waits in, and the one a link led to.
     fn mark_lines(&mut self) {
         let frame = self.selected_frame().cloned();
         let v = &mut self.sources;
@@ -1079,17 +1207,32 @@ impl Inspector {
         let open = v.open.as_ref();
         let place = place.filter(|place| open.is_some_and(|open| open.file == File::of(place)));
         let mark = place.map(|place| (place.line, is_top));
-        if v.marked == mark {
+        v.marked = mark;
+        let Some(open) = open.filter(|open| matches!(open.loaded, Some(Ok(())))) else {
+            return;
+        };
+        let found = open
+            .found
+            .filter(|line| mark.is_none_or(|(at, _)| at != *line));
+        if v.drawn == Some((mark, found)) {
             return;
         }
-        v.marked = mark;
-        let line = mark.map(|(line, top)| LineDecoration {
+        let fresh = v.drawn.is_none_or(|(_, last)| last != found);
+        v.drawn = Some((mark, found));
+        let line = |line: u32, name: &str| LineDecoration {
             line: line.saturating_sub(1) as usize,
-            name: if top { "paused" } else { "waits" }.into(),
+            name: name.into(),
             gutter: None,
-        });
+        };
+        let mark = mark.map(|(at, top)| line(at, if top { "paused" } else { "waits" }));
+        let shown = found.map(|at| line(at, "found"));
         let mut core = self.code_text.core.borrow_mut();
-        core.set_line_decorations("pause", line.into_iter().collect())
+        core.set_line_decorations("pause", mark.into_iter().chain(shown).collect());
+        // Where F9 and a selection with the keyboard go on from.
+        if let Some(at) = found.filter(|at| fresh && *at <= open.lines) {
+            let start = core.doc().line_range(at.saturating_sub(1) as usize).start;
+            core.set_selection(sk_editor::Selection::caret(start));
+        }
     }
 
     // -- edits while the panel is open -----------------------------------------------------------------------
@@ -1174,7 +1317,7 @@ impl Inspector {
             "frame" => SourceOp::Frame(req["frame"].as_u64().ok_or("Pass a frame")? as u32),
             "flip" => {
                 let path = named("path")?;
-                let row = self.values().into_iter().find(|row| row.path == path);
+                let row = self.all_values().into_iter().find(|row| row.path == path);
                 SourceOp::Flip(path.into(), row.and_then(|row| row.object))
             }
             "exceptions" => {
@@ -1184,6 +1327,23 @@ impl Inspector {
                 SourceOp::Exceptions(found.ok_or("Unknown mode")?.0)
             }
             "debugger" => SourceOp::Debugger(req["on"] == true),
+            "section" => {
+                let mut all = view::SECTIONS.into_iter();
+                let name = named("name")?;
+                SourceOp::Section(all.find(|s| *s == name).ok_or("Unknown section")?)
+            }
+            "watch" | "unwatch" => {
+                let found = req["expression"].as_str().map(|text| {
+                    let mut all = self.sources.watches.list.iter();
+                    all.find(|w| w.text == text)
+                        .map(|w| w.id)
+                        .ok_or("No such watch")
+                });
+                match found.transpose()? {
+                    Some(id) if req["op"] == "unwatch" => SourceOp::Unwatch(id),
+                    id => SourceOp::Watch(id),
+                }
+            }
             op => return Err(format!("Unknown sources op {op}")),
         })
     }
@@ -1201,6 +1361,15 @@ impl Inspector {
                 "outdated": o.outdated, "shown": matches!(o.loaded, Some(Ok(()))),
             })),
             "marked": v.marked.map(|(line, _)| line),
+            "found": v.open.as_ref().and_then(|o| o.found),
+            "folded": v.folded,
+            "watches": v.watches.list.iter().map(|w| json!({
+                "expression": w.text,
+                "error": w.value.as_ref().and_then(|v| v.as_ref().err()),
+                "values": self.watch_rows(w).into_iter().map(|row| json!({
+                    "path": row.path, "name": row.name, "text": row.text, "object": row.object,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
             "breakpoints": v.breakpoints.iter().map(|b| {
                 let mut one = to_json(std::slice::from_ref(b))[0].take();
                 one["shown"] = b.shown().into();

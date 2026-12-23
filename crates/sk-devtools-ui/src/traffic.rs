@@ -48,6 +48,8 @@ pub struct Traffic {
     next: u64,
     dropped: u64,
     asked: bool,
+    /// More was announced while an answer was on its way.
+    missed: bool,
     frame: Option<u64>,
     shown: usize,
 }
@@ -63,6 +65,7 @@ impl Traffic {
     pub fn disconnected(&mut self) {
         self.close();
         self.asked = false;
+        self.missed = false;
         self.notice = None;
     }
 }
@@ -385,16 +388,25 @@ impl Inspector {
         if let Some(seq) = self.tools.detail
             && on_screen
             && live
-            && !self.traffic.asked
         {
-            self.traffic.asked = true;
+            if std::mem::replace(&mut self.traffic.asked, true) {
+                self.traffic.missed = true;
+                return;
+            }
             self.client
                 .request(json!({"cmd":"net_frames","seq":seq,"since":self.traffic.next}));
         }
     }
     /// Whether the answer changed anything on screen.
     pub fn frames_reply(&mut self, req: &Value, result: Result<Value, Failure>) -> bool {
+        let changed = self.take_frames(req, result);
         self.traffic.asked = false;
+        if std::mem::take(&mut self.traffic.missed) {
+            self.poll_frames()
+        }
+        changed
+    }
+    fn take_frames(&mut self, req: &Value, result: Result<Value, Failure>) -> bool {
         if req["seq"].as_u64() != self.tools.detail
             || req["since"].as_u64() != Some(self.traffic.next)
             || self.archived()

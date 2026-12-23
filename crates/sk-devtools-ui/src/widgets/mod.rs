@@ -377,9 +377,10 @@ impl Inspector {
             }))
     }
     /// The line whose condition or logpoint is being entered.
-    fn breakpoint_prompt(&self) -> Option<u64> {
+    pub fn breakpoint_prompt(&self) -> Option<u32> {
         let (_, req) = self.tools.prompt.as_ref()?;
-        (req["cmd"] == "breakpoint").then(|| req["line"].as_u64())?
+        let open = self.menu == Some(Menu::Value) && req["cmd"] == "breakpoint";
+        open.then(|| self.prompted_line(req))
     }
     pub fn input(&self, placeholder: &'static str, cx: &mut Context<Self>) -> Div {
         let view = cx.weak_entity();
@@ -514,6 +515,10 @@ impl Inspector {
             Menu::Windows => (viewport.width - px(width) - px(200.)).max(px(16.)),
             _ => px(self.anchor.0).min(viewport.width - px(width) - px(8.)),
         };
+        let at_line = self
+            .breakpoint_prompt()
+            .filter(|_| menu == Menu::Value)
+            .and_then(|line| self.at_line(line, viewport));
         let mut menu_box = column()
             .id("popover")
             .absolute()
@@ -537,6 +542,13 @@ impl Inspector {
                     Menu::Windows => 34.,
                     _ => self.anchor.1,
                 }))
+            })
+            .when_some(at_line, |b, (left, width, place)| {
+                let b = b.left(px(left)).w(px(width));
+                match place {
+                    Ok(top) => b.top(px(top)),
+                    Err(bottom) => b.top_auto().bottom(px(bottom)),
+                }
             })
             .on_mouse_down_out(cx.listener(|v, _, w, cx| v.act(Action::Escape, w, cx)));
         if menu == Menu::Confirm

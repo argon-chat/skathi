@@ -962,6 +962,85 @@ fn a_step_that_took_long_ends_no_later_pause_of_the_same_number() {
     });
 }
 
+/// Shows a file of a hundred lines in Sources.
+fn shows(ui: &mut Shell, file: &str) {
+    let text = vec!["code();"; 100].join("\n");
+    let source = json!({"script":4,"url":file,"module":file,"line":1,"lines":100,"text":text});
+    let asked = json!({"cmd":"debug","op":"source","for":file,"url":file});
+    answer(ui, asked, json!({"ok":true,"data":source}));
+}
+
+#[test]
+fn the_box_at_a_line_keeps_its_line_and_its_text_while_the_app_pauses() {
+    shell(|ui| {
+        debugged(ui);
+        pauses(ui, 1);
+        shows(ui, "src/a.ts");
+        ui.act(Action::Debug(sources::SourceOp::Edit(90, false)));
+        ui.update(|v, w, cx| v.type_text("n > 1", w, cx).unwrap());
+        let window = size(px(1100.), px(700.));
+        ui.update(|v, _, _| {
+            let view = v.scrolls.find("code").unwrap();
+            let line = view.bounds().top() + view.offset().y + px(89. * 18.);
+            assert!(line > view.bounds().top() && line + px(18.) < view.bounds().bottom());
+            let (.., place) = v.at_line(90, window).unwrap();
+            assert!(place.is_ok_and(|top| px(top) >= line + px(18.)));
+            let low = 90 + (f32::from(view.bounds().bottom() - line) / 18.) as u32 - 1;
+            let (.., place) = v.at_line(low, window).unwrap();
+            assert!(place.is_err(), "no room below");
+        });
+
+        ui.push(json!({"event":"debug","type":"resumed","context":"main","pause":1}));
+        ui.push(json!({
+            "event":"debug","type":"paused","context":"main","pause":2,"reason":"breakpoint","function":"g",
+            "place":{"script":5,"url":"sk://dev/1/src/b.ts","module":"src/b.ts","line":3,"column":1},
+        }));
+        ui.update(|v, w, cx| {
+            let state = v.state(w, cx);
+            assert_eq!(state["field"], "n > 1");
+            assert_eq!(state["sources"]["open"]["file"], "src/a.ts");
+            assert_eq!(v.breakpoint_prompt(), Some(90));
+        });
+        ui.act(Action::Escape);
+        assert_eq!(sources_of(ui)["open"]["file"], "src/b.ts");
+    });
+}
+
+#[test]
+fn a_watch_has_the_value_of_the_selected_call_in_this_pause_only() {
+    shell(|ui| {
+        debugged(ui);
+        ui.act(Action::Debug(sources::SourceOp::Watch(None)));
+        ui.update(|v, w, cx| v.type_text("n", w, cx).unwrap());
+        ui.cx.simulate_keystrokes("enter");
+        let watch = |ui: &mut Shell| sources_of(ui)["watches"][0].take();
+        assert_eq!(watch(ui)["values"][0]["text"], "");
+
+        pauses(ui, 1);
+        let frames = json!([{"frame":0,"function":"f","place":null},{"frame":1,"function":"g","place":null}]);
+        let stack = |selected: u32| json!({"ok":true,"data":{"pause":1,"selected":selected,"total":2,"frames":frames}});
+        let asked =
+            |frame: u32| json!({"cmd":"debug","op":"eval","pause":1,"frame":frame,"watch":1});
+        let came_to = |frame: u32, text: &str, threw: bool| json!({"ok":true,"data":{"pause":1,"frame":frame,"threw":threw,"result":{"type":"number","text":text}}});
+        answer(ui, json!({"cmd":"debug","op":"stack","pause":1}), stack(0));
+        answer(ui, asked(0), came_to(0, "7", false));
+        assert_eq!(watch(ui)["values"][0]["text"], "7");
+        answer(ui, json!({"cmd":"debug","op":"select","pause":1}), stack(1));
+        answer(ui, asked(0), came_to(0, "8", false));
+        assert_eq!(watch(ui)["values"][0]["text"], "7");
+        answer(ui, asked(1), came_to(1, "Can't find variable: n", true));
+        assert_eq!(watch(ui)["error"], "Can't find variable: n");
+        ui.update(|v, _, _| assert!(v.errors.iter().all(Option::is_none)));
+
+        ui.push(json!({"event":"debug","type":"resumed","context":"main","pause":1}));
+        assert_eq!(watch(ui)["values"][0]["text"], "");
+        ui.act(Action::Debug(sources::SourceOp::Watch(Some(1))));
+        ui.update(|v, w, cx| v.write_watch("", w, cx));
+        ui.cx.simulate_keystrokes("enter");
+        assert_eq!(sources_of(ui)["watches"], json!([]));
+    });
+}
+
 #[test]
 fn a_pause_neither_empties_a_panel_nor_loses_what_it_interrupted() {
     shell(|ui| {

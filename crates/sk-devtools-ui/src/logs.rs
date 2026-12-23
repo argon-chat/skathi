@@ -30,6 +30,9 @@ pub enum LogOp {
     Internal(u64),
     Rows(u64),
     Sort(u64, usize),
+    /// In Sources, if the file is one of the app's.
+    Show(Place),
+    /// In a person's own editor.
     Open(Place),
     Editor(String),
 }
@@ -339,6 +342,14 @@ impl Inspector {
         }
     }
 
+    /// Where a frame under a line is in the source, for tests and agents.
+    pub fn frame_place(&self, seq: u64, i: usize) -> Option<Place> {
+        let line = self.lines().into_iter().find(|line| line.seq == seq)?;
+        let own = own_stack(line).map(|(_, stack)| stack);
+        let text = own.or(line.stack.as_deref())?;
+        self.frames_of(text).into_iter().nth(i)?.original
+    }
+
     pub fn clear_logs(&mut self) {
         self.model.logs.clear();
         self.selection = Selection::default();
@@ -382,7 +393,9 @@ impl Inspector {
                 };
                 self.logs.drawn.get_mut().remove(&seq);
             }
-            LogOp::Open(place) => cx.open_url(&editor_url(&self.settings.editor, &place)),
+            LogOp::Show(place) | LogOp::Open(place) => {
+                cx.open_url(&editor_url(&self.settings.editor, &place))
+            }
             LogOp::Editor(template) => {
                 if template.contains("{file}") && template.contains("://") {
                     self.errors[5] = None;
@@ -450,7 +463,7 @@ impl Inspector {
         let copy = format!("{}:{}:{}", place.file, place.line, place.column);
         let open = place.clone();
         self.tip(
-            self.clickable(id.into(), Action::Log(LogOp::Open(place.clone())), cx)
+            self.clickable(id.into(), Action::Log(LogOp::Show(place.clone())), cx)
                 .role(Role::Link)
                 .aria_label(SharedString::from(format!("Open {label}")))
                 .rounded(px(2.))
@@ -462,6 +475,10 @@ impl Inspector {
                         cx.stop_propagation();
                         v.mouse = (f32::from(e.position.x), f32::from(e.position.y));
                         let items = vec![
+                            (
+                                "Open in Sources".into(),
+                                Action::Log(LogOp::Show(open.clone())),
+                            ),
                             (
                                 "Open in editor".into(),
                                 Action::Log(LogOp::Open(open.clone())),

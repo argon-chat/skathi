@@ -696,6 +696,7 @@ fn frame(js: &Scope, rid: u64, sent: bool, data: Value) {
     }
     let small = frame.size <= SMALL_BLOB;
     let n = with_ring(|ring| ring.frame(rid, frame));
+    MESSAGES.store(true, Ordering::Relaxed);
     let (Some(n), true) = (n, blob && small) else {
         return;
     };
@@ -706,6 +707,7 @@ fn frame(js: &Scope, rid: u64, sent: bool, data: Value) {
             {
                 let bytes = view[..view.len().min(FRAME_CAP)].to_vec();
                 with_ring(|ring| ring.fill_frame(rid, n, bytes, true));
+                MESSAGES.store(true, Ordering::Relaxed);
             }
             Ok(Value::undefined())
         });
