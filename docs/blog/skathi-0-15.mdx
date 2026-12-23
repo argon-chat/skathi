@@ -20,11 +20,11 @@ release:
 ---
 
 import Aside from "../src/components/blog/Aside.astro";
+import Demo from "../src/components/Demo.astro";
 import Feature from "../src/components/blog/Feature.astro";
 import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
 import Point from "../src/components/blog/Point.astro";
 import Points from "../src/components/blog/Points.astro";
-import Sample from "../src/components/Sample.astro";
 import Shot from "../src/components/Shot.astro";
 import heapShot from "../src/assets/devtools/heap-snapshots.png";
 import sourcesShot from "../src/assets/devtools/sources.png";
@@ -50,10 +50,10 @@ The other big one: you can now stop your app at a line. The inspector has a debu
     Read a response while it is still on its way.
   </Feature>
   <Feature icon="package" title="Smaller apps" href="#pack-lighter" tone="lilac">
-    `"trim": true` leaves out WebGPU, Web Audio and Lottie when you don't use them.
+    `"trim": true` leaves out WebGPU, Web Audio and Lottie when you don't use them. Experimental.
   </Feature>
   <Feature icon="alert" title="Crash reports" href="#when-it-does-crash" tone="pink">
-    A small text file, and a command that turns it into names and lines.
+    A small text file, and an experimental command that turns it into names and lines.
   </Feature>
   <Feature icon="gauge" title="Smoother WebGPU" href="#no-more-frozen-first-frames" tone="blue">
     Pipelines compile in the background instead of freezing the first frames.
@@ -62,11 +62,29 @@ The other big one: you can now stop your app at a line. The inspector has a debu
 
 ## Things that move
 
-Here's the CSS of a playlist sorted by likes. Like a song until it overtakes the one above it:
+Here's a chart that changes its mind:
 
-<Sample src="motion/Playlist" region="css" />
+<Demo
+  id="blog-0-15/motion"
+  caption="Rows glide to their new rank, digits roll, and a clicked row grows. All of it is CSS."
+  label="A music chart: picking another period slides the rows into a new order while their play counts roll to new values, and a clicked row grows with its cover"
+  width={1280}
+  height={844}
+/>
 
-The number rolls up. The row slides over its neighbour with a little bounce. That's three declarations, and there's no library behind them.
+And this is what a list like that needs:
+
+```css
+.song {
+  layout-transition: 400ms spring(0.2);
+}
+.likes {
+  font-variant-numeric: tabular-nums;
+  text-transition: numeric 300ms ease-out;
+}
+```
+
+The numbers roll and the rows slide over their neighbours with a little bounce. That's three declarations, and there's no library behind them.
 
 ### Lists that glide
 
@@ -110,7 +128,16 @@ Want a bounce? `spring(0.3)`. Got numbers from your designer? `spring(1 170 26)`
 }
 ```
 
-Each card fades in as it enters the view. These are the scroll-driven animations of the web: `scroll()`, `view()`, named timelines and ranges. `ScrollTimeline` and `ViewTimeline` do the same from script.
+Each card fades in as it enters the view.
+
+<Demo
+  id="blog-0-15/scroll"
+  caption="The cards and the bar at the top follow the scroll position, there and back."
+  width={1280}
+  height={844}
+/>
+
+These are the scroll-driven animations of the web: `scroll()`, `view()`, named timelines and ranges. `ScrollTimeline` and `ViewTimeline` do the same from script.
 
 The [motion guide](/guides/motion/) has the whole set, and says what happens when the user prefers less of it.
 
@@ -163,7 +190,24 @@ The rest of the inspector grew as well:
 
 ## Menus that know their button
 
-<Sample src="anchor-positioning/SortMenu" region="css" />
+```css
+.sort {
+  anchor-scope: --trigger;
+}
+.trigger {
+  anchor-name: --trigger;
+}
+.menu {
+  position: fixed;
+  position-anchor: --trigger;
+  position-area: bottom span-right;
+  position-try-fallbacks:
+    flip-block,
+    flip-inline,
+    flip-block flip-inline;
+  min-width: anchor-size(width);
+}
+```
 
 That's a menu under its button. It follows the button while the page scrolls, opens upwards when there's no room below, and is at least as wide as the button. No `getBoundingClientRect()`, no resize listener.
 
@@ -188,7 +232,14 @@ This is CSS anchor positioning, as in browsers: `position-area`, `anchor()`, `an
 }
 ```
 
-Three columns, three rows, nine colours. Give a point a position and the colours bend around it. Points and colours both animate, so a background can slowly drift.
+Three columns, three rows, nine colours. Give a point a position and the colours bend around it. Points and colours both animate, so a background can slowly drift:
+
+<Demo
+  id="blog-0-15/mesh"
+  caption="Two mesh gradients in @keyframes, and the light wanders between them."
+  width={1280}
+  height={844}
+/>
 
 [`mesh-gradient()`](/css/function-mesh-gradient/) works wherever a gradient does, masks and `background-clip: text` included.
 
@@ -242,6 +293,8 @@ trim: removed WebGPU (5.3 MB), Lottie (2.6 MB); the executable is 8.2 MB smaller
 trim: kept Web Audio: AudioContext in src/sound.ts:18
 ```
 
+Trimming is experimental. Try the published app before you ship it, and tell us if it cut something you use.
+
 Linux and macOS apps shrink without doing anything. The Linux x64 host went from 142.5 to 113.6 MB, and the one for Apple silicon from 117.2 to 93.1 MB.
 
 ## When it does crash
@@ -252,7 +305,7 @@ When native code in a published app crashes, the app now leaves a small text fil
 bunx sk symbolicate crash-1.txt --symbols dist/release/.sk/symbols
 ```
 
-Out come function names, files and lines. [Where to find the reports](/guides/crash-reports/) on each system.
+Out come function names, files and lines. `sk symbolicate` is experimental too, so its output may still change. [Where to find the reports](/guides/crash-reports/) on each system.
 
 ## Edit, save, see
 

@@ -26,6 +26,8 @@ With `SK_DATA_DIR` or `Builder::data_dir`, the folder is `crashes` under that di
 
 ## Read a report
 
+**`sk symbolicate` is experimental.** Its options and output may still change between releases. The reports themselves need no command to read: the panic message and the system are plain text.
+
 ```sh
 sk symbolicate crash-1.txt --symbols dist/release/.sk/symbols
 ```

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { appDevtools } from "skathi:app";
+import { appDevtools, appWindow } from "skathi:app";
 import { computed } from "vue";
 import { useRoute } from "vue-router";
 import FullWindow from "./components/FullWindow.vue";
@@ -19,7 +19,7 @@ const sections = computed(() => {
 </script>
 
 <template>
-  <div class="app">
+  <div class="app" :class="{ solid: appWindow.effectiveBackdrop === 'none' }">
     <Titlebar :page="current" />
     <div class="body">
       <nav class="sidebar">
@@ -48,6 +48,9 @@ const sections = computed(() => {
   background: #0b0b10a6;
   color: var(--text);
   font-family: var(--font);
+}
+.app.solid {
+  background: #0b0b10;
 }
 .body {
   flex: 1;

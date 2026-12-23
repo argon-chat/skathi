@@ -168,7 +168,7 @@
       "default": false
     },
     "trim": {
-      "description": "true: sk publish cuts WebGPU, Web Audio and Lottie out of the exe, each only when it finds no use of it in the app's code, and prints what left and why the rest stays. Windows x64, without publishDevtools; elsewhere every feature stays. Default false. --trim and --no-trim override it.",
+      "description": "Experimental. true: sk publish cuts WebGPU, Web Audio and Lottie out of the exe, each only when it finds no use of it in the app's code, and prints what left and why the rest stays. Windows x64, without publishDevtools; elsewhere every feature stays. Default false. --trim and --no-trim override it.",
       "type": "boolean",
       "default": false
     },

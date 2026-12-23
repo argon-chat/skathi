@@ -3,6 +3,7 @@ import { appWindow } from "skathi:app";
 import { onUnmounted, ref, watch } from "vue";
 import Card from "../components/Card.vue";
 import FieldTypographyCss from "../components/FieldTypographyCss.vue";
+import MeshCard from "../components/MeshCard.vue";
 import MotionCss from "../components/MotionCss.vue";
 import Page from "../components/Page.vue";
 
@@ -48,7 +49,7 @@ const cursors = [
 <template>
   <Page
     title="Styles"
-    lead="Ordinary CSS, mapped onto the GPU renderer. Install tailwindcss@3, add a tailwind.config.ts next to sk.config.json, and Tailwind classes work too."
+    lead="Ordinary CSS, mapped onto the GPU renderer. Install Tailwind and its classes work too."
   >
     <Card title="Gradients and shadows" api="background · box-shadow">
       <div class="row gap">
@@ -59,6 +60,8 @@ const cursors = [
         <div class="swatch ring">ring</div>
       </div>
     </Card>
+
+    <MeshCard />
 
     <Card title="Inline SVG" api="var() · stop-color · rect">
       <svg

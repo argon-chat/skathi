@@ -287,6 +287,8 @@ The executable carries WebGPU, Web Audio and Lottie whether the app uses them or
 | `webaudio` | `AudioContext` and its nodes, `MediaStream`, `navigator.mediaDevices`                     | 4.7 MB     |
 | `lottie`   | `<lottie>` and `<sk-sticker>`                                                             | 2.7 MB     |
 
+**Trimming is experimental.** What it finds and cuts may still change between releases, so try the published app before you ship it.
+
 `<audio>` and `<video>` stay; they do not go through Web Audio.
 
 `sk publish` reads the finished bundle, its workers, and the scripts, pages and JSON among the assets. One of a feature's names anywhere in them, in code or in a string, keeps the feature, and the build prints where it is:

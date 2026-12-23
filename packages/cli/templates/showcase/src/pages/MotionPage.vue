@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { nextTick, ref, shallowRef } from "vue";
 import Card from "../components/Card.vue";
+import ChartCard from "../components/ChartCard.vue";
 import Page from "../components/Page.vue";
+import ScrollCard from "../components/ScrollCard.vue";
+import SpringCard from "../components/SpringCard.vue";
 
 const expanded = ref(false);
 
@@ -75,8 +78,12 @@ const show = (i: number | null) =>
 <template>
   <Page
     title="Motion"
-    lead="CSS transitions and keyframes run in the renderer; the Web Animations API drives them from script."
+    lead="Springs, gliding lists and scroll effects in CSS alone, and the Web Animations API from script."
   >
+    <ChartCard />
+    <SpringCard />
+    <ScrollCard />
+
     <Card title="Transition" api="transition">
       <div class="track" @click="expanded = !expanded">
         <div class="thumb" :class="{ expanded }">{{ expanded ? "wide" : "narrow" }} · click</div>

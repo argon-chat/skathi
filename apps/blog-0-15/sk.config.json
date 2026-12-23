@@ -1,0 +1,18 @@
+{
+  "$comment": "Clips for the 0.15 blog post, recorded by scripts/record/plans/blog-0-15.ts (`__clips.show(id)`).",
+
+  "name": "blog-0-15",
+  "id": "land.skathi.samples.blog-0-15",
+  "productName": "Blog 0.15",
+  "version": "0.1.0",
+
+  "window": {
+    "title": "Blog 0.15",
+    "width": 900,
+    "height": 560,
+    "titleBarStyle": "hidden",
+    "titleBarHeight": 0,
+    "titleBarFallback": false,
+    "backdrop": "acrylic"
+  }
+}
