@@ -123,7 +123,7 @@ Render it with `<Tokens tokens={marked.lexer(source)} />`.
 
 Svelte runs `transition:`, `in:` and `out:` through `element.animate()`, which Skathi implements, so the built-in transitions such as `fade`, `fly`, `slide` and `scale`, your own transition functions and the `svelte/easing` functions work, and an outro keeps the element until it ends. `Tween` and `Spring` from `svelte/motion` work.
 
-`animate:` works too: with `flip` from `svelte/animate`, the items that stay in a keyed `{#each}` glide to their new place. `flip` measures each item with `getBoundingClientRect()` before and after the update, and the read after the update lays out the window at once: one extra layout per reorder.
+`animate:` works too: with `flip` from `svelte/animate`, the items that stay in a keyed `{#each}` glide to their new place. `flip` measures each item with `getBoundingClientRect()` before and after the update, and the read after the update lays out the window at once: one extra layout per reorder. [`layout-transition`](/css/layout-transition/) on the items moves them with no measuring. Use one or the other, not both.
 
 ## Bindings
 

@@ -4,6 +4,7 @@ label: Surface input
 description: Hear the keys, pointer and wheel of an sk-surface element in Rust, ahead of the page and with the system's timestamps, for a game, a remote desktop or an editor viewport.
 section: Embedding
 order: 6.2
+since: "0.15"
 ---
 
 A game, a remote desktop or an editor's viewport that draws into [`<sk-surface>`](/elements/sk-surface/) also needs what the user does there. `SurfaceHandle::on_input` hands the element's input to Rust directly, without a trip through JavaScript:

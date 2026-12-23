@@ -29,6 +29,7 @@ export type Release =
   | "0.12.0"
   | "0.13.0"
   | "0.14.0"
+  | "0.15.0"
   | "Unreleased";
 /** The release a platform's support arrived in, for the platforms where it differs from the entry's `since`. */
 export type PlatformSince = Partial<Record<Platform, Release>>;
@@ -905,6 +906,7 @@ const layout = section("Layout", [
     related: ["border-collapse", "border-spacing"],
   }),
   nativeProp("anchor-name", "Names an element as an anchor that other positioned elements can be placed against.", {
+    since: "0.15.0",
     notes: [
       "When several elements have the name, a box takes its nearest ancestor with it, or else the last one in the document.",
     ],
@@ -913,11 +915,13 @@ const layout = section("Layout", [
     aliases: ["anchor positioning"],
   }),
   nativeProp("anchor-scope", "Keeps anchor names from being seen outside an element, or found outside it.", {
+    since: "0.15.0",
     notes: ["Set it on the root of a component that is on the page more than once."],
     related: ["anchor-name", "position-anchor"],
     aliases: ["anchor positioning"],
   }),
   nativeProp("position-anchor", "Sets the default anchor element of a positioned element.", {
+    since: "0.15.0",
     values: [
       v("normal", OK, "The implicit anchor when `position-area` is set, or none."),
       v("auto", OK, "The implicit anchor: for `::before` and `::after`, the element they belong to."),
@@ -930,6 +934,7 @@ const layout = section("Layout", [
     aliases: ["anchor positioning"],
   }),
   nativeProp("position-area", "Places a positioned element in a cell or a span of cells around its default anchor.", {
+    since: "0.15.0",
     notes: [
       "The cells are the containing block of the box: `max-height: 100%` is the height of the area, and the insets, `auto` margins and self-alignment work inside it.",
       "The box sits at the edge nearest the anchor, and centers on it across the other axis. `align-self` and `justify-self` change that.",
@@ -940,6 +945,7 @@ const layout = section("Layout", [
     aliases: ["anchor positioning", "inset-area"],
   }),
   nativeProp("position-try-fallbacks", "Lists other positions for a positioned element that does not fit in its own.", {
+    since: "0.15.0",
     values: [
       v("flip-block, flip-inline, flip-start", OK, "Mirrors the box over its anchor, or over the diagonal."),
       v("flip-x, flip-y", OK, "The same as `flip-inline` and `flip-block`."),
@@ -955,15 +961,18 @@ const layout = section("Layout", [
     aliases: ["anchor positioning", "flip-block", "flip-inline", "flip-start"],
   }),
   nativeProp("position-try-order", "Sorts the positions a positioned element tries by the room they have.", {
+    since: "0.15.0",
     notes: ["The element's own position is sorted with the others."],
     related: ["position-try-fallbacks", "position-try"],
     aliases: ["anchor positioning"],
   }),
   nativeSh("position-try", "Sets `position-try-order` and `position-try-fallbacks` in one declaration.", {
+    since: "0.15.0",
     related: ["position-try-order", "position-try-fallbacks", "at-position-try"],
     aliases: ["anchor positioning"],
   }),
   nativeProp("position-visibility", "Hides a positioned element whose anchor cannot be seen, or that does not fit.", {
+    since: "0.15.0",
     values: [
       v("anchors-visible", OK, "The default: hidden while its default anchor is scrolled or clipped out of view."),
       v("anchors-valid", OK, "Hidden while it has no default anchor."),
@@ -979,6 +988,7 @@ const layout = section("Layout", [
     OK,
     "Returns a position on an anchor element's edges, for the inset properties of a positioned element.",
     {
+      since: "0.15.0",
       values: [
         v("top, right, bottom, left", OK),
         v("inside, outside", OK, "The anchor's edge on the property's own side, or across from it."),
@@ -1331,7 +1341,7 @@ const typography = section("Typography and text", [
   ),
   nativeProp("text-transform", "Changes the case of text: uppercase, lowercase or capitalized."),
   nativeProp("text-transition", "Rolls the digits of a number to their new value when the text changes.", {
-    since: "Unreleased",
+    since: "0.15.0",
     skathiOnly: true,
     values: [
       v("none", OK, "The initial value: a new text is shown at once."),
@@ -1679,7 +1689,7 @@ const color = section("Color", [
     notes: [
       "Parsed, computed and inherited; `getComputedStyle(el).dynamicRangeLimit` reads it, with a mix written as `dynamic-range-limit-mix()`.",
       "An `<sk-surface>` producer reads it from `SurfaceInfo::dynamic_range_limit`, and `SurfaceInfo::content_headroom()` turns it into the brightest value a frame should reach on the surface's display, such as a video player's target peak.",
-      "On Windows and macOS, a window on an HDR display shows an `<sk-surface>`'s half-float frames above SDR white, each element's clamped to the headroom its `dynamic-range-limit` allows (new in 0.4.0).",
+      "On Windows and macOS, a window on an HDR display shows an `<sk-surface>`'s half-float frames above SDR white, each element's clamped to the headroom its `dynamic-range-limit` allows.",
       "It also bounds the element's own colors above SDR white, those that compute to `color(srgb …)` or `color(srgb-linear …)`: text, backgrounds, gradients, borders, outlines, shadows, form controls and `currentColor` icons. `standard` paints them at SDR white and `no-limit` lets them reach as far as the display can. An element painted apart from its ancestors (fullscreen, a popup, a pop-out window, a context menu) takes the limit its ancestors in the document give it.",
       "A color is clipped per channel, so `color(srgb-linear 4 2 1)` under `constrained` paints as `color(srgb-linear 2 2 1)`, the way an 8-bit window clips at white.",
       "A page color does not switch the window to HDR: it shows above SDR white only while the window draws HDR, because [`appWindow.hdrOutput`](/window-api/hdr-output/) asked for it or for a half-float `<sk-surface>`, and is plain SDR white otherwise.",
@@ -1752,6 +1762,7 @@ const backgrounds = section("Backgrounds and borders", [
     }),
   ),
   fn("mesh-gradient()", OK, "Creates an image from a grid of colored points, joined smoothly in both directions.", {
+    since: "0.15.0",
     skathiOnly: true,
     notes: [
       "Write the number of columns and rows, then a color and an optional position for each point, row by row. A point without a position lies on the even grid.",
@@ -1968,8 +1979,8 @@ const effects = section("Effects", [
     values: [
       v("blur()", PART, "On a box with no children and a solid background."),
       v("drop-shadow()", PART, "On a box with an opaque solid background, and on inline `<svg>`."),
-      v("brightness()", OK, undefined, "Unreleased"),
-      v("grayscale()", OK, undefined, "Unreleased"),
+      v("brightness()", OK, undefined, "0.15.0"),
+      v("grayscale()", OK, undefined, "0.15.0"),
       v("url(#id)", OK, "To an SVG `feColorMatrix`: one filter, in the same document."),
       ...["contrast()", "invert()", "sepia()", "saturate()", "hue-rotate()", "opacity()"].map((f) =>
         v(f, PART, SVG_FILTER),
@@ -1996,8 +2007,8 @@ const effects = section("Effects", [
     values: [
       v("none", OK),
       v("blur()", OK),
-      v("brightness()", OK, undefined, "Unreleased"),
-      v("grayscale()", OK, undefined, "Unreleased"),
+      v("brightness()", OK, undefined, "0.15.0"),
+      v("grayscale()", OK, undefined, "0.15.0"),
       v("saturate()", OK, undefined, "0.13.0"),
     ],
     limitations: [
@@ -2281,7 +2292,7 @@ const transitions = section("Transitions and animations", [
     },
   ),
   nativeProp("layout-transition", "Moves an element to the box a new layout gives it, instead of putting it there.", {
-    since: "Unreleased",
+    since: "0.15.0",
     skathiOnly: true,
     values: [
       v("none", OK, "The initial value: the element is drawn where layout puts it."),
@@ -2336,7 +2347,7 @@ const transitions = section("Transitions and animations", [
     related: ["animation", "transition-delay"],
   }),
   nativeProp("animation-timeline", "Drives an animation from a scroll or view timeline instead of time.", {
-    since: "Unreleased",
+    since: "0.15.0",
     values: [
       v("auto, none", OK),
       v("scroll()", OK, "A scroll container's position: `root`, `nearest` or `self`, and an axis."),
@@ -2353,7 +2364,7 @@ const transitions = section("Transitions and animations", [
     related: ["animation-range", "scroll-timeline", "view-timeline", "timeline-scope", "at-keyframes"],
   }),
   nativeSh("animation-range", "Sets where on its timeline a scroll-driven animation starts and ends.", {
-    since: "Unreleased",
+    since: "0.15.0",
     values: [
       v("normal", OK),
       v("lengths and percentages", OK, "Measured from the start of the timeline."),
@@ -2364,19 +2375,19 @@ const transitions = section("Transitions and animations", [
     related: ["animation-timeline", "at-keyframes"],
   }),
   nativeSh("scroll-timeline", "Names a scroll container's position as a timeline for animations.", {
-    since: "Unreleased",
+    since: "0.15.0",
     notes: ["Takes a `--name` and an axis: `block` (the default), `inline`, `x` or `y`."],
     aliases: ["scroll-timeline-name", "scroll-timeline-axis"],
     related: ["animation-timeline", "view-timeline", "timeline-scope"],
   }),
   nativeSh("view-timeline", "Names an element's way through its scroll container as a timeline for animations.", {
-    since: "Unreleased",
+    since: "0.15.0",
     notes: ["Takes a `--name`, an axis and one or two insets, which `view-timeline-inset` sets on their own."],
     aliases: ["view-timeline-name", "view-timeline-axis", "view-timeline-inset"],
     related: ["animation-timeline", "scroll-timeline", "timeline-scope"],
   }),
   nativeProp("timeline-scope", "Sets which timeline names of its descendants an element looks up for its subtree.", {
-    since: "Unreleased",
+    since: "0.15.0",
     values: [v("none, all, --name", OK)],
     related: ["scroll-timeline", "view-timeline", "animation-timeline"],
   }),
@@ -2391,14 +2402,14 @@ const transitions = section("Transitions and animations", [
       v("keywords (ease, linear, ease-in, …)", OK),
       v("cubic-bezier()", OK),
       v("steps()", OK),
-      v("spring()", OK, "A damped spring that keeps its speed when it is interrupted; see `spring()`.", "Unreleased"),
+      v("spring()", OK, "A damped spring that keeps its speed when it is interrupted; see `spring()`.", "0.15.0"),
       v("linear(…)", NO),
     ],
     aliases: ["cubic-bezier()", "steps()", "linear()", "ease", "ease-in-out", "timing function"],
     related: ["function-spring", "transition-timing-function", "animation-timing-function"],
   }),
   fn("spring()", OK, "Moves a value like a damped spring, which keeps its speed when the target changes.", {
-    since: "Unreleased",
+    since: "0.15.0",
     skathiOnly: true,
     notes: [
       "`spring()` arrives without passing the target. `spring(0.3)` takes a bounce, from 0 to below 1. `spring(1 170 26)` takes a mass, a stiffness and a damping, and the duration follows from them.",
@@ -3248,6 +3259,7 @@ const atRules = section("At-rules", [
     related: ["haptic", "haptic-intensity", "haptic-sharpness"],
   }),
   at("@position-try", OK, "Describes another position for an anchored element, for `position-try-fallbacks`.", {
+    since: "0.15.0",
     notes: [
       "Sets insets, margins, sizes, `align-self`, `justify-self`, `position-anchor` and `position-area`. Other properties and `!important` are dropped, with an advisory.",
       "`var()` reads the variables of the element that uses the rule.",
@@ -3698,6 +3710,7 @@ const valuesAndUnits = section("Values and units", [
     related: ["function-calc", "interpolate-size", "width", "height", "flex-basis"],
   }),
   fn("anchor-size()", OK, "Returns a size of an anchor element, for sizing a positioned element.", {
+    since: "0.15.0",
     notes: [
       "Works in `width`, `height`, their `min-*` and `max-*`, the insets and the margins of an `absolute` or `fixed` box.",
       "`anchor-size(--name width)` names the anchor and the size. Without a name it reads the one in `position-anchor`; without a size, the one of the property's own axis.",

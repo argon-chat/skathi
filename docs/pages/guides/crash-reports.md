@@ -5,6 +5,7 @@ description: The report a Skathi app writes when native code panics or crashes, 
 section: Guides
 group: Testing and shipping
 order: 8.4
+since: "0.15"
 ---
 
 When native code in an app panics or crashes, the host writes a small text report: what happened, and the native stack as offsets into the executable. `sk symbolicate` turns the offsets back into functions, files and lines. Published executables carry no symbols, so the report is what tells you where a user's app failed.
@@ -34,7 +35,7 @@ It prints the report with names in place of offsets:
 ```
 Skathi crash report 1
 App: Hello 1.2.0
-Host: Skathi 0.14.2 windows x86_64 no-devtools
+Host: Skathi 0.15.0 windows x86_64 no-devtools
 OS: Windows 10.0.26100 (x86_64)
 Build: 4f0c…
 Time: 2026-12-22 14:03:11 UTC

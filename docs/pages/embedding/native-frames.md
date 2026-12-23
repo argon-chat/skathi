@@ -231,7 +231,7 @@ Everything else in the window looks as it did. The page is still blended in sRGB
 
 An HDR window preserves negative channels from half-float surfaces. These encode colors outside BT.709 and follow the sign-preserving extended sRGB curve. Tint, grayscale, and translucent elements over the surface operate on the signed, encoded values.
 
-SVG color matrices clamp their output to 0…1. Backdrop blur and `--shading: frost()` clamp the filtered backdrop to the SDR range. `glow()` and `noise()` composite their own colors over the surface. CSS `brightness()`, `contrast()`, `saturate()`, and `invert()` are unsupported. The supported forms of CSS `blur()` and `drop-shadow()` draw box effects without sampling surface pixels.
+SVG color matrices clamp their output to 0…1. Backdrop blur and `--shading: frost()` clamp the filtered backdrop to the SDR range. `glow()` and `noise()` composite their own colors over the surface. CSS `brightness()` and `grayscale()` keep light above SDR white, up to the element's `dynamic-range-limit`. The supported forms of CSS `blur()` and `drop-shadow()` draw box effects without sampling surface pixels.
 
 A switch recreates the swap chain or reconfigures the layer, once each way; on macOS a new headroom tag only retags the layer. On macOS 14 and later the frame that switches was handed a drawable of the old format; it is drawn in that format, so neither side of a switch shows a black or garbled frame. In HDR a window keeps a half-float copy of the page, and its swap chain is half float too, so it takes about three times the memory of an 8-bit one. At 3840×2160 with 96 full-window translucent layers, a Direct3D 12 frame took 23.4 ms in HDR against 23.2 ms standard on an RTX 5070.
 

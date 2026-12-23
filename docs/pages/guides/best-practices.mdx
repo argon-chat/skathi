@@ -189,7 +189,7 @@ panel.animate([{ transform: "translateX(0)" }, { transform: "translateX(240px)" 
 - Motion that follows input, such as a drag, is fine as one `transform` write per event on the element being dragged.
 - Prefer `transform` and `opacity`. Only some properties interpolate (the list is under [Transitions and animations](/css/#transitions-and-animations) in the CSS reference); any other property snaps to its end value.
 - **Avoid** `getComputedStyle()` in a per-frame loop. Each property read applies pending style changes first, then asks the native tree. It also answers a fixed set of properties (`display`, `position`, `transform`, `opacity`, sizes, margins, paddings, border widths, `color`, `font-size`, the `transition-*` and `animation-*` properties and the like, plus every custom property); others read `""` with an advisory. Read once, or keep the value in your own state.
-- **Avoid** move animations (`<TransitionGroup>` with a `-move` class, Svelte's `animate:flip`) on a list that changes every frame or holds thousands of items. Each update measures every item before and after it, and the second pass forces a layout.
+- **Avoid** move animations (`<TransitionGroup>` with a `-move` class, Svelte's `animate:flip`) on a list that changes every frame or holds thousands of items. Each update measures every item before and after it, and the second pass forces a layout. [`layout-transition`](/css/layout-transition/) moves the items without either.
 - `v-show` inside `<Transition>` switches `display` without the enter and leave phases. Use `v-if` for an animated show and hide.
 
 ## Pack a gallery into columns
@@ -279,7 +279,7 @@ If a query calls JavaScript functions or the app needs to process many rows in J
 
 ## Leave out features the app does not use
 
-The executable carries WebGPU, Web Audio and Lottie whether the app uses them or not. With `"trim": true` in [sk.config.json](/sk-config/#trim), `sk publish` for Windows x64 cuts out the ones it finds no use of:
+The executable carries WebGPU, Web Audio and Lottie whether the app uses them or not. With `"trim": true` in [sk.config.json](/sk-config/#trim), `sk publish` for Windows x64 cuts out the ones it finds no use of. `sk publish --trim` does it for one build:
 
 | Name       | What leaves                                                                               | Smaller by |
 | ---------- | ----------------------------------------------------------------------------------------- | ---------- |

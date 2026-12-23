@@ -4,6 +4,7 @@ label: Debugger
 description: Stop a running app at a line, step through it, look at its variables and change them, from a terminal, a script or a coding agent with sk ctl debug.
 section: Devtools
 order: 10
+since: "0.15"
 ---
 
 `sk ctl debug` stops the app's JavaScript at a line and shows what is there: the call stack, the variables, the exception. It works on a window started with `sk dev`, and on a packaged app that has the devtools. The debugger runs on Windows and macOS. In the inspector it is the [Sources](/devtools/sources/) panel.

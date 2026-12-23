@@ -1,0 +1,88 @@
+---
+title: Springs, moving lists and scroll effects
+label: Motion
+description: Animate a reordered list, a changing number, a panel that can be interrupted and a page that reacts to scrolling, with CSS alone.
+section: Guides
+group: Rendering and effects
+order: 6.1
+since: "0.15"
+---
+
+import Sample from "../../src/components/Sample.astro";
+
+Most motion in an app answers one question: where did this come from? A row moves up, a total changes, a panel slides in. Each of these takes one CSS declaration.
+
+| What changes                      | Use                                                                       |
+| --------------------------------- | ------------------------------------------------------------------------- |
+| A property, such as an open panel | [`transition`](/css/transition/) with [`spring()`](/css/function-spring/) |
+| An element's place or size        | [`layout-transition`](/css/layout-transition/)                            |
+| A number in the text              | [`text-transition`](/css/text-transition/)                                |
+| The scroll position               | [`animation-timeline`](/css/animation-timeline/)                          |
+| One view replaced by another      | [View transitions](/css/feature-view-transitions/)                        |
+
+## A list that keeps its rank
+
+Like a song until it overtakes the one above it:
+
+<Sample src="motion/Playlist" focus="css" />
+
+- `layout-transition` draws each row on its way from the old place to the new one. The layout is final at once, so a move costs no layout work per frame.
+- The key keeps an element with its song. Without it the text would change places, and no row would move.
+- `text-transition: numeric` rolls the digits that changed: up when the number grows, down when it falls. `tabular-nums` keeps the others still.
+
+Put `layout-transition` on a block, a flex item or a grid item. A new size works too: the box grows without stretching its text.
+
+An element that appears has no place to come from. Give it a `@keyframes` animation, or use `<Transition>` in Vue and `transition:` in Svelte.
+
+## A panel that can change its mind
+
+```css
+.panel {
+  transform: translateX(-280px);
+  transition: transform 400ms spring();
+}
+.panel.open {
+  transform: translateX(0px);
+}
+```
+
+Close the panel while it is still opening. With `ease-out` it would start again from a standstill. A spring keeps its speed: the panel slows down, turns around and comes back.
+
+- **`spring()`** arrives without passing the target. Start here.
+- **`spring(0.3)`** bounces. The number goes from 0 to just below 1.
+- **`spring(1 170 26)`** takes a mass, a stiffness and a damping, for values from a design tool. It sets its own duration.
+
+`spring()` works wherever `ease-out` does, including `layout-transition`, `text-transition` and `element.animate()`.
+
+## A page that reacts to scrolling
+
+Cards that fade in as they enter the view:
+
+```css
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+.card {
+  animation: appear linear both;
+  animation-timeline: view();
+  animation-range: entry;
+}
+```
+
+[`view()`](/css/animation-timeline/) follows the card's own way through its scroll container, and `scroll()` follows the container. Write `animation-timeline` after the `animation` shorthand, which resets it.
+
+Each frame shows the values for the scroll position it draws, so nothing trails behind, and no scroll listener runs. From a script, pass a [`ScrollTimeline`](/web-platform/scroll-timeline/) or a [`ViewTimeline`](/web-platform/view-timeline/) to `element.animate()`.
+
+## When the user wants less motion
+
+With reduced motion on in the system settings, CSS transitions and animations do not run, and neither do `layout-transition`, `text-transition` and scroll-driven animations. Elements take their final state at once, so make sure that state is the readable one.
+
+`element.animate()` still runs. Check `matchMedia("(prefers-reduced-motion: reduce)")` before you start one. To see the difference, set the preference in the [inspector](/devtools/overview/#emulate-a-device-or-a-preference).
+
+## See also
+
+- [Animate natively](/guides/best-practices/#animate-natively): what costs work per frame and what does not.
+- [Transitions and animations](/css/#transitions-and-animations) in the CSS reference: every property that animates.
