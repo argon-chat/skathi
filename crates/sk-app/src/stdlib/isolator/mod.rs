@@ -397,13 +397,13 @@ pub(crate) fn stop_clock() -> impl Drop {
     impl Drop for Clock {
         fn drop(&mut self) {
             if let Some(vm) = &self.0 {
-                vm.running(true);
+                vm.clock(true);
             }
         }
     }
     let vm = VM.with(|vm| vm.borrow().clone());
     if let Some(vm) = &vm {
-        vm.running(false);
+        vm.clock(false);
     }
     Clock(vm)
 }

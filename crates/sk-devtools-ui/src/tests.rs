@@ -985,6 +985,13 @@ fn a_pause_of_one_context_takes_no_answers_about_another_and_hides_none() {
             (&now["context"], &now["paused"]),
             (&json!("main"), &Value::Null)
         );
+
+        // Left while a step is on its way, it is no longer paused.
+        ui.push(paused("main"));
+        ui.act(Action::Debug(sources::SourceOp::Step("over")));
+        ui.push(resumed("main"));
+        ui.act(Action::Debug(sources::SourceOp::Context("worker:1".into())));
+        assert_eq!(sources_of(ui)["contexts"][0]["paused"], false);
     });
 }
 
@@ -1019,7 +1026,7 @@ fn a_step_that_took_long_ends_no_later_pause_of_the_same_number() {
 fn shows(ui: &mut Shell, file: &str) {
     let text = vec!["code();"; 100].join("\n");
     let source = json!({"script":4,"url":file,"module":file,"line":1,"lines":100,"text":text});
-    let asked = json!({"cmd":"debug","op":"source","for":file,"url":file});
+    let asked = json!({"cmd":"debug","context":"main","op":"source","for":file,"url":file});
     answer(ui, asked, json!({"ok":true,"data":source}));
 }
 
@@ -1056,6 +1063,32 @@ fn the_box_at_a_line_keeps_its_line_and_its_text_while_the_app_pauses() {
         });
         ui.act(Action::Escape);
         assert_eq!(sources_of(ui)["open"]["file"], "src/b.ts");
+    });
+}
+
+#[test]
+fn the_source_of_a_context_that_was_left_does_not_replace_the_one_on_screen() {
+    shell(|ui| {
+        debugged(ui);
+        let names = json!([{"context":"main"},{"context":"worker:1"}]);
+        ui.push(json!({"event":"debug","type":"contexts","contexts":names}));
+        pauses(ui, 1);
+        shows(ui, "src/a.ts");
+        let source = |context: &str, lines: u32| {
+            let text = vec!["code();"; lines as usize].join("\n");
+            let asked = json!({"cmd":"debug","context":context,"op":"source","for":"src/a.ts","url":"src/a.ts"});
+            let source = json!({"script":4,"url":"src/a.ts","module":"src/a.ts","line":1,"lines":lines,"text":text});
+            (asked, json!({"ok":true,"data":source}))
+        };
+        ui.act(Action::Debug(sources::SourceOp::Context("worker:1".into())));
+        let open = json!({"op":"open","file":"src/a.ts"});
+        let open = ui.update(|v, _, _| v.source_action(&open).unwrap());
+        ui.act(Action::Debug(open));
+        for (context, lines) in [("worker:1", 7), ("main", 9)] {
+            let (asked, result) = source(context, lines);
+            answer(ui, asked, result);
+        }
+        assert_eq!(sources_of(ui)["open"]["lines"], 7);
     });
 }
 

@@ -90,6 +90,8 @@ struct Elsewhere {
 
 struct Open {
     file: File,
+    /// Whose version of it this is: a worker may still run an older one.
+    context: String,
     /// Its path on this disk.
     path: Option<String>,
     /// The text is on screen, or why it is not.
@@ -135,6 +137,8 @@ pub struct SourcesView {
     /// How many pauses there were. The app numbers its own from 1 again when the debugger is turned on.
     pauses: u64,
     stepping: bool,
+    /// The pause on screen is over, and the step that ended it is likely to lead to the next.
+    ended: bool,
     stack: Option<proto::Stack>,
     scopes: Option<proto::Scopes>,
     properties: HashMap<String, proto::Properties>,
@@ -426,6 +430,7 @@ impl Inspector {
         v.interrupted.clear();
         v.contexts.clear();
         v.elsewhere.clear();
+        v.watches.asked.clear();
         v.requested = false;
         v.refused = false;
         for b in &mut v.breakpoints {
@@ -734,7 +739,7 @@ impl Inspector {
             }
             SourceOp::Go => {
                 if self.sources.paused.is_some() {
-                    self.stop_watches();
+                    self.stop_watches(&self.sources.context);
                     self.debug_pause("resume", json!({}));
                 } else if !self.sources.requested {
                     self.need_debugger(cx);
@@ -745,7 +750,7 @@ impl Inspector {
             SourceOp::Step(kind) => {
                 if self.sources.paused.is_some() && !self.sources.stepping {
                     self.sources.stepping = true;
-                    self.stop_watches();
+                    self.stop_watches(&self.sources.context);
                     self.debug_pause("step", json!({"kind": kind}))
                 }
             }
@@ -836,6 +841,7 @@ impl Inspector {
         v.contexts = contexts;
         let live = |name: &str| v.contexts.iter().any(|c| c.context == name);
         v.elsewhere.retain(|name, _| live(name));
+        v.watches.asked.retain(|name, _| live(name));
         if !live(&v.context) {
             self.pause_over();
             self.show_context(MAIN.into(), cx)
@@ -849,6 +855,10 @@ impl Inspector {
         paused: Option<proto::Paused>,
         cx: &mut Context<Self>,
     ) {
+        let number = |paused: Option<&proto::Paused>| paused.map(|p| p.pause);
+        if number(self.paused_at(context)) != number(paused.as_ref()) {
+            self.sources.watches.asked.remove(context);
+        }
         if context == self.sources.context {
             return match paused {
                 Some(paused) => self.pause_began(paused, cx),
@@ -873,13 +883,17 @@ impl Inspector {
             return;
         }
         let now = v.elsewhere.remove(&context).unwrap_or_default();
+        let ended = v.ended;
         let before = Elsewhere {
             requested: std::mem::replace(&mut v.requested, now.requested),
-            paused: v.paused.take(),
+            paused: v.paused.take().filter(|_| !ended),
         };
         let left = std::mem::replace(&mut v.context, context);
-        v.elsewhere.insert(left, before);
+        v.elsewhere.insert(left.clone(), before);
         self.forget_pause();
+        if ended {
+            self.went_on(&left)
+        }
         if let Some(paused) = now.paused {
             self.pause_began(paused, cx)
         }
@@ -906,9 +920,9 @@ impl Inspector {
         v.paused = Some(paused);
         v.pauses += 1;
         v.stepping = false;
+        v.ended = false;
         v.requested = false;
         v.unfolded.clear();
-        v.watches.asked.clear();
         self.debug_pause("stack", json!({}));
         self.show_frame(cx)
     }
@@ -920,6 +934,7 @@ impl Inspector {
             self.pause_over();
             return self.show_next_pause(cx);
         }
+        self.sources.ended = true;
         let pauses = self.sources.pauses;
         cx.spawn(async move |v, cx| {
             cx.background_executor().timer(STEP_GRACE).await;
@@ -958,6 +973,7 @@ impl Inspector {
         let v = &mut self.sources;
         v.pauses += 1;
         v.stepping = false;
+        v.ended = false;
         v.stack = None;
         v.scopes = None;
         v.properties.clear();
@@ -999,13 +1015,13 @@ impl Inspector {
         cx: &mut Context<Self>,
     ) {
         let op = req["op"].as_str().unwrap_or_default();
-        let of_pause = ["eval", "stack", "select", "scopes", "properties"].contains(&op);
+        if op == "eval" {
+            return self.watch_reply(req, result);
+        }
+        let of_pause = ["stack", "select", "scopes", "properties"].contains(&op);
         // Every context counts its pauses from 1.
         if of_pause && req["context"] != *self.sources.context {
             return;
-        }
-        if op == "eval" {
-            return self.watch_reply(req, result);
         }
         let data = match result {
             Ok(data) => data,
@@ -1170,11 +1186,12 @@ impl Inspector {
         self.load_open(cx)
     }
     fn open_file(&mut self, file: File, line: Option<u32>, cx: &mut Context<Self>) {
-        let same = self.sources.open.as_mut().filter(|o| o.file == file);
-        if let Some(open) = same {
+        let v = &mut self.sources;
+        if let Some(open) = v.open.as_mut().filter(|o| o.file == file) {
             open.reveal = line.or(open.reveal);
             open.found = None;
-            if matches!(open.loaded, Some(Ok(()))) {
+            let current = file.script.is_some() || open.context == v.context;
+            if current && matches!(open.loaded, Some(Ok(()))) {
                 self.mark_lines();
                 return;
             }
@@ -1190,6 +1207,7 @@ impl Inspector {
                 reveal: line,
                 found: None,
                 modified: None,
+                context: String::new(),
                 file,
             });
             self.sources.hover = None;
@@ -1261,25 +1279,27 @@ impl Inspector {
         open.is_some_and(|open| {
             let script = open.file.script.as_ref();
             req["for"] == *open.file.url
+                && req["context"] == *open.context
                 && req["script"].as_u64() == script.map(|(_, script)| u64::from(*script))
         })
     }
     /// From the app while the debugger is on, since that is the version it runs; else from the disk.
     fn load_open(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = &self.sources.open else {
+        let v = &mut self.sources;
+        let Some(open) = &mut v.open else {
             return;
         };
+        let script = open.file.script.as_ref();
+        open.context = script.map_or(&v.context, |(context, _)| context).clone();
+        let mut request = json!({"for": open.file.url, "context": open.context});
+        match script {
+            Some((_, script)) => request["script"] = (*script).into(),
+            None => request["url"] = (*open.file.url).into(),
+        }
         if !self.sources.on || !self.debugs() || self.offline.is_some() {
             return self.read_disk(cx);
         }
-        let url = &*open.file.url;
-        match &open.file.script {
-            Some((context, script)) => self.debug(
-                "source",
-                json!({"for": url, "script": script, "context": context}),
-            ),
-            None => self.debug_here("source", json!({"for": url, "url": url})),
-        }
+        self.debug("source", request)
     }
     fn read_disk(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.sources.open else {

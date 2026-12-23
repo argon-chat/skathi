@@ -14,7 +14,7 @@ pub(crate) use agents::{ended, isolate_ended, isolate_started, realm_opened, sta
 use super::connection::{self, Destination};
 use super::lines::{self, Code};
 use super::maps::{self, internal, module_of, Map};
-use super::{err, eval, wire, Command, Job, Reply};
+use super::{err, eval, wire, Caller, Command, Job, Reply};
 use crate::js::{Context, Error as JsError, Value as JsValue};
 use agents::{here, in_context, Agent, MAIN_AGENT};
 use gpui_platform::pause::{self, PauseEnd, PauseWaker};
@@ -38,8 +38,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(5);
 const LONGEST_SEARCH: Duration = Duration::from_millis(300);
 /// Pauses come back this long after a close request whose answer nobody reported.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
-/// How often a busy app is told that its last session is over.
+/// How long a context has to see that the last session is over before it is interrupted, at first
+/// and at most: one that waits in native code does not hear of it.
 const ABANDONED_TICK: Duration = Duration::from_millis(20);
+const LONGEST_TICK: Duration = Duration::from_secs(1);
 /// How long `stop` tries: an evaluation may be in native code.
 const LONGEST_STOP: Duration = Duration::from_secs(1);
 const LONGEST_CODE: usize = 160;
@@ -59,6 +61,10 @@ impl Owner {
             Some(name) => Self::Named(name.to_owned()),
             None => Self::Connection(connection.clone()),
         }
+    }
+    /// Whether it was a connection that is closed.
+    fn gone(&self) -> bool {
+        matches!(self, Self::Connection(c) if c.strong_count() == 0)
     }
     fn name(&self) -> String {
         match self {
@@ -89,8 +95,7 @@ struct Session {
 
 impl Session {
     fn ended(&self, now: Instant) -> bool {
-        let gone = matches!(&self.owner, Owner::Connection(c) if c.strong_count() == 0);
-        gone || self.lease.is_some_and(|(_, until)| until <= now)
+        self.owner.gone() || self.lease.is_some_and(|(_, until)| until <= now)
     }
 }
 
@@ -182,6 +187,8 @@ impl Known {
 /// never the other way round.
 struct Shared {
     sessions: Vec<Session>,
+    /// Who ended a session by which command. What they sent before may still be in another queue.
+    detached: Vec<(Owner, u64)>,
     breakpoints: Vec<Entry>,
     last_breakpoint: u32,
     /// The window's is the first.
@@ -254,11 +261,17 @@ pub(super) fn paused() -> Option<u64> {
 
 /// Has the other contexts do what the sessions want by now.
 fn settle_others() {
-    let mut agents = shared().agents();
-    agents.retain(|agent| agent.name != here().name);
-    for agent in agents {
-        agent.stale.store(true, Ordering::SeqCst);
-        agent.kick();
+    let here = here();
+    let shared = shared();
+    for Known { agent, .. } in &shared.contexts {
+        if agent.name != here.name {
+            agent.outdate();
+        }
+    }
+    let over = shared.sessions.is_empty();
+    drop(shared);
+    if over {
+        watch_deadlines();
     }
 }
 
@@ -269,10 +282,8 @@ pub(super) fn wake() {
 }
 
 pub(super) fn connection_ended() {
-    let ended =
-        |session: &Session| matches!(&session.owner, Owner::Connection(c) if c.strong_count() == 0);
     let shared = shared();
-    if shared.sessions.iter().any(ended) {
+    if shared.sessions.iter().any(|session| session.owner.gone()) {
         shared.nudge();
         drop(shared);
         watch_deadlines();
@@ -285,6 +296,7 @@ impl Shared {
     fn new() -> Self {
         Self {
             sessions: Vec::new(),
+            detached: Vec::new(),
             breakpoints: Vec::new(),
             last_breakpoint: 0,
             contexts: vec![Known::new(MAIN_AGENT.clone(), String::new())],
@@ -377,6 +389,18 @@ impl Shared {
         &mut self.sessions[at]
     }
 
+    /// The session of a command that is being carried out: another thread may have ended it.
+    fn live(&mut self, owner: &Owner) -> Result<&mut Session, String> {
+        let session = self.sessions.iter_mut().find(|s| s.owner == *owner);
+        session.ok_or_else(|| ENDED.into())
+    }
+
+    /// Whether the session was ended by a command that came after this one.
+    fn outlived(&self, owner: &Owner, caller: &Caller) -> bool {
+        let mut detached = self.detached.iter();
+        owner.gone() || detached.any(|(who, order)| who == owner && *order > caller.order)
+    }
+
     fn renew(&mut self, owner: &Owner) {
         for session in self.sessions.iter_mut().filter(|s| s.owner == *owner) {
             if let Some((time, until)) = &mut session.lease {
@@ -397,11 +421,23 @@ impl Shared {
         ended.into_iter().map(|session| session.owner).collect()
     }
 
-    /// Whether the app may be stuck in script that only a session wanted.
-    fn abandoned(&self, now: Instant) -> bool {
-        self.contexts.iter().any(|at| at.attached)
-            && !self.sessions.is_empty()
-            && self.sessions.iter().all(|s| s.ended(now))
+    /// The contexts that may be stuck in script that only a session wanted: there is none any more,
+    /// and they have not seen that yet.
+    fn abandoned(&self, now: Instant) -> Vec<&Agent> {
+        if self.sessions.iter().any(|s| !s.ended(now)) {
+            return Vec::new();
+        }
+        let attached = self.contexts.iter().filter(|at| at.attached);
+        let mut agents: Vec<&Agent> = attached.map(|at| &*at.agent).collect();
+        if !self.sessions.is_empty() {
+            for agent in &agents {
+                if !agent.behind.load(Ordering::SeqCst) {
+                    agent.outdate();
+                }
+            }
+        }
+        agents.retain(|agent| agent.behind.load(Ordering::SeqCst));
+        agents
     }
 
     fn needs_engine(&self, session: &Session) -> bool {
@@ -456,10 +492,12 @@ fn watch_deadlines() {
     CHANGED.notify_all();
 }
 
-/// Answers the waits that are over and reports the sessions nobody renewed.
+/// Answers the waits that are over, reports the sessions nobody renewed and interrupts the contexts
+/// that are stuck in what a session wanted.
 fn deadlines() {
     let mut reported: Option<Instant> = None;
-    let mut abandoned = false;
+    // By context: when to interrupt it, and how long to wait after that.
+    let mut abandoned: HashMap<String, (Instant, Duration)> = HashMap::new();
     let mut shared = shared();
     loop {
         let now = Instant::now();
@@ -476,14 +514,21 @@ fn deadlines() {
             reported = over;
             shared.nudge();
         }
-        // An app that is not busy ends the sessions within the first tick.
-        if std::mem::replace(&mut abandoned, shared.abandoned(now)) && abandoned {
-            shared.interrupt();
+        let behind = shared.abandoned(now);
+        abandoned.retain(|name, _| behind.iter().any(|agent| agent.name == *name));
+        for agent in behind {
+            let first = (now + ABANDONED_TICK, ABANDONED_TICK);
+            let (at, tick) = abandoned.entry(agent.name.clone()).or_insert(first);
+            if *at <= now {
+                interrupt(agent);
+                *tick = LONGEST_TICK.min(*tick * 2);
+                *at = now + *tick;
+            }
         }
         let next = leases()
             .filter(|until| *until > now)
             .chain(shared.waiters.iter().map(|waiter| waiter.until))
-            .chain(abandoned.then(|| now + ABANDONED_TICK))
+            .chain(abandoned.values().map(|(at, _)| *at))
             .min();
         shared = match next {
             Some(at) => {
@@ -495,18 +540,14 @@ fn deadlines() {
     }
 }
 
-impl Shared {
-    /// Gets every thread out of an evaluation or a condition, and then to its next look at the
-    /// sessions: a condition in a loop would start over at once.
-    fn interrupt(&self) {
-        for Known { agent, .. } in &self.contexts {
-            if let Some(remote) = agent.remote().as_ref() {
-                if agent.pause().is_none() {
-                    remote.pause();
-                }
-                remote.stop_evaluation();
-            }
+/// Gets a thread out of an evaluation or a condition, and then to its next look at the sessions: a
+/// condition in a loop would start over at once.
+fn interrupt(agent: &Agent) {
+    if let Some(remote) = agent.remote().as_ref() {
+        if agent.pause().is_none() {
+            remote.pause();
         }
+        remote.stop_evaluation();
     }
 }
 
@@ -514,6 +555,7 @@ impl Shared {
 /// context do what the others want.
 pub(super) fn sweep() {
     let agent = here();
+    agent.behind.store(false, Ordering::SeqCst);
     if let Quiet::Close(since) = QUIET.get()
         && since.elapsed() > CLOSE_GRACE
         && paused().is_none()
@@ -532,7 +574,7 @@ pub(super) fn sweep() {
         shared.remove_breakpoints(|entry| ended.contains(&entry.owner));
         (ended, shared.known(&agent).is_some_and(|at| at.requested))
     };
-    // What [`Shared::interrupt`] asked for.
+    // What [`interrupt`] asked for.
     if !ended.is_empty()
         && !requested
         && let Some(debugger) = debugger()
@@ -710,14 +752,13 @@ pub(super) fn revoke() {
     for waiter in waiters {
         waiter.reply.send(err(super::REVOKED));
     }
-    here().stale.store(true, Ordering::SeqCst);
+    here().outdate();
     if let Some(debugger) = debugger() {
         debugger.set_pause_on_exceptions(Exceptions::None);
         debugger.set_pause_on_debugger_statements(false);
         debugger.cancel_pause();
         bind_all(&debugger);
     }
-    here().kick();
     settle_others();
 }
 
@@ -939,7 +980,7 @@ impl engine::Handler for Host {
         if QUITTING.load(Ordering::SeqCst) {
             return Resume::Continue;
         }
-        // One of [`Shared::interrupt`], not of a person.
+        // One of [`interrupt`], not of a person.
         if pause.reason() == Reason::Requested
             && !shared().known(&agent).is_some_and(|at| at.requested)
         {
@@ -1113,17 +1154,12 @@ fn answer() -> Option<PauseEnd> {
 
 fn answer_job(agent: &Agent, job: Job) -> Option<PauseEnd> {
     let pause = agent.pause()?;
-    let Job {
-        connection,
-        req,
-        reply,
-        ..
-    } = job;
+    let Job { caller, req, reply } = job;
     let mut end = None;
     let text = match req {
         Err(message) => err(message),
         Ok(req) => match req.command {
-            Command::Debug(args) => match command(args, &connection, &reply) {
+            Command::Debug(args) => match command(args, &caller, &reply) {
                 Ok((Some(data), ends)) => {
                     end = ends;
                     super::ok(data)
@@ -1325,20 +1361,30 @@ fn evaluating<R>(f: impl FnOnce() -> R) -> R {
     result
 }
 
+const ENDED: &str = "the session has ended";
+
 /// Without a reply, that comes by itself.
 type Done = (Option<proto::Reply>, Option<PauseEnd>);
 
 /// On the thread of the context, in a pause or outside of one.
-pub(super) fn command(
-    args: Debug,
-    connection: &Weak<()>,
-    reply: &Destination,
-) -> Result<Done, String> {
+pub(super) fn command(args: Debug, caller: &Caller, reply: &Destination) -> Result<Done, String> {
     let agent = here();
-    let owner = Owner::of(&args, connection);
+    let context = args.context.as_deref().filter(|name| !name.is_empty());
+    let context = context.unwrap_or(MAIN);
+    if context != agent.name {
+        return Err(agents::gone(context));
+    }
+    let owner = Owner::of(&args, &caller.connection);
     let op = args.op.as_deref().unwrap_or("status");
     if op != "detach" && op != "disable" {
         let mut shared = shared();
+        // Under the lock [`revoke`] takes once the generation is over.
+        if !super::live(caller.generation) {
+            return Err(super::REVOKED.into());
+        }
+        if shared.outlived(&owner, caller) {
+            return Err(ENDED.into());
+        }
         let session = shared.session(&owner);
         if let Some(ms) = args.lease_ms {
             let time = Duration::from_millis(ms.clamp(1000.0, 1e9) as u64);
@@ -1361,12 +1407,12 @@ pub(super) fn command(
         "status" | "wait" => state(),
         "enable" => {
             attach()?;
-            let mut shared = shared();
-            let session = shared.session(&owner);
-            session.enabled = true;
-            session.statements = args.statements != Some(false);
-            drop(shared);
+            let on = shared().live(&owner).map(|session| {
+                session.enabled = true;
+                session.statements = args.statements != Some(false);
+            });
             settle();
+            on?;
             settle_others();
             state()
         }
@@ -1375,6 +1421,9 @@ pub(super) fn command(
                 let mut shared = shared();
                 shared.end_sessions(|session| session.owner == owner);
                 shared.remove_breakpoints(|entry| entry.owner == owner);
+                let detached = &mut shared.detached;
+                detached.retain(|(who, _)| *who != owner && !who.gone());
+                shared.detached.push((owner, caller.order));
             }
             settle();
             settle_others();
@@ -1411,23 +1460,28 @@ pub(super) fn command(
             if mode != Exceptions::None {
                 attach()?;
             }
-            shared().session(&owner).exceptions = mode;
+            let set = shared().live(&owner).map(|at| at.exceptions = mode);
             settle();
+            set?;
             settle_others();
             state()
         }
         "pause" => {
             if agent.pause().is_none() {
                 let debugger = attach()?;
-                {
+                let on = {
                     let mut shared = shared();
                     // Steps after the pause need the engine too.
-                    shared.session(&owner).enabled = true;
-                    if let Some(known) = shared.known(&agent) {
+                    let on = shared.live(&owner).map(|session| session.enabled = true);
+                    if on.is_ok()
+                        && let Some(known) = shared.known(&agent)
+                    {
                         known.requested = true;
                     }
-                }
+                    on
+                };
                 settle();
+                on?;
                 settle_others();
                 debugger.pause();
             }
@@ -1912,6 +1966,11 @@ fn set_breakpoint(
     let nowhere = target.script.is_some().then(|| target.nowhere());
     let number = {
         let mut shared = shared();
+        if let Err(ended) = shared.live(&owner) {
+            drop(shared);
+            settle();
+            return Err(ended);
+        }
         shared.last_breakpoint += 1;
         let number = shared.last_breakpoint;
         shared.breakpoints.push(Entry {
@@ -2054,10 +2113,15 @@ pub(crate) fn files_changed() {
 }
 
 fn run_to(pause: &engine::Pause, mut args: Debug, owner: Owner) -> Result<(), String> {
+    let mut file = None;
     if args.url.is_none() && args.script.is_none() {
-        args.script = selected_script(pause).map(|script| f64::from(script.id.0));
+        let script = selected_script(pause);
+        file = script.as_ref().and_then(|script| selected_file(script));
+        args.script = script.map(|script| f64::from(script.id.0));
     }
-    let target = target(&args, "step to")?;
+    let mut target = target(&args, "step to")?;
+    // One script of a worker is many files.
+    target.name = file;
     let debugger = pause.debugger();
     let scripts = debugger.scripts().into_iter();
     let ids: Vec<_> = scripts
@@ -2641,6 +2705,27 @@ mod tests {
             assert!(matches!(heard, Heard::Answer(_)), "{op}");
             assert!(shared().sessions.is_empty(), "{op}");
         }
+    }
+
+    #[test]
+    fn a_command_for_a_context_that_ended_reaches_no_other() {
+        let connection = std::sync::Arc::new(());
+        let args = serde_json::json!({ "op": "enable", "context": "worker:77", "session": "late" });
+        let args: Debug = serde_json::from_value(args).unwrap();
+        let caller = Caller {
+            generation: 0,
+            connection: std::sync::Arc::downgrade(&connection),
+            order: 1,
+        };
+        assert!(command(args, &caller, &Destination::unread()).is_err());
+        let req = serde_json::json!({ "cmd": "debug", "op": "resume", "context": "worker:77" });
+        let job = Job {
+            caller,
+            req: Ok(serde_json::from_value(req).unwrap()),
+            reply: Destination::unread(),
+        };
+        assert!(route(job).is_none());
+        assert!(shared().sessions.is_empty());
     }
 
     #[test]

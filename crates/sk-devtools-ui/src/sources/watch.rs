@@ -14,15 +14,21 @@ pub struct Watch {
     pub value: Option<Result<proto::Value, String>>,
 }
 
+/// What a context has not answered: the watches with the calls they are for.
+#[derive(Default)]
+pub struct Asked {
+    round: u64,
+    left: HashSet<(u64, u64)>,
+}
+
 #[derive(Default)]
 pub struct Watches {
     pub list: Vec<Watch>,
     last_id: u64,
     /// The field is open: for a watch, or with `Some(None)` for a new one.
     pub editing: Option<Option<u64>>,
-    /// Those the app has not answered.
-    pub asked: HashSet<u64>,
-    round: u64,
+    /// By context: one that is no longer on screen may still be busy.
+    pub asked: HashMap<String, Asked>,
 }
 impl Watches {
     pub fn load(&mut self, saved: &Value) {
@@ -50,7 +56,6 @@ impl Watches {
     }
     /// The values belong to a pause.
     pub fn pause_over(&mut self) {
-        self.asked.clear();
         for watch in &mut self.list {
             watch.value = None
         }
@@ -113,9 +118,12 @@ impl Inspector {
         if asked.is_empty() {
             return;
         }
-        watches.asked.extend(asked.iter().map(|(id, _)| id));
-        watches.round += 1;
-        let round = watches.round;
+        let context = self.sources.context.clone();
+        let waits = watches.asked.entry(context.clone()).or_default();
+        let ids = asked.iter().map(|(id, _)| (*id, u64::from(frame)));
+        waits.left.extend(ids);
+        waits.round += 1;
+        let round = waits.round;
         for (id, text) in asked {
             self.debug_pause(
                 "eval",
@@ -125,7 +133,8 @@ impl Inspector {
         cx.spawn(async move |v, cx| loop {
             cx.background_executor().timer(LONGEST).await;
             let more = v.update(cx, |v, _| {
-                v.sources.watches.round == round && v.stop_watches()
+                let asked = v.sources.watches.asked.get(&context);
+                asked.is_some_and(|asked| asked.round == round) && v.stop_watches(&context)
             });
             if !matches!(more, Ok(true)) {
                 break;
@@ -133,23 +142,30 @@ impl Inspector {
         })
         .detach();
     }
-    /// Ends the watch the app is still busy with. Whether there was one.
-    pub fn stop_watches(&self) -> bool {
-        let busy = !self.sources.watches.asked.is_empty();
+    /// Ends the watch a context is still busy with. Whether there was one.
+    pub fn stop_watches(&self, context: &str) -> bool {
+        let asked = self.sources.watches.asked.get(context);
+        let busy = asked.is_some_and(|asked| !asked.left.is_empty());
         if busy {
-            self.debug("stop", json!({}))
+            self.debug("stop", json!({"context": context}))
         }
         busy
     }
     pub fn watch_reply(&mut self, req: &Value, result: Result<Value, Failure>) {
-        let here = req["pause"].as_u64() == self.paused().map(|p| p.pause)
+        let context = req["context"].as_str().unwrap_or(MAIN);
+        let here = context == self.sources.context
+            && req["pause"].as_u64() == self.paused().map(|p| p.pause)
             && req["frame"].as_u64() == self.selected_frame().map(|f| f.frame.into());
         let id = req["watch"].as_u64().unwrap_or_default();
         let watches = &mut self.sources.watches;
+        if let Some(asked) = watches.asked.get_mut(context) {
+            asked
+                .left
+                .remove(&(id, req["frame"].as_u64().unwrap_or_default()));
+        }
         if !here {
             return;
         }
-        watches.asked.remove(&id);
         let Some(watch) = watches.list.iter_mut().find(|w| w.id == id) else {
             return;
         };

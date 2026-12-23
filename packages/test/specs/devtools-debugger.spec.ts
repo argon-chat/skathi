@@ -306,6 +306,9 @@ if (LINUX) {
     "script that hangs in the debugger ends with the last session",
     async () => {
       const endless = "(() => { for (;;) {} })()";
+      // An idle context sees the end of a session long before the stuck one does.
+      await app.eval(`globalThis.idle = new Worker(URL.createObjectURL(new Blob(["0"]))); 0`);
+      await until("the worker", async () => (await app.send("debug", { op: "status" })).contexts.length === 2);
       const evaluates = client();
       await evaluates.debug("break", { url: LOGIC, line: await lineOf("add(order.count, 1)") });
       await click(evaluates, ".handle");
@@ -322,6 +325,7 @@ if (LINUX) {
       void click(waits, ".repeat");
       await until("the loop", async () => (await trail()).length === 6);
       expect(await detached()).toMatchObject({ breakpoints: [] });
+      await app.eval("idle.terminate(); 0");
     },
     T,
   );

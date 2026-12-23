@@ -30,6 +30,9 @@ struct State {
     flushing: bool,
     storage_error: Option<String>,
     deadline: Option<Instant>,
+    /// What is left until the deadline of a task whose clock is stopped.
+    #[cfg(sk_debugger)]
+    left: Option<Duration>,
 }
 
 pub(super) struct Vm {
@@ -358,6 +361,19 @@ impl Backend for Vm {
 
     fn running(&self, active: bool) {
         Vm::running(self, active);
+    }
+    #[cfg(sk_debugger)]
+    fn clock(&self, on: bool) {
+        let now = Instant::now();
+        let mut s = self.state.lock().unwrap();
+        if on {
+            if let Some(left) = s.left.take() {
+                s.deadline = now.checked_add(left);
+            }
+        } else if let Some(at) = s.deadline.take() {
+            s.left = Some(at.saturating_duration_since(now));
+        }
+        self.changed.notify_one();
     }
     unsafe fn decode(
         &self,

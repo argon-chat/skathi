@@ -43,6 +43,11 @@ describe.skipIf(LINUX)("workers and isolates in the debugger", async () => {
     expect(now).toMatchObject({ label: "areas" });
     return now.context;
   };
+  const pausedIn = async (c: Client, context: string): Promise<any> => {
+    const state = await c.debug("wait", { context, timeoutMs: 5000 });
+    if (!state.paused) throw new Error(`${context} did not pause`);
+    return state;
+  };
   /** An isolate and the name of its context. */
   const isolate = async (options: object, target = app): Promise<string> => {
     await target.eval(`globalThis.isolate = undefined; globalThis.result = undefined;
@@ -135,8 +140,9 @@ describe.skipIf(LINUX)("workers and isolates in the debugger", async () => {
       await app.eval("worker.postMessage({ width: 4 }); 0");
       expect(await ctl("debug", "wait")).toMatchObject({ context: name, paused: { function: "area" } });
       expect((await ctl("eval", "size.width", "--source", name)).value).toBe(4);
-      const next = await ctl("debug", "step", "--context", name);
-      expect(next).toMatchObject({ context: name, paused: { reason: "step" } });
+      const end = line("area.ts", "return result");
+      const next = await ctl("debug", "step", "to", String(end), "--context", name);
+      expect(next).toMatchObject({ context: name, paused: { function: "area", place: { line: end } } });
       await ctl("debug", "detach");
       sessions.pop();
       await hears("area 40, task 1");
@@ -159,7 +165,7 @@ describe.skipIf(LINUX)("workers and isolates in the debugger", async () => {
 
       await c.debug("exceptions", { mode: "all" });
       await app.eval("worker.postMessage({ fail: true }); 0");
-      const thrown = await c.debug("wait", { context, timeoutMs: 5000 });
+      const thrown = await pausedIn(c, context);
       expect(thrown.paused).toMatchObject({ reason: "exception", exception: { text: "no such task" } });
       await c.debug("exceptions", { context, mode: "none" });
       await c.debug("resume", { context });
@@ -167,7 +173,7 @@ describe.skipIf(LINUX)("workers and isolates in the debugger", async () => {
       await app.eval("worker.postMessage({ spin: true }); 0");
       await Bun.sleep(100);
       await c.debug("pause", { context });
-      const asked = await c.debug("wait", { context, timeoutMs: 5000 });
+      const asked = await pausedIn(c, context);
       expect(asked.paused).toMatchObject({ reason: "pause" });
       await c.debug("eval", { context, expression: "task.spin = false" });
       await c.debug("resume", { context });
@@ -186,7 +192,7 @@ describe.skipIf(LINUX)("workers and isolates in the debugger", async () => {
       for (const busy of [false, true]) {
         const name = await worker(c);
         await app.eval("worker.postMessage({ width: 4 }); 0");
-        await c.debug("wait", { context: name, timeoutMs: 5000 });
+        await pausedIn(c, name);
         const lost = busy && c.ask("debug", { op: "eval", context: name, expression: "for (;;);" });
         if (busy) await Bun.sleep(100);
         await app.eval("worker.terminate(); 0");
@@ -196,8 +202,10 @@ describe.skipIf(LINUX)("workers and isolates in the debugger", async () => {
         expect(gone).toMatchObject({ ok: false, unavailable: true });
         expect(await app.eval("1 + 1")).toBe(2);
       }
-      const last = c.events.findLast((each) => each.type === "contexts");
-      expect(last.contexts.map((each: any) => each.context)).toEqual(["main"]);
+      // The first worker began and ended, and so did the second.
+      const told = () => c.events.filter((each) => each.type === "contexts").map(({ contexts }) => contexts.length);
+      await until("the last event", async () => told().length === 4);
+      expect(told()).toEqual([2, 1, 2, 1]);
     },
     T,
   );
@@ -211,13 +219,46 @@ describe.skipIf(LINUX)("workers and isolates in the debugger", async () => {
       const c = client();
       await c.debug("break", { url: "src/area.ts", line: line("area.ts", "const size") });
       await app.eval("worker.postMessage({ width: 7 }); 0");
-      await c.debug("wait", { context: name, timeoutMs: 5000 });
+      await pausedIn(c, name);
       c.close();
       await hears("area 70, task 1");
       await until("the detach", async () => {
         const each = async (context: string) => (await watching.debug("status", { context })).attached;
         return !(await each(name)) && !(await each("main"));
       });
+    },
+    T,
+  );
+
+  test(
+    "a worker stuck in the debugger goes on when the last session ends, and takes nothing up after that",
+    async () => {
+      const endless = "(() => { for (;;) {} })()";
+      const at = line("area.ts", "const size");
+      const evaluates = client();
+      let name = await worker(evaluates);
+      await evaluates.debug("break", { url: "src/area.ts", line: at });
+      await app.eval("worker.postMessage({ width: 4 }); 0");
+      await pausedIn(evaluates, name);
+      void evaluates.debug("eval", { context: name, expression: endless });
+      await Bun.sleep(200);
+      evaluates.close();
+      await hears("area 40, task 1");
+      await app.eval("worker.terminate(); 0");
+
+      // The window ends the session of a worker that is stuck in a condition, with a command in its queue.
+      const c = client();
+      name = await worker(c);
+      await c.debug("break", { url: "src/area.ts", line: at, condition: endless });
+      await app.eval("worker.postMessage({ width: 5 }); 0");
+      await Bun.sleep(200);
+      const late = c.ask("debug", { op: "break", context: name, url: "src/area.ts", line: at });
+      await c.debug("detach");
+      expect((await late).ok).toBe(false);
+      await hears("area 50, task 1");
+      await app.eval("worker.postMessage({ width: 6 }); 0");
+      await hears("area 60, task 2");
+      expect(await c.debug("status", { context: name })).toMatchObject({ attached: false, breakpoints: [] });
     },
     T,
   );
@@ -240,7 +281,7 @@ describe.skipIf(LINUX)("workers and isolates in the debugger", async () => {
       expect(await until("the result", () => app.eval("result"))).toBe("42");
 
       await evaluate("debugger; 1");
-      await c.debug("wait", { context: name, timeoutMs: 5000 });
+      await pausedIn(c, name);
       await app.eval("isolate.terminate(); 0");
       expect(await until("the end", () => app.eval("ended"))).toBe("terminated");
 
@@ -288,8 +329,8 @@ describe.skipIf(LINUX)("workers and isolates in the debugger", async () => {
         await c.debug("break", { url: "src/area.ts", line: line("area.ts", "const size") });
         await own.eval("worker.postMessage({ width: 4 }); 0");
         await evaluate("debugger; 1", own);
-        await c.debug("wait", { context: name, timeoutMs: 5000 });
-        await c.debug("wait", { context: guest, timeoutMs: 5000 });
+        await pausedIn(c, name);
+        await pausedIn(c, guest);
         await own.eval("setTimeout(() => window.close(), 10); 0");
         await until("the end of the app", async () => own.child.exitCode !== null);
         expect(own.child.exitCode).toBe(0);

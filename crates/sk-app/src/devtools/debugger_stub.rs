@@ -25,7 +25,7 @@ pub(super) fn hear(_: &Debug, _: u64, _: &Weak<()>, _: &Destination) -> Heard {
 
 pub(super) fn command(
     _: Debug,
-    _: &Weak<()>,
+    _: &super::Caller,
     _: &Destination,
 ) -> Result<(Option<proto::Reply>, ()), String> {
     Err(UNAVAILABLE.into())

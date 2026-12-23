@@ -2,6 +2,7 @@
 //! those of isolates with a VM of their own.
 
 use super::*;
+use crate::devtools::sources::Evaluation;
 use redjs::context::{self, ContextId};
 use redjs::webapi::messaging;
 use std::collections::VecDeque;
@@ -21,6 +22,8 @@ pub(super) struct Agent {
     pub evaluation: AtomicU64,
     /// Its engine may do something else than the sessions want: [`sweep`] looks.
     pub stale: AtomicBool,
+    /// The sessions changed and it has not looked since.
+    pub behind: AtomicBool,
     /// None once the context is gone.
     inbox: Mutex<Option<VecDeque<Job>>>,
     kicked: AtomicBool,
@@ -39,6 +42,7 @@ impl Agent {
             paused: AtomicU64::new(0),
             evaluation: AtomicU64::new(0),
             stale: AtomicBool::new(false),
+            behind: AtomicBool::new(false),
             inbox: Mutex::new(Some(VecDeque::new())),
             kicked: AtomicBool::new(false),
         })
@@ -60,6 +64,13 @@ impl Agent {
         self.inbox.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The sessions changed.
+    pub fn outdate(&self) {
+        self.stale.store(true, Ordering::SeqCst);
+        self.behind.store(true, Ordering::SeqCst);
+        self.kick();
+    }
+
     /// Makes its thread look at its inbox and at the sessions, paused or not.
     pub fn kick(&self) {
         let Some(owner) = self.owner else {
@@ -78,7 +89,7 @@ impl Agent {
     pub fn post(&self, job: Job) {
         match &mut *self.inbox() {
             Some(inbox) => inbox.push_back(job),
-            None => return job.reply.send(gone(&self.name)),
+            None => return job.reply.send(err(gone(&self.name))),
         }
         self.kick();
     }
@@ -89,7 +100,7 @@ impl Agent {
         }
         loop {
             let job = self.inbox().as_mut()?.pop_front()?;
-            if crate::devtools::live(job.generation) {
+            if crate::devtools::live(job.caller.generation) {
                 return Some(job);
             }
             job.reply.send(err(crate::devtools::REVOKED));
@@ -115,8 +126,8 @@ impl Agent {
     }
 }
 
-fn gone(name: &str) -> String {
-    err(format!("`{name}` has ended"))
+pub(super) fn gone(name: &str) -> String {
+    format!("`{name}` has ended")
 }
 
 pub(super) static MAIN_AGENT: LazyLock<Arc<Agent>> =
@@ -139,38 +150,36 @@ pub(super) fn in_context<R>(f: impl FnOnce(&Context) -> R) -> R {
 
 /// Does what waits for a context that is not paused, as a task of its own.
 fn serve() {
-    let agent = here();
-    agent.kicked.store(false, Ordering::SeqCst);
-    sweep();
-    while let Some(job) = agent.take_job() {
-        let Job {
-            connection,
-            req,
-            reply,
-            ..
-        } = job;
-        let text = match req.map(|req| req.command) {
-            Err(message) => err(message),
-            Ok(Command::Debug(args)) => match command(args, &connection, &reply) {
-                Ok((Some(data), _)) => crate::devtools::ok(data),
-                Ok((None, _)) => continue,
-                Err(message) => err(message),
-            },
-            Ok(Command::Eval(args)) => running(&reply, "eval", || evaluate(args)),
-            Ok(_) => refusal(0),
-        };
-        reply.send(text);
-    }
-}
-
-fn evaluate(args: Eval) -> String {
-    let Some(code) = args.js else {
-        return err("eval needs `js`");
+    let Some((agent, g)) = HERE.with_borrow(Clone::clone) else {
+        return;
     };
-    let result = in_context(|context| eval::evaluate(context, &code, None));
-    let value = result
-        .and_then(|text| serde_json::from_str::<wire::Eval>(&text).map_err(|e| e.to_string()));
-    value.map_or_else(err, crate::devtools::ok)
+    agent.kicked.store(false, Ordering::SeqCst);
+    // The work of the debugger does not count as the task of an isolate, whose time is limited.
+    let untimed = crate::stdlib::isolator::stop_clock;
+    {
+        let _clock = untimed();
+        sweep();
+    }
+    while let Some(Job { caller, req, reply }) = agent.take_job() {
+        match req.map(|req| req.command) {
+            Err(message) => reply.send(err(message)),
+            Ok(Command::Debug(args)) => {
+                let _clock = untimed();
+                match command(args, &caller, &reply) {
+                    Ok((Some(data), _)) => reply.send(crate::devtools::ok(data)),
+                    Ok((None, _)) => {}
+                    Err(message) => reply.send(err(message)),
+                }
+            }
+            Ok(Command::Eval(Eval { js: None, .. })) => reply.send(err("eval needs `js`")),
+            Ok(Command::Eval(Eval { js: Some(js), .. })) => {
+                let call = Evaluation::new(reply.clone(), caller.generation);
+                // SAFETY: the context of this thread.
+                running(&reply, "eval", || unsafe { call.run(g, js) })
+            }
+            Ok(_) => reply.send(refusal(0)),
+        }
+    }
 }
 
 /// Hands a job for another context than the window's to its thread. Any other comes back.
@@ -192,6 +201,10 @@ pub(in crate::devtools) fn route(job: Job) -> Option<Job> {
     match agent {
         Some((agent, direct)) if direct || matches!(req.command, Command::Debug(_)) => {
             agent.post(job);
+            None
+        }
+        None if matches!(req.command, Command::Debug(_)) => {
+            job.reply.send(err(gone(name)));
             None
         }
         _ => Some(job),
@@ -227,7 +240,7 @@ pub(crate) fn ended() {
     detach();
     let jobs = agent.inbox().take();
     for job in jobs.into_iter().flatten() {
-        job.reply.send(gone(&agent.name));
+        job.reply.send(err(gone(&agent.name)));
     }
     let moved: Vec<u32> = {
         let mut shared = shared();

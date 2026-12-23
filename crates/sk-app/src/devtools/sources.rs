@@ -70,6 +70,19 @@ pub(crate) struct Evaluation {
     generation: u64,
 }
 impl Evaluation {
+    pub fn new(reply: Destination, generation: u64) -> Self {
+        Self {
+            reply: Some(reply),
+            generation,
+        }
+    }
+    /// # Safety
+    /// `g` is a live context of this thread.
+    pub unsafe fn run(self, g: *mut c_void, js: String) {
+        if self.live() {
+            self.finish(eval::evaluate(&unsafe { Context::from_raw(g) }, &js, None));
+        }
+    }
     fn live(&self) -> bool {
         enabled() && self.generation == ACCEPT_GEN.load(Ordering::SeqCst)
     }
@@ -99,10 +112,7 @@ impl Drop for Evaluation {
     }
 }
 pub(super) fn evaluate(source: String, js: String, reply: Destination, generation: u64) {
-    let call = Evaluation {
-        reply: Some(reply),
-        generation,
-    };
+    let call = Evaluation::new(reply, generation);
     let Some((kind, id)) = source.split_once(':') else {
         return;
     };
@@ -110,12 +120,8 @@ pub(super) fn evaluate(source: String, js: String, reply: Destination, generatio
     match kind {
         "worker" => {
             if let Some(owner) = worker(&source) {
-                messaging::run_on(owner, move |g| {
-                    if call.live() {
-                        // SAFETY: run_on invokes this closure on the owning worker under its VM lock.
-                        call.finish(eval::evaluate(&unsafe { Context::from_raw(g) }, &js, None));
-                    }
-                });
+                // SAFETY: run_on invokes this closure on the owning worker under its VM lock.
+                messaging::run_on(owner, move |g| unsafe { call.run(g, js) });
             }
         }
         "isolate" => isolator::inspect(id, js, call),

@@ -721,7 +721,12 @@ const SCRIPT_TEXTS = new Map<string, string>();
 
 const noteTransformed =
   (maps: Map<string, Mapper>, texts: Map<string, string>) => (file: string, source: string, transformed: string) => {
-    if (source === transformed) return;
+    // It may have been transformed before the last edit.
+    if (source === transformed) {
+      maps.delete(resolve(file));
+      texts.delete(resolve(file));
+      return;
+    }
     const back = alignment(source, transformed);
     texts.set(resolve(file), source);
     maps.set(resolve(file), (line, column) => {

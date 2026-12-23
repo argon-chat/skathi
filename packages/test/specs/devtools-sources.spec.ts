@@ -321,10 +321,21 @@ describe("the Sources panel", () => {
         app.click(".buy");
         s = await wait((s) => s.contexts.every((c) => c.paused));
         expect([s.context, text(s, "n")]).toEqual([worker, "20"]);
+        // A watch without an end holds up neither of them, also not the one that is left meanwhile.
+        const endless = "(() => { for (;;); })()";
+        await act("watch");
+        await ui.type(endless);
+        await ui.key("enter");
         await act("context", { name: "main" });
-        await wait((s) => s.context === "main" && text(s, "n") === "2");
+        await wait((s) => s.context === "main" && text(s, "n") === "2" && !!s.watches.at(-1)?.error);
+        await act("unwatch", { expression: endless });
         await ui.key("f8");
         await wait((s) => s.context === worker && text(s, "n") === "20" && !s.contexts[0]!.paused);
+        await act("watch");
+        await ui.type(endless);
+        await ui.key("enter");
+        await wait((s) => s.context === worker && !!s.watches.at(-1)?.error);
+        await act("unwatch", { expression: endless });
         await clear(5);
         await ui.key("f8");
         await wait((s) => !s.paused && !s.on);
