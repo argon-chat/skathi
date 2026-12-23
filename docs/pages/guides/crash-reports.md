@@ -6,6 +6,7 @@ section: Guides
 group: Testing and shipping
 order: 8.4
 since: "0.15"
+status: experimental
 ---
 
 When native code in an app panics or crashes, the host writes a small text report: what happened, and the native stack as offsets into the executable. `sk symbolicate` turns the offsets back into functions, files and lines. Published executables carry no symbols, so the report is what tells you where a user's app failed.

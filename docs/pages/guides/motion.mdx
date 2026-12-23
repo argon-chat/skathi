@@ -8,6 +8,7 @@ order: 6.1
 since: "0.15"
 ---
 
+import Demo from "../../src/components/Demo.astro";
 import Sample from "../../src/components/Sample.astro";
 
 Most motion in an app answers one question: where did this come from? A row moves up, a total changes, a panel slides in. Each of these takes one CSS declaration.
@@ -22,6 +23,14 @@ Most motion in an app answers one question: where did this come from? A row move
 
 ## A list that keeps its rank
 
+<Demo
+  id="blog-0-15/motion"
+  caption="Rows glide to their new rank, digits roll, and a clicked row grows."
+  label="A music chart: picking another period slides the rows into a new order while their play counts roll to new values, and a clicked row grows with its cover"
+  width={1280}
+  height={844}
+/>
+
 Like a song until it overtakes the one above it:
 
 <Sample src="motion/Playlist" focus="css" />
@@ -35,6 +44,14 @@ Put `layout-transition` on a block, a flex item or a grid item. A new size works
 An element that appears has no place to come from. Give it a `@keyframes` animation, or use `<Transition>` in Vue and `transition:` in Svelte.
 
 ## A panel that can change its mind
+
+<Demo
+  id="css-guides/panel"
+  caption="The same panel with three easings. The last time it is closed while it is still opening."
+  label="Three panels slide in and out together, with ease-out, spring() and spring(0.3). The bouncing one passes its target. Closed halfway, the ease-out panel turns back at once, and the springs slow down first"
+  width={1280}
+  height={842}
+/>
 
 ```css
 .panel {
@@ -55,6 +72,14 @@ Close the panel while it is still opening. With `ease-out` it would start again 
 `spring()` works wherever `ease-out` does, including `layout-transition`, `text-transition` and `element.animate()`.
 
 ## A page that reacts to scrolling
+
+<Demo
+  id="blog-0-15/scroll"
+  caption="The cards and the bar at the top follow the scroll position, there and back."
+  label="A list of cards that fade in and grow as they scroll into view, under a progress bar that fills with the scroll position"
+  width={1280}
+  height={844}
+/>
 
 Cards that fade in as they enter the view:
 
