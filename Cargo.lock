@@ -6851,6 +6851,7 @@ dependencies = [
  "sha2 0.11.3",
  "sk-audio",
  "sk-clipboard",
+ "sk-crash",
  "sk-css",
  "sk-desktop",
  "sk-devtools-client",
@@ -6925,6 +6926,15 @@ dependencies = [
  "sk-windows",
  "skathi-gpui",
  "windows-strings 0.100.0",
+]
+
+[[package]]
+name = "sk-crash"
+version = "0.14.2"
+dependencies = [
+ "gimli",
+ "libc",
+ "sk-windows",
 ]
 
 [[package]]
@@ -7194,6 +7204,7 @@ dependencies = [
  "redjs",
  "redjs-webgpu",
  "serde_json",
+ "sk-crash",
  "skathi-gpui",
 ]
 

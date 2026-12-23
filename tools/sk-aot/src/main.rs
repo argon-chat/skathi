@@ -3,6 +3,7 @@ extern crate bun_sema_standalone;
 mod allocator;
 mod frontend;
 mod probe;
+mod symbols;
 mod types;
 mod unlinked;
 mod uses;
@@ -18,6 +19,7 @@ const USAGE: &str = "usage: sk-aot info
        sk-aot ir INPUT OUT.ir [--include-builtins] [--types FILE.d.ts]... [--define NAME=VALUE]... [--option WORD]...
        sk-aot image IN.ir OUT.image [--option WORD]...
        sk-aot compile INPUT OUT.ir OUT.image [--include-builtins] [--types FILE.d.ts]... [--define NAME=VALUE]... [--option WORD]...
+       sk-aot symbols IMAGE OUT.symbols
        sk-aot run IMAGE [--prelude FILE.js]...";
 
 fn unlinked(name: &str) -> ! {
@@ -188,6 +190,7 @@ fn run(args: &[String]) -> Result<(), String> {
             front_end(input, ir, &flags)?;
             image(ir, out, options)
         }
+        (Some("symbols"), [image, out]) => symbols::write(image, out),
         (Some("run"), [image]) => probe::run(image, preludes),
         _ => Err(USAGE.into()),
     }

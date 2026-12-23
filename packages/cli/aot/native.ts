@@ -157,6 +157,17 @@ export async function compileNative(options: CompileOptions): Promise<NativeImag
   };
 }
 
+/**
+ * The functions of the image {@link compileNative} left in `work`, and the call sites in them by offset, for
+ * `sk symbolicate`; what went wrong instead when sk-aot could not tell.
+ */
+export async function imageSymbols(compiler: string, work: string): Promise<{ path: string } | { problem: string }> {
+  const path = join(work, "app.image.symbols");
+  rmSync(path, { force: true });
+  const ran = await run([compiler, "symbols", join(work, "app.image"), path], work);
+  return ran.code === 0 && existsSync(path) ? { path } : { problem: tail(ran.stderr + ran.stdout, 3) };
+}
+
 /** Why `workload`, which leaves the engine features `removed` out, cannot run this image, or null. */
 export function removedFeatureProblem(
   native: NativeImage,

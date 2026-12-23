@@ -39,7 +39,12 @@ const image = (id: string, property = "backgroundImage"): Promise<string> =>
   app.eval(`getComputedStyle(document.getElementById("${id}")).${property}`);
 
 test.skipIf(!SCREENSHOTS)("a mesh fills its box, tiles and is cut to the shape", async () => {
-  const at = await capture();
+  let at = await capture();
+  // The page can be drawn before the image of `stack` is decoded.
+  for (const deadline = Date.now() + 10_000; Date.now() < deadline; at = await capture()) {
+    if (at("stack", 0, 50)[0] < 200) break;
+    await Bun.sleep(50);
+  }
   shows(at, "moved", RED, 1, 1);
   shows(at, "moved", BLUE, 70, 30);
   shows(at, "moved", LIME, 50, 98);

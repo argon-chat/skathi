@@ -1,0 +1,28 @@
+name: dump_syms
+description: Mozilla's dump_syms, which scripts/release-hosts.ts makes each host's symbol file with, on PATH.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        # The version is scripts/host-symbols.ts's DUMP_SYMS too.
+        VERSION: 2.3.9
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Windows-X64) name=x86_64-pc-windows-msvc.zip sha=bdf48486220708808a3e00aec78856ee1cce096189d47a1e2cb1c635f93bacc7 ;;
+          macOS-ARM64) name=aarch64-apple-darwin.tar.xz sha=4945b7e5de0d7ad403822635f0fb912b69990fc412741ff2b7b512e168c40a32 ;;
+          Linux-X64) name=x86_64-unknown-linux-gnu.tar.xz sha=0fc852a86b00337407d9d423cc388a24c3b489ccaaedcf92623cad57af5ca8ad ;;
+          Linux-ARM64) name=aarch64-unknown-linux-gnu.tar.xz sha=1b8d6ab436fbfeb9820d4a21413cc77c50c6a4221cff25a830f5d53ba0aaa732 ;;
+          *) echo "::error::No dump_syms for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        dir="$RUNNER_TEMP/dump_syms"
+        mkdir -p "$dir"
+        cd "$dir"
+        curl --proto '=https' --tlsv1.2 -sSfLO "https://github.com/mozilla/dump_syms/releases/download/v$VERSION/dump_syms-$name"
+        if command -v sha256sum >/dev/null; then sum=$(sha256sum "dump_syms-$name"); else sum=$(shasum -a 256 "dump_syms-$name"); fi
+        [[ "${sum#\\}" == "$sha"* ]] || { echo "::error::dump_syms-$name is not the pinned file: $sum"; exit 1; }
+        if [[ "$name" == *.zip ]]; then unzip -q "dump_syms-$name"; else tar -xJf "dump_syms-$name"; fi
+        exe=$(find "$dir" -type f \( -name dump_syms -o -name dump_syms.exe \) | head -n 1)
+        "$exe" --version
+        if [[ "$RUNNER_OS" == Windows ]]; then cygpath -w "$(dirname "$exe")"; else dirname "$exe"; fi >> "$GITHUB_PATH"

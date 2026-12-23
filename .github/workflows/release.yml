@@ -109,6 +109,7 @@ jobs:
       - name: Check the tag
         shell: bash
         run: bun scripts/release-hosts.ts --check-tag "$TAG"
+      - uses: ./.github/actions/dump-syms
       - if: matrix.aot != ''
         uses: actions/download-artifact@v4
         with:
@@ -185,6 +186,7 @@ jobs:
           generate_release_notes: true
           files: |
             release-hosts/*.gz
+            release-hosts/*.zst
             release-hosts/skathi*.h
             release-hosts/*.nupkg
             release-hosts/*.txt

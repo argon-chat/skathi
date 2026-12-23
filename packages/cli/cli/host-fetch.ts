@@ -8,10 +8,11 @@
 // Assets are read through the GitHub API, so a private repository works with GH_TOKEN or
 // GITHUB_TOKEN set. SK_HOST_REPO (owner/name) and SK_HOST_API point elsewhere, a fork or a mirror.
 
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CompilerInfo } from "../aot/pin";
-import { DESKTOP, type Edition, isEdition, type Variant } from "./config";
+import { unpackSymbols } from "./breakpad";
+import { DESKTOP, EDITIONS, type Edition, isEdition, type Variant } from "./config";
 import {
   CLI_VERSION,
   cachedHost,
@@ -46,6 +47,8 @@ export interface HostManifestEntry {
   icu?: { file: string; sha256: string; size: number };
   /** A host with the native AOT loader: the empty container native images are written into, gzipped (`skimage.dll` once cached). */
   imageTemplate?: { file: string; sha256: string; size: number };
+  /** What `sk symbolicate` reads for a crash report of this host, a Breakpad symbol file packed with zstd; `debugId` is the host's. */
+  symbols?: { file: string; sha256: string; size: number; debugId: string };
 }
 
 /** sk-aot (`sk build --aot`), matching the release's hosts. */
@@ -94,6 +97,9 @@ export function groupManifest(skathi: string, entries: HostManifestEntry[], aot:
 
 export const hostAssetName = (platform: Platform, arch: string, variant: Variant, edition: string = DESKTOP): string =>
   `sk-host-${platform}-${arch}-${workloadDir(variant, edition)}${platform === "windows" ? ".exe" : ""}.gz`;
+
+export const symbolsAssetName = (platform: Platform, arch: string, variant: Variant, edition: string = DESKTOP) =>
+  `sk-symbols-${platform}-${arch}-${workloadDir(variant, edition)}.sym.zst`;
 
 export const icuAssetName = (platform: Platform, arch: string): string => `sk-icu-${platform}-${arch}.dat.gz`;
 
@@ -188,6 +194,26 @@ async function readRelease(version: string): Promise<Release> {
   return { tag, repo, headers, manifest, asset };
 }
 
+/** The checked bytes of `name`, unpacked. */
+async function fetchAsset(
+  release: Release,
+  name: string,
+  size: number,
+  digest: string,
+  log: (line: string) => void,
+  onBytes?: OnBytes,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const asset = release.asset(name);
+  if (!asset) throw new HostError(`release ${release.tag} lists ${name} in ${MANIFEST_NAME} but does not carry it`);
+  log(`downloading ${name} (${(asset.size / 1048576).toFixed(1)} MB) from github.com/${release.repo} ${release.tag}`);
+  const packed = await download(asset, release.headers, onBytes);
+  const bytes = name.endsWith(".zst") ? unpackSymbols(packed) : Bun.gunzipSync(packed);
+  if (bytes.length !== size || sha256(bytes) !== digest) {
+    throw new HostError(`${name} does not match the sha256 in ${MANIFEST_NAME}; nothing was cached`);
+  }
+  return bytes;
+}
+
 /** Gunzips `name` and writes it to `dest` only when it matches `size` and `sha256`. */
 async function cacheAsset(
   release: Release,
@@ -198,13 +224,7 @@ async function cacheAsset(
   log: (line: string) => void,
   onBytes?: OnBytes,
 ): Promise<void> {
-  const asset = release.asset(name);
-  if (!asset) throw new HostError(`release ${release.tag} lists ${name} in ${MANIFEST_NAME} but does not carry it`);
-  log(`downloading ${name} (${(asset.size / 1048576).toFixed(1)} MB) from github.com/${release.repo} ${release.tag}`);
-  const bytes = Bun.gunzipSync(await download(asset, release.headers, onBytes));
-  if (bytes.length !== size || sha256(bytes) !== digest) {
-    throw new HostError(`${name} does not match the sha256 in ${MANIFEST_NAME}; nothing was cached`);
-  }
+  const bytes = await fetchAsset(release, name, size, digest, log, onBytes);
   mkdirSync(dirname(dest), { recursive: true });
   const tmp = `${dest}.partial`;
   writeFileSync(tmp, bytes);
@@ -255,6 +275,45 @@ export async function fetchHost(options: FetchOptions): Promise<{ path: string; 
   writeFileSync(join(dirname(dest), "host.json"), JSON.stringify(entry.info, null, 2) + "\n");
   log(`cached ${workloadDir(options.variant, edition)} workload ${version} → ${dest}`);
   return { path: dest, info: entry.info };
+}
+
+/** The cache folder of a version's symbol files, by the debug id of the host they belong to. */
+export const SYMBOLS_DIR = "symbols";
+const cachedSymbols = (version: string, debugId: string) =>
+  join(cacheRoot(currentPlatform()), version, SYMBOLS_DIR, `${debugId}.sym.zst`);
+
+export type SymbolsAnswer =
+  | { kind: "found"; debugId: string; file: Uint8Array }
+  /** The release was made without symbols. */
+  | { kind: "none" }
+  /** No host of the release has any of the ids. */
+  | { kind: "unknown" };
+
+/** The symbols of the first host of the release of `version` that has one of `debugIds`, from the cache when they are there. */
+export async function fetchSymbols(
+  version: string,
+  debugIds: readonly string[],
+  log: (line: string) => void = () => {},
+): Promise<SymbolsAnswer> {
+  for (const debugId of debugIds) {
+    const path = cachedSymbols(version, debugId);
+    if (existsSync(path)) {
+      return { kind: "found", debugId, file: unpackSymbols(new Uint8Array(readFileSync(path))) };
+    }
+  }
+  const release = await readRelease(version);
+  const listed = EDITIONS.flatMap((edition) => manifestHosts(release.manifest, edition)).flatMap(
+    (h) => h.symbols ?? [],
+  );
+  if (!listed.length) return { kind: "none" };
+  const entry = listed.find((s) => debugIds.includes(s.debugId));
+  if (!entry) return { kind: "unknown" };
+  const file = await fetchAsset(release, entry.file, entry.size, entry.sha256, log);
+  const path = cachedSymbols(version, entry.debugId);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.partial`, Bun.zstdCompressSync(file));
+  renameSync(`${path}.partial`, path);
+  return { kind: "found", debugId: entry.debugId, file };
 }
 
 /** Where the sk-aot of Skathi `version` is cached. */

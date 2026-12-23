@@ -1,5 +1,5 @@
 // The per-user caches `sk workload list` shows and `sk prune` empties: the workloads and sk-aot of each
-// Skathi version (<cache>/skathi/hosts/<version>/<variant>|<edition>-<variant>|aot), the effect shader compiler
+// Skathi version (<cache>/skathi/hosts/<version>/<variant>|<edition>-<variant>|aot|symbols), the effect shader compiler
 // (<cache>/skathi/redslangc/<version>) and native images and caches left by older versions.
 
 import { existsSync, lstatSync, readdirSync, rmdirSync, rmSync } from "node:fs";
@@ -7,10 +7,11 @@ import { dirname, join } from "node:path";
 import { compilerCacheRoot, compilerExe, PIN } from "../effects/redslangc";
 import { DESKTOP } from "./config";
 import { cacheRoot, parseWorkloadDir } from "./host";
+import { SYMBOLS_DIR } from "./host-fetch";
 import { currentPlatform, hostsFor, type Platform } from "./platform";
 import { mib, paint } from "./term";
 
-export type CacheKind = "workload" | "compiler" | "shader-compiler" | "native-images" | "legacy" | "other";
+export type CacheKind = "workload" | "compiler" | "symbols" | "shader-compiler" | "native-images" | "legacy" | "other";
 
 export interface CacheEntry {
   kind: CacheKind;
@@ -94,6 +95,7 @@ export function inventory(roots: CacheRoots, platform: Platform = currentPlatfor
       const path = join(dir, child);
       const bytes = sizeOf(path);
       if (!isDir(path)) entries.push({ kind: "other", path, bytes, version });
+      else if (child === SYMBOLS_DIR) entries.push({ kind: "symbols", path, bytes, version });
       else if (child === "aot")
         entries.push({ kind: "compiler", path, bytes, version, complete: existsSync(join(path, compiler)) });
       else {
@@ -188,6 +190,7 @@ export function prune(
 export function entryName(e: CacheEntry): string {
   if (e.kind === "workload") return `${e.edition === DESKTOP ? "" : `${e.edition} `}${e.variant} workload`;
   if (e.kind === "compiler") return "sk-aot";
+  if (e.kind === "symbols") return "crash report symbols";
   if (e.kind === "shader-compiler") return `redslangc ${e.version}`;
   if (e.kind === "native-images") return `native images (${e.items})`;
   if (e.kind === "legacy") return "old AOT toolchain";

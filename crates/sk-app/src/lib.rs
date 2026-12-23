@@ -50,6 +50,7 @@ mod chrome_posix;
 pub mod consent_window;
 #[cfg(target_os = "windows")]
 mod content_dialog;
+mod crash_report;
 #[doc(hidden)]
 pub mod crash_window;
 mod dialogs;
@@ -1172,6 +1173,7 @@ fn run_host(standalone: bool) {
         }
         sk_desktop::launch::register_declared();
     }
+    crash_report::start(true);
     #[cfg(feature = "prod")]
     prod::require_payload();
     run_app();
@@ -1194,6 +1196,7 @@ pub(crate) fn run_embedded() {
             !notifications::background_launch(),
         );
     }
+    crash_report::start(false);
     run_app();
     shutdown::finish();
 }
