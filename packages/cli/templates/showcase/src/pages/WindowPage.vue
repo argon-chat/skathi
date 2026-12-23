@@ -30,6 +30,14 @@ function measureCounter({ width, height }: { width: number; height: number }) {
 }
 
 const BACKDROPS = ["mica", "mica-alt", "acrylic", "none"];
+const CORNERS = ["system", "none", "small", "round"] as const;
+const corner = ref(appWindow.corner);
+const setCorner = (value: typeof corner.value) => {
+  // The system draws its own corners around mica and acrylic.
+  if (typeof value === "number" && appWindow.backdrop !== "none") setBackdrop("none");
+  appWindow.corner = value;
+  corner.value = value;
+};
 const SIZES = [
   [900, 620],
   [1100, 720],
@@ -101,6 +109,27 @@ const toggleFullscreen = () => {
         </button>
       </div>
       <p class="faint">The page background is translucent, so the material behind the window shows through.</p>
+    </Card>
+
+    <Card v-if="!mac && !linux" title="Corners" api="appWindow.corner">
+      <div class="row">
+        <button v-for="c in CORNERS" :key="c" class="btn" :class="{ on: corner === c }" @click="setCorner(c)">
+          {{ c }}
+        </button>
+        <label class="option">
+          Radius
+          <input
+            type="range"
+            min="0"
+            max="40"
+            aria-label="Corner radius"
+            :value="typeof corner === 'number' ? corner : 8"
+            @input="setCorner(Number(($event.target as HTMLInputElement).value))"
+          />
+          {{ typeof corner === "number" ? `${corner} px` : "" }}
+        </label>
+      </div>
+      <p class="faint">A radius of its own turns the backdrop off. The shadow follows.</p>
     </Card>
 
     <Card title="Pop-out window" api="<SkWindow>">

@@ -48,6 +48,8 @@
     "pen-draw/src/**/*.vue",
     "blog-0-12/src/**/*.ts",
     "blog-0-12/src/**/*.vue",
+    "blog-0-15/src/**/*.ts",
+    "blog-0-15/src/**/*.vue",
     "../benches/*/app/src/**/*.ts",
     "../benches/*/app/src/**/*.vue",
     "../packages/test/fixtures/*/src/**/*.ts",

@@ -107,7 +107,7 @@ const trimOption = (mode: string) =>
   mode === "publish"
     ? new Option(
         "--trim",
-        "Cut WebGPU, Web Audio and Lottie out of the exe when the app does not use them (Windows x64)",
+        "Experimental: cut WebGPU, Web Audio and Lottie out of the exe when the app does not use them (Windows x64)",
       )
     : hidden("--trim");
 
@@ -544,10 +544,10 @@ export function cli(run: Run): Command {
 
   program
     .command("symbolicate")
-    .summary("Read a crash report: functions, files and lines")
+    .summary("Read a crash report: functions, files and lines (experimental)")
     .description(
       "Prints a crash report with functions, files and lines in place of the native stack's offsets. The symbols of a " +
-        "released workload are downloaded once.",
+        "released workload are downloaded once. Experimental.",
     )
     .argument("<report>", "The crash-<n>.txt the app wrote, or - for stdin")
     .option(

@@ -597,7 +597,7 @@ test("the focused video handles Space once and exposes held and shifted keys", a
 
 test("inline SVG follows the width and gradient controls", async () => {
   await page("styles");
-  await app.locator("svg.band-preview").waitFor();
+  await show("svg.band-preview");
   const width = 'getComputedStyle(document.querySelector("rect.band")).width';
   await waitFor(`${width} === "180px"`);
   await app.eval(`const slider = document.querySelector('[aria-label="SVG width"]');
