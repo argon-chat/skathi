@@ -667,10 +667,20 @@ impl Tree {
                 .node(id)
                 .and_then(|n| n.computed.as_ref())
                 .is_none_or(|cs| cs.state_may_change_geometry || cs.control_state(1));
+            if layout {
+                crate::owe_layout();
+            }
             self.touch_subtree(id, layout);
         }
         let deps = self.group_hover_deps.get(&id).cloned().unwrap_or_default();
         for &dep in &deps {
+            if self
+                .node(dep)
+                .and_then(|n| n.computed.as_ref())
+                .is_some_and(|cs| cs.state_may_change_geometry)
+            {
+                crate::owe_layout();
+            }
             self.touch(dep);
         }
         let generated = self.generated_hover.get(&id).cloned().unwrap_or_default();
@@ -757,6 +767,9 @@ impl Tree {
         }
         for dep in deps {
             self.touch_repaint(dep);
+        }
+        if !moved.is_empty() {
+            crate::owe_layout();
         }
         for dep in moved {
             self.touch(dep);
@@ -4662,6 +4675,48 @@ mod tests {
             assert_eq!(style(id).opacity, None, "node {id}");
         }
         assert!(std::rc::Rc::ptr_eq(&stable, &style(other)));
+    }
+
+    #[test]
+    fn a_state_that_moves_boxes_owes_a_layout() {
+        set_stylesheet(
+            ".row:hover .late, .late:active { display: block } .row:hover .paint { color: red }"
+                .into(),
+        );
+        let [row, late, paint] = with_tree(|t| {
+            let root = t.create_root();
+            let tag = t.intern("div");
+            let mut parent = root;
+            ["row", "late", "paint"].map(|class| {
+                let id = t.create_element(tag);
+                t.set_class(id, class);
+                t.insert(id, parent, 0);
+                if class == "row" {
+                    parent = id;
+                }
+                id
+            })
+        });
+        let laid_out = || {
+            crate::flush_changes();
+            crate::render::note_build();
+            assert!(!crate::layout_owed());
+        };
+        laid_out();
+        for hovered in [true, false] {
+            note_hover(row, hovered);
+            with_tree(|t| assert!(t.touch_hover_styled(row)));
+            assert!(crate::layout_owed(), "{hovered}");
+            laid_out();
+        }
+        with_tree(|t| t.touch_active_watchers(late, row));
+        assert!(crate::layout_owed());
+        laid_out();
+        with_tree(|t| t.remove(late));
+        laid_out();
+        note_hover(row, true);
+        with_tree(|t| assert!(t.touch_hover_styled(row)));
+        assert!(!crate::layout_owed(), "only colours of {paint} change");
     }
 
     #[test]
