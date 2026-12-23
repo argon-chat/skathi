@@ -5,11 +5,14 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 const DIRECTIVE: &str = "\n//# sourceMappingURL=";
 const MODULE: &str = "sk://dev/";
+/// The script of a packaged app.
+pub(super) const PACKAGED: &str = "sk://app.prod.js";
 
 /// How many versions of a module are remembered, as many as the builder keeps the maps of.
 const VERSIONS: usize = 50;
@@ -91,7 +94,92 @@ pub(super) fn read_source(path: &str) -> Option<String> {
 
 /// Script of the runtime, not of the app.
 pub(super) fn internal(url: &str) -> bool {
-    module_of(url).is_none() && url.starts_with("sk://") && url != "sk://app.prod.js"
+    module_of(url).is_none() && url.starts_with("sk://") && url != PACKAGED
+}
+
+/// Whether a source file is one of a package, not of the app.
+pub(super) fn of_package(file: &str) -> bool {
+    file.contains("/node_modules/")
+}
+
+/// The map of the packaged script, which `sk build` leaves beside the app and does not ship.
+#[derive(Clone, Default)]
+enum Symbols {
+    #[default]
+    Unsearched,
+    Found(PathBuf),
+    Missing,
+}
+static SYMBOLS: Mutex<Symbols> = Mutex::new(Symbols::Unsearched);
+
+/// The path of the map, if this is the folder of the build that has this debug ID.
+fn map_in(folder: &Path, debug_id: &str) -> Option<PathBuf> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct File {
+        url: String,
+        debug_id: String,
+        source_map: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        files: Vec<File>,
+    }
+    let text = std::fs::read_to_string(folder.join("manifest.json")).ok()?;
+    let manifest: Manifest = serde_json::from_str(&text).ok()?;
+    let mut files = manifest.files.into_iter();
+    let ours = files.find(|file| file.url == PACKAGED && file.debug_id == debug_id)?;
+    let path = folder.join(ours.source_map?);
+    path.is_file().then_some(path)
+}
+
+/// Where the map of the packaged script is on this disk.
+pub(super) fn symbols() -> Option<PathBuf> {
+    let mut known = SYMBOLS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Symbols::Unsearched = *known {
+        // The executable of a macOS bundle is three folders down in it.
+        let find = || {
+            let id = crate::stdlib::diagnostics::app_debug_id()?;
+            let exe = std::env::current_exe().ok()?;
+            let mut folders = exe.ancestors().skip(1).take(4);
+            folders.find_map(|folder| map_in(&folder.join(".sk").join("symbols"), id))
+        };
+        *known = find().map_or(Symbols::Missing, Symbols::Found);
+    }
+    match &*known {
+        Symbols::Found(path) => Some(path.clone()),
+        _ => None,
+    }
+}
+
+/// Takes the map from a folder a person names.
+pub(super) fn use_symbols(folder: &str) -> Result<(), String> {
+    let id = crate::stdlib::diagnostics::app_debug_id().ok_or(
+        "the app does not run from a package, and finds the maps of its modules by itself",
+    )?;
+    let path = map_in(Path::new(folder), id).ok_or_else(|| {
+        format!(
+            "{folder} has no source map of this build, whose debug ID is {id}: name the \
+             .sk/symbols folder that was written with it"
+        )
+    })?;
+    *SYMBOLS.lock().unwrap_or_else(PoisonError::into_inner) = Symbols::Found(path);
+    Ok(())
+}
+
+/// `path` from `folder`, with neither `..` nor `\`.
+fn joined(folder: &Path, path: &str) -> String {
+    let mut out = PathBuf::new();
+    for part in folder.join(path).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out.to_string_lossy().replace('\\', "/")
 }
 
 pub(super) struct Source {
@@ -210,12 +298,20 @@ fn decode(mappings: &str) -> Option<Vec<Vec<Segment>>> {
 }
 
 impl Map {
-    pub fn path(name: &str) -> Option<std::path::PathBuf> {
+    pub fn path(name: &str) -> Option<PathBuf> {
         let plain = name.ends_with(".map") && !name.contains(['/', '\\', ':']);
         plain.then(|| crate::slot::path("modules").join(name))
     }
-    pub fn read(name: &str) -> Option<Self> {
-        Self::parse(&std::fs::read_to_string(Self::path(name)?).ok()?)
+    pub fn read(path: &Path) -> Option<Self> {
+        let mut map = Self::parse(&std::fs::read_to_string(path).ok()?)?;
+        let folder = path.parent()?;
+        for source in &mut map.sources {
+            // The map of a package has paths from where it is itself.
+            if source.file.starts_with("../") {
+                source.file = joined(folder, &source.file);
+            }
+        }
+        Some(map)
     }
     pub fn parse(text: &str) -> Option<Self> {
         let raw: Raw = serde_json::from_str(text).ok()?;
@@ -288,6 +384,25 @@ mod tests {
         assert_eq!(name(199).as_deref(), Some("199.map"));
         let known = LOADED.lock().unwrap();
         assert_eq!(known.as_ref().unwrap()["versions/a.ts"].len(), VERSIONS);
+    }
+
+    #[test]
+    fn a_folder_of_symbols_counts_for_its_own_build_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("dist/.sk/symbols");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |url: &str, id: &str| serde_json::json!({ "url": url, "debugId": id, "sourceMap": "app.prod.js.map" });
+        let manifest =
+            serde_json::json!({ "files": [file("sk://x.js", "b"), file(PACKAGED, "a")] });
+        std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        assert!(map_in(&folder, "a").is_none());
+        let map = r#"{"sources":["../../../src/a.ts","bun:wrap"],"mappings":""}"#;
+        std::fs::write(folder.join("app.prod.js.map"), map).unwrap();
+        assert!(map_in(&folder, "b").is_none());
+        let map = Map::read(&map_in(&folder, "a").unwrap()).unwrap();
+        let root = dir.path().to_string_lossy().replace('\\', "/");
+        assert_eq!(map.sources[0].file, format!("{root}/src/a.ts"));
+        assert_eq!(map.sources[1].file, "bun:wrap");
     }
 
     #[test]

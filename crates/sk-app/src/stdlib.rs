@@ -12,7 +12,7 @@ use support::std_fn;
 mod app;
 mod binary;
 mod collections;
-mod diagnostics;
+pub(crate) mod diagnostics;
 mod encoding;
 mod ffi;
 mod fs;
@@ -41,6 +41,8 @@ mod usb;
 #[cfg(all(feature = "webgpu", feature = "storages"))]
 pub(crate) use gpu::apply_pipeline_cache;
 pub(crate) use os::ARCH;
+#[cfg(sk_debugger)]
+pub(crate) use runtime::app_native;
 #[cfg(feature = "native-aot")]
 pub(crate) use runtime::set_app_native;
 

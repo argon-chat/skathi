@@ -82,13 +82,13 @@ export function detachNode(child: MirrorNode, notify = true): void {
   const p = child.parentNode;
   if (!p) return;
   releaseCapturesIn(child);
+  const box = __sk_create_element(I("sk-detached"));
+  __sk_insert(child.__skId, box, 0);
   const i = p.childNodes.indexOf(child);
   if (i >= 0) p.childNodes.splice(i, 1);
   child.parentNode = null;
   touchDom();
   optionsChangedIn(p);
-  const box = __sk_create_element(I("sk-detached"));
-  __sk_insert(child.__skId, box, 0);
   if (!isLoose(child)) loosen(child);
   addLooseRoot(child, box);
   if (notify) notifyMutation(p, "childList", { addedNodes: [], removedNodes: [child] });

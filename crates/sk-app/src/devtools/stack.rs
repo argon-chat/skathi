@@ -25,7 +25,7 @@ pub(super) fn command(args: &super::request::Stack) -> Result<Stack, String> {
         } else if let Some(name) = maps::name_of(&url) {
             let map = read
                 .entry(name)
-                .or_insert_with_key(|name| Map::read(name))
+                .or_insert_with_key(|name| Map::read(&Map::path(name)?))
                 .as_ref();
             frame.original = map.and_then(|m| place(m, frame.line, frame.column));
         }

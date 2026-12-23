@@ -71,6 +71,8 @@ export interface NodeOps {
   setScopeId(el: MirrorElement, id: string): void;
 }
 
+// The host hears of a change to the tree before the mirror has it: the debugger may stop there, and shows the page as
+// it was. Only `remove` has to unlink the mirror first, for the events that a removal fires.
 export const nodeOps: NodeOps = {
   createElement: (type, namespace, _is, props) => {
     const el = mk(__sk_create_element(I(type)), 1, type);
@@ -99,8 +101,9 @@ export const nodeOps: NodeOps = {
   },
   createComment: (text) => mk(__DEV__ && text ? __sk_create_anchor(text) : __sk_create_anchor(), 3, "#comment"),
   setText: (node, text) => {
-    node.text = String(text);
-    __sk_set_text(node.__skId, node.text);
+    const now = String(text);
+    __sk_set_text(node.__skId, now);
+    node.text = now;
     if (__DEV__) noteWrite(node);
   },
   setElementText: (node, text) => {
@@ -108,8 +111,9 @@ export const nodeOps: NodeOps = {
     // its leave ends, and a script-appended one is still the script's. Freeing either leaves a mirror over a recycled id.
     const kids = node.childNodes.length ? node.childNodes.slice() : null;
     if (kids) for (const c of kids) detachNode(c, false);
-    node.ownText = String(text);
-    __sk_set_element_text(node.__skId, String(text));
+    const now = String(text);
+    __sk_set_element_text(node.__skId, now);
+    node.ownText = now;
     if (__DEV__) noteWrite(node);
     if (kids) optionsChangedIn(node);
     notifyMutation(node, "childList", { addedNodes: [], removedNodes: kids ?? [] });
@@ -255,6 +259,7 @@ export function insertNode(
 ): void {
   const old = child.parentNode;
   if (old && (isLoose(parent) || windowRootOf(child) !== windowRootOf(parent))) releaseCapturesIn(child);
+  __sk_insert(child.__skId, parent.__skId, anchor ? anchor.__skId : 0);
   if (old) {
     const cs = old.childNodes;
     const i = cs.indexOf(child);
@@ -269,7 +274,6 @@ export function insertNode(
   child.parentNode = parent;
   touchDom();
   if (parent.ownText) parent.ownText = "";
-  __sk_insert(child.__skId, parent.__skId, anchor ? anchor.__skId : 0);
   if (looseById.size) {
     const box = dropLooseRoot(child);
     if (box) __sk_remove(box);

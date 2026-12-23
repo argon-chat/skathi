@@ -18,7 +18,7 @@ pub(crate) fn set_app_native(native: bool) {
     APP_NATIVE.store(native, Ordering::Relaxed);
 }
 
-pub(super) fn app_native() -> bool {
+pub(crate) fn app_native() -> bool {
     APP_NATIVE.load(Ordering::Relaxed)
 }
 

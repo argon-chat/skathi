@@ -19,7 +19,7 @@ use sk_runtime::redjs::webapi::util::*;
 use sk_runtime::JsRuntime;
 
 use crate::inline_style::{css_name, cssom_name, stored_value, strip_important};
-use crate::{dom, perf, tree};
+use crate::{dom, dom_watch, perf, tree};
 
 struct Decl {
     computed: bool,
@@ -148,6 +148,7 @@ fn inline_read(id: Option<u32>, css: &str) -> (String, bool) {
 
 /// Runs an inline change and tells the runtime when the attribute appeared, went, or is observed.
 unsafe fn mutate(g: *mut c_void, id: u32, change: impl FnOnce(&mut tree::Tree) -> bool) -> bool {
+    dom_watch::before(dom_watch::Change::Style(id));
     unsafe {
         let observing = OBSERVING.get();
         let (before, was) = tree::read_tree(|t| {
@@ -510,13 +511,31 @@ fn apply(t: &mut tree::Tree, id: u32, name: &str, op: &Op) -> bool {
     }
 }
 
+/// Whether [`apply`] would find nothing to do, for the debugger. Else that is up to `apply`.
+fn unwatched_or_changes(id: u32, ops: &[(String, Op)]) -> bool {
+    !dom_watch::watching()
+        || tree::read_tree(|t| {
+            ops.iter()
+                .any(|(name, op)| match (op, t.style_value(id, name)) {
+                    (Op::Write(value, important), now) if !value.is_empty() => {
+                        now != Some((&**value, *important))
+                    }
+                    (_, now) => now.is_some(),
+                })
+        })
+}
+
 host_fn!(fn style_assign(g, args) {
     let id = arg_id(args.arg(0).0);
     let name = css_name(&unsafe { string_of(g, args.arg(1).0) });
     let v = args.arg(2).0;
     let value = if v == NULL || v == UNDEF { String::new() } else { unsafe { string_of(g, v) } };
     let op = style_op(&name, &value);
-    unsafe { mutate(g, id, |t| apply(t, id, &name, &op)) };
+    let ops = [(name, op)];
+    if unwatched_or_changes(id, &ops) {
+        let [(name, op)] = &ops;
+        unsafe { mutate(g, id, |t| apply(t, id, name, op)) };
+    }
     UNDEF
 });
 
@@ -565,7 +584,7 @@ host_fn!(fn style_patch(g, args) {
             ops.push((name, op));
         }
     }
-    if !ops.is_empty() {
+    if !ops.is_empty() && unwatched_or_changes(id, &ops) {
         unsafe {
             mutate(g, id, |t| {
                 ops.iter().fold(false, |changed, (name, op)| apply(t, id, name, op) | changed)

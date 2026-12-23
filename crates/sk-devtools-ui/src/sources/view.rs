@@ -251,11 +251,12 @@ impl Inspector {
     pub fn paused_bar(&self, cx: &Context<Self>) -> Option<Div> {
         let t = self.theme;
         let paused = self.paused()?;
-        let reason = match &*paused.reason {
-            "breakpoint" => "Paused at a breakpoint",
-            "exception" => "Paused at an exception",
-            "debugger-statement" => "Paused at a debugger statement",
-            _ => "Paused",
+        let reason = match (&*paused.reason, &paused.dom) {
+            (_, Some(change)) => elements::about(change, paused.attribute.as_deref()),
+            ("breakpoint", _) => "Paused at a breakpoint".into(),
+            ("exception", _) => "Paused at an exception".into(),
+            ("debugger-statement", _) => "Paused at a debugger statement".into(),
+            _ => "Paused".into(),
         };
         let thrown = paused.exception.as_ref().map(|value| shown(value).1);
         let place = match &paused.place {
@@ -345,6 +346,7 @@ impl Inspector {
         }
         self.reveal();
         let why = self.why_no_debugger();
+        let debugs = why.is_none();
         fill()
             .child(self.sources_toolbar(cx))
             .when_some(why, |c, why| {
@@ -369,7 +371,7 @@ impl Inspector {
                     .items_stretch()
                     .when(!self.sources.narrow, |r| r.child(self.file_list(cx)))
                     .child(self.code_column(cx))
-                    .when(why.is_none(), |r| {
+                    .when(debugs, |r| {
                         r.child(self.splitter(cx)).child(
                             column()
                                 .w(relative(self.split))
@@ -1182,7 +1184,7 @@ impl Inspector {
             .collect()
     }
     fn breakpoints_heading(&self, cx: &Context<Self>) -> Div {
-        let count = self.sources.breakpoints.len();
+        let count = self.sources.breakpoints.len() + self.sources.elements.len();
         self.folding("breakpoints", "Breakpoints", Some(count), cx)
             .when(count > 0, |r| {
                 r.child(self.tip(
@@ -1197,80 +1199,99 @@ impl Inspector {
             })
     }
     fn breakpoint_rows(&self, cx: &Context<Self>) -> Div {
-        let t = self.theme;
-        if self.sources.breakpoints.is_empty() {
+        let (t, v) = (self.theme, &self.sources);
+        if v.breakpoints.is_empty() && v.elements.is_empty() {
             return div()
                 .child(self.note(
-                    "Click beside a line number to stop there. Right-click for a condition, or to print without stopping.",
+                    "Click beside a line number to stop there. Right-click for a condition, or to print without stopping. The menu of an element in Elements stops before it changes.",
                 ));
         }
-        column()
-            .py_1()
-            .children(self.sources.breakpoints.iter().map(|b| {
-                let label = format!("{}:{}", file_name(&b.url), b.shown());
-                let (color, detail) = match &b.kind {
-                    Kind::Stop => (t.error, None),
-                    Kind::When(text) => (t.warn, Some(format!("if {text}"))),
-                    Kind::Log(text) => (t.accent, Some(format!("print {text}"))),
-                };
-                let turn = Action::Debug(SourceOp::Turn(b.id, !b.on));
-                let check = self
-                    .clickable(format!("turn-{}", b.id).into(), turn, cx)
-                    .role(Role::CheckBox)
-                    .aria_label(SharedString::from(label.clone()))
-                    .aria_toggled(b.on.into())
-                    .size(px(14.))
-                    .flex_none()
-                    .justify_center()
-                    .rounded(px(3.))
-                    .border_color(if b.on { color } else { t.strong })
-                    .when(b.on, |c| {
-                        let tick = icon(Icon::Check).size(px(10.)).text_color(t.on_accent);
-                        c.bg(color).child(tick)
-                    });
-                let remove = Action::Debug(SourceOp::Remove(b.id));
-                let problem = b.problem().filter(|_| self.sources.on).map(str::to_owned);
-                self.clickable(
-                    format!("breakpoint-{}", b.id).into(),
-                    Action::Debug(SourceOp::Reveal(b.id)),
-                    cx,
-                )
-                .aria_label(SharedString::from(label.clone()))
-                .items_start()
-                .py(px(2.))
-                .pl_3()
-                .pr_1()
-                .gap_2()
-                .rounded(px(0.))
-                .hover(move |s| s.bg(t.hover))
-                .child(div().pt(px(4.)).child(check))
-                .child(
-                    column()
-                        .flex_1()
-                        .pt(px(2.))
-                        .child(
-                            div()
-                                .truncate()
-                                .when(!b.on, |d| d.text_color(t.muted))
-                                .child(self.selectable(label)),
-                        )
-                        .children(detail.map(|text| {
-                            div()
-                                .truncate()
-                                .font_family(t.mono)
-                                .text_color(t.muted)
-                                .child(self.selectable(text))
-                        }))
-                        .children(
-                            problem
-                                .map(|text| div().text_color(t.warn).child(self.selectable(text))),
-                        ),
-                )
-                .child(
-                    self.icon_button(Icon::Close, "Remove breakpoint", remove, cx)
-                        .size(px(20.)),
-                )
-            }))
+        let lines = v.breakpoints.iter().map(|b| {
+            let label = format!("{}:{}", file_name(&b.url), b.shown());
+            let (color, detail) = match &b.kind {
+                Kind::Stop => (t.error, None),
+                Kind::When(text) => (t.warn, Some(format!("if {text}"))),
+                Kind::Log(text) => (t.accent, Some(format!("print {text}"))),
+            };
+            let detail = detail.map(|text| div().font_family(t.mono).child(self.selectable(text)));
+            let problem = b.problem().filter(|_| v.on);
+            self.breakpoint_row(b.id, label, b.on, color, detail, problem, cx)
+        });
+        let elements = v.elements.iter().map(|stop| {
+            let detail = div().child(self.selectable(stop.detail().to_owned()));
+            let problem = stop.problem.as_deref();
+            let label = stop.label.clone();
+            self.breakpoint_row(
+                stop.id,
+                label,
+                stop.active,
+                t.error,
+                Some(detail),
+                problem,
+                cx,
+            )
+        });
+        column().py_1().children(lines).children(elements)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn breakpoint_row(
+        &self,
+        id: u64,
+        label: String,
+        on: bool,
+        color: Hsla,
+        detail: Option<Div>,
+        problem: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let turn = Action::Debug(SourceOp::Turn(id, !on));
+        let check = self
+            .clickable(format!("turn-{id}").into(), turn, cx)
+            .role(Role::CheckBox)
+            .aria_label(SharedString::from(label.clone()))
+            .aria_toggled(on.into())
+            .size(px(14.))
+            .flex_none()
+            .justify_center()
+            .rounded(px(3.))
+            .border_color(if on { color } else { t.strong })
+            .when(on, |c| {
+                let tick = icon(Icon::Check).size(px(10.)).text_color(t.on_accent);
+                c.bg(color).child(tick)
+            });
+        let remove = Action::Debug(SourceOp::Remove(id));
+        let problem = problem.map(str::to_owned);
+        let reveal = Action::Debug(SourceOp::Reveal(id));
+        self.clickable(format!("breakpoint-{id}").into(), reveal, cx)
+            .aria_label(SharedString::from(label.clone()))
+            .items_start()
+            .py(px(2.))
+            .pl_3()
+            .pr_1()
+            .gap_2()
+            .rounded(px(0.))
+            .hover(move |s| s.bg(t.hover))
+            .child(div().pt(px(4.)).child(check))
+            .child(
+                column()
+                    .flex_1()
+                    .pt(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .when(!on, |d| d.text_color(t.muted))
+                            .child(self.selectable(label)),
+                    )
+                    .children(detail.map(|detail| detail.truncate().text_color(t.muted)))
+                    .children(
+                        problem.map(|text| div().text_color(t.warn).child(self.selectable(text))),
+                    ),
+            )
+            .child(
+                self.icon_button(Icon::Close, "Remove breakpoint", remove, cx)
+                    .size(px(20.)),
+            )
     }
 }
 

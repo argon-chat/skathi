@@ -47,6 +47,14 @@ interface Breakpoint {
   error?: string;
 }
 
+interface DomBreakpoint {
+  breakpoint: number;
+  node: number;
+  label: string;
+  on: string;
+  note?: string;
+}
+
 interface State {
   context: string;
   contexts?: Context[];
@@ -56,6 +64,8 @@ interface State {
     pause: number;
     reason: string;
     breakpoint?: number;
+    dom?: DomBreakpoint;
+    attribute?: string;
     exception?: Value;
     function: string;
     place: Place | null;
@@ -63,6 +73,7 @@ interface State {
   } | null;
   exceptions: string;
   breakpoints: Breakpoint[];
+  domBreakpoints?: DomBreakpoint[];
   finished?: { pause: number; command: string; reply: Reply };
 }
 
@@ -104,7 +115,7 @@ interface Evaluated {
 }
 
 interface Scripts {
-  scripts: { script: number; url: string; module?: string; lines: number; internal?: boolean }[];
+  scripts: { script: number; url: string; module?: string; lines: number; internal?: boolean; files?: string[] }[];
 }
 
 interface Source {
@@ -118,7 +129,17 @@ interface Source {
   text: string;
 }
 
-type Data = State | Breakpoint | Stack | Scopes | Properties | Evaluated | Scripts | Source | { stopped: boolean };
+type Data =
+  | State
+  | Breakpoint
+  | DomBreakpoint
+  | Stack
+  | Scopes
+  | Properties
+  | Evaluated
+  | Scripts
+  | Source
+  | { stopped: boolean };
 type Request = Record<string, unknown>;
 
 /** The host answers a `wait` after this, so that no client takes a long one for a hang. */
@@ -202,12 +223,18 @@ function breakpoint(b: Breakpoint): string {
   ].join("\n");
 }
 
+function domBreakpoint({ breakpoint, node, label, on, note }: DomBreakpoint): string {
+  return `breakpoint ${breakpoint}  ${on} of ${label} (node ${node})${note ? `, ${note}` : ""}`;
+}
+
 function state(s: State): string {
   const lines: string[] = [];
   const who = s.context === "main" ? "" : `${titled(s.contexts?.find((c) => c.context === s.context) ?? s)}: `;
   if (s.paused) {
-    const { pause, reason, exception, code } = s.paused;
+    const { pause, reason, exception, code, dom, attribute } = s.paused;
     const why = s.paused.breakpoint ? `breakpoint ${s.paused.breakpoint}` : reason;
+    if (dom)
+      lines.push(`about to change: ${attribute ? `\`${attribute}\`` : dom.on} of ${dom.label} (node ${dom.node})`);
     lines.push(`${who}paused (${pause}, ${why}) in ${s.paused.function || "(anonymous)"} at ${at(s.paused.place)}`);
     if (code) lines.push(`    ${code}`);
     if (exception) lines.push(`exception: ${value(exception)}`);
@@ -218,7 +245,7 @@ function state(s: State): string {
     lines.push(`also ${titled(other)}: ${unavailable ?? (paused ? `paused (${paused})` : "running")}`);
   }
   if (s.exceptions !== "none") lines.push(`stops at ${s.exceptions} exceptions`);
-  lines.push(...s.breakpoints.map(breakpoint));
+  lines.push(...s.breakpoints.map(breakpoint), ...(s.domBreakpoints ?? []).map(domBreakpoint));
   if (s.finished) {
     const { pause, command, reply } = s.finished;
     lines.push(`\`${command}\`, which led to pause ${pause}, finished: ${JSON.stringify(reply)}`);
@@ -284,6 +311,7 @@ export function render(data: unknown): string {
   const d = data as Data;
   if ("exceptions" in d) return state(d);
   if ("places" in d) return breakpoint(d);
+  if ("on" in d) return domBreakpoint(d);
   if ("frames" in d) return stack(d);
   if ("this" in d) return scopes(d);
   if ("properties" in d) return properties(d);
@@ -292,7 +320,10 @@ export function render(data: unknown): string {
   if ("scripts" in d)
     return d.scripts
       .filter((s) => !s.internal)
-      .map((s) => `${String(s.script).padStart(5)}  ${s.module ?? s.url}  ${s.lines} lines`)
+      .flatMap((s) => [
+        `${String(s.script).padStart(5)}  ${s.module ?? s.url}  ${s.lines} lines`,
+        ...(s.files ?? []).map((file) => `         ${file}`),
+      ])
       .join("\n");
   return d.stopped ? "stopped" : "there was nothing to stop";
 }

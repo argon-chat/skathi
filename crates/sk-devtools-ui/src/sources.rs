@@ -1,6 +1,7 @@
 //! The Sources panel: the app's files, breakpoints, and what a pause shows. The debugger is off in the
 //! app until something is to stop it, because an app with it on runs slower.
 
+mod elements;
 mod highlight;
 mod view;
 mod watch;
@@ -124,6 +125,7 @@ pub struct SourcesView {
     kept: bool,
     exceptions: Exceptions,
     breakpoints: Vec<Breakpoint>,
+    elements: Vec<elements::ElementStop>,
     last_id: u64,
     watches: watch::Watches,
     /// Closed sections beside the code.
@@ -197,6 +199,8 @@ pub enum SourceOp {
     LineMenu(u32),
     /// Asks for a condition, or with `true` for what to print.
     Edit(u32, bool),
+    /// Stops before that part of an element changes.
+    Element(u32, &'static str),
     Remove(u64),
     RemoveAll,
     Turn(u64, bool),
@@ -336,15 +340,17 @@ impl Inspector {
     pub fn debugs(&self) -> bool {
         self.has(FEATURE)
     }
-    fn why_no_debugger(&self) -> Option<&'static str> {
+    fn why_no_debugger(&self) -> Option<String> {
         if self.debugs() || self.version == 0 {
             None
+        } else if let Some(why) = &self.target.no_debugger {
+            Some(sentence(why))
         } else if cfg!(target_os = "linux") {
-            Some("Debugging works on Windows and macOS only. Here you can read the app's sources.")
+            Some("Debugging works on Windows and macOS only.".into())
         } else {
             Some(
-                "This app cannot be debugged: it is embedded in another program, or its Skathi is \
-                 older or was built without the debugger. You can read its sources.",
+                "This app cannot be debugged: its Skathi is older or was built without the debugger."
+                    .into(),
             )
         }
     }
@@ -430,6 +436,7 @@ impl Inspector {
         v.interrupted.clear();
         v.contexts.clear();
         v.elsewhere.clear();
+        v.elements.clear();
         v.watches.asked.clear();
         v.requested = false;
         v.refused = false;
@@ -476,6 +483,9 @@ impl Inspector {
             for b in &mut self.sources.breakpoints {
                 (b.set, b.failed) = (None, None);
             }
+            for stop in &mut self.sources.elements {
+                stop.set = None;
+            }
             return self.debug("detach", json!({}));
         }
         self.debug("enable", json!({}));
@@ -485,6 +495,9 @@ impl Inspector {
         }
         for i in 0..self.sources.breakpoints.len() {
             self.set_breakpoint(i)
+        }
+        for i in 0..self.sources.elements.len() {
+            self.set_element(i)
         }
         self.debug("scripts", json!({}));
     }
@@ -503,7 +516,8 @@ impl Inspector {
             || v.requested
             || others.any(|at| at.requested || at.paused.is_some())
             || v.exceptions != Exceptions::None
-            || v.breakpoints.iter().any(|b| b.on);
+            || v.breakpoints.iter().any(|b| b.on)
+            || v.elements.iter().any(|stop| stop.active);
         if v.on && !wanted {
             self.turn(false)
         }
@@ -662,7 +676,9 @@ impl Inspector {
                 }
                 self.act(Action::Prompt(title, req, text), w, cx)
             }
+            SourceOp::Element(node, on) => self.stop_at_element(node, on, cx),
             SourceOp::Remove(id) => {
+                self.remove_element(id);
                 if let Some(i) = self.sources.breakpoints.iter().position(|b| b.id == id) {
                     let old = self.sources.breakpoints.remove(i);
                     self.unset(&old);
@@ -674,10 +690,14 @@ impl Inspector {
                 for old in std::mem::take(&mut self.sources.breakpoints) {
                     self.unset(&old)
                 }
+                for old in std::mem::take(&mut self.sources.elements) {
+                    self.unset_element(&old)
+                }
                 self.settle();
                 self.save_app()
             }
             SourceOp::Turn(id, on) => {
+                self.turn_element(id, on, cx);
                 let Some(i) = self.sources.breakpoints.iter().position(|b| b.id == id) else {
                     return;
                 };
@@ -696,6 +716,9 @@ impl Inspector {
                 self.save_app()
             }
             SourceOp::Reveal(id) => {
+                if let Some(stop) = self.sources.elements.iter().find(|stop| stop.id == id) {
+                    self.issue_op(crate::issues::IssueOp::Reveal(stop.node, None), cx)
+                }
                 if let Some(b) = self.sources.breakpoints.iter().find(|b| b.id == id) {
                     let line = b.shown();
                     let script = self.sources.scripts.iter().find(|s| s.url == b.url);
@@ -827,6 +850,7 @@ impl Inspector {
         for b in state.breakpoints {
             self.breakpoint_changed(b)
         }
+        self.elements_changed(&state.dom_breakpoints);
         let v = &mut self.sources;
         if state.context == v.context {
             v.requested = state.requested;
@@ -1018,6 +1042,9 @@ impl Inspector {
         if op == "eval" {
             return self.watch_reply(req, result);
         }
+        if op == "break" && req["node"].is_number() {
+            return self.element_reply(req, result);
+        }
         let of_pause = ["stack", "select", "scopes", "properties"].contains(&op);
         // Every context counts its pauses from 1.
         if of_pause && req["context"] != *self.sources.context {
@@ -1141,6 +1168,9 @@ impl Inspector {
                 Some(id) if v.modules.contains(id) => {}
                 Some(id) if v.root.join(id).is_file() => files.push(File::module(id)),
                 Some(_) => {}
+                None if !script.files.is_empty() => {
+                    files.extend(script.files.iter().map(|path| File::module(path)))
+                }
                 None if v.modules.is_empty() => files.push(File {
                     url: script.url.clone(),
                     script: Some((MAIN.into(), script.script)),
@@ -1243,6 +1273,10 @@ impl Inspector {
             }
         };
         let path = path.replace('\\', "/");
+        let mut packaged = self.sources.scripts.iter().flat_map(|s| &s.files);
+        if let Some(file) = packaged.find(|file| same(file, &path)) {
+            return Some(File::module(file));
+        }
         let root = self.sources.root.to_str()?.replace('\\', "/");
         let root = root.trim_end_matches('/');
         let (dir, id) = path.split_at_checked(root.len())?;
@@ -1576,6 +1610,11 @@ impl Inspector {
                 one["problem"] = b.problem().into();
                 one
             }).collect::<Vec<_>>(),
+            "elements": v.elements.iter().map(|stop| json!({
+                "node": stop.node, "on": stop.on, "label": stop.label, "active": stop.active,
+                "set": stop.set.is_some(), "problem": stop.problem,
+            })).collect::<Vec<_>>(),
+            "unavailable": self.why_no_debugger(),
             "paused": v.paused.as_ref().map(|p| json!({
                 "pause": p.pause, "reason": p.reason, "function": p.function, "at": at(&p.place),
             })),

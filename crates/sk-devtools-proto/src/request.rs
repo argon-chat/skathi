@@ -401,7 +401,7 @@ commands! {
     }
     Sources("sources", Read, true) -> Vec<String> {}
     Debug("debug", Read, true) -> debug::Reply {
-        op: String => "op", "\"status\" (default), \"enable\", \"detach\", \"break\", \"unbreak\", \"exceptions\", \"pause\", \"wait\", \"resume\", \"step\", \"stack\", \"select\", \"scopes\", \"properties\", \"eval\", \"set\", \"stop\", \"scripts\" or \"source\"", false;
+        op: String => "op", "\"status\" (default), \"enable\", \"detach\", \"break\", \"unbreak\", \"exceptions\", \"pause\", \"wait\", \"resume\", \"step\", \"stack\", \"select\", \"scopes\", \"properties\", \"eval\", \"set\", \"stop\", \"scripts\", \"source\" or \"symbols\"", false;
         context: String => "context", "what runs the JavaScript: \"main\", the window (default), \"worker:<id>\" or \"isolate:<id>\", as the `contexts` of the state list them. For everything about a pause; breakpoints and op=exceptions hold in all of them, and op=wait without it takes the first that pauses", false;
         session: String => "session", "whose breakpoints these are: a name keeps them for five minutes after its last command; without one they last as long as the connection", false;
         url: String => "url", "for op=break, source and step to a place: the script's URL, or the path of a module of a dev build, such as src/App.vue; it may still have to load", false;
@@ -411,6 +411,10 @@ commands! {
         generated: bool => "generated", "for op=break, source and step to a place: `line` is one of the code the app runs, also where that has a source map", false;
         condition: String => "condition", "for op=break: stop only where this expression is true", false;
         log: String => "log", "for op=break: print these expressions, separated by commas, to the console and never stop", false;
+        node: f64 => "node", "for op=break: stop before script changes this element; an id from query, tree or pick", false;
+        selector: String => "selector", "for op=break: the element, by a CSS selector that matches one", false;
+        on: String => "on", "for op=break at an element: \"children\" (its child nodes and their text), \"attributes\" or \"removal\"", false;
+        folder: String => "folder", "for op=symbols: the absolute path of the .sk/symbols folder that `sk build` or `sk publish` wrote with this very build. An app that still is beside it finds it by itself", false;
         breakpoint: f64 => "breakpoint", "for op=unbreak: its number; without one, every breakpoint of the session", false;
         mode: String => "mode", "for op=exceptions: \"none\", \"uncaught\" or \"all\"", false;
         statements: bool => "statements", "for op=enable: false does not stop at `debugger` statements, and hot code stays fast", false;

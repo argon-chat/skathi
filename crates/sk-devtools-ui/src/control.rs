@@ -433,7 +433,7 @@ impl Inspector {
                         let i = self
                             .context_items()
                             .iter()
-                            .position(|(l, _)| l == label)
+                            .position(|item| item.label == label)
                             .ok_or_else(|| format!("No context menu item {label}"))?;
                         self.act(Action::Menu(Menu::Context), w, cx);
                         self.act(Action::Choose(i), w, cx)

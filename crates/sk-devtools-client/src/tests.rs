@@ -243,6 +243,7 @@ fn a_journal_keeps_the_lines_of_earlier_runs() {
         features: vec![],
         pid,
         started,
+        no_debugger: None,
     };
     assert!(Journal::open(&dir, &app(1, None)).is_none());
     std::fs::write(dir.join("manifest.json"), "{}").unwrap();

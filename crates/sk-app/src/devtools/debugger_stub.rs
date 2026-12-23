@@ -35,8 +35,8 @@ pub(super) fn route(job: super::Job) -> Option<super::Job> {
     Some(job)
 }
 
-pub(super) fn available() -> bool {
-    false
+pub(super) fn why_not() -> Option<&'static str> {
+    Some(UNAVAILABLE)
 }
 
 pub(super) fn paused() -> Option<u64> {

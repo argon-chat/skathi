@@ -25,6 +25,28 @@ pub enum EditOp {
     Owner(u32),
 }
 
+pub struct MenuItem {
+    pub icon: Icon,
+    pub label: String,
+    pub action: Action,
+    /// Does the same without the menu.
+    pub key: Option<&'static str>,
+}
+impl MenuItem {
+    pub fn new(icon: Icon, label: impl Into<String>, action: Action) -> Self {
+        Self {
+            icon,
+            label: label.into(),
+            action,
+            key: None,
+        }
+    }
+    fn key(mut self, key: &'static str) -> Self {
+        self.key = Some(key);
+        self
+    }
+}
+
 pub const FORCEABLE: [&str; 8] = [
     "hover",
     "active",
@@ -329,71 +351,83 @@ impl Inspector {
         None
     }
 
-    /// Items of the Elements context menu for the selected node.
-    pub fn context_items(&self) -> Vec<(String, Action)> {
-        let mut items = Vec::new();
+    /// The Elements context menu for the selected node: groups of items, with a line between them.
+    pub fn context_groups(&self) -> Vec<Vec<MenuItem>> {
         let Some(node) = self.selected_node() else {
-            return items;
+            return vec![];
         };
         let id = node.id;
-        let item = |label: &str, action: Action| (label.to_owned(), action);
+        let element = node.kind == "element";
+        let root = element && node.tag == "root";
+        let item = MenuItem::new;
+        let send = |op| Action::Editing(EditOp::Send(dom_edit(op, id)));
+        let copy = |what| Action::Editing(EditOp::Copy(what));
+        let mut edit = vec![];
         if node.kind == "text" {
-            items.push(item(
-                "Edit text",
-                Action::Prompt("Edit text", dom_edit("text", id), node.text.clone()),
+            let action = Action::Prompt("Edit text", dom_edit("text", id), node.text.clone());
+            edit.push(item(Icon::Pencil, "Edit text", action).key("F2"));
+        }
+        if element && !root {
+            let action = Action::Editing(EditOp::Html(id));
+            edit.push(item(Icon::Pencil, "Edit as HTML", action).key("F2"));
+        }
+        if element {
+            let action = Action::Prompt(
+                "Add attribute · name=\"value\"",
+                dom_edit("add-attr", id),
+                String::new(),
+            );
+            edit.push(item(Icon::Plus, "Add attribute", action));
+            let action = Action::Edit(String::new());
+            edit.push(item(Icon::Braces, "Add declaration", action));
+        }
+        if element && !root {
+            let duplicate = item(Icon::Duplicate, "Duplicate element", send("duplicate"));
+            edit.push(duplicate.key("Ctrl+D"));
+        }
+        if !root {
+            edit.push(item(Icon::Trash, "Delete element", send("delete")).key("Delete"));
+        }
+        let mut copies = vec![];
+        if element {
+            copies.push(item(Icon::Copy, "Copy selector", copy("selector")));
+        }
+        copies.push(item(Icon::Copy, "Copy outerHTML", copy("outer-html")).key("Ctrl+C"));
+        copies.push(item(Icon::Copy, "Copy path", Action::CopyPath));
+        let mut find = vec![];
+        if element {
+            let action = Action::Editing(EditOp::Owner(id));
+            find.push(item(Icon::Cube, "Reveal component", action));
+            find.push(item(
+                Icon::Locate,
+                "Scroll into view",
+                Action::ScrollIntoView,
             ));
         }
-        if node.kind == "element" {
-            items.push(item("Edit as HTML", Action::Editing(EditOp::Html(id))));
-            items.push(item(
-                "Add attribute",
-                Action::Prompt(
-                    "Add attribute · name=\"value\"",
-                    dom_edit("add-attr", id),
-                    String::new(),
-                ),
-            ));
-            items.push(item(
-                "Duplicate element",
-                Action::Editing(EditOp::Send(dom_edit("duplicate", id))),
-            ));
+        let refresh = vec![item(Icon::Refresh, "Refresh", Action::Refresh).key("F5")];
+        let mut groups = vec![edit, copies, find, self.element_stops(node), refresh];
+        groups.retain(|group| !group.is_empty());
+        groups
+    }
+    pub fn context_items(&self) -> Vec<MenuItem> {
+        self.context_groups().into_iter().flatten().collect()
+    }
+    /// What a key does to the selected node. Selected text goes before the node for Ctrl+C.
+    pub fn context_key(&self, key: &str) -> Option<Action> {
+        // The delete key of a Mac.
+        let key = if key == "backspace" { "delete" } else { key };
+        if key == "ctrl+c" && !self.copyable().is_empty() {
+            return None;
         }
-        items.push(item(
-            "Delete element",
-            Action::Editing(EditOp::Send(dom_edit("delete", id))),
-        ));
-        if node.kind == "element" {
-            items.push(item(
-                "Copy selector",
-                Action::Editing(EditOp::Copy("selector")),
-            ));
-        }
-        items.push(item(
-            "Copy outerHTML",
-            Action::Editing(EditOp::Copy("outer-html")),
-        ));
-        items.push(item("Copy path", Action::CopyPath));
-        if node.kind == "element" {
-            items.push(item("Reveal component", Action::Editing(EditOp::Owner(id))));
-            items.push(item("Scroll into view", Action::ScrollIntoView));
-            items.push(item("Add declaration", Action::Edit(String::new())));
-        }
-        items.push(item("Refresh", Action::Refresh));
-        if node.kind == "element" && node.tag == "root" {
-            items.retain(|(l, _)| {
-                !matches!(
-                    l.as_str(),
-                    "Delete element" | "Duplicate element" | "Edit as HTML"
-                )
-            });
-        }
-        items
+        let mut items = self.context_items().into_iter();
+        let item = items.find(|item| item.key.is_some_and(|own| own.eq_ignore_ascii_case(key)));
+        item.map(|item| item.action)
     }
 
     pub fn edit_state(&self) -> Value {
         json!({
             "undo": self.edit.undo.len(), "forced": self.edit.forced, "hov": self.edit.hov, "cls": self.edit.cls,
-            "context": self.context_items().into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
+            "context": self.context_items().into_iter().map(|item| item.label).collect::<Vec<_>>(),
         })
     }
 }

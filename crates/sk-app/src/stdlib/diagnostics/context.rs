@@ -31,7 +31,7 @@ pub(super) fn debug_id(script: &[u8]) -> String {
     uuid::Uuid::from_bytes(b).to_string()
 }
 
-pub(super) fn app_debug_id() -> Option<&'static str> {
+pub(crate) fn app_debug_id() -> Option<&'static str> {
     static ID: OnceLock<Option<String>> = OnceLock::new();
     ID.get_or_init(|| {
         let script = crate::payload::get()?.payload.script()?;

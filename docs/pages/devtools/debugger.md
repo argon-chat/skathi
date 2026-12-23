@@ -46,6 +46,31 @@ A module is named by its path from the folder `sk dev` runs in, its absolute pat
 
 A command that leads to a pause, such as the `click` above, says so at once and exits with 0. Its own result follows after the resume, in the output of `debug`.
 
+### Stop before an element changes
+
+When you see an element change and do not know what does it, name the element, by a selector or by `--node <id>`:
+
+```bash
+bunx sk ctl debug break ".total" --on children
+bunx sk ctl debug wait
+```
+
+```text
+about to change: children of p.total (node 23)
+paused (1, breakpoint 1) in show at src/cart.ts:31:15
+```
+
+| `--on`       | Stops before                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------- |
+| `children`   | A child is added, removed or moved, or the element's text changes                                 |
+| `attributes` | An attribute gets another value, `class` and `style` among them                                   |
+| `removal`    | The element leaves its parent, or goes along with an element around it. A new order is no removal |
+
+- The app stops before the change, so the page is still as it was.
+- The selected call is the nearest one of your own code, and steps start there. Vue and Svelte update the page after your code has run: then the calls are those of the framework, and a breakpoint at the line that sets the state tells more.
+- An element that is gone does not come back: `v-if` makes a new one. The breakpoint then says so, and stops no more.
+- Changes from the inspector do not stop.
+
 ### Which place a line is
 
 - A line without code of its own, such as a comment or a type, stands for the next one that has some. A line inside a longer statement stands for that statement.
@@ -60,7 +85,19 @@ A paused app keeps the version it runs. The stack and `debug source` show that v
 
 ### Code without a source map
 
-A packaged app has none, and all its modules are in the script `sk://app.prod.js`. There, lines are those of **the code the app runs**, after the compiler. The same goes for packages, and for a module whose map is missing; each place then says why. `--generated` with `break`, `source` and `step to` uses those lines where there is a map too.
+A package has none. There, lines are those of **the code the app runs**, after the compiler, and so they are in a module whose map is missing; each place then says why. `--generated` with `break`, `source` and `step to` uses those lines where there is a map too.
+
+### A packaged app
+
+`sk build` and `sk publish` write the source map of the app to `.sk/symbols` in the output folder and never into the app. Started from that folder, the app finds it, and you debug in your own files. `sk publish` shortens names, so variables have the short ones.
+
+A copy elsewhere on your disk, such as an installed one, needs the folder of the same build:
+
+```bash
+bunx sk ctl debug symbols dist/release/.sk/symbols
+```
+
+The debug ID in the folder has to be that of the app; the map of another build is refused. Without a map, all the modules are in the script `sk://app.prod.js`, in the lines of the code the app runs.
 
 ## Look around and go on
 
@@ -125,10 +162,10 @@ End a session when you are done. While the debugger is attached, `await` takes a
 
 - On Linux.
 - In an app [embedded in your own executable](/embedding/dev-loop/): a pause would stop the rest of your program.
-- In the `aot-nojit-devtools` workload, and in functions of a [native image](/guides/aot/), which run without stopping.
+- In an app that runs from its [native image](/guides/aot/#debugging): machine code has no places to stop at. Start the app with the environment variable `SK_APP_ENGINE=jit`, and it runs its JavaScript instead. Without a JIT (`"publishJit": false`) use `sk dev`, or publish without that setting.
 - In isolates with `IsolateLevel.Max`, which run in a process of their own, and in audio worklets.
 
-There, `debug` says why, and `debugger` statements do nothing.
+There, `debug` says why and what to do instead, and `debugger` statements do nothing.
 
 ## For your own client
 
@@ -143,15 +180,19 @@ The [devtools protocol](/devtools/scripting/#follow-updates-over-tcp) has one co
 | `status`, `enable`, `detach`, `pause` | `statements: false` with `enable`: ignore `debugger` statements | the state: `paused`, `breakpoints`, `exceptions`               |
 | `wait`                                | `timeoutMs`, at most 5000                                       | the state, at the pause or after that time                     |
 | `break`                               | `url` or `script`, `line`, `column`, `condition`, `log`         | the breakpoint, with its `places`, or a `note` why it has none |
+| `break` at an element                 | `node` or `selector`, `on`                                      | the breakpoint, with its `node` and `label`                    |
 | `unbreak`, `exceptions`               | `breakpoint`; `mode`                                            | the state                                                      |
 | `resume`, `step`                      | `kind`: `over`, `into`, `out`, or `to` with a place             | the state                                                      |
 | `stack`, `select`                     | `offset`, `limit`; `frame`                                      | `frames`, `selected`, `awaiting`                               |
 | `scopes`, `properties`                | `frame`, `scope`, `limit`; `object`                             | `this` and `scopes`; `properties` and `prototype`              |
 | `eval`, `set`                         | `expression`, `frame`; `name`, `scope`                          | `result`, and `threw` if that is what the code threw           |
 | `scripts`, `source`                   | `url` or `script`, `line`, `limit`                              | `scripts`; `text` from `line` on                               |
+| `symbols`                             | `folder`                                                        | the state                                                      |
 | `stop`                                |                                                                 | `stopped`                                                      |
 
 - Lines and columns count from 1. A place with a `file`, an absolute path, is in that source file, and `generated` has the line and column in the code the app runs. Without `file` the place is in that code, and `unmapped` says why if it is the app's. `outdated` marks a file that was edited since.
+- `domBreakpoints` in the state has the breakpoints at elements. A pause at one has the `reason` `dom`, what is about to change in `dom`, and the name of an attribute in `attribute`.
+- `noDebugger` in the reply to `ping` says why an app without the feature `debug` cannot be debugged.
 - `"generated": true` with `break`, `source` and `step` makes `line` one of the code the app runs.
 - `context` is `main`, `worker:<id>` or `isolate:<id>`; without it a request is about `main`, and `wait` about all of them. `contexts` in the state has their names, a `label`, the pause each is at, and `unavailable`, the reason why one cannot be debugged. A number of a script belongs to its context: a place outside of `main` names it.
 - Every pause has a number, counted by each context from 1. Send it as `pause`, and a request that arrives after the app went on is an error.

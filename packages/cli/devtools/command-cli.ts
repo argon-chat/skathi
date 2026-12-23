@@ -110,6 +110,8 @@ const debugArgs = (rest: string[], flags: Flags): Record<string, unknown> => {
     case "enable":
       return { op, statements: flags["no-statements"] === true ? false : undefined };
     case "break":
+      if (flags.on !== undefined)
+        return { op, ...selectorOrNode("debug break", rest.slice(1), flags), on: stringFlag(flags.on) };
       return { op, ...located(), condition: stringFlag(flags.if), log: stringFlag(flags.log) };
     case "unbreak":
       return { op, breakpoint: integerFlag(first, "the breakpoint", 1) };
@@ -139,6 +141,8 @@ const debugArgs = (rest: string[], flags: Flags): Record<string, unknown> => {
     case "source": {
       return { op, ...place(first, flags), limit: limit ?? 40 };
     }
+    case "symbols":
+      return { op, folder: resolve(needed(first, "the .sk/symbols folder of the app's build")) };
     case "detach":
     case "pause":
     case "resume":
@@ -562,7 +566,8 @@ export const cli = {
       "stepping, the stack, scopes, and code run in a frame. op=break sets a breakpoint at a line of " +
       "a source file (op=source shows it as the app loaded it); then make the app run it, op=wait for the " +
       "pause, look at op=stack and op=scopes, and op=step or op=resume. A breakpoint follows its line " +
-      "through hot updates. Workers and isolates pause by themselves while the window goes on: pass the " +
+      "through hot updates. op=break with a `selector` or `node` and `on` stops before script changes " +
+      "that element. Workers and isolates pause by themselves while the window goes on: pass the " +
       "`context` that op=wait names to the other ops. While the window is paused, sk_eval runs " +
       "in the selected frame, sk_ping, sk_logs, sk_net, sk_issues, sk_sources and sk_perf answer, and " +
       "everything else says that it is paused. Always end with op=detach: an attached debugger slows " +
@@ -570,6 +575,8 @@ export const cli = {
     usage: [
       "  debug                               whether the app is paused, and the breakpoints",
       "  debug break src/App.vue:12[:5] [--if EXPR] [--log EXPR]   stop there, or print there",
+      "  debug break <selector|--node ID> --on children|attributes|removal",
+      "                                      stop before script changes that element",
       "  debug unbreak [N]                   remove a breakpoint, or all of them",
       "  debug exceptions none|uncaught|all  stop where one is thrown",
       "  debug pause                         stop at the next statement that runs",
@@ -587,6 +594,8 @@ export const cli = {
       "  debug source [src/App.vue[:LINE]] [--limit N]   a file as the app loaded it",
       "                                      --generated here, with break and step to: the code",
       "                                      the app runs, after the compiler",
+      "  debug symbols dist/release/.sk/symbols   the source map of a packaged app that was copied",
+      "                                      away from its build; beside it, the app finds it itself",
       "  debug enable [--no-statements]      attach, for `debugger` statements",
       "  debug detach                        end the session: its breakpoints go, the app resumes",
       "                                      it also ends five minutes after its last debug command;",

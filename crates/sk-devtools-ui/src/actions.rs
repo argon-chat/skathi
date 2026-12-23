@@ -132,7 +132,10 @@ impl Inspector {
                 .map(|(label, _)| label)
                 .collect(),
             Some(Menu::Actions) => self.menu_items.iter().map(|(l, _)| l.clone()).collect(),
-            Some(Menu::Context) => self.context_items().into_iter().map(|(l, _)| l).collect(),
+            Some(Menu::Context) => {
+                let items = self.context_items().into_iter();
+                items.map(|item| item.label).collect()
+            }
             Some(Menu::Completion) => self
                 .completion
                 .as_ref()
@@ -184,8 +187,8 @@ impl Inspector {
                 }
             }
             Some(Menu::Context) => {
-                if let Some((_, action)) = self.context_items().into_iter().nth(i) {
-                    self.act(action, w, cx)
+                if let Some(item) = self.context_items().into_iter().nth(i) {
+                    self.act(item.action, w, cx)
                 }
             }
             Some(Menu::Completion) => {
@@ -711,6 +714,16 @@ impl Inspector {
         let code = self.code.focus_handle(cx).is_focused(w);
         let paused = self.paused().is_some();
         let pending = std::mem::take(&mut self.completing);
+        let typing = editor || field || code || self.settings_open;
+        if self.panel == 0
+            && !typing
+            && matches!(self.menu, None | Some(Menu::Context))
+            && let Some(action) = self.context_key(key)
+        {
+            self.menu = None;
+            self.act(action, w, cx);
+            return true;
+        }
         let action = match key {
             "escape" | "esc" if pending => return true,
             "f12" => return true,

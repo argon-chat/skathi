@@ -29,6 +29,9 @@ pub struct Ping {
     pub proto: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// Why the features have no `debug`, and what to run instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_debugger: Option<String>,
     pub pid: u32,
     /// Milliseconds since the epoch; with the process id it names one run of the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
