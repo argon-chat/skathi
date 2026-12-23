@@ -34,6 +34,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { CompilerInfo } from "../aot/pin";
 import type { HostCpu } from "../intrinsics";
+import type { TrimPart } from "./trim/cut";
 import {
   cargoFeatureArgs,
   DESKTOP,
@@ -120,6 +121,8 @@ export interface HostInfo {
   aot?: HostAot | null;
   /** The ICU data it links; absent on older hosts, which link every locale. */
   icu?: HostIcu;
+  /** The parts that can be cut out of it, and whether they are; {@link trimTablePath} says where they lie. */
+  trim?: (TrimPart & { removed: boolean })[];
 }
 
 export interface HostIcu {
@@ -138,6 +141,9 @@ export function icuDataPath(host: { exe: string; info: HostInfo }): string | nul
 /** The empty native image container beside a host (scripts/release-hosts.ts, `cargoBuildHost`). */
 export const imageTemplatePath = (host: { exe: string }, platform = currentPlatform()): string =>
   join(dirname(host.exe), platform === "macos" ? MACHO_TEMPLATE_NAME : TEMPLATE_NAME);
+
+/** The table of a host that `sk publish` can cut parts out of (scripts/trim/table.ts). */
+export const trimTablePath = (host: { exe: string }): string => join(dirname(host.exe), "trim.json");
 
 export interface HostAot extends CompilerInfo {
   closedTransform?: string;
@@ -503,9 +509,10 @@ export function addHost(exe: string, log: (line: string) => void = () => {}): { 
   renameSync(tmp, dest);
   const icu = icuDataPath({ exe: src, info });
   if (icu && existsSync(icu)) copyFileSync(icu, icuDataPath({ exe: dest, info })!);
-  for (const [from, to] of [[imageTemplatePath({ exe: src }), imageTemplatePath({ exe: dest })]] as const) {
-    if (from && to && existsSync(from)) copyFileSync(from, to);
-  }
+  if (existsSync(imageTemplatePath({ exe: src })))
+    copyFileSync(imageTemplatePath({ exe: src }), imageTemplatePath({ exe: dest }));
+  rmSync(trimTablePath({ exe: dest }), { force: true });
+  if (existsSync(trimTablePath({ exe: src }))) copyFileSync(trimTablePath({ exe: src }), trimTablePath({ exe: dest }));
   writeFileSync(join(dirname(dest), "host.json"), JSON.stringify(info, null, 2) + "\n");
   log(`cached ${workloadDir(info.variant, edition)} workload ${info.skathi} (${info.profile}) → ${dest}`);
   return { path: dest, info };

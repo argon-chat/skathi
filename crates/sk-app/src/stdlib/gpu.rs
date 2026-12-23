@@ -3,6 +3,7 @@
 
 use std::ffi::c_void;
 
+use sk_runtime::redjs::trim;
 use sk_runtime::redjs::webapi::domexception;
 use sk_runtime::redjs::webapi::util::*;
 
@@ -711,10 +712,22 @@ std_fn!(fn load_shader(g, _args) {
     ))
 });
 
+std_fn!(fn removed(g, _args) {
+    let why = trim::message("WebGPU", &trim::WEB_GPU);
+    Ok(domexception::throw(g, "NotSupportedError", &why))
+});
+
 pub(super) unsafe fn install(g: *mut c_void, std: u64) {
     unsafe {
         let module = new_object(g, UNDEF);
-        static_fn(g, module, "loadShader", 2, load_shader);
+        trim::with::<{ trim::WEB_GPU.id }, _>(
+            || static_fn(g, module, "loadShader", 2, load_shader),
+            || {
+                static_fn(g, module, "loadShader", 2, removed);
+                let why = trim::message("WebGPU", &trim::WEB_GPU);
+                define(g, module, "removed", js_string(g, &why), 0);
+            },
+        );
         define(g, std, "gpu", module, 0);
     }
 }

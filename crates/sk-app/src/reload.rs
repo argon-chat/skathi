@@ -157,9 +157,15 @@ mod tests {
 pub fn end_media(rt: &JsRuntime, why: &str) {
     #[cfg(feature = "audio")]
     let (tracks, contexts) = {
-        use sk_runtime::redjs::webapi::{audio, mediastream};
+        use sk_runtime::redjs::{
+            trim,
+            webapi::{audio, mediastream},
+        };
         let g = rt.ctx().raw();
-        (mediastream::stop_all(g), audio::close_all(g))
+        trim::with::<{ trim::WEB_AUDIO.id }, _>(
+            || (mediastream::stop_all(g), audio::close_all(g)),
+            || (0, 0),
+        )
     };
     #[cfg(not(feature = "audio"))]
     let (tracks, contexts) = {

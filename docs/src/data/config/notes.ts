@@ -72,6 +72,9 @@ export const groups: readonly ConfigGroup[] = [
       "publishDevtools",
       "publishJit",
       "publishSingleFile",
+      "trim",
+      "keep",
+      "remove",
       "check",
     ],
   },
@@ -333,6 +336,17 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     example: false,
     since: "0.6.0",
   },
+  trim: {
+    platforms: "Windows x64. On other systems `sk publish` keeps every feature and says so.",
+    notes: [
+      "Read by `sk publish` only; `sk dev` and `sk build` keep every feature.",
+      "Code that can make up a name at run time (`eval`, `window[name]`, `import(url)`, a worker loaded by URL, `skathi:isolator`, `skathi:ffi`) keeps every feature that `remove` does not name.",
+      "[Leave out features the app does not use](/guides/best-practices/#leave-out-features-the-app-does-not-use) has the sizes and what a removed feature does.",
+    ],
+    example: true,
+  },
+  keep: { default: "`[]`", example: ["webgpu"] },
+  remove: { default: "`[]`", example: ["lottie"] },
   publishSingleFile: {
     platforms: "Windows and Linux. A macOS app is a bundle: `sk publish` refuses the option for macOS.",
     notes: [

@@ -9,6 +9,7 @@
 //     --native-aot takes the directory containing sk-aot and its builtin table. It ships the
 //     matching compiler and the empty image container for `sk build --aot` with the hosts.
 //     With --no-jit too (the directory of scripts/aot/no-jit.ts --out), the aot-nojit workload is built.
+//     The Windows x64 hosts without devtools are made ready for `"trim": true` (trim/table.ts), each with its table.
 //     Link maps for Windows and macOS AOT hosts enforce exclusion of the image compiler and of the
 //     entry points in the JIT and WebAssembly inventories for the no-JIT workload.
 //     A full desktop build also packages the shared engine and C header for this architecture.
@@ -53,6 +54,7 @@ import {
   MANIFEST_NAME,
   sha256,
   symbolsAssetName,
+  trimAssetName,
   type AotCompilerEntry,
   groupManifest,
   type HostManifestEntry,
@@ -73,6 +75,7 @@ import { currentPlatform } from "../packages/cli/cli/platform";
 import { unpackSymbols } from "../packages/cli/cli/breakpad";
 import { capiHeaders, engineArchive, packageEngine } from "./build-capi";
 import { requireDumpSyms, symbolBuild, takeSymbols } from "./host-symbols";
+import { makeTrimmable } from "./trim/table";
 
 const ROOT = resolve(import.meta.dir, "..");
 const PUBLISHED = ["packages/runtime", "packages/cli", "packages/test", "packages/sentry", "packages/create-skathi"];
@@ -125,7 +128,7 @@ if (values.merge) {
   const hosts = parts.flatMap((n) => JSON.parse(readFileSync(join(dir, n), "utf8")) as HostManifestEntry[]);
   const aotParts = readdirSync(dir).filter((n) => /^aot-.+\.json$/.test(n));
   const aot = aotParts.flatMap((n) => JSON.parse(readFileSync(join(dir, n), "utf8")) as AotCompilerEntry[]);
-  const beside = hosts.flatMap((h) => [h.icu, h.imageTemplate, h.symbols].filter((a) => a !== undefined));
+  const beside = hosts.flatMap((h) => [h.icu, h.imageTemplate, h.symbols, h.trim].filter((a) => a !== undefined));
   for (const { file } of [...hosts, ...beside, ...aot]) {
     if (!existsSync(join(dir, file))) throw new Error(`${file} is listed but missing from ${dir}`);
   }
@@ -284,9 +287,12 @@ function besideAsset(file: string, bytes: Uint8Array): { file: string; sha256: s
 
 const dumpSyms = requireDumpSyms();
 const symbols = symbolBuild(platform, editionPackage(edition));
+const trims = (variant: string) =>
+  platform === "windows" && arch === "x64" && edition === DESKTOP && ["no-devtools", NO_JIT_VARIANT].includes(variant);
 const entries: HostManifestEntry[] = [];
 for (const variant of variants) {
   const map = maps && join(maps, `${variant}.map`);
+  const reproduce = maps && trims(variant) ? join(maps, `${variant}.tar`) : null;
   const { exe, ms } = cargoBuildHost(variant, console.log, {
     config: symbols.config,
     env: {
@@ -294,10 +300,15 @@ for (const variant of variants) {
       ...(aotCompiler ? { REDJS_AOT_BUILTIN_TABLE_DIR: aotCompiler.table } : {}),
       ...(noJitVariant(variant) && noJit ? { REDJS_NO_JIT_DIR: noJit } : {}),
       ...(map ? { SK_HOST_LINK_MAP: map } : {}),
+      ...(reproduce ? { SK_HOST_LINK_REPRODUCE: reproduce } : {}),
     },
     features: aotCompiler ? ["native-aot"] : [],
     edition,
   });
+  const table =
+    map && reproduce
+      ? makeTrimmable({ exe, map, reproduce }, maps, (line) => console.log(`[release] ${variant}: ${line}`))
+      : null;
   const linkedSize = statSync(exe).size;
   const taken = takeSymbols(dumpSyms, exe, platform, ROOT, variant === DEV_HOST);
   const info = hostInfo(exe);
@@ -345,6 +356,14 @@ for (const variant of variants) {
   if (info.aot) {
     const template = new Uint8Array(readFileSync(imageTemplatePath({ exe })));
     entry.imageTemplate = besideAsset(imageTemplateAssetName(platform, arch), template);
+  }
+  if (table) {
+    const digest = sha256(bytes);
+    if (table.sha256 !== digest) throw new Error(`${exe} changed after its trim table was made`);
+    entry.trim = besideAsset(
+      trimAssetName(platform, arch, variant, hostEdition(info)),
+      new TextEncoder().encode(JSON.stringify(table)),
+    );
   }
   entries.push(entry);
   const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`;

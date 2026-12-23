@@ -88,7 +88,7 @@ const DIRECTORY_EXCEPTION = 3;
 const DIRECTORY_SECURITY = 4;
 const DIRECTORY_DEBUG = 6;
 
-interface SectionHeader {
+export interface SectionHeader {
   at: number;
   name: string;
   virtualSize: number;
@@ -97,7 +97,8 @@ interface SectionHeader {
   rawOffset: number;
 }
 
-class Pe {
+/** A 64-bit PE file's headers over its bytes. */
+export class Pe {
   view: DataView;
   coff: number;
   optional: number;
@@ -158,7 +159,7 @@ class Pe {
   }
 }
 
-const alignUp = (value: number, to: number) => Math.ceil(value / to) * to;
+export const alignUp = (value: number, to: number) => Math.ceil(value / to) * to;
 
 /** The standard PE checksum: 16-bit one's-complement sum of the file without its CheckSum field, plus its length. */
 export function peChecksum(bytes: Uint8Array, checksumAt: number): number {

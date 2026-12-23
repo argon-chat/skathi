@@ -167,6 +167,21 @@
       "type": "boolean",
       "default": false
     },
+    "trim": {
+      "description": "true: sk publish cuts WebGPU, Web Audio and Lottie out of the exe, each only when it finds no use of it in the app's code, and prints what left and why the rest stays. Windows x64, without publishDevtools; elsewhere every feature stays. Default false. --trim and --no-trim override it.",
+      "type": "boolean",
+      "default": false
+    },
+    "keep": {
+      "description": "With trim: features that stay whatever the app's code shows: \"webgpu\", \"webaudio\", \"lottie\".",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "remove": {
+      "description": "With trim: features to take out whatever the app's code shows: \"webgpu\", \"webaudio\", \"lottie\". A use of one that is gone reads undefined and logs what to change.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "aot": {
       "description": "true: sk build and sk publish compile the app's JavaScript to a native image the exe runs instead of interpreting it (Windows x64 only for now). sk check errors refuse the build. --aot and --no-aot override it; sk dev always runs the JavaScript.",
       "type": "boolean",

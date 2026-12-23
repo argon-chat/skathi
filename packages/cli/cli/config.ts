@@ -17,6 +17,8 @@
 //   "aot": true                  sk build and sk publish compile the app to a native image (Windows x64)
 //   "publishJit": false          an AOT sk publish for Windows uses a host without the JIT or WebAssembly
 //   "publishSingleFile": true    sk publish writes one exe: the native images, the ICU data and the packs go inside it
+//   "trim": true                 sk publish cuts the features the app does not use out of the exe (Windows x64)
+//   "keep": ["webgpu"], "remove": ["lottie"]  what "trim" leaves in or takes out whatever the code shows
 //   "intl": "invariant"          ship no ICU locale data beside the app (default "full": icu.skpk)
 //   "memory": "low"              the engine's allocator keeps no memory in reserve (default "default")
 //   "textRendering": "optimized" the platform's text rasterizer (default "skathi-mode" on Windows and Linux)
@@ -237,6 +239,11 @@ export interface AppConfig {
   publishJit: boolean;
   /** True: `sk publish` puts what it would write beside the exe (native images, ICU data, packs) inside it. */
   publishSingleFile: boolean;
+  /** True: `sk publish` cuts the features the app does not use out of the executable. */
+  trim: boolean;
+  /** Features `trim` leaves in, or takes out, whatever the app's code shows. */
+  keep: string[];
+  remove: string[];
   /** `full`: every ICU locale, shipped as icu.skpk beside the app; `invariant`: the root locale only. */
   intl: IntlMode;
   /** `low`: the engine's allocator commits pages as they fill and returns freed memory at once. */
@@ -323,6 +330,9 @@ export const TOP_LEVEL: ReadonlySet<string> = new Set([
   "publishDevtools",
   "publishJit",
   "publishSingleFile",
+  "trim",
+  "keep",
+  "remove",
   "aot",
   "edition",
   "svelte",
@@ -1310,6 +1320,15 @@ export function loadAppConfig(
   if (raw.publishSingleFile !== undefined && typeof raw.publishSingleFile !== "boolean") {
     throw new ConfigError('sk.config.json "publishSingleFile" must be true or false');
   }
+  if (raw.trim !== undefined && typeof raw.trim !== "boolean") {
+    throw new ConfigError('sk.config.json "trim" must be true or false');
+  }
+  const keep = readFeatures(raw.keep, "keep");
+  const remove = readFeatures(raw.remove, "remove");
+  const both = keep.find((name) => remove.includes(name));
+  if (both) throw new ConfigError(`sk.config.json has ${JSON.stringify(both)} in both "keep" and "remove"`);
+  if (raw.trim !== true && (keep.length || remove.length))
+    warnings.push('sk.config.json "keep" and "remove" change nothing without "trim": true');
   if (raw.aot !== undefined && typeof raw.aot !== "boolean") {
     throw new ConfigError('sk.config.json "aot" must be true or false');
   }
@@ -1475,6 +1494,9 @@ export function loadAppConfig(
     publishDevtools,
     publishJit,
     publishSingleFile: raw.publishSingleFile === true,
+    trim: raw.trim === true,
+    keep,
+    remove,
     intl,
     memory,
     textRendering,
@@ -1490,6 +1512,15 @@ export function loadAppConfig(
     platforms: readPlatforms(raw.platforms),
     warnings,
   };
+}
+
+/** Which names exist is the workload's to say (trim/plan.ts). */
+function readFeatures(raw: unknown, key: "keep" | "remove"): string[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || !raw.every((name): name is string => typeof name === "string" && !!name.trim())) {
+    throw new ConfigError(`sk.config.json "${key}" must be a list of feature names, such as ["webgpu"]`);
+  }
+  return [...new Set(raw.map((name) => name.trim()))];
 }
 
 /** `window.x`/`y`/`center`/`monitor`: the host would advise and open centred on the primary monitor. */

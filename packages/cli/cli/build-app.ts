@@ -33,6 +33,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { imageSymbols } from "../aot/native";
+import type { RawSourceMap } from "../sourcemap";
 import { parseCheckConfig } from "../check/config";
 import { cssDiagnostics, readStyleSources } from "../check/css";
 import { diagnosticLine } from "../check/finding";
@@ -117,6 +118,7 @@ import type { WindowsSigner } from "./package/types";
 import { stamp, type StampOptions, type StampResult } from "./stamp";
 import { SYMBOL_FILES, writeSymbols, type ImageSymbols } from "./symbols";
 import { lineProgress, logTo, paint, progressFor, seconds, type Progress } from "./term";
+import { cannotTrim, checkFeatureNames, openTrimmable, trimHost, trimLines, type Trimmed } from "./trim/plan";
 import { buildVersionInfo, numericVersion } from "./versioninfo";
 import { SKBANK_FORMAT, writeSkBank } from "./skbank";
 import { FORMAT, KIND, NAMES, PAGE, readHeader, skewFor, writeSkpk, type SkpkInput } from "./skpk";
@@ -155,6 +157,8 @@ export interface BuildOptions {
   prebuiltEffects?: string | undefined;
   /** The blobs window.gpu shaders get, as `SK_SHADER_BLOBS` names them, instead of the platform's default. */
   shaderBlobs?: string | undefined;
+  /** `sk publish`: cut the features the app does not use out of the executable (over sk.config.json "trim"). */
+  trim?: boolean | undefined;
   /** Colors in a report that refuses the build. */
   color?: boolean;
   platform?: Platform | undefined;
@@ -277,6 +281,8 @@ export interface BuildResult {
   aotInputs: string | null;
   /** `sk publish`: the manifest of the symbols folder in the output's `.sk/`, which never ships. */
   symbols: string | null;
+  /** What `"trim": true` took out of the executable; null when it was off or nothing can be cut. */
+  trim: Omit<Trimmed, "exe"> | null;
   /** The app's own --shading effects, compiled into the payload. */
   effects: { names: string[]; dir: string; compiler: string } | null;
   native: {
@@ -735,6 +741,11 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     progress.detail(`${host.info.variant} · Skathi ${host.info.skathi} ${host.info.profile} · ${host.source}`);
     if (host.unverified) warnings.push(host.unverified);
   }
+  const trim = (options.trim ?? config.trim) && host && !options.payloadOnly ? host : null;
+  const untrimmed = trim && cannotTrim(trim, platform, options.mode === "release");
+  if (trim) checkFeatureNames(config, trim);
+  if (untrimmed) progress.info(`trim: ${untrimmed}`);
+  const trimmable = trim && !untrimmed ? openTrimmable(trim) : null;
   const format = payloadFormat(host);
   const hostNative = aot && host ? hostAot(host) : null;
   const noJit = host?.info.features.includes("no-jit") ?? false;
@@ -1035,17 +1046,37 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     }
   }
 
+  let trimmed: Trimmed | null = null;
+  let stampedHost = host;
+  const cutExe = join(work, "sk-app.trimmed.exe");
+  if (host && trimmable && sourceMap) {
+    progress.step("trim");
+    const map = JSON.parse(readFileSync(sourceMap, "utf8")) as RawSourceMap;
+    trimmed = trimHost({
+      config,
+      host: trimmable,
+      script: { name: basename(jsOut), code: script.toString("utf8"), map: { map, dir: dirname(sourceMap) } },
+      assets: collected.files,
+      warn: (line) => warnings.push(line),
+    });
+    for (const line of trimLines(trimmed)) progress.info(line);
+    if (trimmed.removed.length) {
+      writeFileSync(cutExe, trimmed.exe);
+      stampedHost = { ...host, exe: cutExe };
+    }
+  }
+
   let packaged: Packaged | null = null;
   let workPayload: Uint8Array;
   const ts = performance.now();
   progress.step(options.payloadOnly || !host ? "payload" : platform === "macos" ? "app bundle" : "exe");
-  if (options.payloadOnly || !host) {
+  if (options.payloadOnly || !stampedHost) {
     workPayload = standalonePayload(inputs, format);
   } else {
     packaged = await PACKAGERS[platform]({
       config,
       keepFile: keepAsset,
-      host,
+      host: stampedHost,
       inputs,
       sidecars,
       images,
@@ -1066,6 +1097,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       if (base % alignment !== 0) workPayload = standalonePayload(inputs, format);
     }
   }
+  if (stampedHost !== host) rmSync(cutExe, { force: true });
   writeFileSync(skpk, workPayload);
   let symbols: string | null = null;
   if (symbolsDir) {
@@ -1116,6 +1148,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     bundleBytes: script.length,
     aotInputs: options.aotInputs ? join(work, "aot-inputs", "manifest.json") : null,
     symbols,
+    trim: trimmed && { removed: trimmed.removed, kept: trimmed.kept, saved: trimmed.saved },
     effects: effects && {
       names: effects.effects.names,
       dir: join(work, "effects"),

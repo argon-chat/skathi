@@ -14,6 +14,8 @@ use gpui::{
     WindowBounds, WindowControlArea, WindowOptions,
 };
 use gpui_platform::application;
+#[cfg(any(feature = "audio", feature = "webgpu"))]
+use sk_runtime::redjs::trim;
 use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_RAF, PUMP_TIMERS};
 use sk_runtime::{host_fn, with_published, with_published_app, JsRuntime, Phase};
 
@@ -126,6 +128,7 @@ mod text_rendering;
 mod transparency;
 #[cfg(feature = "tray")]
 pub mod tray;
+mod trimmed;
 mod wheel_scroll;
 mod window;
 
@@ -644,6 +647,14 @@ pub(crate) enum Wave {
     Background,
 }
 
+#[cfg(feature = "audio")]
+fn audio_busy(rt: &JsRuntime) -> bool {
+    trim::with::<{ trim::WEB_AUDIO.id }, _>(
+        || sk_runtime::redjs::webapi::audio::busy(rt.raw()),
+        || false,
+    )
+}
+
 /// One JS wave inside one `Phase::Commit` publication.
 pub(crate) fn js_wave(window: &mut Window, cx: &mut App, wave: Wave) {
     let focused = window::app_focused(cx) || quiet::never_focus();
@@ -682,7 +693,7 @@ pub(crate) fn js_wave(window: &mut Window, cx: &mut App, wave: Wave) {
                 let mut report = idle::Wave::from_stats(&stats, next_work, elapsed);
                 #[cfg(feature = "audio")]
                 {
-                    report.audio = sk_runtime::redjs::webapi::audio::busy(rt.raw());
+                    report.audio = audio_busy(rt);
                 }
                 idle::note_wave(report);
             }
@@ -1078,7 +1089,7 @@ fn on_device_loss(event: gpui_platform_windows::DeviceLoss<'_>) {
             unsafe { sk_tree::set_video_device(std::ptr::null_mut(), 0) };
             sk_tree::video_device_changed();
             #[cfg(feature = "webgpu")]
-            shared_gpu::device_removed();
+            trim::when::<{ trim::WEB_GPU.id }>(shared_gpu::device_removed);
         }
         DeviceLoss::Recovered => {
             log::info!("[gpu] the renderer made a new GPU device");
@@ -1215,18 +1226,20 @@ fn run_app() {
     #[cfg(feature = "webgpu")]
     if let Ok(names) = std::env::var("SK_GPU_BACKEND") {
         use sk_runtime::redjs_webgpu::{backend, video::wgpu};
-        let backends = wgpu::Backends::from_comma_list(&names);
-        backend::set_standalone_backends((!backends.is_empty()).then_some(backends));
+        trim::when::<{ trim::WEB_GPU.id }>(|| {
+            let backends = wgpu::Backends::from_comma_list(&names);
+            backend::set_standalone_backends((!backends.is_empty()).then_some(backends));
+        });
     }
     #[cfg(all(feature = "webgpu", target_os = "windows"))]
-    {
+    trim::when::<{ trim::WEB_GPU.id }>(|| {
         use sk_runtime::redjs_webgpu::backend;
         backend::set_dx12_shaders(backend::Dx12Shaders {
             dxc: boot_mode::dxcompiler(),
             shader_model: boot_mode::shader_model().and_then(|name| backend::shader_model(&name)),
         });
         shared_gpu::install().expect("installing shared graphics device provider");
-    }
+    });
     perf::boot();
     text_rendering::apply();
     #[cfg(sk_devtools)]
@@ -1321,7 +1334,9 @@ fn run_app() {
         }));
         #[cfg(feature = "webgpu")]
         std::mem::forget(cx.on_app_quit(|_| {
-            shutdown::step("gpu-pipeline-cache", sk_runtime::redjs_webgpu::pipeline_cache::flush);
+            trim::when::<{ trim::WEB_GPU.id }>(|| {
+                shutdown::step("gpu-pipeline-cache", sk_runtime::redjs_webgpu::pipeline_cache::flush);
+            });
             std::future::ready(())
         }));
         // Synchronous: gpui gives quit futures only 200 ms.
@@ -1411,9 +1426,9 @@ fn run_app() {
             window::install(rt);
             popout::install(rt);
             #[cfg(feature = "audio")]
-            microphone::install();
+            trim::when::<{ trim::WEB_AUDIO.id }>(microphone::install);
             #[cfg(feature = "spatial-audio")]
-            spatial_audio::install(rt);
+            trim::when::<{ trim::WEB_AUDIO.id }>(|| spatial_audio::install(rt));
             // gpui's clipboard, the one native <input> uses, so there is one owner of `OpenClipboard`.
             #[cfg(feature = "clipboard")]
             sk_clipboard::install();
@@ -1463,7 +1478,9 @@ fn run_app() {
                     sk_storage::http_cache::install(http_cache_mb);
                 }
                 #[cfg(feature = "webgpu")]
-                stdlib::apply_pipeline_cache(embed::data_dir(), boot_mode::app_name().as_deref());
+                trim::when::<{ trim::WEB_GPU.id }>(|| {
+                    stdlib::apply_pipeline_cache(embed::data_dir(), boot_mode::app_name().as_deref())
+                });
             }
             // Without storage the answers last for the run; without dialogs the config answers every run.
             #[cfg(all(feature = "storages", feature = "dialogs"))]

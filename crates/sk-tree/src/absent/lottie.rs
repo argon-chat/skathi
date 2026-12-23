@@ -16,12 +16,8 @@ pub fn any_playing() -> bool {
     false
 }
 
-/// Other elements queue their retired images here; with `<lottie>` this tick drained them.
-pub fn tick(window: &mut Window, cx: &mut App) -> bool {
-    crate::windows::drain_drops(window, cx);
+pub fn tick(_window: &mut Window, _cx: &mut App) -> bool {
     false
 }
 
-pub(crate) fn window_tick(window: &mut Window, cx: &mut App) {
-    crate::windows::drain_drops(window, cx);
-}
+pub(crate) fn window_tick(_window: &mut Window) {}

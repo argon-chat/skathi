@@ -491,8 +491,6 @@ struct Ticked {
 /// Returns `true` when the window must draw: a box that takes its animation's size, a tile's first
 /// frame, a new tile. A frame written in place asks only for a present (`crate::live`).
 pub fn tick(window: &mut Window, cx: &mut App) -> bool {
-    drain_pending_drops(window, cx);
-
     let now = Instant::now();
     let dt = LAST_TICK
         .with(|t| t.replace(Some(now)))
@@ -664,8 +662,7 @@ fn write(window: &mut Window, here: WinKey, touch: &mut Vec<u32>, draw: &mut boo
 }
 
 /// A pop-out's half of [`tick`], from its own draw.
-pub(crate) fn window_tick(window: &mut Window, cx: &mut App) {
-    drain_pending_drops(window, cx);
+pub(crate) fn window_tick(window: &mut Window) {
     let here = windows::key(window);
     let mut touch = Vec::new();
     let mut draw = false;
@@ -676,13 +673,6 @@ pub(crate) fn window_tick(window: &mut Window, cx: &mut App) {
                 t.touch(id);
             }
         });
-    }
-}
-
-fn drain_pending_drops(window: &mut Window, cx: &mut App) {
-    let images = crate::windows::here(window, |w| std::mem::take(&mut w.pending_drops));
-    for image in images {
-        cx.drop_image(image, Some(window));
     }
 }
 

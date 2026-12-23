@@ -17,6 +17,7 @@ use crate::tree::{self, Kind, Tree};
 use crate::windows::{self, PendingMouseMove, Rect, WinKey};
 use crate::EventPayload;
 use sk_elements::{text_input, TextInputHandlers, TextInputOptions, TextInputState};
+use sk_runtime::redjs::trim;
 use sk_runtime::{with_published, Phase};
 
 thread_local! {
@@ -502,13 +503,15 @@ pub(crate) fn gc_node_state() {
     crate::anchor::gc(&live);
     crate::layout_move::gc(&live);
     img_src::gc(live);
-    crate::lottie::gc(live);
+    trim::when::<{ crate::LOTTIE.id }>(|| {
+        crate::lottie::gc(live);
+        sticker::gc(live);
+    });
     crate::video::gc(live);
     crate::surface::input::gc(live);
     crate::surface::node::gc(live);
     crate::iframe::gc(live);
     crate::layer::gc(live);
-    sticker::gc(live);
     crate::svg::gc(live);
     tree::with_tree(crate::selection::gc);
     // This runs off a JS wave, not a frame, so there is no `Window` to ask which one it is in.
@@ -2594,7 +2597,12 @@ fn build_node<V: 'static>(
                 id,
                 placing,
                 false,
-                build_lottie(t, id, node, window, cx, now, control_area),
+                match trim::present::<{ crate::LOTTIE.id }>() {
+                    true => trim::part_body::<{ crate::LOTTIE.id }, _, _>(|| {
+                        build_lottie(t, id, node, window, cx, now, control_area)
+                    }),
+                    false => build_absent(t, id, node, window, cx, now, control_area),
+                },
             ),
         ),
         #[cfg(feature = "video")]
@@ -2641,7 +2649,12 @@ fn build_node<V: 'static>(
                 id,
                 placing,
                 false,
-                sticker::build(t, id, node, window, cx, now, control_area),
+                match trim::present::<{ crate::LOTTIE.id }>() {
+                    true => trim::part_body::<{ crate::LOTTIE.id }, _, _>(|| {
+                        sticker::build(t, id, node, window, cx, now, control_area)
+                    }),
+                    false => build_absent(t, id, node, window, cx, now, control_area),
+                },
             ),
         ),
         Kind::Element if t.name(node.tag) == "sk-layer" => stack(
@@ -6275,7 +6288,6 @@ pub(crate) mod sticker;
 pub(crate) mod sticker;
 
 /// An element whose engine this build left out (`crate::absent`): its CSS box, no content.
-#[cfg(not(all(feature = "lottie", feature = "video")))]
 fn build_absent<V: 'static>(
     t: &Tree,
     id: u32,

@@ -66,6 +66,9 @@ const BROWSER_GLOBALS = [
   "getComputedStyle",
 ];
 
+/** Bound only in a script that mentions them: reading one that was trimmed out of the host logs a message. */
+const TRIMMABLE_GLOBALS: Readonly<Record<string, RegExp>> = { AudioContext: /\bAudioContext\b/ };
+
 // Browser bundles can probe CommonJS, including Bun's own helper for dynamic require().
 // Resolve those probes on the embedding realm. A bare require in the native frontend
 // selects Bun's ModuleRequire builtin, whose module loader a browser host does not install.
@@ -89,9 +92,11 @@ function openHostGlobals(names: readonly string[]): string {
  * global itself instead of a binding captured before the script ran. */
 const eventHandler = (name: string) => /^on[a-z]+$/.test(name);
 
-function hostScope(names: readonly string[], classic = false, liveHandlers = false): [string, string] {
+function hostScope(source: string, names: readonly string[], classic = false, liveHandlers = false): [string, string] {
   const start = classic ? "(function(__sk_host) {" : "{\nconst __sk_host = __SK_AOT_HOST__;";
-  const bound = liveHandlers ? names.filter((name) => !eventHandler(name)) : names;
+  const bound = names.filter(
+    (name) => !(liveHandlers && eventHandler(name)) && (TRIMMABLE_GLOBALS[name]?.test(source) ?? true),
+  );
   const prefix = `// ${TRANSFORM}: stable host API references are opaque inputs.\n${openHostGlobals(names)}${start}\nconst globalThis = __sk_host;\nconst {${bound.join(",")}} = __sk_host;\n{\n`;
   return [prefix, classic ? "\n}\n})(__SK_AOT_HOST__);\n" : "\n}\n}\n"];
 }
@@ -145,7 +150,7 @@ export function hoistedVarNames(source: string): Set<string> {
 }
 
 export function opaqueHost(source: string, names: readonly string[] = opaqueGlobals()): string {
-  const [prefix, suffix] = hostScope(names);
+  const [prefix, suffix] = hostScope(source, names);
   return prefix + source + suffix;
 }
 
@@ -173,6 +178,7 @@ export function nativeInput(source: string, preludes?: PreludeScripts, closed = 
     // A script's own `var` shadows the global anyway; a host binding of that name would be a redeclaration.
     const own = hoistedVarNames(script.source);
     const [prefix, suffix] = hostScope(
+      script.source,
       names.filter((name) => !own.has(name)),
       classic,
       file !== APP_FILE,
