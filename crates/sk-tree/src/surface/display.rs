@@ -189,16 +189,17 @@ pub(super) fn told(key: Option<WinKey>) -> Option<SurfaceDisplay> {
     TOLD.lock().ok()?.as_ref()?.get(&key).copied()
 }
 
-fn tell(key: WinKey, on: SurfaceDisplay) -> bool {
-    let Ok(mut told) = TOLD.lock() else {
-        return false;
-    };
+/// `on` as [`watch`] is to hear it, if it is news.
+fn tell(key: WinKey, mut on: SurfaceDisplay) -> Option<SurfaceDisplay> {
+    let mut told = TOLD.lock().ok()?;
     let told = told.get_or_insert_with(HashMap::new);
-    let news = on.known && told.get(&key).is_none_or(|was| on.differs(was));
-    if news {
-        told.insert(key, on);
+    let was = told.get(&key);
+    if !on.known || was.is_some_and(|was| !on.differs(was)) {
+        return None;
     }
-    news
+    on.revision = was.map_or(0, |was| was.revision) + 1;
+    told.insert(key, on);
+    Some(on)
 }
 
 /// Tells [`watch`] what is reported of `key` now. A window's output switches after its display was
@@ -207,8 +208,7 @@ pub(super) fn tell_now(key: WinKey) {
     let Some(watch) = WATCH.get() else {
         return;
     };
-    let reported = of(key);
-    if tell(key, reported) {
+    if let Some(reported) = tell(key, of(key)) {
         (watch.changed)(key, reported);
     }
 }
@@ -237,7 +237,7 @@ pub(super) fn sample(window: &Window, key: WinKey) {
         LAST_TICK.store(now_ms(), Ordering::Relaxed);
         keep_awake();
     }
-    if tell(key, reported) {
+    if let Some(reported) = tell(key, reported) {
         (watch.changed)(key, reported);
     }
 }
@@ -518,19 +518,42 @@ fn sdr_white_nits(level: u32) -> f32 {
     level as f32 / 1000.0 * 80.0
 }
 
+/// What DXGI says of a monitor; a value it does not know is 0.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Default)]
+struct Screen {
+    /// It is in HDR mode.
+    hdr: bool,
+    peak_nits: f32,
+    full_frame_nits: f32,
+    min_nits: f32,
+    primaries: [[f32; 2]; 3],
+    white_point: [f32; 2],
+}
+
 /// Windows: in HDR mode SDR content is composed at the user's SDR white, so the display's peak over
 /// it is the room above 1.0. In SDR mode there is none, and the white level Windows reports is only
 /// its nominal 80 nits, so it is left out.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn windows_display(
-    hdr: bool,
     hdr_capable: Option<bool>,
-    peak_nits: f32,
-    full_frame_nits: f32,
+    screen: Screen,
     white_level: Option<u32>,
     refresh_hz: Option<f32>,
 ) -> SurfaceDisplay {
+    let Screen {
+        hdr,
+        peak_nits,
+        full_frame_nits,
+        ..
+    } = screen;
     let known = |nits: f32| (nits > 0.0).then_some(nits);
+    // An OLED's black is 0, so only the peak tells whether the range is known.
+    let min_nits = (0.0..peak_nits)
+        .contains(&screen.min_nits)
+        .then_some(screen.min_nits);
+    let xy = |at: [f32; 2]| (at[0] > 0.0 && at[1] > 0.0).then_some(at);
+    let [red, green, blue] = screen.primaries.map(xy);
     let sdr_white_nits = white_level.map(sdr_white_nits).filter(|_| hdr);
     let headroom = match (sdr_white_nits, known(peak_nits)) {
         (Some(white), Some(peak)) => (peak / white).max(1.0),
@@ -545,6 +568,9 @@ fn windows_display(
         sdr_white_nits,
         peak_nits: known(peak_nits),
         full_frame_nits: known(full_frame_nits),
+        min_nits,
+        primaries: red.zip(green).zip(blue).map(|((r, g), b)| [r, g, b]),
+        white_point: xy(screen.white_point),
         refresh_hz,
         ..SurfaceDisplay::default()
     }
@@ -598,7 +624,7 @@ mod platform {
         MONITOR_DEFAULTTONEAREST,
     };
 
-    use super::SurfaceDisplay;
+    use super::{Screen, SurfaceDisplay};
 
     pub(super) const SAMPLED: bool = true;
 
@@ -610,8 +636,7 @@ mod platform {
     pub(super) struct State {
         monitor: isize,
         factory: Option<IDXGIFactory1>,
-        /// HDR on, peak and full-frame nits, from DXGI.
-        output: (bool, f32, f32),
+        output: Screen,
         config: Config,
         polled: Option<Instant>,
         /// The last periodic read taken.
@@ -677,18 +702,15 @@ mod platform {
                 .and_then(|f| output(f, monitor))
                 .unwrap_or_default();
         }
-        let (hdr, peak, full_frame) = state.output;
         Some(super::windows_display(
-            hdr,
             state.config.hdr.map(|h| h.capable),
-            peak,
-            full_frame,
+            state.output,
             state.config.white_level,
             state.config.refresh_hz,
         ))
     }
 
-    fn output(factory: &IDXGIFactory1, monitor: HMONITOR) -> Option<(bool, f32, f32)> {
+    fn output(factory: &IDXGIFactory1, monitor: HMONITOR) -> Option<Screen> {
         for a in 0.. {
             // SAFETY: plain COM calls; enumeration ends with an error.
             let adapter = unsafe { factory.EnumAdapters1(a) }.ok()?;
@@ -703,11 +725,14 @@ mod platform {
                     continue;
                 }
                 let desc = unsafe { output.cast::<IDXGIOutput6>().ok()?.GetDesc1() }.ok()?;
-                return Some((
-                    desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
-                    desc.MaxLuminance,
-                    desc.MaxFullFrameLuminance,
-                ));
+                return Some(Screen {
+                    hdr: desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+                    peak_nits: desc.MaxLuminance,
+                    full_frame_nits: desc.MaxFullFrameLuminance,
+                    min_nits: desc.MinLuminance,
+                    primaries: [desc.RedPrimary, desc.GreenPrimary, desc.BluePrimary],
+                    white_point: desc.WhitePoint,
+                });
             }
         }
         None
@@ -970,16 +995,128 @@ mod tests {
         assert_eq!(page_light_moved(key), None, "a closed window is forgotten");
     }
 
+    fn screen(hdr: bool, peak_nits: f32, full_frame_nits: f32) -> Screen {
+        Screen {
+            hdr,
+            peak_nits,
+            full_frame_nits,
+            ..Screen::default()
+        }
+    }
+
+    fn heard(key: WinKey, on: SurfaceDisplay) -> bool {
+        tell(key, on).is_some()
+    }
+
+    #[test]
+    fn a_displays_range_and_gamut_are_known_only_where_dxgi_knows_them() {
+        const P3: [[f32; 2]; 3] = [[0.68, 0.32], [0.265, 0.69], [0.15, 0.06]];
+        let known = Screen {
+            primaries: P3,
+            white_point: [0.3127, 0.329],
+            ..screen(true, 1000.0, 400.0)
+        };
+        let read = |screen| windows_display(Some(true), screen, Some(2500), None);
+        let oled = read(known);
+        assert_eq!(oled.min_nits, Some(0.0), "an OLED's black");
+        assert_eq!(
+            (oled.primaries, oled.white_point),
+            (Some(P3), Some([0.3127, 0.329]))
+        );
+        let lcd = read(Screen {
+            min_nits: 0.05,
+            ..known
+        });
+        assert_eq!(lcd.min_nits, Some(0.05));
+        assert!(lcd.differs(&oled));
+        let dimmer = read(Screen {
+            min_nits: 0.02,
+            ..known
+        });
+        assert!(
+            dimmer.differs(&lcd),
+            "a black level far below 1 nit still counts"
+        );
+        let mut narrow = P3;
+        narrow[1] = [0.30, 0.60];
+        assert!(read(Screen {
+            primaries: narrow,
+            ..known
+        })
+        .differs(&oled));
+        assert!(!read(known).differs(&oled));
+        let no_edid = read(screen(true, 0.0, 0.0));
+        assert_eq!(
+            (no_edid.min_nits, no_edid.primaries, no_edid.white_point),
+            (None, None, None)
+        );
+    }
+
+    /// What a surface hears as its window goes from an SDR monitor to an HDR one and back.
+    #[test]
+    fn a_surface_counts_one_revision_per_change_of_its_display_and_none_while_still() {
+        let s = super::super::surface("tests:revision");
+        let changes = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = changes.clone();
+        let _watch = s.on_change(move |_, e| {
+            if let super::super::SurfaceEvent::DisplayChanged(d) = e {
+                sink.lock().unwrap().push((d.revision, d.hdr));
+            }
+        });
+        let start = Instant::now();
+        let mut probe = Probe::default();
+        let mut tick = |ms: u64, hdr: bool| {
+            let now = start + Duration::from_millis(ms);
+            let peak = if hdr { 1000.0 } else { 270.0 };
+            let read = windows_display(Some(hdr), screen(hdr, peak, peak), Some(2500), Some(60.0));
+            probe.take(Some(read), now);
+            // The tick switches the window's output before it reports.
+            let request =
+                probe
+                    .output
+                    .request(probe.capable(), if hdr { 4.0 } else { 1.0 }, 2.5, now);
+            if let Some(request) = request {
+                probe.output.answered(request, true);
+            }
+            probe.display.output_hdr = probe.output.sdr_white.is_some();
+            probe.reported.offer(probe.display, now);
+            s.set_info(super::super::SurfaceInfo {
+                display: probe.reported.display,
+                ..Default::default()
+            });
+            s.info().display.revision
+        };
+        assert_eq!(tick(0, false), 1);
+        // A minute of ticks with nothing touched, on either monitor.
+        assert!((1..240).all(|i| tick(i * 250, false) == 1));
+        assert_eq!(tick(60_000, true), 2);
+        assert!((1..240).all(|i| tick(60_000 + i * 250, true) == 2));
+        assert_eq!(tick(120_000, false), 3);
+        assert!((1..240).all(|i| tick(120_000 + i * 250, false) == 3));
+        assert_eq!(
+            *changes.lock().unwrap(),
+            [(1, false), (2, true), (3, false)]
+        );
+    }
+
     #[test]
     fn a_watched_display_is_told_when_known_and_again_only_when_it_changes() {
         let key: WinKey = 0x47_0001;
-        assert!(!tell(key, SurfaceDisplay::default()), "unknown");
-        let sdr = windows_display(false, Some(false), 0.0, 0.0, None, Some(60.0));
-        assert!(tell(key, sdr));
-        assert!(!tell(key, sdr));
-        let hdr = windows_display(true, Some(true), 960.0, 600.0, Some(3000), Some(60.0));
-        assert!(tell(key, hdr));
-        assert_eq!(told(Some(key)).map(|d| d.headroom), Some(4.0));
+        assert!(!heard(key, SurfaceDisplay::default()), "unknown");
+        let sdr = windows_display(Some(false), screen(false, 0.0, 0.0), None, Some(60.0));
+        assert!(heard(key, sdr));
+        assert!(!heard(key, sdr));
+        let hdr = windows_display(
+            Some(true),
+            screen(true, 960.0, 600.0),
+            Some(3000),
+            Some(60.0),
+        );
+        assert!(heard(key, hdr));
+        assert_eq!(
+            told(Some(key)).map(|d| (d.headroom, d.revision)),
+            Some((4.0, 2))
+        );
         forget(key);
         assert_eq!(told(Some(key)), None);
     }
@@ -990,13 +1127,14 @@ mod tests {
         let mut probe = Probe::default();
         let now = Instant::now();
         for capable in [Some(false), Some(true), None] {
-            let display = windows_display(false, capable, 300.0, 300.0, Some(1000), Some(60.0));
+            let display =
+                windows_display(capable, screen(false, 300.0, 300.0), Some(1000), Some(60.0));
             probe.take(Some(display), now);
             assert!(!probe.capable());
             assert_eq!(probe.reported.display.hdr_capable, capable);
             assert_eq!(probe.reported.display.output_headroom, 1.0);
-            assert!(tell(key, probe.reported.display));
-            assert!(!tell(key, probe.reported.display));
+            assert!(heard(key, probe.reported.display));
+            assert!(!heard(key, probe.reported.display));
         }
         forget(key);
     }
@@ -1005,7 +1143,12 @@ mod tests {
     fn windows_values_are_relative_to_sdr_white_and_scrgb_one_is_80_nits() {
         assert_eq!(sdr_white_nits(1000), 80.0);
         assert_eq!(sdr_white_nits(3000), 240.0);
-        let hdr = windows_display(true, Some(true), 960.0, 600.0, Some(3000), Some(144.0));
+        let hdr = windows_display(
+            Some(true),
+            screen(true, 960.0, 600.0),
+            Some(3000),
+            Some(144.0),
+        );
         assert_eq!((hdr.headroom, hdr.potential_headroom), (4.0, 4.0));
         assert_eq!(hdr.sdr_white_nits, Some(240.0));
         assert_eq!(hdr.nits(1.0), Some(240.0), "1.0 is SDR white");
@@ -1025,12 +1168,17 @@ mod tests {
         );
         assert_eq!((hdr.refresh_hz, hdr.variable_refresh), (Some(144.0), None));
 
-        let sdr = windows_display(false, Some(false), 300.0, 300.0, Some(1000), Some(60.0));
+        let sdr = windows_display(
+            Some(false),
+            screen(false, 300.0, 300.0),
+            Some(1000),
+            Some(60.0),
+        );
         assert_eq!(
             (sdr.hdr, sdr.headroom, sdr.sdr_white_nits),
             (false, 1.0, None)
         );
-        let no_edid = windows_display(true, None, 0.0, 0.0, Some(1000), None);
+        let no_edid = windows_display(None, screen(true, 0.0, 0.0), Some(1000), None);
         assert_eq!(no_edid.hdr_capable, None);
         assert_eq!((no_edid.headroom, no_edid.peak_nits), (1.0, None));
     }
