@@ -43,8 +43,9 @@ test("changes published faster than the host looks for them all apply once", asy
 }, 30_000);
 
 // No frame is due before the change has long been applied: only the published build can wake the app.
+// Elsewhere the frame clock never waits, and a window another one covers may get no frame to report.
 const idle = async () => {
-  for (;;) {
+  while (WINDOWS) {
     const state = (await app.send("perf")).idle as { onDemand: boolean; waitMs: number | null } | null;
     if (state && (state.onDemand || (state.waitMs ?? 0) > 60_000)) return;
     await Bun.sleep(50);
@@ -62,10 +63,10 @@ test("an idle app applies a change without being touched", async () => {
 
 test("a change published after the output was deleted applies", async () => {
   await idle();
-  const frames = async () => (await app.send("perf")).frames as number;
-  const before = await frames();
   rmSync(join(app.slotDir, "changes.json"));
-  while ((await frames()) === before) await Bun.sleep(50);
+  // The host reads both files in one look, and complains about this one.
+  writeFileSync(join(app.slotDir, "effects-changed.json"), "{}");
+  while (!readFileSync(app.hostLog, "utf8").includes("names no effects directory")) await Bun.sleep(50);
   publish("b", "b3", "b4");
   await expect(app.locator("#log")).toHaveText("a1 b1 a2 b2 b3 a3 a4 b4", { timeout: 3_000 });
 }, 30_000);
