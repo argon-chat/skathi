@@ -1065,8 +1065,6 @@ async function buildModule(absPath: string, ids: Set<string>) {
     throw new Error(`module build failed: ${id}`);
   }
   checkAppModules(result.metafile!.inputs);
-  moduleInlined.set(absPath, inlined);
-  moduleWorkerInputs.set(absPath, workerInputs);
   const tagged: Edit[] = [];
   // Without Bun's debug ID, which moves with the source and would make an unchanged module look new.
   const code = (await result.outputs[0]!.text()).replace(/\n\/\/# debugId=\w+\s*$/, "");
@@ -1101,6 +1099,9 @@ async function buildModule(absPath: string, ids: Set<string>) {
   out.push(`__SK__.setDeps && __SK__.setDeps(${J(id)}, ${J(deps)});`);
   out.push(defineModule(id, body, refs));
   writeAtomic(join(MODULES_DIR, encId(id)), out.join("\n"));
+  // Last: a build that failed above still owes the app what these files changed.
+  moduleInlined.set(absPath, inlined);
+  moduleWorkerInputs.set(absPath, workerInputs);
 }
 
 // npm modules: one per package ENTRY, keyed on the resolved directory (not the name), so every
