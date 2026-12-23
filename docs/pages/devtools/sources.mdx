@@ -69,7 +69,12 @@ An app with saved breakpoints has the debugger on as soon as the inspector conne
 
 ## Where it does not work
 
-Debugging works on Windows and macOS. On Linux, and in an app [embedded in your own executable](/embedding/dev-loop/), Sources shows the files and nothing stops. An app compiled to a [native image](/guides/aot/#debugging) has to be started with `SK_APP_ENGINE=jit`; the panel says so. An isolate with `IsolateLevel.Max` runs in a process of its own and cannot be stopped, nor can an audio worklet.
+Debugging works on Windows and macOS. In these, Sources shows the files and nothing stops:
+
+- An app on Linux.
+- An app [embedded in your own executable](/embedding/dev-loop/), `sk dev --exe` included. Run it with plain `sk dev` to debug it.
+- An app compiled to a [native image](/guides/aot/#debugging). Start it with the environment variable `SK_APP_ENGINE=jit`, or use `sk dev` if it was published without the JIT.
+- An isolate with `IsolateLevel.Max`, which runs in a process of its own, and an audio worklet.
 
 ## See also
 

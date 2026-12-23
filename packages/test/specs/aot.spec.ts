@@ -14,6 +14,8 @@ import { readPayload } from "../../cli/cli/payload";
 import { KIND, NAMES } from "../../cli/cli/skpk";
 import { hostInfo, type HostInfo } from "../../cli/cli/host";
 import type { BuildResult } from "../../cli/cli/build-app";
+import { Client } from "./_debug-client";
+import { controls } from "./_native-inspector";
 
 const T = 60_000;
 const BUILD_T = 20 * 60_000;
@@ -176,6 +178,47 @@ describe.skipIf("skip" in ready)("sk build --aot", () => {
       bunExpect(lines(app, /selected application image/)).toEqual([]);
       report(app, `JIT (${cache} bytecode cache)`, mounted);
       await app.close();
+    },
+    T,
+  );
+
+  test(
+    "the debugger refuses the image and says so in Sources, and stops in the sources with SK_APP_ENGINE=jit",
+    async () => {
+      const { app } = await run(build, "aot-hello-debug", { SK_AOT_CACHE_DIR: join(caches, "native") });
+      const image = new Client(app);
+      const { noDebugger, features } = (await image.ask("ping")).data;
+      bunExpect(noDebugger).toContain("SK_APP_ENGINE=jit");
+      bunExpect(features).not.toContain("debug");
+      for (const op of ["enable", "break", "pause"])
+        bunExpect(await image.ask("debug", { op, url: "Counter.vue", line: 13 })).toMatchObject({
+          ok: false,
+          error: noDebugger,
+        });
+      image.close();
+      const inspector = await launch({ app: "devtools", inspector: app });
+      opened.push(inspector);
+      const ui = controls(inspector);
+      await ui.wait((s) => s.rows.length > 0);
+      await ui.action("panel", { panel: "Sources" });
+      const { sources } = await ui.wait((s) => !!s.sources.unavailable);
+      bunExpect(sources.unavailable).toContain("SK_APP_ENGINE=jit");
+      await inspector.close();
+      await app.close();
+
+      const { app: jit } = await run(build, "aot-hello-debug-jit", { SK_APP_ENGINE: "jit" });
+      const c = new Client(jit);
+      const { places } = await c.debug("break", { url: "Counter.vue", line: 13 });
+      bunExpect(places).toHaveLength(1);
+      await jit.locator(".tab").nth(2).click();
+      const { place } = await c.pause();
+      bunExpect(place).toMatchObject({
+        line: 13,
+        file: bunExpect.stringMatching(/hello\/src\/components\/Counter\.vue$/),
+      });
+      await c.debug("detach");
+      c.close();
+      await jit.close();
     },
     T,
   );

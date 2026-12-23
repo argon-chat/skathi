@@ -176,8 +176,6 @@ Things a web page takes for granted that a Skathi app does not have. `sk check` 
 - **CSS.** Flexbox, grid, transitions, animations and most of what a modern stylesheet uses work.
   `filter` beyond the supported functions, `float` and right-to-left layout do not. [CSS](/css/) has
   every property.
-- **A breakpoint debugger.** The [inspector](/devtools/overview/) has elements, styles, the console,
-  network, storage and a frame profiler, and no stepping through code.
 
 ## Keep the web build
 
