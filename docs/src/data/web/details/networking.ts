@@ -62,6 +62,8 @@ watch(query, async (q) => {
       'Cookies are sent and stored only with `credentials: "include"`. The default, `same-origin`, sends none to any network URL, because the app\'s origin (`app://redjs`) is opaque. `Set-Cookie` never appears in `res.headers`.',
       '`redirect: "manual"`, `mode: "no-cors"`, `integrity` and the methods `CONNECT`, `TRACE` and `TRACK` reject with a `TypeError` that names the option.',
       "A connect that takes over 15 seconds, or a request on which no byte moves for 60 seconds, rejects even without a `signal`. An aborted request rejects with `signal.reason`: an `AbortError`, or a `TimeoutError` from `AbortSignal.timeout`.",
+      "The 60 seconds apply to a body too when it has a `Content-Length` or you read it whole with `text()`, `json()` and the like. A body without a length that you read from `res.body` may be silent for as long as the server likes, as event streams are.",
+      "Aborting after `fetch` has resolved fails the body with `signal.reason` and closes the connection.",
     ],
   },
   request: {
@@ -105,6 +107,20 @@ const items = await res.json();
 inbox.value = { items, total };`,
       },
       {
+        title: "Show the progress of a download",
+        lang: "ts",
+        code: `const res = await fetch("https://example.com/assets/map-tiles.bin");
+const size = Number(res.headers.get("Content-Length"));
+const parts: Uint8Array[] = [];
+let read = 0;
+for await (const chunk of res.body!) {
+  parts.push(chunk);
+  read += chunk.length;
+  progress.value = size ? read / size : undefined;
+}
+const tiles = new Blob(parts);`,
+      },
+      {
         title: "Answer requests from a test double",
         lang: "ts",
         code: `globalThis.fetch = async (input) => {
@@ -115,6 +131,11 @@ inbox.value = { items, total };`,
       },
     ],
     edgeCases: [
+      "A connection that breaks, a body shorter than its `Content-Length` and damaged compressed data fail the read with a `TypeError`. You never get part of a body as if it were all of it.",
+      "A body you do not read holds its connection and at most 1 MiB of memory, until the response is garbage collected. A request that waits for such a connection starts a collection, so responses you have dropped do not hold it up. `res.body.cancel()` closes the connection at once.",
+      "If you keep the responses of more than 70 requests to one HTTP/1.1 host and read none of them, or as many as an HTTP/2 server allows streams, the next request to it rejects with a `TypeError` after 15 seconds.",
+      "`text()`, `json()`, `arrayBuffer()`, `bytes()`, `blob()` and `formData()` reject with a `TypeError` for a body over 512 MiB, counted after decompression. Read a larger one piece by piece from `res.body`.",
+      "After `clone()`, what one copy has read waits in memory until the other reads it too.",
       'A `204`, `205` or `304` response has `body === null`, and `text()` resolves to `""`.',
       "`new Response(body, { status })` throws a `TypeError` for a status outside 200–599.",
       '`Response.error()` is the only response with `status` 0, and its `type` is `"error"`.',

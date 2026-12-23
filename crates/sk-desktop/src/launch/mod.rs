@@ -22,6 +22,8 @@ mod instance_unix;
 use instance_unix as instance;
 
 pub mod protocol;
+#[cfg(target_os = "macos")]
+mod protocol_mac;
 #[cfg(target_os = "windows")]
 pub mod protocol_win;
 
@@ -1023,10 +1025,11 @@ fn own_exe() -> String {
 }
 
 /// The declared `protocols`, at startup: a PACKAGED app (re-)registers each per-user and idempotently. A
-/// dev host never does, since that would point the scheme at a dev slot. Main thread, before the window.
+/// dev host never does, since that would point the scheme at a dev slot. On macOS the bundle declares them, and
+/// which app opens one stays the user's choice. Main thread, before the window.
 pub fn register_declared() {
     let Some(b) = BOOT.get() else { return };
-    if b.config.protocols.is_empty() {
+    if cfg!(target_os = "macos") || b.config.protocols.is_empty() {
         return;
     }
     if !b.config.single_instance {
@@ -1080,6 +1083,25 @@ pub fn js_register(raw: &str) -> Result<(), crate::Fail> {
         Ok(s) => s,
         Err(m) => return fail(m),
     };
+    #[cfg(target_os = "macos")]
+    match protocol_mac::register(&scheme) {
+        Err(m) => fail(m),
+        Ok(opens) => {
+            if !opens {
+                crate::advise(&format!(
+                    "registerProtocol(\"{scheme}\"): {scheme}:// links do not open this app yet. macOS may be asking \
+                     the user, or it opens another copy of the app with the same bundle identifier"
+                ));
+            } else if BOOT.get().is_some_and(|b| b.dev_slot.is_some()) {
+                crate::advise(&format!(
+                    "registerProtocol(\"{scheme}\") in a DEV host makes the development app open {scheme}:// links; \
+                     unregister it when done"
+                ));
+            }
+            Ok(())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
     let Some(b) = BOOT.get() else {
         return fail("the launch state is not initialised".into());
     };
@@ -1106,7 +1128,7 @@ pub fn js_register(raw: &str) -> Result<(), crate::Fail> {
             Err(m) => fail(m),
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (b, scheme);
         Err(crate::Fail::new(
@@ -1117,6 +1139,9 @@ pub fn js_register(raw: &str) -> Result<(), crate::Fail> {
 }
 
 pub fn js_unregister(raw: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    return protocol::validate_scheme(raw).is_ok_and(|scheme| protocol_mac::unregister(&scheme));
+    #[cfg(not(target_os = "macos"))]
     let (Ok(scheme), Some(b)) = (protocol::validate_scheme(raw), BOOT.get()) else {
         return false;
     };
@@ -1129,7 +1154,7 @@ pub fn js_unregister(raw: &str) -> bool {
             &own_exe(),
         )
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (b, scheme);
         false
@@ -1137,6 +1162,9 @@ pub fn js_unregister(raw: &str) -> bool {
 }
 
 pub fn js_is_registered(raw: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    return protocol::validate_scheme(raw).is_ok_and(|scheme| protocol_mac::is_registered(&scheme));
+    #[cfg(not(target_os = "macos"))]
     let (Ok(scheme), Some(b)) = (protocol::validate_scheme(raw), BOOT.get()) else {
         return false;
     };
@@ -1149,7 +1177,7 @@ pub fn js_is_registered(raw: &str) -> bool {
             &own_exe(),
         )
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (b, scheme);
         false

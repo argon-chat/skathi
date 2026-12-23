@@ -213,12 +213,12 @@ function syntax(nodes: ChildNode[], file: string, block: Block): CssNode[] {
 }
 
 const unsupportedUtility =
-  /^(?:-?(?:grayscale|brightness|contrast|sepia|hue-rotate|invert|saturate|float|clear|columns|break-(?:after|before|inside)|table|inline-table|border-collapse|border-separate|border-spacing|caption|resize|mix-blend|bg-blend|perspective|backface|transform-3d|rotate-[xy]|translate-z|scale-z|backdrop-(?:grayscale|brightness|contrast|sepia|hue-rotate|invert|opacity)))(?:-|$)/;
+  /^(?:-?(?:contrast|sepia|hue-rotate|invert|saturate|float|clear|columns|break-(?:after|before|inside)|table|inline-table|border-collapse|border-separate|border-spacing|caption|resize|mix-blend|bg-blend|perspective|backface|transform-3d|rotate-[xy]|translate-z|scale-z|backdrop-(?:contrast|sepia|hue-rotate|invert|opacity)))(?:-|$)/;
 
 // Source-only checks have no generated selectors to look up.
 const utilityValues = [
-  /^-?(?:backdrop-)?(?:grayscale|brightness|contrast|sepia|hue-rotate|invert|saturate|opacity|rotate-[xy]|translate-z|scale-z|columns|border-spacing(?:-[xy])?)-(?:\d+(?:\.\d+)?|\[.+\]|\(.+\))$/,
-  /^(?:backdrop-)?(?:grayscale|sepia|invert)$/,
+  /^-?(?:backdrop-)?(?:contrast|sepia|hue-rotate|invert|saturate|opacity|rotate-[xy]|translate-z|scale-z|columns|border-spacing(?:-[xy])?)-(?:\d+(?:\.\d+)?|\[.+\]|\(.+\))$/,
+  /^(?:backdrop-)?(?:sepia|invert)$/,
   /^-?translate-z-(?:px|full|\d+\/[1-9]\d*)$/,
   /^perspective-origin-(?:center|left|right|(?:top|bottom)(?:-left|-right)?|\[.+\]|\(.+\))$/,
   /^resize(?:-none|-x|-y)?$/,

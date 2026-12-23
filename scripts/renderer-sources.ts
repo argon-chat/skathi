@@ -16,6 +16,7 @@ export const primitives = [
   "shadow",
   "underline",
   "path_tile",
+  "vn_mesh",
   "monochrome_sprite",
   "polychrome_sprite",
   "subpixel_sprite",
@@ -38,7 +39,7 @@ export function rendererStages(primitive: string, backend: Backend): { vertex: s
     const shared =
       (primitive === "effects" && stages.module === "effects") ||
       (primitive === "blur" && (program.wgpu?.module === "blur" || program.name === "vn_light_limit")) ||
-      (primitive === "blur_rect" && program.name === "blur_rect_extended");
+      (primitive === "blur_rect" && /^(blur_rect|backdrop_filter)(_extended)?$/.test(program.name));
     if (program.name !== primitive && !shared) return [];
     const { vertex, fragment } = backend === "hlsl" ? stages : (program.metal ?? program.d3d12 ?? stages);
     return [{ vertex, fragment }];
@@ -54,7 +55,16 @@ export async function rendererShaderRequest(compiler: string, primitive: Primiti
   const name = primitive.endsWith("_sprite") ? "sprites.slang" : `${primitive}.slang`;
   // Metal's monochrome glyph pipeline clips the interpolated distance in the fragment stage.
   const softClip = target === "wgsl" || (target === "metal" && primitive === "monochrome_sprite");
-  const includes = ["common.slang", "layout.slang", "paint.slang", "corners.slang", "atlas.slang", "backdrop.slang"];
+  const includes = [
+    "common.slang",
+    "layout.slang",
+    "paint.slang",
+    "corners.slang",
+    "quad_shape.slang",
+    "atlas.slang",
+    "backdrop.slang",
+    "filter.slang",
+  ];
   if (primitive === "blur" && backend === "metal") includes.push("hdr_output.slang");
   const file = Object.fromEntries(includes.map((name) => [name, source(name)]));
   file["records.slang"] = (await reflectRendererLayout(compiler)).decoders;
@@ -137,7 +147,7 @@ export async function compileRendererSource(compiler: string, primitive: Primiti
       throw new Error(`${file} must pass the clip distances to the fragment stage.`);
     }
   } else if (
-    (["quad", "shadow", "underline", "surface"].includes(primitive) || primitive.endsWith("_sprite")) &&
+    (["quad", "shadow", "underline", "vn_mesh", "surface"].includes(primitive) || primitive.endsWith("_sprite")) &&
     !code.includes(backend === "metal" ? "[[clip_distance]]" : "SV_ClipDistance")
   ) {
     throw new Error(`${file} is missing the clip planes. Rebuild redslangc with clip distance support.`);

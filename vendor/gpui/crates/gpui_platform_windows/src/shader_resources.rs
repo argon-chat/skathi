@@ -5,8 +5,13 @@ pub(crate) enum ShaderModule {
     BlurDownsample,
     BlurUpsample,
     BlurRect,
+    /// vue-native fork: the first blur level of a snapshot whose colours are
+    /// filtered ahead of the blur (`backdrop_filter_*`).
+    BackdropFilter,
     Underline,
     PathTile,
+    /// vue-native fork: a `mesh-gradient()`; the D3D12 renderer's only.
+    VnMesh,
     MonochromeSprite,
     SubpixelSprite,
     PolychromeSprite,

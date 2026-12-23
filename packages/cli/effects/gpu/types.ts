@@ -31,6 +31,8 @@ export interface CompileOptions {
   backends?: readonly Backend[] | undefined;
   /** The backends were asked for, not a platform's default: one this machine cannot build for is worth an advisory. */
   asked?: boolean | undefined;
+  /** Blobs to take from an earlier run, or to build with {@link CompiledShader.later}. */
+  background?: readonly Backend[] | undefined;
 }
 
 /** A field type of a JS struct: a WGSL type, a vertex format, an array with its stride, or another struct. */
@@ -193,6 +195,8 @@ export interface CompiledShader {
   blobs: Array<{ file: string; code: Uint8Array }>;
   /** Why some backends have no blobs; the shader runs from its WGSL there. */
   advisories: string[];
+  /** Builds the blobs {@link CompileOptions.background} asks for, when no earlier run made them. */
+  later?: () => Promise<CompiledShader>;
   /** Why the compiler could not validate the WGSL, when it could not: a device may still refuse it. */
   unvalidated?: string;
 }

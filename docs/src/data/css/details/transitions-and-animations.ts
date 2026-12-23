@@ -500,15 +500,165 @@ defineProps<{ results: { id: string; title: string }[] }>();
     ],
   },
   "animation-timeline": {
+    examples: [
+      {
+        title: "Show how much of an article has been read",
+        lang: "vue",
+        code: `<template>
+  <div class="reader">
+    <div class="progress" />
+    <article class="article">
+      <slot />
+    </article>
+  </div>
+</template>
+
+<style scoped>
+@keyframes fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.reader {
+  position: relative;
+  height: 100%;
+  timeline-scope: --article;
+}
+.article {
+  height: 100%;
+  overflow-y: auto;
+  scroll-timeline: --article;
+}
+.progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background-color: #1a73e8;
+  transform-origin: left;
+  animation: fill linear;
+  animation-timeline: --article;
+}
+</style>`,
+        note: "The bar is beside the scroll container, not inside it, so their common parent scopes the name.",
+      },
+      {
+        title: "Reveal cards as they scroll into view",
+        lang: "css",
+        code: `@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+.card {
+  animation: reveal linear both;
+  animation-timeline: view();
+  animation-range: entry 10% cover 40%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    animation: none;
+  }
+}`,
+      },
+    ],
     edgeCases: [
-      "An `animation-timeline` declaration is dropped with an advisory, and the animation runs on the document timeline.",
-      "`element.animate()` with a `timeline` other than `document.timeline` runs on `document.timeline`, with an advisory.",
+      "The animation spans its `animation-range` whatever its duration and delay, split into its iterations. An infinite count holds the last keyframe.",
+      "A container with nothing to scroll has an inactive timeline, and so do a hidden one and a name nobody declares. The animation then has no effect, whatever its fill mode.",
+      "At the two ends of the timeline the first and last keyframes apply without a fill mode. An `animation-range` that ends earlier needs `both`, `forwards` or `backwards` to hold them.",
+      "The visible area is the padding box less `scroll-padding`; insets in `view()` and `view-timeline-inset` replace the padding. Transforms do not move the subject on its timeline, `position: sticky` does.",
+      "A paused animation keeps its progress while the box scrolls, and jumps to the scroll position when it resumes.",
+      "`spring()` spreads its whole curve, settling included, over the range or the keyframe interval: there is no time to take a speed from, so it always ends on its keyframe.",
+      "`animationstart` and `animationend` fire each time the scroll crosses the range, in either direction, with an `elapsedTime` of 0.",
+      "An animation that changes the layout can move its own range. Skathi lays such a frame out twice at most and stops following after a few frames.",
+      "With reduced motion on in the system settings, CSS animations do not run, these included.",
+      "`element.animate()` takes a `ScrollTimeline` or a `ViewTimeline` for the same from script.",
     ],
   },
   "animation-range": {
+    examples: [
+      {
+        title: "Fade a card in as it enters and out as it leaves",
+        lang: "css",
+        code: `@keyframes in-and-out {
+  entry 0% {
+    opacity: 0;
+  }
+  entry 100% {
+    opacity: 1;
+  }
+  exit 0% {
+    opacity: 1;
+  }
+  exit 100% {
+    opacity: 0;
+  }
+}
+.card {
+  animation: in-and-out linear both;
+  animation-timeline: view();
+}`,
+      },
+      {
+        title: "Shrink a header over the first 120 pixels",
+        lang: "css",
+        code: `@keyframes shrink {
+  to {
+    transform: scale(0.8);
+  }
+}
+.header {
+  animation: shrink linear both;
+  animation-timeline: scroll(root);
+  animation-range: 0px 120px;
+}`,
+      },
+    ],
     edgeCases: [
-      "An `animation-range` declaration is dropped with an advisory, and `CSS.supports()` returns `false` for it.",
-      "`element.animate()` with `rangeStart` or `rangeEnd` runs on `document.timeline`, with an advisory.",
+      "`entry` alone is `entry 0% entry 100%`; `entry exit` is `entry 0% exit 100%`.",
+      "`entry` runs from the first pixel in view until the element is fully in view, or fills the visible area when it is taller. `entry-crossing` always runs until its end edge is in.",
+      "On a `scroll()` timeline, which has no such parts, a name stands for the whole scroll, and keyframes with a name are left out.",
+      "`element.animate()` takes `rangeStart` and `rangeEnd`. The keyframes of a script have no range names in their `offset`.",
+    ],
+  },
+  "scroll-timeline": {
+    examples: [
+      {
+        title: "Tie a sticky header's shadow to the list below it",
+        lang: "css",
+        code: `@keyframes lift {
+  to {
+    box-shadow: 0px 2px 8px rgb(0 0 0 / 0.2);
+  }
+}
+.pane {
+  timeline-scope: --messages;
+}
+.messages {
+  overflow-y: auto;
+  scroll-timeline: --messages;
+}
+.pane-header {
+  animation: lift linear both;
+  animation-timeline: --messages;
+  animation-range: 0px 24px;
+}`,
+      },
+    ],
+    edgeCases: [
+      "The name is looked up on the animated element, then on its ancestors. When several boxes under a `timeline-scope` declare it, the last one in the document answers.",
+      "On one element a scroll timeline wins over a view timeline of the same name, and a later name over an earlier one.",
+    ],
+  },
+  "timeline-scope": {
+    edgeCases: [
+      "The root element looks up every name, so a name that is unique in the document needs no `timeline-scope`. Declare one where a component can appear more than once.",
+      "A name inside a `timeline-scope` is not visible outside it.",
     ],
   },
   "animation-composition": {
@@ -550,6 +700,131 @@ sheet.animate([{ transform: "translateY(100%)" }, { transform: "translateY(0px)"
       "`step-start` is `steps(1, jump-start)` and `step-end` is `steps(1, jump-end)`.",
       "`steps(1, jump-none)` is invalid CSS; Skathi runs it as `steps(2, jump-none)` and gives an advisory.",
       '`CSS.supports("animation-timing-function", "linear(0, 1)")` returns `false`, and `element.animate()` throws a `TypeError` for a `linear()` easing. Test for it before you use one.',
+    ],
+  },
+  "layout-transition": {
+    examples: [
+      {
+        title: "Let a list glide into its new order",
+        lang: "vue",
+        code: `<script setup lang="ts">
+import { ref } from "vue";
+
+const tracks = ref(["Intro", "Verse", "Chorus", "Outro"]);
+</script>
+
+<template>
+  <button @click="tracks = [...tracks].reverse()">Reverse</button>
+  <ul>
+    <li v-for="track in tracks" :key="track" class="track">{{ track }}</li>
+  </ul>
+</template>
+
+<style scoped>
+.track {
+  layout-transition: 400ms spring(0.2);
+}
+</style>`,
+        note: "The `:key` is what keeps an element with its item. Without it the text changes places and no element moves.",
+      },
+      {
+        title: "Grow a card without squeezing its text",
+        lang: "css",
+        code: `.card {
+  width: 200px;
+  overflow: hidden;
+  border-radius: 12px;
+  layout-transition: 250ms ease-out;
+}
+.card.open {
+  width: 420px;
+}`,
+        note: "The text is laid out for 420px at once, and `overflow: hidden` uncovers it as the card grows.",
+      },
+      {
+        title: "Turn it off on request",
+        lang: "css",
+        code: `@media (prefers-reduced-motion: reduce) {
+  .track {
+    layout-transition: none;
+  }
+}`,
+      },
+    ],
+    edgeCases: [
+      "While the window is resized, and for 150 ms after, elements follow the layout directly, so a page does not trail behind its window. A move that is already running keeps its distance to the new place.",
+      "While a `transition` or `animation` changes the layout around the element, inside it or of the element itself, the element follows that motion frame by frame instead of chasing it. A panel that opens inside a card takes the card and the cards after it along; what the motion does not reach still moves on its own.",
+      "Rows added above the view of a scroll container stay where they are when the same update corrects `scrollTop`.",
+      "A box that a script changes on every frame, such as a pane under a dragged splitter, starts a new move each time and trails the pointer. Set `layout-transition: none` during the drag.",
+      "Differences of up to one device pixel are applied at once.",
+      "An element that a script inserts, measures and positions before the next frame appears at its final place.",
+      "To know the final box right after a change, read `offsetLeft`, `offsetTop`, `offsetWidth` and `offsetHeight`: `getBoundingClientRect()` still reports where the element is drawn.",
+      "Do not combine it with a View Transition on the same element: both would animate the move. Set `layout-transition: none` on an element that has a `view-transition-name`.",
+      "Children without a `layout-transition` keep their final place in the box, so centred content moves with the box's origin and not with its growing centre.",
+      "When the system asks for reduced motion, elements take their place at once, like transitions.",
+    ],
+  },
+  "function-spring": {
+    examples: [
+      {
+        title: "Open and close a panel that can change its mind",
+        lang: "vue",
+        code: `<script setup lang="ts">
+import { ref } from "vue";
+
+const open = ref(false);
+</script>
+
+<template>
+  <button @click="open = !open">Details</button>
+  <aside class="panel" :class="{ open }">Details</aside>
+</template>
+
+<style scoped>
+.panel {
+  width: 280px;
+  transform: translateX(-280px);
+  transition: transform 400ms spring();
+}
+.panel.open {
+  transform: translateX(0px);
+}
+</style>`,
+        note: "Clicking again halfway turns the panel around smoothly: it slows down, stops and comes back instead of starting from a standstill.",
+      },
+      {
+        title: "Let a badge bounce and turn the motion off on request",
+        lang: "css",
+        code: `.badge {
+  transform: scale(0);
+  transition: transform 300ms spring(0.4);
+}
+.badge.shown {
+  transform: scale(1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .badge {
+    transition: none;
+  }
+}`,
+      },
+      {
+        title: "Give a spring by its mass, stiffness and damping",
+        lang: "css",
+        code: `.sheet {
+  transition: transform spring(1 170 26);
+}`,
+        note: "The duration follows from the spring, so none is written, and one that is written is ignored.",
+      },
+    ],
+    edgeCases: [
+      "`spring()` with a duration of `0s`, or without one, changes the value at once, like any other timing function. Only `spring(<mass> <stiffness> <damping>)` needs no duration.",
+      "A `spring()` that interrupts a transition with another timing function takes over the speed that curve had at that moment. The other way round, a `cubic-bezier()` starts from the value on screen at its own speed.",
+      "A new target with a `transition-delay` starts from rest, since the value stands still during the delay. A changed `transition-duration` or spring applies from the next change of the value.",
+      "A bounce passes the target where the property allows it. Opacity, colour channels, sizes, padding, border widths and radii stop at the end of their range.",
+      '`animation: slide 400ms spring(0.3)` and `element.animate(…, { duration: 400, easing: "spring(0.3)" })` run each iteration until the spring settles, so it lasts longer than 400 ms, and `getComputedTiming().duration` is that longer time. On a single keyframe, the spring settles within the time to the next one.',
+      "`transitionend` reports the time the spring took as `elapsedTime`. A spring that would ring for longer than a minute ends there.",
+      "A bounce of 1 or more, a mass, stiffness or damping of 0 or less and numbers separated by commas make the declaration invalid, with an advisory in `sk dev` and `sk check`.",
     ],
   },
   "feature-web-animations": {

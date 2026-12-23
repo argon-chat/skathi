@@ -93,7 +93,7 @@ export function shaderModules(
 
 const compilerIds = new Map<string, string>();
 
-function compilerId(compiler: string): string {
+export function compilerId(compiler: string): string {
   let id = compilerIds.get(compiler);
   if (id === undefined) {
     const r = spawnSync(compiler, ["--version"], { encoding: "utf8", windowsHide: true });

@@ -1,0 +1,13 @@
+{
+  "$comment": "CSS anchor positioning: the spec sends the boxes.",
+
+  "name": "sk-test-anchor",
+
+  "window": {
+    "title": "Skathi — anchor (fixture)",
+    "width": 800,
+    "height": 600,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

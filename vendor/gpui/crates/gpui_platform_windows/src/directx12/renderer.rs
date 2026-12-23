@@ -1258,8 +1258,8 @@ impl Renderer {
         let exceeded = depth > MAX_LAYER_DEPTH;
         if exceeded && !self.layer_limit_exceeded {
             let message = format!(
-                "`clip-path` shapes, masks, group `opacity` and layer effects nested more than \
-                 {MAX_LAYER_DEPTH} deep (a mask counts twice) are not applied below that depth: \
+                "`clip-path` shapes, masks, group `opacity`, `filter` and layer effects nested more \
+                 than {MAX_LAYER_DEPTH} deep (a mask counts twice) are not applied below that depth: \
                  the content inside paints without them. Nest fewer of them."
             );
             log::warn!("{message}");
@@ -1595,11 +1595,17 @@ impl Renderer {
                 1,
             ),
             (!scene.paths.is_empty(), ShaderModule::PathTile, 1),
+            (!scene.vn_meshes.is_empty(), ShaderModule::VnMesh, 1),
             (!scene.vn_layers.is_empty(), ShaderModule::VnLayer, 1),
             (!scene.vn_underlays.is_empty(), ShaderModule::VnUnderlay, 1),
             (
                 !scene.backdrop_blur_rects.is_empty(),
                 ShaderModule::BlurRect,
+                1,
+            ),
+            (
+                (scene.backdrop_blur_rects.iter()).any(|rect| rect.filter_before > 0),
+                ShaderModule::BackdropFilter,
                 1,
             ),
         ] {
@@ -3036,6 +3042,7 @@ impl Encoding<'_> {
                     1,
                 )
             }
+            PrimitiveBatch::VnMeshes(range) => self.meshes(range),
             PrimitiveBatch::Underlines(range) => {
                 let buffer = self.data.underlines;
                 self.draw(
@@ -3152,6 +3159,39 @@ impl Encoding<'_> {
             None,
             1,
         )
+    }
+    fn meshes(&mut self, range: std::ops::Range<usize>) -> Result<()> {
+        let mut records = Vec::with_capacity(range.len());
+        let mut points = Vec::new();
+        let meshes = &self.scene.vn_meshes[range];
+        ensure!(
+            meshes.len() <= gpui::VnPaintedMesh::MAX_IN_BUFFER,
+            "too many meshes in one frame"
+        );
+        for mesh in meshes {
+            mesh.append_to(&mut records, &mut points);
+        }
+        let points = upload(self.gpu, &self.retained, self.uploads, &points)?;
+        let buffer = upload(self.gpu, &self.retained, self.uploads, &records)?;
+        self.bind_root();
+        unsafe {
+            self.list
+                .SetGraphicsRootShaderResourceView(ROOT_PATH_CURVES, points);
+        }
+        for (index, mesh) in meshes.iter().enumerate() {
+            let draw = mesh.draw(index);
+            self.draw(
+                ShaderModule::VnMesh,
+                buffer,
+                draw.first_instance,
+                draw.instances,
+                draw.vertices,
+                None,
+                None,
+                1,
+            )?;
+        }
+        Ok(())
     }
     /// The linear copy at full size, then `levels` half-float pyramid levels.
     fn ensure_linear(&mut self, levels: usize) -> Result<()> {
@@ -3290,7 +3330,22 @@ impl Encoding<'_> {
                 .context("D3D12 blur pyramid level missing")?
                 .clone();
             let rect = scale_down(region, level + 1);
-            self.blur_pass(ShaderModule::BlurDownsample, format, &source, &target, rect)?;
+            match request.prefilter.filter(|_| level == 0) {
+                Some(filter) => {
+                    let instance = (self.data.blur_rects, filter);
+                    self.filter_pass(
+                        ShaderModule::BackdropFilter,
+                        format,
+                        instance,
+                        &source,
+                        &target,
+                        rect,
+                    )?
+                }
+                None => {
+                    self.blur_pass(ShaderModule::BlurDownsample, format, &source, &target, rect)?
+                }
+            }
             source = target.sampled();
         }
         for level in (1..levels).rev() {
@@ -3390,21 +3445,31 @@ impl Encoding<'_> {
         target: &Arc<Target>,
         rect: RECT,
     ) -> Result<()> {
+        self.filter_pass(module, format, (self.data.dummy, 0), source, target, rect)
+    }
+    fn filter_pass(
+        &mut self,
+        module: ShaderModule,
+        format: DXGI_FORMAT,
+        (buffer, instance): (GpuAddress, u32),
+        source: &AtlasTexture,
+        target: &Arc<Target>,
+        rect: RECT,
+    ) -> Result<()> {
         self.bind_target_rect(target, rect)?;
-        let buffer = self.data.dummy;
         let pipeline = self.pipelines.pipeline(module, format, 1)?;
-        self.draw_pipeline(&pipeline, buffer, 0, 1, 4, Some(source), None)?;
+        self.draw_pipeline(&pipeline, buffer, instance, 1, 4, Some(source), None)?;
         target.to(self.list, SHADER_READ, self.changes);
         Ok(())
     }
     fn backdrops(&mut self, start: usize, end: usize) -> Result<()> {
         let mut first = start;
         while first < end {
-            let levels = self.scene.backdrop_blur_rects[first].effective_kernel_levels() as usize;
+            let key = self.scene.backdrop_blur_rects[first].vn_blur_key();
             let mut next = first + 1;
             while next < end {
                 let candidate = &self.scene.backdrop_blur_rects[next];
-                if candidate.effective_kernel_levels() as usize != levels
+                if candidate.vn_blur_key() != key
                     || self.scene.backdrop_blur_rects[first..next]
                         .iter()
                         .any(|previous| previous.bounds.intersects(&candidate.bounds))
@@ -3413,7 +3478,8 @@ impl Encoding<'_> {
                 }
                 next += 1;
             }
-            let request = BackdropRequest::blur_rects(&self.scene.backdrop_blur_rects[first..next]);
+            let request =
+                BackdropRequest::blur_rects(&self.scene.backdrop_blur_rects[first..next], first);
             let union = request.samples.context("empty D3D12 backdrop group")?;
             if is_empty(&intersect(round_out(&union, 0), self.clip)) {
                 first = next;
@@ -4802,6 +4868,7 @@ mod tests {
         let text_paint = Arc::new(VnTextPaint {
             fill: VnTextFill {
                 group_id: 1,
+                meshes: Default::default(),
                 backgrounds: vec![linear_gradient(
                     90.,
                     linear_color_stop(rgb(0xff0000), 0.),
@@ -4819,7 +4886,7 @@ mod tests {
         let mut scene = Scene::default();
         scene.vn_push_isolation(VnIsolation {
             geometry: triangle,
-            color_matrix: None,
+            color_filter: None,
             text_paint: Some(text_paint),
             content_mask,
             capture: None,
@@ -4827,11 +4894,14 @@ mod tests {
         });
         scene.vn_push_isolation(VnIsolation {
             geometry: rectangle,
-            color_matrix: Some(VnColorMatrix {
-                group_id: 2,
-                values,
-                linear_rgb: false,
-            }),
+            color_filter: Some(Arc::new(
+                VnColorMatrix {
+                    group_id: 2,
+                    values,
+                    linear_rgb: false,
+                }
+                .into(),
+            )),
             text_paint: None,
             content_mask,
             capture: None,
@@ -4899,7 +4969,7 @@ mod tests {
                 ],
                 bounds: bounds(x, y, width, height),
             }),
-            color_matrix: None,
+            color_filter: None,
             text_paint: None,
             content_mask: mask(right, bottom),
             capture: None,
@@ -5302,6 +5372,7 @@ mod tests {
                 Case::Quads | Case::Solid | Case::Corners => ShaderModule::Quad,
                 Case::Shadows => ShaderModule::Shadow,
                 Case::Underlines => ShaderModule::Underline,
+                Case::Meshes => ShaderModule::VnMesh,
                 Case::Monochrome => ShaderModule::MonochromeSprite,
                 Case::Polychrome => ShaderModule::PolychromeSprite,
             };
@@ -5557,7 +5628,7 @@ mod tests {
                     ],
                     bounds: bounds(x, y, 32., 32.),
                 }),
-                color_matrix: None,
+                color_filter: None,
                 text_paint: None,
                 content_mask,
                 capture: None,
@@ -5631,7 +5702,7 @@ mod tests {
         let whole = Arc::new(VnClipGeometry::rect(bounds(0., 0., 192., 100.)));
         let isolation = |capture| VnIsolation {
             geometry: whole.clone(),
-            color_matrix: None,
+            color_filter: None,
             text_paint: None,
             content_mask,
             capture,
@@ -5770,6 +5841,43 @@ mod tests {
         Ok(())
     }
 
+    fn saturate(scene: &mut Scene, rect: &mut BackdropBlurRect, factor: Option<f32>) {
+        let list = factor.map(gpui::VnFilterFunction::Saturate);
+        scene.vn_set_backdrop_filter(rect, &gpui::VnBackdropFilter::new(list.as_slice(), &[]));
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a native D3D12 adapter; run explicitly for renderer qualification"]
+    fn native_css_filters_show_what_their_functions_give_in_order() -> Result<()> {
+        use gpui::filter_test_scene::HEIGHT;
+        use gpui::hdr_test_scene::{SDR_WHITE, halves_to_pixels};
+        let mut renderer = offscreen(HEIGHT, HEIGHT)?;
+        for hdr in [false, true] {
+            let page = gpui::filter_test_scene::page(&*renderer.atlas, hdr)?;
+            renderer.width = page.width();
+            let opaque = WindowBackgroundAppearance::Opaque;
+            if !hdr {
+                page.check_sdr(&renderer.render_to_image(&page.scene, opaque)?)?;
+                continue;
+            }
+            renderer.set_hdr_output(Some(HdrOutput {
+                sdr_white: SDR_WHITE,
+                content_headroom: 100.0,
+            }));
+            renderer.apply_hdr_output()?;
+            let output = Target::new_in(&renderer.gpu, HDR_FORMAT, page.width(), HEIGHT, 1)?;
+            let mut uploads = UploadPool::default();
+            uploads.begin(renderer.gpu.completed_value(), 0)?;
+            renderer.render(&page.scene, opaque, output.clone(), true, &mut uploads)?;
+            uploads.finish();
+            let halves: Vec<u16> = (renderer.read_target(output)?.chunks_exact(2))
+                .map(|half| u16::from_le_bytes([half[0], half[1]]))
+                .collect();
+            page.check_hdr(&halves_to_pixels(&halves))?;
+        }
+        Ok(())
+    }
+
     #[::core::prelude::v1::test]
     #[ignore = "requires a native D3D12 adapter and a wgpu adapter"]
     fn native_backdrop_saturation_and_wgpu_preserve_greys_and_scale_chroma() -> Result<()> {
@@ -5784,8 +5892,9 @@ mod tests {
             blur_radius: ScaledPixels(4.),
             ..Default::default()
         };
-        let mut filtered = |rect: BackdropBlurRect| -> Result<_> {
+        let mut filtered = |mut rect: BackdropBlurRect, saturation: Option<f32>| -> Result<_> {
             let mut scene = Scene::default();
+            saturate(&mut scene, &mut rect, saturation);
             for (x, color) in [(0., 0xc04040), (22., 0x808080), (44., 0x4040c0)] {
                 scene.insert_primitive(quad(bounds(x, 0., 22., 64.), rgb(color), content_mask));
             }
@@ -5801,13 +5910,13 @@ mod tests {
                 close_channel(actual, expected);
             }
         };
-        let plain = filtered(blur)?;
+        let plain = filtered(blur, None)?;
         for (saturation, red, blue) in [
             (0., [91, 91, 91, 255], [73, 73, 73, 255]),
             (1., [192, 64, 64, 255], [64, 64, 192, 255]),
             (1.4, [232, 53, 53, 255], [60, 60, 240, 255]),
         ] {
-            let images = filtered(BackdropBlurRect { saturation, ..blur })?;
+            let images = filtered(blur, Some(saturation))?;
             if saturation == 1. {
                 assert_eq!(images, plain);
             }
@@ -5818,21 +5927,20 @@ mod tests {
                 check(image, 2, [192, 64, 64, 255]);
             }
         }
-        for image in filtered(BackdropBlurRect {
-            saturation: 0.,
+        let sharp = BackdropBlurRect {
             blur_radius: ScaledPixels(0.),
             ..blur
-        })? {
+        };
+        for image in filtered(sharp, Some(0.))? {
             check(&image, 21, [91, 91, 91, 255]);
             check(&image, 22, [128, 128, 128, 255]);
         }
 
         let mut scene = Scene::default();
         scene.insert_primitive(quad(blur.bounds, gpui::rgba(0xc0404080), content_mask));
-        scene.insert_primitive(BackdropBlurRect {
-            saturation: 1.4,
-            ..blur
-        });
+        let mut rect = blur;
+        saturate(&mut scene, &mut rect, Some(1.4));
+        scene.insert_primitive(rect);
         scene.finish();
         let image = native.render_to_image(&scene, WindowBackgroundAppearance::Transparent)?;
         check(&image, 32, [116, 27, 27, 128]);
@@ -5857,13 +5965,14 @@ mod tests {
             },
             content_mask,
         ));
-        scene.insert_primitive(BackdropBlurRect {
+        let mut rect = BackdropBlurRect {
             bounds,
             content_mask,
             blur_radius: ScaledPixels(4.),
-            saturation: 0.,
             ..Default::default()
-        });
+        };
+        saturate(&mut scene, &mut rect, Some(0.));
+        scene.insert_primitive(rect);
         scene.finish();
         let shown = render_hdr_scene(&mut renderer, &scene)?;
         let at = ((PASS_SIDE / 2 * PASS_SIDE + PASS_SIDE / 2) * 4) as usize;
@@ -5883,16 +5992,17 @@ mod tests {
         scene.insert_primitive(quad(bounds(0., 0., 64., 64.), rgb(0x000000), content_mask));
         scene.insert_primitive(quad(bounds(0., 0., 32., 64.), rgb(0xffffff), content_mask));
         scene.insert_primitive(quad(bounds(4., 40., 56., 6.), rgb(0x3060d0), content_mask));
-        scene.insert_primitive(BackdropBlurRect {
+        let mut rect = BackdropBlurRect {
             bounds: bounds(4., 4., 40., 30.),
             content_mask: mask(36., 64.),
             corner_radii: Corners::all(ScaledPixels(10.)),
             blur_radius: ScaledPixels(10.),
-            saturation: 1.4,
             opacity: 0.8,
             tint: Hsla { a: 0.3, ..red() },
             ..Default::default()
-        });
+        };
+        saturate(&mut scene, &mut rect, Some(1.4));
+        scene.insert_primitive(rect);
         scene.insert_primitive(EffectQuad {
             effect_id: effect_id::FROST,
             bounds: bounds(36., 4., 24., 30.),

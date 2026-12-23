@@ -638,6 +638,20 @@ interface TextDecoder {
 /** `label` is any label of the Encoding Standard; an unknown one throws a `RangeError`. */
 declare var TextDecoder: { new (label?: string, options?: TextDecoderOptions): TextDecoder; prototype: TextDecoder };
 
+interface FormData extends Iterable<[string, string | File]> {
+  append(name: string, value: string | Blob, fileName?: string): void;
+  delete(name: string): void;
+  get(name: string): string | File | null;
+  getAll(name: string): (string | File)[];
+  has(name: string): boolean;
+  set(name: string, value: string | Blob, fileName?: string): void;
+  forEach(callbackfn: (value: string | File, key: string, parent: FormData) => void, thisArg?: unknown): void;
+  entries(): IterableIterator<[string, string | File]>;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string | File>;
+}
+declare var FormData: { new (): FormData; prototype: FormData };
+
 interface Headers {
   get(name: string): string | null;
   has(name: string): boolean;
@@ -648,11 +662,18 @@ interface Response {
   readonly statusText: string;
   readonly url: string;
   readonly redirected: boolean;
+  readonly type: string;
   readonly headers: Headers;
+  /** Reads from the network as fast as it is read; `null` for a response that has no body. */
+  readonly body: ReadableStream<Uint8Array<ArrayBuffer>> | null;
+  readonly bodyUsed: boolean;
   json(): Promise<unknown>;
   text(): Promise<string>;
   arrayBuffer(): Promise<ArrayBuffer>;
+  bytes(): Promise<Uint8Array<ArrayBuffer>>;
   blob(): Promise<Blob>;
+  formData(): Promise<FormData>;
+  clone(): Response;
 }
 type RequestInit = Record<string, unknown>;
 declare function fetch(input: string | URL, init?: RequestInit): Promise<Response>;

@@ -21,7 +21,9 @@ use crate::json::{self, Json};
 use sk_devtools_proto::network as wire;
 
 const CAPACITY: usize = 300;
-/// One body. Keep in step with `CAP` in `TEE_JS`.
+/// How often the row of a response that is still arriving is shown again.
+const ROW_EVERY_MS: f64 = 100.0;
+/// One body.
 pub(crate) const BODY_CAP: usize = 256 * 1024;
 pub(crate) const BODY_BUDGET: usize = 12 * 1024 * 1024;
 const META_CAP: usize = 16 * 1024;
@@ -95,6 +97,17 @@ impl Body {
     fn held(&self) -> usize {
         self.bytes.len()
     }
+}
+
+/// How far a response body has come.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct Arrival {
+    seen: usize,
+    /// Since the request.
+    ms: f64,
+    over: bool,
+    /// Why it ended early.
+    error: Option<String>,
 }
 
 #[derive(Default)]
@@ -185,6 +198,9 @@ struct Record {
     conn: Option<Conn>,
     /// The final hop's `Set-Cookie` lines as received; present exactly when `conn` is.
     wire_cookies: Option<Vec<String>>,
+    /// What the row does not show yet.
+    news: Option<Arrival>,
+    shown_at: f64,
 }
 
 impl Record {
@@ -272,7 +288,9 @@ fn take_flag(meta: &mut Json, key: &str) -> bool {
 struct Ring {
     /// `(seq, JSON the JS side built)`, kept as text to skip a parse/print round trip.
     entries: VecDeque<(u64, String)>,
-    pending: Vec<String>,
+    pending: Vec<(u64, String)>,
+    /// Records with [`Record::news`].
+    arriving: Vec<u64>,
     next_seq: u64,
     dropped: u64,
     /// Ascending `rid` (pushed at the back), so a binary search finds one.
@@ -306,6 +324,7 @@ impl Ring {
         Ring {
             entries: VecDeque::with_capacity(CAPACITY),
             pending: Vec::new(),
+            arriving: Vec::new(),
             next_seq: 1,
             dropped: 0,
             records: VecDeque::new(),
@@ -340,7 +359,7 @@ impl Ring {
         }
         self.entries.push_back((seq, stamped.clone()));
         if self.pending.len() < CAPACITY {
-            self.pending.push(stamped);
+            self.pending.push((seq, stamped));
         }
         if let Some(rid) = rid {
             // `forget_seq` above may have removed a record, so look it up again.
@@ -367,6 +386,15 @@ impl Ring {
         let r = &mut self.records[i];
         r.conn = Some(conn);
         r.wire_cookies = Some(lines);
+    }
+
+    /// What the HTTP cache did, known once the body is complete.
+    fn cached(&mut self, rid: u64, outcome: &'static str) {
+        if let Some(i) = self.index_of(rid)
+            && let Some(c) = self.records[i].conn.as_mut()
+        {
+            c.cache = outcome;
+        }
     }
 
     /// A summary row left the ring; its record goes with its LAST row.
@@ -451,6 +479,83 @@ impl Ring {
         match which {
             Which::Req => self.records[i].req = Some(body),
             Which::Res => self.records[i].res = Some(body),
+        }
+    }
+
+    /// More of a response body, or its end. Only a body announced with [`Self::attach_body`] is kept.
+    fn arrived(&mut self, rid: u64, bytes: &[u8], news: Arrival) {
+        self.make_room(bytes.len());
+        let Some(i) = self.index_of(rid) else { return };
+        let r = &mut self.records[i];
+        if let Some(b) = r.res.as_mut() {
+            if !b.evicted {
+                let n = bytes.len().min(BODY_CAP.saturating_sub(b.bytes.len()));
+                b.bytes.extend_from_slice(&bytes[..n]);
+                self.held += n;
+            }
+            set(&mut b.meta, "seen", Json::n(news.seen as f64));
+            if news.over && news.error.is_none() {
+                let kept = b.evicted || b.bytes.len() == news.seen;
+                let skipped = b.meta.iter().any(|(k, _)| k == "note");
+                set(&mut b.meta, "total", Json::n(news.seen as f64));
+                set(&mut b.meta, "complete", Json::Bool(kept || skipped));
+            }
+            if let Some(e) = &news.error {
+                let note = format!("the body did not arrive in full: {e}");
+                set(&mut b.meta, "note", Json::s(note));
+            }
+        }
+        if news.over {
+            let key = match news.error {
+                Some(_) => "failedMs",
+                None => "bodyMs",
+            };
+            let timing = Json::obj(vec![(key, Json::n(news.ms))]);
+            r.merge(Json::obj(vec![("timing", timing)]), 32);
+        }
+        if r.news.replace(news).is_none() {
+            self.arriving.push(rid);
+        }
+    }
+
+    /// Brings the rows of arriving responses up to date; `now` keeps those shown a moment ago back.
+    fn refresh(&mut self, now: Option<f64>) {
+        for rid in std::mem::take(&mut self.arriving) {
+            let Some(i) = self.index_of(rid) else {
+                continue;
+            };
+            let r = &mut self.records[i];
+            let early = now.is_some_and(|t| t - r.shown_at < ROW_EVERY_MS);
+            if early && r.news.as_ref().is_some_and(|n| !n.over) {
+                self.arriving.push(rid);
+                continue;
+            }
+            let (Some(news), Some(&seq)) = (r.news.take(), r.seqs.last()) else {
+                continue;
+            };
+            r.shown_at = now.unwrap_or(r.shown_at);
+            let cache = r.conn.as_ref().map(|c| c.cache).filter(|c| *c != "off");
+            let Ok(at) = self.entries.binary_search_by_key(&seq, |(s, _)| *s) else {
+                continue;
+            };
+            let Some(Json::Obj(mut row)) = json::parse(&self.entries[at].1) else {
+                continue;
+            };
+            set(&mut row, "ms", Json::n(news.ms));
+            set(&mut row, "received", Json::n(news.seen as f64));
+            if let Some(cache) = cache {
+                set(&mut row, "cache", Json::s(cache));
+            }
+            if let Some(e) = news.error {
+                set(&mut row, "error", Json::s(e));
+            }
+            let raw = Json::Obj(row).to_json();
+            self.entries[at].1 = raw.clone();
+            if let Some(at) = self.pending.iter().position(|(s, _)| *s == seq) {
+                self.pending[at].1 = raw;
+            } else if self.pending.len() < CAPACITY {
+                self.pending.push((seq, raw));
+            }
         }
     }
 
@@ -971,6 +1076,16 @@ struct Packet {
     text: bool,
     cut: bool,
 }
+
+impl Packet {
+    fn bytes(&self) -> Vec<u8> {
+        self.body
+            .as_deref()
+            .and_then(sk_runtime::redjs::webapi::fsutil::b64_decode)
+            .unwrap_or_default()
+    }
+}
+
 pub(crate) fn isolate_event(id: u64, message: &str) {
     if !super::enabled() || message.len() > BODY_CAP * 2 {
         return;
@@ -1016,13 +1131,19 @@ pub(crate) fn isolate_event(id: u64, message: &str) {
                 ring.merge_meta(rid, meta, msg.raw.len())
             }
         }),
+        "arrived" => {
+            let Ok(news) = serde_json::from_str::<Arrival>(&msg.raw) else {
+                return;
+            };
+            with_ring(|ring| {
+                if let Some(rid) = resolve(ring, msg.local) {
+                    ring.arrived(rid, &msg.bytes(), news)
+                }
+            })
+        }
         "req" | "res" => {
             let Json::Obj(meta) = meta else { return };
-            let bytes = msg
-                .body
-                .as_deref()
-                .and_then(sk_runtime::redjs::webapi::fsutil::b64_decode)
-                .unwrap_or_default();
+            let bytes = msg.bytes();
             if bytes.len() > BODY_CAP {
                 return;
             }
@@ -1160,14 +1281,20 @@ pub fn mark_reload(cause: &str) {
     });
 }
 
-/// Everything recorded since the last call; the push channel drains it once per frame.
+/// Everything recorded since the last call; the push channel drains it once per frame. A row that
+/// changed comes again under its own `seq`.
 pub fn drain() -> Vec<String> {
-    with_ring(|ring| std::mem::take(&mut ring.pending))
+    with_ring(|ring| {
+        ring.refresh(Some(now_ms()));
+        let pending = std::mem::take(&mut ring.pending);
+        pending.into_iter().map(|(_, row)| row).collect()
+    })
 }
 
 /// `(entries, next, dropped)` from `since`: the `net` command's answer.
 pub fn since(since: u64) -> (Vec<String>, u64, u64) {
     with_ring(|ring| {
+        ring.refresh(None);
         let out: Vec<String> = ring
             .entries
             .iter()
@@ -1180,7 +1307,10 @@ pub fn since(since: u64) -> (Vec<String>, u64, u64) {
 
 /// The `net_detail` answer: everything recorded about the exchange behind summary row `seq`.
 pub fn detail(seq: u64) -> Result<wire::Detail, String> {
-    with_ring(|ring| ring.detail(seq))
+    with_ring(|ring| {
+        ring.refresh(None);
+        ring.detail(seq)
+    })
 }
 
 pub fn frames(seq: u64, since: u64) -> Result<wire::Frames, String> {
@@ -1511,6 +1641,48 @@ mod tests {
             b.get("stored").and_then(Json::as_f64),
             Some(BODY_CAP as f64)
         );
+    }
+
+    #[test]
+    fn an_arriving_body_moves_its_row_and_its_preview() {
+        let mut ring = Ring::new();
+        let rid = begun(&mut ring, "fetch");
+        let seq = summary(&mut ring, Some(rid));
+        ring.attach_body(rid, Which::Res, body(vec![], r#"{"complete":false}"#));
+        let news = |seen, over, error: Option<&str>| Arrival {
+            seen,
+            ms: seen as f64,
+            over,
+            error: error.map(Into::into),
+        };
+        let row = |ring: &Ring| json::parse(&ring.entries.back().unwrap().1).unwrap();
+        let number = |j: &Json, key: &str| j.get(key).and_then(Json::as_f64);
+        ring.pending.clear();
+        ring.refresh(Some(1000.0));
+        assert!(ring.pending.is_empty());
+
+        ring.arrived(rid, b"abc", news(3, false, None));
+        ring.refresh(Some(1000.0));
+        ring.arrived(rid, b"def", news(6, false, None));
+        ring.refresh(Some(1001.0));
+        assert_eq!(number(&row(&ring), "received"), Some(3.0));
+        ring.refresh(Some(1000.0 + ROW_EVERY_MS));
+        assert_eq!(number(&row(&ring), "received"), Some(6.0));
+        assert_eq!(ring.pending.len(), 1);
+
+        let rest = vec![b'x'; BODY_CAP];
+        ring.arrived(rid, &rest, news(6 + BODY_CAP, true, None));
+        ring.refresh(Some(1001.0));
+        assert_eq!(number(&row(&ring), "ms"), Some((6 + BODY_CAP) as f64));
+        assert_eq!((ring.held, ring.entries.len()), (BODY_CAP, 1));
+        let shown = detail(&ring, seq).unwrap();
+        let res = shown.get("response").and_then(|r| r.get("body")).unwrap();
+        assert_eq!(number(res, "total"), Some((6 + BODY_CAP) as f64));
+        assert_eq!(res.get("truncated").and_then(Json::as_bool), Some(true));
+
+        ring.arrived(rid, &[], news(7, true, Some("cut")));
+        ring.refresh(None);
+        assert_eq!(row(&ring).get("error").and_then(Json::as_str), Some("cut"));
     }
 
     #[test]

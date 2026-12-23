@@ -794,6 +794,26 @@ describe("build.ts (dev): what a failed pass built is published once the build i
     return { app, dist, put, id, errors, changes, bundle, failure };
   };
 
+  test("an empty line saved together with a file the module inlines reloads the module", async () => {
+    const f = fixture({
+      "src/main.ts": 'export { note } from "./Note.vue";\n',
+      "src/Note.vue":
+        '<script lang="ts">\nimport note from "./note.txt?raw";\nexport { note };\n</script>\n\n<template><p /></template>\n',
+      "src/note.txt": "first",
+    });
+    const proc = await watchBuild(join(f.app, "src/main.ts"), f.dist, f.errors);
+    try {
+      f.put("src/note.txt", "second");
+      f.put("src/Note.vue", read(join(f.app, "src/Note.vue")).replace("</script>\n", "</script>\n\n"));
+      const kind = () => f.changes().find((c) => c.id === f.id("src/Note.vue"))?.kind;
+      expect(await until(() => kind() !== undefined)).toBe(true);
+      expect(kind()).toBe("reload");
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  }, 90_000);
+
   test("a module whose first worker did not bundle starts it once the worker does", async () => {
     const f = fixture({
       "src/main.ts": "export const start = () => null;\n",

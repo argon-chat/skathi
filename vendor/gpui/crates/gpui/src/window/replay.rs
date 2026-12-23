@@ -11,6 +11,31 @@ pub struct VnPaintPatch {
     pub offset: Point<Pixels>,
 }
 
+/// A `mesh-gradient()` of the current frame with other points and colours.
+#[expect(missing_docs)]
+pub struct VnMeshPatch {
+    pub operation: usize,
+    pub mesh: Arc<crate::VnMeshGradient>,
+}
+
+impl VnMeshPatch {
+    fn primitive(&self, scene: &Scene, scale: f32) -> Option<Primitive> {
+        let PaintOperation::Primitive(Primitive::VnMesh(original)) =
+            scene.paint_operations.get(self.operation)?
+        else {
+            return None;
+        };
+        // The recorded light may already be cut to the element's limit.
+        if self.mesh.light > original.mesh.light {
+            return None;
+        }
+        let mut mesh =
+            crate::VnPaintedMesh::new(&self.mesh, original.mesh.quad, scale, original.opacity)?;
+        mesh.owner = original.owner;
+        Some(mesh.into())
+    }
+}
+
 impl VnPaintPatch {
     fn primitive(&self, scene: &Scene, scale: f32) -> Option<Primitive> {
         let PaintOperation::Primitive(original) = scene.paint_operations.get(self.operation)?
@@ -61,9 +86,22 @@ impl Window {
         self.next_frame.scene.paint_operations.len()
     }
 
+    /// The recorded operations from `start` on that paint a mesh under the hitbox tag `owner`.
+    pub fn vn_mesh_operations(&self, owner: u32, start: usize) -> Vec<usize> {
+        let operations = &self.next_frame.scene.paint_operations;
+        (start..operations.len())
+            .filter(|&at| {
+                matches!(
+                    &operations[at],
+                    PaintOperation::Primitive(Primitive::VnMesh(mesh)) if mesh.owner == owner
+                )
+            })
+            .collect()
+    }
+
     /// Rebuilds draw order from the last recording, retaining dispatch and layout state.
-    pub fn vn_replay_paint(&mut self, patches: &[VnPaintPatch]) -> bool {
-        if patches.is_empty()
+    pub fn vn_replay_paint(&mut self, patches: &[VnPaintPatch], meshes: &[VnMeshPatch]) -> bool {
+        if (patches.is_empty() && meshes.is_empty())
             || self.vn_is_dirty()
             || self.is_a11y_active()
             || self.scene_animation_interval.get().is_some()
@@ -75,7 +113,13 @@ impl Window {
             return false;
         }
         let frame = &mut self.rendered_frame;
-        let mut edits = Vec::with_capacity(patches.len());
+        let mut edits = Vec::with_capacity(patches.len() + meshes.len());
+        for patch in meshes {
+            let Some(primitive) = patch.primitive(&frame.scene, self.scale_factor) else {
+                return false;
+            };
+            edits.push((patch.operation, primitive));
+        }
         let mut hits = Vec::new();
         for patch in patches {
             let Some(primitive) = patch.primitive(&frame.scene, self.scale_factor) else {

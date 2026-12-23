@@ -1,5 +1,5 @@
 use super::*;
-use sk_devtools_proto::reply::LogEntry;
+use sk_devtools_proto::{network::Entry, reply::LogEntry};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
@@ -178,6 +178,26 @@ fn an_app_that_starts_again_is_found_without_a_reconnect() {
 }
 
 #[test]
+fn a_handshake_written_before_the_wait_begins_ends_it() {
+    let dir = std::env::temp_dir().join(format!("sk-client-early-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("devtools.json");
+    std::fs::write(&file, "new").unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (_tx, rx) = async_channel::unbounded();
+    for tried in [None, Some(&b"old"[..])] {
+        let found = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), wait(&file, tried, &rx)).await
+        });
+        assert_eq!(found, Ok(true));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_restart_empties_the_log_unless_it_is_preserved() {
     for preserve in [false, true] {
         let mut model = Model {
@@ -266,15 +286,12 @@ fn subscriptions_bound_history_and_ignore_overlapping_snapshots() {
             .unwrap();
     }
     assert_eq!(model.logs.front().unwrap().seq, 10);
-    for _ in 0..2 {
-        model
-            .ingest(
-                "net",
-                json!({"entries":[{"seq":1,"kind":"fetch","url":"https://example.test/"}]}),
-            )
-            .unwrap();
+    for received in 1..3 {
+        let row = json!({"seq":1,"kind":"fetch","url":"https://example.test/","received":received});
+        model.ingest("net", json!({"entries":[row]})).unwrap();
     }
     assert_eq!(model.requests.len(), 1);
+    assert!(matches!(&model.requests[0], Entry::Row(row) if row.received == Some(2.)));
     for fps in 0..130 {
         model.ingest("perf", json!({"fps":fps})).unwrap();
     }

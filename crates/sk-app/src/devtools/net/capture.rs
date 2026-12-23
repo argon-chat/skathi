@@ -4,13 +4,22 @@ use crate::{
     js::{Context, Error, Result as JsResult, Value},
 };
 use serde_json::{json, Value as Data};
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc,
+use sk_runtime::redjs::{
+    context::{self, ContextId},
+    web,
+    webapi::http::{cache::Outcome, HttpError},
+};
+use std::{
+    ffi::c_void,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
 };
 
 const SMALL_BLOB: usize = 65536;
-const READ_LIMIT: usize = 16 * 1024 * 1024;
+/// How long an isolate gathers the news of an arriving body before it reports them.
+const REPORT_EVERY_MS: f64 = 50.0;
 type Headers = Vec<(String, String)>;
 
 #[derive(Clone, Copy)]
@@ -33,7 +42,7 @@ impl Capture {
         };
         if isolated {
             cap.id = NEXT.fetch_add(1, Ordering::Relaxed);
-            cap.post(js, "begin", raw, None);
+            cap.post(js.c.raw(), "begin", raw, None);
         } else if let Some(mut meta) = json::parse(&raw) {
             let jar = take_flag(&mut meta, "jar")
                 .then(|| {
@@ -46,7 +55,7 @@ impl Capture {
         }
         cap
     }
-    fn post(self, js: &Scope, op: &str, raw: String, body: Option<Body>) {
+    fn post(self, g: *mut c_void, op: &str, raw: String, body: Option<Body>) {
         if raw.len() > META_CAP {
             return;
         }
@@ -59,7 +68,7 @@ impl Capture {
             body: body.map(|b| redjs::webapi::fsutil::b64_encode(&b.bytes)),
         };
         if let Ok(line) = serde_json::to_string(&msg) {
-            crate::stdlib::isolator::network(js.c.raw(), line)
+            crate::stdlib::isolator::network(g, line)
         }
     }
     fn elapsed(self) -> f64 {
@@ -72,7 +81,7 @@ impl Capture {
         }
         let raw = data.to_string();
         if self.isolated {
-            self.post(js, "row", raw, None)
+            self.post(js.c.raw(), "row", raw, None)
         } else {
             record_source(&sources::name(js.c.raw()), &raw);
         }
@@ -80,7 +89,7 @@ impl Capture {
     fn meta(self, js: &Scope, data: Data) {
         let raw = data.to_string();
         if self.isolated {
-            return self.post(js, "meta", raw, None);
+            return self.post(js.c.raw(), "meta", raw, None);
         }
         let Some(mut meta) = json::parse(&raw) else {
             return;
@@ -115,7 +124,7 @@ impl Capture {
         };
         if self.isolated {
             self.post(
-                js,
+                js.c.raw(),
                 if side == Which::Req { "req" } else { "res" },
                 raw,
                 Some(body),
@@ -313,23 +322,110 @@ fn header<'a>(pairs: &'a Headers, name: &str) -> &'a str {
         .map_or("", |(_, v)| v)
 }
 
-fn skip(method: &str, status: u16, ct: &str, size: Option<usize>) -> Option<String> {
-    let mime = ct.trim_start().to_ascii_lowercase();
+fn empty(method: &str, status: u16) -> Option<String> {
     if method == "HEAD" {
         Some("a HEAD response has no body".into())
     } else if matches!(status, 204 | 205 | 304) {
         Some(format!("a {status} response has no body"))
-    } else if mime.starts_with("text/event-stream") {
-        Some("an event stream is not read: it may never end".into())
-    } else if ["image/", "audio/", "video/"]
-        .iter()
-        .any(|s| mime.starts_with(s))
-    {
-        Some("media bodies are not captured".into())
-    } else if size.is_some_and(|n| n > READ_LIMIT) {
-        Some("the declared response size exceeds the 16 MB preview limit".into())
     } else {
         None
+    }
+}
+
+fn media(ct: &str) -> bool {
+    let mime = ct.trim_start().to_ascii_lowercase();
+    ["image/", "audio/", "video/"]
+        .iter()
+        .any(|s| mime.starts_with(s))
+}
+
+/// Shows the panel a response body as it arrives, from the network's threads.
+struct Watcher {
+    cap: Capture,
+    /// Where an isolate reports from.
+    report: Option<(usize, ContextId)>,
+    state: Arc<Mutex<Watched>>,
+}
+
+#[derive(Default)]
+struct Watched {
+    news: Arrival,
+    /// How much more of the body is wanted.
+    room: usize,
+    /// Not reported yet.
+    bytes: Vec<u8>,
+    fresh: bool,
+    waiting: bool,
+}
+
+impl Watcher {
+    fn new(js: &Scope, cap: Capture, preview: bool) -> Self {
+        let g = js.c.raw();
+        let id = cap.isolated.then(|| context::id_of(g)).flatten();
+        Self {
+            cap,
+            report: id.map(|id| (g as usize, id)),
+            state: Arc::new(Mutex::new(Watched {
+                room: if preview { BODY_CAP } else { 0 },
+                ..Default::default()
+            })),
+        }
+    }
+
+    fn tell(&self, bytes: &[u8], over: Option<Option<String>>) {
+        let mut s = self.state.lock().unwrap();
+        let n = bytes.len().min(s.room);
+        s.room -= n;
+        s.news.seen += bytes.len();
+        s.news.ms = self.cap.elapsed();
+        if let Some(error) = over {
+            s.news.over = true;
+            s.news.error = error;
+        }
+        if !self.cap.isolated {
+            let news = s.news.clone();
+            return with_ring(|ring| ring.arrived(self.cap.id, &bytes[..n], news));
+        }
+        s.bytes.extend_from_slice(&bytes[..n]);
+        s.fresh = true;
+        if s.waiting && !s.news.over {
+            return;
+        }
+        s.waiting = true;
+        let delay = if s.news.over { 0.0 } else { REPORT_EVERY_MS };
+        drop(s);
+        let Some((g, id)) = self.report else { return };
+        let (cap, state) = (self.cap, self.state.clone());
+        let report = move |g| {
+            let mut s = state.lock().unwrap();
+            s.waiting = false;
+            if !std::mem::take(&mut s.fresh) {
+                return;
+            }
+            let body = Body {
+                bytes: std::mem::take(&mut s.bytes),
+                text: false,
+                cut: false,
+                meta: vec![],
+                evicted: false,
+            };
+            let raw = json!(s.news).to_string();
+            drop(s);
+            cap.post(g, "arrived", raw, Some(body));
+        };
+        web::schedule_for(g as *mut c_void, id, delay, Box::new(report));
+    }
+}
+
+impl fetch::Watch for Watcher {
+    fn chunk(&self, bytes: &[u8]) {
+        self.tell(bytes, None);
+    }
+    fn end(&self, result: Result<Option<Outcome>, &HttpError>) {
+        if let (false, Ok(Some(outcome))) = (self.cap.isolated, &result) {
+            with_ring(|ring| ring.cached(self.cap.id, outcome.as_str()));
+        }
+        self.tell(&[], Some(result.err().map(|e| e.message.clone())));
     }
 }
 
@@ -351,12 +447,14 @@ fn response(js: &Scope, cap: Capture, res: Value, url: &str, method: &str) {
     let status = js.get(res, "status").as_number().unwrap_or_default() as u16;
     let ct = header(&hs, "content-type");
     let size = header(&hs, "content-length").parse::<usize>().ok();
+    let empty = empty(method, status);
     cap.row(
         js,
         json!({
             "kind":"fetch", "method":method, "url":url, "at":cap.start, "ms":cap.elapsed(),
             "status":status, "ok":js.get(res,"ok").as_bool(),
-            "received":size.filter(|n|*n>0), "type":(!ct.is_empty()).then_some(ct)
+            "received":size.filter(|n| empty.is_some() && *n > 0),
+            "type":(!ct.is_empty()).then_some(ct)
         }),
     );
     cap.meta(js,json!({
@@ -366,35 +464,32 @@ fn response(js: &Scope, cap: Capture, res: Value, url: &str, method: &str) {
         },
         "timing":{"headersMs":cap.elapsed()}, "jarAfter":true
     }));
-    if let Some(note) = skip(method, status, ct, size) {
+    if let Some(note) = empty {
         return cap.note(js, Which::Res, json!({"note":note,"total":size,"mime":ct}));
     }
-    // Reading Response.body marks it used in redjs. Only touch the clone.
-    let copy = js.call(res, "clone", &[]);
-    if let Ok(clone) = copy
-        && let Ok(reader) = js.call(js.get(clone, "body"), "getReader", &[])
-    {
-        stream(js, cap, reader, ct, size);
+    let preview = !media(ct);
+    let coded = !header(&hs, "content-encoding").is_empty();
+    cap.note(
+        js,
+        Which::Res,
+        json!({
+            "mime":ct, "seen":0, "complete":false, "total":size.filter(|_| !coded),
+            "note":(!preview).then_some("media bodies are not captured")
+        }),
+    );
+    let watch = Arc::new(Watcher::new(js, cap, preview));
+    // SAFETY: res is rooted in this callback's owning context.
+    if unsafe { fetch::watch_body(js.c.raw(), res.0, watch) } {
         return;
     }
-    let copy = copy.and_then(|copy| js.call(copy, "arrayBuffer", &[]));
-    let p = match copy {
-        Ok(p) => p,
-        Err(e) => return cap.note(js, Which::Res, json!({"note":js.error(e),"mime":ct})),
-    };
-    let mime = ct.to_string();
-    let done = js.callback("body", 1, move |js, args| {
-        cap.bytes(js, Which::Res, args.arg(0), json!({"mime":mime}));
-        cap.meta(js, json!({"timing":{"bodyMs":cap.elapsed()}}));
-        Ok(Value::undefined())
-    });
-    let mime = ct.to_string();
-    let fail = js.callback("bodyError", 1, move |js, args| {
-        let note = format!("reading the clone failed: {}", js.text(args.arg(0)));
-        cap.note(js, Which::Res, json!({"mime":mime,"note":note}));
-        Ok(Value::undefined())
-    });
-    let _ = js.call(p, "then", &[done, fail]);
+    // The body is a stream of the app's own.
+    match js
+        .call(res, "clone", &[])
+        .and_then(|clone| js.call(js.get(clone, "body"), "getReader", &[]))
+    {
+        Ok(reader) => stream(js, cap, reader, ct, size),
+        Err(e) => cap.note(js, Which::Res, json!({"note":js.error(e),"mime":ct})),
+    }
 }
 
 fn stream(js: &Scope, cap: Capture, reader: Value, ct: &str, size: Option<usize>) {
@@ -885,19 +980,5 @@ pub(crate) fn install(c: &Context, isolated: bool) {
     let _ = install_xhr(&js, isolated);
     if !isolated {
         let _ = install_socket(&js);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn bounded_body_previews() {
-        assert!(skip("GET", 200, "TEXT/EVENT-stream", None).is_some());
-        assert!(skip("GET", 200, "video/mpeg", None).is_some());
-        assert!(skip("HEAD", 200, "", None).is_some());
-        assert!(skip("POST", 204, "", None).is_some());
-        assert!(skip("GET", 200, "", Some(READ_LIMIT + 1)).is_some());
-        assert!(skip("GET", 200, "application/json", Some(READ_LIMIT)).is_none());
     }
 }

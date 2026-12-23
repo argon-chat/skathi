@@ -18,6 +18,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     fmt::Debug,
+    hash::{Hash as _, Hasher as _},
     iter::Peekable,
     mem,
     ops::Range,
@@ -91,6 +92,7 @@ pub struct Scene {
     pub effect_texture_sets: Vec<std::sync::Arc<crate::EffectTextureSet>>,
     effect_texture_set_index: HashMap<crate::EffectTextureKey, usize>,
     pub paths: Vec<PaintedPath>,
+    pub vn_meshes: Vec<crate::VnPaintedMesh>,
     pub underlines: Vec<Underline>,
     pub monochrome_sprites: Vec<MonochromeSprite>,
     pub subpixel_sprites: Vec<SubpixelSprite>,
@@ -110,6 +112,8 @@ pub struct Scene {
     /// vue-native fork: every isolated layer's clip edges, `[x0, y0, x1, y1]`
     /// in device pixels; a [`VnLayer`] names its run.
     pub vn_clip_segments: Vec<[f32; 4]>,
+    /// The records of each distinct run [`Self::vn_push_color_stages`] wrote, by a hash of them.
+    vn_stage_runs: HashMap<u64, Range<usize>>,
     /// Gradient stacks used by text-mask composites, shared across source groups.
     pub vn_text_backgrounds: Vec<VnTextBackground>,
     /// vue-native fork: the groups still open, innermost last, each holding
@@ -204,8 +208,8 @@ pub mod vn_layer_flags {
 pub struct VnIsolation {
     /// The clip shape.
     pub geometry: std::sync::Arc<crate::VnClipGeometry>,
-    /// A transform over the isolated source pixels before composition.
-    pub color_matrix: Option<crate::VnColorMatrix>,
+    /// Transforms over the isolated source pixels before composition.
+    pub color_filter: Option<std::sync::Arc<crate::VnColorFilter>>,
     /// A text-only alpha source, filled by this background stack.
     pub text_paint: Option<std::sync::Arc<crate::VnTextPaint>>,
     /// The content mask in force where the layer was opened; it cuts the
@@ -229,8 +233,9 @@ impl VnIsolation {
         if let Some(opacity) = self.opacity.filter(|opacity| opacity.group_id != 0) {
             return Some((3, opacity.group_id, 0));
         }
-        self.color_matrix
-            .and_then(|matrix| (matrix.group_id != 0).then_some((0, matrix.group_id, 0)))
+        self.color_filter
+            .as_ref()
+            .and_then(|filter| (filter.group_id != 0).then_some((0, filter.group_id, 0)))
     }
 
     fn identity(&self) -> VnIsolationIdentity {
@@ -243,8 +248,8 @@ impl VnIsolation {
         if let Some(opacity) = self.opacity.filter(|opacity| opacity.group_id != 0) {
             return VnIsolationIdentity::Opacity(opacity.group_id);
         }
-        if let Some(matrix) = self.color_matrix.filter(|matrix| matrix.group_id != 0) {
-            return VnIsolationIdentity::Matrix(matrix.group_id);
+        if let Some(filter) = (self.color_filter.as_ref()).filter(|filter| filter.group_id != 0) {
+            return VnIsolationIdentity::Matrix(filter.group_id);
         }
         VnIsolationIdentity::Clip(std::sync::Arc::as_ptr(&self.geometry) as usize)
     }
@@ -297,7 +302,8 @@ pub struct VnTextBackground {
 /// [`Scene::vn_clip_segments`] under `fill_rule` (bit 0: 0 nonzero, 1
 /// evenodd), and by the content mask. Bits 1–2 of `fill_rule` name a mask
 /// ([`Scene::vn_begin_mask`]): 1 multiplies by the alpha, 2 by the luminance
-/// of group `group + 1`, which the renderer draws into a target of its own.
+/// of group `group + 1`, which the renderer draws into a target of its own; 3 fills
+/// the group's coverage with it ([`Scene::vn_begin_text_fill`]).
 ///
 /// A snapshot composite ([`vn_layer_flags::SNAPSHOT`]) samples the snapshot
 /// instead: each device pixel maps through `source_transform` into the
@@ -312,9 +318,15 @@ pub struct VnLayer {
     pub segment_start: u32,
     pub segment_count: u32,
     pub fill_rule: u32,
+    /// How the colour filter applies (0 none, 1 in linear RGB, 2 in sRGB, 3 in
+    /// sRGB and keeping alpha), then the first text background and their count.
     pub pad: [u32; 3],
-    /// Four coefficient rows and the bias column, matching the shader.
-    pub color_matrix: [f32; 20],
+    /// The colour filter's stages, five records each in [`Scene::vn_clip_segments`]:
+    /// four coefficient rows and the bias.
+    pub filter_start: u32,
+    pub filter_count: u32,
+    /// The most a filtered channel may hold.
+    pub filter_light: f32,
     /// The device pixels the composite covers: the shape's box, out to whole
     /// pixels and one more for the antialiased edge, cut by the mask.
     pub bounds: Bounds<ScaledPixels>,
@@ -483,6 +495,7 @@ pub struct VnGroupRanges {
     backdrop_blur_rects: Range<usize>,
     effect_quads: Range<usize>,
     paths: Range<usize>,
+    vn_meshes: Range<usize>,
     underlines: Range<usize>,
     monochrome_sprites: Range<usize>,
     subpixel_sprites: Range<usize>,
@@ -504,6 +517,7 @@ struct VnGroupLists {
     backdrop_blur_rects: Vec<BackdropBlurRect>,
     effect_quads: Vec<EffectQuad>,
     paths: Vec<PaintedPath>,
+    vn_meshes: Vec<crate::VnPaintedMesh>,
     underlines: Vec<Underline>,
     monochrome_sprites: Vec<MonochromeSprite>,
     subpixel_sprites: Vec<SubpixelSprite>,
@@ -525,6 +539,7 @@ impl VnGroupLists {
         self.backdrop_blur_rects.clear();
         self.effect_quads.clear();
         self.paths.clear();
+        self.vn_meshes.clear();
         self.underlines.clear();
         self.monochrome_sprites.clear();
         self.subpixel_sprites.clear();
@@ -551,6 +566,7 @@ impl VnGroupLists {
             && self.backdrop_blur_rects.is_empty()
             && self.effect_quads.is_empty()
             && self.paths.is_empty()
+            && self.vn_meshes.is_empty()
             && self.underlines.is_empty()
             && self.monochrome_sprites.is_empty()
             && self.subpixel_sprites.is_empty()
@@ -617,6 +633,15 @@ impl VnGroupLists {
         }
         for path in &self.paths {
             seen(&mut ink, path.bounds, None, &path.paint.content_mask);
+        }
+        for mesh in &self.vn_meshes {
+            let quad = &mesh.mesh.quad;
+            seen(
+                &mut ink,
+                quad.bounds,
+                Some(&quad.transformation),
+                &quad.content_mask,
+            );
         }
         for underline in &self.underlines {
             seen(
@@ -688,6 +713,7 @@ impl VnGroupLists {
             )
         });
         self.paths.sort_by_key(|path| path.order);
+        self.vn_meshes.sort_by_key(|mesh| mesh.mesh.quad.order);
         sort_in_place(&mut self.underlines, keys, |underline| (underline.order, 0));
         sort_in_place(&mut self.monochrome_sprites, keys, |sprite| {
             (sprite.order, sprite.tile.texture_id.index)
@@ -766,9 +792,9 @@ struct VnOpenGroup {
     existing_group: Option<usize>,
     shared_key: Option<(u8, u64, usize)>,
     context: usize,
-    /// Once the mask is painting: the group's own lists, and whether the mask
-    /// is luminance.
-    mask: Option<(VnGroupLists, bool)>,
+    /// Once the mask is painting: the group's own lists, and the mode bits of
+    /// [`VnLayer::fill_rule`].
+    mask: Option<(VnGroupLists, u32)>,
     brushes: Option<(Rc<[VnMaskLayer]>, TransformationMatrix, f32)>,
 }
 
@@ -781,6 +807,7 @@ impl Scene {
         self.layer_stack.clear();
         self.layers.clear();
         self.paths.clear();
+        self.vn_meshes.clear();
         self.shadows.clear();
         self.quads.clear();
         self.backdrop_blur_rects.clear();
@@ -797,6 +824,7 @@ impl Scene {
         self.vn_layer_effects.clear();
         self.vn_effect_draws.clear();
         self.vn_clip_segments.clear();
+        self.vn_stage_runs.clear();
         self.vn_text_backgrounds.clear();
         self.vn_open.clear();
         self.vn_groups.clear();
@@ -914,7 +942,8 @@ impl Scene {
         };
         let mut regions: Vec<Option<Bounds<crate::DevicePixels>>> = Vec::new();
         for rect in &self.backdrop_blur_rects[rects] {
-            regions.push(crate::BackdropRequest::blur_rects(std::slice::from_ref(rect)).region());
+            regions
+                .push(crate::BackdropRequest::blur_rects(std::slice::from_ref(rect), 0).region());
         }
         for quad in &self.effect_quads[quads] {
             if quad.flags & crate::EFFECT_FLAG_NEEDS_BACKDROP != 0 {
@@ -954,6 +983,7 @@ impl Scene {
         );
         mem::swap(&mut self.effect_quads, &mut lists.effect_quads);
         mem::swap(&mut self.paths, &mut lists.paths);
+        mem::swap(&mut self.vn_meshes, &mut lists.vn_meshes);
         mem::swap(&mut self.underlines, &mut lists.underlines);
         mem::swap(&mut self.monochrome_sprites, &mut lists.monochrome_sprites);
         mem::swap(&mut self.subpixel_sprites, &mut lists.subpixel_sprites);
@@ -1022,7 +1052,7 @@ impl Scene {
                 segments: Vec::new(),
                 bounds: effect.content_mask.bounds,
             }),
-            color_matrix: None,
+            color_filter: None,
             text_paint: None,
             content_mask: effect.content_mask,
             capture: None,
@@ -1056,10 +1086,27 @@ impl Scene {
         {
             return;
         }
+        self.vn_open_mask(if luminance { 2 } else { 1 });
+    }
+
+    /// vue-native fork: what the innermost text mask paints from here to its
+    /// [`Scene::vn_pop_isolation`] fills its glyphs, instead of the brushes of its text paint.
+    pub fn vn_begin_text_fill(&mut self) {
+        self.paint_operations.push(PaintOperation::VnBeginTextFill);
+        if self
+            .vn_open
+            .last()
+            .is_some_and(|open| open.mask.is_none() && open.isolation.text_paint.is_some())
+        {
+            self.vn_open_mask(3);
+        }
+    }
+
+    fn vn_open_mask(&mut self, mode: u32) {
         let mut content = self.vn_spare_lists.pop().unwrap_or_default();
         self.vn_swap_lists(&mut content);
         if let Some(open) = self.vn_open.last_mut() {
-            open.mask = Some((content, luminance));
+            open.mask = Some((content, mode));
         }
     }
 
@@ -1144,6 +1191,68 @@ impl Scene {
         }
     }
 
+    /// Writes `stages`, then `more`, as [`VnLayer::filter_start`] reads them,
+    /// and returns the first record. Equal filters share their records, by which
+    /// blur rects tell whether they can share a blur.
+    fn vn_push_color_stages(
+        &mut self,
+        stages: &[crate::VnColorStage],
+        more: &[crate::VnColorStage],
+    ) -> u32 {
+        let start = self.vn_clip_segments.len();
+        for stage in stages.iter().chain(more) {
+            let row = |row: usize| std::array::from_fn(|column| stage[row * 5 + column]);
+            let bias = std::array::from_fn(|row| stage[row * 5 + 4]);
+            self.vn_clip_segments
+                .extend([row(0), row(1), row(2), row(3), bias]);
+        }
+        let mut hasher = crate::support::collections::FxHasher::default();
+        for value in self.vn_clip_segments[start..].iter().flatten() {
+            value.to_bits().hash(&mut hasher);
+        }
+        let run = start..self.vn_clip_segments.len();
+        let known = self.vn_stage_runs.entry(hasher.finish()).or_insert(run);
+        if known.start != start
+            && self.vn_clip_segments[known.clone()] == self.vn_clip_segments[start..]
+        {
+            self.vn_clip_segments.truncate(start);
+            return known.start as u32;
+        }
+        start as u32
+    }
+
+    /// vue-native fork: gives `rect` the colour functions of `filter`, whose
+    /// blur the rect carries itself. A rect belongs to the scene it was set in.
+    pub fn vn_set_backdrop_filter(
+        &mut self,
+        rect: &mut BackdropBlurRect,
+        filter: &crate::VnBackdropFilter,
+    ) {
+        rect.filter_before = filter.before.len() as u32;
+        rect.filter_after = filter.after.len() as u32;
+        if rect.filters_color() {
+            rect.filter_start = self.vn_push_color_stages(&filter.before, &filter.after);
+        }
+    }
+
+    fn vn_replay_backdrop_filter(&mut self, rect: &mut BackdropBlurRect, prev: &Scene) {
+        if !rect.filters_color() {
+            return;
+        }
+        let stages: Vec<crate::VnColorStage> = prev.vn_clip_segments[rect.vn_filter_records()]
+            .as_chunks::<VN_COLOR_STAGE_RECORDS>()
+            .0
+            .iter()
+            .map(|records| {
+                std::array::from_fn(|index| match index % 5 {
+                    4 => records[4][index / 5],
+                    column => records[index / 5][column],
+                })
+            })
+            .collect();
+        rect.filter_start = self.vn_push_color_stages(&stages, &[]);
+    }
+
     /// vue-native fork: whether an isolated layer is open.
     pub fn vn_is_isolating(&self) -> bool {
         !self.vn_open.is_empty()
@@ -1176,7 +1285,7 @@ impl Scene {
         }
         let (mut group, mask_group) = match open.mask {
             Some((content, _)) if open.brushes.is_some() => (content, None),
-            Some((content, luminance)) => (content, Some((group, luminance))),
+            Some((content, mode)) => (content, Some((group, mode))),
             None => (group, None),
         };
         if let Some(index) = open.existing_group {
@@ -1207,13 +1316,14 @@ impl Scene {
         let geometry = &open.isolation.geometry;
         let mask = open.isolation.content_mask;
         let bounds = vn_composite_reach(&open.isolation);
-        // A group that only fades, or that its composite masks, covers no more
-        // than what it painted (an animated sprite all the way it travels),
-        // and grows when draws deferred from inside it join it
-        // (`existing_group` above).
+        // A group that only fades or changes colour, or that its composite
+        // masks, covers no more than what it painted (an animated sprite all
+        // the way it travels), and grows when draws deferred from inside it
+        // join it (`existing_group` above).
         let reach = bounds;
-        let cut = (open.isolation.opacity.is_some() || open.brushes.is_some())
-            && open.isolation.color_matrix.is_none()
+        let filter = open.isolation.color_filter.clone();
+        let cut = (open.isolation.opacity.is_some() || open.brushes.is_some() || filter.is_some())
+            && filter.as_ref().is_none_or(|filter| filter.keeps_alpha)
             && open.isolation.text_paint.is_none()
             && mask_group.is_none();
         // A fade a deferred draw reopens can grow up to its reach, and so can
@@ -1223,7 +1333,17 @@ impl Scene {
                 .vn_layers
                 .iter()
                 .any(|layer| self.vn_growing.contains(&layer.group));
+        let filter_id = (filter.as_ref())
+            .filter(|filter| filter.keeps_alpha)
+            .map(|filter| filter.group_id);
+        let joined = (open.isolation.opacity.map(|opacity| opacity.group_id))
+            .into_iter()
+            .chain(filter_id)
+            .any(|id| self.vn_deferred_fades.contains(&id));
+        let grows = joined || holds_growing;
         let bounds = match group.ink(&self.animations) {
+            // Its key stays free: whatever reopens it gets a composite of its own.
+            None if cut && !grows => return,
             Some(ink) if cut => {
                 let inked = bounds.intersect(&vn_round_out(ink));
                 // Kept whole when nothing it holds shows yet: what joins it
@@ -1256,11 +1376,11 @@ impl Scene {
         }
         self.vn_groups.push(group);
         let mask_mode = match mask_group {
-            Some((mut lists, luminance)) => {
+            Some((mut lists, mode)) => {
                 lists.primitive_bounds = BoundsTree::default();
                 lists.layer_stack = Vec::new();
                 self.vn_groups.push(lists);
-                if luminance { 2 } else { 1 }
+                mode
             }
             None => 0,
         };
@@ -1268,7 +1388,9 @@ impl Scene {
         let segment_start = self.vn_clip_segments.len() as u32;
         self.vn_clip_segments.extend_from_slice(&geometry.segments);
         let text_start = self.vn_text_backgrounds.len() as u32;
-        if let Some(text) = &open.isolation.text_paint {
+        if let Some(text) = &open.isolation.text_paint
+            && mask_mode == 0
+        {
             let m = text.inverse;
             self.vn_text_backgrounds
                 .extend(
@@ -1299,6 +1421,9 @@ impl Scene {
             self.vn_append_mask(&layers, inverse, scale);
         }
         let text_count = self.vn_text_backgrounds.len() as u32 - text_start;
+        let filter_start = filter
+            .as_ref()
+            .map_or(0, |filter| self.vn_push_color_stages(&filter.stages, &[]));
         self.vn_layers.push(VnLayer {
             group: group_index,
             flags,
@@ -1306,16 +1431,20 @@ impl Scene {
             segment_count: geometry.segments.len() as u32,
             fill_rule: (geometry.fill_rule == crate::VnFillRule::EvenOdd) as u32 | mask_mode << 1,
             pad: [
-                open.isolation
-                    .color_matrix
-                    .map_or(0, |m| if m.linear_rgb { 1 } else { 2 }),
+                match &filter {
+                    None => 0,
+                    Some(filter) if filter.linear_rgb => 1,
+                    Some(filter) if !filter.keeps_alpha => 2,
+                    Some(_) => 3,
+                },
                 text_start,
                 text_count,
             ],
-            color_matrix: open
-                .isolation
-                .color_matrix
-                .map_or([0.; 20], |matrix| matrix.gpu_values()),
+            filter_start,
+            filter_count: filter
+                .as_ref()
+                .map_or(0, |filter| filter.stages.len() as u32),
+            filter_light: filter.as_ref().map_or(0., |filter| filter.light),
             bounds,
             content_mask: mask,
             opacity: open.isolation.opacity.map_or(1., |opacity| opacity.value),
@@ -1328,11 +1457,6 @@ impl Scene {
         // What can grow is ordered by its reach: what paints above it there
         // stays above once it grows. Every other composite is ordered by what
         // it painted, and what paints beside it keeps sharing its order.
-        let joined = open
-            .isolation
-            .opacity
-            .is_some_and(|opacity| self.vn_deferred_fades.contains(&opacity.group_id));
-        let grows = joined || holds_growing;
         if grows {
             self.vn_growing.insert(group_index);
         }
@@ -1340,9 +1464,10 @@ impl Scene {
         self.vn_place_composite(self.vn_layers.len() - 1, footprint, false);
     }
 
-    /// vue-native fork: the keyed fades ([`crate::VnOpacity::group_id`]) a
-    /// deferred draw reopens this frame, known from the clip chains the
-    /// draws captured in prepaint, before anything paints.
+    /// vue-native fork: the keyed fades ([`crate::VnOpacity::group_id`]) and
+    /// colour filters ([`crate::VnColorFilter::group_id`]) a deferred draw
+    /// reopens this frame, known from the clip chains the draws captured in
+    /// prepaint, before anything paints.
     pub(crate) fn vn_note_deferred_fades(&mut self, group_ids: impl IntoIterator<Item = u64>) {
         self.vn_deferred_fades
             .extend(group_ids.into_iter().filter(|&id| id != 0));
@@ -1553,6 +1678,7 @@ impl Scene {
                 .to_vec(),
             effect_quads: self.effect_quads[ranges.effect_quads.clone()].to_vec(),
             paths: self.paths[ranges.paths.clone()].to_vec(),
+            vn_meshes: self.vn_meshes[ranges.vn_meshes.clone()].to_vec(),
             underlines: self.underlines[ranges.underlines.clone()].to_vec(),
             monochrome_sprites: self.monochrome_sprites[ranges.monochrome_sprites.clone()].to_vec(),
             subpixel_sprites: self.subpixel_sprites[ranges.subpixel_sprites.clone()].to_vec(),
@@ -1697,6 +1823,7 @@ impl Scene {
             ),
             effect_quads: append(&mut self.effect_quads, &mut group.effect_quads),
             paths: append(&mut self.paths, &mut group.paths),
+            vn_meshes: append(&mut self.vn_meshes, &mut group.vn_meshes),
             underlines: append(&mut self.underlines, &mut group.underlines),
             monochrome_sprites: append(&mut self.monochrome_sprites, &mut group.monochrome_sprites),
             subpixel_sprites: append(&mut self.subpixel_sprites, &mut group.subpixel_sprites),
@@ -1716,6 +1843,7 @@ impl Scene {
             backdrop_blur_rects: 0..self.backdrop_blur_rects.len(),
             effect_quads: 0..self.effect_quads.len(),
             paths: 0..self.paths.len(),
+            vn_meshes: 0..self.vn_meshes.len(),
             underlines: 0..self.underlines.len(),
             monochrome_sprites: 0..self.monochrome_sprites.len(),
             subpixel_sprites: 0..self.subpixel_sprites.len(),
@@ -2061,6 +2189,10 @@ impl Scene {
                 path.order = order;
                 self.paths.push(path);
             }
+            Primitive::VnMesh(mut mesh) => {
+                mesh.mesh.quad.order = order;
+                self.vn_meshes.push(*mesh);
+            }
             Primitive::Underline(underline) => {
                 self.underlines.push(Underline { order, ..underline })
             }
@@ -2121,8 +2253,12 @@ impl Scene {
                         self.insert_animated_sprite(*sprite, *animation);
                     } else {
                         let mut primitive = primitive.clone();
-                        if let Primitive::EffectQuad(quad, _) = &mut primitive {
-                            self.replay_colors(quad, prev_scene);
+                        match &mut primitive {
+                            Primitive::EffectQuad(quad, _) => self.replay_colors(quad, prev_scene),
+                            Primitive::BackdropBlurRect(rect) => {
+                                self.vn_replay_backdrop_filter(rect, prev_scene)
+                            }
+                            _ => {}
                         }
                         self.insert_primitive(primitive);
                     }
@@ -2142,6 +2278,7 @@ impl Scene {
                 PaintOperation::VnEndIsolation => self.vn_pop_isolation(),
                 PaintOperation::VnSnapshot(paint) => self.vn_insert_snapshot(*paint),
                 PaintOperation::VnBeginMask(luminance) => self.vn_begin_mask(*luminance),
+                PaintOperation::VnBeginTextFill => self.vn_begin_text_fill(),
                 PaintOperation::VnMaskLayers(l, m, s) => self.vn_mask_layers(l.clone(), *m, *s),
                 PaintOperation::VnUnderlay(underlay, frame) => {
                     self.vn_insert_underlay_frame(*underlay, frame.clone());
@@ -2351,6 +2488,7 @@ pub(crate) enum PrimitiveKind {
     BackdropBlurRect,
     EffectQuad,
     Path,
+    VnMesh,
     Underline,
     MonochromeSprite,
     SubpixelSprite,
@@ -2398,6 +2536,8 @@ pub(crate) enum PaintOperation {
     VnSnapshot(VnSnapshotPaint),
     /// vue-native fork: [`Scene::vn_begin_mask`].
     VnBeginMask(bool),
+    /// vue-native fork: [`Scene::vn_begin_text_fill`].
+    VnBeginTextFill,
     VnMaskLayers(Rc<[VnMaskLayer]>, TransformationMatrix, f32),
     /// vue-native fork: [`Scene::vn_insert_underlay`].
     VnUnderlay(VnUnderlay, Option<Rc<Cell<u64>>>),
@@ -2415,6 +2555,7 @@ pub enum Primitive {
     /// vue-native fork: with the images it samples.
     EffectQuad(EffectQuad, Option<std::sync::Arc<crate::EffectTextureSet>>),
     Path(PaintedPath),
+    VnMesh(Box<crate::VnPaintedMesh>),
     Underline(Underline),
     MonochromeSprite(MonochromeSprite),
     SubpixelSprite(SubpixelSprite),
@@ -2435,6 +2576,7 @@ impl Primitive {
             }
             Primitive::BackdropBlurRect(rect) => rect.tint = rect.tint.vn_clip_light(limit),
             Primitive::Path(path) => path.paint.color.vn_clip_light(limit),
+            Primitive::VnMesh(mesh) => mesh.vn_clip_light(limit),
             Primitive::Underline(underline) => {
                 underline.color = underline.color.vn_clip_light(limit)
             }
@@ -2453,6 +2595,7 @@ impl Primitive {
             Primitive::BackdropBlurRect(_) => PrimitiveKind::BackdropBlurRect,
             Primitive::EffectQuad(..) => PrimitiveKind::EffectQuad,
             Primitive::Path(_) => PrimitiveKind::Path,
+            Primitive::VnMesh(_) => PrimitiveKind::VnMesh,
             Primitive::Underline(_) => PrimitiveKind::Underline,
             Primitive::MonochromeSprite(_) => PrimitiveKind::MonochromeSprite,
             Primitive::SubpixelSprite(_) => PrimitiveKind::SubpixelSprite,
@@ -2469,6 +2612,7 @@ impl Primitive {
             Primitive::BackdropBlurRect(backdrop_blur_rect) => &backdrop_blur_rect.bounds,
             Primitive::EffectQuad(effect_quad, _) => &effect_quad.bounds,
             Primitive::Path(path) => &path.bounds,
+            Primitive::VnMesh(mesh) => &mesh.mesh.quad.bounds,
             Primitive::Underline(underline) => &underline.bounds,
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
             Primitive::SubpixelSprite(sprite) => &sprite.bounds,
@@ -2487,6 +2631,7 @@ impl Primitive {
         match self {
             Primitive::Shadow(shadow) => Some(shadow.transformation),
             Primitive::Quad(quad) => Some(quad.transformation),
+            Primitive::VnMesh(mesh) => Some(mesh.mesh.quad.transformation),
             Primitive::Underline(underline) => Some(underline.transformation),
             Primitive::MonochromeSprite(sprite) => Some(sprite.transformation),
             Primitive::SubpixelSprite(sprite) => Some(sprite.transformation),
@@ -2523,6 +2668,7 @@ impl Primitive {
             Primitive::BackdropBlurRect(backdrop_blur_rect) => &backdrop_blur_rect.content_mask,
             Primitive::EffectQuad(effect_quad, _) => &effect_quad.content_mask,
             Primitive::Path(path) => &path.paint.content_mask,
+            Primitive::VnMesh(mesh) => &mesh.mesh.quad.content_mask,
             Primitive::Underline(underline) => &underline.content_mask,
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
             Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
@@ -2551,6 +2697,8 @@ struct BatchIterator<'a> {
     effect_quads_iter: Peekable<slice::Iter<'a, EffectQuad>>,
     paths_start: usize,
     paths_iter: Peekable<slice::Iter<'a, PaintedPath>>,
+    vn_meshes_start: usize,
+    vn_meshes_iter: Peekable<slice::Iter<'a, crate::VnPaintedMesh>>,
     underlines_start: usize,
     underlines_iter: Peekable<slice::Iter<'a, Underline>>,
     monochrome_sprites_start: usize,
@@ -2584,6 +2732,8 @@ impl<'a> BatchIterator<'a> {
             effect_quads_iter: scene.effect_quads[r.effect_quads].iter().peekable(),
             paths_start: r.paths.start,
             paths_iter: scene.paths[r.paths].iter().peekable(),
+            vn_meshes_start: r.vn_meshes.start,
+            vn_meshes_iter: scene.vn_meshes[r.vn_meshes].iter().peekable(),
             underlines_start: r.underlines.start,
             underlines_iter: scene.underlines[r.underlines].iter().peekable(),
             monochrome_sprites_start: r.monochrome_sprites.start,
@@ -2620,6 +2770,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                 self.backdrop_blur_rects_iter.peek().map(|b| b.order),
                 self.effect_quads_iter.peek().map(|e| e.order),
                 self.paths_iter.peek().map(|p| p.order),
+                self.vn_meshes_iter.peek().map(|m| m.mesh.quad.order),
                 self.underlines_iter.peek().map(|u| u.order),
                 self.monochrome_sprites_iter.peek().map(|s| s.order),
                 self.subpixel_sprites_iter.peek().map(|s| s.order),
@@ -2671,6 +2822,10 @@ impl<'a> BatchIterator<'a> {
             (
                 self.paths_iter.peek().map(|path| path.order),
                 PrimitiveKind::Path,
+            ),
+            (
+                self.vn_meshes_iter.peek().map(|m| m.mesh.quad.order),
+                PrimitiveKind::VnMesh,
             ),
             (
                 self.underlines_iter.peek().map(|u| u.order),
@@ -2797,6 +2952,20 @@ impl<'a> BatchIterator<'a> {
                 }
                 self.paths_start = paths_end;
                 Some(PrimitiveBatch::Paths(paths_start..paths_end))
+            }
+            PrimitiveKind::VnMesh => {
+                let start = self.vn_meshes_start;
+                let mut end = start + 1;
+                self.vn_meshes_iter.next();
+                while self
+                    .vn_meshes_iter
+                    .next_if(|mesh| (mesh.mesh.quad.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    end += 1;
+                }
+                self.vn_meshes_start = end;
+                Some(PrimitiveBatch::VnMeshes(start..end))
             }
             PrimitiveKind::Underline => {
                 let underlines_start = self.underlines_start;
@@ -2929,6 +3098,7 @@ pub enum PrimitiveBatch {
         range: Range<usize>,
     },
     Paths(Range<usize>),
+    VnMeshes(Range<usize>),
     Underlines(Range<usize>),
     MonochromeSprites {
         texture_id: AtlasTextureId,
@@ -2960,6 +3130,7 @@ impl PrimitiveBatch {
                 format!("effect quads ({}) with effect {}", range.len(), effect_id)
             }
             Self::Paths(range) => format!("paths ({})", range.len()),
+            Self::VnMeshes(range) => format!("meshes ({})", range.len()),
             Self::Underlines(range) => format!("underlines ({})", range.len()),
             Self::MonochromeSprites { texture_id, range } => {
                 format!(
@@ -3029,14 +3200,18 @@ pub const MAX_BACKDROP_BLUR_KERNEL_LEVELS: u32 = 5;
 /// level.
 const BACKDROP_BLUR_RADIUS_PER_KERNEL_LEVEL: f32 = 5.;
 
-/// A rounded rect that filters the pixels behind it with CSS blur and saturation.
+/// The records of one colour stage in [`Scene::vn_clip_segments`].
+const VN_COLOR_STAGE_RECORDS: usize = 5;
+
+/// A rounded rect that filters the pixels behind it with CSS blur and colour functions.
 /// Keep the field order in sync with the HLSL and WGSL `BlurRect`.
 #[derive(Debug, Copy, Clone)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct BackdropBlurRect {
     pub order: DrawOrder,
-    pub saturation: f32,
+    /// Its colour stages ([`Scene::vn_set_backdrop_filter`]), as [`VnLayer::filter_start`].
+    pub filter_start: u32,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
@@ -3044,13 +3219,16 @@ pub struct BackdropBlurRect {
     pub opacity: f32,
     pub tint: Hsla,
     pub corner_shapes: CornerShapes,
+    /// The stages ahead of the blur, then those after it.
+    pub filter_before: u32,
+    pub filter_after: u32,
 }
 
 impl Default for BackdropBlurRect {
     fn default() -> Self {
         Self {
             order: Default::default(),
-            saturation: 1.,
+            filter_start: 0,
             bounds: Default::default(),
             content_mask: Default::default(),
             corner_radii: Default::default(),
@@ -3058,11 +3236,40 @@ impl Default for BackdropBlurRect {
             opacity: 1.,
             tint: Default::default(),
             corner_shapes: Default::default(),
+            filter_before: 0,
+            filter_after: 0,
         }
     }
 }
 
 impl BackdropBlurRect {
+    /// Whether the rect has colour functions.
+    pub fn filters_color(&self) -> bool {
+        self.filter_before + self.filter_after > 0
+    }
+
+    /// Its records in [`Scene::vn_clip_segments`].
+    pub fn vn_filter_records(&self) -> Range<usize> {
+        let start = self.filter_start as usize;
+        let stages = (self.filter_before + self.filter_after) as usize;
+        start..start + stages * VN_COLOR_STAGE_RECORDS
+    }
+
+    /// Rects share a blurred snapshot when their kernels are of one depth and
+    /// the same colour functions precede the blur.
+    pub fn vn_blur_key(&self) -> (usize, u32, u32) {
+        let start = if self.filter_before > 0 {
+            self.filter_start
+        } else {
+            0
+        };
+        (
+            self.effective_kernel_levels() as usize,
+            start,
+            self.filter_before,
+        )
+    }
+
     /// Returns the clamped number of blur kernel levels required by this rect.
     ///
     /// # Known divergence from CSS `blur()`
@@ -4853,11 +5060,14 @@ mod vn_color_group_tests {
                 ],
                 bounds: rectangle(),
             }),
-            color_matrix: Some(VnColorMatrix {
-                group_id: id,
-                values: VnColorMatrix::IDENTITY,
-                linear_rgb: true,
-            }),
+            color_filter: Some(Arc::new(
+                VnColorMatrix {
+                    group_id: id,
+                    values: VnColorMatrix::IDENTITY,
+                    linear_rgb: true,
+                }
+                .into(),
+            )),
             content_mask: ContentMask {
                 bounds: rectangle(),
                 ..Default::default()
@@ -4936,7 +5146,7 @@ mod vn_color_group_tests {
             };
             if grouped {
                 let mut fade = filter(0);
-                fade.color_matrix = None;
+                fade.color_filter = None;
                 fade.geometry = viewport.clone();
                 fade.content_mask = mask.clone();
                 fade.opacity = Some(crate::VnOpacity {
@@ -4996,7 +5206,7 @@ mod vn_color_group_tests {
             (70., 70., 20.),
         ] {
             let mut fade = filter(0);
-            fade.color_matrix = None;
+            fade.color_filter = None;
             fade.opacity = Some(crate::VnOpacity {
                 group_id: 0,
                 value: 0.5,
@@ -5019,7 +5229,7 @@ mod vn_color_group_tests {
         let mut scene = Scene::default();
         for x in [0., 20., 40., 60., 80.] {
             let mut masked = filter(0);
-            masked.color_matrix = None;
+            masked.color_filter = None;
             scene.vn_push_isolation(masked);
             scene.insert_primitive(Quad {
                 bounds: Bounds {
@@ -5054,7 +5264,7 @@ mod vn_color_group_tests {
 
     fn masked_fade_at(scene: &mut Scene, masked: &VnIsolation, x: f32) {
         let mut fade = filter(1);
-        fade.color_matrix = None;
+        fade.color_filter = None;
         fade.opacity = Some(crate::VnOpacity {
             group_id: 1,
             value: 0.5,
@@ -5094,7 +5304,7 @@ mod vn_color_group_tests {
     #[test]
     fn a_mask_holding_a_fade_that_grows_is_ordered_by_what_it_can_grow_to() {
         let mut masked = filter(0);
-        masked.color_matrix = None;
+        masked.color_filter = None;
         let mut scene = Scene::default();
         scene.vn_note_deferred_fades([1]);
         masked_fade_at(&mut scene, &masked, 0.);
@@ -5120,7 +5330,7 @@ mod vn_color_group_tests {
     #[test]
     fn a_mask_whose_growing_fade_starts_outside_it_keeps_its_composite() {
         let mut masked = filter(0);
-        masked.color_matrix = None;
+        masked.color_filter = None;
         masked.content_mask.bounds.size.width = ScaledPixels(20.);
         let mut scene = Scene::default();
         scene.vn_note_deferred_fades([1]);
@@ -5158,7 +5368,7 @@ mod vn_color_group_tests {
             ..Default::default()
         };
         let mut fade = filter(1);
-        fade.color_matrix = None;
+        fade.color_filter = None;
         fade.opacity = Some(crate::VnOpacity {
             group_id: 1,
             value: 0.5,
@@ -5210,9 +5420,9 @@ mod vn_color_group_tests {
             ..Default::default()
         };
         let mut clip = filter(0);
-        clip.color_matrix = None;
+        clip.color_filter = None;
         let mut fade = filter(0);
-        fade.color_matrix = None;
+        fade.color_filter = None;
         fade.geometry = Arc::new(VnClipGeometry::rect(rectangle()));
         fade.opacity = Some(crate::VnOpacity {
             group_id: 1,
@@ -5280,7 +5490,7 @@ mod vn_color_group_tests {
     #[test]
     fn a_fade_covers_where_its_animated_sprite_travels() {
         let mut fade = filter(1);
-        fade.color_matrix = None;
+        fade.color_filter = None;
         fade.opacity = Some(crate::VnOpacity {
             group_id: 1,
             value: 0.5,
@@ -5336,7 +5546,7 @@ mod vn_color_group_tests {
     #[test]
     fn a_punch_through_a_fade_survives_replaying_a_replay() {
         let mut fade = filter(1);
-        fade.color_matrix = None;
+        fade.color_filter = None;
         fade.opacity = Some(crate::VnOpacity {
             group_id: 1,
             value: 0.5,
@@ -5361,6 +5571,43 @@ mod vn_color_group_tests {
         second.finish();
         assert_eq!(outer_punches(&second), vec![0.5]);
         assert_eq!(second.vn_layers.len(), 1);
+    }
+
+    #[test]
+    fn a_replayed_backdrop_filter_reads_its_own_colour_stages() {
+        use crate::VnFilterFunction::{Blur, Brightness, Grayscale};
+        let mut scene = Scene::default();
+        let list = [Brightness(2.), Blur(crate::px(4.)), Grayscale(0.5)];
+        let mut rect = BackdropBlurRect {
+            bounds: rectangle(),
+            content_mask: ContentMask::rect(rectangle()),
+            ..Default::default()
+        };
+        scene.vn_set_backdrop_filter(&mut rect, &crate::VnBackdropFilter::new(&list, &[]));
+        scene.insert_primitive(rect);
+        let records = scene.vn_clip_segments[rect.vn_filter_records()].to_vec();
+        assert_eq!(records.len(), 2 * VN_COLOR_STAGE_RECORDS);
+        // Rects share a blur only when they name the same records.
+        let mut other = rect;
+        let gray = crate::VnBackdropFilter::new(&[Grayscale(1.)], &[]);
+        scene.vn_set_backdrop_filter(&mut other, &gray);
+        scene.vn_set_backdrop_filter(&mut other, &crate::VnBackdropFilter::new(&list, &[]));
+        assert_eq!(other.vn_blur_key(), rect.vn_blur_key());
+        let operations = 0..scene.len();
+        scene.finish();
+
+        let mut replay = Scene::default();
+        replay.vn_push_isolation(filter(1));
+        paint(&mut replay);
+        replay.vn_pop_isolation();
+        replay.replay(operations, &scene);
+        replay.finish();
+        let replayed = replay.backdrop_blur_rects[0];
+        assert_ne!(replayed.filter_start, rect.filter_start);
+        assert_eq!(
+            replay.vn_clip_segments[replayed.vn_filter_records()],
+            records
+        );
     }
 
     #[test]
@@ -5403,10 +5650,11 @@ mod vn_color_group_tests {
 
     fn text_mask(id: u64) -> VnIsolation {
         let mut isolation = filter(id);
-        isolation.color_matrix = None;
+        isolation.color_filter = None;
         isolation.text_paint = Some(Arc::new(crate::VnTextPaint {
             fill: crate::VnTextFill {
                 group_id: id,
+                meshes: Default::default(),
                 backgrounds: vec![crate::red().into(), crate::blue().into()],
             },
             bounds: [10., 20., 40., 30.],
@@ -5489,8 +5737,8 @@ mod vn_color_group_tests {
             let mut first = filter(11);
             let mut second = filter(12);
             if !matrix {
-                first.color_matrix = None;
-                second.color_matrix = None;
+                first.color_filter = None;
+                second.color_filter = None;
             }
             let mut scene = Scene::default();
             for parent in [first.clone(), second, first] {
@@ -5636,7 +5884,7 @@ mod vn_color_group_tests {
     #[test]
     fn an_in_place_snapshot_samples_through_the_captured_transform() {
         let mut capture = filter(0);
-        capture.color_matrix = None;
+        capture.color_filter = None;
         capture.capture = Some(VnCaptureInfo {
             id: 3,
             border_box: rectangle(),
@@ -5749,15 +5997,11 @@ mod vn_color_group_tests {
             ..Default::default()
         });
         scene.insert_primitive(BackdropBlurRect {
-            order: 0,
-            saturation: 1.,
             bounds,
             content_mask: mask,
-            corner_radii: Corners::default(),
             blur_radius: ScaledPixels(4.),
-            opacity: 1.,
             tint: colour,
-            corner_shapes: Default::default(),
+            ..Default::default()
         });
         let mut path = crate::PathBuilder::fill();
         path.move_to(point(Pixels(0.), Pixels(0.)));

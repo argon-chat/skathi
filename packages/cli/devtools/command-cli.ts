@@ -65,6 +65,8 @@ export interface CommandSpec {
   usage: string[];
   args: Record<string, ArgSpec>;
   cli: (rest: string[], flags: Flags) => Record<string, unknown>;
+  /** What an MCP client sends unless it says otherwise. */
+  mcp?: Record<string, unknown>;
 }
 
 const withIndex = (o: Record<string, unknown>, flags: Flags): Record<string, unknown> => {
@@ -78,7 +80,77 @@ const selectorOrNode = (cmd: string, rest: string[], flags: Flags): Record<strin
   return compact({ selector: rest[0] || undefined, node });
 };
 
-type Cli = Pick<CommandSpec, "description" | "usage" | "cli" | "aliases">;
+type Cli = Pick<CommandSpec, "description" | "usage" | "cli" | "aliases" | "mcp">;
+
+/** `<url or module>:<line>[:<column>]`, or a bare line, beside --script, --line and --column. */
+const place = (at: string | undefined, flags: Flags): Record<string, unknown> => {
+  const [, url, line, column] = at?.match(/^(?:(.+?):)?(\d+)(?::(\d+))?$/) ?? [undefined, at];
+  return {
+    url: url || undefined,
+    script: integerFlag(flags.script, "--script"),
+    line: num(line) ?? integerFlag(flags.line, "--line", 1),
+    column: num(column) ?? integerFlag(flags.column, "--column", 1),
+    generated: flags.generated === true ? true : undefined,
+  };
+};
+
+const debugArgs = (rest: string[], flags: Flags): Record<string, unknown> => {
+  const [op = "status", first, second] = rest;
+  const needed = (value: string | undefined, what: string): string => value ?? die(`debug ${op} needs ${what}`);
+  const located = () => {
+    const at = place(first, flags);
+    return at.line === undefined ? die(`debug ${op} needs a place: <url or module>:<line>[:<column>]`) : at;
+  };
+  const limit = integerFlag(flags.limit, "--limit", 1);
+  const frame = integerFlag(flags.frame, "--frame");
+  switch (op) {
+    case "status":
+    case "list":
+      return { op: "status" };
+    case "enable":
+      return { op, statements: flags["no-statements"] === true ? false : undefined };
+    case "break":
+      return { op, ...located(), condition: stringFlag(flags.if), log: stringFlag(flags.log) };
+    case "unbreak":
+      return { op, breakpoint: integerFlag(first, "the breakpoint", 1) };
+    case "exceptions":
+      return { op, mode: needed(first, "none, uncaught or all") };
+    case "step":
+      if (first !== "to") return { op, kind: first ?? "over" };
+      return { op, kind: "to", ...place(needed(second, "a place: [<url or module>:]<line>[:<column>]"), flags) };
+    case "stack":
+      return { op, limit, offset: integerFlag(flags.offset, "--offset") };
+    case "frame":
+      return { op: "select", frame: integerFlag(needed(first, "a number from `debug stack`"), "the frame") };
+    case "scopes":
+      return { op, frame, limit, scope: integerFlag(flags.scope, "--scope") };
+    case "props":
+      return { op: "properties", object: needed(first, "the number of an object, such as 3.17"), limit };
+    case "eval":
+      return { op, expression: needed(first, "code"), frame };
+    case "set":
+      return {
+        op,
+        name: needed(first, "a variable and an expression"),
+        expression: needed(second, "an expression"),
+        frame,
+        scope: integerFlag(flags.scope, "--scope"),
+      };
+    case "source": {
+      return { op, ...place(first, flags), limit: limit ?? 40 };
+    }
+    case "detach":
+    case "pause":
+    case "resume":
+    case "scripts":
+    case "stop":
+    case "wait":
+      return { op };
+    default:
+      return die(`debug has no \`${op}\``);
+  }
+};
+
 export const cli = {
   ping: {
     description: "Is a host alive on this dist slot? Returns {pid, root}.",
@@ -484,6 +556,44 @@ export const cli = {
       return compact({ js: rest.join(" "), node: num(flags.node) });
     },
   },
+  debug: {
+    description:
+      "Debug the app's JavaScript: breakpoints with conditions and logpoints, pauses on exceptions, " +
+      "stepping, the stack, scopes, and code run in a frame. op=break sets a breakpoint at a line of " +
+      "a source file (op=source shows it as the app loaded it); then make the app run it, op=wait for the " +
+      "pause, look at op=stack and op=scopes, and op=step or op=resume. A breakpoint follows its line " +
+      "through hot updates. While the app is paused, sk_eval runs " +
+      "in the selected frame, sk_ping, sk_logs, sk_net, sk_issues, sk_sources and sk_perf answer, and " +
+      "everything else says that it is paused. Always end with op=detach: an attached debugger slows " +
+      "the app down. Object numbers and frames are valid during their pause only.",
+    usage: [
+      "  debug                               whether the app is paused, and the breakpoints",
+      "  debug break src/App.vue:12[:5] [--if EXPR] [--log EXPR]   stop there, or print there",
+      "  debug unbreak [N]                   remove a breakpoint, or all of them",
+      "  debug exceptions none|uncaught|all  stop where one is thrown",
+      "  debug pause                         stop at the next statement that runs",
+      "  debug wait [--timeout MS]           until the app pauses (default 60000)",
+      "  debug resume                        go on",
+      "  debug step [over|into|out]          a statement further, into a call, out of the function",
+      "  debug step to [src/App.vue:]20      run to a line",
+      "  debug stack                         the frames; `debug frame N` selects one",
+      "  debug scopes [--frame N]            the variables of the selected frame",
+      "  debug props 3.17                    the properties of an object, by its number",
+      '  debug eval "a + b" [--frame N]      run code in the frame',
+      '  debug set name "EXPR"               give a variable another value',
+      "  debug stop                          end an evaluation that hangs",
+      "  debug scripts                       what the app has loaded",
+      "  debug source [src/App.vue[:LINE]] [--limit N]   a file as the app loaded it",
+      "                                      --generated here, with break and step to: the code",
+      "                                      the app runs, after the compiler",
+      "  debug enable [--no-statements]      attach, for `debugger` statements",
+      "  debug detach                        end the session: its breakpoints go, the app resumes",
+      "                                      it also ends five minutes after its last debug command;",
+      "                                      --session NAME keeps several apart",
+    ],
+    mcp: { session: "mcp" },
+    cli: (rest, flags) => compact({ session: stringFlag(flags.session) || "ctl", ...debugArgs(rest, flags) }),
+  },
   logs: {
     description:
       "The host's log ring (500 entries): console output, [js uncaught] errors, CSS diagnostics " +
@@ -620,7 +730,7 @@ export const cli = {
       "location.reload() and a dev host's cold restart: the host puts a `kind: reload` marker row " +
       "(`cause` says which) between " +
       "the runs, and the rows before it are the previous run's. " +
-      "Page with `since`. A row " +
+      "Page with `since`. While a response body arrives, `received` and `ms` are what it has come to so far. A row " +
       "that came off the network carries `proto` (h2 / http/1.1), `conn` (connection id; equal ids " +
       "shared one) and `reused`; `pool` is the transport's connection/request/reuse/retry counters. " +
       "Headers, bodies, cookies and timing are NOT here — pass a row's `seq` to sk_net_detail.",
@@ -1124,7 +1234,7 @@ export function bind(COMMANDS: CommandSpec[]) {
           ...(required.length ? { required } : {}),
         },
         build: (args: Record<string, unknown>) => {
-          const wire: Record<string, unknown> = { cmd: spec.cmd };
+          const wire: Record<string, unknown> = { cmd: spec.cmd, ...spec.mcp };
           for (const n of [...names, "window"]) if (args[n] !== undefined) wire[n] = args[n];
           return wire;
         },
@@ -1144,6 +1254,7 @@ export function bind(COMMANDS: CommandSpec[]) {
       "json",
       "help",
       "hold",
+      "no-statements",
       ...COMMANDS.flatMap((spec) =>
         Object.entries(spec.args)
           .filter(([, arg]) => arg.type === "boolean")

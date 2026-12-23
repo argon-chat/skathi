@@ -1,0 +1,10 @@
+{
+  "name": "sk-test-text-transition",
+  "window": {
+    "title": "Text transition",
+    "width": 640,
+    "height": 560,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

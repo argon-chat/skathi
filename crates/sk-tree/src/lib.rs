@@ -8,6 +8,7 @@
 
 #[cfg(not(all(feature = "lottie", feature = "video")))]
 mod absent;
+mod anchor;
 mod aria;
 mod bgimage;
 mod cache;
@@ -39,6 +40,7 @@ pub use keyboard::observe_layout;
 mod details;
 mod effect_press;
 pub mod layer;
+mod layout_move;
 mod live;
 mod live_state;
 pub mod log;
@@ -74,6 +76,9 @@ pub mod surface;
 mod svg;
 mod text_box;
 mod text_control;
+mod text_roll;
+mod timeline;
+mod timeline_js;
 mod toggle;
 mod touch;
 mod touch_gesture;
@@ -648,6 +653,7 @@ pub fn install(rt: &JsRuntime) {
     selection::install(rt);
     pointer::install(rt);
     native_dom::install(rt);
+    timeline_js::install(rt);
     geometry_js::install(rt);
     details::install(rt);
     toggle::install(rt);
@@ -725,6 +731,7 @@ pub(crate) fn off_input<R>(f: impl FnOnce() -> R) -> R {
 
 pub fn layout_owed() -> bool {
     VIEWPORT_LAYOUT_PENDING.get()
+        || layout_move::owes_layout()
         || tree::read_tree(|t| t.is_dirty())
         || FLUSHED_AT_BUILD.with(|c| c.get()) == Some(render::build_count())
 }
@@ -732,6 +739,10 @@ pub fn layout_owed() -> bool {
 /// Installs the host's "draw one frame now" callback (`sk-tree` cannot depend on `sk-app`).
 pub fn set_sync_layout(f: fn()) {
     SYNC_LAYOUT.with(|c| c.set(Some(f)));
+}
+
+pub(crate) fn in_sync_layout() -> bool {
+    IN_SYNC_LAYOUT.with(|c| c.get())
 }
 
 /// Folds pending changes and draws one frame so a layout read answers from real rectangles.
@@ -834,6 +845,7 @@ pub fn flush_changes_kind() -> Flush {
     } else if layout_owed() {
         Flush::Changed
     } else {
+        layout_move::presented();
         Flush::DrawnBySync
     }
 }
@@ -923,7 +935,8 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     render::apply_pending_focus(window, cx);
     render::ensure_root_focus(window, cx);
     context_menu::refresh_layout(cx);
-    let settled = tree::advance_animations();
+    layout_move::after_presented();
+    let settled = tree::advance_animations() | text_roll::tick(std::time::Instant::now());
     // `|` not `||`: every part must run each tick.
     let anim = render::dispatch_anim_events(window, cx) | settled;
     let scripted = tree::take_script_dirty();
@@ -941,6 +954,10 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     haptics::tick(window, cx);
     let gliding = scroll::tick(window, cx) | snapped;
     let scrolled = scroll::dispatch_pending(window, cx) | gliding;
+    let driven = timeline::sample();
+    if driven {
+        render::dispatch_anim_events(window, cx);
+    }
     let fonts_moved = fonts::tick(window, cx);
     let resampled = resample::tick(window, cx);
     let restored = img::residency_tick(window, cx);
@@ -959,7 +976,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
         | resampled
         | restored
         | selecting;
-    let draw = other | scrolled;
+    let draw = other | scrolled | driven;
     let shown = live::take();
     replay::scroll_only(scrolled && !other && shown != live::Shown::Draw);
     match shown {

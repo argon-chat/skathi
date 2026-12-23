@@ -137,9 +137,11 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
       fileFindings("sample.css", `.box { ${property}: ${value} }`, false)[0]?.code ?? null;
     expect(code("transform", "translateX(1px) rotateY(3deg)")).toBe("SK4002");
     expect(code("transform", "translate3d(0, 0, 0) scale(2)")).toBeNull();
-    expect(code("-webkit-backdrop-filter", "brightness(2) blur(8px)")).toBe("SK4002");
+    expect(code("-webkit-backdrop-filter", "contrast(2) blur(8px)")).toBe("SK4002");
     expect(code("backdrop-filter", "saturate(180%) blur(8px)")).toBeNull();
     expect(code("filter", "url(#shadow)")).toBeNull();
+    for (const property of ["filter", "backdrop-filter"])
+      expect(code(property, "grayscale(1) blur(2px) brightness(150%)")).toBeNull();
     expect(code("filter", "drop-shadow(0 1px 2px red)")).toBe("SK4006");
     expect(code("width", "FIT-CONTENT")).toBeNull();
     expect(code("display", "grid-lanes")).toBeNull();
@@ -349,13 +351,13 @@ describe("CSS warnings in sk build and sk dev", () => {
 
     appendFileSync(join(app, "src/fine.css"), ".added {\n  float: right;\n}\n");
     await until("rev 2");
-    await until("src/fine.css:70:3 SK4001");
+    await until("src/fine.css:74:3 SK4001");
     appendFileSync(join(app, "src/fine.css"), ".again {\n  color: red;\n}\n");
     await until("rev 3");
     appendFileSync(join(app, "src/main.css"), ".more {\n  color: blue;\n}\n");
     await until("rev 4");
     await Bun.sleep(200);
-    expect(count("src/fine.css:70:3 SK4001")).toBe(1);
+    expect(count("src/fine.css:74:3 SK4001")).toBe(1);
     expect(count("src/main.css:3:3 SK4001")).toBe(1);
   }, 90_000);
 });

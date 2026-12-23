@@ -238,6 +238,8 @@ On Windows, WebGPU shares the renderer's Direct3D 12 device, and each frame is c
 
 The texture from `getCurrentTexture()` is presented after the frame's `requestAnimationFrame` callbacks and their microtasks have run. On Windows, if the GPU copy is refused, Skathi falls back to the readback with a warning. During a readback, when every staging buffer is busy, the screen keeps the previous frame.
 
+When a frame takes the GPU longer than the display's interval, `requestAnimationFrame` slows down to what the GPU can do: with three frames of a canvas unfinished, the callbacks of the page and of its pop-out windows wait for one of them. Timers, input and painting go on meanwhile. A page that draws from a timer or an event instead waits in `getCurrentTexture()`, on the JavaScript thread, so draw from `requestAnimationFrame`.
+
 Before its first frame, an opaque WebGPU canvas paints a black box, and a `premultiplied` one paints nothing.
 
 `toDataURL()` and `toBlob()` on a WebGPU canvas read the texture back synchronously on the JavaScript thread.

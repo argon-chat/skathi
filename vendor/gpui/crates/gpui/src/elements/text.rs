@@ -581,6 +581,17 @@ impl Element for StyledText {
 #[derive(Default, Clone)]
 pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>);
 
+/// vue-native fork: a text on a single line, see [`TextLayout::vn_line`].
+#[derive(Clone, Debug)]
+pub struct VnTextLine {
+    /// The places of its characters, from its start.
+    pub chars: Vec<crate::VnCharBox>,
+    /// Its width.
+    pub width: Pixels,
+    /// The ascent and descent of its fonts.
+    pub font_height: Pixels,
+}
+
 #[derive(Clone, Copy)]
 enum TextPaintPass {
     All,
@@ -700,6 +711,8 @@ struct TextLayoutInner {
     indent: Pixels,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
+    /// vue-native fork: for the frame it was set in.
+    motion: Option<Rc<crate::VnTextMotion>>,
 }
 
 /// What a text element's size depends on, and where its measurement is stored for
@@ -756,6 +769,7 @@ impl TextMeasure {
             return false;
         };
         measured.bounds = None;
+        measured.motion = None;
         *self.element_state.0.borrow_mut() = Some(measured);
         true
     }
@@ -946,6 +960,7 @@ impl TextMeasure {
                 indent: rules.indent,
                 size: Some(size),
                 bounds: None,
+                motion: None,
             });
         }
         size
@@ -971,6 +986,7 @@ impl TextLayoutInner {
             indent: self.indent,
             size: self.size,
             bounds: None,
+            motion: None,
         }
     }
 }
@@ -1140,7 +1156,19 @@ impl TextLayout {
                 )
                 .log_err();
             }
-            if matches!(pass, TextPaintPass::All | TextPaintPass::Foreground) {
+            if matches!(pass, TextPaintPass::All | TextPaintPass::Foreground)
+                && let Some(motion) = &element_state.motion
+            {
+                line.vn_paint_moved(
+                    line_origin,
+                    line_height,
+                    text_align,
+                    bounds.size.width,
+                    motion,
+                    window,
+                )
+                .log_err();
+            } else if matches!(pass, TextPaintPass::All | TextPaintPass::Foreground) {
                 line.paint(
                     line_origin,
                     line_height,
@@ -1154,6 +1182,57 @@ impl TextLayout {
             line_origin.y += line.size(line_height).height;
         }
         Ok(())
+    }
+
+    /// vue-native fork: `text` as this element holds it on a single line, `None` when it wraps,
+    /// is cut or is not measured yet.
+    pub fn vn_line(&self, text: &str) -> Option<VnTextLine> {
+        let state = self.0.borrow();
+        let state = state.as_ref()?;
+        let [line] = state.lines.as_slice() else {
+            return None;
+        };
+        if line.text.as_ref() != text {
+            return None;
+        }
+        Some(VnTextLine {
+            chars: line.vn_chars()?,
+            width: line.layout.unwrapped_layout.width,
+            font_height: line.vn_font_height(),
+        })
+    }
+
+    /// vue-native fork: where the first line starts in the window, in the prepaint and the paint of
+    /// the element.
+    pub fn vn_line_start(&self, window: &Window) -> Option<Pixels> {
+        let state = self.0.borrow();
+        let state = state.as_ref()?;
+        let bounds = state.bounds?;
+        let align = window.vn_text_style_unresolved().text_align;
+        Some(bounds.origin.x + state.lines.first()?.vn_start(align, bounds.size.width))
+    }
+
+    /// vue-native fork: paints this frame's glyphs where `motion` puts them.
+    pub fn vn_set_motion(&self, motion: Option<Rc<crate::VnTextMotion>>) {
+        if let Some(state) = self.0.borrow_mut().as_mut() {
+            state.motion = motion;
+        }
+    }
+
+    /// vue-native fork: `text` on a line of its own in the current text style.
+    pub fn vn_shape(text: SharedString, window: &Window) -> Option<WrappedLine> {
+        let TextMeasure {
+            text,
+            runs,
+            font_size,
+            rules,
+            ..
+        } = Self::default().measurement(text, None, window);
+        let lines = window
+            .text_system()
+            .shape_text_with(text, font_size, &runs, None, None, rules)
+            .log_err()?;
+        lines.into_iter().next()
     }
 
     /// Get the byte index into the input of the pixel position.

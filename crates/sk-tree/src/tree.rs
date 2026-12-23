@@ -463,6 +463,11 @@ pub struct Tree {
     inline_container_units: bool,
     viewport_inline: std::collections::BTreeSet<u32>,
     viewport_styles: std::collections::BTreeSet<u32>,
+    /// Boxes that name or scope a scroll or view timeline.
+    pub(crate) timeline_nodes: std::collections::BTreeSet<u32>,
+    /// The nodes the timelines of scripts hold on to, with their marks, until they are freed.
+    held_nodes: HashMap<u32, u64>,
+    held_marks: u64,
     scheme_readers: std::collections::BTreeSet<u32>,
     #[cfg(test)]
     pub(crate) cascade_count: Cell<usize>,
@@ -757,6 +762,20 @@ impl Tree {
         self.nodes.get(id as usize).and_then(Option::as_ref)
     }
 
+    pub(crate) fn hold_node(&mut self, id: u32) -> sk_css::timeline::HeldNode {
+        let mark = *self.held_nodes.entry(id).or_insert_with(|| {
+            self.held_marks += 1;
+            self.held_marks
+        });
+        sk_css::timeline::HeldNode { id, mark }
+    }
+
+    /// The id of `node` until it is freed.
+    pub(crate) fn held_node(&self, node: sk_css::timeline::HeldNode) -> Option<u32> {
+        let held = self.held_nodes.get(&node.id) == Some(&node.mark);
+        (held && self.node(node.id).is_some()).then_some(node.id)
+    }
+
     /// Whether `id` is in the document: its parent chain reaches the root.
     pub(crate) fn connected(&self, id: u32) -> bool {
         let mut cursor = id;
@@ -776,7 +795,7 @@ impl Tree {
         false
     }
 
-    fn animation_attached(&self, id: u32) -> bool {
+    pub(crate) fn animation_attached(&self, id: u32) -> bool {
         if crate::view_transition::is_pseudo(id) {
             return true;
         }
@@ -896,9 +915,10 @@ impl Tree {
                     self.mark_with_followers(parent);
                 }
                 self.touch_mutated(id, false);
-                return;
+            } else {
+                self.touch(id);
             }
-            self.touch(id);
+            crate::text_roll::changed(self, id);
         }
     }
 
@@ -932,6 +952,7 @@ impl Tree {
             self.mark_restyle(id);
         }
         self.touch_mutated(id, true);
+        crate::text_roll::changed(self, id);
     }
 
     /// Insert-or-move `child` under `parent`, before `anchor` (0 = append).
@@ -1003,6 +1024,9 @@ impl Tree {
             self.touch_mutated(old_parent, true);
         }
         self.touch_mutated(child, false);
+        if self.node(child).is_some_and(|c| c.kind == Kind::Text) {
+            crate::text_roll::changed(self, child);
+        }
     }
 
     fn detach(&mut self, id: u32) -> usize {
@@ -1187,6 +1211,8 @@ impl Tree {
         self.style_nodes.remove(&id);
         self.viewport_inline.remove(&id);
         self.viewport_styles.remove(&id);
+        self.timeline_nodes.remove(&id);
+        self.held_nodes.remove(&id);
         self.scheme_readers.remove(&id);
         self.custom_marks.remove(&id);
         self.anchor_labels.remove(&id);
@@ -2632,6 +2658,7 @@ impl Tree {
         let computed_rev = self.computed_rev;
         ANIMATOR.with(|a| {
             let mut animator = a.borrow_mut();
+            animator.set_device_scale(crate::windows::densest_scale(env.scale_factor));
             let mut revealed = std::collections::HashSet::new();
             for (id, states) in &computed {
                 let previous = self.node(*id).and_then(|n| n.computed.as_ref());
@@ -2653,6 +2680,16 @@ impl Tree {
                     self.viewport_styles.insert(id);
                 } else {
                     self.viewport_styles.remove(&id);
+                }
+                if states
+                    .extras
+                    .timelines
+                    .as_deref()
+                    .is_some_and(sk_css::timeline::TimelinePatch::declares)
+                {
+                    self.timeline_nodes.insert(id);
+                } else {
+                    self.timeline_nodes.remove(&id);
                 }
                 let attached = self.animation_attached(id);
                 let old_watchers = self
@@ -2763,6 +2800,7 @@ impl Tree {
                         }
                         let layout =
                             newly_attached || old.is_none_or(|old| !same_geometry(&old, &states));
+                        crate::anchor::note_computed(id, &states.extras);
                         if let Some(n) = self.node_mut(id) {
                             if layout {
                                 n.layout_style_rev = computed_rev;
@@ -3025,6 +3063,37 @@ pub fn animation_overlay(
     now: std::time::Instant,
 ) -> Option<gpui::StyleRefinement> {
     ANIMATOR.with(|a| a.borrow().overlay(id, base, now))
+}
+
+/// Whether `id` has a box as far as its own `display` goes: it is not `none`, or a transition still
+/// shows it.
+pub(crate) fn displayed(id: u32, style: &gpui::StyleRefinement) -> bool {
+    style.display != Some(gpui::Display::None)
+        || ANIMATOR.with(|a| {
+            a.borrow()
+                .display_at(id, crate::containers::layout_time())
+                .is_some()
+        })
+}
+
+/// Moves a length that reads an anchor to its new value, through its transition; true when one
+/// runs.
+pub(crate) fn transition_length(
+    id: u32,
+    cs: &sk_css::ComputedStates,
+    field: sk_css::anchor::Field,
+    lengths: (f32, f32),
+    now: std::time::Instant,
+) -> bool {
+    ANIMATOR.with(|a| {
+        a.borrow_mut()
+            .anchor_length(id, cs, &field.transition(), lengths, now)
+    })
+}
+
+/// Whether [`transition_length`] has a transition of `field` running.
+pub(crate) fn length_runs(id: u32, field: sk_css::anchor::Field) -> bool {
+    ANIMATOR.with(|a| a.borrow().transitions(id, &field.transition()))
 }
 
 pub(crate) fn animated_outline(
@@ -3333,7 +3402,11 @@ pub fn animating() -> bool {
     let now = std::time::Instant::now();
     ANIMATOR.with(|a| {
         let a = a.borrow();
-        read_tree(|t| a.moving_nodes(now).any(|id| t.animation_attached(id)))
+        read_tree(|t| {
+            a.moving_nodes(now).any(|id| t.animation_attached(id))
+                || !crate::layout_move::moving(t).is_empty()
+                || !crate::text_roll::moving(t, now).is_empty()
+        })
     })
 }
 
@@ -3343,7 +3416,8 @@ pub(crate) fn moving_paths(now: std::time::Instant, out: &mut std::collections::
     ANIMATOR.with(|a| {
         let a = a.borrow();
         read_tree(|t| {
-            for id in a.moving_nodes(now) {
+            let boxes = a.moving_nodes(now).chain(crate::layout_move::moving(t));
+            for id in boxes.chain(crate::text_roll::moving(t, now)) {
                 if !t.animation_attached(id) {
                     continue;
                 }
@@ -3365,7 +3439,9 @@ pub(crate) fn moving_nodes(now: std::time::Instant, out: &mut std::collections::
                 a.borrow()
                     .moving_nodes(now)
                     .filter(|&id| t.animation_attached(id)),
-            )
+            );
+            out.extend(crate::layout_move::moving(t));
+            out.extend(crate::text_roll::moving(t, now));
         });
     });
 }
@@ -3389,6 +3465,53 @@ pub fn advance_animations() -> bool {
 
 pub fn take_anim_events() -> Vec<sk_css::AnimEvent> {
     ANIMATOR.with(|a| a.borrow_mut().take_events())
+}
+
+pub(crate) fn anim_events_pending() -> bool {
+    ANIMATOR.with(|a| a.borrow().has_events())
+}
+
+pub(crate) fn any_scroll_driven() -> bool {
+    ANIMATOR.with(|a| a.borrow().any_scroll_driven())
+}
+
+pub(crate) fn scroll_rev() -> u64 {
+    ANIMATOR.with(|a| a.borrow().scroll_rev())
+}
+
+pub(crate) fn scroll_runs() -> Vec<(sk_css::ScrollKey, sk_css::Attachment)> {
+    ANIMATOR.with(|a| a.borrow().scroll_runs().collect())
+}
+
+pub(crate) fn sample_scroll(
+    key: sk_css::ScrollKey,
+    sample: Option<sk_css::timeline::TimelineSample>,
+) -> sk_css::Moved {
+    ANIMATOR.with(|a| a.borrow_mut().sample_scroll(key, sample))
+}
+
+/// Hands down the custom properties a scroll just moved; the restyle they need is the next flush's.
+pub(crate) fn sample_scrolled_inheritance() {
+    let samples = ANIMATOR.with(|a| {
+        a.borrow_mut()
+            .inherited_samples(crate::containers::layout_time())
+    });
+    if !samples.is_empty() {
+        with_tree(|t| t.sample_inheritance(samples));
+    }
+}
+
+/// The nodes a scroll-driven animation paints elsewhere than their layout, for `crate::cull`, which
+/// goes by layout rectangles.
+pub(crate) fn scroll_displaced(out: &mut std::collections::HashSet<u32>) {
+    ANIMATOR.with(|a| {
+        let a = a.borrow();
+        out.extend(a.scroll_nodes().filter(|&id| a.scroll_displaces(id)));
+    });
+}
+
+pub(crate) fn scroll_nodes(out: &mut std::collections::HashSet<u32>) {
+    ANIMATOR.with(|a| out.extend(a.borrow().scroll_nodes()));
 }
 
 thread_local! {
@@ -3467,9 +3590,29 @@ pub(crate) fn script_anim_set(
     notes
 }
 
-pub(crate) fn script_anim_clock(id: u32, clock: sk_css::ScriptClock) {
-    let node = ANIMATOR.with(|a| a.borrow_mut().script_clock(id, clock));
+/// `align` is whether the start follows the range, on a scroll or view timeline.
+pub(crate) fn script_anim_clock(id: u32, clock: sk_css::ScriptClock, align: bool) {
+    let node = ANIMATOR.with(|a| {
+        let mut a = a.borrow_mut();
+        a.script_align(id, align);
+        a.script_clock(id, clock)
+    });
     script_touched(node);
+}
+
+pub(crate) fn script_anim_attach(
+    id: u32,
+    to: Option<(
+        Option<sk_css::timeline::ScriptTimeline>,
+        sk_css::timeline::AnimationRange,
+    )>,
+) {
+    let node = ANIMATOR.with(|a| a.borrow_mut().script_attach(id, to));
+    script_touched(node);
+}
+
+pub(crate) fn take_script_moves() -> Vec<(u32, bool)> {
+    ANIMATOR.with(|a| a.borrow_mut().take_script_moves())
 }
 
 pub(crate) fn script_anim_drop(id: u32) {

@@ -3892,6 +3892,8 @@ pub enum VnSizeBasis {
     FitContent,
     /// `flex-basis: content`.
     Content,
+    /// A length read from an anchor, which the host resolves before layout; `auto` until then.
+    Anchor,
 }
 
 impl VnSizeBasis {
@@ -3903,6 +3905,7 @@ impl VnSizeBasis {
             Self::MaxContent => "max-content",
             Self::FitContent => "fit-content",
             Self::Content => "content",
+            Self::Anchor => "auto",
         }
     }
 }

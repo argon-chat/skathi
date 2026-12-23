@@ -16,7 +16,8 @@ enum VnLayerInputIndex : uint {
     Layers = 0, Segments = 1, TextBackgrounds = 2, ViewportSize = 3, Texture = 4, MaskTexture = 5
 };
 enum PathTileInputIndex : uint { Tiles = 0, Curves = 1, Paints = 2, ViewportSize = 3 };
-enum BackdropInputIndex : uint { Globals = 0, Instances = 1, ViewportSize = 2, Colors = 14 };
+enum VnMeshInputIndex : uint { Meshes = 0, Points = 1, ViewportSize = 3 };
+enum BackdropInputIndex : uint { Globals = 0, Instances = 1, ViewportSize = 2, Segments = 3, Colors = 14 };
 enum BackdropTextureIndex : uint { Processed = 0, Original = 2, Content = 7, History = 8, Page = 13 };
 
 enum WgpuGroup : uint { Globals = 0, Instances = 1, Textures = 2, Mask = 3 };
@@ -41,6 +42,8 @@ struct WgpuGlobals {
     uint path_tile_base;
     uint path_curve_base;
     uint path_paint_base;
+    uint vn_mesh_point_base;
+    uint pad;
 };
 
 struct GammaParams {
@@ -243,9 +246,33 @@ struct PathTile {
     float2 curves_bottom_right;
 };
 
+struct VnMeshPoint {
+    float4 color;
+    float4 color_du;
+    float4 color_dv;
+    float2 position;
+    float2 du;
+    float2 dv;
+    float2 pad;
+};
+
+struct VnMesh {
+    Quad quad;
+    uint point_start;
+    uint columns;
+    uint rows;
+    uint subdivisions;
+    uint flags;
+    uint color_space;
+    float light;
+    uint tile_columns;
+    float2 origin;
+    float2 size;
+};
+
 struct BackdropBlurRect {
     uint order;
-    float saturation;
+    uint filter_start;
     Bounds bounds;
     ContentMask content_mask;
     Corners corner_radii;
@@ -253,6 +280,8 @@ struct BackdropBlurRect {
     float opacity;
     Hsla tint;
     CornerShapes corner_shapes;
+    uint filter_before;
+    uint filter_after;
 };
 
 struct EffectQuad {
@@ -280,7 +309,9 @@ struct VnLayer {
     uint segment_count;
     uint fill_rule;
     uint pad[3];
-    float color_matrix[20];
+    uint filter_start;
+    uint filter_count;
+    float filter_light;
     Bounds bounds;
     ContentMask content_mask;
     uint snapshot[2];

@@ -70,6 +70,23 @@ describe("a same-realm reload", () => {
     expect(first.host.layout.observing).toBe(false);
   });
 
+  test("an unload cancels every frame still pending, however many there are and whichever have gone", () => {
+    const raf = frameQueue();
+    const g = createRuntime({ globals: { ...raf.globals } }).global as unknown as G & {
+      requestAnimationFrame(cb: () => void): number;
+      cancelAnimationFrame(id: number): void;
+    };
+    const ran: number[] = [];
+    const ids = Array.from({ length: 200 }, (_, i) => g.requestAnimationFrame(() => ran.push(i)));
+    for (const i of [0, 63, 64, 150]) g.cancelAnimationFrame(ids[i]!);
+    expect(raf.size).toBe(196);
+    raf.run();
+    expect(ran).toHaveLength(196);
+    for (let i = 0; i < 100; i++) g.requestAnimationFrame(() => ran.push(i));
+    g.__SK_UNLOAD__!();
+    expect(raf.size).toBe(0);
+  });
+
   test("every class and interface the runtime installs is the new runtime's", () => {
     const first = createRuntime();
     const g = first.global as unknown as Record<string, unknown>;

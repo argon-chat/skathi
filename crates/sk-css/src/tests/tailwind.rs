@@ -502,13 +502,38 @@ fn trail_layout_extras() {
         );
         assert_eq!(state.base.vn_outline.unwrap().offset, gpui::px(-2.));
         assert_eq!(
-            state.extras.resolve_background_clips(),
+            state.extras.resolve_background_clips(&Default::default()),
             vec![gpui::VnClipBox::Content]
         );
         assert_eq!(
             state.base.vn_transform_box,
             Some(gpui::VnTransformBox::Content)
         );
+    }
+}
+
+#[test]
+fn arbitrary_properties_attach_an_animation_to_the_scroll() {
+    use crate::timeline::{AnimationTimeline, Scroller, TimelineAxis};
+    for args in [&["--page"][..], &["--page", "--nested"]] {
+        let engine = Engine::compile(&generate(args));
+        let mut d = doc();
+        d.nodes[2].1 = "animate-[trail-progress_linear_both] [animation-timeline:scroll(root)] [animation-range:0_50%]";
+        let states = cascade(&engine, &d, &Env::default());
+        let [spec] = &states[1].animations[..] else {
+            panic!("{:?}", states[1].animations)
+        };
+        assert_eq!(
+            spec.timeline,
+            AnimationTimeline::Scroll {
+                scroller: Scroller::Root,
+                axis: TimelineAxis::Block
+            }
+        );
+        assert_eq!(crate::timeline::range_css(&spec.range), "0px 50%");
+        assert!(engine
+            .keyframes("trail-progress", &Env::default())
+            .is_some());
     }
 }
 
@@ -615,7 +640,7 @@ fn gradient_directions_and_mask_angles_apply_with_companion_stops() {
             checked[0] += 1;
         } else {
             assert!(
-                x.resolve_mask_stack()
+                x.resolve_mask_stack(&Default::default())
                     .is_some_and(|mask| mask.layers.iter().any(|g| match g {
                         PaintLayer::Gradient(bg) => bg
                             .live_stops()
@@ -928,7 +953,10 @@ fn trail_paint() {
         let bg = states[2].extras.background_images.as_ref().expect("linear");
         assert_eq!(bg[0].background.live_stops().len(), 2);
         for state in &states[2..] {
-            let mask = state.extras.resolve_mask_stack().expect("mask");
+            let mask = state
+                .extras
+                .resolve_mask_stack(&Default::default())
+                .expect("mask");
             assert!(mask.layers.len() >= 2, "{mask:?}");
             assert!(
                 mask.groups
@@ -977,7 +1005,9 @@ fn paint_timing() {
             let now = std::time::Instant::now();
             for _ in 0..100_000 {
                 if name == "mask" {
-                    std::hint::black_box(std::hint::black_box(extras).resolve_mask_stack());
+                    std::hint::black_box(
+                        std::hint::black_box(extras).resolve_mask_stack(&Default::default()),
+                    );
                 } else {
                     std::hint::black_box(gpui::quad(
                         Bounds::new(gpui::point(px(10.), px(10.)), gpui::size(px(50.), px(40.))),

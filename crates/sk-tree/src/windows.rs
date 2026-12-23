@@ -272,6 +272,8 @@ pub fn window_of_node_in(t: &crate::tree::Tree, node: u32) -> WinKey {
 }
 
 pub fn forget(k: WinKey) -> Option<WindowState> {
+    crate::layout_move::window_closed(k);
+    crate::text_roll::window_closed(k);
     let state = WINDOWS.with(|m| m.borrow_mut().remove(&k));
     if let Some(s) = state.as_ref() {
         if s.painted_root != 0 {
@@ -302,6 +304,16 @@ pub fn set_env(k: WinKey, env: sk_css::Env) -> bool {
 
 pub fn env_of(k: WinKey) -> Option<sk_css::Env> {
     peek(k, |w| w.env).flatten()
+}
+
+/// The highest device scale of any window, `primary` being the main one's.
+pub(crate) fn densest_scale(primary: f32) -> f32 {
+    if !any_secondary() {
+        return primary;
+    }
+    keys().into_iter().fold(primary, |scale, k| {
+        env_of(k).map_or(scale, |env| scale.max(env.scale_factor))
+    })
 }
 
 pub fn env_for_node(t: &crate::tree::Tree, node: u32, fallback: &sk_css::Env) -> sk_css::Env {

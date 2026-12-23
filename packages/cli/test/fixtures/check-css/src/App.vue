@@ -10,7 +10,7 @@ const count = 1;
 <style scoped>
 .card {
   color: red;
-  filter: grayscale(1);
+  filter: sepia(1);
 }
 a:visited {
   color: purple;

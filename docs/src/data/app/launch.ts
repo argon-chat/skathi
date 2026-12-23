@@ -2,9 +2,9 @@ import { OK, PLAN, all, importLine, os, section } from "./shared";
 
 const IMPORT = importLine("appLaunch");
 const UNTRUSTED = "Arguments and URLs come from whoever started the app: treat them as untrusted input.";
-const PROTOCOL_PLATFORMS = os(OK, PLAN, PLAN);
+const PROTOCOL_PLATFORMS = os(OK, OK, PLAN);
 const PROTOCOL_ELSEWHERE =
-  "On macOS and Linux, `registerProtocol()` throws an `Error` named `NotSupportedError`, and the other two return `false`: not implemented yet.";
+  "On Linux, `registerProtocol()` throws an `Error` named `NotSupportedError`, and the other two return `false`: not implemented yet.";
 
 export const launch = section("Launch", [
   {
@@ -219,8 +219,11 @@ onUnmounted(() => appLaunch.removeEventListener("launch", onLaunch));
     ],
     returns: "`undefined`.",
     notes: [
-      "It writes the scheme under `HKEY_CURRENT_USER\\Software\\Classes`: no administrator rights. A link then starts the app with the URL, which arrives as `appLaunch.url`, or as a `launch` event when the app is already running with `singleInstance`.",
-      'A packaged app registers the schemes listed in `"protocols"` in `sk.config.json` by itself at every start; call this only for a scheme the user turns on at run time.',
+      "A link then starts the app with the URL, which arrives as `appLaunch.url`, or as a `launch` event when the app is already running (on Windows, with `singleInstance`).",
+      "On Windows it writes the scheme under `HKEY_CURRENT_USER\\Software\\Classes`: no administrator rights.",
+      'On Windows a packaged app registers the schemes listed in `"protocols"` in `sk.config.json` by itself at every start; call this only for a scheme the user turns on at run time.',
+      'On macOS the bundle must declare the scheme: list it in `"protocols"`, which `sk build` and `sk dev` write to `CFBundleURLTypes`, or in the Info.plist of a bundle of your own. macOS then knows the app as one that can open the links, and this call makes it the user\'s default among the apps that declare the scheme, taking it over from another one.',
+      "On macOS the change is in effect when the call returns. If macOS asks the user first, the call does not wait for the answer: an advisory says that links do not open the app yet, and `isProtocolRegistered()` tells when they do.",
       "In a development host it points the scheme at the development build and prints an advisory; unregister it when done.",
     ],
     examples: [
@@ -237,8 +240,10 @@ export function setLinkHandler(on: boolean): boolean {
       },
     ],
     edgeCases: [
-      "It throws a `TypeError` for an invalid scheme; for a reserved one (`http`, `https`, `file`, `ftp`, `mailto`, `tel`, `data`, `blob`, `javascript`, `about`, `vbscript`, `search-ms`, any `ms-*`); for a scheme registered to another app, which Skathi never takes over; and in an MSIX-packaged app, which declares its protocols in its manifest instead.",
-      'Without `"singleInstance": true`, every link starts a new process.',
+      "It throws a `TypeError` for an invalid scheme; for a reserved one (`http`, `https`, `file`, `ftp`, `mailto`, `tel`, `data`, `blob`, `javascript`, `about`, `vbscript`, `search-ms`, any `ms-*`); on Windows, for a scheme registered to another app, which Skathi never takes over; and in an MSIX-packaged app, which declares its protocols in its manifest instead.",
+      "On macOS it also throws a `TypeError` when the app does not run from a bundle, when the bundle does not declare the scheme, and when the app is in a temporary folder, where macOS does not offer it for links.",
+      "With several copies of one app on a Mac, macOS chooses the copy that opens the links.",
+      'On Windows, without `"singleInstance": true`, every link starts a new process.',
     ],
     limitations: [PROTOCOL_ELSEWHERE],
     related: ["launch-unregister-protocol", "launch-is-protocol-registered", "launch-url"],
@@ -248,15 +253,16 @@ export function setLinkHandler(on: boolean): boolean {
     slug: "launch-unregister-protocol",
     name: "appLaunch.unregisterProtocol()",
     kind: "method",
-    summary: "Removes this app's registration of a custom scheme.",
+    summary: "Stops links with a custom scheme from opening this app.",
     platforms: PROTOCOL_PLATFORMS,
     syntax: "appLaunch.unregisterProtocol(scheme: string): boolean",
     params: [{ name: "scheme", type: "string", description: "The scheme, as given to `registerProtocol()`." }],
     returns:
-      "`true` when a registration of this app was removed, `false` when there was none, it belongs to another app, or the scheme is invalid.",
+      "`true` when links no longer open this app; `false` when they did not before, still do, or the scheme is invalid.",
     notes: [
       "It never removes another app's registration.",
-      "Running the executable with `--sk-unregister-protocols` removes every scheme registered to the app and exits, for an uninstaller.",
+      "On macOS a bundle cannot withdraw a scheme it declares, so the call makes another app that declares it the default. When no other app does, links keep opening this one and the call returns `false`; they stop when the app is deleted, or when a build without the scheme replaces it.",
+      "On Windows, running the executable with `--sk-unregister-protocols` removes every scheme registered to the app and exits, for an uninstaller.",
     ],
     examples: [
       {
@@ -275,12 +281,15 @@ if (appLaunch.unregisterProtocol("notes")) console.log("notes:// no longer opens
     slug: "launch-is-protocol-registered",
     name: "appLaunch.isProtocolRegistered()",
     kind: "method",
-    summary: "Whether a custom scheme is registered to this app for the current user.",
+    summary: "Whether links with a custom scheme open this app for the current user.",
     platforms: PROTOCOL_PLATFORMS,
     syntax: "appLaunch.isProtocolRegistered(scheme: string): boolean",
     params: [{ name: "scheme", type: "string", description: "The scheme to check." }],
     returns:
       "`true` only when the scheme opens this app; `false` when it is free, belongs to another app, or is invalid.",
+    notes: [
+      "On macOS an app that is the only one to declare the scheme opens its links without `registerProtocol()`, so this can be `true` from the start. `false` also means that links open another copy of the app.",
+    ],
     examples: [
       {
         title: "A checkbox that shows the real state",

@@ -325,6 +325,8 @@ pub struct MetalRenderer {
     polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     native_views_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// vue-native fork: built by the first frame with a `mesh-gradient()`.
+    vn_meshes_pipeline_state: Option<Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
     backdrop: backdrop::BackdropState,
     final_color: Option<Box<final_color::State>>,
     vn_layers: vn_layer::VnLayerState,
@@ -596,6 +598,7 @@ impl MetalRenderer {
             polychrome_sprites_pipeline_state,
             surfaces_pipeline_state,
             native_views_pipeline_state,
+            vn_meshes_pipeline_state: None,
             shaders,
             backdrop: backdrop::BackdropState::default(),
             final_color: None,
@@ -750,6 +753,7 @@ impl MetalRenderer {
     }
 
     fn swap_pipelines(&mut self, pipelines: FramePipelines) -> FramePipelines {
+        self.vn_meshes_pipeline_state = None;
         FramePipelines {
             path_tiles_pipeline_state: mem::replace(
                 &mut self.path_tiles_pipeline_state,
@@ -1230,6 +1234,18 @@ impl MetalRenderer {
                 }
             }
         }
+        if !scene.vn_meshes.is_empty() && self.vn_meshes_pipeline_state.is_none() {
+            let library = self.shaders.library(&self.device, "vn_mesh_vertex")?;
+            self.vn_meshes_pipeline_state = Some(build_pipeline_state(
+                &self.device,
+                &library,
+                "vn_meshes",
+                "vn_mesh_vertex",
+                "vn_mesh_fragment",
+                self.target_format,
+                true,
+            )?);
+        }
         self.frame_effects.clear();
         let mut writer = InstanceBufferWriter::new(
             &self.device,
@@ -1678,6 +1694,7 @@ impl MetalRenderer {
                 PrimitiveBatch::Shadows(_)
                 | PrimitiveBatch::Quads(_)
                 | PrimitiveBatch::Paths(_)
+                | PrimitiveBatch::VnMeshes(_)
                 | PrimitiveBatch::Underlines(_)
                 | PrimitiveBatch::MonochromeSprites { .. }
                 | PrimitiveBatch::PolychromeSprites { .. } => {
@@ -1713,6 +1730,9 @@ impl MetalRenderer {
                 viewport_size,
                 command_encoder,
             ),
+            PrimitiveBatch::VnMeshes(range) => {
+                self.draw_vn_meshes(range, instance_bindings, viewport_size, command_encoder)
+            }
             PrimitiveBatch::Underlines(range) => {
                 self.draw_underlines(range, instance_bindings, viewport_size, command_encoder)
             }
@@ -1824,6 +1844,56 @@ impl MetalRenderer {
                 tiles.len(),
                 tiles.start,
             );
+        }
+    }
+
+    fn draw_vn_meshes(
+        &self,
+        range: Range<usize>,
+        instance_bindings: &InstanceBindings,
+        viewport_size: Size<DevicePixels>,
+        command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    ) {
+        let (Some(bindings), Some(pipeline)) =
+            (&instance_bindings.vn_meshes, &self.vn_meshes_pipeline_state)
+        else {
+            return;
+        };
+        command_encoder.setRenderPipelineState(pipeline);
+        // SAFETY: The meshes and their points match the uploaded shader layouts and slots, and every
+        // draw names one of the uploaded meshes. Metal retains the buffers, writer.finish publishes
+        // their writes, and viewport bytes are copied.
+        unsafe {
+            for (binding, slot) in [
+                (&bindings.meshes, VnMeshInputIndex::Meshes),
+                (&bindings.points, VnMeshInputIndex::Points),
+            ] {
+                let slot = slot as usize;
+                command_encoder.setVertexBuffer_offset_atIndex(
+                    Some(&binding.buffer),
+                    binding.offset,
+                    slot,
+                );
+                command_encoder.setFragmentBuffer_offset_atIndex(
+                    Some(&binding.buffer),
+                    binding.offset,
+                    slot,
+                );
+            }
+            command_encoder.setVertexBytes_length_atIndex(
+                ptr::NonNull::from(&viewport_size).cast(),
+                mem::size_of_val(&viewport_size),
+                VnMeshInputIndex::ViewportSize as usize,
+            );
+            for draw in &bindings.draws[range] {
+                command_encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    draw.vertices as usize,
+                    draw.instances as usize,
+                    draw.first_instance as usize,
+                );
+            }
         }
     }
 
@@ -2626,8 +2696,11 @@ struct InstanceBindings {
     path_paints: InstanceBinding,
     /// The first tile of each of `Scene::paths`, and one past the last.
     path_tile_starts: Vec<usize>,
+    vn_meshes: Option<VnMeshBindings>,
     shadows: InstanceBinding,
     backdrop_blur_rects: InstanceBinding,
+    /// The colour stages of the blur rects, only in a frame where one has any.
+    backdrop_filters: Option<InstanceBinding>,
     effect_quads: InstanceBinding,
     effect_colors: Option<InstanceBinding>,
     underlines: InstanceBinding,
@@ -2637,6 +2710,37 @@ struct InstanceBindings {
     native_views: InstanceBinding,
     /// vue-native fork: `Scene::vn_underlays`, only in a frame where one has a picture.
     vn_underlays: Option<InstanceBinding>,
+}
+
+/// vue-native fork: the frame's meshes and their points.
+struct VnMeshBindings {
+    meshes: InstanceBinding,
+    points: InstanceBinding,
+    draws: Vec<gpui::VnMeshDraw>,
+}
+
+impl VnMeshBindings {
+    fn new(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<Option<Self>> {
+        if scene.vn_meshes.is_empty() {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            scene.vn_meshes.len() <= gpui::VnPaintedMesh::MAX_IN_BUFFER,
+            "too many meshes in one frame"
+        );
+        let mut meshes = Vec::with_capacity(scene.vn_meshes.len());
+        let mut points = Vec::new();
+        for mesh in &scene.vn_meshes {
+            mesh.append_to(&mut meshes, &mut points);
+        }
+        Ok(Some(Self {
+            meshes: writer.write(&meshes)?,
+            points: writer.write(&points)?,
+            draws: (scene.vn_meshes.iter().enumerate())
+                .map(|(index, mesh)| mesh.draw(index))
+                .collect(),
+        }))
+    }
 }
 
 impl InstanceBindings {
@@ -2665,8 +2769,13 @@ fn write_instances(
         path_curves: writer.write(&path_curves)?,
         path_paints: writer.write(&path_paints)?,
         path_tile_starts,
+        vn_meshes: VnMeshBindings::new(scene, writer)?,
         shadows: writer.write(&scene.shadows)?,
         backdrop_blur_rects: writer.write(&scene.backdrop_blur_rects)?,
+        backdrop_filters: (scene.backdrop_blur_rects.iter())
+            .any(gpui::BackdropBlurRect::filters_color)
+            .then(|| writer.write(&scene.vn_clip_segments))
+            .transpose()?,
         effect_quads: writer.write(effect_quads)?,
         effect_colors: (!scene.effect_colors.is_empty())
             .then(|| writer.write(&scene.effect_colors))
@@ -2887,6 +2996,13 @@ enum PathTileInputIndex {
     ViewportSize = 3,
 }
 
+#[repr(C)]
+enum VnMeshInputIndex {
+    Meshes = 0,
+    Points = 1,
+    ViewportSize = 3,
+}
+
 /// Buffer slots of the backdrop and effect pipelines. `Globals` and
 /// `Instances` are the generated effect fragment stages' `[[buffer(0)]]` and
 /// `[[buffer(1)]]`.
@@ -2896,6 +3012,7 @@ enum BackdropInputIndex {
     Globals = 0,
     Instances = 1,
     ViewportSize = 2,
+    Segments = 3,
 }
 
 /// Texture slots of the same pipelines, the generated stages' `[[texture(0)]]`
@@ -3315,6 +3432,35 @@ mod tests {
         hdr_tests::check_signed(&sdr, &output)?;
         assert!(renderer.set_hdr_output(None));
         assert_eq!(renderer.render_scene_to_image(&scene, size)?, sdr);
+        Ok(())
+    }
+
+    #[test]
+    fn css_filters_show_what_their_functions_give_in_order() -> Result<()> {
+        use gpui::filter_test_scene::{HEIGHT, encoded_to_output, page};
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        let atlas = renderer.sprite_atlas().clone();
+        for hdr in [false, true] {
+            let page = page(&*atlas, hdr)?;
+            let size = size(
+                DevicePixels(page.width() as i32),
+                DevicePixels(HEIGHT as i32),
+            );
+            if !hdr {
+                page.check_sdr(&renderer.render_scene_to_image(&page.scene, size)?)?;
+                continue;
+            }
+            assert!(renderer.set_hdr_output(Some(HdrOutput {
+                sdr_white: 1.0,
+                content_headroom: 100.0,
+            })));
+            let texture = objc2::rc::autoreleasepool(|_| {
+                renderer.render_offscreen_texture(&page.scene, size)
+            })?;
+            let mut output = gpui::hdr_test_scene::halves_to_pixels(&read_texture_halves(&texture));
+            encoded_to_output(&mut output);
+            page.check_hdr(&output)?;
+        }
         Ok(())
     }
 

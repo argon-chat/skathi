@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use gpui::{Hsla, StyleRefinement};
 
+use super::script_scroll::ScriptScroll;
 use super::{
     initial, install, keyframe_pair, lerp, size_pair, slot_of, Animatable, Animator, Slot,
 };
@@ -18,6 +19,8 @@ pub struct ScriptTiming {
     pub delay: f64,
     pub end_delay: f64,
     pub duration: f64,
+    /// `duration` stands for `auto`.
+    pub auto_duration: bool,
     pub iterations: f64,
     pub iteration_start: f64,
     pub direction: Direction,
@@ -31,6 +34,7 @@ impl Default for ScriptTiming {
             delay: 0.0,
             end_delay: 0.0,
             duration: 0.0,
+            auto_duration: false,
             iterations: 1.0,
             iteration_start: 0.0,
             direction: Direction::Normal,
@@ -54,11 +58,20 @@ pub struct ScriptSample {
 }
 
 impl ScriptTiming {
+    /// One iteration in milliseconds: `duration`, or the time a spring takes to settle.
+    pub fn iteration_duration(&self) -> f64 {
+        match self.easing {
+            Easing::Spring(spring) => spring.run_secs(self.duration / 1000.0) * 1000.0,
+            _ => self.duration,
+        }
+    }
+
     pub fn active_duration(&self) -> f64 {
-        if self.duration == 0.0 || self.iterations == 0.0 {
+        let iteration = self.iteration_duration();
+        if iteration == 0.0 || self.iterations == 0.0 {
             0.0
         } else {
-            self.duration * self.iterations
+            iteration * self.iterations
         }
     }
 
@@ -71,6 +84,15 @@ impl ScriptTiming {
     }
 
     pub fn sample(&self, local: Option<f64>, backwards: bool) -> ScriptSample {
+        self.sample_at(local, backwards, false)
+    }
+
+    pub(super) fn sample_at(
+        &self,
+        local: Option<f64>,
+        backwards: bool,
+        at_boundary: bool,
+    ) -> ScriptSample {
         let Some(local) = local else {
             return ScriptSample::default();
         };
@@ -78,9 +100,11 @@ impl ScriptTiming {
         let end = self.end_time();
         let before_active = self.delay.min(end).max(0.0);
         let active_after = (self.delay + active).min(end).max(0.0);
-        let phase = if local < before_active || (backwards && local == before_active) {
+        let phase = if local < before_active
+            || (backwards && local == before_active && !at_boundary)
+        {
             Phase::Before
-        } else if local > active_after || (!backwards && local == active_after) {
+        } else if local > active_after || (!backwards && local == active_after && !at_boundary) {
             Phase::After
         } else {
             Phase::Active
@@ -95,14 +119,15 @@ impl ScriptTiming {
         let Some(active_time) = active_time else {
             return ScriptSample::default();
         };
-        let overall = if self.duration == 0.0 {
+        let iteration_duration = self.iteration_duration();
+        let overall = if iteration_duration == 0.0 {
             if phase == Phase::Before {
                 self.iteration_start
             } else {
                 self.iteration_start + self.iterations
             }
         } else {
-            active_time / self.duration + self.iteration_start
+            active_time / iteration_duration + self.iteration_start
         };
         let mut simple = if overall.is_finite() {
             overall % 1.0
@@ -174,11 +199,12 @@ pub(super) struct ScriptAnim {
     pub(super) frames: Rc<Keyframes>,
     pub(super) timing: ScriptTiming,
     pub(super) clock: ScriptClock,
+    pub(super) scroll: Option<Box<ScriptScroll>>,
 }
 
 impl ScriptAnim {
     pub(super) fn running(&self, timeline: Option<f64>) -> bool {
-        if self.clock.hold.is_some() || self.clock.rate == 0.0 {
+        if self.scroll.is_some() || self.clock.hold.is_some() || self.clock.rate == 0.0 {
             return false;
         }
         let Some(current) = self.clock.current(timeline) else {
@@ -192,6 +218,9 @@ impl ScriptAnim {
     }
 
     fn progress(&self, timeline: Option<f64>) -> Option<f64> {
+        if let Some(scroll) = &self.scroll {
+            return scroll.progress();
+        }
         let current = self.clock.current(timeline)?;
         self.timing.progress(current, self.clock.rate < 0.0)
     }
@@ -209,15 +238,18 @@ impl Animator {
 
     pub fn script_set(&mut self, id: u32, node: u32, frames: Rc<Keyframes>, timing: ScriptTiming) {
         let mut clock = ScriptClock::default();
+        let mut scroll = None;
         if let Some(old) = self.script_nodes.get(&id).copied() {
             if let Some(list) = self.scripts.get_mut(&old) {
                 if let Some(a) = list.iter_mut().find(|a| a.id == id) {
                     if old == node {
                         a.frames = frames;
                         a.timing = timing;
+                        a.follow();
                         return;
                     }
                     clock = a.clock;
+                    scroll = a.scroll.take();
                 }
                 list.retain(|a| a.id != id);
                 if list.is_empty() {
@@ -225,20 +257,23 @@ impl Animator {
                 }
             }
         }
-        self.script_nodes.insert(id, node);
+        if let Some(old) = self.script_nodes.insert(id, node) {
+            self.note_scroll_runs(old);
+        }
         let list = self.scripts.entry(node).or_default();
         // Ids grow with creation order, so a target change keeps the animation at its composite
         // position.
         let at = list.iter().position(|a| a.id > id).unwrap_or(list.len());
-        list.insert(
-            at,
-            ScriptAnim {
-                id,
-                frames,
-                timing,
-                clock,
-            },
-        );
+        let mut animation = ScriptAnim {
+            id,
+            frames,
+            timing,
+            clock,
+            scroll,
+        };
+        animation.follow();
+        list.insert(at, animation);
+        self.note_scroll_runs(node);
     }
 
     pub fn has_script_animations(&self, node: u32) -> bool {
@@ -257,6 +292,7 @@ impl Animator {
             .iter_mut()
             .find(|a| a.id == id)?;
         a.clock = clock;
+        a.follow();
         Some(node)
     }
 
@@ -268,6 +304,7 @@ impl Animator {
                 self.scripts.remove(&node);
             }
         }
+        self.note_scroll_runs(node);
         Some(node)
     }
 
@@ -426,7 +463,7 @@ fn css_value(v: Animatable, current: impl FnOnce() -> Hsla) -> Option<String> {
         Animatable::Pixels(p) => format!("{}px", p.as_f32()),
         Animatable::Rems(r) => format!("{}rem", r.0),
         Animatable::Transform(t) => crate::transform_css(t),
-        Animatable::Backdrop(radius, saturation) => crate::backdrop_filter_css(radius, saturation),
+        Animatable::Filters(filters) => crate::filter_css(&filters.functions, current()),
         Animatable::Overflow(o) => match o {
             gpui::Overflow::Visible => "visible",
             gpui::Overflow::Clip => "clip",
@@ -454,6 +491,8 @@ fn css_value(v: Animatable, current: impl FnOnce() -> Hsla) -> Option<String> {
         | Animatable::FlexDirection(_)
         | Animatable::FlexWrap(_)
         | Animatable::Effect(_)
+        // The other images of the list are not in the value.
+        | Animatable::Meshes(_)
         | Animatable::EffectFade(..) => return None,
     })
 }
@@ -521,7 +560,10 @@ pub fn script_keyframes(
         }
         steps.push(Keyframe {
             outline: extras.outline,
+            filter_url: extras.filter_url().is_some(),
             offset: frame.offset,
+            order: steps.len(),
+            range: None,
             easing: frame.easing,
             style: Rc::new(style),
             dynamic: None,
@@ -749,6 +791,23 @@ mod tests {
     }
 
     #[test]
+    fn a_referenced_filter_does_not_interpolate_in_keyframes() {
+        let (mut animator, start) = animator();
+        animator.script_set(
+            1,
+            7,
+            frames(&[(0., "filter:url(#m)"), (1., "filter:grayscale(1)")]),
+            timing(1000.),
+        );
+        animator.script_clock(1, playing(0.));
+        let style = animator.overlay(7, &StyleRefinement::default(), at(start, 250));
+        assert_eq!(
+            style.unwrap().vn_filter,
+            Some(vec![gpui::VnFilterFunction::Grayscale(1.)])
+        );
+    }
+
+    #[test]
     fn implicit_shadow_colours_use_the_target_in_keyframes() {
         let (mut animator, start) = animator();
         animator.script_set(
@@ -775,6 +834,29 @@ mod tests {
             values
                 .iter()
                 .any(|(name, value)| name == "box-shadow" && value.starts_with("rgb(255, 0, 0)")),
+            "{values:?}"
+        );
+    }
+
+    #[test]
+    fn a_filter_shadow_without_a_colour_is_written_in_the_current_one() {
+        let (mut animator, start) = animator();
+        animator.script_set(
+            1,
+            7,
+            frames(&[
+                (0., "filter:drop-shadow(0 0 2px)"),
+                (1., "filter:drop-shadow(0 0 6px)"),
+            ]),
+            timing(1000.),
+        );
+        animator.script_clock(1, playing(0.));
+        let mut base = StyleRefinement::default();
+        base.text.color = Some(gpui::red());
+        let values = animator.script_values(1, &base, at(start, 500)).unwrap();
+        assert!(
+            values.iter().any(|(name, value)| name == "filter"
+                && value == "drop-shadow(rgb(255, 0, 0) 0px 0px 4px)"),
             "{values:?}"
         );
     }
@@ -994,7 +1076,7 @@ mod tests {
             offset: 1.0,
             easing: None,
             decls: vec![
-                ("filter".into(), "blur(4px)".into()),
+                ("float".into(), "left".into()),
                 ("opacity".into(), "0.5".into()),
                 ("display".into(), "none".into()),
             ],
@@ -1002,7 +1084,7 @@ mod tests {
         let (k, notes) = script_keyframes(&f, &crate::Vars::default(), &crate::Env::default());
         assert_eq!(
             notes.ignored,
-            vec!["filter".to_string(), "display".to_string()]
+            vec!["float".to_string(), "display".to_string()]
         );
         assert_eq!(k.steps[0].style.opacity, Some(0.5));
         assert_eq!(k.steps[0].style.display, None);

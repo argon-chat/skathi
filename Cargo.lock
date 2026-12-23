@@ -6131,6 +6131,7 @@ dependencies = [
  "sha2 0.10.9",
  "sha2 0.11.3",
  "skrifa 0.44.0",
+ "socket2",
  "subtle",
  "symphonium",
  "tar",
