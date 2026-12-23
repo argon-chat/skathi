@@ -484,14 +484,18 @@ pub(crate) struct Shared {
     name: Arc<str>,
     state: Mutex<State>,
     watchers: Mutex<Vec<(u64, Watcher)>>,
-    frames: Mutex<Vec<(u64, FrameCallback)>>,
+    /// Each with its id and the last frame presented before it: it hears only of later ones.
+    frames: Mutex<Vec<(u64, u64, FrameCallback)>>,
     inputs: Mutex<input::Inputs>,
 }
 
 impl Shared {
     fn frame_event(&self, event: FrameEvent) {
-        let callbacks: Vec<FrameCallback> =
-            lock(&self.frames).iter().map(|(_, f)| f.clone()).collect();
+        let callbacks: Vec<FrameCallback> = lock(&self.frames)
+            .iter()
+            .filter(|(_, since, _)| event.frame() > *since)
+            .map(|(_, _, f)| f.clone())
+            .collect();
         for callback in callbacks {
             (lock(&callback))(event);
         }
@@ -508,7 +512,7 @@ pub(crate) struct State {
     /// The id of `frame`, and of the last frame presented.
     pub(crate) frame_id: u64,
     key: feedback::Key,
-    /// Whether anything listens to [`SurfaceHandle::on_frame`].
+    /// Whether anything listens to [`SurfaceHandle::on_frame`] or [`SurfaceHandle::on_input`].
     watched: bool,
     /// Why the frame went, when it did: the element's `surfacelost` reason.
     pub(crate) lost: &'static str,
@@ -613,6 +617,28 @@ impl State {
             }
         } else if gpu.trim() {
             sk_runtime::frames::wake_at(now + Duration::from_millis(250));
+        }
+    }
+
+    fn watch(&mut self, shared: &Arc<Shared>) {
+        if !self.watched {
+            self.watched = true;
+            feedback::watch(shared);
+        }
+    }
+
+    fn unwatch(&mut self, shared: &Arc<Shared>) {
+        let idle = lock(&shared.frames).is_empty() && lock(&shared.inputs).is_empty();
+        if idle && self.watched {
+            self.watched = false;
+            feedback::unwatch(shared);
+        }
+    }
+
+    /// No frame presented so far is on screen any more.
+    fn blank(&self) {
+        if self.watched {
+            feedback::with(|t| t.blank(self.key, self.frame_id));
         }
     }
 
@@ -820,12 +846,10 @@ impl SurfaceHandle {
     pub fn on_frame(&self, f: impl FnMut(FrameEvent) + Send + 'static) -> FrameWatch {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        lock(&self.shared.frames).push((id, Arc::new(Mutex::new(Box::new(f)))));
         let mut st = self.state();
-        if !st.watched {
-            st.watched = true;
-            feedback::watch(&self.shared);
-        }
+        let callback: FrameCallback = Arc::new(Mutex::new(Box::new(f)));
+        lock(&self.shared.frames).push((id, st.frame_id, callback));
+        st.watch(&self.shared);
         FrameWatch {
             shared: Arc::downgrade(&self.shared),
             id,
@@ -981,6 +1005,7 @@ impl SurfaceHandle {
             if st.watched {
                 let key = st.key;
                 feedback::with(|t| t.cleared(key));
+                st.blank();
             }
         }
         drop(st);
@@ -1374,6 +1399,7 @@ impl SurfaceHandle {
                 st.frame = None;
                 st.seq += 1;
                 st.lost = "device";
+                st.blank();
             }
             st.gpu.forget();
             st.gpu12.forget();
@@ -1385,6 +1411,7 @@ impl SurfaceHandle {
                 st.frame = None;
                 st.seq += 1;
                 st.lost = "device";
+                st.blank();
             }
             st.metal.forget();
         }
@@ -1429,12 +1456,8 @@ impl Drop for FrameWatch {
             return;
         };
         let mut st = lock(&shared.state);
-        let mut frames = lock(&shared.frames);
-        frames.retain(|(id, _)| *id != self.id);
-        if frames.is_empty() && st.watched {
-            st.watched = false;
-            feedback::unwatch(&shared);
-        }
+        lock(&shared.frames).retain(|(id, ..)| *id != self.id);
+        st.unwatch(&shared);
     }
 }
 
@@ -2299,6 +2322,26 @@ mod tests {
         s.present_bgra(&[0; 4], 1, 1, 4).unwrap();
         feedback::deliver();
         assert_eq!(lock(&heard).len(), 2, "nobody listens any more");
+    }
+
+    /// Input tracks frames too, so a watch may join while some still wait for their outcome.
+    #[test]
+    fn a_frame_watch_hears_only_of_later_frames_and_input_keeps_them_tracked() {
+        let s = surface("tests:frame-watch-beside-input");
+        assert!(!s.state().watched);
+        let input = s.on_input(|_| {});
+        let before = s.present_bgra(&[0; 4], 1, 1, 4).unwrap();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let sink = heard.clone();
+        let watch = s.on_frame(move |e| lock(&sink).push(e.frame()));
+        let after = s.present_bgra(&[0; 4], 1, 1, 4).unwrap();
+        feedback::deliver();
+        assert!(after > before);
+        assert_eq!(*lock(&heard), [after]);
+        drop(watch);
+        assert!(s.state().watched);
+        drop(input);
+        assert!(!s.state().watched, "nobody listens, nothing is paid");
     }
 
     #[test]

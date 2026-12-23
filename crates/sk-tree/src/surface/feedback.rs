@@ -30,6 +30,72 @@ struct Track {
     held: Option<u64>,
     /// The time of the last frame shown, for the display clock.
     last_shown: Option<u64>,
+    /// The frame presented last when somebody began to listen to the surface's input.
+    listened: Option<u64>,
+    /// Frames up to this one were withdrawn.
+    blanked: u64,
+}
+
+/// What a window shows of the surfaces whose input is listened to ([`Tracker::on_screen`]).
+#[derive(Default)]
+struct Screen {
+    /// When each surface's frames came on screen, oldest first: (time, frame).
+    shown: HashMap<Key, VecDeque<(u64, u64)>>,
+    /// Presents whose outcome is not known yet.
+    ahead: VecDeque<Ahead>,
+    /// When the present last seen on screen was queued, when it was shown, and the refresh then.
+    pace: Option<(u64, u64, u64)>,
+}
+
+struct Ahead {
+    present: u64,
+    queued: u64,
+    frames: Vec<(Key, u64)>,
+}
+
+/// How far back [`Screen::shown`] reaches: an event waits this long at most for a busy UI thread.
+const REMEMBERED_NS: u64 = 1_000_000_000;
+
+impl Screen {
+    fn latest(&self, s: Key) -> Option<u64> {
+        self.shown.get(&s)?.back().map(|&(_, frame)| frame)
+    }
+
+    fn show(&mut self, s: Key, frame: u64, at: u64) {
+        let shown = self.shown.entry(s).or_default();
+        if shown.back().is_some_and(|&(_, last)| last >= frame) {
+            return;
+        }
+        shown.push_back((at, frame));
+        while shown.get(1).is_some_and(|&(t, _)| t + REMEMBERED_NS < at) {
+            shown.pop_front();
+        }
+    }
+
+    fn forget_ahead(&mut self, s: Key) {
+        self.ahead.retain_mut(|ahead| {
+            ahead.frames.retain(|(k, _)| *k != s);
+            !ahead.frames.is_empty()
+        });
+    }
+
+    /// An outcome comes refreshes after the fact: until then a present is taken to need as long as
+    /// the last one did.
+    fn at(&self, s: Key, at: u64) -> Option<u64> {
+        let expected = self.pace.and_then(|(queued, shown, refresh)| {
+            let on =
+                |ahead: &&Ahead| shown + ahead.queued.saturating_sub(queued).max(refresh) <= at;
+            let frame = |ahead: &Ahead| ahead.frames.iter().find(|(k, _)| *k == s).map(|f| f.1);
+            self.ahead.iter().rev().filter(on).find_map(frame)
+        });
+        expected.or_else(|| {
+            let shown = self.shown.get(&s)?.iter().rev();
+            shown
+                .copied()
+                .find(|&(t, _)| t <= at)
+                .map(|(_, frame)| frame)
+        })
+    }
 }
 
 #[derive(Default)]
@@ -38,6 +104,7 @@ struct Win {
     pinned: HashMap<Key, u64>,
     carrying: HashMap<Key, u64>,
     records: VecDeque<(u64, Vec<(Key, u64)>)>,
+    screen: Screen,
 }
 
 #[derive(Default)]
@@ -56,6 +123,86 @@ impl Tracker {
     pub(crate) fn untrack(&mut self, s: Key) {
         self.surfaces.remove(&s);
         self.events.retain(|(k, _)| *k != s);
+        self.forget_screen(s);
+    }
+
+    /// Somebody began to listen to the surface's input when `frame` was the last one presented,
+    /// or, with `None`, nobody does any more.
+    pub(crate) fn listen(&mut self, s: Key, frame: Option<u64>) {
+        if let Some(track) = self.surfaces.get_mut(&s) {
+            track.listened = frame.map(|frame| track.listened.unwrap_or(frame));
+        }
+        if frame.is_none() {
+            self.forget_screen(s);
+        }
+    }
+
+    fn forget_screen(&mut self, s: Key) {
+        for win in self.windows.values_mut() {
+            win.screen.shown.remove(&s);
+            win.screen.forget_ahead(s);
+        }
+    }
+
+    /// Nothing up to `frame` is on screen any more.
+    pub(crate) fn blank(&mut self, s: Key, frame: u64) {
+        if let Some(track) = self.surfaces.get_mut(&s) {
+            track.blanked = frame;
+            self.forget_screen(s);
+        }
+    }
+
+    /// The listened surfaces' frames `win` carries and is not known to have shown.
+    fn unseen<'a>(&'a self, win: &'a Win) -> impl Iterator<Item = (Key, u64)> + 'a {
+        win.carrying
+            .iter()
+            .map(|(&s, &f)| (s, f))
+            .filter(|&(s, f)| {
+                self.surfaces
+                    .get(&s)
+                    .is_some_and(|t| t.listened.is_some() && f > t.blanked)
+                    && win.screen.latest(s) != Some(f)
+            })
+    }
+
+    /// `window` queued `present` at `now`.
+    pub(crate) fn sent(&mut self, window: u64, present: u64, now: u64) {
+        let Some(win) = self.windows.get(&window) else {
+            return;
+        };
+        let frames: Vec<(Key, u64)> = self.unseen(win).collect();
+        if !frames.is_empty() {
+            let win = self.windows.get_mut(&window).expect("looked up");
+            win.screen.ahead.push_back(Ahead {
+                present,
+                queued: now,
+                frames,
+            });
+        }
+    }
+
+    fn landed(&mut self, window: u64, present: u64, outcome: PresentOutcome) {
+        let Some(win) = self.windows.get_mut(&window) else {
+            return;
+        };
+        let screen = &mut win.screen;
+        while let Some(ahead) = screen.ahead.pop_front_if(|a| a.present <= present) {
+            if let PresentOutcome::Displayed {
+                at_ns, refresh_ns, ..
+            } = outcome
+                && ahead.present == present
+            {
+                screen.pace = Some((ahead.queued, at_ns, refresh_ns));
+                for (s, frame) in ahead.frames {
+                    screen.show(s, frame, at_ns);
+                }
+            }
+        }
+    }
+
+    /// The surface's frame `window` had on screen at `at`.
+    pub(crate) fn on_screen(&self, window: u64, s: Key, at: u64) -> Option<u64> {
+        self.windows.get(&window)?.screen.at(s, at)
     }
 
     /// A present of frame `frame`; `visible` is the surface's `info().visible`.
@@ -148,6 +295,17 @@ impl Tracker {
             }
             self.windows.get_mut(&window).expect("looked up").pinned = pinned;
         }
+        // One presented before anybody listened is on screen, and no present will say so.
+        if let Some(win) = self.windows.get_mut(&window) {
+            for (&s, &frame) in &win.carrying {
+                let track = self.surfaces.get(&s);
+                if track.is_some_and(|t| t.listened.is_some_and(|last| frame <= last))
+                    && win.screen.latest(s).is_none()
+                {
+                    win.screen.show(s, frame, 0);
+                }
+            }
+        }
     }
 
     pub(crate) fn queued(&mut self, window: u64, present: u64) {
@@ -177,6 +335,7 @@ impl Tracker {
         outcome: PresentOutcome,
         nominal: impl Fn(Key) -> Option<Duration>,
     ) {
+        self.landed(window, present, outcome);
         loop {
             let Some(win) = self.windows.get_mut(&window) else {
                 return;
@@ -267,7 +426,12 @@ impl Tracker {
 
     /// Whether anything waits on a present outcome or a delivery.
     pub(crate) fn busy(&self) -> bool {
-        !self.events.is_empty() || self.surfaces.values().any(|t| !t.open.is_empty())
+        !self.events.is_empty()
+            || self.surfaces.values().any(|t| !t.open.is_empty())
+            || self
+                .windows
+                .values()
+                .any(|win| self.unseen(win).next().is_some())
     }
 
     pub(crate) fn take_events(&mut self) -> Vec<(Key, FrameEvent)> {
@@ -289,6 +453,11 @@ impl Tracker {
     }
 
     fn drop_all(&mut self, s: Key, reason: FrameDropReason) {
+        for win in self.windows.values_mut() {
+            win.screen.forget_ahead(s);
+            // A hidden window may not tick again to say it carries nothing.
+            win.carrying.remove(&s);
+        }
         let Some(track) = self.surfaces.get(&s) else {
             return;
         };
@@ -424,6 +593,11 @@ fn settle(t: &MutexGuard<'_, Tracker>) {
     }
 }
 
+/// See [`Tracker::on_screen`].
+pub(crate) fn on_screen(window: u64, s: Key, at: u64) -> Option<u64> {
+    lock(&global().tracker).on_screen(window, s, at)
+}
+
 /// Starts tracking `shared`'s frames: the first watcher installs the listener.
 pub(crate) fn watch(shared: &Arc<Shared>) {
     static INSTALL: std::sync::Once = std::sync::Once::new();
@@ -490,7 +664,11 @@ struct Listener;
 
 impl PresentListener for Listener {
     fn queued(&self, window: u64, present: u64) {
-        with(|t| t.queued(window, present));
+        let now = monotonic_ns();
+        with(|t| {
+            t.queued(window, present);
+            t.sent(window, present, now);
+        });
     }
 
     fn resolved(&self, window: u64, present: u64, outcome: PresentOutcome) {
@@ -551,6 +729,7 @@ pub(crate) fn ticked(window: u64, refresh_hz: Option<f32>) {
     let present = PRESENTS.fetch_add(1, Ordering::Relaxed) + 1;
     with(|t| {
         t.queued(window, present);
+        t.sent(window, present, monotonic_ns());
         t.resolved(
             window,
             present,
@@ -822,6 +1001,110 @@ mod tests {
             frames(&mut t, A),
             [dropped(3, FrameDropReason::Superseded), presented(4, 3000)]
         );
+    }
+
+    /// A producer turns its camera with every frame, and a click must be resolved against the
+    /// frame the user saw: outcomes come two refreshes late, and its latest frame is ahead.
+    #[test]
+    fn a_click_names_the_frame_on_screen_not_the_producers_latest() {
+        const REFRESH: u64 = 1000;
+        const LATENCY: u64 = 1700;
+        let mut t = tracker(&[A]);
+        t.listen(A, Some(0));
+        let camera = |frame: u64| frame * 10;
+        // Frame N is written and presented at N refreshes, and shown from there on LATENCY later.
+        let seen = |at: u64| {
+            at.checked_sub(LATENCY)
+                .map(|at| at / REFRESH)
+                .filter(|&f| f > 0)
+        };
+        for n in 1..=40u64 {
+            let now = n * REFRESH;
+            t.put(A, n, true);
+            tick(&mut t, &[(A, n)], n);
+            t.sent(W, n, now);
+            if n > 3 {
+                let f = n - 3;
+                outcome(&mut t, f, shown(f * REFRESH + LATENCY));
+            }
+            for click in [now + 100, now + 650, now + 750, now + 990] {
+                let frame = t.on_screen(W, A, click);
+                if n < 5 {
+                    assert!(frame <= seen(click), "not one that was never shown");
+                } else {
+                    assert_eq!(frame.map(camera), seen(click).map(camera), "at {click}");
+                    assert_ne!(frame, Some(n));
+                }
+            }
+            // The system stamped it while the UI thread was busy.
+            if n > 12 {
+                assert_eq!(
+                    t.on_screen(W, A, now - 6 * REFRESH),
+                    seen(now - 6 * REFRESH)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_surface_that_showed_nothing_yet_names_no_frame_and_a_static_one_names_its_own() {
+        let mut t = tracker(&[A, B]);
+        t.listen(A, Some(0));
+        // B's picture was presented before anybody listened, and no window presents again.
+        t.listen(B, Some(7));
+        t.put(A, 1, true);
+        t.settle(A, 1);
+        t.carry(W, [(A, 1), (B, 7)].into());
+        assert!(t.busy(), "frame 1 waits for its present");
+        assert_eq!(
+            (t.on_screen(W, A, 900), t.on_screen(W, B, 900)),
+            (None, Some(7))
+        );
+        t.queued(W, 1);
+        t.sent(W, 1, 100);
+        // Discarded, but the next present carries the same frame.
+        t.queued(W, 2);
+        t.sent(W, 2, 1100);
+        outcome(&mut t, 1, PresentOutcome::Discarded);
+        outcome(&mut t, 2, shown(2000));
+        t.take_events();
+        assert!(!t.busy());
+        assert_eq!(
+            (t.on_screen(W, A, 1999), t.on_screen(W, A, 2000)),
+            (None, Some(1))
+        );
+
+        t.blank(A, 1);
+        assert_eq!(t.on_screen(W, A, 3000), None, "withdrawn");
+        assert!(!t.busy());
+        t.put(A, 2, true);
+        tick(&mut t, &[(A, 2)], 3);
+        t.sent(W, 3, 4100);
+        outcome(&mut t, 3, shown(5000));
+        assert_eq!(t.on_screen(W, A, 5000), Some(2));
+        t.listen(A, None);
+        assert_eq!(t.on_screen(W, A, 5000), None);
+    }
+
+    /// The producer hears it was dropped, but once the element is shown it is what is on screen.
+    #[test]
+    fn a_frame_dropped_as_hidden_is_named_once_its_element_shows_it() {
+        let mut t = tracker(&[A]);
+        t.listen(A, Some(0));
+        t.put(A, 1, false);
+        t.visibility(A, false);
+        assert_eq!(frames(&mut t, A), [dropped(1, FrameDropReason::Hidden)]);
+        assert!(!t.busy(), "a hidden surface waits for nothing");
+        tick(&mut t, &[(A, 1)], 1);
+        assert!(t.busy());
+        t.sent(W, 1, 100);
+        t.visibility(A, false);
+        assert!(!t.busy(), "hidden again before the present was seen");
+        tick(&mut t, &[(A, 1)], 2);
+        t.sent(W, 2, 1100);
+        outcome(&mut t, 2, shown(2000));
+        assert_eq!(t.on_screen(W, A, 2500), Some(1));
+        assert!(frames(&mut t, A).is_empty() && !t.busy());
     }
 
     #[test]

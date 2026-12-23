@@ -40,6 +40,9 @@
 //! - `many(count, fps)` (Windows) gives surfaces `many-0`, `many-1`… a new 256×256 D3D12 frame each,
 //!   `fps` times a second, until the next call; `uiCost()` answers the CPU time the UI thread has
 //!   used, the renderer's submits and `many-0`'s frames shown so far (scripts/surface-copies.ts).
+//! - `pickStart(name)` presents a new BGRA frame 60 times a second and notes every press;
+//!   `pickStop()` answers, per press, the frame the press named, the one `on_frame` later said was
+//!   on screen then, and the latest one presented.
 //! - `phaseStart(name)` and `phaseStop(name)`: where in the refresh the window's tick writes the
 //!   surface's frames, from a thread that watches `stats().shown` against the display clock; the
 //!   stop answers `{ count, p05, p50, p95 }` in refreshes.
@@ -300,6 +303,11 @@ fn main() {
             INPUT_WATCHES.lock().unwrap().clear();
             call.resolve("true");
         })
+        .function("pickStart", |call| {
+            pick::start(surface_of(&args_of(&call)));
+            call.resolve("true");
+        })
+        .function("pickStop", |call| call.resolve(pick::stop().to_string()))
         .function("inputMark", |call| {
             let args = args_of(&call);
             let text = args.first().and_then(Value::as_str).unwrap_or("");
@@ -975,6 +983,91 @@ float4 ps(float4 at : SV_Position) : SV_Target {
 
     unsafe fn bytes(blob: &ID3DBlob) -> &[u8] {
         unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
+    }
+}
+
+mod pick {
+    use super::*;
+    use std::sync::Arc;
+
+    struct Press {
+        at: u64,
+        named: Option<u64>,
+        latest: u64,
+    }
+
+    #[derive(Default)]
+    struct Log {
+        latest: u64,
+        presses: Vec<Press>,
+        shown: Vec<(u64, u64)>,
+    }
+
+    struct Run {
+        log: Arc<Mutex<Log>>,
+        _watches: (InputWatch, FrameWatch),
+    }
+
+    static RUN: Mutex<Option<Run>> = Mutex::new(None);
+
+    pub fn start(surface: SurfaceHandle) {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let presses = log.clone();
+        let input = surface.on_input(move |input| {
+            if let InputEvent::PointerButton { down: true, .. } = input.event {
+                let mut log = presses.lock().unwrap();
+                let latest = log.latest;
+                log.presses.push(Press {
+                    at: input.time_ns,
+                    named: input.shown_frame,
+                    latest,
+                });
+            }
+        });
+        let shown = log.clone();
+        let frames = surface.on_frame(move |event| {
+            if let FrameEvent::Presented {
+                frame, shown_at, ..
+            } = event
+            {
+                shown.lock().unwrap().shown.push((shown_at, frame));
+            }
+        });
+        *RUN.lock().unwrap() = Some(Run {
+            log: log.clone(),
+            _watches: (input, frames),
+        });
+        std::thread::spawn(move || {
+            let mut shade = 0u8;
+            while RUN
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|run| Arc::ptr_eq(&run.log, &log))
+            {
+                shade = shade.wrapping_add(8);
+                let pixels = [shade, 120, 200, 255].repeat(64 * 64);
+                if let Ok(frame) = surface.present_bgra(&pixels, 64, 64, 256) {
+                    log.lock().unwrap().latest = frame;
+                }
+                std::thread::sleep(Duration::from_micros(16_667));
+            }
+        });
+    }
+
+    pub fn stop() -> Value {
+        let Some(run) = RUN.lock().unwrap().take() else {
+            return Value::Null;
+        };
+        let log = run.log.lock().unwrap();
+        let on_screen = |at: u64| {
+            let shown = log.shown.iter().rev();
+            shown.copied().find(|(t, _)| *t <= at).map(|(_, f)| f)
+        };
+        let presses = log.presses.iter();
+        presses
+            .map(|p| json!({ "named": p.named, "shown": on_screen(p.at), "latest": p.latest }))
+            .collect()
     }
 }
 

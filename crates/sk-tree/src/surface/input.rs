@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::key_code::KeyCode;
-use super::{lock, monotonic_ns, node, Shared, SurfaceHandle};
+use super::{feedback, lock, monotonic_ns, node, Shared, SurfaceHandle};
 use crate::keyboard::{self, Keyboard};
 use crate::tree::{self, Tree};
 use crate::windows::{self, WinKey};
@@ -27,6 +27,10 @@ pub struct SurfaceInput {
     /// When it happened, in [`monotonic_ns`]'s clock, which times frames too: the time the system
     /// stamped on the event, or when Skathi saw it where the system gives none. Never decreases.
     pub time_ns: u64,
+    /// The frame of this surface that was on the element's window at `time_ns`, by the id its
+    /// present returned; `None` before the first one was shown, and after a
+    /// [`SurfaceHandle::clear`] until the next.
+    pub shown_frame: Option<u64>,
     pub event: InputEvent,
 }
 
@@ -109,12 +113,18 @@ pub(super) struct Inputs {
 static REGISTERED: AtomicUsize = AtomicUsize::new(0);
 static UNTOLD: AtomicBool = AtomicBool::new(false);
 
+impl Inputs {
+    pub(super) fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
 impl SurfaceHandle {
     /// Calls `f` with the input of the elements showing this surface, until the returned guard
     /// drops. `f` runs on the UI thread, in the order the window received the events, before the
-    /// page hears the same event; it must not block. Several registrations each hear every event,
-    /// in the order they were made. Nothing is withheld from the page, nor, after a
-    /// `preventDefault()`, from `f`.
+    /// page hears the same event; the UI waits for it, so only queue the event for a thread of
+    /// your own. Several registrations each hear every event, in the order they were made. Nothing
+    /// is withheld from the page, nor, after a `preventDefault()`, from `f`.
     ///
     /// Every key and button that went down comes up: when focus or the pointer lock goes, or the
     /// element does, `f` hears the releases first, and not again when the user lets go. Where the
@@ -124,6 +134,7 @@ impl SurfaceHandle {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         {
+            let mut st = self.state();
             let mut inputs = lock(&self.shared.inputs);
             if inputs.list.is_empty() {
                 inputs.epoch += 1;
@@ -133,6 +144,10 @@ impl SurfaceHandle {
                 callback: Arc::new(Mutex::new(Box::new(f))),
                 told: false,
             });
+            drop(inputs);
+            st.watch(&self.shared);
+            let (key, frame) = (st.key, st.frame_id);
+            feedback::with(|t| t.listen(key, Some(frame)));
         }
         REGISTERED.fetch_add(1, Ordering::Release);
         UNTOLD.store(true, Ordering::Release);
@@ -160,9 +175,18 @@ pub struct InputWatch {
 impl Drop for InputWatch {
     fn drop(&mut self) {
         let removed = self.shared.upgrade().and_then(|shared| {
+            let mut st = lock(&shared.state);
             let mut inputs = lock(&shared.inputs);
             let at = inputs.list.iter().position(|r| r.id == self.id)?;
-            Some(inputs.list.remove(at))
+            let removed = inputs.list.remove(at);
+            let last = inputs.list.is_empty();
+            drop(inputs);
+            if last {
+                let key = st.key;
+                feedback::with(|t| t.listen(key, None));
+                st.unwatch(&shared);
+            }
+            Some(removed)
         });
         REGISTERED.fetch_sub(1, Ordering::Release);
         // Unlocked: the callback may own a watch of the same surface.
@@ -490,19 +514,31 @@ impl Batch {
         }
     }
 
-    fn add(&mut self, surface: &SurfaceHandle, events: Vec<InputEvent>) {
-        self.add_for(surface, events, None);
+    fn add(&mut self, window: WinKey, surface: &SurfaceHandle, events: Vec<InputEvent>) {
+        self.add_for(window, surface, events, None);
     }
 
-    fn add_for(&mut self, surface: &SurfaceHandle, events: Vec<InputEvent>, only: Option<u64>) {
+    fn add_for(
+        &mut self,
+        window: WinKey,
+        surface: &SurfaceHandle,
+        events: Vec<InputEvent>,
+        only: Option<u64>,
+    ) {
         if events.is_empty() {
             return;
         }
         let time_ns = LAST.get().max(self.time_ns);
         LAST.set(time_ns);
+        let shown_frame = node::known_present_key(window)
+            .and_then(|key| feedback::on_screen(key, feedback::key(&surface.shared), time_ns));
         self.list.extend(events.into_iter().map(|event| Delivery {
             surface: surface.clone(),
-            input: SurfaceInput { time_ns, event },
+            input: SurfaceInput {
+                time_ns,
+                shown_frame,
+                event,
+            },
             only,
         }));
     }
@@ -631,7 +667,7 @@ fn follow(window: &Window, key: bool, batch: &mut Batch) {
                 m,
                 &mut out,
             );
-            batch.add(&e.surface, out);
+            batch.add(e.window, &e.surface, out);
         }
         for (id, surface) in shown {
             let (focused, locked) = (focused(id), lock == Some(id));
@@ -643,7 +679,7 @@ fn follow(window: &Window, key: bool, batch: &mut Batch) {
             };
             let mut out = Vec::new();
             e.told.gain(focused, locked, scope, &mut out);
-            batch.add(&e.surface, out);
+            batch.add(e.window, &e.surface, out);
         }
         let motion = lock.is_some_and(|id| s.elements.contains_key(&id));
         window.vn_want_locked_motion(motion);
@@ -687,7 +723,7 @@ fn forget(s: &mut State, id: u32, m: Modifiers, batch: &mut Batch) {
     let mut out = Vec::new();
     e.told
         .lose(false, false, false, FocusScope::Element, m, &mut out);
-    batch.add(&e.surface, out);
+    batch.add(e.window, &e.surface, out);
 }
 
 /// A registration made after others is told what they already know.
@@ -708,7 +744,7 @@ fn tell_new(s: &State, m: Modifiers, batch: &mut Batch) {
         for id in new {
             let same = |e: &&Element| Arc::ptr_eq(&e.surface.shared, &surface.shared);
             for e in s.elements.values().filter(same) {
-                batch.add_for(&surface, e.told.retell(m), Some(id));
+                batch.add_for(e.window, &surface, e.told.retell(m), Some(id));
             }
         }
     }
@@ -738,7 +774,7 @@ fn with(
         if let Some(e) = element(s, id, surface, windows::key(window)) {
             let mut out = Vec::new();
             f(id, &mut e.told, &mut out);
-            batch.add(&e.surface, out);
+            batch.add(e.window, &e.surface, out);
         }
     });
 }
@@ -753,7 +789,7 @@ fn each_in(
         for (&id, e) in s.elements.iter_mut().filter(|(_, e)| e.window == here) {
             let mut out = Vec::new();
             f(id, &mut e.told, &mut out);
-            batch.add(&e.surface, out);
+            batch.add(e.window, &e.surface, out);
         }
     });
 }
@@ -1143,7 +1179,7 @@ mod tests {
         let mut batch = Batch::at(0);
         let mut events = Vec::new();
         Told::default().button_down(button, Point::default(), Modifiers::default(), &mut events);
-        batch.add(surface, events);
+        batch.add(windows::UNBOUND, surface, events);
         deliver(batch.list);
     }
 
