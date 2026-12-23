@@ -51,6 +51,11 @@ export const groups: readonly ConfigGroup[] = [
     keys: ["textRendering"],
   },
   {
+    title: "Graphics",
+    intro: "The GPU the whole app draws with. Read once at start; a change needs a restart.",
+    keys: ["gpu"],
+  },
+  {
     title: "Launch",
     intro: "How a second launch and a link to the app's URL scheme reach the running app.",
     keys: ["singleInstance", "raiseOnSecondInstance", "protocols"],
@@ -255,6 +260,23 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
       "[Text rendering](/guides/text-rendering/#two-rendering-modes) compares the two modes.",
     ],
     example: "optimized",
+  },
+  gpu: {
+    since: "0.15.0",
+    values: {
+      default:
+        "On Windows, the first GPU in the order Windows gives this app. The user can change that order for one app in Settings > System > Display > Graphics.",
+      "high-performance": "For a game, a video editor or a heavy WebGPU app. It costs battery on a laptop.",
+    },
+    platforms:
+      "Windows and Linux. macOS draws on the integrated GPU where a Mac has two, and Apple silicon has only one.",
+    notes: [
+      "WebGPU uses the same GPU as the window, whatever `powerPreference` asks for.",
+      "When there is no such GPU, or it cannot make a device, the app starts on the system's choice.",
+      "On Windows, start the app with `--sk-adapter=1` or `--sk-adapter=nvidia` to try another GPU: an index in the list the host logs with `SK_LOG=info`, or a part of the name. `warp` is the software renderer. `SK_ADAPTER` in the environment does the same; the flag wins. The app does not see the flag in its arguments.",
+      "A program that embeds Skathi can also [list the GPUs and pick one](/embedding/gpu-setup/).",
+    ],
+    example: "high-performance",
   },
   singleInstance: { example: true },
   raiseOnSecondInstance: { example: false },

@@ -120,6 +120,7 @@ On Windows and macOS the frame can stay on the GPU. Pick the path by what the pr
 | Producer                                                         | Path                                                       |
 | ---------------------------------------------------------------- | ---------------------------------------------------------- |
 | wgpu on Windows, using Skathi's device                           | [`WgpuContext` and `WgpuTarget`](#shared-wgpu-on-windows)  |
+| wgpu on Windows, with features or limits of its own              | [`WgpuContext::request_own`](#a-wgpu-device-of-your-own)   |
 | D3D11, can use Skathi's device                                   | `present_d3d11_texture` on `d3d11_device()`                |
 | D3D12, can use Skathi's device                                   | `present_d3d12` on `d3d12_device()`, with a fence          |
 | D3D11 or D3D12 on its own device, or in another process          | `SharedTexture` with a keyed mutex or a fence              |
@@ -189,6 +190,47 @@ For animation, call `WgpuContext::request()?` once and rotate two or three targe
 Use the physical dimensions in `surface.info()`. Replace your targets when those change, including after a DPI change or a move to another window. Keep the same surface name. On `SurfaceEvent::DeviceLost`, `DeviceChanged` or `gpu.is_lost()`, drop the old targets, pipelines and context. Request the new generation on `SurfaceEvent::DeviceReady`; until then a request can return `NoDevice`.
 
 Don't destroy the shared device or replace its callbacks. A device removal caused by your work resets the UI too. If you already render on a separate device or in another process, use [shared textures and fences](/embedding/gpu-frames/#with-a-fence) to keep that separation.
+
+### A wgpu device of your own
+
+The shared device has WebGPU's default limits and few features, which suits the page. A renderer that needs more asks for its own:
+
+```rust
+use skathi::{WgpuContext, WgpuRequestError, WgpuRequirements};
+use wgpu::Features;
+
+fn renderer_device() -> Result<WgpuContext, String> {
+    let needs = WgpuRequirements {
+        label: Some("viewport".into()),
+        features: Features::TEXTURE_COMPRESSION_BC | Features::DEPTH_CLIP_CONTROL,
+        optional_features: Features::TIMESTAMP_QUERY | Features::INDIRECT_FIRST_INSTANCE,
+        limits: wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 16,
+            max_sampled_textures_per_shader_stage: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    WgpuContext::request_own(&needs).map_err(|error| match error {
+        // This GPU will never do. The window goes on without your renderer.
+        WgpuRequestError::Unsupported(lacks) => format!("{lacks}"),
+        // No device yet, or it is being replaced: ask again on `SurfaceEvent::DeviceReady`.
+        other => format!("not now: {other}"),
+    })
+}
+```
+
+The rest works as above: `create_target`, `acquire`, `present`. It is a second wgpu device with its own queue on the window's Direct3D 12 device, so frames still reach the page with one GPU copy. WebGPU in the page keeps the shared device whatever you ask for. Neither side sees the other's validation errors, and destroying your wgpu device leaves the page's alone.
+
+- **What you got**: `features()` and `limits()`. Limits are granted as asked, never higher.
+- **What is missing**: `WgpuShortfall` has the adapter with its driver, every missing feature, and each limit with the wanted and the available value, all at once. Its `Display` is one line you can show the user.
+- **Experimental features** such as ray queries need wgpu's token in `experimental_features`. Without it a required one is reported in `features_without_consent`, and an optional one is left out.
+- **Errors**: set `device().on_uncaptured_error(...)`. wgpu's default panics. Leave the device lost callback alone, `is_lost()` uses it.
+- **Device loss**: as with the shared context, drop everything and call `request_own` again with the same requirements. A GPU hang caused by your work still resets the whole window.
+
+Ask on a worker thread and keep the context: every call makes a new device. In a debug build on an RTX 5070, the first wgpu device of the process took about 0.7 s, most of it wgpu looking at every GPU of the machine, and the next one 0.1 s. Each took 46 MB of video memory with the default `MemoryUsage` hint and 226 MB with `Performance`, which reserves larger blocks for a renderer that allocates a lot.
+
+To choose the GPU, or to turn on the debug layer or a capture tool, see [GPU setup](/embedding/gpu-setup/).
 
 ## Half-float frames
 

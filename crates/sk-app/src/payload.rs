@@ -42,6 +42,8 @@ pub struct Meta {
     pub memory: String,
     /// `"skathi-mode"` or `"optimized"` (`crate::text_rendering`); empty is the platform's default.
     pub text_rendering: String,
+    /// `"low-power"` or `"high-performance"` (`crate::gpu_setup`); empty is the system's choice.
+    pub gpu: String,
     /// `"permissions"` of sk.config.json, as JSON (`crate::permissions`).
     pub permissions: String,
     /// `"windows": { "shaderModel": "6.5" }`: the shader model WebGPU is forced to without a DXC.
@@ -428,6 +430,7 @@ fn parse_meta(text: &str) -> Meta {
         intl: s("intl"),
         memory: s("memory"),
         text_rendering: s("textRendering"),
+        gpu: s("gpu"),
         permissions: s("permissions"),
         shader_model: s("shaderModel"),
         runtime_mismatch: v.get("runtime").and_then(runtime_mismatch),

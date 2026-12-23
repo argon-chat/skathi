@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 pub const PROTOCOL_LAUNCH: &str = "--sk-protocol-launch";
 /// Written into protocol registrations by older builds; still accepted when parsing.
 pub const LEGACY_PROTOCOL_LAUNCH: &str = "--vn-protocol-launch";
+const ADAPTER: &str = "--sk-adapter";
 pub(crate) const TOAST_ACTIVATION: &str = "--sk-toast-activation";
 
 fn is_protocol_launch(a: &str) -> bool {
@@ -33,6 +34,8 @@ pub struct HostFlags {
     pub devtools_open_ns: Option<u64>,
     /// `--sk-dist <slot>`: the dev dist slot; a browser-started process has no `SK_DIST`.
     pub sk_dist: Option<String>,
+    /// `--sk-adapter <index|name>` or `--sk-adapter=…`: the GPU to draw with.
+    pub adapter: Option<String>,
     /// `--sk-unregister-protocols`: remove this app's protocol keys and exit.
     pub unregister_protocols: bool,
     /// `--sk-host-info`: `sk build`'s host check (bare hosts only).
@@ -57,6 +60,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--parent",
     "--devtools-open-ns",
     "--sk-dist",
+    ADAPTER,
 ];
 const BARE_FLAGS: &[&str] = &["--devtools", "--sk-unregister-protocols", "--sk-host-info"];
 
@@ -82,6 +86,11 @@ pub fn parse(argv: &[String], raw: Option<&str>) -> Args {
         if is_protocol_launch(a) {
             protocol_at = Some(i);
             break;
+        }
+        if let Some(value) = a.strip_prefix(ADAPTER).and_then(|a| a.strip_prefix('=')) {
+            seen.push((ADAPTER.to_string(), Some(value.to_string())));
+            i += 1;
+            continue;
         }
         if !is_host_flag(a) {
             break;
@@ -126,6 +135,7 @@ pub fn parse(argv: &[String], raw: Option<&str>) -> Args {
             "--parent" => out.host.parent = value,
             "--devtools-open-ns" => out.host.devtools_open_ns = value.and_then(|v| v.parse().ok()),
             "--sk-dist" => out.host.sk_dist = value,
+            ADAPTER => out.host.adapter = value,
             "--sk-unregister-protocols" => out.host.unregister_protocols = true,
             "--sk-host-info" => out.host.host_info = true,
             _ => {}
@@ -506,6 +516,15 @@ mod tests {
         assert_eq!(a.host.sk_dist.as_deref(), Some("C:\\s"));
         assert_eq!(a.app_args, v(&["notes.md"]));
         assert_eq!(a.argv, v(&["app.exe", "notes.md"]));
+        for flag in [
+            &["--sk-adapter", "RTX 5070"][..],
+            &["--sk-adapter=RTX 5070"],
+        ] {
+            let args = [&["app.exe"], flag, &["notes.md"]].concat();
+            let c = parse(&v(&args), None);
+            assert_eq!(c.host.adapter.as_deref(), Some("RTX 5070"));
+            assert_eq!(c.argv, v(&["app.exe", "notes.md"]));
+        }
         let b = parse(&v(&["app.exe", "--", "--sk-dist", "x"]), None);
         assert_eq!(b.argv, v(&["app.exe", "--", "--sk-dist", "x"]));
         assert_eq!(b.host.sk_dist, None);

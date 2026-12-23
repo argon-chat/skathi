@@ -75,7 +75,7 @@ impl Conversion {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use sk_runtime::redjs_webgpu::backend;
     use wgpu::util::DeviceExt;
@@ -86,8 +86,9 @@ mod tests {
         assert!(CANVAS_CONVERSION.is_current());
     }
 
-    /// Taken by the tests that make D3D12 instances, one of which forces a shader model.
-    static DX12: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Taken by the tests that make D3D12 instances: one forces a shader model, and an instance with
+    /// the debug layer removes the devices made before it.
+    pub static DX12: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A D3D12 device that takes passthrough shaders, on an instance configured as `shaders` says.
     fn dx12_device(shaders: &backend::Dx12Shaders) -> Option<(wgpu::Device, wgpu::Queue)> {

@@ -873,6 +873,10 @@ fn a_worker_loads_a_shader_set_on_its_own_device_and_runs_it() {
     use sk_runtime::runtime::{PUMP_MICROTASKS, PUMP_TIMERS};
     use sk_runtime::JsRuntime;
 
+    #[cfg(windows)]
+    let _dx12 = crate::shared_gpu::conversion::tests::DX12
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let key = format!("worker-kernel-{}", std::process::id());
     let shaders = crate::slot::for_tests().join("shaders");
     std::fs::create_dir_all(&shaders).unwrap();

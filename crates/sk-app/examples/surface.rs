@@ -13,7 +13,8 @@
 //!   A mode ending in `-rgba16f` (and `"cv-rgha"`) sets the surface to `SurfaceFormat::Rgba16Float`
 //!   and presents half floats instead: the colour is then linear `[r, g, b, a]`, and may go
 //!   above 1.0. `"cpu-rgba16f"` is the CPU path.
-//! - `"wgpu"` and `"wgpu-rgba16f"` present shared BGRA8 and linear RGBA16F targets on Windows.
+//! - `"wgpu"` and `"wgpu-rgba16f"` present shared BGRA8 and linear RGBA16F targets on Windows;
+//!   `"wgpu-own"` does it from a wgpu device of the program's own (surface/gpu_setup.rs).
 //! - `animate(name)` clears a texture to a moving colour at 60 Hz, at the element's painted size.
 //! - `layerLog()` answers and clears what the `<sk-layer name="probe">` layer was told:
 //!   `attach:<window>`, `place:x,y,w,h` in CSS px, `hide` and `presented`.
@@ -57,6 +58,10 @@
 
 // The surface spec and its fixture still speak `appHost.call`.
 #![allow(deprecated)]
+
+#[cfg(all(windows, feature = "webgpu"))]
+#[path = "surface/gpu_setup.rs"]
+mod gpu_setup;
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -213,12 +218,12 @@ impl Fill {
 
 #[cfg(all(windows, feature = "webgpu"))]
 fn present_wgpu(
+    context: &sk_app::embed::WgpuContext,
     surface: &SurfaceHandle,
     color: Fill,
     w: u32,
     h: u32,
 ) -> Result<(), sk_app::embed::SurfaceError> {
-    let context = sk_app::embed::WgpuContext::request()?;
     let mut target = match color {
         Fill::Bgra(_) => context.create_target(w, h)?,
         Fill::Half(_) => context.create_target_with_format(w, h, SurfaceFormat::Rgba16Float)?,
@@ -337,7 +342,7 @@ fn main() {
             } else {
                 Fill::Bgra([0, 1, 2, 3].map(|i| channel(i) as u8))
             };
-            if mode != "wgpu" {
+            if !mode.starts_with("wgpu") {
                 surface.set_format(if halves {
                     SurfaceFormat::Rgba16Float
                 } else {
@@ -361,8 +366,15 @@ fn main() {
                     }),
                     ("texture", _) => gpu::present_texture(&surface, color, width, height),
                     #[cfg(all(windows, feature = "webgpu"))]
-                    ("wgpu", _) => {
-                        present_wgpu(&surface, color, width, height).map_err(|e| e.to_string())
+                    ("wgpu", _) => sk_app::embed::WgpuContext::request()
+                        .and_then(|gpu| present_wgpu(&gpu, &surface, color, width, height))
+                        .map_err(|e| e.to_string()),
+                    #[cfg(all(windows, feature = "webgpu"))]
+                    ("wgpu-own", _) => {
+                        gpu_setup::own().map_err(|e| e.to_string()).and_then(|gpu| {
+                            present_wgpu(&gpu, &surface, color, width, height)
+                                .map_err(|e| e.to_string())
+                        })
                     }
                     #[cfg(not(all(windows, feature = "webgpu")))]
                     ("wgpu", _) => Err(sk_app::embed::SurfaceError::NotSupported(
@@ -530,6 +542,22 @@ fn main() {
         })
         .function("uiCost", |call| match gpu::d3d12::ui_cost() {
             Ok(cost) => call.resolve(cost.to_string()),
+            Err(e) => call.reject(e),
+        });
+    #[cfg(all(windows, feature = "webgpu"))]
+    let builder = gpu_setup::configure(builder)
+        .function("gpuSetup", |call| {
+            call.resolve(&gpu_setup::report().to_string());
+        })
+        .function("gpuImpossible", |call| {
+            let reply = call.into_reply();
+            std::thread::spawn(move || match gpu_setup::impossible() {
+                Ok(shortfall) => reply.resolve(&shortfall.to_string()),
+                Err(e) => reply.reject(e),
+            });
+        })
+        .function("gpuMisuse", |call| match gpu_setup::misuse() {
+            Ok(()) => call.resolve("true"),
             Err(e) => call.reject(e),
         });
     #[cfg(target_os = "macos")]

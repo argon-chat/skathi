@@ -72,6 +72,7 @@ pub mod audio {
         MAX_PROCESSOR_PARAMS,
     };
 }
+mod gpu_setup;
 mod haptics;
 #[cfg(feature = "hotkeys")]
 pub mod hotkeys;
@@ -232,6 +233,12 @@ fn install_logger() {
     let mut default = log::LevelFilter::Off;
     let mut directives: Vec<(String, log::LevelFilter)> = Vec::new();
     let mut saw_bare = false;
+    // Asked for with `Builder::gpu_debug`: its messages are shown without `SK_LOG` too.
+    if spec.is_empty() && gpu_setup::gpu_debug_layer().is_ok() {
+        for target in ["d3d12", "wgpu_hal"] {
+            directives.push((target.into(), log::LevelFilter::Warn));
+        }
+    }
     for part in spec.split(',') {
         let part = part.trim();
         if part.is_empty() {
@@ -1246,6 +1253,7 @@ fn run_app() {
     });
     perf::boot();
     text_rendering::apply();
+    gpu_setup::choose_adapter();
     #[cfg(sk_devtools)]
     if heapcount::on() {
         sk_tree::perf::set_live_bytes_probe(|| heapcount::snapshot().map(|s| s.0));

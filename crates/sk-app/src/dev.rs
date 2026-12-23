@@ -236,6 +236,12 @@ pub fn text_rendering() -> Option<String> {
     )
 }
 
+/// `"gpu"` in sk.config.json.
+pub fn gpu() -> Option<String> {
+    let text = std::fs::read_to_string(dist("manifest.json")).ok()?;
+    Some(json::parse(&text)?.get("gpu")?.as_str()?.to_string())
+}
+
 /// `"windows": { "shaderModel": "6.5" }` in sk.config.json.
 #[cfg(all(feature = "webgpu", target_os = "windows"))]
 pub fn shader_model() -> Option<String> {

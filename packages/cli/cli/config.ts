@@ -22,6 +22,7 @@
 //   "intl": "invariant"          ship no ICU locale data beside the app (default "full": icu.skpk)
 //   "memory": "low"              the engine's allocator keeps no memory in reserve (default "default")
 //   "textRendering": "optimized" the platform's text rasterizer (default "skathi-mode" on Windows and Linux)
+//   "gpu": "high-performance"    the GPU to draw with on a machine with two (default: the system's choice)
 //   "permissions": { "ffi": [{ "name": "sqlite3", "path": "$APP/lib/sqlite3" }] }
 //                                the libraries skathi:ffi may load; none without it
 //   "permissions": { "process": [{ "name": "git", "path": "$PATH/git", "args": ["status"] }] }
@@ -250,6 +251,8 @@ export interface AppConfig {
   memory: MemoryMode;
   /** Which rasterizer draws text; `undefined`: the platform's default. */
   textRendering: TextRenderingMode | undefined;
+  /** Which GPU the host draws with; `undefined`: the system's choice. */
+  gpu: GpuPreference | undefined;
   /** What the app may reach outside the web platform; `undefined` when sk.config.json asks for nothing. */
   permissions: Permissions | undefined;
   windows: WindowsConfig;
@@ -275,6 +278,8 @@ export type MemoryMode = "default" | "low";
 export const MEMORY_MODES: readonly MemoryMode[] = ["default", "low"];
 export type TextRenderingMode = "skathi-mode" | "optimized";
 export const TEXT_RENDERING_MODES: readonly TextRenderingMode[] = ["skathi-mode", "optimized"];
+export type GpuPreference = "default" | "low-power" | "high-performance";
+export const GPU_PREFERENCES: readonly GpuPreference[] = ["default", "low-power", "high-performance"];
 
 const PACK_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** Pack file names the build writes itself. */
@@ -339,6 +344,7 @@ export const TOP_LEVEL: ReadonlySet<string> = new Set([
   "intl",
   "memory",
   "textRendering",
+  "gpu",
   "permissions",
   "httpCache",
   "colorPicker",
@@ -1348,6 +1354,10 @@ export function loadAppConfig(
     );
   }
   const textRendering = raw.textRendering as TextRenderingMode | undefined;
+  if (raw.gpu !== undefined && !GPU_PREFERENCES.includes(raw.gpu as GpuPreference)) {
+    throw new ConfigError('sk.config.json "gpu" must be "default", "low-power" or "high-performance"');
+  }
+  const gpu = raw.gpu as GpuPreference | undefined;
   if (raw.edition !== undefined && !isEdition(raw.edition)) {
     throw new ConfigError(
       `sk.config.json "edition" must be ${variantList(EDITIONS.map((e) => JSON.stringify(e)))}; leave it out for "desktop"`,
@@ -1500,6 +1510,7 @@ export function loadAppConfig(
     intl,
     memory,
     textRendering,
+    gpu,
     permissions,
     edition,
     aot: raw.aot === true,
