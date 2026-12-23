@@ -3863,20 +3863,6 @@ impl Interactivity {
         window: &mut Window,
         cx: &mut App,
     ) -> Style {
-        let mut style = self.compute_box_style(hitbox, element_state, window, cx);
-        if self.vn_inline_box.is_some() {
-            style.vn_clear_for_inline_box();
-        }
-        style
-    }
-
-    fn compute_box_style(
-        &self,
-        hitbox: Option<&Hitbox>,
-        element_state: Option<&mut InteractiveElementState>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Style {
         let mut style = Style::default();
         style.refine(&self.base_style);
 
@@ -3995,6 +3981,9 @@ impl Interactivity {
             }
         }
 
+        if self.vn_inline_box.is_some() {
+            style.vn_clear_for_inline_box();
+        }
         style
     }
 

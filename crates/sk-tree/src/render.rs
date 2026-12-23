@@ -3258,7 +3258,7 @@ fn build_node<V: 'static>(
                                 }
                             }
                             if !details || open {
-                                let mut content: Vec<Built> = Vec::new();
+                                let start = flow.len();
                                 if !node.text.is_empty() {
                                     // Inline text from `setElementText` (an element whose only child is text).
                                     let collapsed = processed_text(
@@ -3278,14 +3278,14 @@ fn build_node<V: 'static>(
                                         let text = crate::selection::text_element(
                                             t, id, &node.text, ws, lead, text, case,
                                         );
-                                        content.push(Built {
+                                        flow.push(Built {
                                             element: crate::text_box::Trim::wrap(text_trim, text),
                                             level: Level::Text,
                                             align: Default::default(),
                                         });
                                     }
                                 } else if inline_box && t.name(node.tag) == "wbr" {
-                                    content.push(Built {
+                                    flow.push(Built {
                                         element: "\u{200b}".into_any_element(),
                                         level: Level::Text,
                                         align: Default::default(),
@@ -3294,7 +3294,7 @@ fn build_node<V: 'static>(
                                     let sole_text = children.len() == 1
                                         && t.node(children[0])
                                             .is_some_and(|child| child.kind == Kind::Text);
-                                    content.extend(children.into_iter().map(|c| {
+                                    flow.extend(children.into_iter().map(|c| {
                                         let mut built = child(c, window, cx);
                                         built.element = crate::text_box::Trim::wrap(
                                             text_trim.filter(|_| sole_text),
@@ -3313,11 +3313,9 @@ fn build_node<V: 'static>(
                                         wrapper.style().refine(r);
                                     }
                                     let mut inside = Vec::new();
-                                    crate::inline::extend_flow(&mut inside, content);
+                                    crate::inline::extend_flow(&mut inside, flow.split_off(start));
                                     let wrapper = wrapper.children(inside);
                                     flow.push(Built::block(wrapper.into_any_element()));
-                                } else {
-                                    flow.append(&mut content);
                                 }
                             }
                         }

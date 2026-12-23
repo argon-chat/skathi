@@ -1164,19 +1164,68 @@ pub(super) fn css_break_indices(text: &str, rules: TextWrap) -> impl Iterator<It
         }
     };
     let bytes = text.as_bytes();
+    let by_table = word_option != Some(LineBreakWordOption::BreakAll);
+    let table = move |index: usize| {
+        let (before, after) = (*bytes.get(index.wrapping_sub(1))?, *bytes.get(index)?);
+        (before.is_ascii_graphic() && after.is_ascii_graphic())
+            .then(|| ascii_break(&bytes[..index], after))
+    };
     let mut indices = indices.peekable();
-    (0..=text.len()).filter(move |&index| {
-        let listed = indices.next_if_eq(&index).is_some();
-        if word_option != Some(LineBreakWordOption::BreakAll)
-            && index > 0
-            && let (before, Some(&after)) = (bytes[index - 1], bytes.get(index))
-            && before.is_ascii_graphic()
-            && after.is_ascii_graphic()
-        {
-            return ascii_break(&bytes[..index], after);
+    let mut seen = 0;
+    std::iter::from_fn(move || {
+        loop {
+            // The table's own opportunities, up to the next listed one.
+            let listed = indices.peek().copied();
+            if by_table {
+                let end = listed.unwrap_or(text.len());
+                while let Some(at) = bytes
+                    .get(seen..end.saturating_sub(1))
+                    .and_then(|rest| rest.iter().position(|&byte| may_break_after(byte)))
+                {
+                    seen += at + 1;
+                    if table(seen) == Some(true) {
+                        return Some(seen);
+                    }
+                }
+            }
+            let index = indices.next()?;
+            seen = index;
+            let breaks = match table(index).filter(|_| by_table) {
+                Some(breaks) => breaks,
+                None => rules.hyphens == Hyphens::Manual || !text[..index].ends_with('\u{AD}'),
+            };
+            if breaks {
+                return Some(index);
+            }
         }
-        listed && (rules.hyphens == Hyphens::Manual || !text[..index].ends_with('\u{AD}'))
     })
+}
+
+/// The characters [`ascii_break`] has a break after.
+fn may_break_after(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'-' | b'?'
+            | b'!'
+            | b'"'
+            | b'#'
+            | b'%'
+            | b'&'
+            | b')'
+            | b'*'
+            | b'+'
+            | b','
+            | b'.'
+            | b':'
+            | b';'
+            | b'='
+            | b'>'
+            | b'\\'
+            | b']'
+            | b'|'
+            | b'}'
+            | b'~'
+    )
 }
 
 /// Do browsers break a line between the last of `before` and `after`, both visible ASCII characters?
