@@ -296,7 +296,7 @@ trim: removed WebGPU (5.3 MB), Lottie (2.6 MB); the executable is 8.2 MB smaller
 trim: kept Web Audio: AudioContext in src/sound.ts:18
 ```
 
-Code that can make up a name keeps all of them: `eval` and `new Function`, `window[name]`, an element name put together as `` `sk-${kind}` ``, `import(url)`, a worker or `importScripts()` by URL, `Worker` or `Function` passed to other code, `skathi:isolator`, `skathi:ffi`. The build cannot see a name that comes from outside the app, such as an element name a server sends to `<component :is>`, or a global object that a library stores and reads by a computed name later. Name the feature in `"keep"` then:
+Code that can make up a name keeps all of them: `eval` and `new Function`, `window[name]`, an element name put together as `` `sk-${kind}` ``, `import(url)`, a worker or `importScripts()` by URL, `Worker`, `Function` or `window` passed to other code, `skathi:isolator`, `skathi:ffi`. The build cannot see a name that comes from outside the app, such as an element name a server sends to `<component :is>`, or one that code outside the bundle reads from `window`. Name the feature in `"keep"` then:
 
 ```json
 {

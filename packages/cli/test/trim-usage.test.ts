@@ -80,6 +80,21 @@ describe("code that can make up a name is a doubt", () => {
     ["a copy", "g({ ...window })"],
     ["a reassigned key", 'let k = "a"; k = x; window[k]'],
     ["a key by destructuring", "const { [k]: v } = window"],
+    ["a global in a list", "const all = [window]; g((n) => all[0][n])"],
+    ["a global in an object made of parameters", "function f(root) { return { root } } g((n) => f(window).root[n])"],
+    ["a global given to unknown code", "g(window)"],
+    ["a global returned by a nameless function", "g(() => window)"],
+    ["a global copied into an object", "g(Object.assign({}, window))"],
+    ["a global written to and passed on", "g(Object.assign(window, { a: 1 }))"],
+    ["a global as this", "function f(n) { const self = this; return self[n] } g((n) => f.call(window, n))"],
+    ["a global taken out of an object", "const env = { root: self }; const { root } = env; g((n) => root[n])"],
+    ["the this of a plain call", "const root = (function () { return this })(); g((n) => root[n])"],
+    ["a list of keys that is written to", 'const keys = ["a"]; keys[0] = x; for (const k of keys) window[k]'],
+    ["a list of keys that grows", 'const keys = ["a"]; keys.push(x); for (const k of keys) window[k]'],
+    [
+      "a list of keys with another name",
+      'const keys = ["a"]; const l = keys; l.push(x); for (const k of keys) window[k]',
+    ],
     ["skathi:isolator", "__sk_std.isolator.Isolate"],
     ["skathi:ffi", "__sk_std.ffi.dlopen"],
   ];
@@ -101,6 +116,11 @@ describe("code whose names are known is not", () => {
     ["other strings put together", "f(`s${n}`, `skip ${n}`, `<b>${n}`, 'load' + n, n + 'sk-')"],
     ['Function("return this")', 'const root = Function("return this")(); root.setTimeout(f)'],
     ["a method named eval", "math.eval(x)"],
+    ["a list of keys only read", 'const keys = ["a", "b"]; f(keys.length, keys[0]); for (const k of keys) window[k]'],
+    ["a global only written to", "Object.assign(window, { a: 1 }), f()"],
+    ["a function of the host with its this", "const get = fetch.bind(window)"],
+    ["a listener on a global", 'g.addEventListener(window, "resize", f)'],
+    ["a global as the this of a handler", "function f(e) { e.root = this } f.call(window, event)"],
     ["a global passed on", 'function on(t, n) { t.addEventListener(n, f) } on(window, "resize")'],
   ];
   for (const [what, code] of clear) test(what, () => expect(usageOf(code)).toEqual({ used: new Map(), doubts: [] }));
@@ -120,6 +140,25 @@ test("scripts and pages among the assets count as the app's code", () => {
     ["webgpu", "gpu in workers/w.js"],
     ["webaudio", "AudioContext in help.html"],
   ]);
+});
+
+describe("the scripts of a page among the assets are read as code", () => {
+  const doubtsOf = (code: string) => usageOf("", { files: [{ name: "help.html", code }] }).doubts;
+  const doubtful: [string, string][] = [
+    ["an inline script", "<p>a</p>\n<script>window[name]</script>"],
+    ["a handler", `<body onload="window[name]">`],
+    ["a handler without quotes", "<img src='a.png' onerror=eval(name)>"],
+    ["a handler that uses a script", "<b onclick='f(name)'></b><script>function f(n) { return window[n] }</script>"],
+    ["a handler with entities", `<b onclick="window[&quot;g&quot; + x]"></b>`],
+    ["a script of another site", `<script type="module" src="https://example.com/a.js"></script>`],
+    ["a javascript: link", `<a href="javascript:f()">a</a>`],
+  ];
+  for (const [what, code] of doubtful) test(what, () => expect(doubtsOf(code)).not.toEqual([]));
+
+  test("a page whose names are known", () => {
+    const page = `<script src="a.js"></script><script>const f = (e) => e.x</script><b onclick="f(event)">window[name]</b>`;
+    expect(doubtsOf(page)).toEqual([]);
+  });
 });
 
 test("the runtime's own code does not count, a skathi: module does", () => {

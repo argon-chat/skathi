@@ -131,11 +131,10 @@ export function originsOf(
       });
       const same = at === null ? named : named.filter(({ input, section }) => became(input, section, pe.bytes, at));
       // The linker writes into _tls_used itself.
-      const origin = same[0] ?? (named.length === 1 ? named[0] : undefined);
-      if (origin) {
-        origins[i] = [origin];
-        placed.set(origin.section, rva);
-      } else if (!NOT_READ.test(name)) nameless.push(i);
+      const found = same.length || named.length > 1 ? same : named;
+      origins[i] = found;
+      for (const { section } of found) placed.set(section, rva);
+      if (!found.length && !NOT_READ.test(name)) nameless.push(i);
     }
     for (const i of nameless) {
       const chunk = chunks[i]!;

@@ -61,6 +61,28 @@ const ALL_NAMES = new Set([
   "create",
 ]);
 
+/** Methods of a list that do not change it. */
+const READS_LIST = new Set([
+  "at",
+  "concat",
+  "every",
+  "filter",
+  "find",
+  "findIndex",
+  "flatMap",
+  "forEach",
+  "includes",
+  "indexOf",
+  "join",
+  "map",
+  "reduce",
+  "slice",
+  "some",
+]);
+
+const WRITES_FIRST = /^Object\.(?:assign|definePropert(?:y|ies))$/;
+const PASSES_THIS = new Set(["call", "apply", "bind"]);
+
 /** A string an expression can be: whole, or only its start. */
 interface Text {
   text: string;
@@ -200,9 +222,11 @@ class ScriptReader {
   /** Variables, properties and functions that hold or return a global object. */
   readonly #symbols = new Set<ts.Symbol>();
   readonly #properties = new Set<string>();
+  /** Functions called with a global object as `this`. */
+  readonly #ownThis = new Set<ts.Node>();
   readonly #returning = new Set<ts.Symbol>();
   readonly #calls = new Map<ts.Symbol, ts.CallExpression[]>();
-  readonly #references = new Map<ts.Symbol, number>();
+  readonly #references = new Map<ts.Symbol, ts.Identifier[]>();
   readonly #written = new Set<ts.Symbol>();
   readonly used: { part: string; why: string }[] = [];
   readonly doubts: string[] = [];
@@ -289,8 +313,10 @@ class ScriptReader {
       const symbol = this.#variable(e);
       return symbol ? this.#symbols.has(symbol) : GLOBALS.has(e.text);
     }
-    if (e.kind === ts.SyntaxKind.ThisKeyword)
-      return !ts.findAncestor(e, (n) => ts.isFunctionLike(n) || ts.isClassLike(n));
+    if (e.kind === ts.SyntaxKind.ThisKeyword) {
+      const f = ts.findAncestor(e, (n) => (ts.isFunctionLike(n) && !ts.isArrowFunction(n)) || ts.isClassLike(n));
+      return !f || this.#ownThis.has(f);
+    }
     if (ts.isPropertyAccessExpression(e)) {
       const name = e.name.text;
       return (
@@ -433,7 +459,7 @@ class ScriptReader {
     }
     const name = this.#nameOf(f);
     const calls = name && this.#calls.get(name);
-    if (!calls?.length || calls.length !== this.#references.get(name!)) return null;
+    if (!calls?.length || calls.length !== this.#references.get(name!)?.length) return null;
     const all: Text[] = [];
     for (const call of calls) {
       const argument = call.arguments[index];
@@ -460,9 +486,22 @@ class ScriptReader {
     const symbol = ts.isIdentifier(e) ? this.#variable(e) : undefined;
     const declaration = symbol?.declarations?.[0];
     if (!symbol || !declaration || this.#written.has(symbol) || depth > 8) return null;
+    if (!this.#references.get(symbol)?.every((n) => this.#readsList(n))) return null;
     return ts.isVariableDeclaration(declaration) && declaration.initializer
       ? this.#elements(declaration.initializer, depth + 1)
       : null;
+  }
+
+  /** Whether a use of a list neither changes it nor hands it to something that may. */
+  #readsList(n: ts.Identifier): boolean {
+    const { parent } = n;
+    if (ts.isForOfStatement(parent)) return parent.expression === n;
+    if (ts.isSpreadElement(parent)) return !this.#isPattern(parent);
+    if (ts.isElementAccessExpression(parent)) return parent.expression === n && !this.#isSet(parent);
+    if (!ts.isPropertyAccessExpression(parent)) return false;
+    if (parent.name.text === "length") return !this.#isSet(parent);
+    const call = parent.parent;
+    return READS_LIST.has(parent.name.text) && ts.isCallExpression(call) && call.expression === parent;
   }
 
   #use(text: string, node: ts.Node): void {
@@ -540,6 +579,13 @@ class ScriptReader {
       for (const n of nodes) {
         if (ts.isVariableDeclaration(n) || ts.isParameter(n)) {
           if (n.initializer && this.#isGlobal(n.initializer)) target(n.name);
+        } else if (ts.isBindingElement(n)) {
+          const from = n.propertyName ?? n.name;
+          if (
+            (ts.isIdentifier(from) && this.#properties.has(from.text)) ||
+            (n.initializer && this.#isGlobal(n.initializer))
+          )
+            target(n.name);
         } else if (ts.isBinaryExpression(n)) {
           if (
             n.operatorToken.kind < ts.SyntaxKind.FirstAssignment ||
@@ -581,6 +627,9 @@ class ScriptReader {
     };
     visit(this.#source);
     this.#follow(nodes);
+    for (const n of nodes) this.#checkEscape(n);
+    // Only what these functions read counts: Svelte hands the window it was called on to the event it handles.
+    while (this.#bindThis(nodes)) this.#follow(nodes);
     for (const n of nodes) this.#check(n);
   }
 
@@ -590,26 +639,34 @@ class ScriptReader {
     if (ts.isPropertyAccessExpression(parent) && parent.name === n) return;
     if (n.text === "eval" && !ts.isTypeOfExpression(parent) && !this.#variable(n)) this.#doubt("eval", n);
     const symbol = this.#variable(n);
-    if (!symbol || symbol.declarations!.some((d) => ts.getNameOfDeclaration(d) === n)) return;
-    this.#references.set(symbol, (this.#references.get(symbol) ?? 0) + 1);
+    // In JavaScript, `list[0] = x` counts as a declaration of `list` too.
+    if (!symbol || symbol.declarations!.some((d) => isBinding(d) && ts.getNameOfDeclaration(d) === n)) return;
+    const references = this.#references.get(symbol);
+    if (references) references.push(n);
+    else this.#references.set(symbol, [n]);
     if (ts.isCallExpression(parent) && parent.expression === n) {
       const calls = this.#calls.get(symbol);
       if (calls) calls.push(parent);
       else this.#calls.set(symbol, [parent]);
     }
-    const sets =
-      (ts.isBinaryExpression(parent) &&
-        parent.left === n &&
-        parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-        parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
-      ((ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) &&
-        (parent.operator === ts.SyntaxKind.PlusPlusToken || parent.operator === ts.SyntaxKind.MinusMinusToken)) ||
-      ((ts.isForInStatement(parent) || ts.isForOfStatement(parent)) && parent.initializer === n) ||
-      ts.isShorthandPropertyAssignment(parent) ||
-      ts.isArrayLiteralExpression(parent);
-    if (sets && !(ts.isArrayLiteralExpression(parent) || ts.isShorthandPropertyAssignment(parent)))
-      this.#written.add(symbol);
-    else if (sets && this.#isPattern(parent)) this.#written.add(symbol);
+    if (this.#isSet(n)) this.#written.add(symbol);
+  }
+
+  /** Whether an expression is assigned to, alone or in a pattern. */
+  #isSet(n: ts.Expression): boolean {
+    const { parent } = n;
+    if (ts.isBinaryExpression(parent)) {
+      const op = parent.operatorToken.kind;
+      return parent.left === n && op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment;
+    }
+    if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent))
+      return parent.operator === ts.SyntaxKind.PlusPlusToken || parent.operator === ts.SyntaxKind.MinusMinusToken;
+    if (ts.isForInStatement(parent) || ts.isForOfStatement(parent)) return parent.initializer === n;
+    return (
+      ts.isDeleteExpression(parent) ||
+      ((ts.isObjectLiteralElement(parent) || ts.isArrayLiteralExpression(parent) || ts.isSpreadElement(parent)) &&
+        this.#isPattern(parent))
+    );
   }
 
   /** Whether a literal is the left side of `[a, b] = …` or `({ a } = …)`. */
@@ -653,6 +710,92 @@ class ScriptReader {
     if (literal()) return true;
     const f = ts.isIdentifier(e) ? this.#functionOf(e) : undefined;
     return !!f && !ts.isConstructorDeclaration(f);
+  }
+
+  /** The function that a `call`, `apply` or `bind` gives a global object as `this`. */
+  #boundBy(n: ts.CallExpression | ts.NewExpression): ts.Expression | undefined {
+    const callee = this.#bare(n.expression);
+    const [first] = n.arguments ?? [];
+    if (!first || !ts.isPropertyAccessExpression(callee) || !PASSES_THIS.has(callee.name.text)) return undefined;
+    return this.#isGlobal(first) ? callee.expression : undefined;
+  }
+
+  #bindThis(nodes: readonly ts.Node[]): boolean {
+    const before = this.#ownThis.size;
+    for (const n of nodes) {
+      // Outside strict mode, a plain call has the global object as `this`.
+      const f = ts.isCallExpression(n) ? this.#functionOf(this.#boundBy(n) ?? n.expression) : undefined;
+      if (f) this.#ownThis.add(f);
+    }
+    return this.#ownThis.size > before;
+  }
+
+  /** Whether an argument is the global object of a call that reads no name of it. */
+  #isHarmless(n: ts.CallExpression | ts.NewExpression, index: number): boolean {
+    const callee = this.#bare(n.expression);
+    if (!ts.isPropertyAccessExpression(callee)) return false;
+    if (/^(?:add|remove)EventListener$/.test(callee.name.text)) return true;
+    if (index) return false;
+    if (WRITES_FIRST.test(callee.getText(this.#source))) return this.#isUnused(n);
+    let of = this.#boundBy(n);
+    if (of && this.#functionOf(of)) return true;
+    // A function of the host, such as `fetch.bind(window)`.
+    while (of && ts.isPropertyAccessExpression(of)) of = this.#bare(of.expression);
+    return !!of && ts.isIdentifier(of) && !this.#variable(of);
+  }
+
+  #isUnused(n: ts.Expression): boolean {
+    const { parent } = n;
+    if (ts.isParenthesizedExpression(parent)) return this.#isUnused(parent);
+    if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.CommaToken)
+      return parent.left === n || this.#isUnused(parent);
+    return ts.isExpressionStatement(parent);
+  }
+
+  /** A global object that goes where it is not followed may be read by a computed name there. */
+  #checkEscape(n: ts.Node): void {
+    const gone = (what: string, at: ts.Node) => this.#doubt(`a global object ${what}`, at);
+    const holds = (e: ts.Expression) => this.#isGlobal(ts.isSpreadElement(e) ? e.expression : e);
+    if (ts.isArrayLiteralExpression(n)) {
+      if (n.elements.some(holds) && !this.#isPattern(n)) gone("in a list", n);
+    } else if (ts.isPropertyAssignment(n)) {
+      if (this.#isGlobal(n.initializer) && !this.#isFollowed(n.name, n.initializer)) gone("in an object", n);
+    } else if (ts.isShorthandPropertyAssignment(n)) {
+      if (this.#isGlobal(n.name) && !this.#isFollowed(n.name, n.name)) gone("in an object", n);
+    } else if (ts.isBinaryExpression(n)) {
+      const op = n.operatorToken.kind;
+      if (op < ts.SyntaxKind.FirstAssignment || op > ts.SyntaxKind.LastAssignment || !this.#isGlobal(n.right)) return;
+      if (ts.isPropertyAccessExpression(n.left)) {
+        if (!this.#isFollowed(n.left.name, n.right)) gone("in an object", n);
+      } else if (!ts.isIdentifier(n.left)) gone("in an object", n);
+    } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      const f = this.#functionOf(n.expression);
+      n.arguments?.forEach((a, i) => {
+        if (this.#isHarmless(n, i)) return;
+        const parameter = f?.parameters[i];
+        if (
+          holds(a) &&
+          (!parameter || parameter.dotDotDotToken || n.arguments!.slice(0, i + 1).some(ts.isSpreadElement))
+        )
+          gone(`given to ${n.expression.getText(this.#source).slice(0, 40)}`, n);
+      });
+    } else if (ts.isReturnStatement(n) || ts.isArrowFunction(n)) {
+      const value = ts.isReturnStatement(n) ? n.expression : ts.isBlock(n.body) ? undefined : n.body;
+      if (!value || !this.#isGlobal(value)) return;
+      const f = ts.isArrowFunction(n) ? n : ts.findAncestor(n, ts.isFunctionLike);
+      let use = f?.parent;
+      while (use && ts.isParenthesizedExpression(use)) use = use.parent;
+      if (f && !this.#nameOf(f) && !(use && ts.isCallExpression(use) && this.#bare(use.expression) === f))
+        gone("returned", n);
+    } else if (ts.isThrowStatement(n) || ts.isYieldExpression(n) || ts.isWithStatement(n)) {
+      if (n.expression && this.#isGlobal(n.expression)) gone("in a throw, yield or with", n);
+    }
+  }
+
+  #isFollowed(name: ts.PropertyName | ts.MemberName, value: ts.Expression): boolean {
+    return (
+      (ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text !== "__proto__" && !this.#fromParameter(value)
+    );
   }
 
   #check(n: ts.Node): void {
@@ -762,6 +905,31 @@ function unknownCode({ code, map }: AppScript): string[] {
   return found;
 }
 
+const PAGE_SCRIPT = /(<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>)([\s\S]*?)(?=<\/script|$)/gi;
+const PAGE_HANDLER = /([\s"'/]on[a-z]+\s*=\s*)("[^"]*"|'[^']*'|[^\s>"']+)/gi;
+/** Code of a page that `pageScript` does not give. */
+const PAGE_UNREAD = /<script\b[^>]*\ssrc\s*=\s*["']?\s*(?:https?:)?\/\/|\bjavascript:|\ssrcdoc\s*=/i;
+
+/** The inline scripts and handlers of a page as one script, as they share their globals, at the places they have. */
+function pageScript(html: string): { code: string; unread: boolean } {
+  const blank = (text: string) => text.replace(/[^\n]/g, " ");
+  const out = [...blank(html).split("")];
+  const put = (start: number, code: string) => {
+    for (const at of [start - 1, start + code.length]) if (out[at] === " ") out[at] = ";";
+    for (let i = 0; i < code.length; i++) out[start + i] = code[i]!;
+  };
+  const markup = html.replace(PAGE_SCRIPT, (_, tag: string, code: string) => tag + blank(code));
+  let unread = PAGE_UNREAD.test(html);
+  for (const m of markup.matchAll(PAGE_HANDLER)) {
+    const quoted = /^["']/.test(m[2]!);
+    const code = quoted ? m[2]!.slice(1, -1) : m[2]!;
+    put(m.index + m[1]!.length + (quoted ? 1 : 0), code);
+    unread ||= /&#?\w+;/.test(code);
+  }
+  for (const m of html.matchAll(PAGE_SCRIPT)) put(m.index + m[1]!.length, m[2]!);
+  return { code: out.join(""), unread };
+}
+
 export function readUsage(app: AppCode, parts: readonly TrimPart[]): Usage {
   const names = new Names(parts);
   const used = new Map<string, string>();
@@ -780,6 +948,10 @@ export function readUsage(app: AppCode, parts: readonly TrimPart[]): Usage {
   for (const file of app.files) {
     if (/^\.[cm]?js$/i.test(extname(file.name))) read(file);
     else for (const { name, part } of names.in(file.code)) note(part, `${name} in ${file.name}`);
+    if (!/^\.html?$/i.test(extname(file.name))) continue;
+    const { code, unread } = pageScript(file.code);
+    read({ name: file.name, code });
+    if (unread) doubts.add(`a script the build cannot read in ${file.name}`);
   }
   return { used, doubts: [...doubts] };
 }
