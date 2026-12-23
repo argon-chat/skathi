@@ -63,6 +63,7 @@ jobs:
     name: Hosts (${{ matrix.name }})
     needs: [sk-aot]
     strategy:
+      fail-fast: false
       matrix:
         include:
           - name: Windows x64

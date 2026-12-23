@@ -22,7 +22,7 @@ runs:
         curl --proto '=https' --tlsv1.2 -sSfLO "https://github.com/mozilla/dump_syms/releases/download/v$VERSION/dump_syms-$name"
         if command -v sha256sum >/dev/null; then sum=$(sha256sum "dump_syms-$name"); else sum=$(shasum -a 256 "dump_syms-$name"); fi
         [[ "${sum#\\}" == "$sha"* ]] || { echo "::error::dump_syms-$name is not the pinned file: $sum"; exit 1; }
-        if [[ "$name" == *.zip ]]; then unzip -q "dump_syms-$name"; else tar -xJf "dump_syms-$name"; fi
+        if [[ "$name" == *.zip ]]; then "$SYSTEMROOT/System32/tar.exe" -xf "dump_syms-$name"; else tar -xJf "dump_syms-$name"; fi
         exe=$(find "$dir" -type f \( -name dump_syms -o -name dump_syms.exe \) | head -n 1)
         "$exe" --version
         if [[ "$RUNNER_OS" == Windows ]]; then cygpath -w "$(dirname "$exe")"; else dirname "$exe"; fi >> "$GITHUB_PATH"
