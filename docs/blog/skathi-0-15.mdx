@@ -58,6 +58,9 @@ The other big one: you can now stop your app at a line. The inspector has a debu
   <Feature icon="gauge" title="Smoother WebGPU" href="#no-more-frozen-first-frames" tone="blue">
     Pipelines compile in the background instead of freezing the first frames.
   </Feature>
+  <Feature icon="cpu" title="Bring your own renderer" href="#for-embedders" tone="yellow">
+    Pick the GPU, get your own wgpu device on it, and hear input before the page does.
+  </Feature>
 </FeatureGrid>
 
 ## Things that move
@@ -309,6 +312,7 @@ Out come function names, files and lines. `sk symbolicate` is experimental too, 
 
 ## Edit, save, see
 
+- **Try your app on each GPU** with `--sk-adapter=1`. The [`"gpu"`](/sk-config/#gpu) key in sk.config.json picks the fast or the frugal one for good.
 - **Edits land in about 0.1 s**, also when the window sits idle in the background.
 - **`sk dev` starts faster** with shader effects: 2.3 seconds instead of 3.5 for an app with six of them.
 - **It never shows you yesterday's build.** The app starts when the new one is ready, and a broken one says so.
@@ -328,10 +332,38 @@ Out come function names, files and lines. `sk symbolicate` is experimental too, 
 
 ## For embedders
 
+This one is for editors, engines and players: programs with a renderer of their own that use Skathi for everything around the picture.
+
+```rust
+let builder = skathi::Builder::new().gpu_preference(skathi::GpuPreference::HighPerformance);
+```
+
+On a laptop with two GPUs, that puts the window and your renderer on the fast one. The [GPU setup guide](/embedding/gpu-setup/) has the rest: a GPU picker, the debug layer, RenderDoc and PIX.
+
 <Points label="Changes for embedders">
+<Point icon="layers" title="A wgpu device of your own" tag="Windows" tone="lilac">
+
+`WgpuContext::request_own` makes [a device](/embedding/native-frames/#a-wgpu-device-of-your-own) with the features and limits your renderer needs. The page's WebGPU keeps its own. If the GPU can't do it, you get the full list of what is missing.
+
+</Point>
+<Point icon="search" title="Click what you saw" tag="Input" tone="yellow">
+
+Every input event says [which frame was on screen](/embedding/surface-input/#the-frame-on-screen). Pick the object in that frame, even while the camera moves.
+
+</Point>
 <Point icon="cpu" title="Input for your viewport" tag="Rust" tone="pink">
 
 [`SurfaceHandle::on_input`](/embedding/surface-input/) hands the keys, pointer and wheel of an `<sk-surface>` to Rust, before the page and with the system's timestamps. Every press gets its release, also when focus is lost halfway.
+
+</Point>
+<Point icon="gauge" title="A wall of small surfaces" tag="Windows" tone="blue">
+
+New frames of all surfaces go to the window in one GPU submit. With 32 previews at 60 fps, the UI thread needs 1.5 ms per frame instead of 3.4.
+
+</Point>
+<Point icon="wand" title="Know the display" tag="HDR" tone="pink">
+
+`info().display` adds the black level, the primaries and the white point where Windows knows them, and a `revision` that moves only when something changed.
 
 </Point>
 <Point icon="monitor" title="A new GPU device" tag="Surface" tone="blue">
@@ -373,7 +405,7 @@ Most apps build as they are. A few things can look or behave differently, nearly
 - **Filters run in the order you write them.** This matters for a `backdrop-filter` with several functions. A negative amount drops the declaration.
 - **Pixel stops in gradients and masks are CSS pixels.** On a scaled display they used to be smaller.
 - **`<sk-surface>` takes focus** when it's clicked. Add `nofocus` to keep the old behaviour.
-- **Embedders:** rebuild your resources on `DeviceReady`, not on a second `DeviceLost`. A `match` over `SurfaceEvent` needs an arm for it.
+- **Embedders:** rebuild your resources on `DeviceReady`, not on a second `DeviceLost`. A `match` over `SurfaceEvent` needs an arm for it. `on_frame` now reports only frames presented after you called it.
 
 ## Thank you
 
