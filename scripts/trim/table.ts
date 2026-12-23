@@ -6,6 +6,7 @@
 import { spawnSync } from "node:child_process";
 import {
   closeSync,
+  copyFileSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -51,7 +52,7 @@ function markGroups(g: Graph, groups: Group[]): void {
   const edits = new Map<string, { at: number; name: Uint8Array }[]>();
   groups.forEach((group, n) => {
     for (const i of group.chunks) {
-      const origin = g.origins[i];
+      const [origin] = g.origins[i]!;
       const start = GROUPED[g.chunks[i]!.section.split("$")[0]!];
       if (!origin || !start) continue;
       const name = new Uint8Array(8);
@@ -78,11 +79,13 @@ function rustLld(): string {
   return join(r.stdout.trim(), "lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe");
 }
 
+const pdbOf = (exe: string): string =>
+  exe.replace(/([^\\/]+)\.exe$/, (_, name: string) => `${name.replaceAll("-", "_")}.pdb`);
+
 /** Links the unpacked inputs again, over the outputs of the first link. */
 function relink(inputs: string, files: LinkFiles): void {
   const script = readFileSync(join(inputs, "response.txt"), "utf8").split(/\r?\n/);
-  const pdb = files.exe.replace(/([^\\/]+)\.exe$/, (_, name: string) => `${name.replaceAll("-", "_")}.pdb`);
-  const own = [`/OUT:${files.exe}`, `/PDB:${pdb}`, `/MAP:${files.map}`, `/LLDMAP:${files.map}.lld`];
+  const own = [`/OUT:${files.exe}`, `/PDB:${pdbOf(files.exe)}`, `/MAP:${files.map}`, `/LLDMAP:${files.map}.lld`];
   const kept = script.filter((line) => !/^"?\/(OUT|PDB|MAP|LLDMAP|REPRODUCE|IMPLIB)[:"]/i.test(line));
   // Tails shared between the strings of two parts would tie their data together.
   const lines = [...kept, `/IMPLIB:${join(inputs, "unused.lib")}`, "/OPT:NOLLDTAILMERGE", ...own.map((o) => `"${o}"`)];
@@ -107,8 +110,9 @@ function tableOf(g: Graph, groups: Group[], parts: TrimPart[], exe: Uint8Array):
       let last = -2;
       for (const i of group.chunks) {
         const { rva, size } = g.chunks[i]!;
-        // Only padding lies between neighbours, so it goes with them.
-        if (i === last + 1) ranges[ranges.length - 1] = rva + size - ranges[ranges.length - 2]!;
+        // The padding between neighbours goes with them; more than that is something the map does not list.
+        const end = ranges.at(-2)! + ranges.at(-1)!;
+        if (i === last + 1 && rva - end < 64) ranges[ranges.length - 1] = rva + size - ranges[ranges.length - 2]!;
         else ranges.push(rva, size);
         last = i;
       }
@@ -166,8 +170,36 @@ function checkCuts(exe: Uint8Array, table: TrimTable, dir: string): string[] {
   return lines;
 }
 
-/** Links the host of `files` once more, ready to be cut, and returns its table. `dir` is for scratch files. */
-export function makeTrimmable(files: LinkFiles, dir: string, log: (line: string) => void): TrimTable {
+/**
+ * Links the host of `files` once more, ready to be cut, and returns its table. `dir` is for scratch files. When that
+ * fails, `failed` hears why, and the host stays as it was linked: without a table, `sk publish` keeps every part.
+ */
+export function makeTrimmable(
+  files: LinkFiles,
+  dir: string,
+  log: (line: string) => void,
+  failed: (why: string) => void,
+): TrimTable | null {
+  const outputs = [files.exe, pdbOf(files.exe), files.map].map((file, i) => ({ file, copy: join(dir, `linked-${i}`) }));
+  for (const { file, copy } of outputs) copyFileSync(file, copy);
+  try {
+    return groupParts(files, dir, log);
+  } catch (error) {
+    for (const { file, copy } of outputs) copyFileSync(copy, file);
+    failed(error instanceof Error ? error.message : String(error));
+    return null;
+  } finally {
+    const scratch = [
+      ...outputs.map(({ copy }) => copy),
+      files.reproduce,
+      join(dir, "inputs"),
+      join(dir, "cut-host.exe"),
+    ];
+    for (const path of scratch) rmSync(path, { recursive: true, force: true });
+  }
+}
+
+function groupParts(files: LinkFiles, dir: string, log: (line: string) => void): TrimTable {
   const parts = (hostInfo(files.exe).trim ?? []).map(({ id, name, shown, names }) => ({ id, name, shown, names }));
   if (!parts.length) throw new Error(`${files.exe} names no parts that can be cut`);
   const unpacked = join(dir, "inputs");
@@ -196,6 +228,5 @@ export function makeTrimmable(files: LinkFiles, dir: string, log: (line: string)
   const table = tableOf(graph, groups, parts, exe);
   log(`grouped for trimming: ${((exe.length - before) / 1e6).toFixed(2)} MB more`);
   for (const line of checkCuts(exe, table, dir)) log(line);
-  rmSync(unpacked, { recursive: true, force: true });
   return table;
 }

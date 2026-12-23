@@ -707,6 +707,10 @@ pub(crate) fn js_wave(window: &mut Window, cx: &mut App, wave: Wave) {
                     "error",
                     format!("[js uncaught] {}\n{}", err.header, err.stack),
                 );
+                if let Some(why) = trimmed::explain(&err.header) {
+                    eprintln!("[js uncaught] {why}");
+                    sk_tree::log::record("error", why);
+                }
             }
             reclaim::after_wave(
                 rt,

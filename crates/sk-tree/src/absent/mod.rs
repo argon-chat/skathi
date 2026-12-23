@@ -9,7 +9,7 @@ pub const LOTTIE: Part = Part {
     id: 130,
     name: "lottie",
     shown: "Lottie",
-    names: &["lottie", "sk-sticker"],
+    names: &["<lottie>", "<sk-sticker>"],
 };
 
 #[cfg(not(all(feature = "lottie", feature = "video")))]
@@ -30,11 +30,11 @@ pub(crate) fn is_absent(tag: &str) -> bool {
 pub(crate) fn advise(g: *mut c_void, tag: u32) {
     if !trim::present::<{ LOTTIE.id }>() {
         let name = crate::tree::with_tree(|t| {
-            let known = LOTTIE.names.iter().find(|n| **n == t.name(tag));
-            known.copied()
+            let tag = format!("<{}>", t.name(tag));
+            LOTTIE.names.iter().find(|n| **n == tag).copied()
         });
         if let Some(name) = name {
-            say(g, name, &trim::message(&format!("<{name}>"), &LOTTIE));
+            say(g, name, &trim::message(name, &LOTTIE));
         }
     }
     #[cfg(not(all(feature = "lottie", feature = "video")))]

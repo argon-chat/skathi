@@ -9,7 +9,8 @@
 //     --native-aot takes the directory containing sk-aot and its builtin table. It ships the
 //     matching compiler and the empty image container for `sk build --aot` with the hosts.
 //     With --no-jit too (the directory of scripts/aot/no-jit.ts --out), the aot-nojit workload is built.
-//     The Windows x64 hosts without devtools are made ready for `"trim": true` (trim/table.ts), each with its table.
+//     The Windows x64 hosts without devtools are made ready for `"trim": true` (trim/table.ts), each with its table;
+//     one that cannot be is shipped without, with a warning.
 //     Link maps for Windows and macOS AOT hosts enforce exclusion of the image compiler and of the
 //     entry points in the JIT and WebAssembly inventories for the no-JIT workload.
 //     A full desktop build also packages the shared engine and C header for this architecture.
@@ -307,7 +308,16 @@ for (const variant of variants) {
   });
   const table =
     map && reproduce
-      ? makeTrimmable({ exe, map, reproduce }, maps, (line) => console.log(`[release] ${variant}: ${line}`))
+      ? makeTrimmable(
+          { exe, map, reproduce },
+          maps,
+          (line) => console.log(`[release] ${variant}: ${line}`),
+          (why) => {
+            const what = `the ${variant} host ships without a trim table, so "trim": true removes nothing from it: ${why}`;
+            // GitHub shows this form on the run's page.
+            console.log(`::warning title=Trimming::${what.replaceAll("%", "%25").replaceAll(/\r?\n/g, "%0A")}`);
+          },
+        )
       : null;
   const linkedSize = statSync(exe).size;
   const taken = takeSymbols(dumpSyms, exe, platform, ROOT, variant === DEV_HOST);

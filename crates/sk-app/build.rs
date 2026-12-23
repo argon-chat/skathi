@@ -130,6 +130,8 @@ fn link_map(msvc: bool) {
             if let Some(tar) = std::env::var_os("SK_HOST_LINK_REPRODUCE").filter(|p| !p.is_empty())
             {
                 println!("cargo:rustc-link-arg-bins=/LLDMAP:{path}.lld");
+                // The names as the objects spell them.
+                println!("cargo:rustc-link-arg-bins=/demangle:no");
                 println!(
                     "cargo:rustc-link-arg-bins=/reproduce:{}",
                     Path::new(&tar).display()

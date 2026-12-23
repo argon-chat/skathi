@@ -11,7 +11,7 @@ import type { RawSourceMap } from "../sourcemap";
 const PARTS = [
   { id: 128, name: "webgpu", shown: "WebGPU", names: ["gpu", "webgpu", "GPU*"] },
   { id: 129, name: "webaudio", shown: "Web Audio", names: ["AudioContext", "webkitAudioContext", "MediaStream*"] },
-  { id: 130, name: "lottie", shown: "Lottie", names: ["lottie", "sk-sticker"] },
+  { id: 130, name: "lottie", shown: "Lottie", names: ["<lottie>", "<sk-sticker>"] },
 ];
 
 const usageOf = (code: string, more: Partial<AppCode> = {}) =>
@@ -26,10 +26,12 @@ describe("a name in the app's code keeps its part", () => {
     ["a literal key", 'const A = window["AudioContext"]; new A()', ["webaudio"]],
     ["an element", 'h("lottie", { src })', ["lottie"]],
     ["an element inside a longer string", 'parse("<p><sk-sticker/></p>")', ["lottie"]],
+    ["an element in capitals", 'document.createElement("LOTTIE")', ["lottie"]],
+    ["an element in pieces", 'const p = "sk-"; h(`${p}${big ? "sticker" : "button"}`)', ["lottie"]],
     ["a template", "h(`lottie`)", ["lottie"]],
     ["a key in pieces", 'const A = window["Audio" + "Context"]', ["webaudio"]],
     ["a key from a list", '["Audio", "webkitAudio"].some((p) => window[p + "Context"])', ["webaudio"]],
-    ["other words", 'const gpuName = "a lottieplayer"; GPU; x.AudioContexts', []],
+    ["other words", 'const gpuName = "a lottieplayer"; GPU; x.AudioContexts; Lottie', []],
   ];
   for (const [what, code, parts] of cases) test(what, () => expect(usedBy(code)).toEqual(parts));
 });
@@ -43,6 +45,21 @@ describe("code that can make up a name is a doubt", () => {
     ["new Function", 'new Function("a", x)'],
     ["Function through the global object", "globalThis.Function(x)()"],
     ["the constructor of async functions", "const F = (async () => {}).constructor; new F(x)"],
+    ["it by its prototype", "Object.getPrototypeOf(async function () {}).constructor(x)"],
+    ["it taken apart", "const { constructor: F } = Object.getPrototypeOf(async function () {}); new F(x)"],
+    ["the constructor of a named function", "const f = async () => {}; new f.constructor(x)"],
+    ["Function under another name", "const F = Function; F(x)()"],
+    ["Function, called by a member", "Function.call(null, x)()"],
+    ["Reflect.construct", "Reflect.construct(Function, [x])()"],
+    ["Worker under another name", "const W = globalThis.Worker || Other; new W(url)"],
+    ["Worker from the global object", "const { Worker: W } = globalThis; new W(url)"],
+    ["Worker by a literal key", 'new window["Worker"](url)'],
+    ["a class that extends Worker", "class W extends Worker {} new W(url)"],
+    ["Worker passed on", "makePool(Worker)"],
+    ["importScripts", 'importScripts("https://example.com/lib.js")'],
+    ["an element's name with a known start", "h(`sk-${kind}`)"],
+    ["an element's name as a sum", 'h("SK-" + kind)'],
+    ["markup with an element's name", "el.innerHTML = `<b>${text}</b><sk-${kind}>`"],
     ["import()", "import(url)"],
     ["a worker by URL", "new Worker(url)"],
     ["a worker from a blob", "new Worker(URL.createObjectURL(blob))"],
@@ -77,15 +94,19 @@ describe("code whose names are known is not", () => {
     ["a symbol", 'const k = Symbol.for("app"); globalThis[k] = 1'],
     ["another object", "const w = {}; g((n) => w[n])"],
     ["a local named window", "g((window, n) => window[n])"],
-    ["Function as a type", "const props = { f: Function }; f instanceof Function"],
+    ["Function as a type", "const props = { f: Function, g: [String, Function] }; f instanceof Function"],
+    ["Function's prototype", "Function.prototype.toString.call(f)"],
+    ["a look for Worker", 'if (typeof Worker !== "undefined" && globalThis.Worker) f()'],
+    ["a constructor compared", "const f = () => {}; x.constructor === f.constructor"],
+    ["other strings put together", "f(`s${n}`, `skip ${n}`, `<b>${n}`, 'load' + n, n + 'sk-')"],
     ['Function("return this")', 'const root = Function("return this")(); root.setTimeout(f)'],
     ["a method named eval", "math.eval(x)"],
     ["a global passed on", 'function on(t, n) { t.addEventListener(n, f) } on(window, "resize")'],
   ];
   for (const [what, code] of clear) test(what, () => expect(usageOf(code)).toEqual({ used: new Map(), doubts: [] }));
 
-  test("a worker of the app", () => {
-    const code = 'const url = "/_vn/fs/1/w.js"; new Worker(url, { type: "module" })';
+  test("a script of the app", () => {
+    const code = 'const url = "/_vn/fs/1/w.js"; new Worker(url, { type: "module" }); importScripts(url)';
     expect(usageOf(code, { known: new Set(["_vn/fs/1/w.js"]) }).doubts).toEqual([]);
   });
 });

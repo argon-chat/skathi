@@ -14,7 +14,7 @@ export interface Chunk {
   symbols: string[];
 }
 
-/** The chunks of an /LLDMAP file, in the order of their addresses. Rust's names come demangled. */
+/** The chunks of an /LLDMAP file, in the order of their addresses. */
 export function readMap(path: string): Chunk[] {
   const chunks: Chunk[] = [];
   let out = "";
@@ -60,14 +60,23 @@ export interface Input {
   bytes: Uint8Array;
   view: DataView;
   sections: Section[];
+  symbols: SymbolTable;
+}
+
+interface SymbolTable {
+  at: number;
+  count: number;
+  /** 18 bytes a record, or 20 in a /bigobj object. */
+  size: number;
 }
 
 const latin1 = new TextDecoder("latin1");
 const text = (bytes: Uint8Array, from: number, to: number) => latin1.decode(bytes.subarray(from, to));
 const zeroEnded = (bytes: Uint8Array, from: number) => text(bytes, from, bytes.indexOf(0, from));
 
-function readSections(bytes: Uint8Array): Section[] {
-  if (bytes.length < 56) return [];
+function readObject(bytes: Uint8Array): Pick<Input, "sections" | "symbols"> {
+  const none = { sections: [], symbols: { at: 0, count: 0, size: 18 } };
+  if (bytes.length < 56) return none;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const u16 = (at: number) => view.getUint16(at, true);
   const u32 = (at: number) => view.getUint32(at, true);
@@ -78,11 +87,11 @@ function readSections(bytes: Uint8Array): Section[] {
   let symbolSize = 18;
   if (u16(0) === 0 && count === 0xffff) {
     // A /bigobj object, or the short import record, which has no sections.
-    if (u16(4) < 2) return [];
+    if (u16(4) < 2) return none;
     [count, symbols, symbolCount, table, symbolSize] = [u32(44), u32(48), u32(52), 56, 20];
-  } else if (u16(0) !== 0x8664) return [];
+  } else if (u16(0) !== 0x8664) return none;
   const strings = symbols + symbolCount * symbolSize;
-  return Array.from({ length: count }, (_, i) => {
+  const sections = Array.from({ length: count }, (_, i) => {
     const header = table + 40 * i;
     let name = text(bytes, header, header + 8).replace(/\0+$/, "");
     if (/^\/\d+$/.test(name)) name = zeroEnded(bytes, strings + Number(name.slice(1)));
@@ -94,6 +103,40 @@ function readSections(bytes: Uint8Array): Section[] {
     }
     return { name, size: u32(header + 16), data: u32(header + 20), relocations, relocationCount, header };
   });
+  return { sections, symbols: { at: symbols, count: symbolCount, size: symbolSize } };
+}
+
+/** Where the object defines a symbol, by its place in the symbol table; no section for one from another object. */
+export function symbolAt({ view, sections, symbols }: Input, index: number): { section?: Section; value: number } {
+  const at = symbols.at + index * symbols.size;
+  // Unsigned: an object may have more than 32767 sections, and the few numbers with a meaning of their own are above.
+  const number = symbols.size === 20 ? view.getInt32(at + 12, true) : view.getUint16(at + 12, true);
+  const section = sections[number - 1];
+  return { value: view.getUint32(at + 8, true), ...(section ? { section } : {}) };
+}
+
+/** The section that defines each symbol of an object; a label that several sections have tells none of them. */
+export function definitions(input: Input): Map<string, Section> {
+  const { bytes, view, symbols } = input;
+  const found = new Map<string, Section>();
+  const shared = new Set<string>();
+  const strings = symbols.at + symbols.count * symbols.size;
+  for (let i = 0; i < symbols.count; i++) {
+    const at = symbols.at + i * symbols.size;
+    const { section } = symbolAt(input, i);
+    const extra = view.getUint8(at + symbols.size - 1);
+    // A static symbol with a record behind it stands for the section itself.
+    const isSection = view.getUint8(at + symbols.size - 2) === 3 && extra > 0;
+    i += extra;
+    if (!section || isSection) continue;
+    const name = view.getUint32(at, true)
+      ? text(bytes, at, at + 8).replace(/\0+$/, "")
+      : zeroEnded(bytes, strings + view.getUint32(at + 4, true));
+    if ((found.get(name) ?? section) !== section) shared.add(name);
+    found.set(name, section);
+  }
+  for (const name of shared) found.delete(name);
+  return found;
 }
 
 /** A name as /LLDMAP and an archive both spell it. */
@@ -116,14 +159,18 @@ function* archiveMembers(bytes: Uint8Array): Generator<{ name: string; at: numbe
   }
 }
 
+export function openObject(file: string, at: number, bytes: Uint8Array): Input {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return { file, at, bytes, view, ...readObject(bytes) };
+}
+
 /** The objects under `dir` whose names are in `wanted`, by {@link objectKey}. Several may share one. */
 export function readInputs(dir: string, wanted: ReadonlySet<string>): Map<string, Input[]> {
   const found = new Map<string, Input[]>();
   const add = (name: string, file: string, at: number, bytes: Uint8Array) => {
     const key = objectKey(name);
     if (!wanted.has(key)) return;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const input = { file, at, bytes, view, sections: readSections(bytes) };
+    const input = openObject(file, at, bytes);
     const same = found.get(key);
     if (same) same.push(input);
     else found.set(key, [input]);

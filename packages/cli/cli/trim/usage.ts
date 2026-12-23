@@ -2,8 +2,8 @@
 // and worklet scripts, and the scripts and pages among the assets.
 //
 // A part is reached by name: a global, a member, an element. One of its names anywhere in the app's own code, in an
-// identifier or inside a string, keeps the part. Code that can make up a name (`eval`, `window[name]`, a script loaded
-// by URL) keeps every part.
+// identifier or inside a string, keeps the part. Code that can make up a name (`eval`, `window[name]`, `"sk-" + kind`, a
+// script loaded by URL) keeps every part.
 
 import { extname, relative, resolve, sep } from "node:path";
 import ts from "typescript";
@@ -41,6 +41,9 @@ export const CODE_FILE = /\.(?:[cm]?js|html?|json|wasm)$/i;
 const GLOBALS = new Set(["globalThis", "window", "self", "global", "top", "parent", "frames", "navigator"]);
 const FUNCTIONS = new Set(["Function"]);
 const WORKERS = new Set(["Worker", "SharedWorker"]);
+const IMPORT_SCRIPTS = new Set(["importScripts"]);
+/** What runs code the build may not have; under another name, it is not seen running it. */
+const RUNS_CODE = new Set([...FUNCTIONS, ...WORKERS, ...IMPORT_SCRIPTS]);
 /** `skathi:` modules that run code the bundle does not have. */
 const UNKNOWN_CODE: Readonly<Record<string, string>> = {
   isolator: "skathi:isolator runs scripts of its own",
@@ -64,38 +67,58 @@ interface Text {
   open: boolean;
 }
 
+const anyOf = (patterns: string[], flags: string): RegExp =>
+  new RegExp(`(?<![\\w$])(?:${patterns.sort((a, b) => b.length - a.length).join("|") || "(?!)"})(?![\\w$])`, flags);
+
 class Names {
   readonly #exact = new Map<string, string>();
   readonly #prefixes: [string, string][] = [];
+  /** By their names in lower case. */
+  readonly #elements = new Map<string, string>();
   readonly #pattern: RegExp;
+  readonly #elementPattern: RegExp;
 
   constructor(parts: readonly TrimPart[]) {
-    const escaped: string[] = [];
+    const patterns: string[] = [];
+    const escape = (text: string) => text.replace(/[^\w]/g, "\\$&");
     for (const { name: part, names } of parts) {
       for (const name of names) {
-        const open = name.endsWith("*");
-        const text = open ? name.slice(0, -1) : name;
-        if (open) this.#prefixes.push([text, part]);
-        else this.#exact.set(text, part);
-        escaped.push(text.replace(/[^\w]/g, "\\$&") + (open ? "[\\w$]+" : ""));
+        if (name.startsWith("<")) this.#elements.set(name.slice(1, -1), part);
+        else if (name.endsWith("*")) {
+          this.#prefixes.push([name.slice(0, -1), part]);
+          patterns.push(`${escape(name.slice(0, -1))}[\\w$]+`);
+        } else {
+          this.#exact.set(name, part);
+          patterns.push(escape(name));
+        }
       }
     }
-    escaped.sort((a, b) => b.length - a.length);
-    this.#pattern = new RegExp(`(?<![\\w$])(?:${escaped.join("|")})(?![\\w$])`, "g");
+    this.#pattern = anyOf(patterns, "g");
+    this.#elementPattern = anyOf([...this.#elements.keys()].map(escape), "gi");
   }
 
-  /** Every name in `text`, with its part. */
-  *in(text: string): Generator<{ name: string; part: string }> {
+  /** Every name in `text`, with its part. Element names have no case, but in an identifier only their own counts. */
+  *in(text: string, identifier = false): Generator<{ name: string; part: string }> {
     for (const [name] of text.matchAll(this.#pattern)) {
       const part = this.#exact.get(name) ?? this.#prefixes.find(([start]) => name.startsWith(start))?.[1];
       if (part) yield { name, part };
     }
+    for (const [name] of text.matchAll(this.#elementPattern)) {
+      const part = this.#elements.get(identifier ? name : name.toLowerCase());
+      if (part) yield { name, part };
+    }
   }
 
-  /** Whether a string that begins with `start` may be one of the names. */
+  /** Whether a member that begins with `start` may be one of the names. */
   canBegin(start: string): boolean {
     for (const name of this.#exact.keys()) if (name.startsWith(start)) return true;
     return this.#prefixes.some(([name]) => name.startsWith(start) || start.startsWith(name));
+  }
+
+  /** One letter does not tell: keys such as `s${index}` are common. */
+  canBeginElement(start: string): boolean {
+    const lower = start.toLowerCase();
+    return lower.length > 1 && [...this.#elements.keys()].some((name) => name.startsWith(lower));
   }
 }
 
@@ -108,6 +131,65 @@ const isBinding = (d: ts.Declaration): boolean =>
   ts.isClassLike(d);
 
 type FunctionNode = ts.FunctionLikeDeclaration;
+
+const isPlus = (e: ts.Node): e is ts.BinaryExpression =>
+  ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken;
+
+/** Whether an identifier only names a member, and does not read a variable. */
+function isMemberName(n: ts.Identifier): boolean {
+  const { parent } = n;
+  if (ts.isShorthandPropertyAssignment(parent)) return false;
+  if (ts.isBindingElement(parent)) return parent.propertyName === n;
+  return (
+    (ts.isPropertyAccessExpression(parent) || ts.isObjectLiteralElement(parent) || ts.isClassElement(parent)) &&
+    parent.name === n
+  );
+}
+
+const TESTS: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.InstanceOfKeyword,
+  ts.SyntaxKind.InKeyword,
+]);
+/** Members of a constructor that do not run it. */
+const PLAIN_MEMBERS = new Set(["prototype", "name", "length"]);
+
+/** What becomes of a value: it is only looked at, or called there, or goes where it is not followed. */
+function fateOf(node: ts.Expression): "tested" | "called" | "gone" {
+  for (let at: ts.Node = node; ; at = at.parent) {
+    const { parent } = at;
+    if (ts.isParenthesizedExpression(parent)) continue;
+    if (ts.isBinaryExpression(parent)) {
+      const op = parent.operatorToken.kind;
+      const left = parent.left === at;
+      if (TESTS.has(op)) return "tested";
+      if (left && (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.CommaToken)) return "tested";
+      if (left && op === ts.SyntaxKind.EqualsToken) return "tested";
+      if (op < ts.SyntaxKind.FirstAssignment || op > ts.SyntaxKind.LastAssignment) continue;
+      return "gone";
+    }
+    if (ts.isConditionalExpression(parent)) {
+      if (parent.condition === at) return "tested";
+      continue;
+    }
+    if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === at) return "called";
+    if (ts.isPropertyAccessExpression(parent) && PLAIN_MEMBERS.has(parent.name.text)) {
+      const next = parent.parent;
+      return ts.isPropertyAccessExpression(next) && next.name.text === "constructor" ? "gone" : "tested";
+    }
+    const looks =
+      ts.isTypeOfExpression(parent) ||
+      ts.isDeleteExpression(parent) ||
+      ts.isPrefixUnaryExpression(parent) ||
+      ts.isExpressionStatement(parent) ||
+      ts.isIfStatement(parent) ||
+      ts.isCaseClause(parent);
+    return looks ? "tested" : "gone";
+  }
+}
 
 class ScriptReader {
   readonly #source: ts.SourceFile;
@@ -284,24 +366,43 @@ class ScriptReader {
     return ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) ? this.#symbol(at.name) : undefined;
   }
 
+  /** The pieces a template or a sum is put together from: what each can be, null when that is not known. */
+  #pieces(e: ts.TemplateExpression | ts.BinaryExpression, depth: number): (Text[] | null)[] {
+    if (ts.isTemplateExpression(e)) {
+      const literal = (text: string): Text[] => [{ text, open: false }];
+      return [
+        literal(e.head.text),
+        ...e.templateSpans.flatMap((span) => [this.#texts(span.expression, depth + 1), literal(span.literal.text)]),
+      ];
+    }
+    const operands: ts.Expression[] = [];
+    let at: ts.Expression = e;
+    for (; isPlus(at); at = this.#bare(at.left)) operands.unshift(at.right);
+    return [at, ...operands].map((operand) => this.#texts(operand, depth + 1));
+  }
+
+  #joined(pieces: readonly (Text[] | null)[]): Text[] | null {
+    let all: Text[] = [{ text: "", open: false }];
+    for (const piece of pieces) {
+      all = all.flatMap((start) => {
+        if (start.open) return [start];
+        if (!piece) return [{ text: start.text, open: true }];
+        return piece.map(({ text, open }) => ({ text: start.text + text, open }));
+      });
+      if (all.length > 256) return null;
+    }
+    return all.some((t) => t.open && !t.text) ? null : all;
+  }
+
   /** What an expression used as a property name can be; null when that is not known. */
   #texts(node: ts.Expression, depth = 0): Text[] | null {
     if (depth > 8) return null;
     const e = this.#bare(node);
     if (ts.isStringLiteralLike(e) || ts.isNumericLiteral(e)) return [{ text: e.text, open: false }];
-    if (ts.isTemplateExpression(e)) return e.head.text ? [{ text: e.head.text, open: true }] : null;
+    if (ts.isTemplateExpression(e) || isPlus(e)) return this.#joined(this.#pieces(e, depth));
     if (ts.isConditionalExpression(e)) {
       const [a, b] = [this.#texts(e.whenTrue, depth + 1), this.#texts(e.whenFalse, depth + 1)];
       return a && b && [...a, ...b];
-    }
-    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      const left = this.#texts(e.left, depth + 1);
-      if (!left) return null;
-      const right = this.#texts(e.right, depth + 1);
-      const joined = left.flatMap((l) =>
-        l.open || !right ? [{ text: l.text, open: true }] : right.map((r) => ({ text: l.text + r.text, open: r.open })),
-      );
-      return joined.some((t) => t.open && !t.text) || joined.length > 256 ? null : joined;
     }
     if (ts.isCallExpression(e) || ts.isNewExpression(e)) {
       const callee = ts.isPropertyAccessExpression(e.expression) ? e.expression.expression : e.expression;
@@ -365,7 +466,7 @@ class ScriptReader {
   }
 
   #use(text: string, node: ts.Node): void {
-    for (const { part, name } of this.#names.in(text)) {
+    for (const { part, name } of this.#names.in(text, ts.isIdentifier(node))) {
       const { text: from, own } = this.#where(node.getStart(this.#source));
       if (own) this.used.push({ part, why: `${name} in ${from}` });
     }
@@ -377,6 +478,27 @@ class ScriptReader {
     if (!texts || texts.some(({ text, open }) => open && this.#names.canBegin(text))) return true;
     for (const { text, open } of texts) if (!open) this.#use(text, key);
     return false;
+  }
+
+  /** A string put together at run time may be the name of an element, or markup with one. */
+  #checkText(n: ts.TemplateExpression | ts.BinaryExpression): void {
+    let { parent } = n;
+    while (ts.isParenthesizedExpression(parent)) ({ parent } = parent);
+    if (isPlus(parent)) return;
+    const pieces = this.#pieces(n, 0);
+    const texts = this.#joined(pieces) ?? [];
+    const starts = texts.flatMap(({ text, open }) => (open ? [text] : []));
+    pieces.forEach((piece, i) => {
+      const next = pieces[i + 1];
+      if (next === undefined || next?.every(({ open }) => !open)) return;
+      for (const { text } of piece ?? []) {
+        const tag = /<([a-z][\w-]*)$/i.exec(text)?.[1];
+        if (tag) starts.push(tag);
+      }
+    });
+    if (starts.some((start) => this.#names.canBeginElement(start)))
+      this.#doubt(`a name made at run time that begins like an element's`, n);
+    for (const { text, open } of texts) if (!open) this.#use(text, n);
   }
 
   #fromParameter(value: ts.Expression): boolean {
@@ -454,7 +576,7 @@ class ScriptReader {
     const visit = (n: ts.Node): void => {
       if (ts.isIdentifier(n) || ts.isStringLiteralLike(n) || ts.isTemplateLiteralToken(n)) this.#use(n.text, n);
       if (ts.isIdentifier(n)) this.#note(n);
-      else nodes.push(n);
+      if (!ts.isIdentifier(n) || (RUNS_CODE.has(n.text) && !isMemberName(n))) nodes.push(n);
       ts.forEachChild(n, visit);
     };
     visit(this.#source);
@@ -508,10 +630,40 @@ class ScriptReader {
     return false;
   }
 
+  /** `Function`, `Worker` or `importScripts` as a value that something else may call. */
+  #checkRunsCode(n: ts.Identifier | ts.PropertyAccessExpression): void {
+    if (!this.#isFree(n, RUNS_CODE) || fateOf(n) !== "gone") return;
+    // The type of a prop: `{ type: Function }`, `[String, Function]`.
+    const isType =
+      ts.isIdentifier(n) &&
+      FUNCTIONS.has(n.text) &&
+      (ts.isPropertyAssignment(n.parent) || ts.isArrayLiteralExpression(n.parent));
+    if (!isType) this.#doubt(`${n.getText(this.#source)} passed on`, n);
+  }
+
+  /** Whether an expression is a function of the script, or its prototype. */
+  #isFunction(node: ts.Expression): boolean {
+    let e = this.#bare(node);
+    const literal = () => ts.isFunctionExpression(e) || ts.isArrowFunction(e);
+    if (ts.isCallExpression(e) && e.arguments[0]) {
+      const prototype = /getProto(?:typeOf)?$/.test(e.expression.getText(this.#source));
+      e = this.#bare(e.arguments[0]);
+      if (!prototype) return literal();
+    }
+    if (literal()) return true;
+    const f = ts.isIdentifier(e) ? this.#functionOf(e) : undefined;
+    return !!f && !ts.isConstructorDeclaration(f);
+  }
+
   #check(n: ts.Node): void {
+    if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) this.#checkRunsCode(n);
+    if (ts.isTemplateExpression(n) || isPlus(n)) this.#checkText(n);
     if (ts.isElementAccessExpression(n)) {
-      if (this.#isGlobal(n.expression) && this.#mayName(n.argumentExpression))
+      if (!this.#isGlobal(n.expression)) return;
+      if (this.#mayName(n.argumentExpression))
         this.#doubt(`${this.#short(n.expression)}[…] with a name made at run time`, n);
+      else if (this.#texts(n.argumentExpression)?.some(({ text }) => RUNS_CODE.has(text)))
+        this.#doubt(n.getText(this.#source), n);
     } else if (ts.isBinaryExpression(n)) {
       if (
         n.operatorToken.kind === ts.SyntaxKind.InKeyword &&
@@ -524,17 +676,21 @@ class ScriptReader {
     } else if (ts.isSpreadAssignment(n)) {
       if (this.#isGlobal(n.expression)) this.#doubt(`a copy of ${this.#short(n.expression)}`, n);
     } else if (ts.isVariableDeclaration(n) || ts.isParameter(n)) {
-      if (ts.isObjectBindingPattern(n.name) && this.#holdsGlobal(n)) {
-        for (const { propertyName: from, dotDotDotToken: rest } of n.name.elements) {
-          if (rest || (from && ts.isComputedPropertyName(from) && this.#mayName(from.expression)))
-            this.#doubt("a global object taken apart by names made at run time", n);
-        }
+      if (!ts.isObjectBindingPattern(n.name)) return;
+      const global = this.#holdsGlobal(n);
+      const isFunction = !!n.initializer && this.#isFunction(n.initializer);
+      for (const { propertyName, name, dotDotDotToken: rest } of n.name.elements) {
+        const from = propertyName ?? name;
+        const taken = ts.isIdentifier(from) ? from.text : "";
+        if (isFunction && taken === "constructor") this.#doubt("new Function", n);
+        if (!global) continue;
+        if (rest || (ts.isComputedPropertyName(from) && this.#mayName(from.expression)))
+          this.#doubt("a global object taken apart by names made at run time", n);
+        else if (RUNS_CODE.has(taken)) this.#doubt(`${taken} passed on`, n);
       }
     } else if (ts.isPropertyAccessExpression(n)) {
       // How code gets at the constructors of async functions and generators.
-      let of = this.#bare(n.expression);
-      if (ts.isCallExpression(of) && of.arguments[0]) of = this.#bare(of.arguments[0]);
-      if (n.name.text === "constructor" && (ts.isFunctionExpression(of) || ts.isArrowFunction(of)))
+      if (n.name.text === "constructor" && fateOf(n) !== "tested" && this.#isFunction(n.expression))
         this.#doubt("new Function", n);
       else if (n.name.text === "eval" && this.#isGlobal(n.expression)) this.#doubt("eval", n);
     } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) this.#checkCall(n);
@@ -563,10 +719,14 @@ class ScriptReader {
       if (n.arguments?.length && !this.#returnsThis(n)) this.#doubt("new Function", n);
       return;
     }
-    if (ts.isNewExpression(n) && this.#isFree(callee, WORKERS)) {
-      const texts = first && this.#scriptUrl(first);
-      if (!texts?.every((t) => !t.open && this.#known.has(t.text.replace(/[?#].*$/, "").replace(/^\.?\//, ""))))
+    if (this.#isFree(callee, WORKERS)) {
+      if (!first || !this.#isKnownScript(first))
         this.#doubt(`new ${callee.getText(this.#source)}() of a script that is not in the app`, n);
+      return;
+    }
+    if (this.#isFree(callee, IMPORT_SCRIPTS)) {
+      if (!n.arguments?.every((script) => this.#isKnownScript(script)))
+        this.#doubt("importScripts() of a script that is not in the app", n);
       return;
     }
     if (!first || !ts.isPropertyAccessExpression(callee) || !this.#isGlobal(first)) return;
@@ -577,6 +737,11 @@ class ScriptReader {
     if (ALL_NAMES.has(method)) this.#doubt(`${owner.text}.${method}() of ${this.#short(first)}`, n);
     else if (NAMED_ACCESS.has(method) && key && this.#mayName(key))
       this.#doubt(`${owner.text}.${method}() with a name made at run time`, n);
+  }
+
+  #isKnownScript(e: ts.Expression): boolean {
+    const texts = this.#scriptUrl(e);
+    return !!texts?.every((t) => !t.open && this.#known.has(t.text.replace(/[?#].*$/, "").replace(/^\.?\//, "")));
   }
 
   #scriptUrl(e: ts.Expression): Text[] | null {

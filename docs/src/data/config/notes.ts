@@ -340,7 +340,7 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     platforms: "Windows x64. On other systems `sk publish` keeps every feature and says so.",
     notes: [
       "Read by `sk publish` only; `sk dev` and `sk build` keep every feature.",
-      "Code that can make up a name at run time (`eval`, `window[name]`, `import(url)`, a worker loaded by URL, `skathi:isolator`, `skathi:ffi`) keeps every feature that `remove` does not name.",
+      "Code that can make up a name at run time (`eval`, `window[name]`, `'sk-' + kind`, `import(url)`, a worker loaded by URL, `skathi:isolator`, `skathi:ffi`) keeps every feature that `remove` does not name.",
       "[Leave out features the app does not use](/guides/best-practices/#leave-out-features-the-app-does-not-use) has the sizes and what a removed feature does.",
     ],
     example: true,

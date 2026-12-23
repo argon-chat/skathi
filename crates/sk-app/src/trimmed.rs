@@ -40,6 +40,15 @@ pub(crate) fn feature_removed(feature: &str) -> bool {
         .any(|e| e.features.contains(&feature) && !(e.present)())
 }
 
+/// Why an error nobody caught may have happened: it speaks of a name that left with a part.
+pub(crate) fn explain(error: &str) -> Option<String> {
+    let words: Vec<_> = error
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .collect();
+    let part = removed().find(|part| words.iter().any(|word| part.has_name(word)))?;
+    Some(trim::message(part.shown, part))
+}
+
 /// What `scripts/release-hosts.ts` and `sk publish` read of each part.
 pub(crate) fn host_info() -> crate::json::Json {
     use crate::json::Json;
