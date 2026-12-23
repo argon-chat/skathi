@@ -290,7 +290,7 @@ fn wave(window: &mut gpui::Window, cx: &mut App) {
     AUDIBLE.with(|a| a.set(false));
     let js = sk_runtime::JsRuntime::try_with(|rt| {
         #[cfg(feature = "audio")]
-        if sk_runtime::redjs::webapi::audio::busy(rt.raw()) {
+        if crate::audio_busy(rt) {
             AUDIBLE.with(|a| a.set(true));
             return Some(now);
         }

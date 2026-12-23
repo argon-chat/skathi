@@ -102,6 +102,15 @@ function refuseParts(o: { without?: unknown; features?: unknown }): void {
 
 const hidden = <Flags extends string>(flags: Flags) => new Option(flags).hideHelp();
 
+/** Only a published app is trimmed. */
+const trimOption = (mode: string) =>
+  mode === "publish"
+    ? new Option(
+        "--trim",
+        "Cut WebGPU, Web Audio and Lottie out of the exe when the app does not use them (Windows x64)",
+      )
+    : hidden("--trim");
+
 const collect = (value: string, all: string[]) => [...all, value];
 
 function signingOptions<A extends unknown[], O extends OptionValues, G extends OptionValues>(cmd: Command<A, O, G>) {
@@ -317,6 +326,8 @@ export function cli(run: Run): Command {
         .option("--console", "Windows: keep the console window")
         .option("--aot", "Compile the app to a native image on Windows x64 or macOS arm64")
         .addOption(hidden("--no-aot"))
+        .addOption(trimOption(mode))
+        .addOption(hidden("--no-trim"))
         .option("--json", "Print the result as JSON")
         .optionsGroup("Advanced")
         .option("--workload <exe>", "Target this workload when stamping an executable or building a standalone payload")
@@ -332,7 +343,7 @@ export function cli(run: Run): Command {
         .addOption(hidden("--without [parts]"))
         .addOption(hidden("--features [parts]")),
     );
-    const seen = given(cmd, "aot", "no-aot", "sign", "no-sign");
+    const seen = given(cmd, "aot", "no-aot", "sign", "no-sign", "trim", "no-trim");
     cmd.action(async (app, o) => {
       refuseParts(o);
       const platform = o.platform === undefined ? undefined : parsePlatform(o.platform);
@@ -365,6 +376,7 @@ export function cli(run: Run): Command {
         shaderCompiler: o.shaderCompiler,
         prebuiltEffects: o.prebuiltEffects,
         ...aot,
+        trim: seen.has("no-trim") ? false : seen.has("trim") ? true : undefined,
         color: errColor,
         platform,
         sign,
@@ -381,6 +393,7 @@ export function cli(run: Run): Command {
             symbols: result.symbols,
             effects: result.effects,
             native: result.native,
+            ...(result.trim && { trim: result.trim }),
             name: result.config.name,
             productName: result.config.productName,
             version: result.config.version,

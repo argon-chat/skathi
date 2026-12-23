@@ -277,6 +277,39 @@ Use [`SQL`](/std/sqlite-sql/) for scans, large writes and index creation. Each a
 
 If a query calls JavaScript functions or the app needs to process many rows in JavaScript, open a separate connection in a [worker](/guides/workers/) and send back the result. The [slow-query advisory](/guides/performance-advisories/#slow-sqlite-query) helps identify work to move.
 
+## Leave out features the app does not use
+
+The executable carries WebGPU, Web Audio and Lottie whether the app uses them or not. With `"trim": true` in [sk.config.json](/sk-config/#trim), `sk publish` for Windows x64 cuts out the ones it finds no use of:
+
+| Name       | What leaves                                                                               | Smaller by |
+| ---------- | ----------------------------------------------------------------------------------------- | ---------- |
+| `webgpu`   | `navigator.gpu`, the `GPU…` classes, a canvas's `webgpu` context, shaders of `skathi:gpu` | 5.5 MB     |
+| `webaudio` | `AudioContext` and its nodes, `MediaStream`, `navigator.mediaDevices`                     | 4.7 MB     |
+| `lottie`   | `<lottie>` and `<sk-sticker>`                                                             | 2.7 MB     |
+
+`<audio>` and `<video>` stay; they do not go through Web Audio.
+
+`sk publish` reads the finished bundle, its workers, and the scripts, pages and JSON among the assets. One of a feature's names anywhere in them, in code or in a string, keeps the feature, and the build prints where it is:
+
+```
+trim: removed WebGPU (5.3 MB), Lottie (2.6 MB); the executable is 8.2 MB smaller
+trim: kept Web Audio: AudioContext in src/sound.ts:18
+```
+
+Code that can make up a name keeps all of them: `eval` and `new Function`, `window[name]`, an element name put together as `` `sk-${kind}` ``, `import(url)`, a worker or `importScripts()` by URL, `Worker`, `Function` or `window` passed to other code, `skathi:isolator`, `skathi:ffi`. The build cannot see a name that comes from outside the app, such as an element name a server sends to `<component :is>`, or one that code outside the bundle reads from `window`. Name the feature in `"keep"` then:
+
+```json
+{
+  "trim": true,
+  "keep": ["lottie"],
+  "remove": ["webgpu"]
+}
+```
+
+`"remove"` takes a feature out even when the build is unsure or finds a use, for example one in a library whose code path the app never takes. The build warns when it finds one.
+
+A removed feature is not there to feature checks either: `"gpu" in navigator` and `"AudioContext" in window` are `false`, `runtime.features` of [`skathi:runtime`](/std/runtime/) lacks it, and `<lottie>` is an empty box. A library that checks takes its fallback. When code uses the feature anyway and nothing catches the error, the log says what is missing and which setting brings it back; an empty `<lottie>` logs the same. Try the published app once after turning `trim` on, since `sk dev` and `sk build` always have everything.
+
 ## Choose how much locale data to ship
 
 On Windows and Linux, `Intl`, `toLocaleString()`, `localeCompare()` and `Intl.Segmenter` read ICU's locale data. A published app carries only the root locale in its exe, and `sk build` and `sk publish` put the rest beside it as `icu.skpk`, about 12 MB. An app that shows no locale-formatted text, or formats it itself, can leave that file out with `"intl": "invariant"` in [sk.config.json](/sk-config/#intl). `sk dev` and macOS apps always have every locale.

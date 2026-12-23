@@ -118,13 +118,25 @@ fn thread_stack_commit() {
 }
 
 /// `SK_HOST_LINK_MAP=<file>`: the linker writes the host's map there, for scripts/release-hosts.ts
-/// to check which parts of the engine the link left out.
+/// to check which parts of the engine the link left out. `SK_HOST_LINK_REPRODUCE=<file.tar>`, with
+/// lld-link: everything the link took, to link it again (scripts/trim/table.ts).
 fn link_map(msvc: bool) {
     println!("cargo:rerun-if-env-changed=SK_HOST_LINK_MAP");
     if let Some(path) = std::env::var_os("SK_HOST_LINK_MAP").filter(|p| !p.is_empty()) {
         let path = Path::new(&path).display();
         if msvc {
             println!("cargo:rustc-link-arg-bins=/MAP:{path}");
+            println!("cargo:rerun-if-env-changed=SK_HOST_LINK_REPRODUCE");
+            if let Some(tar) = std::env::var_os("SK_HOST_LINK_REPRODUCE").filter(|p| !p.is_empty())
+            {
+                println!("cargo:rustc-link-arg-bins=/LLDMAP:{path}.lld");
+                // The names as the objects spell them.
+                println!("cargo:rustc-link-arg-bins=/demangle:no");
+                println!(
+                    "cargo:rustc-link-arg-bins=/reproduce:{}",
+                    Path::new(&tar).display()
+                );
+            }
         } else {
             for arg in ["-Xlinker", "-map", "-Xlinker"] {
                 println!("cargo:rustc-link-arg-bins={arg}");

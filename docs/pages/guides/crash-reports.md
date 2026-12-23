@@ -56,11 +56,12 @@ JavaScript stack:
 - `--symbols` takes the `symbols` folder `sk publish` writes into the release's `.sk` folder. It holds the source map of the app's script and, with [`--aot`](/guides/aot/), the functions of the native image. Keep it for every version you ship: it has to be from the same build as the report.
 - For an executable of your own, an [embedder](/embedding/overview/) or a host built from a checkout, make a symbol file with Mozilla's [`dump_syms`](https://github.com/mozilla/dump_syms) from the PDB, the dSYM or the unstripped executable, and pass it with `--symbols host.sym`.
 
-Signing, packaging and `"publishSingleFile"` do not change which symbols belong to an executable. Skathi releases without symbols are named as such, and their offsets stay in the output.
+Signing, packaging, `"publishSingleFile"` and [`"trim"`](/sk-config/#trim) do not change which symbols belong to an executable. Skathi releases without symbols are named as such, and their offsets stay in the output.
 
 ## What a report contains
 
 - The app's name, version and build; the Skathi version, system, architecture and workload.
+- With `"trim"`, the features that were left out, as `Removed: webgpu, lottie`.
 - The time, how long the app had been running, and the thread.
 - For a panic: its message, the source file and line in Rust, and the JavaScript stack when a call from the app caused it.
 - For a crash: the exception or signal, and the address it accessed.

@@ -18,7 +18,7 @@ use gpui::prelude::*;
 use gpui::{div, AnyElement, Context, ImageSource, RenderImage, Window, WindowControlArea};
 use sk_runtime::redjs::webapi::canvas2d as rjs;
 #[cfg(feature = "webgpu")]
-use sk_runtime::redjs_webgpu::canvas as gpu;
+use sk_runtime::{redjs::trim, redjs_webgpu::canvas as gpu};
 
 use super::{
     apply_computed_style, bind_events, focus_handle_for, gpui_object_fit, pointer_mask,
@@ -118,43 +118,45 @@ pub(crate) struct CanvasBitmap;
 impl PixelSource for CanvasBitmap {
     fn fetch(key: u64, since: u64) -> Fetch {
         #[cfg(feature = "webgpu")]
-        if gpu::present_size(key).is_some() {
-            return match gpu::present(key, since) {
-                Some((generation, frame)) => {
-                    if frame.opaque_blank {
-                        let size = gpu::present_size(key);
-                        return match size {
-                            Some((width, height)) if width > 0 && height > 0 => Fetch::Changed(
-                                generation,
-                                Some(Pixels::SolidBlack { width, height }),
-                            ),
-                            _ => Fetch::Changed(generation, None),
-                        };
-                    }
-                    if let Some(native) = &frame.native {
-                        if frame.width > 0
-                            && frame.height > 0
-                            && frame.width <= ATLAS_MAX_SIDE
-                            && frame.height <= ATLAS_MAX_SIDE
-                        {
-                            return Fetch::Changed(
-                                generation,
-                                Some(Pixels::Texture(NativePixels {
-                                    frame: native.clone(),
-                                    image: Arc::new(RenderImage::from_gpu(gpui::size(
-                                        gpui::DevicePixels(frame.width as i32),
-                                        gpui::DevicePixels(frame.height as i32),
-                                    ))),
-                                    uploaded: std::rc::Rc::new(Cell::new(None)),
-                                })),
-                            );
+        if trim::with::<{ trim::WEB_GPU.id }, _>(|| gpu::present_size(key).is_some(), || false) {
+            return trim::part_body::<{ trim::WEB_GPU.id }, _, _>(|| {
+                match gpu::present(key, since) {
+                    Some((generation, frame)) => {
+                        if frame.opaque_blank {
+                            let size = gpu::present_size(key);
+                            return match size {
+                                Some((width, height)) if width > 0 && height > 0 => Fetch::Changed(
+                                    generation,
+                                    Some(Pixels::SolidBlack { width, height }),
+                                ),
+                                _ => Fetch::Changed(generation, None),
+                            };
                         }
-                        return Fetch::Changed(generation, None);
+                        if let Some(native) = &frame.native {
+                            if frame.width > 0
+                                && frame.height > 0
+                                && frame.width <= ATLAS_MAX_SIDE
+                                && frame.height <= ATLAS_MAX_SIDE
+                            {
+                                return Fetch::Changed(
+                                    generation,
+                                    Some(Pixels::Texture(NativePixels {
+                                        frame: native.clone(),
+                                        image: Arc::new(RenderImage::from_gpu(gpui::size(
+                                            gpui::DevicePixels(frame.width as i32),
+                                            gpui::DevicePixels(frame.height as i32),
+                                        ))),
+                                        uploaded: std::rc::Rc::new(Cell::new(None)),
+                                    })),
+                                );
+                            }
+                            return Fetch::Changed(generation, None);
+                        }
+                        atlas_frame(generation, frame.width, frame.height, &frame.rgba)
                     }
-                    atlas_frame(generation, frame.width, frame.height, &frame.rgba)
+                    None => Fetch::Unchanged,
                 }
-                None => Fetch::Unchanged,
-            };
+            });
         }
         CpuBitmap::fetch(key, since)
     }
@@ -164,7 +166,7 @@ fn take_presented_changed() -> bool {
     let cpu = rjs::take_presented_changed();
     #[cfg(feature = "webgpu")]
     {
-        let gpu = gpu::take_presented_changed();
+        let gpu = trim::with::<{ trim::WEB_GPU.id }, _>(gpu::take_presented_changed, || false);
         return cpu | gpu;
     }
     #[cfg(not(feature = "webgpu"))]
@@ -350,9 +352,10 @@ pub(crate) fn gc(live: impl Fn(u32) -> bool) {
     // Keep the previous 2D registry lifetime: it follows the JS context, so a retained 2D canvas
     // can be reinserted without losing its presentation lookup.
     #[cfg(feature = "webgpu")]
-    for id in dead {
-        gpu::unregister_present(id as u64);
-    }
+    trim::when::<{ trim::WEB_GPU.id }>(|| {
+        dead.iter()
+            .for_each(|&id| gpu::unregister_present(id as u64))
+    });
     gone.into_iter().for_each(retire);
 }
 
@@ -659,7 +662,7 @@ pub(super) fn build<V: 'static>(
 ) -> AnyElement {
     let win = windows::key(window);
     #[cfg(feature = "webgpu")]
-    gpu::register_present(id as u64);
+    trim::when::<{ trim::WEB_GPU.id }>(|| gpu::register_present(id as u64));
     BUILT.with(|b| b.borrow_mut().insert(id, win));
     let pixels = current(id, win);
 

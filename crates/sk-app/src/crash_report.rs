@@ -43,6 +43,10 @@ pub(crate) fn details() -> Option<Details> {
                 ),
                 format!("OS: {}", crate::crash_window::os_version()),
             ];
+            let removed: Vec<_> = crate::trimmed::removed().map(|p| p.name).collect();
+            if !removed.is_empty() {
+                lines.push(format!("Removed: {}", removed.join(", ")));
+            }
             if let Some(app) = crate::payload::get() {
                 lines.push(format!("Build: {}", crate::payload::pack_id(&app.payload)));
             }

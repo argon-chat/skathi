@@ -102,7 +102,10 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) 
             2,
         );
         let names = new_array(g);
-        let on = payload::FEATURES.iter().chain(BUILD).filter(|(_, on)| *on);
+        let on = payload::FEATURES
+            .iter()
+            .chain(BUILD)
+            .filter(|(name, on)| *on && !crate::trimmed::feature_removed(name));
         for (i, (name, _)) in on.enumerate() {
             set_i(g, names, i as u32, js_string(g, name));
         }
