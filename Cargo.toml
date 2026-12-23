@@ -27,6 +27,7 @@ members = [
     "crates/sk-gamepad",    # desktop controller discovery, input and rumble
     "crates/sk-audio",      # spatial audio output: Windows ISpatialAudioClient objects behind redjs's Web Audio
     "crates/sk-resample",   # the downscaled image copies' pixel kernel (optimised in dev, below)
+    "crates/sk-crash",      # crash reports: panic hook, fault handlers, unsymbolicated stack walk
     "crates/sk-ffi",        # skathi:ffi: calling C functions by signature, build-time invoke stubs
     "crates/sk-serial",     # skathi:serial: serial ports without JS: open, settings, reads with timeouts, lines
     "crates/sk-hid",        # skathi:hid: USB HID devices without JS: collections, input, output and feature reports
@@ -68,6 +69,7 @@ gpui_renderer_wgpu = { package = "skathi-gpui-wgpu", path = "vendor/gpui/crates/
 sk-app = { path = "crates/sk-app", version = "0.14.2", default-features = false }
 sk-audio = { path = "crates/sk-audio", version = "0.14.2" }
 sk-clipboard = { path = "crates/sk-clipboard", version = "0.14.2" }
+sk-crash = { path = "crates/sk-crash", version = "0.14.2" }
 sk-css = { path = "crates/sk-css", version = "0.14.2" }
 sk-desktop = { path = "crates/sk-desktop", version = "0.14.2", default-features = false }
 sk-devtools-client = { path = "crates/sk-devtools-client", version = "0.14.2" }
@@ -364,16 +366,17 @@ codegen-units = 1
 # MSVC passes /DEBUG to link.exe regardless, so debug info of the vendored static libs
 # (JSC, redjs glue, yoga) landed in a 326 MB PDB; sk-app/build.rs passes /DEBUG:NONE for release.
 debug = false
-# No-op on windows-msvc (symbols live in the PDB); kept for other targets.
+# No-op on windows-msvc (symbols live in the PDB); kept for other targets. A package with an override
+# below loses it, so the host binaries repeat it there.
 strip = "symbols"
 # Not set on purpose: `panic = "abort"` (the JS bridge catches native panics, see
 # sk_runtime::bridge::poisoned).
 
 [profile.release.package]
-sk-app.opt-level = 3
+sk-app = { opt-level = 3, strip = "symbols" }
 sk-devtools-client.opt-level = 3
 sk-capi.opt-level = 3
-sk-iot-host.opt-level = 3
+sk-iot-host = { opt-level = 3, strip = "symbols" }
 sk-runtime.opt-level = 3
 sk-storage.opt-level = 3
 sk-tree.opt-level = 3
@@ -412,6 +415,8 @@ symphonia-codec-aac.opt-level = 3
 inherits = "release"
 strip = "none"
 debug = true
+package.sk-app.strip = "none"
+package.sk-iot-host.strip = "none"
 
 # Cargo's "*" profile excludes workspace members, including gpui.
 [profile.dev.package]

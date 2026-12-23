@@ -5,6 +5,7 @@
 //     on each OS: cargo-build each variant of the edition (default: desktop; every published variant and the dev host),
 //     gzip it into <dir> and describe it in <dir>/hosts-<platform>-<arch>-<edition>.json. The prod hosts link only the
 //     root ICU locale. The full ICU data goes beside them, gzipped, for `sk build` to ship as icu.skpk.
+//     Each host is linked with line tables, which go into <dir> as its symbols (host-symbols.ts) and not into the host.
 //     --native-aot takes the directory containing sk-aot and its builtin table. It ships the
 //     matching compiler and the empty image container for `sk build --aot` with the hosts.
 //     With --no-jit too (the directory of scripts/aot/no-jit.ts --out), the aot-nojit workload is built.
@@ -19,7 +20,16 @@
 //     fails unless <tag> is v<version> of every npm package the release publishes
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -42,6 +52,7 @@ import {
   imageTemplateAssetName,
   MANIFEST_NAME,
   sha256,
+  symbolsAssetName,
   type AotCompilerEntry,
   groupManifest,
   type HostManifestEntry,
@@ -51,6 +62,7 @@ import {
   cargoBuildHost,
   checkHost,
   DEV_HOST,
+  editionPackage,
   hostEdition,
   hostInfo,
   icuDataPath,
@@ -58,7 +70,9 @@ import {
   workloadDir,
 } from "../packages/cli/cli/host";
 import { currentPlatform } from "../packages/cli/cli/platform";
+import { unpackSymbols } from "../packages/cli/cli/breakpad";
 import { capiHeaders, engineArchive, packageEngine } from "./build-capi";
+import { requireDumpSyms, symbolBuild, takeSymbols } from "./host-symbols";
 
 const ROOT = resolve(import.meta.dir, "..");
 const PUBLISHED = ["packages/runtime", "packages/cli", "packages/test", "packages/sentry", "packages/create-skathi"];
@@ -111,7 +125,7 @@ if (values.merge) {
   const hosts = parts.flatMap((n) => JSON.parse(readFileSync(join(dir, n), "utf8")) as HostManifestEntry[]);
   const aotParts = readdirSync(dir).filter((n) => /^aot-.+\.json$/.test(n));
   const aot = aotParts.flatMap((n) => JSON.parse(readFileSync(join(dir, n), "utf8")) as AotCompilerEntry[]);
-  const beside = hosts.flatMap((h) => [h.icu, h.imageTemplate].filter((a) => a !== undefined));
+  const beside = hosts.flatMap((h) => [h.icu, h.imageTemplate, h.symbols].filter((a) => a !== undefined));
   for (const { file } of [...hosts, ...beside, ...aot]) {
     if (!existsSync(join(dir, file))) throw new Error(`${file} is listed but missing from ${dir}`);
   }
@@ -131,7 +145,7 @@ if (values.merge) {
   // Two jobs may write an asset of one name; the download keeps one of them.
   const besideDigests = new Map<string, string>();
   for (const { file, sha256: digest } of beside) {
-    const actual = besideDigests.get(file) ?? sha256(Bun.gunzipSync(new Uint8Array(readFileSync(join(dir, file)))));
+    const actual = besideDigests.get(file) ?? sha256(unpackSymbols(new Uint8Array(readFileSync(join(dir, file)))));
     besideDigests.set(file, actual);
     if (actual !== digest) throw new Error(`${file} differs between the hosts that list it`);
   }
@@ -268,11 +282,15 @@ function besideAsset(file: string, bytes: Uint8Array): { file: string; sha256: s
   return { file, sha256: digest, size: bytes.length };
 }
 
+const dumpSyms = requireDumpSyms();
+const symbols = symbolBuild(platform, editionPackage(edition));
 const entries: HostManifestEntry[] = [];
 for (const variant of variants) {
   const map = maps && join(maps, `${variant}.map`);
   const { exe, ms } = cargoBuildHost(variant, console.log, {
+    config: symbols.config,
     env: {
+      ...symbols.env,
       ...(aotCompiler ? { REDJS_AOT_BUILTIN_TABLE_DIR: aotCompiler.table } : {}),
       ...(noJitVariant(variant) && noJit ? { REDJS_NO_JIT_DIR: noJit } : {}),
       ...(map ? { SK_HOST_LINK_MAP: map } : {}),
@@ -280,6 +298,8 @@ for (const variant of variants) {
     features: aotCompiler ? ["native-aot"] : [],
     edition,
   });
+  const linkedSize = statSync(exe).size;
+  const taken = takeSymbols(dumpSyms, exe, platform, ROOT, variant === DEV_HOST);
   const info = hostInfo(exe);
   const counterpart = variant === NO_JIT_DEVTOOLS_VARIANT ? "standard" : "no-devtools";
   if (map && platform === "macos") checkMacLink(variant, map);
@@ -304,7 +324,19 @@ for (const variant of variants) {
   const bytes = new Uint8Array(readFileSync(exe));
   const file = hostAssetName(platform, arch, variant, hostEdition(info));
   writeFileSync(join(out, file), Bun.gzipSync(bytes, { level: 9 }));
-  const entry: HostManifestEntry = { platform, arch, variant, file, sha256: sha256(bytes), size: bytes.length, info };
+  const symbolsFile = symbolsAssetName(platform, arch, variant, hostEdition(info));
+  const packed = Bun.zstdCompressSync(taken.file, { level: 19 });
+  writeFileSync(join(out, symbolsFile), packed);
+  const entry: HostManifestEntry = {
+    platform,
+    arch,
+    variant,
+    file,
+    sha256: sha256(bytes),
+    size: bytes.length,
+    info,
+    symbols: { file: symbolsFile, sha256: sha256(taken.file), size: taken.file.length, debugId: taken.debugId },
+  };
   const icu = icuDataPath({ exe, info });
   if (icu) {
     if (!existsSync(icu)) throw new Error(`${exe} links only the root ICU locale, but cargo left no ${icu} beside it`);
@@ -315,7 +347,11 @@ for (const variant of variants) {
     entry.imageTemplate = besideAsset(imageTemplateAssetName(platform, arch), template);
   }
   entries.push(entry);
-  console.log(`[release] ${file}: ${(bytes.length / 1048576).toFixed(1)} MB, cargo ${(ms / 1000).toFixed(0)} s`);
+  const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`;
+  console.log(
+    `[release] ${file}: ${mb(bytes.length)} (${mb(linkedSize)} as linked), symbols ${mb(packed.length)} packed, ` +
+      `cargo ${(ms / 1000).toFixed(0)} s`,
+  );
 }
 writeFileSync(join(out, `hosts-${platform}-${arch}-${edition}.json`), JSON.stringify(entries, null, 2) + "\n");
 if (edition === DESKTOP && !values.variant) packageEngine(out);

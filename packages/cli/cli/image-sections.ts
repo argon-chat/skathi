@@ -390,6 +390,10 @@ export function withUnwindTable(bytes: Uint8Array, images: ImageSectionNames[]):
   return withChecksum(out);
 }
 
+/** Where the loader puts the image of `names`, from the start of the container or exe; null when it holds none. */
+export const imageSectionsAddress = (bytes: Uint8Array, names: ImageSectionNames): number | null =>
+  new Pe(bytes).sections().find((s) => s.name === names.header)?.virtualAddress ?? null;
+
 /** The image a container or an exe holds in the sections `names`, or null. */
 export function readImageSections(bytes: Uint8Array, names: ImageSectionNames): Uint8Array | null {
   const pe = new Pe(bytes);

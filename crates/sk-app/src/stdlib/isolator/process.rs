@@ -839,7 +839,7 @@ impl Process {
             mut input,
             output,
         } = os::spawn(grants.memory)?;
-        let config = serde_json::to_vec(&(self.id, &grants))?;
+        let config = serde_json::to_vec(&(self.id, &grants, crate::crash_report::details()))?;
         let limit = grants.memory;
         let task_time = grants.task_time;
         if limit.is_some() {
@@ -1495,8 +1495,10 @@ pub(crate) fn helper() -> io::Result<()> {
     HELPER.store(true, Ordering::Release);
     let budget = Arc::new(Budget::default());
     let first = read(&mut io::stdin().lock(), &budget)?;
-    let (id, mut grants): (u64, Grants) = serde_json::from_slice(&first.bytes)?;
+    let (id, mut grants, crash): (u64, Grants, Option<crate::crash_report::Details>) =
+        serde_json::from_slice(&first.bytes)?;
     drop(first);
+    crate::crash_report::start_in_helper(crash);
     #[cfg(feature = "fs-policy")]
     if let Some(app) = grants.fs.authority.take()
         && !app.adopt()

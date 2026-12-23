@@ -529,6 +529,29 @@ export function cli(run: Run): Command {
       run.code = (await import("../check/command")).explainCommand(code, o.list === true, colorFlags);
     });
 
+  program
+    .command("symbolicate")
+    .summary("Read a crash report: functions, files and lines")
+    .description(
+      "Prints a crash report with functions, files and lines in place of the native stack's offsets. The symbols of a " +
+        "released workload are downloaded once.",
+    )
+    .argument("<report>", "The crash-<n>.txt the app wrote, or - for stdin")
+    .option(
+      "--symbols <path...>",
+      "The app's <release>/.sk/symbols folder, for its JavaScript; a .sym file or a folder of them, for a host of your own",
+    )
+    .action(async (report, o) => {
+      const { symbolicate } = await import("./symbolicate");
+      if (report !== "-" && !statSync(report, { throwIfNoEntry: false })?.isFile()) {
+        throw new ConfigError(`${report}: there is no such file`);
+      }
+      const text = report === "-" ? await Bun.stdin.text() : await Bun.file(report).text();
+      process.stdout.write(
+        await symbolicate(text, { ...(o.symbols && { symbols: o.symbols }), log: (line) => console.error(line) }),
+      );
+    });
+
   const workload = program
     .command("workload")
     .summary("Install, list and prune the engine workloads")

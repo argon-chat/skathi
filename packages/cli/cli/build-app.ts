@@ -32,6 +32,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { imageSymbols } from "../aot/native";
 import { parseCheckConfig } from "../check/config";
 import { cssDiagnostics, readStyleSources } from "../check/css";
 import { diagnosticLine } from "../check/finding";
@@ -87,8 +88,15 @@ import {
 import { resolveOrFetchHost } from "./host-fetch";
 import { runtimeStamp } from "./protocol";
 import { iconImagesFrom } from "./icon";
-import { APP_SECTIONS, appendImageSections, containerName, SCRIPT_CONTAINER, withUnwindTable } from "./image-sections";
-import { appendMachOImage } from "./image-macho";
+import {
+  APP_SECTIONS,
+  appendImageSections,
+  containerName,
+  imageSectionsAddress,
+  SCRIPT_CONTAINER,
+  withUnwindTable,
+} from "./image-sections";
+import { appendMachOImage, machOImageAddress } from "./image-macho";
 import {
   AD_HOC,
   entitlements,
@@ -107,7 +115,7 @@ import { readPayload } from "./payload";
 import { fileAssociationsOf } from "./package/config";
 import type { WindowsSigner } from "./package/types";
 import { stamp, type StampOptions, type StampResult } from "./stamp";
-import { SYMBOL_FILES, writeSymbols } from "./symbols";
+import { SYMBOL_FILES, writeSymbols, type ImageSymbols } from "./symbols";
 import { lineProgress, logTo, paint, progressFor, seconds, type Progress } from "./term";
 import { buildVersionInfo, numericVersion } from "./versioninfo";
 import { SKBANK_FORMAT, writeSkBank } from "./skbank";
@@ -1064,13 +1072,27 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     const build = createHash("sha256")
       .update(readPayload(packaged?.payload ?? workPayload).index)
       .digest("hex");
-    symbols = writeSymbols(symbolsDir, script, {
+    let image: ImageSymbols | null = null;
+    const holder = singleFile
+      ? packaged && { module: basename(packaged.exe), bytes: new Uint8Array(readFileSync(packaged.exe)) }
+      : { module: appContainer, bytes: containers.get(appContainer) };
+    if (native && holder?.bytes) {
+      const written = await imageSymbols(native.compiler.path, join(work, "aot"));
+      const address =
+        platform === "macos" ? machOImageAddress(holder.bytes) : imageSectionsAddress(holder.bytes, APP_SECTIONS);
+      if ("problem" in written)
+        warnings.push(`sk symbolicate will not name the functions of the native image: ${written.problem}`);
+      else if (address !== null)
+        image = { symbols: written.path, module: holder.module, address, lineOffset: native.lineOffset };
+    }
+    const about = {
       app: { name: config.name, version: config.version, build },
       host: { skathi: host?.info.skathi ?? CLI_VERSION, variant },
       platform,
       arch: process.arch,
-      engine: native ? "aot" : "jit",
-    });
+      engine: native ? ("aot" as const) : ("jit" as const),
+    };
+    symbols = writeSymbols(symbolsDir, script, about, image);
   }
   const msStamp = performance.now() - ts;
   progress.detail(mib(workPayload.length));

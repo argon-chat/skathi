@@ -49,6 +49,11 @@ pub(crate) use diagnostics::{
     Gpu,
 };
 
+/// The app's folder that holds its data folder, where the host keeps files of its own.
+pub(crate) fn own_folder() -> Option<std::path::PathBuf> {
+    Some(fs::dirs::layout()?.data.parent()?.to_path_buf())
+}
+
 /// Every `skathi:*` module of Skathi's own library, as `STD_MODULES` in packages/cli/runtime-path.ts.
 /// Each is importable in every host; one whose part was left out throws NotSupportedError when used.
 pub(crate) const MODULES: &[&str] = &[

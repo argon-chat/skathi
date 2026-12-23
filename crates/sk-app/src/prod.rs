@@ -85,6 +85,7 @@ pub fn boot(rt: &JsRuntime) {
     if crate::native_aot::selected() {
         let ran = crate::perf::boot_eval("app native image (+mount)", || {
             crate::stdlib::set_app_native(true);
+            sk_crash::script_starts_after(crate::native_aot::source_line_offset().unwrap_or(0));
             crate::native_aot::boot(rt)
         });
         if !matches!(ran, Ok(true)) {
