@@ -45,6 +45,12 @@ While the app is paused, a bar in every panel says where. What the panels show i
 
 Click a heading to close its section. Watches and closed sections are saved for each app, as breakpoints are.
 
+### Workers and isolates
+
+A worker, or an isolate with a VM of its own, pauses while the window goes on. Sources then shows its code, calls and variables, and the bar names it. A breakpoint works in every worker and isolate that loads the file.
+
+When the app has workers or isolates, a menu at the left of the toolbar says which one you see. The buttons, the keys and the watches are for that one. If two are paused, choose the other in the menu, or resume the first. One that cannot be debugged says why when you choose it.
+
 | Key       | Action                                                  |
 | --------- | ------------------------------------------------------- |
 | F8        | Resume, or pause at the next statement                  |
@@ -61,7 +67,7 @@ An app with saved breakpoints has the debugger on as soon as the inspector conne
 
 ## Where it does not work
 
-Debugging works on Windows and macOS. On Linux, and in an app [embedded in your own executable](/embedding/dev-loop/), Sources shows the files and nothing stops. Workers and isolates cannot be stopped yet.
+Debugging works on Windows and macOS. On Linux, and in an app [embedded in your own executable](/embedding/dev-loop/), Sources shows the files and nothing stops. An isolate with `IsolateLevel.Max` runs in a process of its own and cannot be stopped, nor can an audio worklet.
 
 ## See also
 

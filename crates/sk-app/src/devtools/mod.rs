@@ -70,9 +70,18 @@ use sk_devtools_proto::{self as proto, reply as wire, request, Command, Reply, R
 /// Backstop so a wedged pump cannot leak listener threads blocked forever on a channel.
 const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-struct Job {
+/// Who sent a command, and when.
+#[derive(Clone)]
+struct Caller {
     generation: u64,
     connection: std::sync::Weak<()>,
+    /// Counts the commands of all connections in the order they came in.
+    #[cfg_attr(not(sk_debugger), allow(dead_code))]
+    order: u64,
+}
+
+struct Job {
+    caller: Caller,
     req: Result<Request, String>,
     reply: Destination,
 }
@@ -581,16 +590,20 @@ fn enqueue(
     connection: std::sync::Weak<()>,
     reply: Destination,
 ) {
+    static ORDER: AtomicU64 = AtomicU64::new(1);
     let mut queue = QUEUE.lock().unwrap();
     if !live(generation) {
         reply.send(err(REVOKED));
         return;
     }
-    let job = Job {
+    let caller = Caller {
         generation,
         connection,
-        req,
-        reply,
+        order: ORDER.fetch_add(1, Ordering::SeqCst),
+    };
+    let job = Job { caller, req, reply };
+    let Some(job) = debugger::route(job) else {
+        return;
     };
     let first = queue.is_empty();
     let read = job.read();
@@ -867,12 +880,8 @@ pub fn pump(window: &mut Window, cx: &mut App) {
 }
 
 fn execute(host: &mut Host<'_>, job: Job) {
-    let Job {
-        generation,
-        connection,
-        req,
-        reply,
-    } = job;
+    let Job { caller, req, reply } = job;
+    let generation = caller.generation;
     if !live(generation) {
         reply.send(err(REVOKED));
         return;
@@ -883,7 +892,7 @@ fn execute(host: &mut Host<'_>, job: Job) {
             // Reading for the devtools runs script of theirs, and getters of the app.
             let reads = req.command.schedule() != request::Schedule::Pump;
             debugger::running(&reply, command, || {
-                let run = || run(host, req, &reply, generation, connection);
+                let run = || run(host, req, &reply, caller);
                 if reads {
                     debugger::hushed(run)
                 } else {
@@ -994,20 +1003,15 @@ fn without_window(command: Command) -> Result<String, Command> {
 fn take_job() -> Option<Job> {
     loop {
         let job = QUEUE.lock().unwrap().pop_front()?;
-        if live(job.generation) {
+        if live(job.caller.generation) {
             return Some(job);
         }
         job.reply.send(err(REVOKED));
     }
 }
 
-fn run(
-    host: &mut Host<'_>,
-    req: Request,
-    reply: &Destination,
-    generation: u64,
-    connection: std::sync::Weak<()>,
-) -> Outcome {
+fn run(host: &mut Host<'_>, req: Request, reply: &Destination, caller: Caller) -> Outcome {
+    let (generation, connection) = (caller.generation, caller.connection.clone());
     let window_arg = req.window.map(|w| w as u64);
     host.target = window_arg;
     let command = match without_window(req.command) {
@@ -1197,9 +1201,11 @@ fn run(
             None => err("eval needs `js`"),
             Some(js) => cmd_eval(host, &js, a.node),
         },
-        Command::Debug(a) => {
-            debugger::command(a, &connection).map_or_else(err, |(data, _)| ok(data))
-        }
+        Command::Debug(a) => match debugger::command(a, &caller, reply) {
+            Ok((Some(data), _)) => ok(data),
+            Ok((None, _)) => return Outcome::Background,
+            Err(message) => err(message),
+        },
         Command::NetCache(a) => cmd_net_cache(a.op.as_deref()),
         Command::Heap(a) => match a.op.as_deref() {
             Some("take") => {

@@ -806,6 +806,10 @@ export interface ScriptOptions {
   define?: Record<string, string> | undefined;
   /** The file the app's build maps a bare module name to, for every importer; a script's bundle resolves it the same way. */
   alias?: ((spec: string) => string | undefined) | undefined;
+  /** Keeps the source map of a worker's bundle and returns the script with the name of it. */
+  mapped?: (key: string, script: string, bundle: { code: string; map: RawSourceMap }) => string;
+  /** Of the files of a bundle, for its map. */
+  sourceLoaded?: ShapesOptions["sourceLoaded"];
   /** By asset key: the scripts a build imported and `bundleScripts` has yet to build. */
   pending: Map<string, { file: string; kind: ScriptKind }>;
 }
@@ -847,7 +851,7 @@ async function bundleScript(
     ...o,
     intrinsics: kind === "worklet" ? undefined : o.intrinsics,
     dev: false,
-    sourceLoaded: undefined,
+    sourceLoaded: o.scripts.sourceLoaded,
     svgDefault: "url",
     compileSfc: () => {
       throw new Error(`${withArticle(label)} cannot import a component`);
@@ -872,7 +876,7 @@ async function bundleScript(
     entrypoints: [module ? SCRIPT_ENTRY : file],
     format: module ? "esm" : "iife",
     target: "browser",
-    sourcemap: o.scripts.checkBundle ? "external" : "none",
+    sourcemap: o.scripts.checkBundle || o.scripts.mapped ? "external" : "none",
     minify: o.scripts.minify ? { whitespace: true, identifiers: true, syntax: true } : false,
     define: kind === "worklet" ? (o.scripts.define ?? {}) : workerDefines(o.scripts.define),
     plugins: [
@@ -963,7 +967,8 @@ export async function bundleScripts(
       const { code, ...script } = await bundleScript(o, file, kind, loaded);
       const path = join(o.scripts.outDir, kind === "worklet" ? "worklets" : "workers", ...key.split("/").slice(2));
       mkdirSync(dirname(path), { recursive: true });
-      writeAtomic(path, code);
+      const mapped = kind !== "worklet" && script.mapped && o.scripts.mapped?.(key, code, script.mapped);
+      writeAtomic(path, mapped || code);
       o.assets.set(key, path);
       built.push({ kind, key, file, path, ...script });
     }

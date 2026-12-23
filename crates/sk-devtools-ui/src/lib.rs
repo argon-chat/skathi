@@ -470,7 +470,7 @@ impl Inspector {
             writes: 0,
             editor: cx.new(|cx| EditorState::new(shared.clone(), w, cx)),
             shared,
-            sources: Default::default(),
+            sources: sources::SourcesView::new(),
             code: cx.new(|cx| EditorState::new(code_text.clone(), w, cx)),
             code_text,
             history: vec![],

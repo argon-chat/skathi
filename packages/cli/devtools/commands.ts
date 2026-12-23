@@ -236,7 +236,7 @@ export const COMMANDS: CommandSpec[] = [
   { cmd: "debug", ...cli["debug"],
     args: {
       op: { type: "string", description: "\"status\" (default), \"enable\", \"detach\", \"break\", \"unbreak\", \"exceptions\", \"pause\", \"wait\", \"resume\", \"step\", \"stack\", \"select\", \"scopes\", \"properties\", \"eval\", \"set\", \"stop\", \"scripts\" or \"source\"" },
-      context: { type: "string", description: "the JavaScript context, as sk_sources names it; only \"main\" can be debugged" },
+      context: { type: "string", description: "what runs the JavaScript: \"main\", the window (default), \"worker:<id>\" or \"isolate:<id>\", as the `contexts` of the state list them. For everything about a pause; breakpoints and op=exceptions hold in all of them, and op=wait without it takes the first that pauses" },
       session: { type: "string", description: "whose breakpoints these are: a name keeps them for five minutes after its last command; without one they last as long as the connection" },
       url: { type: "string", description: "for op=break, source and step to a place: the script's URL, or the path of a module of a dev build, such as src/App.vue; it may still have to load" },
       script: { type: "number", description: "instead of `url`: a script's number, from op=scripts or a place" },

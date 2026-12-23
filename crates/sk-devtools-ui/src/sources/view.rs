@@ -91,8 +91,8 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 fn short(place: &proto::Place) -> String {
-    let url = place.module.as_deref().unwrap_or(&place.url);
-    format!("{}:{}", file_name(url), place.line)
+    let named = place.file.as_ref().or(place.module.as_ref());
+    format!("{}:{}", file_name(named.unwrap_or(&place.url)), place.line)
 }
 
 impl Inspector {
@@ -231,11 +231,14 @@ impl Inspector {
 
     /// What a panel does and does not do while the app stands still.
     fn while_paused(&self) -> Option<String> {
+        if !self.window_paused() {
+            return None;
+        }
         Some(match self.panel {
             0 => "Elements shows the app as it was when it paused. Styles of other elements and edits wait until it resumes.".into(),
             1 => format!(
                 "What you enter runs in {}, with its variables.",
-                self.paused_in().unwrap_or_default()
+                self.paused_in()?
             ),
             2 => "New requests are listed. Those of the app get their answer when it resumes.".into(),
             3 => "The app draws nothing while paused. A recording cannot start or stop until it resumes.".into(),
@@ -258,6 +261,10 @@ impl Inspector {
         let place = match &paused.place {
             Some(place) => format!("{} · {}", named(&paused.function), short(place)),
             None => named(&paused.function),
+        };
+        let place = match &*self.sources.context {
+            MAIN => place,
+            context => format!("{} · {place}", self.context_name(context)),
         };
         let step = |glyph, label: &'static str, key, kind| {
             let action = Action::Debug(SourceOp::Step(kind));
@@ -384,9 +391,25 @@ impl Inspector {
         let paused = v.paused.is_some();
         let modes = Exceptions::ALL
             .map(|(mode, _, label)| (label.to_owned(), Action::Debug(SourceOp::Exceptions(mode))));
+        let contexts = v.contexts.iter().map(|c| {
+            let mut label = self.context_name(&c.context);
+            if c.unavailable.is_some() {
+                label += " (cannot be debugged)";
+            } else if self.paused_at(&c.context).is_some() {
+                label += " (paused)";
+            }
+            (label, Action::Debug(SourceOp::Context(c.context.clone())))
+        });
+        let contexts: Vec<_> = contexts.collect();
         self.toolbar()
             .when(self.debugs(), |r| {
-                r.child(if paused {
+                r.when(contexts.len() > 1, |r| {
+                    let shown = self.context_name(&v.context);
+                    let picker = self.dropdown(&shown, Action::Options(contexts), cx);
+                    r.child(self.tip(picker, "What the debugger shows: the window, a worker or an isolate"))
+                        .child(self.divider())
+                })
+                .child(if paused {
                     tool(Icon::Play, "Resume", "F8", SourceOp::Go, true)
                 } else {
                     tool(Icon::Pause, "Pause", "F8", SourceOp::Go, !v.requested)
@@ -1068,7 +1091,7 @@ impl Inspector {
             let place = call.place.as_ref();
             out = out.child(match place {
                 Some(at) => {
-                    let open = SourceOp::Open(File::of(at), Some(at.line));
+                    let open = SourceOp::Open(self.file_of(at), Some(at.line));
                     line(id, name, place, Action::Debug(open), false).into_any_element()
                 }
                 None => row().h(px(22.)).px_3().child(name).into_any_element(),

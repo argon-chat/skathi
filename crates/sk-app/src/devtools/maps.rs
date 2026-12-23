@@ -53,10 +53,20 @@ pub(super) fn modules() -> Vec<String> {
     #[derive(serde::Deserialize)]
     struct Manifest {
         modules: Vec<String>,
+        #[serde(default, rename = "workerModules")]
+        of_workers: Vec<String>,
     }
     let text = std::fs::read_to_string(crate::slot::path("manifest.json"));
     let manifest = text.ok().and_then(|text| serde_json::from_str(&text).ok());
-    manifest.map_or_else(Vec::new, |manifest: Manifest| manifest.modules)
+    let Some(Manifest {
+        mut modules,
+        of_workers,
+    }) = manifest
+    else {
+        return Vec::new();
+    };
+    modules.extend(of_workers);
+    modules
 }
 
 /// The parts of `sk://dev/<generation>/<module id>`, the URL the dev loader gives a module.

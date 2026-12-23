@@ -1,14 +1,22 @@
-//! `debug`: the debugger of the window's JavaScript, and what the devtools do while it is paused.
+//! `debug`: the debugger of the app's JavaScript, and what the devtools do while it is paused.
 //!
 //! It attaches when a session first needs it and detaches after the last one that does, since an
-//! attached debugger makes every `await` slower. A pause runs gpui's native loop inside the call
-//! into script, so nothing here may touch gpui's state until that returns.
+//! attached debugger makes every `await` slower. Sessions and breakpoints are the app's; the engine
+//! has a debugger for every context, which only its own thread may touch. That thread is the one
+//! that pauses. The window's runs gpui's native loop inside the call into script, so nothing here
+//! may touch gpui's state until that returns.
+
+mod agents;
+
+pub(super) use agents::route;
+pub(crate) use agents::{ended, isolate_ended, isolate_started, realm_opened, started};
 
 use super::connection::{self, Destination};
 use super::lines::{self, Code};
 use super::maps::{self, internal, module_of, Map};
-use super::{err, eval, wire, Command, Job, Reply};
+use super::{err, eval, wire, Caller, Command, Job, Reply};
 use crate::js::{Context, Error as JsError, Value as JsValue};
+use agents::{here, in_context, Agent, MAIN_AGENT};
 use gpui_platform::pause::{self, PauseEnd, PauseWaker};
 use redjs::debugger::{self as engine, Debugger, Exceptions, Reason, Resume, ScopeKind, Scripts};
 use sk_devtools_proto::debug as proto;
@@ -18,7 +26,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 const MAIN: &str = "main";
@@ -26,10 +34,14 @@ const MAIN: &str = "main";
 const NAMED_LEASE: Duration = Duration::from_secs(5 * 60);
 /// `wait` asks again after this: clients give up on a reply after ten seconds.
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
+/// How long `break` waits for the other contexts to look for the place.
+const LONGEST_SEARCH: Duration = Duration::from_millis(300);
 /// Pauses come back this long after a close request whose answer nobody reported.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
-/// How often a busy app is told that its last session is over.
+/// How long a context has to see that the last session is over before it is interrupted, at first
+/// and at most: one that waits in native code does not hear of it.
 const ABANDONED_TICK: Duration = Duration::from_millis(20);
+const LONGEST_TICK: Duration = Duration::from_secs(1);
 /// How long `stop` tries: an evaluation may be in native code.
 const LONGEST_STOP: Duration = Duration::from_secs(1);
 const LONGEST_CODE: usize = 160;
@@ -49,6 +61,10 @@ impl Owner {
             Some(name) => Self::Named(name.to_owned()),
             None => Self::Connection(connection.clone()),
         }
+    }
+    /// Whether it was a connection that is closed.
+    fn gone(&self) -> bool {
+        matches!(self, Self::Connection(c) if c.strong_count() == 0)
     }
     fn name(&self) -> String {
         match self {
@@ -79,61 +95,117 @@ struct Session {
 
 impl Session {
     fn ended(&self, now: Instant) -> bool {
-        let gone = matches!(&self.owner, Owner::Connection(c) if c.strong_count() == 0);
-        gone || self.lease.is_some_and(|(_, until)| until <= now)
+        self.owner.gone() || self.lease.is_some_and(|(_, until)| until <= now)
     }
 }
 
 struct Entry {
     owner: Owner,
-    /// What the engine knows it by: one for each place, in each version of the file that is loaded.
-    ids: Vec<engine::BreakpointId>,
     target: Target,
     /// The file as it was when `target.line` was a line of it.
-    text: Option<std::sync::Arc<str>>,
+    text: Option<Arc<str>>,
+    /// What each context found, by its name.
+    found: Vec<(String, Found)>,
+    wire: proto::Breakpoint,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Found {
+    places: Vec<proto::Place>,
+    note: Option<String>,
+}
+
+impl Entry {
+    /// Takes in what a context found, or that it is gone. Whether that changed anything.
+    fn found(&mut self, context: &str, found: Option<Found>) -> bool {
+        let at = self.found.iter().position(|(name, _)| name == context);
+        match (at, found) {
+            (Some(at), Some(found)) => self.found[at].1 = found,
+            (Some(at), None) => drop(self.found.remove(at)),
+            (None, Some(found)) if context == MAIN => self.found.insert(0, (MAIN.into(), found)),
+            (None, Some(found)) => self.found.push((context.into(), found)),
+            (None, None) => {}
+        }
+        let all = || self.found.iter().map(|(_, found)| found);
+        let places: Vec<_> = all().flat_map(|found| found.places.clone()).collect();
+        let note = all().find_map(|found| found.note.clone());
+        let note = note.filter(|_| places.is_empty());
+        let same = self.wire.places == places && self.wire.note == note;
+        (self.wire.places, self.wire.note) = (places, note);
+        !same
+    }
+}
+
+/// What the engine of a context knows a breakpoint by.
+#[derive(Clone, Default)]
+struct Bound {
+    /// One for each place, in each version of the file that is loaded.
+    ids: Vec<engine::BreakpointId>,
     /// The version it was looked for in last.
     newest: Option<engine::ScriptId>,
-    wire: proto::Breakpoint,
+    note: Option<String>,
+}
+
+enum Awaited {
+    /// A pause, of that context or of any.
+    Pause(Option<String>),
+    /// That these contexts looked for the place of a breakpoint.
+    Breakpoint { number: u32, contexts: Vec<String> },
 }
 
 struct Waiter {
     reply: Destination,
     until: Instant,
+    awaited: Awaited,
 }
 
-/// What every thread may read. The UI thread alone ends sessions and changes breakpoints and the
-/// pause. Its lock may be held while taking [`REMOTE`]'s, never the other way round.
-struct Shared {
-    sessions: Vec<Session>,
-    breakpoints: Vec<Entry>,
+/// A context that can be paused.
+struct Known {
+    agent: Arc<Agent>,
+    label: String,
     attached: bool,
     requested: bool,
     paused: Option<proto::Paused>,
     finished: Option<proto::Finished>,
+}
+
+impl Known {
+    fn new(agent: Arc<Agent>, label: String) -> Self {
+        Self {
+            agent,
+            label,
+            attached: false,
+            requested: false,
+            paused: None,
+            finished: None,
+        }
+    }
+}
+
+/// What every thread may read and change. What a context's engine does about it is up to the thread
+/// of that context, in [`settle`]. Its lock may be held while taking that of an agent's `remote`,
+/// never the other way round.
+struct Shared {
+    sessions: Vec<Session>,
+    /// Who ended a session by which command. What they sent before may still be in another queue.
+    detached: Vec<(Owner, u64)>,
+    breakpoints: Vec<Entry>,
+    last_breakpoint: u32,
+    /// The window's is the first.
+    contexts: Vec<Known>,
+    /// The ones that cannot be paused, or only with another.
+    others: Vec<proto::Context>,
     waiters: Vec<Waiter>,
 }
 
-static SHARED: Mutex<Shared> = Mutex::new(Shared {
-    sessions: Vec::new(),
-    breakpoints: Vec::new(),
-    attached: false,
-    requested: false,
-    paused: None,
-    finished: None,
-    waiters: Vec::new(),
-});
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared::new()));
 /// A lease or a wait has a new deadline.
 static CHANGED: Condvar = Condvar::new();
 static WAKER: OnceLock<Mutex<PauseWaker>> = OnceLock::new();
-static REMOTE: Mutex<Option<engine::Remote>> = Mutex::new(None);
-/// The pause under way, or 0.
-static PAUSED: AtomicU64 = AtomicU64::new(0);
-/// The evaluation a paused app runs, or 0.
-static EVALUATION: AtomicU64 = AtomicU64::new(0);
 /// The tray asked the paused app to quit.
 static QUIT: AtomicBool = AtomicBool::new(false);
-/// The engine may do more than the sessions want: [`sweep`] looks.
-static STALE: AtomicBool = AtomicBool::new(false);
+/// The app closes: nothing pauses any more.
+static QUITTING: AtomicBool = AtomicBool::new(false);
 
 /// Why nothing may pause though the debugger is attached.
 #[derive(Clone, Copy, PartialEq)]
@@ -149,6 +221,10 @@ enum Quiet {
 thread_local! {
     static DEBUGGER: RefCell<Option<Debugger>> = const { RefCell::new(None) };
     static PAUSE: RefCell<Option<engine::Pause>> = const { RefCell::new(None) };
+    /// The engine waits for the answer to a pause, and must not be let go of.
+    static PAUSING: Cell<bool> = const { Cell::new(false) };
+    /// The breakpoints this thread looked for, by their numbers.
+    static BOUND: RefCell<BTreeMap<u32, Bound>> = const { RefCell::new(BTreeMap::new()) };
     static STEP: Cell<Option<Resume>> = const { Cell::new(None) };
     static SELECTED: Cell<u32> = const { Cell::new(0) };
     /// Where a `step` with `to` runs to, and whose it is.
@@ -156,7 +232,6 @@ thread_local! {
     static WALK: RefCell<Option<Walk>> = const { RefCell::new(None) };
     static MAPS: RefCell<HashMap<String, KnownMap>> = RefCell::default();
     static CODES: RefCell<HashMap<engine::ScriptId, Rc<Code>>> = RefCell::default();
-    static LAST_ID: Cell<u32> = const { Cell::new(0) };
     static QUIET: Cell<Quiet> = const { Cell::new(Quiet::No) };
     static HUSHED: Cell<u32> = const { Cell::new(0) };
     /// The command the app is working on.
@@ -179,16 +254,25 @@ pub(super) fn available() -> bool {
     !crate::embed::active()
 }
 
+/// The pause of the window's context.
 pub(super) fn paused() -> Option<u64> {
-    Some(PAUSED.load(Ordering::SeqCst)).filter(|pause| *pause != 0)
+    MAIN_AGENT.pause()
 }
 
-/// Makes the UI thread look at the sessions again, paused or not.
-fn nudge() {
-    if paused().is_some() {
-        wake();
+/// Has the other contexts do what the sessions want by now.
+fn settle_others() {
+    let here = here();
+    let shared = shared();
+    for Known { agent, .. } in &shared.contexts {
+        if agent.name != here.name {
+            agent.outdate();
+        }
     }
-    super::signal_reads();
+    let over = shared.sessions.is_empty();
+    drop(shared);
+    if over {
+        watch_deadlines();
+    }
 }
 
 pub(super) fn wake() {
@@ -198,11 +282,10 @@ pub(super) fn wake() {
 }
 
 pub(super) fn connection_ended() {
-    let ended =
-        |session: &Session| matches!(&session.owner, Owner::Connection(c) if c.strong_count() == 0);
-    let any = shared().sessions.iter().any(ended);
-    if any {
-        nudge();
+    let shared = shared();
+    if shared.sessions.iter().any(|session| session.owner.gone()) {
+        shared.nudge();
+        drop(shared);
         watch_deadlines();
     }
 }
@@ -210,6 +293,85 @@ pub(super) fn connection_ended() {
 // -- sessions ---------------------------------------------------------------------------------------
 
 impl Shared {
+    fn new() -> Self {
+        Self {
+            sessions: Vec::new(),
+            detached: Vec::new(),
+            breakpoints: Vec::new(),
+            last_breakpoint: 0,
+            contexts: vec![Known::new(MAIN_AGENT.clone(), String::new())],
+            others: Vec::new(),
+            waiters: Vec::new(),
+        }
+    }
+
+    fn agents(&self) -> Vec<Arc<Agent>> {
+        self.contexts.iter().map(|at| at.agent.clone()).collect()
+    }
+
+    /// Makes every thread look at the sessions again, paused or not.
+    fn nudge(&self) {
+        for known in &self.contexts {
+            known.agent.kick();
+        }
+    }
+
+    fn find(&self, context: &str) -> Option<&Known> {
+        self.contexts.iter().find(|at| at.agent.name == context)
+    }
+
+    fn known(&mut self, agent: &Agent) -> Option<&mut Known> {
+        let mut all = self.contexts.iter_mut();
+        all.find(|at| at.agent.name == agent.name)
+    }
+
+    fn entry(&mut self, number: u32) -> Option<&mut Entry> {
+        let mut all = self.breakpoints.iter_mut();
+        all.find(|entry| entry.wire.breakpoint == number)
+    }
+
+    /// Every context by name, and why one cannot be debugged.
+    fn names(&self) -> Vec<proto::Context> {
+        let known = self.contexts.iter().map(|at| proto::Context {
+            context: at.agent.name.clone(),
+            label: at.label.clone(),
+            paused: at.paused.as_ref().map(|paused| paused.pause),
+            unavailable: None,
+        });
+        known.chain(self.others.iter().cloned()).collect()
+    }
+
+    /// The context has looked for every breakpoint there is, or ended.
+    fn settled(&mut self, context: &str) {
+        let waiters = std::mem::take(&mut self.waiters);
+        for mut waiter in waiters {
+            if let Awaited::Breakpoint { contexts, .. } = &mut waiter.awaited {
+                contexts.retain(|name| name != context);
+                if contexts.is_empty() {
+                    waiter.reply.send(self.answer_to(&waiter.awaited));
+                    continue;
+                }
+            }
+            self.waiters.push(waiter);
+        }
+    }
+
+    fn answer_to(&self, awaited: &Awaited) -> String {
+        match awaited {
+            Awaited::Pause(context) => {
+                let context = context.as_deref().unwrap_or(MAIN);
+                super::ok(proto::Reply::State(self.state(context)))
+            }
+            Awaited::Breakpoint { number, .. } => {
+                let mut all = self.breakpoints.iter();
+                match all.find(|entry| entry.wire.breakpoint == *number) {
+                    Some(entry) => super::ok(proto::Reply::Breakpoint(entry.wire.clone())),
+                    None => err(format!("breakpoint {number} was removed")),
+                }
+            }
+        }
+    }
+
     fn session(&mut self, owner: &Owner) -> &mut Session {
         let at = self.sessions.iter().position(|s| s.owner == *owner);
         let at = at.unwrap_or_else(|| {
@@ -227,6 +389,18 @@ impl Shared {
         &mut self.sessions[at]
     }
 
+    /// The session of a command that is being carried out: another thread may have ended it.
+    fn live(&mut self, owner: &Owner) -> Result<&mut Session, String> {
+        let session = self.sessions.iter_mut().find(|s| s.owner == *owner);
+        session.ok_or_else(|| ENDED.into())
+    }
+
+    /// Whether the session was ended by a command that came after this one.
+    fn outlived(&self, owner: &Owner, caller: &Caller) -> bool {
+        let mut detached = self.detached.iter();
+        owner.gone() || detached.any(|(who, order)| who == owner && *order > caller.order)
+    }
+
     fn renew(&mut self, owner: &Owner) {
         for session in self.sessions.iter_mut().filter(|s| s.owner == *owner) {
             if let Some((time, until)) = &mut session.lease {
@@ -240,14 +414,30 @@ impl Shared {
         let (ended, live) = sessions.partition::<Vec<_>, _>(|session| ended(session));
         self.sessions = live;
         if self.sessions.is_empty() {
-            self.finished = None;
+            for known in &mut self.contexts {
+                known.finished = None;
+            }
         }
         ended.into_iter().map(|session| session.owner).collect()
     }
 
-    /// Whether the app may be stuck in script that only a session wanted.
-    fn abandoned(&self, now: Instant) -> bool {
-        self.attached && !self.sessions.is_empty() && self.sessions.iter().all(|s| s.ended(now))
+    /// The contexts that may be stuck in script that only a session wanted: there is none any more,
+    /// and they have not seen that yet.
+    fn abandoned(&self, now: Instant) -> Vec<&Agent> {
+        if self.sessions.iter().any(|s| !s.ended(now)) {
+            return Vec::new();
+        }
+        let attached = self.contexts.iter().filter(|at| at.attached);
+        let mut agents: Vec<&Agent> = attached.map(|at| &*at.agent).collect();
+        if !self.sessions.is_empty() {
+            for agent in &agents {
+                if !agent.behind.load(Ordering::SeqCst) {
+                    agent.outdate();
+                }
+            }
+        }
+        agents.retain(|agent| agent.behind.load(Ordering::SeqCst));
+        agents
     }
 
     fn needs_engine(&self, session: &Session) -> bool {
@@ -267,12 +457,13 @@ impl Shared {
         }
     }
 
-    fn state(&self) -> proto::State {
+    fn state(&self, context: &str) -> proto::State {
+        let known = self.find(context);
         proto::State {
-            context: MAIN.into(),
-            attached: self.attached,
-            requested: self.requested,
-            paused: self.paused.clone(),
+            context: context.into(),
+            attached: known.is_some_and(|at| at.attached),
+            requested: known.is_some_and(|at| at.requested),
+            paused: known.and_then(|at| at.paused.clone()),
             exceptions: match self.exceptions() {
                 Exceptions::None => "none",
                 Exceptions::Uncaught => "uncaught",
@@ -280,13 +471,15 @@ impl Shared {
             }
             .into(),
             breakpoints: self.breakpoints.iter().map(|b| b.wire.clone()).collect(),
-            finished: self.finished.clone(),
+            finished: known.and_then(|at| at.finished.clone()),
+            contexts: self.names(),
         }
     }
 }
 
+/// The state of this thread's context.
 fn state() -> proto::Reply {
-    proto::Reply::State(shared().state())
+    proto::Reply::State(shared().state(&here().name))
 }
 
 fn watch_deadlines() {
@@ -299,10 +492,12 @@ fn watch_deadlines() {
     CHANGED.notify_all();
 }
 
-/// Answers the waits that are over and reports the sessions nobody renewed.
+/// Answers the waits that are over, reports the sessions nobody renewed and interrupts the contexts
+/// that are stuck in what a session wanted.
 fn deadlines() {
     let mut reported: Option<Instant> = None;
-    let mut abandoned = false;
+    // By context: when to interrupt it, and how long to wait after that.
+    let mut abandoned: HashMap<String, (Instant, Duration)> = HashMap::new();
     let mut shared = shared();
     loop {
         let now = Instant::now();
@@ -310,26 +505,30 @@ fn deadlines() {
             .into_iter()
             .partition::<Vec<_>, _>(|waiter| waiter.until <= now);
         shared.waiters = waiting;
-        if !late.is_empty() {
-            let text = super::ok(proto::Reply::State(shared.state()));
-            for waiter in late {
-                waiter.reply.send(text.clone());
-            }
+        for waiter in late {
+            waiter.reply.send(shared.answer_to(&waiter.awaited));
         }
         let leases = || shared.sessions.iter().filter_map(|s| Some(s.lease?.1));
         let over = leases().filter(|until| *until <= now).max();
         if over > reported {
             reported = over;
-            nudge();
+            shared.nudge();
         }
-        // An app that is not busy ends the sessions within the first tick.
-        if std::mem::replace(&mut abandoned, shared.abandoned(now)) && abandoned {
-            interrupt();
+        let behind = shared.abandoned(now);
+        abandoned.retain(|name, _| behind.iter().any(|agent| agent.name == *name));
+        for agent in behind {
+            let first = (now + ABANDONED_TICK, ABANDONED_TICK);
+            let (at, tick) = abandoned.entry(agent.name.clone()).or_insert(first);
+            if *at <= now {
+                interrupt(agent);
+                *tick = LONGEST_TICK.min(*tick * 2);
+                *at = now + *tick;
+            }
         }
         let next = leases()
             .filter(|until| *until > now)
             .chain(shared.waiters.iter().map(|waiter| waiter.until))
-            .chain(abandoned.then(|| now + ABANDONED_TICK))
+            .chain(abandoned.values().map(|(at, _)| *at))
             .min();
         shared = match next {
             Some(at) => {
@@ -341,20 +540,22 @@ fn deadlines() {
     }
 }
 
-/// Gets the UI thread out of an evaluation or a condition, and then to its next look at the
-/// sessions: a condition in a loop would start over at once.
-fn interrupt() {
-    let remote = REMOTE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(remote) = remote.as_ref() {
-        if paused().is_none() {
+/// Gets a thread out of an evaluation or a condition, and then to its next look at the sessions: a
+/// condition in a loop would start over at once.
+fn interrupt(agent: &Agent) {
+    if let Some(remote) = agent.remote().as_ref() {
+        if agent.pause().is_none() {
             remote.pause();
         }
         remote.stop_evaluation();
     }
 }
 
-/// Ends the sessions that are over and what they asked for. On the UI thread.
+/// Ends the sessions that are over and what they asked for, and has the engine of this thread's
+/// context do what the others want.
 pub(super) fn sweep() {
+    let agent = here();
+    agent.behind.store(false, Ordering::SeqCst);
     if let Quiet::Close(since) = QUIET.get()
         && since.elapsed() > CLOSE_GRACE
         && paused().is_none()
@@ -366,29 +567,25 @@ pub(super) fn sweep() {
     let now = Instant::now();
     let (ended, requested) = {
         let mut shared = shared();
-        if shared.sessions.is_empty() && !STALE.load(Ordering::SeqCst) {
+        if shared.sessions.is_empty() && !agent.stale.load(Ordering::SeqCst) {
             return;
         }
-        (shared.end_sessions(|s| s.ended(now)), shared.requested)
+        let ended = shared.end_sessions(|s| s.ended(now));
+        shared.remove_breakpoints(|entry| ended.contains(&entry.owner));
+        (ended, shared.known(&agent).is_some_and(|at| at.requested))
     };
-    if !ended.is_empty() {
-        forget(|owner| ended.contains(owner));
-        // What [`interrupt`] asked for.
-        if !requested && let Some(debugger) = debugger() {
-            debugger.cancel_pause();
-        }
+    // What [`interrupt`] asked for.
+    if !ended.is_empty()
+        && !requested
+        && let Some(debugger) = debugger()
+    {
+        debugger.cancel_pause();
     }
-    if STALE.swap(false, Ordering::SeqCst) || !ended.is_empty() {
+    if agent.stale.swap(false, Ordering::SeqCst) || !ended.is_empty() {
         settle();
     }
-}
-
-/// Removes what ended sessions left in the engine.
-fn forget(ended: impl Fn(&Owner) -> bool) {
-    remove_breakpoints(|entry| ended(&entry.owner));
-    let run_to = RUN_TO.with_borrow_mut(|to| to.take_if(|(owner, _)| ended(owner)));
-    if let (Some((_, ids)), Some(debugger)) = (run_to, debugger()) {
-        remove_all(&debugger, &ids);
+    if !ended.is_empty() {
+        settle_others();
     }
 }
 
@@ -398,23 +595,17 @@ fn remove_all(debugger: &Debugger, ids: &[engine::BreakpointId]) {
     }
 }
 
-fn remove_breakpoints(which: impl Fn(&Entry) -> bool) -> usize {
-    let gone: Vec<Entry> = {
-        let mut shared = shared();
-        let all = std::mem::take(&mut shared.breakpoints);
-        let (gone, kept) = all.into_iter().partition(|entry| which(entry));
-        shared.breakpoints = kept;
-        gone
-    };
-    if let Some(debugger) = debugger() {
-        for entry in &gone {
-            remove_all(&debugger, &entry.ids);
-        }
+impl Shared {
+    /// How many went. [`settle`] takes them out of the engines.
+    fn remove_breakpoints(&mut self, which: impl Fn(&Entry) -> bool) -> usize {
+        let before = self.breakpoints.len();
+        self.breakpoints.retain(|entry| !which(entry));
+        before - self.breakpoints.len()
     }
-    gone.len()
 }
 
-/// Brings the engine in line with what the sessions want, and lets go of it when that is nothing.
+/// Brings the engine of this thread's context in line with what the sessions want, and lets go of
+/// it when that is nothing.
 fn settle() {
     let (wanted, exceptions, statements, breakpoints) = {
         let shared = shared();
@@ -430,44 +621,101 @@ fn settle() {
             !shared.breakpoints.is_empty(),
         )
     };
-    let Some(debugger) = debugger() else { return };
-    if wanted || paused().is_some() {
-        debugger.set_pause_on_exceptions(exceptions);
-        debugger.set_pause_on_debugger_statements(statements);
-        // A script that is still to load has to be compiled to stop on its first run.
-        debugger.set_keep_active(breakpoints);
-    } else {
-        detach();
+    let agent = here();
+    let debugger = match debugger() {
+        Some(debugger) => Some(debugger),
+        // One that cannot be told a command that asks for it.
+        None if wanted => attach().ok(),
+        None => None,
+    };
+    if let Some(debugger) = &debugger {
+        if wanted || PAUSING.get() {
+            debugger.set_pause_on_exceptions(exceptions);
+            debugger.set_pause_on_debugger_statements(statements);
+            // A script that is still to load has to be compiled to stop on its first run.
+            debugger.set_keep_active(breakpoints);
+            bind_all(debugger);
+        } else {
+            detach();
+        }
+        announce_state();
     }
-    announce_state();
+    shared().settled(&agent.name);
+}
+
+/// Takes the breakpoints that are gone out of the engine and looks for the new ones.
+fn bind_all(debugger: &Debugger) {
+    let (numbers, owners): (BTreeSet<u32>, Vec<Owner>) = {
+        let shared = shared();
+        let numbers = shared.breakpoints.iter().map(|at| at.wire.breakpoint);
+        let owners = shared.sessions.iter().map(|at| at.owner.clone());
+        (numbers.collect(), owners.collect())
+    };
+    let known: Vec<u32> = BOUND.with_borrow(|bound| bound.keys().copied().collect());
+    for number in known.iter().filter(|number| !numbers.contains(number)) {
+        if let Some(gone) = BOUND.with_borrow_mut(|bound| bound.remove(number)) {
+            remove_all(debugger, &gone.ids);
+        }
+    }
+    let run_to = RUN_TO.with_borrow_mut(|to| to.take_if(|(owner, _)| !owners.contains(owner)));
+    if let Some((_, ids)) = run_to {
+        remove_all(debugger, &ids);
+    }
+    for number in numbers.into_iter().filter(|at| !known.contains(at)) {
+        BOUND.with_borrow_mut(|bound| bound.insert(number, Bound::default()));
+        let Some(target) = shared().entry(number).map(|entry| entry.target.clone()) else {
+            continue;
+        };
+        let mut scripts = debugger.scripts();
+        scripts.retain(|script| target.is_for(script));
+        for script in &scripts {
+            bind(debugger, number, script, false);
+        }
+        if !scripts.is_empty() {
+            changed(debugger, number, |_| {});
+        }
+    }
 }
 
 fn detach() {
-    *REMOTE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    let agent = here();
+    *agent.remote() = None;
     if let Some(debugger) = DEBUGGER.take() {
         debugger.detach();
     }
     // The next debugger counts its breakpoints from the start again.
+    BOUND.take();
     RUN_TO.take();
     WALK.take();
     MAPS.take();
     CODES.take();
-    let mut shared = shared();
-    shared.attached = false;
-    shared.requested = false;
+    if let Some(known) = shared().known(&agent) {
+        known.attached = false;
+        known.requested = false;
+    }
 }
 
 fn attach() -> Result<Debugger, String> {
     if let Some(debugger) = debugger() {
         return Ok(debugger);
     }
-    let waker = pause::waker().ok_or("this app cannot be paused here")?;
-    let _ = WAKER.set(Mutex::new(waker));
-    let debugger = JsRuntime::with(|rt| Debugger::attach(rt.ctx(), Host))
+    let agent = here();
+    if agent.is_main() {
+        let waker = pause::waker().ok_or("this app cannot be paused here")?;
+        let _ = WAKER.set(Mutex::new(waker));
+    }
+    let debugger = in_context(|context| Debugger::attach(context, Host))
         .map_err(|e| format!("the debugger could not be attached: {e}"))?;
-    *REMOTE.lock().unwrap_or_else(PoisonError::into_inner) = Some(debugger.remote());
+    if agent.is_main() {
+        crate::stdlib::isolator::each_realm(|realm| {
+            let _ = debugger.add_context(realm);
+        });
+    }
+    *agent.remote() = Some(debugger.remote());
     DEBUGGER.set(Some(debugger.clone()));
-    shared().attached = true;
+    if let Some(known) = shared().known(&agent) {
+        known.attached = true;
+    }
     apply_quiet();
     Ok(debugger)
 }
@@ -498,19 +746,20 @@ pub(super) fn revoke() {
     let waiters = {
         let mut shared = shared();
         shared.end_sessions(|_| true);
+        shared.remove_breakpoints(|_| true);
         std::mem::take(&mut shared.waiters)
     };
     for waiter in waiters {
         waiter.reply.send(err(super::REVOKED));
     }
-    forget(|_| true);
-    STALE.store(true, Ordering::SeqCst);
+    here().outdate();
     if let Some(debugger) = debugger() {
         debugger.set_pause_on_exceptions(Exceptions::None);
         debugger.set_pause_on_debugger_statements(false);
         debugger.cancel_pause();
+        bind_all(&debugger);
     }
-    nudge();
+    settle_others();
 }
 
 // -- the end of a pause that something else than a command asks for -----------------------------------
@@ -533,6 +782,8 @@ pub(crate) fn close_answered(closing: bool) {
 /// The app closes. Its teardown needs the thread that is paused.
 pub(crate) fn quitting() {
     quiet(Quiet::Quitting);
+    QUITTING.store(true, Ordering::SeqCst);
+    settle_others();
     gpui::pause::request_end(PauseEnd::Resume);
 }
 
@@ -575,7 +826,7 @@ pub(super) fn running<R>(reply: &Destination, command: &'static str, f: impl FnO
 }
 
 /// The result of a command whose client was told of the pause instead.
-pub(super) fn finished(pause: u64, command: &'static str, text: &str) {
+pub(super) fn finished(context: &str, pause: u64, command: &'static str, text: &str) {
     let finished = proto::Finished {
         pause,
         command: command.into(),
@@ -584,11 +835,14 @@ pub(super) fn finished(pause: u64, command: &'static str, text: &str) {
     {
         let mut shared = shared();
         if !shared.sessions.is_empty() {
-            shared.finished = Some(finished.clone());
+            let mut all = shared.contexts.iter_mut();
+            if let Some(known) = all.find(|at| at.agent.name == context) {
+                known.finished = Some(finished.clone());
+            }
         }
     }
-    announce(&proto::Event::Finished {
-        context: MAIN.into(),
+    announce(proto::Event::Finished {
+        context: context.into(),
         finished,
     });
 }
@@ -614,20 +868,35 @@ fn refuse(pause: u64, pending: bool, error: String) -> String {
     })
 }
 
-fn announce(event: &proto::Event) {
-    connection::debug_event(event);
+fn announce(event: proto::Event) {
+    connection::debug_event(|| Some(event));
 }
+
+// Several threads change what these two tell of, so each reads it in its turn to tell.
 
 fn announce_state() {
     if connection::wants_debug() {
-        // A new subscription holds its lock while it takes this one: never both the other way round.
-        let event = state_event();
-        announce(&event);
+        connection::debug_event(|| Some(proto::Event::State(shared().state(&here().name))));
     }
 }
 
-pub(super) fn state_event() -> proto::Event {
-    proto::Event::State(shared().state())
+fn announce_breakpoint(number: u32) {
+    if connection::wants_debug() {
+        connection::debug_event(|| {
+            let breakpoint = shared().entry(number)?.wire.clone();
+            Some(proto::Event::Breakpoint { breakpoint })
+        });
+    }
+}
+
+/// What a new subscription begins with. It holds its lock while this takes that of [`SHARED`]: never
+/// both the other way round.
+pub(super) fn state_events() -> Vec<proto::Event> {
+    let shared = shared();
+    let names = shared.contexts.iter().map(|at| &at.agent.name);
+    names
+        .map(|name| proto::Event::State(shared.state(name)))
+        .collect()
 }
 
 // -- the engine's side ----------------------------------------------------------------------------------
@@ -636,20 +905,26 @@ struct Host;
 
 impl engine::Handler for Host {
     fn script_parsed(&self, debugger: &Debugger, script: &engine::Script) {
-        let wanted: Vec<u32> = shared()
+        // A breakpoint this thread has not looked for yet finds the script when it does.
+        let known: Vec<u32> = BOUND.with_borrow(|bound| bound.keys().copied().collect());
+        let targets: Vec<(u32, Target)> = shared()
             .breakpoints
             .iter()
-            .filter(|entry| entry.target.is_for(script))
-            .map(|entry| entry.wire.breakpoint)
+            .map(|entry| (entry.wire.breakpoint, entry.target.clone()))
+            .filter(|(number, _)| known.contains(number))
             .collect();
-        for number in wanted {
-            bind(debugger, number, script, true);
-            changed(debugger, |entry| entry.wire.breakpoint == number, |_| {});
+        for (number, target) in targets {
+            if target.is_for(script) {
+                bind(debugger, number, script, true);
+                changed(debugger, number, |_| {});
+            }
         }
     }
 
     fn breakpoint_resolved(&self, debugger: &Debugger, id: engine::BreakpointId, _: engine::Place) {
-        changed(debugger, |entry| entry.ids.contains(&id), |_| {});
+        if let Some(number) = number_of(id) {
+            changed(debugger, number, |_| {});
+        }
     }
 
     fn logged(&self, context: &Context, id: engine::BreakpointId, value: JsValue) {
@@ -662,17 +937,17 @@ impl engine::Handler for Host {
     }
 
     fn breakpoint_failed(&self, context: &Context, id: engine::BreakpointId, error: JsValue) {
-        let Some(debugger) = debugger() else { return };
+        let (Some(debugger), Some(number)) = (debugger(), number_of(id)) else {
+            return;
+        };
         let text = eval::thrown(context, error);
         let known = shared()
-            .breakpoints
-            .iter()
-            .any(|entry| entry.ids.contains(&id) && entry.wire.error.as_ref() == Some(&text));
+            .entry(number)
+            .is_none_or(|entry| entry.wire.error.as_ref() == Some(&text));
         if known {
             return;
         }
-        let failed = |entry: &Entry| entry.ids.contains(&id);
-        changed(&debugger, failed, |wire| {
+        changed(&debugger, number, |wire| {
             let what = if wire.log.is_some() {
                 "expression"
             } else {
@@ -690,8 +965,30 @@ impl engine::Handler for Host {
     }
 
     fn paused(&self, pause: &engine::Pause) -> Resume {
+        struct Pausing;
+        impl Drop for Pausing {
+            fn drop(&mut self) {
+                PAUSING.set(false);
+            }
+        }
+        let _clock = crate::stdlib::isolator::stop_clock();
+        PAUSING.set(true);
+        let _pausing = Pausing;
+        let agent = here();
         let number = pause.number();
         let debugger = pause.debugger();
+        if QUITTING.load(Ordering::SeqCst) {
+            return Resume::Continue;
+        }
+        // One of [`interrupt`], not of a person.
+        if pause.reason() == Reason::Requested
+            && !shared().known(&agent).is_some_and(|at| at.requested)
+        {
+            sweep();
+            agent.stale.store(true, Ordering::SeqCst);
+            agent.kick();
+            return Resume::Continue;
+        }
         if let Some(mut walk) = WALK.take()
             && pause.reason() == Reason::Step
             && let Some(next) = walk.go_on(pause)
@@ -701,30 +998,42 @@ impl engine::Handler for Host {
         }
         let ran_to = RUN_TO.take().map(|(_, ids)| ids).unwrap_or_default();
         remove_all(debugger, &ran_to);
-        QUIT.store(false, Ordering::SeqCst);
+        if agent.is_main() {
+            QUIT.store(false, Ordering::SeqCst);
+        }
         let info = describe(pause, &ran_to);
         PAUSE.set(Some(pause.clone()));
         SELECTED.set(0);
         STEP.set(None);
         let waiters = {
             let mut shared = shared();
-            shared.requested = false;
-            shared.paused = Some(info.clone());
-            PAUSED.store(number, Ordering::SeqCst);
-            std::mem::take(&mut shared.waiters)
+            if let Some(known) = shared.known(&agent) {
+                known.requested = false;
+                known.paused = Some(info.clone());
+            }
+            agent.paused.store(number, Ordering::SeqCst);
+            let (over, waiting) = std::mem::take(&mut shared.waiters)
+                .into_iter()
+                .partition::<Vec<_>, _>(|waiter| match &waiter.awaited {
+                    Awaited::Pause(context) => context.as_ref().is_none_or(|at| *at == agent.name),
+                    Awaited::Breakpoint { .. } => false,
+                });
+            shared.waiters = waiting;
+            over
         };
-        announce(&proto::Event::Paused {
-            context: MAIN.into(),
+        announce(proto::Event::Paused {
+            context: agent.name.clone(),
             paused: info,
         });
         if let Some((reply, command)) = RUNNING.with_borrow(Clone::clone) {
-            reply.hand_over(number, command, |pause| {
+            reply.hand_over(&agent.name, number, command, |pause| {
                 refuse(
                     pause,
                     true,
                     format!(
-                        "the app paused in the debugger (pause {pause}) while it ran `{command}`; \
-                         the result follows after the resume"
+                        "{} paused in the debugger (pause {pause}) while it ran `{command}`; the \
+                         result follows after the resume",
+                        subject(&agent.name)
                     ),
                 )
             });
@@ -736,22 +1045,30 @@ impl engine::Handler for Host {
             }
         }
 
-        let end = pause::run(Box::new(answer));
+        let end = if agent.is_main() {
+            pause::run(Box::new(answer))
+        } else {
+            Ok(agent.wait(pause, answer))
+        };
 
         PAUSE.take();
         {
             let mut shared = shared();
-            shared.paused = None;
-            PAUSED.store(0, Ordering::SeqCst);
+            if let Some(known) = shared.known(&agent) {
+                known.paused = None;
+            }
+            agent.paused.store(0, Ordering::SeqCst);
         }
-        announce(&proto::Event::Resumed {
-            context: MAIN.into(),
+        announce(proto::Event::Resumed {
+            context: agent.name.clone(),
             pause: number,
         });
         // What came too late for the pause, and a session that ended in it.
-        STALE.store(true, Ordering::SeqCst);
-        super::signal_reads();
-        sk_runtime::frames::wake();
+        agent.stale.store(true, Ordering::SeqCst);
+        agent.kick();
+        if agent.is_main() {
+            sk_runtime::frames::wake();
+        }
         match end {
             Ok(PauseEnd::Step) => STEP.take().unwrap_or(Resume::Over),
             Ok(PauseEnd::Close) => {
@@ -779,16 +1096,19 @@ impl engine::Handler for Host {
     }
 }
 
+/// The breakpoint of the app that the engine of this context has as `id`.
+fn number_of(id: engine::BreakpointId) -> Option<u32> {
+    BOUND.with_borrow(|bound| {
+        let mut all = bound.iter();
+        Some(*all.find(|(_, bound)| bound.ids.contains(&id))?.0)
+    })
+}
+
 /// Brings the wire's copy of a breakpoint up to date and tells the subscribers.
-fn changed(
-    debugger: &Debugger,
-    which: impl Fn(&Entry) -> bool,
-    f: impl FnOnce(&mut proto::Breakpoint),
-) -> Option<proto::Breakpoint> {
-    let (number, ids, newest) = {
-        let shared = shared();
-        let entry = shared.breakpoints.iter().find(|entry| which(entry))?;
-        (entry.wire.breakpoint, entry.ids.clone(), entry.newest)
+fn changed(debugger: &Debugger, number: u32, f: impl FnOnce(&mut proto::Breakpoint)) {
+    let Some(Bound { ids, newest, note }) = BOUND.with_borrow(|bound| bound.get(&number).cloned())
+    else {
+        return;
     };
     let mut all: Vec<_> = ids
         .iter()
@@ -799,63 +1119,55 @@ fn changed(
         all.retain(|at| at.script == newest);
     }
     let places = places(debugger, &all);
-    let wire = {
-        let mut shared = shared();
-        let mut all = shared.breakpoints.iter_mut();
-        let entry = all.find(|entry| entry.wire.breakpoint == number)?;
-        entry.wire.places = places;
+    if let Some(entry) = shared().entry(number) {
+        entry.found(&here().name, Some(Found { places, note }));
         f(&mut entry.wire);
-        entry.wire.clone()
-    };
-    announce(&proto::Event::Breakpoint {
-        context: MAIN.into(),
-        breakpoint: wire.clone(),
-    });
-    Some(wire)
+    }
+    announce_breakpoint(number);
 }
 
-/// Answers what waits in the devtools' queue. The pause loop calls it, with gpui's state locked.
+/// Answers what waits for this context. The pause loop calls it, the window's with gpui's state
+/// locked.
 fn answer() -> Option<PauseEnd> {
+    let agent = here();
     let end = loop {
         sweep();
         if shared().sessions.is_empty() {
             break Some(PauseEnd::Disconnect);
         }
-        if QUIT.swap(false, Ordering::SeqCst) {
+        if agent.is_main() && QUIT.swap(false, Ordering::SeqCst) {
             break Some(PauseEnd::Close);
         }
-        let Some(job) = super::take_job() else {
+        let Some(job) = agent.take_job() else {
             break None;
         };
-        let end = answer_job(job);
+        let end = answer_job(&agent, job);
         if end.is_some() {
             break end;
         }
     };
-    connection::broadcast_paused();
+    if agent.is_main() {
+        connection::broadcast_paused();
+    }
     end
 }
 
-fn answer_job(job: Job) -> Option<PauseEnd> {
-    let pause = paused()?;
-    let Job {
-        connection,
-        req,
-        reply,
-        ..
-    } = job;
+fn answer_job(agent: &Agent, job: Job) -> Option<PauseEnd> {
+    let pause = agent.pause()?;
+    let Job { caller, req, reply } = job;
     let mut end = None;
     let text = match req {
         Err(message) => err(message),
         Ok(req) => match req.command {
-            Command::Debug(args) => match command(args, &connection) {
-                Ok((data, ends)) => {
+            Command::Debug(args) => match command(args, &caller, &reply) {
+                Ok((Some(data), ends)) => {
                     end = ends;
                     super::ok(data)
                 }
+                Ok((None, _)) => return None,
                 Err(message) => err(message),
             },
-            Command::Eval(args) if on_main(args.source.as_deref()) => {
+            Command::Eval(args) if !agent.is_main() || on_main(args.source.as_deref()) => {
                 evaluating(|| evaluate_in_frame(args))
             }
             other => super::without_window(other).unwrap_or_else(|_| refusal(pause)),
@@ -863,7 +1175,9 @@ fn answer_job(job: Job) -> Option<PauseEnd> {
     };
     if end.is_some() {
         // A `wait` that follows this answer is for the next pause.
-        shared().paused = None;
+        if let Some(known) = shared().known(agent) {
+            known.paused = None;
+        }
     }
     reply.send(text);
     end
@@ -882,13 +1196,13 @@ fn evaluate_in_frame(args: Eval) -> String {
         return err("the pause is over");
     };
     let frame = engine::FrameId::from_parts(pause.number(), SELECTED.get());
-    let result = JsRuntime::with(|rt| {
-        eval::with_selected(rt.ctx(), args.node, |_| {
+    let result = in_context(|context| {
+        eval::with_selected(context, args.node, |_| {
             let evaluated = pause.evaluate(frame, &code).map_err(|e| match e {
                 engine::Error::Threw(value) => JsError::Exception(value),
                 other => {
                     let text = other.to_string();
-                    JsError::Exception(rt.ctx().error(0, &text))
+                    JsError::Exception(context.error(0, &text))
                 }
             })?;
             let value = pause
@@ -914,8 +1228,17 @@ pub(super) enum Heard {
     Answer(String),
     /// The reply comes by itself.
     Later,
-    /// For the UI thread.
+    /// For the thread of its context.
     Queue,
+}
+
+/// What an error calls a context.
+fn subject(context: &str) -> String {
+    if context == MAIN {
+        "the app".into()
+    } else {
+        format!("`{context}`")
+    }
 }
 
 /// On the connection's thread: what needs no script, and what must reach an app that is busy in one.
@@ -928,11 +1251,7 @@ pub(super) fn hear(
     if !available() {
         return Heard::Answer(super::unavailable(EMBEDDED));
     }
-    if let Some(context) = args.context.as_deref().filter(|c| !on_main(Some(c))) {
-        return Heard::Answer(super::unavailable(format!(
-            "`{context}` cannot be debugged: only \"main\", the window's context, is supported yet"
-        )));
-    }
+    let named = args.context.as_deref().filter(|name| !name.is_empty());
     let owner = Owner::of(args, connection);
     let op = args.op.as_deref().unwrap_or("status");
     // Under the lock [`revoke`] takes once the generation is over: nothing here outlives it.
@@ -940,22 +1259,42 @@ pub(super) fn hear(
     if !super::live(generation) {
         return Heard::Answer(err(super::REVOKED));
     }
+    let context = named.unwrap_or(MAIN);
+    let Some(agent) = shared.find(context).map(|at| at.agent.clone()) else {
+        let mut others = shared.others.iter();
+        let other = others.find(|other| other.context == context);
+        let why = other.and_then(|other| other.unavailable.clone());
+        let why = why.unwrap_or_else(|| {
+            let names = shared.contexts.iter().map(|at| at.agent.name.as_str());
+            format!(
+                "there is no such context; there are {}",
+                names.collect::<Vec<_>>().join(", ")
+            )
+        });
+        return Heard::Answer(super::unavailable(format!(
+            "`{context}` cannot be debugged: {why}"
+        )));
+    };
     match op {
         "status" => {
             shared.renew(&owner);
-            Heard::Answer(super::ok(proto::Reply::State(shared.state())))
+            Heard::Answer(super::ok(proto::Reply::State(shared.state(context))))
         }
         "wait" => {
             let time = args.timeout_ms.unwrap_or(f64::INFINITY).max(0.0);
             let time = LONGEST_WAIT.min(Duration::from_millis(time.min(1e9) as u64));
             shared.session(&owner);
             shared.renew(&owner);
-            if shared.paused.is_some() {
-                return Heard::Answer(super::ok(proto::Reply::State(shared.state())));
+            let mut paused = shared.contexts.iter().filter(|at| at.paused.is_some());
+            let paused = paused.find(|at| named.is_none_or(|name| at.agent.name == name));
+            if let Some(paused) = paused {
+                let state = shared.state(&paused.agent.name);
+                return Heard::Answer(super::ok(proto::Reply::State(state)));
             }
             shared.waiters.push(Waiter {
                 reply: reply.clone(),
                 until: Instant::now() + time,
+                awaited: Awaited::Pause(named.map(str::to_owned)),
             });
             drop(shared);
             watch_deadlines();
@@ -964,21 +1303,23 @@ pub(super) fn hear(
         "stop" => {
             shared.renew(&owner);
             drop(shared);
-            let stopped = stop_evaluation();
+            let stopped = stop_evaluation(&agent);
             Heard::Answer(super::ok(proto::Reply::Stopped(proto::Stopped { stopped })))
         }
         // Through the queue it would wait for the script it is to stop.
-        "pause" if paused().is_none() => {
-            let remote = REMOTE.lock().unwrap_or_else(PoisonError::into_inner);
+        "pause" if agent.pause().is_none() => {
+            let remote = agent.remote();
             if let Some(remote) = remote.as_ref() {
                 shared.session(&owner).enabled = true;
                 shared.renew(&owner);
-                shared.requested = true;
+                if let Some(known) = shared.known(&agent) {
+                    known.requested = true;
+                }
                 remote.pause();
-                let state = proto::Reply::State(shared.state());
+                let state = proto::Reply::State(shared.state(context));
                 drop(shared);
-                STALE.store(true, Ordering::SeqCst);
-                nudge();
+                agent.stale.store(true, Ordering::SeqCst);
+                agent.kick();
                 watch_deadlines();
                 return Heard::Answer(super::ok(state));
             }
@@ -989,18 +1330,18 @@ pub(super) fn hear(
 }
 
 /// Whether it ended one. It also ends a condition or a logpoint, and cannot tell.
-fn stop_evaluation() -> bool {
-    let running = EVALUATION.load(Ordering::SeqCst);
+fn stop_evaluation(agent: &Agent) -> bool {
+    let running = agent.evaluation.load(Ordering::SeqCst);
     let until = Instant::now() + LONGEST_STOP;
     loop {
-        let remote = REMOTE.lock().unwrap_or_else(PoisonError::into_inner);
+        let remote = agent.remote();
         if !remote.as_ref().is_some_and(|r| r.stop_evaluation()) || running == 0 {
             return false;
         }
         drop(remote);
         // The engine forgets a request that comes before the script began.
         std::thread::sleep(Duration::from_millis(5));
-        if EVALUATION.load(Ordering::SeqCst) != running {
+        if agent.evaluation.load(Ordering::SeqCst) != running {
             return true;
         }
         if Instant::now() > until {
@@ -1012,20 +1353,38 @@ fn stop_evaluation() -> bool {
 /// Runs what evaluates script for the paused app, for [`stop_evaluation`].
 fn evaluating<R>(f: impl FnOnce() -> R) -> R {
     static LAST: AtomicU64 = AtomicU64::new(0);
-    EVALUATION.store(LAST.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+    let agent = here();
+    let evaluation = LAST.fetch_add(1, Ordering::SeqCst) + 1;
+    agent.evaluation.store(evaluation, Ordering::SeqCst);
     let result = f();
-    EVALUATION.store(0, Ordering::SeqCst);
+    agent.evaluation.store(0, Ordering::SeqCst);
     result
 }
 
-type Done = (proto::Reply, Option<PauseEnd>);
+const ENDED: &str = "the session has ended";
 
-/// On the UI thread, in a pause or outside of one.
-pub(super) fn command(args: Debug, connection: &Weak<()>) -> Result<Done, String> {
-    let owner = Owner::of(&args, connection);
+/// Without a reply, that comes by itself.
+type Done = (Option<proto::Reply>, Option<PauseEnd>);
+
+/// On the thread of the context, in a pause or outside of one.
+pub(super) fn command(args: Debug, caller: &Caller, reply: &Destination) -> Result<Done, String> {
+    let agent = here();
+    let context = args.context.as_deref().filter(|name| !name.is_empty());
+    let context = context.unwrap_or(MAIN);
+    if context != agent.name {
+        return Err(agents::gone(context));
+    }
+    let owner = Owner::of(&args, &caller.connection);
     let op = args.op.as_deref().unwrap_or("status");
     if op != "detach" && op != "disable" {
         let mut shared = shared();
+        // Under the lock [`revoke`] takes once the generation is over.
+        if !super::live(caller.generation) {
+            return Err(super::REVOKED.into());
+        }
+        if shared.outlived(&owner, caller) {
+            return Err(ENDED.into());
+        }
         let session = shared.session(&owner);
         if let Some(ms) = args.lease_ms {
             let time = Duration::from_millis(ms.clamp(1000.0, 1e9) as u64);
@@ -1038,46 +1397,57 @@ pub(super) fn command(args: Debug, connection: &Weak<()>) -> Result<Done, String
             watch_deadlines();
         }
     }
-    if let (Some(asked), now) = (args.pause.map(|n| n as u64), paused())
+    if let (Some(asked), now) = (args.pause.map(|n| n as u64), agent.pause())
         && now != Some(asked)
     {
         return Err(over(asked, now));
     }
+    let done = |reply: proto::Reply, end: Option<PauseEnd>| Ok((Some(reply), end));
     let reply = match op {
         "status" | "wait" => state(),
         "enable" => {
             attach()?;
-            let mut shared = shared();
-            let session = shared.session(&owner);
-            session.enabled = true;
-            session.statements = args.statements != Some(false);
-            drop(shared);
+            let on = shared().live(&owner).map(|session| {
+                session.enabled = true;
+                session.statements = args.statements != Some(false);
+            });
             settle();
+            on?;
+            settle_others();
             state()
         }
         "detach" | "disable" => {
-            shared().end_sessions(|session| session.owner == owner);
-            forget(|ended| *ended == owner);
+            {
+                let mut shared = shared();
+                shared.end_sessions(|session| session.owner == owner);
+                shared.remove_breakpoints(|entry| entry.owner == owner);
+                let detached = &mut shared.detached;
+                detached.retain(|(who, _)| *who != owner && !who.gone());
+                shared.detached.push((owner, caller.order));
+            }
             settle();
+            settle_others();
             let end = shared()
                 .sessions
                 .is_empty()
                 .then_some(PauseEnd::Disconnect)
-                .filter(|_| paused().is_some());
-            return Ok((ending(end), end));
+                .filter(|_| agent.pause().is_some());
+            return done(ending(end), end);
         }
-        "break" => return Ok((set_breakpoint(args, owner)?, None)),
+        "break" => return Ok((set_breakpoint(args, owner, reply)?, None)),
         "unbreak" => {
             let id = args.breakpoint.map(|n| n as u32);
             let mine = |entry: &Entry| {
                 entry.owner == owner && id.is_none_or(|id| entry.wire.breakpoint == id)
             };
-            if remove_breakpoints(mine) == 0
+            let removed = shared().remove_breakpoints(mine);
+            if removed == 0
                 && let Some(id) = id
             {
                 return Err(not_mine(id));
             }
             settle();
+            settle_others();
             state()
         }
         "exceptions" => {
@@ -1090,20 +1460,29 @@ pub(super) fn command(args: Debug, connection: &Weak<()>) -> Result<Done, String
             if mode != Exceptions::None {
                 attach()?;
             }
-            shared().session(&owner).exceptions = mode;
+            let set = shared().live(&owner).map(|at| at.exceptions = mode);
             settle();
+            set?;
+            settle_others();
             state()
         }
         "pause" => {
-            if paused().is_none() {
+            if agent.pause().is_none() {
                 let debugger = attach()?;
-                {
+                let on = {
                     let mut shared = shared();
                     // Steps after the pause need the engine too.
-                    shared.session(&owner).enabled = true;
-                    shared.requested = true;
-                }
+                    let on = shared.live(&owner).map(|session| session.enabled = true);
+                    if on.is_ok()
+                        && let Some(known) = shared.known(&agent)
+                    {
+                        known.requested = true;
+                    }
+                    on
+                };
                 settle();
+                on?;
+                settle_others();
                 debugger.pause();
             }
             state()
@@ -1111,7 +1490,7 @@ pub(super) fn command(args: Debug, connection: &Weak<()>) -> Result<Done, String
         "resume" => {
             current()?;
             let end = Some(PauseEnd::Resume);
-            return Ok((ending(end), end));
+            return done(ending(end), end);
         }
         "step" => {
             let pause = current()?;
@@ -1122,7 +1501,7 @@ pub(super) fn command(args: Debug, connection: &Weak<()>) -> Result<Done, String
                 "to" => {
                     run_to(&pause, args, owner)?;
                     let end = Some(PauseEnd::Resume);
-                    return Ok((ending(end), end));
+                    return done(ending(end), end);
                 }
                 other => {
                     return Err(format!(
@@ -1133,7 +1512,7 @@ pub(super) fn command(args: Debug, connection: &Weak<()>) -> Result<Done, String
             STEP.set(Some(kind));
             WALK.set(Walk::from(&pause, kind));
             let end = Some(PauseEnd::Step);
-            return Ok((ending(end), end));
+            return done(ending(end), end);
         }
         "select" => {
             let pause = current()?;
@@ -1184,22 +1563,28 @@ pub(super) fn command(args: Debug, connection: &Weak<()>) -> Result<Done, String
         "source" => proto::Reply::Source(source(&args)?),
         other => return Err(format!("debug has no op `{other}`")),
     };
-    Ok((reply, None))
+    done(reply, None)
 }
 
 /// The state as it is once the pause ends that way.
 fn ending(end: Option<PauseEnd>) -> proto::Reply {
-    let mut state = shared().state();
+    let agent = here();
+    let mut state = shared().state(&agent.name);
     if end.is_some() {
         state.paused = None;
+        let mut contexts = state.contexts.iter_mut();
+        if let Some(context) = contexts.find(|at| at.context == agent.name) {
+            context.paused = None;
+        }
     }
     proto::Reply::State(state)
 }
 
 fn over(asked: u64, now: Option<u64>) -> String {
+    let who = subject(&here().name);
     match now {
-        Some(now) => format!("pause {asked} is not under way; the app is at pause {now}"),
-        None => format!("pause {asked} is over; the app is running"),
+        Some(now) => format!("pause {asked} is not under way; {who} is at pause {now}"),
+        None => format!("pause {asked} is over; {who} is running"),
     }
 }
 
@@ -1219,9 +1604,17 @@ fn not_mine(id: u32) -> String {
 }
 
 fn current() -> Result<engine::Pause, String> {
-    PAUSE
-        .with_borrow(Clone::clone)
-        .ok_or_else(|| "the app is not paused".into())
+    PAUSE.with_borrow(Clone::clone).ok_or_else(|| {
+        let here = here();
+        let mut text = format!("{} is not paused", subject(&here.name));
+        let shared = shared();
+        let mut paused = shared.contexts.iter().filter(|at| at.paused.is_some());
+        if let Some(other) = paused.find(|at| at.agent.name != here.name) {
+            let name = &other.agent.name;
+            text += &format!("; {} is: pass \"{name}\" as `context`", subject(name));
+        }
+        text
+    })
 }
 
 fn on() -> Result<Debugger, String> {
@@ -1239,7 +1632,8 @@ type KnownMap = (Option<SystemTime>, Result<Rc<Map>, &'static str>);
 /// The map of a script, or why it has none.
 fn map_of(script: &engine::Script) -> Result<Rc<Map>, &'static str> {
     let name = &script.source_map_url;
-    let path = module_of(&script.url).and_then(|_| Map::path(name));
+    let built = module_of(&script.url).is_some() || is_bundle(script);
+    let path = built.then(|| Map::path(name)).flatten();
     let path = path.ok_or("it has no source map")?;
     let written = maps::modified(&path);
     MAPS.with_borrow_mut(|known| {
@@ -1280,6 +1674,23 @@ fn own_source(map: &Map, id: &str) -> u32 {
     let own = |file: &str| file.strip_suffix(id).is_some_and(|dir| dir.ends_with('/'));
     let at = map.sources.iter().position(|source| own(&source.file));
     at.unwrap_or(0) as u32
+}
+
+/// A worker's file with everything it imports, which a dev build makes one script of.
+fn is_bundle(script: &engine::Script) -> bool {
+    script.url.contains("/_vn/fs/") && !script.source_map_url.is_empty()
+}
+
+/// The source of a bundle that is the module `name`, or that the end of its path `wanted` names.
+fn bundled(map: &Map, name: Option<&str>, wanted: &str) -> Option<u32> {
+    let wanted = name.unwrap_or(wanted).replace('\\', "/");
+    let wanted = wanted.trim_start_matches("./");
+    let named = |file: &str| {
+        let rest = file.strip_suffix(wanted);
+        rest.is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+    };
+    let at = map.sources.iter().position(|source| named(&source.file))?;
+    Some(at as u32)
 }
 
 /// Code of the runtime or of a package.
@@ -1370,6 +1781,7 @@ fn place(script: &engine::Script, at: lines::Generated) -> proto::Place {
         generated: None,
         outdated: false,
         unmapped: None,
+        context: Some(here().name.clone()).filter(|name| name != MAIN),
     };
     if internal(&script.url) {
         return place;
@@ -1419,8 +1831,8 @@ struct Target {
     url: String,
     /// The [name](name_of) of the one it means, as soon as the app has such a script.
     name: Option<String>,
-    /// Only this script, not every version of the file.
-    script: Option<engine::ScriptId>,
+    /// Only this script of that context, not every version of the file.
+    script: Option<(String, engine::ScriptId)>,
     /// The line is one of the code the app runs.
     generated: bool,
     line: u32,
@@ -1436,7 +1848,7 @@ fn target(args: &Debug, op: &str) -> Result<Target, String> {
             let id = engine::ScriptId(id as u32);
             let known = debugger().and_then(|d| d.script(id));
             let script = known.ok_or_else(|| format!("there is no script {}", id.0))?;
-            (Some(id), script.url.clone(), None)
+            (Some((here().name.clone(), id)), script.url.clone(), None)
         }
         (Some(url), None) if !url.is_empty() => (None, url.clone(), resolved(url)?),
         _ => return Err(format!("{op} needs a `url` or a `script`")),
@@ -1453,10 +1865,23 @@ fn target(args: &Debug, op: &str) -> Result<Target, String> {
 
 impl Target {
     fn is_for(&self, script: &engine::Script) -> bool {
-        match (self.script, &self.name) {
-            (Some(id), _) => id == script.id,
-            (_, Some(name)) => name_of(&script.url) == name,
-            _ => named(&script.url, &self.url),
+        match (&self.script, &self.name) {
+            (Some((context, id)), _) => *id == script.id && *context == here().name,
+            (_, Some(name)) if name_of(&script.url) == name => true,
+            (_, None) if named(&script.url, &self.url) => true,
+            _ => {
+                !self.generated
+                    && is_bundle(script)
+                    && map_of(script).is_ok_and(|map| self.source(script, &map).is_some())
+            }
+        }
+    }
+
+    /// Which of the sources of a script is the file it is in.
+    fn source(&self, script: &engine::Script, map: &Map) -> Option<u32> {
+        match module_of(&script.url) {
+            Some(id) => Some(own_source(map, id)),
+            None => bundled(map, self.name.as_deref(), &self.url),
         }
     }
 
@@ -1470,12 +1895,13 @@ impl Target {
     /// Where to ask the engine to stop in one script.
     fn places(&self, debugger: &Debugger, script: &engine::Script) -> Vec<lines::Generated> {
         let (line, column) = (self.line - 1, self.column.map(|column| column - 1));
-        let id = module_of(&script.url).filter(|_| !self.generated);
-        let Some((id, map)) = id.and_then(|id| Some((id, map_of(script).ok()?))) else {
+        let map = map_of(script).ok().filter(|_| !self.generated);
+        let source = map.and_then(|map| Some((self.source(script, &map)?, map)));
+        let Some((source, map)) = source else {
             return vec![(line, column.unwrap_or(0))];
         };
         let code = code_of(debugger, script.id);
-        code.and_then(|code| code.find(&map, own_source(&map, id), line, column))
+        code.and_then(|code| code.find(&map, source, line, column))
             .unwrap_or_default()
     }
 
@@ -1499,7 +1925,12 @@ impl Target {
     }
 }
 
-fn set_breakpoint(args: Debug, owner: Owner) -> Result<proto::Reply, String> {
+/// None when another context may still find the place, and the reply waits for that.
+fn set_breakpoint(
+    args: Debug,
+    owner: Owner,
+    reply: &Destination,
+) -> Result<Option<proto::Reply>, String> {
     let blank = |text: &String| text.trim().is_empty();
     if args.log.as_ref().is_some_and(blank) {
         return Err("`log` needs an expression".into());
@@ -1517,14 +1948,11 @@ fn set_breakpoint(args: Debug, owner: Owner) -> Result<proto::Reply, String> {
         .filter(|_| !target.generated)
         .and_then(|script| {
             let map = map_of(script).ok()?;
-            let own = own_source(&map, module_of(&script.url)?);
-            let source = map.sources.get(own as usize)?;
+            let source = map.sources.get(target.source(script, &map)? as usize)?;
             Some(maps::read_source(&source.file)?.into())
         });
-    let number = LAST_ID.get() + 1;
-    LAST_ID.set(number);
     let wire = proto::Breakpoint {
-        breakpoint: number,
+        breakpoint: 0,
         session: owner.name(),
         url: target.url.clone(),
         line: target.line,
@@ -1536,50 +1964,69 @@ fn set_breakpoint(args: Debug, owner: Owner) -> Result<proto::Reply, String> {
         error: None,
     };
     let nowhere = target.script.is_some().then(|| target.nowhere());
-    shared().breakpoints.push(Entry {
-        owner,
-        ids: Vec::new(),
-        target,
-        text,
-        newest: None,
-        wire: wire.clone(),
-    });
-    for script in &scripts {
-        bind(&debugger, number, script, false);
-    }
-    let mine = |entry: &Entry| entry.wire.breakpoint == number;
-    let wire = changed(&debugger, mine, |_| {}).unwrap_or(wire);
+    let number = {
+        let mut shared = shared();
+        if let Err(ended) = shared.live(&owner) {
+            drop(shared);
+            settle();
+            return Err(ended);
+        }
+        shared.last_breakpoint += 1;
+        let number = shared.last_breakpoint;
+        shared.breakpoints.push(Entry {
+            owner,
+            target,
+            text,
+            found: Vec::new(),
+            wire: proto::Breakpoint {
+                breakpoint: number,
+                ..wire
+            },
+        });
+        number
+    };
+    settle();
+    let mut shared = shared();
+    let wire = shared.entry(number).map(|entry| entry.wire.clone());
+    let wire = wire.ok_or_else(|| format!("breakpoint {number} was removed"))?;
     if let (true, Some(nowhere)) = (wire.places.is_empty(), nowhere) {
-        remove_breakpoints(mine);
+        shared.remove_breakpoints(|entry| entry.wire.breakpoint == number);
+        drop(shared);
         settle();
         return Err(nowhere);
     }
-    settle();
-    Ok(proto::Reply::Breakpoint(wire))
+    let mut contexts: Vec<String> = shared.agents().iter().map(|at| at.name.clone()).collect();
+    contexts.retain(|name| *name != here().name);
+    let waits = wire.places.is_empty() && !contexts.is_empty();
+    if waits {
+        shared.waiters.push(Waiter {
+            reply: reply.clone(),
+            until: Instant::now() + LONGEST_SEARCH,
+            awaited: Awaited::Breakpoint { number, contexts },
+        });
+    }
+    drop(shared);
+    if waits {
+        watch_deadlines();
+    }
+    settle_others();
+    Ok((!waits).then_some(proto::Reply::Breakpoint(wire)))
 }
 
 /// Sets a breakpoint in a script it is for, at the line that the one asked for is there. `update`:
 /// the script loads now, and the lines of the file are those of this version from here on.
 fn bind(debugger: &Debugger, number: u32, script: &engine::Script, update: bool) {
-    let entry = {
-        let shared = shared();
-        let mut all = shared.breakpoints.iter();
-        let entry = all.find(|entry| entry.wire.breakpoint == number);
-        entry.map(|e| (e.target.clone(), e.text.clone(), e.wire.clone()))
-    };
+    let entry = shared()
+        .entry(number)
+        .map(|e| (e.target.clone(), e.text.clone(), e.wire.clone()));
     let Some((mut target, text, wire)) = entry else {
         return;
     };
-    let map = module_of(&script.url).and_then(|id| Some((id, map_of(script).ok()?)));
-    let now = map
-        .as_ref()
-        .filter(|_| !target.generated)
-        .and_then(|(id, map)| {
-            map.sources
-                .get(own_source(map, id) as usize)?
-                .text
-                .as_deref()
-        });
+    let map = map_of(script).ok().filter(|_| !target.generated);
+    let now = map.as_ref().and_then(|map| {
+        let source = target.source(script, map)?;
+        map.sources.get(source as usize)?.text.as_deref()
+    });
     let followed = match (&text, now) {
         (Some(text), Some(now)) => lines::follow(text, now, target.line - 1),
         _ => Some(target.line - 1),
@@ -1601,17 +2048,19 @@ fn bind(debugger: &Debugger, number: u32, script: &engine::Script, update: bool)
     if ids.is_empty() && note.is_none() {
         note = Some(target.nowhere());
     }
+    BOUND.with_borrow_mut(|bound| {
+        let bound = bound.entry(number).or_default();
+        bound.ids.extend(ids);
+        bound.newest = Some(script.id);
+        bound.note = note;
+    });
     let mut shared = shared();
-    let mut all = shared.breakpoints.iter_mut();
-    let Some(entry) = all.find(|entry| entry.wire.breakpoint == number) else {
+    let Some(entry) = shared.entry(number) else {
         return;
     };
-    entry.ids.extend(ids);
-    entry.newest = Some(script.id);
-    if entry.target.script.is_none() && script.url != entry.target.url {
+    if entry.target.script.is_none() && script.url != entry.target.url && !is_bundle(script) {
         entry.target.name = Some(name_of(&script.url).to_owned());
     }
-    entry.wire.note = note;
     if let (Some(line), Some(now)) = (followed, now)
         && (update || text.is_none())
     {
@@ -1624,26 +2073,29 @@ fn bind(debugger: &Debugger, number: u32, script: &engine::Script, update: bool)
 /// its lines may have moved.
 pub(crate) fn files_changed() {
     let Some(debugger) = debugger() else { return };
-    let all: Vec<_> = shared()
-        .breakpoints
-        .iter()
-        .filter_map(|entry| Some((entry.wire.breakpoint, entry.newest?, entry.ids.clone())))
-        .collect();
+    let all: Vec<_> = BOUND.with_borrow(|bound| {
+        let all = bound.iter();
+        all.filter_map(|(number, bound)| Some((*number, bound.newest?, bound.ids.clone())))
+            .collect()
+    });
     for (number, script, ids) in all {
         let gone: Vec<_> = ids
             .into_iter()
             .filter(|&id| debugger.breakpoint_places(id).is_empty())
             .collect();
         remove_all(&debugger, &gone);
+        BOUND.with_borrow_mut(|bound| {
+            if let Some(bound) = bound.get_mut(&number) {
+                bound.ids.retain(|id| !gone.contains(id));
+            }
+        });
         let script = debugger.script(script);
         let map = script.and_then(|s| Some((module_of(&s.url)?.to_owned(), map_of(&s).ok()?)));
         {
             let mut shared = shared();
-            let mut all = shared.breakpoints.iter_mut();
-            let Some(entry) = all.find(|entry| entry.wire.breakpoint == number) else {
+            let Some(entry) = shared.entry(number) else {
                 continue;
             };
-            entry.ids.retain(|id| !gone.contains(id));
             let now = map.as_ref().and_then(|(id, map)| {
                 let source = map.sources.get(own_source(map, id) as usize)?;
                 source.text.as_deref()
@@ -1656,15 +2108,20 @@ pub(crate) fn files_changed() {
                 entry.text = Some(now.into());
             }
         }
-        changed(&debugger, |entry| entry.wire.breakpoint == number, |_| {});
+        changed(&debugger, number, |_| {});
     }
 }
 
 fn run_to(pause: &engine::Pause, mut args: Debug, owner: Owner) -> Result<(), String> {
+    let mut file = None;
     if args.url.is_none() && args.script.is_none() {
-        args.script = selected_script(pause).map(|script| f64::from(script.id.0));
+        let script = selected_script(pause);
+        file = script.as_ref().and_then(|script| selected_file(script));
+        args.script = script.map(|script| f64::from(script.id.0));
     }
-    let target = target(&args, "step to")?;
+    let mut target = target(&args, "step to")?;
+    // One script of a worker is many files.
+    target.name = file;
     let debugger = pause.debugger();
     let scripts = debugger.scripts().into_iter();
     let ids: Vec<_> = scripts
@@ -1772,6 +2229,17 @@ fn selected_script(pause: &engine::Pause) -> Option<Rc<engine::Script>> {
     pause.debugger().script(frames.list.first()?.script?)
 }
 
+/// The file of the selected frame, if that is in this script.
+fn selected_file(script: &engine::Script) -> Option<String> {
+    let pause = PAUSE.with_borrow(Clone::clone)?;
+    let page = pause.frames(SELECTED.get(), 1).ok()?;
+    let frame = page.list.first()?;
+    if frame.script != Some(script.id) {
+        return None;
+    }
+    frame_place(pause.debugger(), frame)?.file
+}
+
 /// The line of the selected frame, in its file or in the code the app runs.
 fn selected_line(generated: bool) -> Option<u32> {
     let pause = PAUSE.with_borrow(Clone::clone)?;
@@ -1785,30 +2253,42 @@ fn selected_line(generated: bool) -> Option<u32> {
 
 fn source(args: &Debug) -> Result<proto::Source, String> {
     let debugger = on()?;
+    let mut wanted = Target {
+        url: args.url.clone().unwrap_or_default(),
+        name: None,
+        script: None,
+        generated: args.generated == Some(true),
+        line: 1,
+        column: None,
+    };
     let script = match (&args.url, args.script) {
         (_, Some(id)) => debugger.script(engine::ScriptId(id as u32)),
         (Some(url), None) => {
-            let name = resolved(url)?;
+            wanted.name = resolved(url)?;
             let mut scripts = debugger.scripts().into_iter();
-            scripts.rfind(|s| match &name {
-                Some(name) => name_of(&s.url) == name,
-                None => named(&s.url, url),
-            })
+            scripts.rfind(|script| wanted.is_for(script))
         }
         (None, None) => PAUSE
             .with_borrow(Clone::clone)
             .and_then(|p| selected_script(&p)),
     }
     .ok_or("there is no such script; op \"scripts\" lists them")?;
-    let id = module_of(&script.url).filter(|_| args.generated != Some(true));
-    let map = id.map(|id| (id, map_of(&script)));
+    let is_module = module_of(&script.url).is_some();
+    if wanted.url.is_empty()
+        && !is_module
+        && let Some(file) = selected_file(&script)
+    {
+        wanted.url = file;
+    }
+    let map = (is_module || is_bundle(&script)) && !wanted.generated;
+    let map = map.then(|| map_of(&script));
     let unmapped = match &map {
-        Some((_, Err(why))) if !library(&script) => Some((*why).to_owned()),
+        Some(Err(why)) if !library(&script) => Some((*why).to_owned()),
         _ => None,
     };
-    let map = map.and_then(|(id, map)| Some((id, map.ok()?)));
-    let written = map.as_ref().and_then(|(id, map)| {
-        let source = map.sources.get(own_source(map, id) as usize)?;
+    let map = map.and_then(Result::ok);
+    let written = map.as_ref().and_then(|map| {
+        let source = map.sources.get(wanted.source(&script, map)? as usize)?;
         Some((source, source.text.clone()?))
     });
     let (file, outdated, text) = match written {
@@ -1856,11 +2336,7 @@ fn describe(pause: &engine::Pause, ran_to: &[engine::BreakpointId]) -> proto::Pa
     let debugger = pause.debugger();
     let reason = pause.reason();
     let breakpoint = match reason {
-        Reason::Breakpoint(id) if !ran_to.contains(&id) => shared()
-            .breakpoints
-            .iter()
-            .find(|entry| entry.ids.contains(&id))
-            .map(|entry| entry.wire.breakpoint),
+        Reason::Breakpoint(id) if !ran_to.contains(&id) => number_of(id),
         _ => None,
     };
     let exception = match reason {
@@ -2138,8 +2614,8 @@ fn set_variable(pause: &engine::Pause, args: &Debug) -> Result<proto::Evaluated,
         pause
             .set_variable(frame.scope(scope), name, new.value.id)
             .map_err(|e| match e {
-                engine::Error::Threw(error) => JsRuntime::with(|rt| {
-                    format!("setting it threw: {}", eval::thrown(rt.ctx(), error))
+                engine::Error::Threw(error) => in_context(|context| {
+                    format!("setting it threw: {}", eval::thrown(context, error))
                 }),
                 other => format!("`{name}` was not set: {other}"),
             })?;
@@ -2232,18 +2708,31 @@ mod tests {
     }
 
     #[test]
+    fn a_command_for_a_context_that_ended_reaches_no_other() {
+        let connection = std::sync::Arc::new(());
+        let args = serde_json::json!({ "op": "enable", "context": "worker:77", "session": "late" });
+        let args: Debug = serde_json::from_value(args).unwrap();
+        let caller = Caller {
+            generation: 0,
+            connection: std::sync::Arc::downgrade(&connection),
+            order: 1,
+        };
+        assert!(command(args, &caller, &Destination::unread()).is_err());
+        let req = serde_json::json!({ "cmd": "debug", "op": "resume", "context": "worker:77" });
+        let job = Job {
+            caller,
+            req: Ok(serde_json::from_value(req).unwrap()),
+            reply: Destination::unread(),
+        };
+        assert!(route(job).is_none());
+        assert!(shared().sessions.is_empty());
+    }
+
+    #[test]
     fn a_session_ends_with_its_connection_or_its_lease() {
         let now = Instant::now();
         let connection = std::sync::Arc::new(());
-        let mut shared = Shared {
-            sessions: Vec::new(),
-            breakpoints: Vec::new(),
-            attached: false,
-            requested: false,
-            paused: None,
-            finished: None,
-            waiters: Vec::new(),
-        };
+        let mut shared = Shared::new();
         shared.session(&Owner::Connection(std::sync::Arc::downgrade(&connection)));
         shared.session(&Owner::Named("ctl".into()));
         shared.session(&Owner::Named("ctl".into())).exceptions = Exceptions::Uncaught;

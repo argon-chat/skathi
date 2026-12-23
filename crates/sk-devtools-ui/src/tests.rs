@@ -904,7 +904,7 @@ fn replies_about_an_earlier_pause_or_a_removed_breakpoint_change_nothing() {
         pauses(ui, 1);
         assert_eq!(sources_of(ui)["open"]["file"], "src/a.ts");
         let stack = |pause: u64, name: &str| json!({"ok":true,"data":{"pause":pause,"selected":0,"total":1,"frames":[{"frame":0,"function":name,"place":null}]}});
-        let asked = |pause: u64| json!({"cmd":"debug","op":"stack","pause":pause});
+        let asked = |pause: u64| json!({"cmd":"debug","context":"main","op":"stack","pause":pause});
         answer(ui, asked(1), stack(1, "first"));
         ui.push(json!({"event":"debug","type":"resumed","context":"main","pause":1}));
         assert_eq!(sources_of(ui)["paused"], Value::Null);
@@ -932,6 +932,66 @@ fn replies_about_an_earlier_pause_or_a_removed_breakpoint_change_nothing() {
         assert_eq!(sources_of(ui)["breakpoints"][0]["shown"], 11);
         ui.act(Action::Debug(sources::SourceOp::Toggle(11)));
         assert_eq!(sources_of(ui)["breakpoints"], json!([]));
+    });
+}
+
+#[test]
+fn a_pause_of_one_context_takes_no_answers_about_another_and_hides_none() {
+    shell(|ui| {
+        debugged(ui);
+        let contexts = |names: &[&str]| {
+            let all: Vec<Value> = names.iter().map(|name| json!({"context":name})).collect();
+            json!({"event":"debug","type":"contexts","contexts":all})
+        };
+        let paused = |context: &str| {
+            json!({
+                "event":"debug","type":"paused","context":context,"pause":1,"reason":"breakpoint","function":"f",
+                "place":{"context":context,"script":4,"url":"sk://dev/1/src/a.ts","module":"src/a.ts","line":3,"column":1},
+            })
+        };
+        let resumed =
+            |context: &str| json!({"event":"debug","type":"resumed","context":context,"pause":1});
+        let answers = |ui: &mut Shell, context: &str| {
+            let frames = json!([{"frame":0,"function":context,"place":null}]);
+            let stack =
+                json!({"ok":true,"data":{"pause":1,"selected":0,"total":1,"frames":frames}});
+            answer(
+                ui,
+                json!({"cmd":"debug","context":context,"op":"stack","pause":1}),
+                stack,
+            )
+        };
+        let top = |ui: &mut Shell| sources_of(ui).pointer("/frames/0/function").cloned();
+
+        ui.push(contexts(&["main", "worker:1", "worker:2"]));
+        ui.push(paused("worker:1"));
+        ui.push(paused("main"));
+        assert_eq!(sources_of(ui)["context"], "worker:1");
+        answers(ui, "main");
+        assert_eq!(top(ui), None);
+        answers(ui, "worker:1");
+        assert_eq!(top(ui), Some(json!("worker:1")));
+
+        // The one that still stands comes on screen, and a worker that is gone leaves it.
+        ui.push(resumed("worker:1"));
+        assert_eq!(sources_of(ui)["context"], "main");
+        assert_eq!(top(ui), None);
+        ui.push(resumed("main"));
+        ui.push(paused("worker:2"));
+        assert_eq!(sources_of(ui)["context"], "worker:2");
+        ui.push(contexts(&["main", "worker:1"]));
+        let now = sources_of(ui);
+        assert_eq!(
+            (&now["context"], &now["paused"]),
+            (&json!("main"), &Value::Null)
+        );
+
+        // Left while a step is on its way, it is no longer paused.
+        ui.push(paused("main"));
+        ui.act(Action::Debug(sources::SourceOp::Step("over")));
+        ui.push(resumed("main"));
+        ui.act(Action::Debug(sources::SourceOp::Context("worker:1".into())));
+        assert_eq!(sources_of(ui)["contexts"][0]["paused"], false);
     });
 }
 
@@ -966,7 +1026,7 @@ fn a_step_that_took_long_ends_no_later_pause_of_the_same_number() {
 fn shows(ui: &mut Shell, file: &str) {
     let text = vec!["code();"; 100].join("\n");
     let source = json!({"script":4,"url":file,"module":file,"line":1,"lines":100,"text":text});
-    let asked = json!({"cmd":"debug","op":"source","for":file,"url":file});
+    let asked = json!({"cmd":"debug","context":"main","op":"source","for":file,"url":file});
     answer(ui, asked, json!({"ok":true,"data":source}));
 }
 
@@ -1007,6 +1067,32 @@ fn the_box_at_a_line_keeps_its_line_and_its_text_while_the_app_pauses() {
 }
 
 #[test]
+fn the_source_of_a_context_that_was_left_does_not_replace_the_one_on_screen() {
+    shell(|ui| {
+        debugged(ui);
+        let names = json!([{"context":"main"},{"context":"worker:1"}]);
+        ui.push(json!({"event":"debug","type":"contexts","contexts":names}));
+        pauses(ui, 1);
+        shows(ui, "src/a.ts");
+        let source = |context: &str, lines: u32| {
+            let text = vec!["code();"; lines as usize].join("\n");
+            let asked = json!({"cmd":"debug","context":context,"op":"source","for":"src/a.ts","url":"src/a.ts"});
+            let source = json!({"script":4,"url":"src/a.ts","module":"src/a.ts","line":1,"lines":lines,"text":text});
+            (asked, json!({"ok":true,"data":source}))
+        };
+        ui.act(Action::Debug(sources::SourceOp::Context("worker:1".into())));
+        let open = json!({"op":"open","file":"src/a.ts"});
+        let open = ui.update(|v, _, _| v.source_action(&open).unwrap());
+        ui.act(Action::Debug(open));
+        for (context, lines) in [("worker:1", 7), ("main", 9)] {
+            let (asked, result) = source(context, lines);
+            answer(ui, asked, result);
+        }
+        assert_eq!(sources_of(ui)["open"]["lines"], 7);
+    });
+}
+
+#[test]
 fn a_watch_has_the_value_of_the_selected_call_in_this_pause_only() {
     shell(|ui| {
         debugged(ui);
@@ -1019,13 +1105,20 @@ fn a_watch_has_the_value_of_the_selected_call_in_this_pause_only() {
         pauses(ui, 1);
         let frames = json!([{"frame":0,"function":"f","place":null},{"frame":1,"function":"g","place":null}]);
         let stack = |selected: u32| json!({"ok":true,"data":{"pause":1,"selected":selected,"total":2,"frames":frames}});
-        let asked =
-            |frame: u32| json!({"cmd":"debug","op":"eval","pause":1,"frame":frame,"watch":1});
+        let asked = |frame: u32| json!({"cmd":"debug","context":"main","op":"eval","pause":1,"frame":frame,"watch":1});
         let came_to = |frame: u32, text: &str, threw: bool| json!({"ok":true,"data":{"pause":1,"frame":frame,"threw":threw,"result":{"type":"number","text":text}}});
-        answer(ui, json!({"cmd":"debug","op":"stack","pause":1}), stack(0));
+        answer(
+            ui,
+            json!({"cmd":"debug","context":"main","op":"stack","pause":1}),
+            stack(0),
+        );
         answer(ui, asked(0), came_to(0, "7", false));
         assert_eq!(watch(ui)["values"][0]["text"], "7");
-        answer(ui, json!({"cmd":"debug","op":"select","pause":1}), stack(1));
+        answer(
+            ui,
+            json!({"cmd":"debug","context":"main","op":"select","pause":1}),
+            stack(1),
+        );
         answer(ui, asked(0), came_to(0, "8", false));
         assert_eq!(watch(ui)["values"][0]["text"], "7");
         answer(ui, asked(1), came_to(1, "Can't find variable: n", true));

@@ -9,8 +9,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 #[derive(Clone)]
 pub(super) struct Destination(Arc<Output>, Tag, Arc<HandedOver>);
 
-/// The pause a command led to, and the command: its client was told of that instead of the result.
-type HandedOver = OnceLock<(u64, &'static str)>;
+/// The context and the pause a command led to, and the command: its client was told of that instead
+/// of the result.
+type HandedOver = OnceLock<(String, u64, &'static str)>;
 
 #[derive(Clone)]
 pub(super) enum Tag {
@@ -25,7 +26,9 @@ impl Destination {
     }
     pub fn send(&self, text: String) {
         match self.2.get() {
-            Some((pause, command)) => super::debugger::finished(*pause, command, &text),
+            Some((context, pause, command)) => {
+                super::debugger::finished(context, *pause, command, &text)
+            }
             None => self.reply(text),
         }
     }
@@ -35,8 +38,14 @@ impl Destination {
     }
     /// Answers with `text` now, once: what `send` gets later goes to the `debug` stream.
     #[cfg(sk_debugger)]
-    pub fn hand_over(&self, pause: u64, command: &'static str, text: impl FnOnce(u64) -> String) {
-        if self.2.set((pause, command)).is_ok() {
+    pub fn hand_over(
+        &self,
+        context: &str,
+        pause: u64,
+        command: &'static str,
+        text: impl FnOnce(u64) -> String,
+    ) {
+        if self.2.set((context.into(), pause, command)).is_ok() {
             self.reply(text(pause));
         }
     }
@@ -327,7 +336,9 @@ fn subscribe(
     }
     #[cfg(sk_debugger)]
     if want & WANT_DEBUG != 0 {
-        out.event(debug_text(&super::debugger::state_event()));
+        for event in super::debugger::state_events() {
+            out.event(debug_text(&event));
+        }
     }
     drop(subs);
     super::signal_reads();
@@ -386,10 +397,12 @@ pub(super) fn wants_debug() -> bool {
 }
 
 #[cfg(sk_debugger)]
-pub(super) fn debug_event(event: &sk_devtools_proto::debug::Event) {
+pub(super) fn debug_event(event: impl FnOnce() -> Option<sk_devtools_proto::debug::Event>) {
     let Ok(mut subs) = SUBS.lock() else { return };
-    if subs.iter().any(|s| s.want & WANT_DEBUG != 0) {
-        broadcast(&mut subs, WANT_DEBUG, &debug_text(event));
+    if subs.iter().any(|s| s.want & WANT_DEBUG != 0)
+        && let Some(event) = event()
+    {
+        broadcast(&mut subs, WANT_DEBUG, &debug_text(&event));
     }
 }
 

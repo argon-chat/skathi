@@ -550,10 +550,10 @@ export const cli = {
     description:
       "Evaluate JavaScript inside the app's JSC, in global scope. Returns {value, type} or " +
       "{exception, stack}. The escape hatch for everything the other tools do not cover.",
-    usage: ["  eval     <js source> [--node ID]"],
+    usage: ["  eval     <js source> [--node ID] [--source worker:1]"],
     cli: (rest, flags) => {
       if (!rest.length) die("eval needs a JS source string");
-      return compact({ js: rest.join(" "), node: num(flags.node) });
+      return compact({ js: rest.join(" "), node: num(flags.node), source: stringFlag(flags.source) });
     },
   },
   debug: {
@@ -562,7 +562,8 @@ export const cli = {
       "stepping, the stack, scopes, and code run in a frame. op=break sets a breakpoint at a line of " +
       "a source file (op=source shows it as the app loaded it); then make the app run it, op=wait for the " +
       "pause, look at op=stack and op=scopes, and op=step or op=resume. A breakpoint follows its line " +
-      "through hot updates. While the app is paused, sk_eval runs " +
+      "through hot updates. Workers and isolates pause by themselves while the window goes on: pass the " +
+      "`context` that op=wait names to the other ops. While the window is paused, sk_eval runs " +
       "in the selected frame, sk_ping, sk_logs, sk_net, sk_issues, sk_sources and sk_perf answer, and " +
       "everything else says that it is paused. Always end with op=detach: an attached debugger slows " +
       "the app down. Object numbers and frames are valid during their pause only.",
@@ -590,9 +591,16 @@ export const cli = {
       "  debug detach                        end the session: its breakpoints go, the app resumes",
       "                                      it also ends five minutes after its last debug command;",
       "                                      --session NAME keeps several apart",
+      "                                      --context worker:1 with any of them: in a worker or an",
+      "                                      isolate, which pause by themselves; `debug` lists them",
     ],
     mcp: { session: "mcp" },
-    cli: (rest, flags) => compact({ session: stringFlag(flags.session) || "ctl", ...debugArgs(rest, flags) }),
+    cli: (rest, flags) =>
+      compact({
+        session: stringFlag(flags.session) || "ctl",
+        context: stringFlag(flags.context),
+        ...debugArgs(rest, flags),
+      }),
   },
   logs: {
     description:

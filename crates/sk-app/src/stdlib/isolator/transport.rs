@@ -150,6 +150,9 @@ pub(super) trait Backend: Send + Sync {
         size_of::<Envelope>().saturating_add(n)
     }
     fn running(&self, _active: bool) {}
+    /// Stops the time of the task under way, or lets the rest of it pass.
+    #[cfg(sk_debugger)]
+    fn clock(&self, _on: bool) {}
     /// The isolate runs on the app's thread, beside the app's contexts.
     fn shares_thread(&self) -> bool {
         false

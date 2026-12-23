@@ -3,17 +3,28 @@ use crate::stdlib::isolator;
 use sk_runtime::redjs::{
     api::{Context, Value},
     context::{self, ContextId},
-    webapi::messaging,
+    webapi::{messaging, worker::WorkerInfo},
 };
 use std::{collections::BTreeMap, ffi::c_void};
 
 static WORKERS: Mutex<BTreeMap<ContextId, u64>> = Mutex::new(BTreeMap::new());
 
-pub(crate) unsafe fn worker_started(id: u64, g: *mut c_void) {
+pub(crate) unsafe fn worker_started(info: &WorkerInfo, g: *mut c_void) {
     let Some(owner) = context::id_of(g) else {
         return;
     };
-    WORKERS.lock().unwrap().insert(owner, id);
+    WORKERS.lock().unwrap().insert(owner, info.id);
+    let file = || {
+        let path = info.url.split(['?', '#']).next()?;
+        let (_, file) = path.rsplit_once('/')?;
+        (!path.starts_with("data:")).then(|| file.to_owned())
+    };
+    let label = match &*info.name {
+        "" => file().unwrap_or_default(),
+        name => name.to_owned(),
+    };
+    // SAFETY: the worker's thread owns the context until `worker_ended`.
+    unsafe { debugger::started(format!("worker:{}", info.id), label, g) };
     if !enabled() {
         return;
     }
@@ -23,6 +34,7 @@ pub(crate) unsafe fn worker_started(id: u64, g: *mut c_void) {
     net::install(&c, false);
 }
 pub(crate) fn worker_ended(id: ContextId) {
+    debugger::ended();
     WORKERS.lock().unwrap().remove(&id);
 }
 pub(super) fn name(g: *mut c_void) -> String {
@@ -58,6 +70,19 @@ pub(crate) struct Evaluation {
     generation: u64,
 }
 impl Evaluation {
+    pub fn new(reply: Destination, generation: u64) -> Self {
+        Self {
+            reply: Some(reply),
+            generation,
+        }
+    }
+    /// # Safety
+    /// `g` is a live context of this thread.
+    pub unsafe fn run(self, g: *mut c_void, js: String) {
+        if self.live() {
+            self.finish(eval::evaluate(&unsafe { Context::from_raw(g) }, &js, None));
+        }
+    }
     fn live(&self) -> bool {
         enabled() && self.generation == ACCEPT_GEN.load(Ordering::SeqCst)
     }
@@ -87,10 +112,7 @@ impl Drop for Evaluation {
     }
 }
 pub(super) fn evaluate(source: String, js: String, reply: Destination, generation: u64) {
-    let call = Evaluation {
-        reply: Some(reply),
-        generation,
-    };
+    let call = Evaluation::new(reply, generation);
     let Some((kind, id)) = source.split_once(':') else {
         return;
     };
@@ -98,12 +120,8 @@ pub(super) fn evaluate(source: String, js: String, reply: Destination, generatio
     match kind {
         "worker" => {
             if let Some(owner) = worker(&source) {
-                messaging::run_on(owner, move |g| {
-                    if call.live() {
-                        // SAFETY: run_on invokes this closure on the owning worker under its VM lock.
-                        call.finish(eval::evaluate(&unsafe { Context::from_raw(g) }, &js, None));
-                    }
-                });
+                // SAFETY: run_on invokes this closure on the owning worker under its VM lock.
+                messaging::run_on(owner, move |g| unsafe { call.run(g, js) });
             }
         }
         "isolate" => isolator::inspect(id, js, call),

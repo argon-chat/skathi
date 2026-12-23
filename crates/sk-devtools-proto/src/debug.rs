@@ -31,6 +31,9 @@ pub struct Place {
     /// Why the code of an app has no `file`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmapped: Option<String>,
+    /// The context whose `script` this is, unless that is `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -107,6 +110,23 @@ pub struct Finished {
     pub reply: serde_json::Value,
 }
 
+/// Something that runs JavaScript: `main`, the window's, `worker:<id>` or `isolate:<id>`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Context {
+    pub context: String,
+    /// The name the app gave it, or its file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// The pause it is at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<u64>,
+    /// Why it cannot be debugged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+}
+
+/// Sessions, breakpoints and what to stop for are the app's; `attached`, `requested`, `paused` and
+/// `finished` are those of one context.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
     pub context: String,
@@ -121,6 +141,8 @@ pub struct State {
     pub breakpoints: Vec<Breakpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished: Option<Finished>,
+    #[serde(default)]
+    pub contexts: Vec<Context>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -288,8 +310,8 @@ pub enum Reply {
     State(State),
 }
 
-/// The `debug` stream. It starts with a [`Event::State`], and so does a new subscription after a
-/// `resync`.
+/// The `debug` stream. It starts with a [`Event::State`] for each context that can be debugged, and
+/// so does a new subscription after a `resync`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Event {
@@ -305,7 +327,6 @@ pub enum Event {
     },
     /// One that was set, found a place, or whose expression threw.
     Breakpoint {
-        context: String,
         #[serde(flatten)]
         breakpoint: Breakpoint,
     },
@@ -313,5 +334,9 @@ pub enum Event {
         context: String,
         #[serde(flatten)]
         finished: Finished,
+    },
+    /// One began or ended.
+    Contexts {
+        contexts: Vec<Context>,
     },
 }

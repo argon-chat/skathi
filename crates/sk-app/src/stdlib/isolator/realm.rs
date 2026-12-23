@@ -164,6 +164,8 @@ impl Realm {
                 return Ok(());
             }
         }
+        #[cfg(sk_devtools)]
+        crate::devtools::debugger::realm_opened(&unsafe { Context::from_raw(g) });
         #[cfg(feature = "storages")]
         let gate = grants.storage.disk.as_ref().map(|d| d.gate.clone());
         #[cfg(feature = "storages")]
@@ -242,6 +244,14 @@ impl Realm {
         drop(s);
         self.notify(failure.map_or(Frame::Exit(reason), Frame::Failed));
     }
+}
+
+#[cfg(sk_debugger)]
+pub(super) fn contexts() -> Vec<*mut c_void> {
+    OPEN.with(|open| {
+        let open = open.borrow();
+        open.values().map(|(g, _)| *g as *mut c_void).collect()
+    })
 }
 
 /// Closes realm `id` on the app's thread: what its context started stops, its isolate side and

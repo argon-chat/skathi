@@ -16,6 +16,14 @@ interface Place {
   column: number;
   outdated?: boolean;
   unmapped?: string;
+  context?: string;
+}
+
+interface Context {
+  context: string;
+  label?: string;
+  paused?: number;
+  unavailable?: string;
 }
 
 interface Value {
@@ -40,6 +48,8 @@ interface Breakpoint {
 }
 
 interface State {
+  context: string;
+  contexts?: Context[];
   attached: boolean;
   requested?: boolean;
   paused: {
@@ -118,13 +128,15 @@ const SETTLE_MS = 1000;
 
 /** Sends a `debug` request; a `wait` goes on for `limit` ms, a step ends with the next pause. */
 export async function follow(request: Request, send: (wire: Request) => Promise<Reply>, limit: number): Promise<Reply> {
-  const { op, token, cmd, session } = request;
+  const { op, token, cmd, session, context } = request;
   if (op !== "wait") {
     const reply = await send(request);
     if (!reply.ok || (op !== "step" && op !== "pause")) return reply;
     limit = SETTLE_MS;
   }
-  const wait = { ...(token === undefined ? {} : { token }), cmd, session, op: "wait" };
+  // Without one, a `wait` is for the first context that pauses.
+  const of = context ?? (op === "wait" ? undefined : "main");
+  const wait = { ...(token === undefined ? {} : { token }), cmd, session, context: of, op: "wait" };
   const end = Date.now() + limit;
   for (;;) {
     const left = Math.max(0, end - Date.now());
@@ -147,6 +159,9 @@ function at(place: Place | null): string {
   const note = unmapped ? `  in the code the app runs: ${unmapped}` : outdated ? `  ${OUTDATED}` : "";
   return `${named(place)}:${line}:${column}${note}`;
 }
+
+const titled = ({ context, label }: Pick<Context, "context" | "label">): string =>
+  label ? `${context} (${label})` : context;
 
 function value(v: Value): string {
   const number = v.object ? `  (${v.object})` : "";
@@ -177,7 +192,10 @@ const variable = (v: Variable): string =>
 function breakpoint(b: Breakpoint): string {
   const asked = `${b.url}:${b.line}${b.column ? `:${b.column}` : ""}`;
   return [
-    `breakpoint ${b.breakpoint}  ${b.places.map(at).join(", ") || `${asked}, ${b.note ?? "waiting for its script to load"}`}`,
+    `breakpoint ${b.breakpoint}  ${
+      b.places.map((place) => at(place) + (place.context ? ` in ${place.context}` : "")).join(", ") ||
+      `${asked}, ${b.note ?? "waiting for its script to load"}`
+    }`,
     ...(b.condition ? [`  if ${b.condition}`] : []),
     ...(b.log ? [`  logs ${b.log}`] : []),
     ...(b.error ? [`  threw ${b.error}`] : []),
@@ -186,14 +204,19 @@ function breakpoint(b: Breakpoint): string {
 
 function state(s: State): string {
   const lines: string[] = [];
+  const who = s.context === "main" ? "" : `${titled(s.contexts?.find((c) => c.context === s.context) ?? s)}: `;
   if (s.paused) {
     const { pause, reason, exception, code } = s.paused;
     const why = s.paused.breakpoint ? `breakpoint ${s.paused.breakpoint}` : reason;
-    lines.push(`paused (${pause}, ${why}) in ${s.paused.function || "(anonymous)"} at ${at(s.paused.place)}`);
+    lines.push(`${who}paused (${pause}, ${why}) in ${s.paused.function || "(anonymous)"} at ${at(s.paused.place)}`);
     if (code) lines.push(`    ${code}`);
     if (exception) lines.push(`exception: ${value(exception)}`);
-  } else if (s.requested) lines.push("running; it pauses at the next statement that runs");
-  else lines.push(s.attached ? "running" : "running, the debugger is off");
+  } else if (s.requested) lines.push(`${who}running; it pauses at the next statement that runs`);
+  else lines.push(who + (s.attached ? "running" : "running, the debugger is off"));
+  for (const other of s.contexts?.filter((c) => c.context !== s.context) ?? []) {
+    const { paused, unavailable } = other;
+    lines.push(`also ${titled(other)}: ${unavailable ?? (paused ? `paused (${paused})` : "running")}`);
+  }
   if (s.exceptions !== "none") lines.push(`stops at ${s.exceptions} exceptions`);
   lines.push(...s.breakpoints.map(breakpoint));
   if (s.finished) {
