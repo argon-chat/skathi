@@ -719,7 +719,7 @@ defineProps<{ message: string }>();
   z-index: 100;
 }
 </style>`,
-        note: "Teleported to the app root, the `fixed` box is placed against the window's edges.",
+        note: "A `fixed` box is placed against the window from anywhere in the page. The `<Teleport>` keeps it there even when an ancestor has a `transform` or a `filter`, which would contain it.",
       },
       {
         title: "Keep each section's header on top while its section scrolls",

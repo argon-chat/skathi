@@ -719,7 +719,7 @@ const domAndEvents = section("DOM and events", [
     },
   ),
   iface("ScrollTimeline", OK, "Runs an animation from the position of a scroll container instead of time.", {
-    since: "Unreleased",
+    since: "0.15.0",
     notes: [
       "Takes a `source`, the page by default, and an `axis`: `block`, `inline`, `x` or `y`.",
       "Pass it as the `timeline` of `element.animate()`, with `rangeStart` and `rangeEnd` for a part of the scroll.",
@@ -730,7 +730,7 @@ const domAndEvents = section("DOM and events", [
     related: ["view-timeline", "web-animations"],
   }),
   iface("ViewTimeline", OK, "Runs an animation from an element's way through its scroll container.", {
-    since: "Unreleased",
+    since: "0.15.0",
     notes: [
       "Takes a `subject`, an `axis`, and an `inset` as CSS text or an array of `CSS.px()` and `CSS.percent()`.",
       "`rangeStart` and `rangeEnd` of `element.animate()` take the names `cover`, `contain`, `entry`, `exit`, `entry-crossing`, `exit-crossing` and `scroll`.",

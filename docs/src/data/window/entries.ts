@@ -725,6 +725,7 @@ appWindow.addEventListener("restore", () => {
     returns: "`true` while the window is fullscreen.",
     notes: [
       "It covers `setFullscreen()`, element fullscreen in the main window and the macOS green button.",
+      "On Windows it follows the request: after `setFullscreen()` on a minimized window it has the new value, and the window switches when it is restored.",
       "It is reactive.",
     ],
     examples: [
@@ -1160,7 +1161,7 @@ function onVideoChange(video: { hdr: boolean } | null): void {
     name: "appWindow.corner",
     kind: "property",
     summary: "Reads or sets the main window's corners: one of the system's by name, or a radius in CSS px.",
-    since: "Unreleased",
+    since: "0.15.0",
     platforms: os(PART, NO, NO),
     syntax: 'appWindow.corner: "system" | "none" | "small" | "round" | number',
     notes: [
@@ -2747,7 +2748,7 @@ createApp(App).mount("#app");`,
     name: "window.corner",
     kind: "option",
     summary: "Sets the main window's corners when it opens.",
-    since: "Unreleased",
+    since: "0.15.0",
     platforms: os(PART, NO, NO),
     syntax: '{ "window": { "corner": "system" | "none" | "small" | "round" | number } }',
     params: [

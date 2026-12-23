@@ -1,0 +1,329 @@
+---
+title: Skathi 0.15
+metaTitle: "Skathi 0.15"
+description: Motion in plain CSS (springs, lists that glide, numbers that roll, scroll-driven animations), anchor positioning, mesh gradients, a JavaScript debugger in the inspector, streaming fetch, smaller apps and crash reports you can read.
+date: 2026-12-23
+draft: true
+tags: [release, css, animation, devtools, debugger, fetch, webgpu, performance, embedding]
+release:
+  version: "0.15.0"
+  platforms: Windows, macOS and Linux
+  install:
+    - label: New app
+      command: bun create skathi my-app
+    - label: Existing app
+      command: bun add @skathi-native/runtime@^0.15.0 && bun add -d @skathi-native/cli@^0.15.0
+    - label: Rust program
+      command: cargo add skathi@0.15.0
+    - label: .NET program
+      command: dotnet add package Skathi.Hosting --version 0.15.0
+---
+
+import Aside from "../src/components/blog/Aside.astro";
+import Feature from "../src/components/blog/Feature.astro";
+import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
+import Point from "../src/components/blog/Point.astro";
+import Points from "../src/components/blog/Points.astro";
+import Sample from "../src/components/Sample.astro";
+import Shot from "../src/components/Shot.astro";
+import heapShot from "../src/assets/devtools/heap-snapshots.png";
+import sourcesShot from "../src/assets/devtools/sources.png";
+
+0.15 is about motion. Lists glide into their new order, numbers roll, panels spring, and pages react to scrolling. Each one is a line of CSS, and none of them runs JavaScript per frame.
+
+The other big one: you can now stop your app at a line. The inspector has a debugger, and it knows your `.vue`, `.svelte` and `.ts` files.
+
+<FeatureGrid label="What is new in 0.15">
+  <Feature icon="sparkle" title="Motion in CSS" href="#things-that-move" tone="pink">
+    `spring()`, `layout-transition`, `text-transition` and scroll-driven animations.
+  </Feature>
+  <Feature icon="search" title="A debugger" href="#stop-right-there" tone="lilac">
+    Breakpoints, steps, scopes and watches, in workers and isolates too.
+  </Feature>
+  <Feature icon="layers" title="Anchor positioning" href="#menus-that-know-their-button" tone="yellow">
+    Menus and tooltips that stick to their button and flip when there is no room.
+  </Feature>
+  <Feature icon="wand" title="Mesh gradients" href="#colour-that-drifts" tone="blue">
+    `mesh-gradient()` blends a grid of colours, and it animates.
+  </Feature>
+  <Feature icon="plug" title="Streaming fetch" href="#answers-as-they-arrive" tone="yellow">
+    Read a response while it is still on its way.
+  </Feature>
+  <Feature icon="package" title="Smaller apps" href="#pack-lighter" tone="lilac">
+    `"trim": true` leaves out WebGPU, Web Audio and Lottie when you don't use them.
+  </Feature>
+  <Feature icon="alert" title="Crash reports" href="#when-it-does-crash" tone="pink">
+    A small text file, and a command that turns it into names and lines.
+  </Feature>
+  <Feature icon="gauge" title="Smoother WebGPU" href="#no-more-frozen-first-frames" tone="blue">
+    Pipelines compile in the background instead of freezing the first frames.
+  </Feature>
+</FeatureGrid>
+
+## Things that move
+
+Here's the CSS of a playlist sorted by likes. Like a song until it overtakes the one above it:
+
+<Sample src="motion/Playlist" region="css" />
+
+The number rolls up. The row slides over its neighbour with a little bounce. That's three declarations, and there's no library behind them.
+
+### Lists that glide
+
+`layout-transition` moves an element to the place a new layout gives it. Reorder a list, remove a row, open a sidebar: whatever moved slides there from where it was.
+
+It handles sizes too. A card that grows keeps its text and corners sharp, because the box grows and nothing stretches.
+
+### Numbers that roll
+
+`text-transition: numeric` rolls only the digits that changed. Up when the number grows, down when it falls. It understands prices, percentages, `1.2K`, `12 MB` and `09:59`, and `99` to `100` grows a digit on the left.
+
+### Springs that remember
+
+```css
+.panel {
+  transform: translateX(-280px);
+  transition: transform 400ms spring();
+}
+.panel.open {
+  transform: translateX(0px);
+}
+```
+
+Close the panel while it's still opening. An ordinary curve would stop dead and start over. A spring keeps its speed, slows down and turns around.
+
+Want a bounce? `spring(0.3)`. Got numbers from your designer? `spring(1 170 26)` takes mass, stiffness and damping.
+
+### Pages that react to scrolling
+
+```css
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+.card {
+  animation: appear linear both;
+  animation-timeline: view();
+  animation-range: entry;
+}
+```
+
+Each card fades in as it enters the view. These are the scroll-driven animations of the web: `scroll()`, `view()`, named timelines and ranges. `ScrollTimeline` and `ViewTimeline` do the same from script.
+
+The [motion guide](/guides/motion/) has the whole set, and says what happens when the user prefers less of it.
+
+## Stop right there
+
+The basket shows the wrong total. Open **Sources** with Ctrl+9, click beside the line that adds it up, and press the button in the app.
+
+<Shot
+  src={sourcesShot}
+  alt="The Sources panel stopped at a breakpoint, with the app’s code, the call stack and the variables of the function."
+  caption="The app waits while you look around."
+/>
+
+It stops in the file you wrote, not in the bundle. From there you can:
+
+- **Step** over, into and out of calls, with the async calls that led here still on the stack.
+- **Look and change.** Scopes, watches, and a console that runs in the paused function.
+- **Stop only when it matters.** Conditions, uncaught exceptions, or logpoints that print and never stop.
+- **Catch who did it.** Right-click an element and stop before its children, its attributes or the element itself change.
+- **Follow the work.** Breakpoints reach [workers and isolates](/devtools/sources/#workers-and-isolates), and packaged apps that carry the devtools.
+
+Breakpoints stay on their lines while `sk dev` swaps the code under them.
+
+Prefer a terminal, or have a coding agent? [`sk ctl debug`](/devtools/debugger/) does all of it:
+
+```bash
+bunx sk ctl debug break src/cart.ts:18
+bunx sk ctl click ".checkout"
+bunx sk ctl debug wait
+```
+
+## What is holding this?
+
+Memory grows, and you don't know why. Take a [heap snapshot](/devtools/performance/#heap-snapshots-what-is-holding-javascript-objects), use the app for a bit, take another one and compare.
+
+<Shot
+  src={heapShot}
+  alt="Two heap snapshots are compared. 250 ChatMessage objects are new, and the selected one is held by GlobalObject.store.messages.get(520)."
+  caption="250 messages are new, and this is the map that keeps them."
+/>
+
+The rest of the inspector grew as well:
+
+- **Network** can slow the connection down, block URLs, show WebSocket messages and export a HAR file.
+- **Performance** saves a recording to a file. A colleague can open it, or read it with `sk recording`.
+- **Console** links stack lines to Sources, and has `console.table`, groups, timestamps and **Preserve log**.
+- **Emulation** adds the pixel ratio, and overlays show what gets repainted.
+- **Application** edits IndexedDB records and clears the site's data.
+- **Everywhere**, you can select text, and lists stay where you scrolled them.
+
+## Menus that know their button
+
+<Sample src="anchor-positioning/SortMenu" region="css" />
+
+That's a menu under its button. It follows the button while the page scrolls, opens upwards when there's no room below, and is at least as wide as the button. No `getBoundingClientRect()`, no resize listener.
+
+This is CSS anchor positioning, as in browsers: `position-area`, `anchor()`, `anchor-size()` and `@position-try`. [The guide](/guides/anchor-positioning/) builds a menu, a toolbar tooltip and an underline that slides between tabs.
+
+## Colour that drifts
+
+```css
+.stage {
+  background-image: mesh-gradient(
+    3 3,
+    #0f172a,
+    #1e3a8a,
+    #0f172a,
+    #1e3a8a,
+    #38bdf8 30% 35%,
+    #312e81,
+    #0f172a,
+    #312e81,
+    #0f172a
+  );
+}
+```
+
+Three columns, three rows, nine colours. Give a point a position and the colours bend around it. Points and colours both animate, so a background can slowly drift.
+
+[`mesh-gradient()`](/css/function-mesh-gradient/) works wherever a gradient does, masks and `background-clip: text` included.
+
+`filter` and `backdrop-filter` learned `grayscale()` and `brightness()` too. Dim a photo on hover, or grey out a whole card with everything in it.
+
+## Text that wraps like text
+
+A sentence with a link, a badge and a bold word in it is now one paragraph. Lines break inside the link, the badge sits on the baseline, and a highlight follows the words onto the next line.
+
+```html
+<p>Deployed <code>api</code> to <a href="#">production in Frankfurt</a> <span class="badge">2 min ago</span></p>
+```
+
+Fonts got more careful as well. `sans-serif`, `serif` and `monospace` are now chosen for each script and language, so `lang="ja"` gets a Japanese font and not a Chinese one.
+
+## Answers as they arrive
+
+`fetch()` now resolves as soon as the headers are in, and the body streams.
+
+```ts
+const response = await fetch("https://api.example.com/chat", { method: "POST", body: question });
+
+const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+for (let part = await reader.read(); !part.done; part = await reader.read()) {
+  answer.value += part.value;
+}
+```
+
+An answer from a language model appears word by word. A huge download can go straight to disk. `response.formData()` is there too.
+
+## No more frozen first frames
+
+A WebGPU app with dozens of pipelines used to sit still while they compiled. Now they compile on other threads. In our fluid simulation template, with 51 of them, the pauses at start went from about 5.5 seconds to 0.6.
+
+`sk dev` keeps the compiled shaders, so the next start is quick too. When the GPU can't keep up, `requestAnimationFrame` slows down with it, so your input no longer waits behind a queue of frames.
+
+## Pack lighter
+
+```json
+{
+  "trim": true
+}
+```
+
+With that in [sk.config.json](/sk-config/#trim), or with `sk publish --trim`, the build looks for WebGPU, Web Audio and Lottie in your app and cuts out what it can't find. A small Windows app goes from 115.6 MB to 102.8 MB, and to 88.2 MB as a [native image](/guides/aot/) without the JIT.
+
+It tells you what it kept, and where your code uses it:
+
+```
+trim: removed WebGPU (5.3 MB), Lottie (2.6 MB); the executable is 8.2 MB smaller
+trim: kept Web Audio: AudioContext in src/sound.ts:18
+```
+
+Linux and macOS apps shrink without doing anything. The Linux x64 host went from 142.5 to 113.6 MB, and the one for Apple silicon from 117.2 to 93.1 MB.
+
+## When it does crash
+
+When native code in a published app crashes, the app now leaves a small text file in its own data folder. Nothing is sent anywhere. Ask the user for the file, then:
+
+```bash
+bunx sk symbolicate crash-1.txt --symbols dist/release/.sk/symbols
+```
+
+Out come function names, files and lines. [Where to find the reports](/guides/crash-reports/) on each system.
+
+## Edit, save, see
+
+- **Edits land in about 0.1 s**, also when the window sits idle in the background.
+- **`sk dev` starts faster** with shader effects: 2.3 seconds instead of 3.5 for an app with six of them.
+- **It never shows you yesterday's build.** The app starts when the new one is ready, and a broken one says so.
+- **Every shader file counts.** Change a file that a shader includes and the shader rebuilds.
+
+## Small things that add up
+
+- **Round windows.** `appWindow.corner = 20` gives a Windows 11 window any radius you like, shadow included. It needs a hidden title bar and no backdrop. The names `none`, `small` and `round` work as well.
+- **Links on macOS.** `appLaunch.registerProtocol("notes")` makes `notes://` links open your app.
+- **`position: fixed`** stays in the window whatever scrolls around it, with no `<Teleport>`.
+- **Fullscreen on a minimized window** takes effect when the window comes back.
+- **`alwaysOnTop` on macOS** switches without a jump or a flicker, wherever the window is.
+- **Animation loops** no longer grow the JavaScript heap.
+- **Gradients with stops in pixels** look the same at every display scale.
+- **Measuring after hover.** A script that reads a box after `:hover` or `:active` moved it gets the new place.
+- **`innerWidth` and `innerHeight`** are rounded, not cut.
+
+## For embedders
+
+<Points label="Changes for embedders">
+<Point icon="cpu" title="Input for your viewport" tag="Rust" tone="pink">
+
+[`SurfaceHandle::on_input`](/embedding/surface-input/) hands the keys, pointer and wheel of an `<sk-surface>` to Rust, before the page and with the system's timestamps. Every press gets its release, also when focus is lost halfway.
+
+</Point>
+<Point icon="monitor" title="A new GPU device" tag="Surface" tone="blue">
+
+`SurfaceEvent::DeviceReady` says when a replaced device can be drawn to, and `Handle::wait_ready_timeout` waits for a host with a limit.
+
+</Point>
+<Point icon="window" title="Frame feedback per display" tag="Windows 11" tone="yellow">
+
+Frame feedback follows the display the window is on, also when the displays run at different rates.
+
+</Point>
+<Point icon="package" title="One version" tag="Crates" tone="lilac">
+
+Skathi and its gpui crates now share a version number. `<SkWindow>` has an `error` event for a window that could not open.
+
+</Point>
+</Points>
+
+<Aside kind="warning" title="What 0.15 does not do yet">
+
+- **Debugging on Linux, and in apps embedded in your own executable.** [Embedded apps](https://github.com/argon-chat/skathi/issues/774) are on the list. A native image needs `SK_APP_ENGINE=jit` to stop at breakpoints.
+- **Trimming on Linux and macOS.** `"trim"` works for Windows x64.
+- **Some Tailwind utilities draw nothing.** Contrast, invert, sepia, saturate and hue filters on elements, `float`, `rtl:`, columns, tables, `resize`, 3D transforms and blend modes. `sk check` points at each one.
+- **Subgrid** is [still open](https://github.com/argon-chat/skathi/issues/577).
+
+</Aside>
+
+## Upgrading
+
+Run the commands at the top of this post, then `bunx sk check`. The prebuilt hosts and the full changelog are in the [GitHub release](https://github.com/argon-chat/skathi/releases/tag/v0.15.0).
+
+Most apps build as they are. A few things can look or behave differently, nearly always closer to a browser:
+
+- **Lines can break in other places.** Text and inline elements wrap together, after a hyphen or before a bracket. Padding on an inline element no longer makes its line taller.
+- **`position: fixed` means the window.** It no longer scrolls or clips with the parent, unless an ancestor has a `transform`, a `filter` or the like.
+- **Generic font families may pick another font.** `sans-serif`, `serif` and `monospace` are Arial, Times New Roman and Consolas on Windows, and Helvetica, Times and Menlo on macOS. Name a family to be sure.
+- **`fetch()` resolves earlier.** A connection that breaks midway now fails in `text()` or `json()`, not in `fetch()`. Keep both inside the `try`.
+- **Filters run in the order you write them.** This matters for a `backdrop-filter` with several functions. A negative amount drops the declaration.
+- **Pixel stops in gradients and masks are CSS pixels.** On a scaled display they used to be smaller.
+- **`<sk-surface>` takes focus** when it's clicked. Add `nofocus` to keep the old behaviour.
+- **Embedders:** rebuild your resources on `DeviceReady`, not on a second `DeviceLost`. A `match` over `SurfaceEvent` needs an arm for it.
+
+## Thank you
+
+That's 0.15. Thanks to everyone who filed an issue, sent a recording or told us which animation felt wrong.
+
+If something looks off, [open an issue](https://github.com/argon-chat/skathi/issues). Happy building!

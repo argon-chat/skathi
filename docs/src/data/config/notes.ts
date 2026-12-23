@@ -165,6 +165,7 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     example: "acrylic",
   },
   "window.corner": {
+    since: "0.15.0",
     default: '`"system"`',
     notes: ["Windows 11 only. A radius needs a `backdrop` of `transparent` or `none` and a hidden title bar."],
     example: 20,
@@ -338,15 +339,16 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   },
   trim: {
     platforms: "Windows x64. On other systems `sk publish` keeps every feature and says so.",
+    since: "0.15.0",
     notes: [
-      "Read by `sk publish` only; `sk dev` and `sk build` keep every feature.",
+      "Read by `sk publish` only; `sk dev` and `sk build` keep every feature. `sk publish --trim` turns it on for one build.",
       "Code that can make up a name at run time (`eval`, `window[name]`, `'sk-' + kind`, `import(url)`, a worker loaded by URL, `skathi:isolator`, `skathi:ffi`) keeps every feature that `remove` does not name.",
       "[Leave out features the app does not use](/guides/best-practices/#leave-out-features-the-app-does-not-use) has the sizes and what a removed feature does.",
     ],
     example: true,
   },
-  keep: { default: "`[]`", example: ["webgpu"] },
-  remove: { default: "`[]`", example: ["lottie"] },
+  keep: { since: "0.15.0", default: "`[]`", example: ["webgpu"] },
+  remove: { since: "0.15.0", default: "`[]`", example: ["lottie"] },
   publishSingleFile: {
     platforms: "Windows and Linux. A macOS app is a bundle: `sk publish` refuses the option for macOS.",
     notes: [
