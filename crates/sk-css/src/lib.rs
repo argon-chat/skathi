@@ -61,7 +61,7 @@ use parcel_selectors::parser::Component;
 pub use animator::{
     script_keyframes, strip_transitioned, AnimEvent, AnimEventKind, Animator, Attachment,
     BoxMotion, Moved, ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
-    ScrollKey,
+    ScrollKey, Tween,
 };
 pub use corner_shape::to_css as corner_shape_css;
 pub use dynamic_range::{DynamicRangeLimit, CONSTRAINED_HEADROOM};
@@ -83,6 +83,7 @@ pub fn css_string(value: &str) -> String {
 
 pub use filter::filter_css;
 pub use mapper::css_above_white;
+pub use mapper::mesh_gradient_css;
 pub use mapper::COLOR_SCHEME;
 
 /// The inherited sampling keyword for a native surface.
@@ -123,8 +124,8 @@ pub use rgb_space::{convert_rgb, from_linear, to_linear, RgbSpace};
 pub use spring::{Spring, SpringShape};
 pub use text_box::{FieldSizing, LayoutValue, TextBoxEdge, TextBoxMetrics, TextBoxTrim};
 pub use transition::{
-    covered, parse_easing, spec_for, Delay, Easing, LayoutTransition, StepPosition,
-    TransitionProperty, TransitionSpec, ANIMATABLE_COUNT,
+    covered, parse_easing, spec_for, uses_text_transition, Delay, Easing, LayoutTransition,
+    StepPosition, TransitionProperty, TransitionSpec, ANIMATABLE_COUNT,
 };
 pub use vars::{VarChanges, Vars};
 
@@ -4386,6 +4387,8 @@ impl Engine {
             *r != StyleRefinement {
                 background: r.background.clone(),
                 background_layers: r.background_layers.clone(),
+                vn_background_meshes: r.vn_background_meshes.clone(),
+                vn_mask_meshes: r.vn_mask_meshes.clone(),
                 border_color: r.border_color,
                 vn_border_colors: r.vn_border_colors.clone(),
                 vn_inherit_background: r.vn_inherit_background,
@@ -8683,7 +8686,10 @@ mod tests {
         let input = &states[3];
         let track = input.range_track.as_ref().unwrap();
         assert_eq!(track.base.size.height, Some(gpui::px(4.).into()));
-        assert!(!track.extras.resolve_background_layers().is_empty());
+        assert!(!track
+            .extras
+            .resolve_background_layers(&Default::default())
+            .is_empty());
         let thumb = input.range_thumb.as_ref().unwrap();
         assert_eq!(thumb.base.size.width, Some(gpui::px(11.).into()));
         assert!(thumb.base.background.is_some());
@@ -10599,7 +10605,7 @@ mod tests {
                 ".box{{--img:linear-gradient(black,white);{decl}}}"
             ))
             .extras
-            .resolve_background_layers()
+            .resolve_background_layers(&Default::default())
         };
         let var = "background-image:var(--img)";
         for literal in [
@@ -10617,7 +10623,10 @@ mod tests {
     fn background_reset_clears_the_fill_and_gradient() {
         let cs=animated(".box{background:red;background-image:linear-gradient(in srgb,red,blue);background:initial}");
         assert!(cs.base.background.is_none());
-        assert!(cs.extras.resolve_background_layers().is_empty());
+        assert!(cs
+            .extras
+            .resolve_background_layers(&Default::default())
+            .is_empty());
     }
 
     #[test]

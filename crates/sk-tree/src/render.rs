@@ -464,7 +464,8 @@ struct Placing {
 /// The probe, shifted by `position: sticky` when the box has a [`crate::sticky::Spec`]: outside the
 /// probe, so rectangles and hit tests see where it is painted.
 fn placed(id: u32, by: Placing, root: bool, inner: AnyElement) -> AnyElement {
-    crate::sticky::wrap(id, by.sticky, probe_at(id, root, by.moves, inner))
+    let placed = crate::sticky::wrap(id, by.sticky, probe_at(id, root, by.moves, inner));
+    tree::read_tree(|t| crate::text_roll::glide(t, id, false, placed))
 }
 
 pub(crate) fn probe_at(
@@ -497,6 +498,7 @@ pub(crate) fn gc_node_state() {
     crate::cull::gc(&live);
     crate::scroll::gc(&live);
     crate::sticky::gc(&live);
+    crate::text_roll::gc(&live);
     crate::anchor::gc(&live);
     crate::layout_move::gc(&live);
     img_src::gc(live);
@@ -2051,6 +2053,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
     if !windows::is_primary(win) {
         windows::set_primary(win);
     }
+    tree::read_tree(|t| crate::text_roll::begin_frame(t, win));
     reset_bounds(win);
     crate::sticky::begin_frame(win);
     crate::anchor::begin_frame(win);
@@ -2311,6 +2314,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
     // is on screen; `windows::window_of_node` routes atlas tiles, `@media` environments and hit
     // tests from it.
     windows::set_painted_root(win, id);
+    tree::read_tree(|t| crate::text_roll::begin_frame(t, win));
     reset_bounds(win);
     crate::sticky::begin_frame(win);
     crate::anchor::begin_frame(win);
@@ -2552,13 +2556,14 @@ fn build_node<V: 'static>(
                     let text = crate::selection::text_element(
                         t, id, &node.text, ws, lead, text, case, fragment,
                     );
-                    if synthetic_inline_item(t, node) {
+                    let item = if synthetic_inline_item(t, node) {
                         let mut anonymous = div();
                         apply_inline_item_style(anonymous.style(), t, node);
                         anonymous.child(text).into_any_element()
                     } else {
                         text
-                    }
+                    };
+                    crate::text_roll::glide(t, id, true, item)
                 }
             }
         }
@@ -2708,7 +2713,8 @@ fn build_node<V: 'static>(
                 // A `url()` layer anywhere in the stack moves the whole stack into a painter child
                 // (`crate::bgimage`) so gradients and images keep CSS order; gpui keeps only the
                 // colour.
-                let bg_stack = extras.resolve_background_stack();
+                let meshes = d.style().vn_background_meshes.clone().unwrap_or_default();
+                let bg_stack = extras.resolve_background_stack(&meshes);
                 apply_background_layers(d.style(), &extras, bg_stack.is_some());
                 apply_background_clip_text(d.style(), &extras, id as u64);
                 apply_self_blur(d.style(), t, id, node);
@@ -3372,6 +3378,7 @@ fn apply_background_clip_text(style: &mut gpui::StyleRefinement, extras: &sk_css
     style.vn_text_fill = Some(gpui::VnTextFill {
         group_id: id,
         backgrounds,
+        meshes: style.vn_background_meshes.clone().unwrap_or_default(),
     });
     style.background = Some(gpui::Fill::Color(gpui::transparent_black().into()));
     style.background_layers = Some(Vec::new());
@@ -3386,17 +3393,18 @@ fn apply_background_layers(
     extras: &sk_css::Extras,
     painted_by_child: bool,
 ) {
+    let meshes = style.vn_background_meshes.clone().unwrap_or_default();
     if extras.background_clips.is_some() {
-        style.vn_background_clips = Some(extras.resolve_background_clips());
+        style.vn_background_clips = Some(extras.resolve_background_clips(&meshes));
     }
-    if extras.background_images.is_none() {
+    if extras.background_images.is_none() && meshes.is_empty() {
         return;
     }
     if painted_by_child {
         style.background_layers = Some(Vec::new());
         return;
     }
-    let layers = extras.resolve_background_layers();
+    let layers = extras.resolve_background_layers(&meshes);
     if !layers.is_empty() {
         style.background_layers = Some(layers);
     }
@@ -3918,6 +3926,7 @@ fn pseudo_element(
 ) -> AnyElement {
     let mut d = div();
     *d.style() = (*pb.style).clone();
+    apply_background_layers(d.style(), &pb.extras, false);
     if pb.extras.mask_ring() {
         d.style().vn_mask_ring = Some(true);
     }

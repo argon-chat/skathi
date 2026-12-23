@@ -351,13 +351,13 @@ describe("CSS warnings in sk build and sk dev", () => {
 
     appendFileSync(join(app, "src/fine.css"), ".added {\n  float: right;\n}\n");
     await until("rev 2");
-    await until("src/fine.css:70:3 SK4001");
+    await until("src/fine.css:74:3 SK4001");
     appendFileSync(join(app, "src/fine.css"), ".again {\n  color: red;\n}\n");
     await until("rev 3");
     appendFileSync(join(app, "src/main.css"), ".more {\n  color: blue;\n}\n");
     await until("rev 4");
     await Bun.sleep(200);
-    expect(count("src/fine.css:70:3 SK4001")).toBe(1);
+    expect(count("src/fine.css:74:3 SK4001")).toBe(1);
     expect(count("src/main.css:3:3 SK4001")).toBe(1);
   }, 90_000);
 });

@@ -192,6 +192,18 @@ fn vn_ink(
     each!(3, &scene.underlines, |u| u
         .transformation
         .transform_bounds(u.bounds));
+    for mesh in &scene.vn_meshes {
+        let mut record = mesh.mesh;
+        record.quad.order = 0;
+        push(
+            hash(8, &[record], hash(9, &mesh.points, 0)),
+            record
+                .quad
+                .transformation
+                .transform_bounds(record.quad.bounds),
+            &record.quad.content_mask,
+        );
+    }
     each!(4, &scene.subpixel_sprites, |s| s
         .transformation
         .transform_bounds(s.bounds));

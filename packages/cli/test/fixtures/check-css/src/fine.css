@@ -66,3 +66,7 @@ input::placeholder,
   font-display: swap;
 }
 @layer a, b;
+.f {
+  background: mesh-gradient(2 2 in oklab, red, blue 100% 10%, lime, white);
+  mask-image: mesh-gradient(2 2, #000, #000, #0000, #0000);
+}

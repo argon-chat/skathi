@@ -1,0 +1,79 @@
+main {
+  position: relative;
+  width: 610px;
+  height: 370px;
+  background: white;
+}
+.cell {
+  position: absolute;
+  width: 100px;
+  height: 100px;
+}
+#moved {
+  background: mesh-gradient(3 3, red, red, red, red, blue 70% 30%, lime, lime, lime, lime);
+}
+#tiled {
+  background: mesh-gradient(2 2, red, red, blue, blue) 0 0 / 50px 50px;
+}
+#rounded {
+  border-radius: 50px;
+  background: mesh-gradient(2 2, red, red, red, red);
+}
+#alpha {
+  background: mesh-gradient(2 2, #f000, #f000, red, red);
+}
+#text-fill {
+  overflow: hidden;
+  font: 150px/100px sans-serif;
+  text-indent: -10px;
+  color: transparent;
+  background: mesh-gradient(2 2, red, blue, red, blue);
+  background-clip: text;
+}
+#mask {
+  background: blue;
+  mask-image: mesh-gradient(2 2, #000, #0000, #000, #0000);
+}
+#mask-boxes {
+  box-sizing: border-box;
+  padding: 20px;
+  background: blue;
+  mask: mesh-gradient(2 2, #000, #000, #000, #000) content-box;
+}
+#generated::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: mesh-gradient(2 2, red, red, blue, blue);
+}
+#lengths {
+  background: mesh-gradient(2 2, red 20px 10px, red calc(100% - 20px) 10px, red 20px 90px, red 80px 90px);
+}
+.half {
+  zoom: 0.5;
+  width: 200px;
+  height: 200px;
+  background: mesh-gradient(2 2, red 40px 20px, red 160px 20px, red 40px 180px, red 160px 180px);
+}
+#fade {
+  background: mesh-gradient(2 2 in srgb, red, red, red, red);
+  transition: background-image 100s linear -50s;
+}
+#fade.on {
+  background: mesh-gradient(2 2 in srgb, blue 20% 0%, blue, blue 20% 100%, blue);
+}
+@keyframes drift {
+  from {
+    background-image: mesh-gradient(3 3, red, red, red, red, blue 20% 50%, red, red, red, red);
+  }
+  to {
+    background-image: mesh-gradient(3 3, red, red, red, red, blue 80% 50%, red, red, red, red);
+  }
+}
+#keyframes {
+  animation: drift 2s linear infinite alternate;
+}
+#keyframes p {
+  margin: 0;
+  color: white;
+}

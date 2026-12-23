@@ -61,7 +61,7 @@ export type Category = (typeof categories)[number];
 /** Section prose from the coverage page that applies to the whole category. Inline code is Markdown. */
 export const categoryNotes: Readonly<Partial<Record<Category, string>>> = {
   "Transitions and animations":
-    "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform`, `filter`, `backdrop-filter` and `--shading`. Transitions and `@keyframes` also interpolate compatible typed custom properties registered with `@property` or `CSS.registerProperty()`. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
+    "These properties animate (transitions, `@keyframes`, `element.animate()`): `opacity`, `color`, `background-color`, the `mesh-gradient()`s of `background-image` and `mask-image`, `border-color`, `text-decoration-color`, `text-shadow`, `box-shadow`, `fill`, `stroke`, `width`, `height`, `min-*`, `max-*`, `padding-*`, `margin-*`, the `border-*-radius` corners, `corner-shape` and its corners, `border-*-width`, `row-gap`, `column-gap`, `font-size`, `object-position`, `aspect-ratio`, `transform`, `filter`, `backdrop-filter` and `--shading`. Transitions and `@keyframes` also interpolate compatible typed custom properties registered with `@property` or `CSS.registerProperty()`. `overflow` animates discretely in `@keyframes` and `element.animate()`. Any other property snaps to its end value.",
   "SVG properties in CSS":
     "App stylesheets use Skathi's cascade. An inline `<svg>` also has its own renderer, which reads presentation attributes, element styles and a `<style>` inside the SVG.",
   "Media features":
@@ -310,6 +310,7 @@ const GRADIENTS = [
   "function-repeating-linear-gradient",
   "function-repeating-radial-gradient",
   "function-repeating-conic-gradient",
+  "function-mesh-gradient",
 ];
 const COLOR_FUNCTIONS = [
   "function-rgb",
@@ -1325,6 +1326,32 @@ const typography = section("Typography and text", [
     "Offsets the first line of a block by a length or a percentage. Negative values move it outside the starting edge.",
   ),
   nativeProp("text-transform", "Changes the case of text: uppercase, lowercase or capitalized."),
+  nativeProp("text-transition", "Rolls the digits of a number to their new value when the text changes.", {
+    since: "Unreleased",
+    skathiOnly: true,
+    values: [
+      v("none", OK, "The initial value: a new text is shown at once."),
+      v(
+        "numeric <time> <timing-function>?",
+        OK,
+        "How long a digit rolls and on what curve, as in `transition`: `numeric 300ms`, `numeric 300ms ease-out`, `numeric 400ms spring(0.2)`. The timing function is `ease` when left out. `spring(<mass> <stiffness> <damping>)` needs no time.",
+      ),
+    ],
+    notes: [
+      "Not inherited: put it on the element that holds the text. Digits roll up when the number grows and down when it falls; characters that stay only move to their new place.",
+      "Digits are matched by place value, so `99` to `100` adds a digit on the left. Group separators, decimal marks, signs, currencies, percent signs, units such as `K` and `MB`, times such as `09:59`, several numbers in one text and the digits of other scripts are understood.",
+      "The new text is there at once for the DOM, selection, copying, assistive technology and layout. Only the drawing is on its way, so a roll costs no style or layout work per frame.",
+      "The element takes its new size at once. Its glyphs, and the boxes and text beside it in the same line of its parent, glide to their new places; boxes further out take theirs at once.",
+      "A change during a roll goes on from what is on screen, and `spring()` keeps its speed.",
+    ],
+    limitations: [
+      "A text without a matching number, a text that wraps and a text cut with an ellipsis change at once.",
+      "Digits of different widths move their neighbours. `font-variant-numeric: tabular-nums` keeps them still.",
+      "It starts no transition events.",
+    ],
+    aliases: ["numericText", "number flow", "odometer", "animated counter", "rolling digits"],
+    related: ["font-variant-numeric", "layout-transition", "function-spring", "media-prefers-reduced-motion"],
+  }),
   nativeSh(
     "text-decoration",
     "Draws lines on text, setting their kind, style, color and thickness in one declaration.",
@@ -1724,6 +1751,19 @@ const backgrounds = section("Backgrounds and borders", [
       aliases: ["gradient"],
     }),
   ),
+  fn("mesh-gradient()", OK, "Creates an image from a grid of colored points, joined smoothly in both directions.", {
+    skathiOnly: true,
+    notes: [
+      "Write the number of columns and rows, then a color and an optional position for each point, row by row. A point without a position lies on the even grid.",
+      GRADIENT_SPACE,
+      "Works in `background`, `background-image`, `mask` and `mask-image`, with their size, position and repeat, and with `background-clip: text`.",
+      "Positions and colors animate in transitions, `@keyframes` and `element.animate()` between grids of the same size.",
+    ],
+    limitations: ["A grid has 2 to 16 columns and rows."],
+    animates: "interpolated",
+    related: ["background-image", "mask-image", ...GRADIENTS.filter((s) => s !== "function-mesh-gradient")],
+    aliases: ["mesh gradient", "gradient"],
+  }),
   fn("image-set()", NO, "Picks the most suitable image from a set, for example by screen resolution.", {
     workaround: "Write one `url()` or a standard gradient.",
     aliases: ["-webkit-image-set()"],

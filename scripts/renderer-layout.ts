@@ -55,6 +55,9 @@ function slangFields(lines: string[], layout: RecordLayout, prefix = "value", st
         case "vec2f":
           expr = `${type === "vec2i" ? "asint" : "asfloat"}(uint2(${word}, read_word(base + ${index + 1}u)))`;
           break;
+        case "vec4f":
+          expr = `asfloat(uint4(${[0, 1, 2, 3].map((i) => `read_word(base + ${index + i}u)`).join(", ")}))`;
+          break;
         default:
           expr = `read_${snake(type)}(base + ${index}u)`;
       }
@@ -77,16 +80,17 @@ function slang(records: Records): string {
     const text = layout.name === "VnTextBackground";
     decoders.push(`${layout.name} load_${loader}(${text ? "uint start, " : ""}uint index) {`);
     const offset = `index * ${layout.stride / 4}u`;
-    const path = layout.name.startsWith("Path");
-    if (path) {
+    // These share one word buffer on wgpu, so each finds its records from an offset.
+    const packed = layout.name.startsWith("Path") ? "SK_PATH_TILE" : layout.name === "VnMeshPoint" ? "SK_VN_MESH" : "";
+    if (packed) {
       decoders.push(
-        "#if defined(SK_WGPU) && defined(SK_PATH_TILE)",
+        `#if defined(SK_WGPU) && defined(${packed})`,
         `    return ${reader}(globals.${loader}_base + ${offset});`,
         "#else",
       );
     }
     decoders.push(`    return ${reader}(${text ? "start + " : ""}${offset});`);
-    if (path) decoders.push("#endif");
+    if (packed) decoders.push("#endif");
     decoders.push("}", "");
   }
   return [
@@ -119,7 +123,7 @@ function rust(records: Records, layoutHash: string): string {
   const lines = [
     generated,
     "use super::*;",
-    "use crate::{DevicePixels, LinearColorStop};",
+    "use crate::{DevicePixels, LinearColorStop, VnMesh, VnMeshPoint};",
     "",
     "/// SHA-256 of the renderer's instance records, frame uniforms and binding slots.",
     "pub const RENDER_SHADER_LAYOUT_HASH: &str =",

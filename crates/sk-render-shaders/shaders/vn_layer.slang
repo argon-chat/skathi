@@ -196,7 +196,7 @@ float4 vn_layer_fragment(LayerVarying input) : SV_Target {
     uint mask_mode = layer.fill_rule >> 1u;
     if (mask_mode != 0u) {
         float4 value = mask_source.Load(int3(int2(position), 0));
-        color *= mask_mode == 2u ? dot(value.rgb, LUMA) : value.a;
+        color = mask_mode == 3u ? value * color.a : color * (mask_mode == 2u ? dot(value.rgb, LUMA) : value.a);
     }
     return color * (coverage * layer.opacity);
 }

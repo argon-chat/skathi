@@ -491,6 +491,8 @@ fn css_value(v: Animatable, current: impl FnOnce() -> Hsla) -> Option<String> {
         | Animatable::FlexDirection(_)
         | Animatable::FlexWrap(_)
         | Animatable::Effect(_)
+        // The other images of the list are not in the value.
+        | Animatable::Meshes(_)
         | Animatable::EffectFade(..) => return None,
     })
 }

@@ -1,0 +1,80 @@
+html,
+body,
+main {
+  margin: 0;
+  background: white;
+  color: black;
+  font-family: Arial;
+}
+.quick {
+  text-transition: numeric 120ms ease-out;
+}
+/* Stands half-way for longer than any test runs. */
+.held {
+  text-transition: numeric 900s steps(2, start);
+}
+.box {
+  position: absolute;
+  width: 180px;
+  height: 40px;
+  font-size: 24px;
+  line-height: 40px;
+}
+.big {
+  width: 80px;
+  height: 100px;
+  font-size: 40px;
+  line-height: 100px;
+}
+.spaced {
+  letter-spacing: 3px;
+}
+.centered {
+  text-align: center;
+}
+.shadow {
+  color: rgb(0 90 200 / 70%);
+  text-shadow: 1px 2px 3px red;
+}
+.fill {
+  background: linear-gradient(90deg, red, blue);
+  background-clip: text;
+  color: transparent;
+}
+.tabular {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+.underlined {
+  text-decoration: underline;
+}
+.row {
+  position: absolute;
+  left: 420px;
+  top: 250px;
+  display: flex;
+  width: 200px;
+  font-size: 40px;
+  line-height: 50px;
+}
+.row i {
+  width: 20px;
+  height: 50px;
+  background: blue;
+}
+#many {
+  position: absolute;
+  left: 10px;
+  top: 380px;
+  width: 620px;
+  height: 160px;
+  font-size: 4px;
+  line-height: 6px;
+}
+#many div {
+  display: flex;
+  height: 5px;
+}
+#many span {
+  width: 12px;
+}

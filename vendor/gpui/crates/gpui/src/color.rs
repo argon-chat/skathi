@@ -887,6 +887,9 @@ pub(crate) enum BackgroundTag {
     Checkerboard = 3,
     RadialGradient = 4,
     ConicGradient = 5,
+    /// vue-native fork: `params[0]` is the slot of a [`crate::VnMeshLayers`]. Painted by its own
+    /// primitive, never by the gradient shader.
+    MeshGradient = 6,
 }
 
 /// How many colour stops a gradient [`Background`] carries inline.
@@ -1081,6 +1084,11 @@ impl std::fmt::Debug for Background {
                 "ConicGradient({}, {:?}, {:?}, flags {:#x}, tile {:?})",
                 self.gradient_angle_or_pattern_height, self.params, stops, self.flags, self.tile
             ),
+            BackgroundTag::MeshGradient => write!(
+                f,
+                "MeshGradient({}, flags {:#x}, tile {:?})",
+                self.params[0], self.flags, self.tile
+            ),
             BackgroundTag::PatternSlash => write!(
                 f,
                 "PatternSlash({:?}, {})",
@@ -1266,6 +1274,41 @@ impl Background {
         }
     }
 
+    /// vue-native fork: the `mesh-gradient()` at `slot` of the [`crate::VnMeshLayers`] beside it.
+    pub fn vn_mesh(slot: usize) -> Self {
+        Self {
+            tag: BackgroundTag::MeshGradient,
+            params: [slot as f32, 0., 0., 0.],
+            ..Default::default()
+        }
+    }
+
+    /// vue-native fork: the slot of a [`Self::vn_mesh`].
+    pub fn vn_mesh_slot(&self) -> Option<usize> {
+        (self.tag == BackgroundTag::MeshGradient).then_some(self.params[0] as usize)
+    }
+
+    /// vue-native fork: the first tile over a quad at `bounds`, with `tile` in device pixels
+    /// ([`Self::positioned_in`]).
+    pub(crate) fn vn_tile(
+        &self,
+        bounds: crate::Bounds<crate::ScaledPixels>,
+    ) -> Option<crate::VnTile> {
+        self.is_tiled().then(|| {
+            let [width, height, x, y] = self.tile.map(crate::ScaledPixels);
+            crate::VnTile {
+                bounds: crate::Bounds::new(
+                    bounds.origin + crate::point(x, y),
+                    crate::size(width, height),
+                ),
+                repeat: (
+                    self.flags & BG_NO_REPEAT_X == 0,
+                    self.flags & BG_NO_REPEAT_Y == 0,
+                ),
+            }
+        })
+    }
+
     /// vue-native fork: this background, painted only in the border area of
     /// the quad it fills ([`BG_RING`]).
     pub(crate) fn ring(mut self) -> Self {
@@ -1333,6 +1376,7 @@ impl Background {
             | BackgroundTag::ConicGradient => {
                 self.live_stops().iter().all(|c| c.color.is_transparent())
             }
+            BackgroundTag::MeshGradient => false,
         }
     }
 

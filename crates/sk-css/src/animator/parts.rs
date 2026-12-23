@@ -1,7 +1,10 @@
 //! Animated values as lists of numbers that move independently, which is what a spring needs to
 //! keep a velocity: colours are premultiplied, shadows weighted, corners in half corners.
 
-use gpui::{Hsla, Rgba, TransformLength, TransformSpec, VnFilterFunction};
+use gpui::{
+    ColorSpace, Hsla, Rgba, TransformLength, TransformSpec, VnFilterFunction, VnMeshColorPoint,
+    VnMeshGradient, VnMeshLayer, VnMeshLayers, VnMeshLength,
+};
 
 use super::{Animatable, Shadow};
 use crate::registered::Value;
@@ -169,6 +172,71 @@ fn filter_from(was: VnFilterFunction, parts: &mut &[f32]) -> VnFilterFunction {
     }
 }
 
+const MESH_POINT_PARTS: usize = 8;
+/// A colour component the author left out is far below this.
+const MISSING: f32 = -1e19;
+
+fn is_polar(space: ColorSpace) -> bool {
+    matches!(
+        space,
+        ColorSpace::Oklch | ColorSpace::Lch | ColorSpace::Hsl | ColorSpace::Hwb
+    )
+}
+
+fn mesh_parts(out: &mut Vec<Part>, mesh: &VnMeshGradient) {
+    let polar = is_polar(mesh.space);
+    let level = match mesh.space {
+        ColorSpace::Lab | ColorSpace::Lch | ColorSpace::Hsl | ColorSpace::Hwb => Unit::Step(0.2),
+        _ => Unit::Level,
+    };
+    for point in &mesh.points {
+        for at in point.position {
+            out.extend([
+                part(at.fraction, Unit::Share),
+                part(at.pixels, Unit::Length),
+            ]);
+        }
+        let alpha = point.color[3];
+        for (i, v) in point.color.into_iter().enumerate() {
+            out.push(match i {
+                3 => part(v, Unit::Level),
+                2 if polar => part(v, Unit::Step(0.2)),
+                _ if v > MISSING && alpha > MISSING => part(v * alpha, level),
+                _ => part(v, level),
+            });
+        }
+    }
+}
+
+fn mesh_from(was: &VnMeshGradient, parts: &[f32]) -> VnMeshGradient {
+    let polar = is_polar(was.space);
+    let points = was.points.iter().zip(parts.chunks(MESH_POINT_PARTS));
+    VnMeshGradient {
+        points: points
+            .map(|(was, parts)| {
+                let length = |i: usize| VnMeshLength {
+                    fraction: parts[i],
+                    pixels: parts[i + 1],
+                };
+                let color = &parts[4..];
+                let alpha = color[3];
+                VnMeshColorPoint {
+                    position: [length(0), length(2)],
+                    color: std::array::from_fn(|i| match i {
+                        _ if was.color[i] <= MISSING => was.color[i],
+                        3 => alpha.clamp(0.0, 1.0),
+                        2 if polar => color[i],
+                        _ if was.color[3] <= MISSING => color[i],
+                        _ if alpha <= 0.0 => was.color[i],
+                        _ => color[i] / alpha,
+                    }),
+                }
+            })
+            .collect(),
+        ..was.clone()
+    }
+}
+
 impl Parts for Animatable {
     fn parts(&self) -> Vec<Part> {
         use Animatable::*;
@@ -216,6 +284,9 @@ impl Parts for Animatable {
                 let length = spec.length_mask & (1 << slot) != 0;
                 part(v, if length { Unit::Length } else { Unit::Share })
             })),
+            Meshes(layers) => layers
+                .iter()
+                .for_each(|layer| mesh_parts(&mut out, &layer.mesh)),
             EffectFade(..) | Display(_) | ContentHidden(_) | Cursor(_) | FlexDirection(_)
             | FlexWrap(_) | Overflow(_) => {}
         }
@@ -308,6 +379,18 @@ impl Parts for Animatable {
                 }
                 Effect(out)
             }
+            Meshes(was) => {
+                let mut rest = parts;
+                let layers = was.iter().map(|layer| {
+                    let (own, after) = rest.split_at(layer.mesh.points.len() * MESH_POINT_PARTS);
+                    rest = after;
+                    VnMeshLayer {
+                        index: layer.index,
+                        mesh: std::sync::Arc::new(mesh_from(&layer.mesh, own)),
+                    }
+                });
+                Meshes(VnMeshLayers::from(layers.collect::<Vec<_>>()))
+            }
             _ => self.clone(),
         }
     }
@@ -392,6 +475,18 @@ pub(super) fn convert(velocity: Vec<f32>, from: &Animatable, into: &Animatable) 
         (Rems(_), Pixels(_)) => scaled(rem),
         (Pixels(_), Size(_)) if velocity.len() == 1 => vec![0.0, 0.0, velocity[0]],
         (Rems(_), Size(_)) if velocity.len() == 1 => vec![0.0, 0.0, velocity[0] * rem],
+        // Speeds in one colour space say nothing in another; the points keep theirs.
+        (Meshes(a), Meshes(b))
+            if a.iter()
+                .zip(b.iter())
+                .any(|(a, b)| a.mesh.space != b.mesh.space) =>
+        {
+            let is_place = |i: usize| i % MESH_POINT_PARTS < 4;
+            let parts = velocity.into_iter().enumerate();
+            parts
+                .map(|(i, v)| if is_place(i) { v } else { 0.0 })
+                .collect()
+        }
         _ => velocity,
     }
 }

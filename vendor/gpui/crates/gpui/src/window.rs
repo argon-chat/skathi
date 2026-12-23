@@ -33,7 +33,7 @@ use crate::{
     prelude::*, px, rems, size, transparent_black,
 };
 pub use present_overlay::{VnPresent, VnPresentOverlay};
-pub use replay::VnPaintPatch;
+pub use replay::{VnMeshPatch, VnPaintPatch};
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
@@ -4125,6 +4125,24 @@ where
     }
 }
 
+/// `background` with its tiles, if it has any, in device pixels from the corner of `bounds`.
+fn vn_mesh_placement(
+    background: &Background,
+    bounds: Bounds<ScaledPixels>,
+    area: Bounds<ScaledPixels>,
+    scale: f32,
+) -> Background {
+    if !background.is_tiled() && bounds == area {
+        return *background;
+    }
+    let offset = area.origin - bounds.origin;
+    background.positioned_in(
+        [offset.x.0, offset.y.0],
+        [area.size.width.0, area.size.height.0],
+        scale,
+    )
+}
+
 impl Window {
     fn mark_view_dirty(&mut self, view_id: EntityId) {
         // Mark ancestor views as dirty. If already in the `dirty_views` set, then all its ancestors
@@ -7272,6 +7290,7 @@ impl Window {
             for background in &mut fill.backgrounds {
                 background.vn_clip_light(limit);
             }
+            fill.meshes.vn_clip_light(limit);
         }
         let x = bounds.origin.x.0;
         let y = bounds.origin.y.0;
@@ -7323,13 +7342,54 @@ impl Window {
             geometry: paint.geometry.clone(),
             color_filter: None,
             content_mask: paint.content_mask,
-            text_paint: Some(paint),
+            text_paint: Some(paint.clone()),
             capture: None,
             opacity: None,
         });
         let result = f(self);
+        if !paint.fill.meshes.is_empty() {
+            self.vn_paint_text_fill(&paint);
+        }
         self.next_frame.scene.vn_pop_isolation();
         result
+    }
+
+    /// Fills the open text mask with `paint`'s backgrounds painted as primitives: a
+    /// `mesh-gradient()` cannot be evaluated by the composite.
+    fn vn_paint_text_fill(&mut self, paint: &crate::VnTextPaint) {
+        let m = paint.inverse;
+        let transformation = TransformationMatrix {
+            rotation_scale: [[m[0], m[1]], [m[2], m[3]]],
+            translation: [m[4], m[5]],
+        }
+        .inverse()
+        .unwrap_or_else(TransformationMatrix::unit);
+        let [x, y, width, height] = paint.bounds.map(|v| ScaledPixels(v * paint.scale_factor));
+        let bounds = Bounds::new(point(x, y), size(width, height));
+        let scene = &mut self.next_frame.scene;
+        // The owner's light limit is on the paint already.
+        let light_limit = scene.vn_light_limit.take();
+        scene.vn_begin_text_fill();
+        for background in &paint.fill.backgrounds {
+            let quad = Quad {
+                bounds,
+                content_mask: paint.content_mask,
+                background: vn_mesh_placement(background, bounds, bounds, paint.scale_factor),
+                transformation,
+                ..Default::default()
+            };
+            match paint.fill.meshes.of(background) {
+                Some(mesh) => {
+                    let mesh = crate::VnPaintedMesh::new(mesh, quad, paint.scale_factor, 1.);
+                    if let Some(mesh) = mesh {
+                        scene.insert_primitive(mesh);
+                    }
+                }
+                None if background.is_transparent() => {}
+                None => scene.insert_primitive(quad),
+            }
+        }
+        scene.vn_light_limit = light_limit;
     }
 
     /// vue-native fork: CSS `mask`. While painting, `f` goes into an isolated
@@ -8820,6 +8880,38 @@ impl Window {
             corner_shapes: CornerShapes::new(&quad.corner_shapes),
         };
         self.insert_quad(quad);
+    }
+
+    /// vue-native fork: `quad` filled by a `mesh-gradient()`, whose size, position and repeat
+    /// within `area` its background holds.
+    pub fn vn_paint_mesh(
+        &mut self,
+        quad: PaintQuad,
+        area: Bounds<Pixels>,
+        mesh: &crate::VnMeshGradient,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let bounds = self.snap_bounds(quad.bounds);
+        let area = self.snap_bounds(area);
+        let border_widths = self.snap_border_widths(quad.border_widths);
+        let record = Quad {
+            order: 0,
+            bounds,
+            content_mask: self.snapped_content_mask(),
+            background: vn_mesh_placement(&quad.background, bounds, area, self.scale_factor),
+            border_color: quad.border_color,
+            corner_radii: quad.corner_radii.scale(self.scale_factor()),
+            border_widths,
+            border_style: quad.border_style.for_widths(quad.border_widths),
+            transformation: self.element_transform,
+            corner_shapes: CornerShapes::new(&quad.corner_shapes),
+        };
+        let opacity = self.element_opacity();
+        if let Some(mut mesh) = crate::VnPaintedMesh::new(mesh, record, self.scale_factor, opacity)
+        {
+            mesh.owner = self.vn_hitbox_tag;
+            self.next_frame.scene.insert_primitive(mesh);
+        }
     }
 
     fn insert_quad(&mut self, quad: Quad) {
