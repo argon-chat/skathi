@@ -4,8 +4,8 @@
 
 use crate::support::ResultExt as _;
 use crate::{
-    AnyElement, App, AvailableSpace, Bounds, Display, Edges, Element, ElementId, Font,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Length, Pixels, Point,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Display, Edges, Element, ElementId, Font,
+    FontRun, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Length, Pixels, Point,
     SharedString, Size, Style, TextAlign, TextLayout, TextOverflow, TextRun, TextStyle,
     VnInlineAlign, WhiteSpace, Window, WindowTextSystem, WrappedLine, point, px, size,
     text_system::decoration_runs,
@@ -67,6 +67,15 @@ struct ParagraphState {
     shaped: RefCell<Option<Rc<ShapedInline>>>,
     layout: RefCell<Option<Rc<InlineLayout>>>,
     broken: RefCell<Option<BrokenLines>>,
+}
+
+impl ParagraphState {
+    fn hides(&self, atom: usize) -> bool {
+        self.layout
+            .borrow()
+            .as_ref()
+            .is_some_and(|layout| layout.hidden_atoms.contains(&atom))
+    }
 }
 
 /// What a paragraph's layout depends on, held by its layout node.
@@ -173,6 +182,7 @@ struct TextSlot {
 
 /// Collects a paragraph's content while its children request their layout.
 pub(crate) struct InlineBuilder {
+    state: Rc<ParagraphState>,
     content: InlineContent,
     nodes: Vec<InlineNode>,
     ids: Vec<LayoutId>,
@@ -224,6 +234,7 @@ impl InlineBuilder {
         rules.line_box = strut.rules;
         rules.font_size_adjust = style.font_size_adjust.aspect();
         Self {
+            state: Rc::default(),
             content: InlineContent {
                 boxes: vec![InlineBoxStyle {
                     strut,
@@ -281,15 +292,30 @@ impl InlineBuilder {
         let mut rules = style.wrap();
         rules.line_box = strut.rules;
         rules.font_size_adjust = style.font_size_adjust.aspect();
+        // Runs that differ only in how they are painted are one here, so a highlight that splits
+        // them shapes nothing again.
+        let mut font_runs: SmallVec<[FontRun; 1]> = SmallVec::new();
         for run in &runs {
             self.note_font(&run.font);
+            let run = text_system.font_run(run);
+            match font_runs.last_mut() {
+                Some(last)
+                    if (FontRun {
+                        len: run.len,
+                        ..*last
+                    }) == run =>
+                {
+                    last.len += run.len
+                }
+                _ => font_runs.push(run),
+            }
         }
         self.content
             .items
             .push(InlineItemStyle::Text(InlineTextStyle {
                 parent,
                 range: start..self.content.text.len(),
-                runs: runs.iter().map(|run| text_system.font_run(run)).collect(),
+                runs: font_runs,
                 rules,
             }));
         let ix = self.texts.len();
@@ -310,7 +336,7 @@ impl InlineBuilder {
         self.breaks += 1;
     }
 
-    fn push_atom(&mut self, id: LayoutId, align: VnInlineAlign) {
+    fn push_atom(&mut self, id: LayoutId, align: VnInlineAlign) -> usize {
         self.content.text.push('\u{fffc}');
         let parent = self.parent();
         self.content
@@ -318,6 +344,7 @@ impl InlineBuilder {
             .push(InlineItemStyle::Atom { parent, align });
         self.push_node(InlineNode::Atom(self.atoms), id);
         self.atoms += 1;
+        self.atoms - 1
     }
 
     /// Whether the box is placed in the block around the paragraph.
@@ -441,6 +468,20 @@ impl Window {
 pub struct InlineChild {
     child: AnyElement,
     kind: InlineChildKind,
+    /// The paragraph an atom is in, and which of its atoms it is.
+    place: Option<(Rc<ParagraphState>, usize)>,
+}
+
+impl InlineChild {
+    /// Nothing of an atom an ellipsis or a line clamp cut off shows or takes the pointer.
+    fn unless_cut(&mut self, window: &mut Window, f: impl FnOnce(&mut AnyElement, &mut Window)) {
+        let cut = self
+            .place
+            .as_ref()
+            .is_some_and(|(paragraph, atom)| paragraph.hides(*atom));
+        let mask = cut.then(|| ContentMask::rect(Bounds::default()));
+        window.with_content_mask(mask, |window| f(&mut self.child, window));
+    }
 }
 
 enum InlineChildKind {
@@ -453,6 +494,7 @@ pub fn inline_atom(child: impl IntoElement, align: VnInlineAlign) -> InlineChild
     InlineChild {
         child: child.into_any_element(),
         kind: InlineChildKind::Atom(align),
+        place: None,
     }
 }
 
@@ -462,6 +504,7 @@ pub fn inline_out_of_flow(child: impl IntoElement, block_level: bool) -> InlineC
     InlineChild {
         child: child.into_any_element(),
         kind: InlineChildKind::OutOfFlow { block_level },
+        place: None,
     }
 }
 
@@ -489,7 +532,10 @@ impl Element for InlineChild {
         window.inline_builder = builder;
         if let Some(builder) = &mut window.inline_builder {
             match self.kind {
-                InlineChildKind::Atom(align) => builder.push_atom(id, align),
+                InlineChildKind::Atom(align) => {
+                    let atom = builder.push_atom(id, align);
+                    self.place = Some((builder.state.clone(), atom));
+                }
                 InlineChildKind::OutOfFlow { block_level } => {
                     if builder.push_out_of_flow(id, block_level) {
                         window.note_paragraph_escape(id);
@@ -509,7 +555,9 @@ impl Element for InlineChild {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.child.prepaint(window, cx);
+        self.unless_cut(window, |child, window| {
+            child.prepaint(window, cx);
+        });
     }
 
     fn paint(
@@ -522,7 +570,7 @@ impl Element for InlineChild {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.child.paint(window, cx);
+        self.unless_cut(window, |child, window| child.paint(window, cx));
     }
 }
 
@@ -575,6 +623,7 @@ impl Element for Paragraph {
         let builder = std::mem::replace(&mut window.inline_builder, outer);
         let builder = builder.unwrap_or_else(|| Box::new(InlineBuilder::new(window)));
         let InlineBuilder {
+            state,
             content,
             nodes,
             ids,
@@ -583,7 +632,6 @@ impl Element for Paragraph {
             boxes,
             ..
         } = *builder;
-        let state = Rc::new(ParagraphState::default());
         let ellipsis = content.ellipsis.as_ref().map(|mark| {
             (
                 window.text_style().to_run(mark.len()),

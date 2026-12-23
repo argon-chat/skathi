@@ -252,6 +252,8 @@ pub(crate) struct InlineLayout {
     pub boxes: Vec<SmallVec<[Bounds<Pixels>; 1]>>,
     /// The border boxes of the atomic boxes, in order.
     pub atoms: Vec<Bounds<Pixels>>,
+    /// The atoms an ellipsis or the line clamp cut off.
+    pub hidden_atoms: SmallVec<[usize; 2]>,
     pub breaks: Vec<Bounds<Pixels>>,
     pub out_of_flow: Vec<Point<Pixels>>,
     pub ellipses: SmallVec<[(Point<Pixels>, Arc<WrappedLineLayout>); 1]>,
@@ -803,7 +805,7 @@ impl InlineContent {
                 }
             }
             let mut check = |x: Pixels, breakable: &dyn Fn() -> bool, reserved: Pixels| {
-                if overflowing || x + reserved <= available {
+                if x + reserved <= available {
                     return None;
                 }
                 if candidate.is_some() {
@@ -1181,6 +1183,7 @@ impl Placer<'_> {
             let breaks = count(|item| matches!(item, InlineItemStyle::Break { .. }));
             let out_of_flow = count(|item| matches!(item, InlineItemStyle::OutOfFlow { .. }));
             let hidden = Bounds::new(point(px(0.), top), Size::default());
+            self.out.hidden_atoms.extend(self.out.atoms.len()..atoms);
             self.out.atoms.resize(atoms, hidden);
             self.out.breaks.resize(breaks, hidden);
             self.out.out_of_flow.resize(out_of_flow, hidden.origin);
@@ -1509,11 +1512,7 @@ impl Placer<'_> {
                         atom.size.height - atom.margin.top - atom.margin.bottom,
                     );
                     if !visible {
-                        self.out
-                            .atoms
-                            .push(Bounds::new(corner(x, top), Size::default()));
-                        x += atom.size.width;
-                        continue;
+                        self.out.hidden_atoms.push(self.out.atoms.len());
                     }
                     let extent = self.atom_extent(align, &atom);
                     let y = match align {
