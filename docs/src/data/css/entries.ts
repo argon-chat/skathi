@@ -813,7 +813,7 @@ const layout = section("Layout", [
       v("static", OK, "`top`, `right`, `bottom` and `left` do not move the box."),
       v("relative", OK, "With `z-index: auto` or `0`, the box paints above in-flow siblings."),
       v("absolute", OK),
-      v("fixed", PART, 'Placed against the parent: exact at the app root or in a `<Teleport to="body">`.'),
+      v("fixed", OK, "Placed against the window, and stays there whatever scrolls around it."),
       v(
         "sticky",
         OK,
@@ -822,11 +822,13 @@ const layout = section("Layout", [
       ),
     ],
     notes: [
+      "A `fixed` box is not clipped by the `overflow` of its ancestors. As in browsers, an ancestor with a `transform`, `filter`, `backdrop-filter`, `will-change: transform` or `contain: layout` or `paint` contains the box instead of the window: the box is placed in that ancestor, scrolls with it and is clipped by it.",
       "A `sticky` box's offset is applied when the frame is painted, from that frame's scroll position: no scroll listener or re-render is involved.",
       "`getBoundingClientRect()`, `offsetTop`, `elementFromPoint()` and `IntersectionObserver` see a stuck box where it is painted.",
       "As in browsers, an ancestor with `overflow: hidden` is a scroll container, so a `sticky` box inside it sticks to that ancestor. Use `overflow: clip` to clip without becoming the reference.",
     ],
     limitations: [
+      "The app's root element stands for the window: a `transform` or `filter` on it does not contain `fixed` boxes. Nor does a `transform` that only a running animation or transition sets.",
       "Under an ancestor with a `transform` that sits between a `sticky` box and its scroll container, the box is held against the untransformed edges.",
     ],
     related: ["top", "right", "bottom", "left", "inset", "z-index"],
@@ -2815,6 +2817,7 @@ const svgSection = section("SVG properties in CSS", [
 const containment = section("Containment and hints", [
   prop("contain", PART, "Isolates an element's layout, paint or size from the rest of the page, for performance.", {
     values: [
+      v("layout", OK, "Contains `position: fixed` descendants."),
       v("paint", OK, "Clips."),
       v("content", OK, "Clips."),
       v("strict", OK, "Clips, and sizes the box as if it were empty.", "0.4.0"),
@@ -2830,6 +2833,7 @@ const containment = section("Containment and hints", [
   nativeProp("will-change", "Hints which properties of an element are expected to change.", {
     notes: [
       "`transform` (or `translate`, `scale`, `rotate`) makes the text of the element and its descendants move as one layer: under a moving translation it is resampled between pixels and keeps its place against the box, instead of stepping by whole device pixels down and by subpixel steps across. Once the transform has been still for 200 ms the text is drawn sharp at its new place.",
+      "`transform` (or `translate`, `scale`, `rotate`) also makes the element contain its `position: fixed` descendants.",
       "Every other value is a hint and changes nothing.",
     ],
   }),

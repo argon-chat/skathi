@@ -1,7 +1,7 @@
-// `position: sticky`: the shift is applied at paint time from the scroll offset, so the rectangle a
-// script reads, the pixels and the hit test must all agree on where the stuck box is.
+// `position: sticky` and `fixed`: the shift is applied at paint time from the scroll offset, so the
+// rectangle a script reads, the pixels and the hit test must all agree on where the box is.
 
-import { afterAll, describe, expect as bunExpect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect as bunExpect, test } from "bun:test";
 import { launch, MACOS, readPng, SCREENSHOTS } from "../src/index";
 
 const app = await launch({
@@ -248,6 +248,88 @@ describe("a sticky box inside an absolutely positioned, `overflow: clip` block i
       bunExpect(red(at(abs.left + 30, abs.top + 100))).toBe(true);
       bunExpect(lime(at(abs.left + 90, abs.top + 100))).toBe(true);
       bunExpect(await hitId(abs.left + 30, abs.top + 100)).toBe("abs-gutter");
+    },
+    T,
+  );
+});
+
+describe("a fixed box in a page the root scrolls", () => {
+  const scrollPage = (top: number) =>
+    app.eval(`(() => { const s = document.documentElement; s.scrollTop = ${top}; return s.scrollTop; })()`);
+
+  beforeAll(async () => {
+    await painted();
+    await app.eval(`(() => {
+      const box = (id, ...children) => { const e = document.createElement("div"); e.id = id; e.append(...children); return e; };
+      document.body.append(box("progress"), box("page",
+        box("panel", box("badge", box("badge-mark")), box("panel-fill")),
+        box("unset"),
+        box("held", box("held-corner"))));
+    })()`);
+    await until(
+      () => rect("#badge"),
+      (r) => r.height === 52,
+    );
+  }, T);
+  afterAll(() => app.eval(`document.querySelector("#progress").remove(); document.querySelector("#page").remove()`));
+
+  test(
+    "stays in the window, whatever scrolls around it",
+    async () => {
+      const badge = { left: 530, top: 458, width: 180, height: 52 };
+      const unset = await rect("#unset");
+      bunExpect(await rect("#badge")).toEqual(badge);
+      // Where it is in the document, with nothing scrolled.
+      bunExpect(unset).toEqual({ left: 20, top: 690, width: 40, height: 20 });
+      const corner = await rect("#held-corner");
+      const held = await rect("#held");
+      bunExpect(corner).toEqual({ left: held.left + 100, top: held.top + 80, width: 100, height: 20 });
+
+      bunExpect(await app.eval(`document.querySelector("#panel").scrollHeight`)).toBe(600);
+      bunExpect(await scroll("#panel", 0, 100)).toBe(100);
+      bunExpect(await scrollPage(400)).toBe(400);
+      for (const wait of [0, 300]) {
+        await sleep(wait);
+        bunExpect(await rect("#badge")).toEqual(badge);
+        bunExpect(await rect("#unset")).toEqual(unset);
+        bunExpect((await rect("#held-corner")).top).toBe(corner.top - 400);
+      }
+      bunExpect(await app.eval(`document.querySelector("#badge").offsetTop`)).toBe(458);
+      bunExpect(await hitId(620, 484)).toBe("badge");
+      bunExpect(await hitId(corner.left + 50, corner.top - 390)).toBe("held-corner");
+      if (SCREENSHOTS) {
+        const at = await shoot();
+        bunExpect(blue(at(620, 484))).toBe(true);
+        bunExpect(blue(at(corner.left + 50, corner.top - 390))).toBe(true);
+      }
+
+      // Its parent is out of the window now, and it is not, nor is what is in it.
+      await scrollPage(1200);
+      await sleep(300);
+      bunExpect((await rect("#panel")).top).toBeLessThan(-150);
+      bunExpect(await rect("#badge-mark")).toEqual({ left: 530, top: 458, width: 20, height: 20 });
+      bunExpect(await hitId(540, 468)).toBe("badge-mark");
+      if (SCREENSHOTS) bunExpect(red((await shoot())(540, 468))).toBe(true);
+    },
+    T,
+  );
+
+  test(
+    "shows how far the page has scrolled",
+    async () => {
+      for (const part of [0.25, 0.75]) {
+        const range = (await app.eval(
+          `document.documentElement.scrollHeight - document.documentElement.clientHeight`,
+        )) as number;
+        await scrollPage(range * part);
+        await sleep(300);
+        bunExpect(await rect("#progress")).toEqual({ left: 0, top: 0, width: 720 * part, height: 8 });
+      }
+      bunExpect(await hitId(300, 4)).toBe("progress");
+      if (!SCREENSHOTS) return;
+      const at = await shoot();
+      bunExpect(red(at(500, 4))).toBe(true);
+      bunExpect(red(at(600, 4))).toBe(false);
     },
     T,
   );

@@ -2815,7 +2815,7 @@ impl Tree {
                         }
                         let layout =
                             newly_attached || old.is_none_or(|old| !same_geometry(&old, &states));
-                        crate::anchor::note_computed(id, &states.extras);
+                        crate::anchor::note_computed(id, &states);
                         if let Some(n) = self.node_mut(id) {
                             if layout {
                                 n.layout_style_rev = computed_rev;

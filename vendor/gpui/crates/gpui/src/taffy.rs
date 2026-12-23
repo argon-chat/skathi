@@ -224,6 +224,8 @@ pub struct TaffyLayoutEngine {
     /// This frame's absolutely positioned children of a paragraph that are placed in the block
     /// around it.
     escaped: FxHashSet<LayoutId>,
+    /// The `position: fixed` nodes of this frame.
+    fixed: FxHashSet<LayoutId>,
     calc_sizes: Vec<CalcSizeNode>,
     /// The requested styles of this frame's nodes under [`Self::vn_set_geometry`].
     replaced: FxHashMap<LayoutId, taffy::style::Style>,
@@ -303,6 +305,7 @@ impl TaffyLayoutEngine {
             layout_bounds_scratch_space: Vec::new(),
             orders: FxHashMap::default(),
             escaped: FxHashSet::default(),
+            fixed: FxHashSet::default(),
             calc_sizes: Vec::new(),
             replaced: FxHashMap::default(),
         }
@@ -391,6 +394,7 @@ impl TaffyLayoutEngine {
         self.vn_root_origins.clear();
         self.orders.clear();
         self.escaped.clear();
+        self.fixed.clear();
         self.calc_sizes.clear();
         self.contexts.clear();
         self.cache = LayoutCache::default();
@@ -432,6 +436,7 @@ impl TaffyLayoutEngine {
         self.computed_layouts.clear();
         self.orders.clear();
         self.escaped.clear();
+        self.fixed.clear();
         self.calc_sizes.clear();
         self.replaced.clear();
     }
@@ -495,6 +500,9 @@ impl TaffyLayoutEngine {
     fn note_order(&mut self, id: LayoutId, style: &Style) {
         if style.vn_order != 0 {
             self.orders.insert(id, style.vn_order);
+        }
+        if style.vn_fixed && style.position == crate::Position::Absolute {
+            self.fixed.insert(id);
         }
         if let Some(node) = CalcSizeNode::of(id, style) {
             if let Some(cached) = self.cache.nodes.get_mut(node_key(id.0)) {
@@ -608,6 +616,20 @@ impl TaffyLayoutEngine {
     /// The node `id`'s location is relative to.
     fn containing_node(&self, id: LayoutId) -> Option<NodeId> {
         let parent = self.taffy.parent(id.0)?;
+        if self.is_fixed(id) {
+            let mut block = parent;
+            while !self
+                .taffy
+                .style(block)
+                .is_ok_and(|style| style.contains_fixed)
+            {
+                let Some(up) = self.taffy.parent(block) else {
+                    break;
+                };
+                block = up;
+            }
+            return Some(block);
+        }
         if self.escaped.contains(&id) {
             self.taffy.parent(parent)
         } else {
@@ -1227,7 +1249,16 @@ impl TaffyLayoutEngine {
     pub fn is_absolute(&self, id: LayoutId) -> bool {
         self.taffy
             .style(id.0)
-            .is_ok_and(|style| style.position == taffy::style::Position::Absolute)
+            .is_ok_and(|style| style.position.is_out_of_flow())
+    }
+
+    pub(crate) fn is_fixed(&self, id: LayoutId) -> bool {
+        !self.fixed.is_empty() && self.fixed.contains(&id)
+    }
+
+    /// Whether `block` is the containing block of the `position: fixed` node `id`.
+    pub(crate) fn contains_fixed(&self, block: LayoutId, id: LayoutId) -> bool {
+        self.is_fixed(id) && self.containing_node(id) == Some(block.0)
     }
 
     pub(crate) fn percentage_basis(&self, id: LayoutId, scale: f32) -> Option<Size<Pixels>> {
@@ -1773,6 +1804,8 @@ layout_style! {
     grid_cols: Option<GridTemplate>,
     grid_location: Option<crate::GridLocation>,
     vn_contain_size: u8,
+    vn_fixed: bool,
+    vn_fixed_block: crate::VnFixedBlock,
     vn_exact_size: Option<Size<Pixels>>,
     vn_grid_auto_cols: Option<Vec<crate::GridTrack>>,
     vn_grid_auto_flow: Option<crate::GridAutoFlow>,
@@ -1956,9 +1989,12 @@ impl LayoutStyle {
             scrollbar_width: self.scrollbar_width.to_taffy(rem_size, scale_factor),
             position: if self.display == Display::Inline {
                 taffy::style::Position::Static
+            } else if self.vn_fixed && self.position == crate::Position::Absolute {
+                taffy::style::Position::Fixed
             } else {
                 self.position.into()
             },
+            contains_fixed: self.vn_fixed_block != crate::VnFixedBlock::None,
             inset: self.inset.to_taffy(rem_size, scale_factor),
             size: match self.vn_exact_size {
                 Some(exact) => taffy::geometry::Size {

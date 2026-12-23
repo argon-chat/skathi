@@ -1330,6 +1330,16 @@ pub struct VnClipState {
     clip: Option<Arc<crate::VnClipNode>>,
 }
 
+/// vue-native fork: the nearest element around that contains `position: fixed` boxes.
+#[derive(Clone)]
+pub(crate) struct VnFixedFrame {
+    block: LayoutId,
+    /// The element offset of the boxes in it.
+    offset: Point<Pixels>,
+    /// `None` clips to nothing.
+    clip: Option<VnClipState>,
+}
+
 pub(crate) struct DeferredDraw {
     current_view: EntityId,
     priority: usize,
@@ -1376,6 +1386,7 @@ pub(crate) struct DeferredDraw {
     /// vue-native fork: the `[SkContent]` effect the draw was deferred from
     /// inside, which paints it into its content ([`VnDeferScope`]).
     vn_scope: Option<VnDeferScope>,
+    vn_fixed_frame: Option<Rc<VnFixedFrame>>,
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
     /// The entities the deferred element accessed while it was last drawn, in
@@ -2368,6 +2379,7 @@ pub struct Window {
     /// vue-native fork: the scope a draw deferred now goes to, while
     /// prepainting.
     vn_defer_scope: Option<VnDeferScope>,
+    vn_fixed_frame: Option<Rc<VnFixedFrame>>,
     /// vue-native fork: the scopes whose content painted their draws this
     /// frame.
     vn_scopes_painted: FxHashSet<u64>,
@@ -3854,6 +3866,7 @@ impl Window {
             vn_effect_ticks: FxHashMap::default(),
             vn_effect_wakeup: None,
             vn_defer_scope: None,
+            vn_fixed_frame: None,
             vn_scopes_painted: FxHashSet::default(),
             pointer_inside: hovered.get(),
             hovered,
@@ -6661,6 +6674,7 @@ impl Window {
                     content_mask,
                     vn_clip,
                     vn_scope,
+                    vn_fixed_frame,
                     prepaint_range,
                 ) = {
                     let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
@@ -6681,6 +6695,7 @@ impl Window {
                         deferred_draw.content_mask,
                         deferred_draw.vn_clip.clone(),
                         deferred_draw.vn_scope.clone(),
+                        deferred_draw.vn_fixed_frame.clone(),
                         deferred_draw.prepaint_range.clone(),
                     )
                 };
@@ -6699,6 +6714,7 @@ impl Window {
                     let outer_light = self.vn_light_limit;
                     self.vn_put_light_limit(light_limit);
                     let outer_hidden = mem::replace(&mut self.vn_hidden, hidden);
+                    let outer_fixed = mem::replace(&mut self.vn_fixed_frame, vn_fixed_frame);
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                         self.with_rendered_view(current_view, |window| {
                             window.with_rem_size(Some(rem_size), |window| {
@@ -6733,6 +6749,7 @@ impl Window {
                     });
                     self.vn_put_light_limit(outer_light);
                     self.vn_hidden = outer_hidden;
+                    self.vn_fixed_frame = outer_fixed;
                     if a11y_parent.is_some() {
                         self.a11y.nodes.end_adopted();
                     }
@@ -7041,6 +7058,7 @@ impl Window {
                     vn_hidden: deferred_draw.vn_hidden,
                     vn_clip: deferred_draw.vn_clip.clone(),
                     vn_scope: deferred_draw.vn_scope.clone(),
+                    vn_fixed_frame: None,
                     prepaint_range: deferred_draw.prepaint_range.clone(),
                     paint_range: deferred_draw.paint_range.clone(),
                     accessed_entities: deferred_draw.accessed_entities.clone(),
@@ -8535,6 +8553,45 @@ impl Window {
         result
     }
 
+    /// Before the children of an element that contains `position: fixed` boxes prepaint;
+    /// `None` when it does not. [`Self::vn_leave_fixed_block`] takes what this returns.
+    pub(crate) fn vn_enter_fixed_block(
+        &mut self,
+        kind: crate::VnFixedBlock,
+        block: LayoutId,
+        scroll: Point<Pixels>,
+    ) -> Option<Option<Rc<VnFixedFrame>>> {
+        let offset = self.element_offset();
+        let (offset, clip) = match kind {
+            crate::VnFixedBlock::None => return None,
+            crate::VnFixedBlock::Viewport => (offset, None),
+            crate::VnFixedBlock::Box => (offset + scroll, Some(self.vn_clip_state())),
+        };
+        let frame = VnFixedFrame {
+            block,
+            offset,
+            clip,
+        };
+        Some(self.vn_fixed_frame.replace(Rc::new(frame)))
+    }
+
+    pub(crate) fn vn_leave_fixed_block(&mut self, outer: Option<Rc<VnFixedFrame>>) {
+        self.vn_fixed_frame = outer;
+    }
+
+    /// The element offset of the containing block of the `position: fixed` node `id`, and its clip
+    /// when it has one. `None` where the two are not laid out together.
+    pub(crate) fn vn_fixed_block_of(
+        &self,
+        id: LayoutId,
+    ) -> Option<(Point<Pixels>, Option<VnClipState>)> {
+        let frame = self.vn_fixed_frame.as_ref()?;
+        let engine = self.layout_engine.as_ref()?;
+        engine
+            .contains_fixed(frame.block, id)
+            .then(|| (frame.offset, frame.clip.clone()))
+    }
+
     /// vue-native fork: the clip in force, for [`Window::vn_defer_draw_in`].
     pub fn vn_clip_state(&self) -> VnClipState {
         VnClipState {
@@ -8591,6 +8648,7 @@ impl Window {
             vn_hidden: self.vn_hidden,
             vn_clip: clip,
             vn_scope: self.vn_defer_scope.clone(),
+            vn_fixed_frame: self.vn_fixed_frame.clone(),
             prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
             paint_range: PaintIndex::default()..PaintIndex::default(),
             accessed_entities: FxHashSet::default(),
@@ -10903,6 +10961,12 @@ impl Window {
         self.layout_engine
             .as_ref()
             .is_some_and(|engine| engine.is_absolute(layout_id))
+    }
+
+    pub(crate) fn vn_layout_is_fixed(&self, layout_id: LayoutId) -> bool {
+        self.layout_engine
+            .as_ref()
+            .is_some_and(|engine| engine.is_fixed(layout_id))
     }
 
     /// The containing block's percentage basis for a box in the current prepaint, in logical pixels.

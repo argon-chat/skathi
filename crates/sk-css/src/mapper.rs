@@ -203,6 +203,8 @@ pub struct Extras {
     pub touch_action: Option<crate::LayoutValue<TouchAction>>,
     /// `contain` includes paint containment: the box clips its content as `overflow: clip` does.
     pub contain_paint: Option<bool>,
+    /// `contain` includes layout containment.
+    pub contain_layout: Option<bool>,
     /// The axes `contain` size-contains ([`Extras::CONTAIN_WIDTH`], [`Extras::CONTAIN_HEIGHT`]).
     pub contain_size: Option<u8>,
     /// `container-type` as the axes it queries ([`crate::container::INLINE`], [`crate::container::BLOCK`]); `Some(0)` is `normal`.
@@ -964,6 +966,9 @@ impl Extras {
         }
         if other.contain_paint.is_some() {
             self.contain_paint = other.contain_paint;
+        }
+        if other.contain_layout.is_some() {
+            self.contain_layout = other.contain_layout;
         }
         if other.contain_size.is_some() {
             self.contain_size = other.contain_size;
@@ -6057,18 +6062,23 @@ fn scrollbar_color(
 fn contain(
     value: &lightningcss::properties::custom::TokenList,
     diagnostics: &mut Vec<String>,
-) -> Option<(bool, u8)> {
+) -> Option<(bool, bool, u8)> {
     use lightningcss::properties::custom::{Token, TokenOrValue};
-    let (mut paint, mut size) = (false, 0);
+    let (mut paint, mut layout, mut size) = (false, false, 0);
     for token in value.0.iter().filter(|t| !t.is_whitespace()) {
         let TokenOrValue::Token(Token::Ident(id)) = token else {
             unsupported(diagnostics, "contain");
             return None;
         };
         match id.to_ascii_lowercase().as_str() {
-            "none" | "layout" | "style" => {}
-            "paint" | "content" => paint = true,
-            "strict" => (paint, size) = (true, Extras::CONTAIN_WIDTH | Extras::CONTAIN_HEIGHT),
+            "none" | "style" => {}
+            "layout" => layout = true,
+            "paint" => paint = true,
+            "content" => (paint, layout) = (true, true),
+            "strict" => {
+                (paint, layout) = (true, true);
+                size = Extras::CONTAIN_WIDTH | Extras::CONTAIN_HEIGHT;
+            }
             "size" => size = Extras::CONTAIN_WIDTH | Extras::CONTAIN_HEIGHT,
             "inline-size" => size |= Extras::CONTAIN_WIDTH,
             _ => {
@@ -6077,7 +6087,7 @@ fn contain(
             }
         }
     }
-    Some((paint, size))
+    Some((paint, layout, size))
 }
 
 fn container_axes(
@@ -6505,13 +6515,9 @@ fn apply_with_interpolation(
             x.fixed = Some(matches!(v, P::Fixed));
             x.sticky = Some(matches!(v, P::Sticky(_)));
             x.positioned = Some(!matches!(v, P::Static));
+            r.vn_fixed = Some(matches!(v, P::Fixed));
             r.position = Some(match v {
-                P::Absolute => gpui::Position::Absolute,
-                // `fixed` becomes taffy's one out-of-flow mode, resolved against the parent, plus a
-                // deferred layer; this matches when the parent is the window (portalled overlays)
-                // and diverges inside a smaller ancestor. The renderer advises, since only it sees
-                // ancestors.
-                P::Fixed => gpui::Position::Absolute,
+                P::Absolute | P::Fixed => gpui::Position::Absolute,
                 P::Static | P::Relative => gpui::Position::Relative,
                 _ => gpui::Position::Relative,
             });
@@ -8356,8 +8362,9 @@ fn apply_with_interpolation(
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if name.0.as_ref() == "contain" =>
             {
-                if let Some((paint, size)) = contain(&c.value, diagnostics) {
+                if let Some((paint, layout, size)) = contain(&c.value, diagnostics) {
                     x.contain_paint = Some(paint);
+                    x.contain_layout = Some(layout);
                     x.contain_size = Some(size);
                 }
             }
@@ -10752,7 +10759,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_is_absolute_plus_a_deferred_layer_and_no_advisory() {
+    fn fixed_is_out_of_flow_in_a_deferred_layer_with_no_advisory() {
         let (x, d) = extras("position: fixed");
         assert_eq!(x.fixed, Some(true));
         assert!(x.may_defer());

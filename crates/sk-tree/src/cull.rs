@@ -317,11 +317,22 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
     let view = match t.node(parent) {
         None => window_view,
         Some(node) => {
-            let outer = if parent == root {
+            let mut outer = if parent == root {
                 window_view
             } else {
                 view_of(t, node.parent, root, win)
             };
+            let fixed = node
+                .computed
+                .as_ref()
+                .is_some_and(|cs| cs.extras.fixed == Some(true));
+            if fixed && parent != root {
+                let block = match crate::anchor::fixed_block(t, parent) {
+                    Some(block) => view_of(t, block, root, win),
+                    None => window_view,
+                };
+                (outer.clip, outer.shift) = (block.clip, block.shift);
+            }
             let mut clip = outer.clip;
             let cs = node.computed.as_ref();
             // A sticky box does not move with the scroll the shift below predicts.

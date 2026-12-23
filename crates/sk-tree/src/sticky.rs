@@ -188,7 +188,7 @@ pub(crate) fn scroller_of(t: &Tree, node: &Node, root: u32) -> u32 {
         if n.computed.as_ref().is_some_and(scroll_container) {
             return cur;
         }
-        cur = n.parent;
+        cur = crate::anchor::containing_parent(t, cur, n);
     }
     root
 }

@@ -992,6 +992,13 @@ pub struct Style {
     /// [`Style::CONTAIN_BLOCK_SIZE`]: the box is sized as if it were empty on that axis.
     pub vn_contain_size: u8,
 
+    /// vue-native fork: an `Absolute` box is `position: fixed`: its containing block is the nearest
+    /// ancestor with a [`Style::vn_fixed_block`], and it scrolls with nothing outside that one.
+    /// Drawn there with [`crate::Deferred::in_fixed_block`].
+    pub vn_fixed: bool,
+    /// vue-native fork: whether the element contains the `vn_fixed` boxes inside it.
+    pub vn_fixed_block: VnFixedBlock,
+
     /// CSS backgrounds painted through the descendant glyph alpha, not the box.
     pub vn_text_fill: Option<VnTextFill>,
 
@@ -3356,6 +3363,8 @@ impl Default for Style {
             vn_capture: None,
             vn_isolate: false,
             vn_contain_size: 0,
+            vn_fixed: false,
+            vn_fixed_block: VnFixedBlock::None,
             vn_text_fill: None,
             vn_mask: None,
             vn_corner_radii: Corners::default(),
@@ -3819,6 +3828,19 @@ pub enum Overflow {
     /// for a scrollbar. The amount of space reserved is controlled by the `scrollbar_width` property.
     /// Content that overflows this node should *not* contribute to the scroll region of its parent.
     Scroll,
+}
+
+/// How an element contains `position: fixed` boxes ([`Style::vn_fixed_block`]).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub enum VnFixedBlock {
+    /// It does not.
+    #[default]
+    None,
+    /// As the viewport does: they stay put when it scrolls, and it does not clip them.
+    Viewport,
+    /// As it contains `absolute` ones: they scroll with its content and are clipped with it.
+    Box,
 }
 
 /// The positioning strategy for this item.

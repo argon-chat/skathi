@@ -2023,6 +2023,7 @@ impl Div {
 /// a child element of the `Div`. These IDs are used to query the layout engine for the computed
 /// bounds of the children after the layout phase is complete.
 pub struct DivFrameState {
+    layout_id: LayoutId,
     child_layout_ids: SmallVec<[LayoutId; 2]>,
     /// vue-native fork: did `prepaint` visit the children? `paint` must not
     /// visit them when it did not. The two phases compute the style
@@ -2155,6 +2156,7 @@ impl Element for Div {
         (
             layout_id,
             DivFrameState {
+                layout_id,
                 child_layout_ids,
                 children_prepainted: false,
             },
@@ -2196,9 +2198,15 @@ impl Element for Div {
         // added to. Spanned with the rest, a close button in the padding or a
         // scrollbar at the padding box's corner counted the padding twice and
         // made every padded scroll container scroll by it.
+        // A `position: fixed` child counts only where it scrolls with the content.
+        let contains_fixed =
+            self.interactivity.base_style.vn_fixed_block == Some(crate::VnFixedBlock::Box);
         let mut out_of_flow_extent = Size::<Pixels>::default();
         let mut in_flow = 0usize;
-        let mut measure = |child_bounds: Bounds<Pixels>, absolute: bool| {
+        let mut measure = |child_bounds: Bounds<Pixels>, absolute: bool, fixed: bool| {
+            if fixed && !contains_fixed {
+                return;
+            }
             if absolute {
                 let far = child_bounds.bottom_right() - bounds.origin;
                 out_of_flow_extent.width = out_of_flow_extent.width.max(far.x);
@@ -2216,7 +2224,11 @@ impl Element for Div {
             state.child_bounds = Vec::with_capacity(request_layout.child_layout_ids.len());
             for child_layout_id in &request_layout.child_layout_ids {
                 let child_bounds = window.layout_bounds(*child_layout_id);
-                measure(child_bounds, window.layout_is_absolute(*child_layout_id));
+                measure(
+                    child_bounds,
+                    window.layout_is_absolute(*child_layout_id),
+                    window.vn_layout_is_fixed(*child_layout_id),
+                );
                 state.child_bounds.push(child_bounds);
             }
             if in_flow == 0 {
@@ -2227,7 +2239,11 @@ impl Element for Div {
         } else {
             for child_layout_id in &request_layout.child_layout_ids {
                 let child_bounds = window.layout_bounds(*child_layout_id);
-                measure(child_bounds, window.layout_is_absolute(*child_layout_id));
+                measure(
+                    child_bounds,
+                    window.layout_is_absolute(*child_layout_id),
+                    window.vn_layout_is_fixed(*child_layout_id),
+                );
 
                 if has_prepaint_listener {
                     children_bounds.push(child_bounds);
@@ -2257,6 +2273,11 @@ impl Element for Div {
                 }
                 request_layout.children_prepainted = true;
 
+                let outer_fixed_block = window.vn_enter_fixed_block(
+                    style.vn_fixed_block,
+                    request_layout.layout_id,
+                    scroll_offset,
+                );
                 window.with_image_cache(image_cache, |window| {
                     window.with_element_offset(scroll_offset, |window| {
                         if let Some(order_fn) = &self.prepaint_order_fn {
@@ -2277,6 +2298,9 @@ impl Element for Div {
                         listener(children_bounds, window, cx);
                     }
                 });
+                if let Some(outer) = outer_fixed_block {
+                    window.vn_leave_fixed_block(outer);
+                }
 
                 hitbox
             },

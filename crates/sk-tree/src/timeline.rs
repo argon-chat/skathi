@@ -97,11 +97,10 @@ fn container_of(t: &Tree, id: u32) -> (u32, bool) {
     let mut cur = id;
     for _ in 0..4096 {
         let Some(node) = t.node(cur) else { break };
-        let style = node.computed.as_ref();
-        if style.is_some_and(|cs| cs.extras.fixed == Some(true)) {
+        cur = crate::anchor::containing_parent(t, cur, node);
+        if cur == 0 && node.parent != 0 {
             return (root, true);
         }
-        cur = node.parent;
         if cur == root || cur == 0 {
             break;
         }

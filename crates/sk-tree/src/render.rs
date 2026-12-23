@@ -50,7 +50,6 @@ thread_local! {
     /// Nodes painted by another window: they stay in the retained tree but generate no box where
     /// declared; the other window builds them as its own root via [`build_subtree`].
     static POPPED_OUT: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
-    static SETTLING: RefCell<HashMap<u32, u8>> = RefCell::new(HashMap::new());
 }
 
 /// Whether every node gets a hitbox; off unless the devtools boot enables it (otherwise only
@@ -549,7 +548,6 @@ pub(crate) fn gc_node_state() {
     INPUT_CARETS.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
     SCROLL_HANDLES.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
     SCROLL_REPORTED.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
-    SETTLING.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
     crate::cache::gc(&live);
     crate::cull::gc(&live);
     crate::scroll::gc(&live);
@@ -2561,7 +2559,12 @@ fn build_node<V: 'static>(
     let anchored = node
         .computed
         .as_ref()
-        .filter(|cs| id != root && (cs.extras.anchor.is_some() || crate::anchor::was_placed(id)))
+        .filter(|cs| {
+            id != root
+                && (cs.extras.anchor.is_some()
+                    || cs.extras.fixed == Some(true)
+                    || crate::anchor::was_placed(id))
+        })
         .and_then(|cs| {
             let of = crate::anchor::Positioned {
                 node: id,
@@ -2569,14 +2572,7 @@ fn build_node<V: 'static>(
             };
             crate::anchor::spec(t, of, &cs.base, &extras, win)
         });
-    advise_out_of_flow(
-        t,
-        id,
-        node,
-        &extras,
-        anchored.is_some(),
-        windows::key(window),
-    );
+    advise_fixed_in_popout(&extras, win);
     let inline_box = id != root
         && id != crate::cache::boundary_root()
         && crate::inline::is_inline_box(t, id, node);
@@ -2804,6 +2800,7 @@ fn build_node<V: 'static>(
                 // `position: fixed` lands wherever the content ends.
                 if id == root {
                     let style = d.style();
+                    style.vn_fixed_block = Some(gpui::VnFixedBlock::Viewport);
                     let full = gpui::Length::Definite(gpui::relative(1.0));
                     style.size.width.get_or_insert(full);
                     style.size.height.get_or_insert(full);
@@ -2825,6 +2822,9 @@ fn build_node<V: 'static>(
                     let full = gpui::Length::Definite(gpui::relative(1.0));
                     style.size.width.get_or_insert(full);
                     style.size.height.get_or_insert(full);
+                }
+                if id != root && crate::anchor::contains_fixed(t, id) {
+                    d.style().vn_fixed_block = Some(gpui::VnFixedBlock::Box);
                 }
                 if extras.scrollbar_gutter.is_some() {
                     crate::scroll::reserve_gutter(
@@ -3763,16 +3763,19 @@ fn pseudo_element(
     if entered.negative {
         note_negative_z();
     }
-    let anchored = pb.extras.anchor.as_ref().and_then(|_| {
-        tree::read_tree(|t| {
-            let of = crate::anchor::Positioned {
-                node: owner,
-                pseudo,
-            };
-            let win = windows::window_of_node_in(t, owner);
-            crate::anchor::spec(t, of, &pb.style, &pb.extras, win)
+    let placed = pb.extras.anchor.is_some() || pb.extras.fixed == Some(true);
+    let anchored = placed
+        .then(|| {
+            tree::read_tree(|t| {
+                let of = crate::anchor::Positioned {
+                    node: owner,
+                    pseudo,
+                };
+                let win = windows::window_of_node_in(t, owner);
+                crate::anchor::spec(t, of, &pb.style, &pb.extras, win)
+            })
         })
-    });
+        .flatten();
     Built {
         element: stack(entered.own, anchored, &pb.extras, e),
         level,
@@ -3948,124 +3951,15 @@ fn laid_out_children(t: &Tree, node: &crate::tree::Node) -> Vec<u32> {
         .collect()
 }
 
-/// `position: fixed`, which taffy cannot express, advised only where it comes out different: taffy
-/// resolves it against the parent, CSS against the viewport; they agree when the parent is the
-/// viewport (app root, `<Teleport to="body">`). A box an anchor places is laid out against the
-/// viewport itself.
-fn advise_out_of_flow(
-    t: &Tree,
-    id: u32,
-    node: &crate::tree::Node,
-    extras: &sk_css::Extras,
-    anchored: bool,
-    win: WinKey,
-) {
-    // The behaviour is the browser's (a fixed element in a second window anchors to that window's
-    // viewport), but it is a real change for the same element once popped out, so say so once.
+/// The behaviour is the browser's (a fixed element in a second window anchors to that window's
+/// viewport), but it is a real change for the same element once popped out, so say so once.
+fn advise_fixed_in_popout(extras: &sk_css::Extras, win: WinKey) {
     if extras.fixed == Some(true) && !windows::is_primary(win) {
         warn_compat(
             "position-fixed-in-popout",
             "A-M03: `position: fixed` inside a pop-out resolves against THAT window's viewport, not the main window's — the element anchors to the edges of the window that paints it. That is what a second browser window does too, and it is still a behaviour change for an element that was pinned to the document's viewport a moment ago.",
         );
     }
-    if extras.fixed == Some(true)
-        && settled(id, !anchored && !fixed_lands_on_the_viewport(t, node, win))
-    {
-        warn_compat_at(
-            "position-fixed-not-portalled",
-            Some(id),
-            || node_prefix(t, id),
-            "`position: fixed` is laid out against a box that is NOT the viewport (v1)              — gpui/taffy have no viewport-relative position, so the element resolves              against its PARENT, and this element's parent is a different size from the              window. It is still painted in a deferred layer, so it stacks above its              siblings; portal it to the app root (Vue's `<Teleport to=\"body\">`, which              is what every overlay library already does) and the two agree exactly",
-        );
-    }
-}
-
-/// True once `holds` has been true for this node on [`SETTLED_FRAMES`] consecutive builds; `false`
-/// resets the count. The first frames' layout is not final (`vh` is flattened at sheet-compile
-/// time) and an advisory cannot be retracted, so it waits.
-fn settled(id: u32, holds: bool) -> bool {
-    const SETTLED_FRAMES: u8 = 3;
-    SETTLING.with(|m| {
-        let mut m = m.borrow_mut();
-        if !holds {
-            m.remove(&id);
-            return false;
-        }
-        let n = m.entry(id).or_insert(0);
-        *n = n.saturating_add(1);
-        *n == SETTLED_FRAMES
-    })
-}
-
-/// `(the node whose box is this window's viewport, the key [`painted_bounds_in`] addresses that
-/// window by)`. They differ only for the primary window: its painted root is the sentinel `0` while
-/// the viewport node is `t.root`.
-fn window_viewport(t: &Tree, win: WinKey) -> (u32, u32) {
-    match windows::root_of(win) {
-        0 => (t.root, 0),
-        popped => (popped, popped),
-    }
-}
-
-fn fixed_lands_on_the_viewport(t: &Tree, node: &crate::tree::Node, win: WinKey) -> bool {
-    // The viewport is the painting window's: `painted_bounds` searches every window and would
-    // compare a pop-out's box against the main root, two coordinate spaces.
-    let (viewport, painted_root) = window_viewport(t, win);
-    if node.parent == viewport {
-        return true;
-    }
-    let (Some(parent), Some(root)) = (
-        painted_bounds_in(painted_root, node.parent),
-        painted_bounds_in(painted_root, viewport),
-    ) else {
-        return true;
-    };
-    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-    if !(near(parent.0, root.0)
-        && near(parent.1, root.1)
-        && near(parent.2, root.2)
-        && near(parent.3, root.3))
-    {
-        return false;
-    }
-    // The containing block is the parent's padding box, so a padded or bordered wrapper of exactly
-    // viewport size still insets it.
-    t.node(node.parent)
-        .and_then(|p| p.computed.as_ref())
-        .is_none_or(|cs| no_inner_inset(&cs.base))
-}
-
-fn no_inner_inset(style: &gpui::StyleRefinement) -> bool {
-    let zero_definite = |v: &Option<gpui::DefiniteLength>| match v {
-        None => true,
-        Some(gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Pixels(p))) => {
-            f32::from(*p) == 0.0
-        }
-        Some(gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Rems(r))) => r.0 == 0.0,
-        Some(gpui::DefiniteLength::Fraction(f)) => *f == 0.0,
-        Some(gpui::DefiniteLength::Calc { .. }) => false,
-    };
-    let zero_absolute = |v: &Option<gpui::AbsoluteLength>| match v {
-        None => true,
-        Some(gpui::AbsoluteLength::Pixels(p)) => f32::from(*p) == 0.0,
-        Some(gpui::AbsoluteLength::Rems(r)) => r.0 == 0.0,
-    };
-    [
-        &style.padding.top,
-        &style.padding.right,
-        &style.padding.bottom,
-        &style.padding.left,
-    ]
-    .into_iter()
-    .all(zero_definite)
-        && [
-            &style.border_widths.top,
-            &style.border_widths.right,
-            &style.border_widths.bottom,
-            &style.border_widths.left,
-        ]
-        .into_iter()
-        .all(zero_absolute)
 }
 
 pub(crate) fn is_metadata(tag: &str) -> bool {
@@ -4500,7 +4394,7 @@ pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinem
 
 /// An effect that shades the element's own painting contains its positioned descendants, as a
 /// filter does.
-fn reads_content(style: &gpui::StyleRefinement) -> bool {
+pub(crate) fn reads_content(style: &gpui::StyleRefinement) -> bool {
     [
         style.vn_effect.as_ref(),
         style.vn_effect_fade.as_ref().map(|fade| &fade.from),
@@ -4668,13 +4562,15 @@ fn stack(
         return crate::anchor::wrap(spec, key, el);
     }
     match key {
+        Some(key) if extras.fixed == Some(true) => gpui::deferred(el)
+            .with_stack_key(key)
+            .in_fixed_block()
+            .into_any_element(),
+        // A `z-index`ed element escapes its siblings' PAINT ORDER, not its ancestors'
+        // `overflow` — CSS clips it to the scroll container it is laid out inside.
         Some(key) => gpui::deferred(el)
             .with_stack_key(key)
-            // `position: fixed` keeps the escape hatch: it is laid out against the parent, not the
-            // viewport, so clipping it would make it vanish.
-            // A `z-index`ed element escapes its siblings' PAINT ORDER, not its ancestors'
-            // `overflow` — CSS clips it to the scroll container it is laid out inside.
-            .clip_to_ancestors(extras.fixed != Some(true))
+            .clip_to_ancestors(true)
             .into_any_element(),
         None => el,
     }
@@ -9074,10 +8970,6 @@ mod tests {
         });
     }
 
-    fn spoke(key: &str) -> bool {
-        WARNED.with(|w| w.borrow().contains(key))
-    }
-
     fn computed(base: gpui::StyleRefinement, extras: sk_css::Extras) -> sk_css::ComputedStates {
         sk_css::ComputedStates {
             base: std::rc::Rc::new(base),
@@ -9098,123 +8990,5 @@ mod tests {
             display: Some(d),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn advise_out_of_flow_speaks_only_for_a_fixed_box_in_a_smaller_parent() {
-        const KEY: &str = "position-fixed-not-portalled";
-        let fixed = || sk_css::Extras {
-            fixed: Some(true),
-            ..Default::default()
-        };
-        with_tree(|t| {
-            let div = t.intern("div");
-            let root = t.create_root();
-            // The previous frame's rectangles: a build cannot see this frame's layout, which
-            // `painted_bounds` reads.
-            let win = windows::primary();
-            windows::of(win, |w| {
-                w.bounds.insert(root, (0.0, 0.0, 1200.0, 800.0));
-            });
-
-            let overlay = t.create_element(div);
-            t.insert(overlay, root, 0);
-            for _ in 0..4 {
-                advise_out_of_flow(t, overlay, t.node(overlay).unwrap(), &fixed(), false, win);
-            }
-            assert!(
-                !spoke(KEY),
-                "a Teleport-to-body overlay lands on the viewport"
-            );
-
-            let wrapper = t.create_element(div);
-            t.insert(wrapper, root, 1);
-            windows::of(win, |w| {
-                w.bounds.insert(wrapper, (0.0, 0.0, 1200.0, 800.0));
-            });
-            let full_bleed = t.create_element(div);
-            t.insert(full_bleed, wrapper, 0);
-            for _ in 0..4 {
-                advise_out_of_flow(
-                    t,
-                    full_bleed,
-                    t.node(full_bleed).unwrap(),
-                    &fixed(),
-                    false,
-                    win,
-                );
-            }
-            assert!(
-                !spoke(KEY),
-                "a full-bleed wrapper of viewport size diverges by nothing"
-            );
-
-            // A zero-height wrapper, and not on the first two builds (the boot guard).
-            let squashed = t.create_element(div);
-            t.insert(squashed, root, 2);
-            windows::of(win, |w| {
-                w.bounds.insert(squashed, (0.0, 0.0, 1200.0, 0.0));
-            });
-            let child = t.create_element(div);
-            t.insert(child, squashed, 0);
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
-            assert!(!spoke(KEY), "two builds is not settled");
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
-            assert!(spoke(KEY), "three consecutive builds is");
-        });
-    }
-
-    #[test]
-    fn a_fixed_box_in_a_popout_resolves_against_that_windows_viewport() {
-        const KEY: &str = "position-fixed-not-portalled";
-        let fixed = || sk_css::Extras {
-            fixed: Some(true),
-            ..Default::default()
-        };
-        let popout: windows::WinKey = 4242;
-        let (panel, toolbar, inner, pinned) = with_tree(|t| {
-            let div = t.intern("div");
-            let root = t.create_root();
-            let panel = t.create_element(div);
-            t.insert(panel, root, 0);
-            let toolbar = t.create_element(div);
-            t.insert(toolbar, panel, 0);
-            let inner = t.create_element(div);
-            t.insert(inner, panel, 1);
-            let pinned = t.create_element(div);
-            t.insert(pinned, inner, 0);
-            windows::of(windows::primary(), |w| {
-                w.bounds.insert(root, (0.0, 0.0, 1200.0, 800.0));
-            });
-            (panel, toolbar, inner, pinned)
-        });
-        windows::set_painted_root(popout, panel);
-        windows::of(popout, |w| {
-            w.bounds.insert(panel, (0.0, 0.0, 360.0, 280.0));
-            w.bounds.insert(inner, (0.0, 0.0, 360.0, 40.0));
-        });
-        with_tree(|t| {
-            for _ in 0..4 {
-                advise_out_of_flow(
-                    t,
-                    toolbar,
-                    t.node(toolbar).unwrap(),
-                    &fixed(),
-                    false,
-                    popout,
-                );
-            }
-            assert!(!spoke(KEY), "the pop-out's painted root IS its viewport");
-
-            for _ in 0..3 {
-                advise_out_of_flow(t, pinned, t.node(pinned).unwrap(), &fixed(), false, popout);
-            }
-            assert!(
-                spoke(KEY),
-                "a 40px-tall wrapper in a 280px window is not the viewport"
-            );
-        });
-        windows::forget(popout);
     }
 }
