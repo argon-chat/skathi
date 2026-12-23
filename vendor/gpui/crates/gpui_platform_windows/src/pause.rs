@@ -114,6 +114,25 @@ pub fn run(commands: PauseCommands) -> Result<PauseEnd, PauseError> {
             }
         }
     };
+    // More requests to close may wait in the queue. They belong to the one that ended the pause, and
+    // after the resume each would ask the app again.
+    let mut msg = MSG::default();
+    while end == PauseEnd::Close {
+        // SAFETY: takes from the calling thread's own queue, and dispatches what it took.
+        unsafe {
+            if !PeekMessageW(&mut msg, None, WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool() {
+                break;
+            }
+            // It comes whatever the filter says.
+            if msg.message == WM_QUIT {
+                paused.quit_code = Some(msg.wParam.0 as i32);
+                request_end(PauseEnd::Quit);
+                break;
+            }
+            DispatchMessageW(&msg);
+        }
+    }
+    let end = paused.ended().unwrap_or(end);
     paused.end = Some(end);
     Ok(end)
 }
