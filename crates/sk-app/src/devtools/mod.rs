@@ -592,6 +592,9 @@ fn enqueue(
         req,
         reply,
     };
+    let Some(job) = debugger::route(job) else {
+        return;
+    };
     let first = queue.is_empty();
     let read = job.read();
     queue.push_back(job);
@@ -1197,9 +1200,11 @@ fn run(
             None => err("eval needs `js`"),
             Some(js) => cmd_eval(host, &js, a.node),
         },
-        Command::Debug(a) => {
-            debugger::command(a, &connection).map_or_else(err, |(data, _)| ok(data))
-        }
+        Command::Debug(a) => match debugger::command(a, &connection, reply) {
+            Ok((Some(data), _)) => ok(data),
+            Ok((None, _)) => return Outcome::Background,
+            Err(message) => err(message),
+        },
         Command::NetCache(a) => cmd_net_cache(a.op.as_deref()),
         Command::Heap(a) => match a.op.as_deref() {
             Some("take") => {

@@ -358,6 +358,7 @@ unsafe fn launch(g: G, e: &Endpoint, level: &str, grants: Grants) {
     #[cfg(sk_devtools)]
     if let Local::App(a) = &mut *e.local.borrow_mut() {
         a.description = Some(description(e.id, level, &grants));
+        crate::devtools::debugger::isolate_started(e.id, &grants.name, level);
     }
     #[cfg(not(sk_devtools))]
     let _ = level;
@@ -390,6 +391,8 @@ unsafe fn end(g: G, e: &Endpoint, why: Exit, code: &str, startup: Option<String>
         let lingering = e.backend.lingering();
         if !lingering {
             LIVE.with(|live| live.borrow_mut().remove(&e.id));
+            #[cfg(sk_devtools)]
+            crate::devtools::debugger::isolate_ended(e.id);
         }
         crate::embed::forget_isolate(&Context::from_raw(g), e.id);
         let (created, exit) = match &mut *e.local.borrow_mut() {

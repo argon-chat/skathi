@@ -88,7 +88,32 @@ A pause stops the JavaScript of all the app's windows: input, timers, promises, 
 - `ping`, `logs`, `net`, `issues`, `sources` and `perf` answer during a pause, and `eval` runs in the selected frame. Every other command answers at once that the app is paused.
 - Closing the window or quitting resumes the app, and nothing stops it on the way out.
 - `location.reload()` ends the pause and starts the page again.
-- A worker keeps running, and `debug` cannot stop it.
+- Workers keep running.
+
+## Workers and isolates
+
+A [worker](/guides/workers/) and an [isolate](/guides/isolates/) with a VM of its own (`IsolateLevel.Moderate`) pause by themselves: the window, and every other worker, goes on. A breakpoint is set in each of them that loads the file, also in one that starts later, before its first line runs.
+
+`debug wait` ends with the first pause, wherever that is, and names what paused. Pass that name as `--context` to look around in it and to go on:
+
+```bash
+bunx sk ctl debug wait
+bunx sk ctl debug scopes --context worker:1
+bunx sk ctl debug step --context worker:1
+bunx sk ctl debug resume --context worker:1
+```
+
+```text
+worker:1 (thumbnails): paused (1, breakpoint 1) in scale at src/scale.ts:12:3
+    const ratio = width / image.width;
+also main: running
+```
+
+- Without `--context`, commands other than `wait` are about the window. `debug` lists what else there is.
+- `debug break`, `unbreak`, `exceptions`, `enable` and `detach` hold in every context.
+- `sk ctl eval --source worker:1` runs in the frame that is selected there.
+- `terminate()` ends a paused worker or isolate at once. The `taskTime` of an isolate does not pass while it is paused.
+- An isolate with `IsolateLevel.Low` shares the window's thread, so it pauses with the window, as the context `main`.
 
 ## Sessions
 
@@ -101,7 +126,7 @@ End a session when you are done. While the debugger is attached, `await` takes a
 - On Linux.
 - In an app [embedded in your own executable](/embedding/dev-loop/): a pause would stop the rest of your program.
 - In the `aot-nojit-devtools` workload, and in functions of a [native image](/guides/aot/), which run without stopping.
-- In workers and isolates.
+- In isolates with `IsolateLevel.Max`, which run in a process of their own, and in audio worklets.
 
 There, `debug` says why, and `debugger` statements do nothing.
 
@@ -128,7 +153,8 @@ The [devtools protocol](/devtools/scripting/#follow-updates-over-tcp) has one co
 
 - Lines and columns count from 1. A place with a `file`, an absolute path, is in that source file, and `generated` has the line and column in the code the app runs. Without `file` the place is in that code, and `unmapped` says why if it is the app's. `outdated` marks a file that was edited since.
 - `"generated": true` with `break`, `source` and `step` makes `line` one of the code the app runs.
-- Every pause has a number. Send it as `pause`, and a request that arrives after the app went on is an error.
+- `context` is `main`, `worker:<id>` or `isolate:<id>`; without it a request is about `main`, and `wait` about all of them. `contexts` in the state has their names, a `label`, the pause each is at, and `unavailable`, the reason why one cannot be debugged. A number of a script belongs to its context: a place outside of `main` names it.
+- Every pause has a number, counted by each context from 1. Send it as `pause`, and a request that arrives after the app went on is an error.
 - A command that hits a breakpoint is answered with `"ok":false`, `"pending":true` and the pause's number in `paused`. Commands the pause refuses have `paused` without `pending`.
 - Without `session`, breakpoints last as long as the connection.
-- `"sub": ["debug"]` streams `"event":"debug"` with a `type`: `state` first, then `paused`, `resumed`, `breakpoint` when one changes, and `finished` with the result a pause held up.
+- `"sub": ["debug"]` streams `"event":"debug"` with a `type`: a `state` for each context first, then `paused`, `resumed`, `breakpoint` when one changes, `contexts` when one starts or ends, and `finished` with the result a pause held up.

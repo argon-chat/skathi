@@ -390,6 +390,36 @@ fn forget_plugin(id: u64) {
     });
 }
 
+/// Keeps the time of the task that runs on this thread from passing. A pause is not part of it.
+#[cfg(sk_debugger)]
+pub(crate) fn stop_clock() -> impl Drop {
+    struct Clock(Option<Arc<dyn Backend>>);
+    impl Drop for Clock {
+        fn drop(&mut self) {
+            if let Some(vm) = &self.0 {
+                vm.running(true);
+            }
+        }
+    }
+    let vm = VM.with(|vm| vm.borrow().clone());
+    if let Some(vm) = &vm {
+        vm.running(false);
+    }
+    Clock(vm)
+}
+
+/// The realms of the app on this thread.
+#[cfg(sk_debugger)]
+pub(crate) fn each_realm(f: impl FnMut(&Context)) {
+    realm::contexts()
+        .iter()
+        // SAFETY: open realms of this thread.
+        .map(|&g| unsafe { Context::from_raw(g) })
+        .collect::<Vec<_>>()
+        .iter()
+        .for_each(f);
+}
+
 unsafe fn task_checkpoint(_: G) {
     VM.with(|vm| {
         if let Some(vm) = vm.borrow().as_ref() {

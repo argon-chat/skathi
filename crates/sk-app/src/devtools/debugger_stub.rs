@@ -23,8 +23,16 @@ pub(super) fn hear(_: &Debug, _: u64, _: &Weak<()>, _: &Destination) -> Heard {
     Heard::Answer(super::unavailable(UNAVAILABLE))
 }
 
-pub(super) fn command(_: Debug, _: &Weak<()>) -> Result<(proto::Reply, ()), String> {
+pub(super) fn command(
+    _: Debug,
+    _: &Weak<()>,
+    _: &Destination,
+) -> Result<(Option<proto::Reply>, ()), String> {
     Err(UNAVAILABLE.into())
+}
+
+pub(super) fn route(job: super::Job) -> Option<super::Job> {
+    Some(job)
 }
 
 pub(super) fn available() -> bool {
@@ -43,7 +51,7 @@ pub(super) fn running<R>(_: &Destination, _: &'static str, f: impl FnOnce() -> R
     f()
 }
 
-pub(super) fn finished(_: u64, _: &'static str, _: &str) {}
+pub(super) fn finished(_: &str, _: u64, _: &'static str, _: &str) {}
 pub(super) fn wake() {}
 pub(super) fn sweep() {}
 pub(super) fn revoke() {}
@@ -54,3 +62,8 @@ pub(crate) fn reload_requested() {}
 pub(crate) fn reloading() {}
 pub(crate) fn files_changed() {}
 pub(crate) fn quit_asked() {}
+pub(crate) unsafe fn started(_: String, _: String, _: *mut std::ffi::c_void) {}
+pub(crate) fn ended() {}
+pub(crate) fn isolate_started(_: u64, _: &str, _: &str) {}
+pub(crate) fn isolate_ended(_: u64) {}
+pub(crate) fn realm_opened(_: &crate::js::Context) {}

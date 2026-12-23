@@ -402,7 +402,7 @@ commands! {
     Sources("sources", Read, true) -> Vec<String> {}
     Debug("debug", Read, true) -> debug::Reply {
         op: String => "op", "\"status\" (default), \"enable\", \"detach\", \"break\", \"unbreak\", \"exceptions\", \"pause\", \"wait\", \"resume\", \"step\", \"stack\", \"select\", \"scopes\", \"properties\", \"eval\", \"set\", \"stop\", \"scripts\" or \"source\"", false;
-        context: String => "context", "the JavaScript context, as sk_sources names it; only \"main\" can be debugged", false;
+        context: String => "context", "what runs the JavaScript: \"main\", the window (default), \"worker:<id>\" or \"isolate:<id>\", as the `contexts` of the state list them. For everything about a pause; breakpoints and op=exceptions hold in all of them, and op=wait without it takes the first that pauses", false;
         session: String => "session", "whose breakpoints these are: a name keeps them for five minutes after its last command; without one they last as long as the connection", false;
         url: String => "url", "for op=break, source and step to a place: the script's URL, or the path of a module of a dev build, such as src/App.vue; it may still have to load", false;
         script: f64 => "script", "instead of `url`: a script's number, from op=scripts or a place", false;

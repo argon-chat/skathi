@@ -3,17 +3,28 @@ use crate::stdlib::isolator;
 use sk_runtime::redjs::{
     api::{Context, Value},
     context::{self, ContextId},
-    webapi::messaging,
+    webapi::{messaging, worker::WorkerInfo},
 };
 use std::{collections::BTreeMap, ffi::c_void};
 
 static WORKERS: Mutex<BTreeMap<ContextId, u64>> = Mutex::new(BTreeMap::new());
 
-pub(crate) unsafe fn worker_started(id: u64, g: *mut c_void) {
+pub(crate) unsafe fn worker_started(info: &WorkerInfo, g: *mut c_void) {
     let Some(owner) = context::id_of(g) else {
         return;
     };
-    WORKERS.lock().unwrap().insert(owner, id);
+    WORKERS.lock().unwrap().insert(owner, info.id);
+    let file = || {
+        let path = info.url.split(['?', '#']).next()?;
+        let (_, file) = path.rsplit_once('/')?;
+        (!path.starts_with("data:")).then(|| file.to_owned())
+    };
+    let label = match &*info.name {
+        "" => file().unwrap_or_default(),
+        name => name.to_owned(),
+    };
+    // SAFETY: the worker's thread owns the context until `worker_ended`.
+    unsafe { debugger::started(format!("worker:{}", info.id), label, g) };
     if !enabled() {
         return;
     }
@@ -23,6 +34,7 @@ pub(crate) unsafe fn worker_started(id: u64, g: *mut c_void) {
     net::install(&c, false);
 }
 pub(crate) fn worker_ended(id: ContextId) {
+    debugger::ended();
     WORKERS.lock().unwrap().remove(&id);
 }
 pub(super) fn name(g: *mut c_void) -> String {

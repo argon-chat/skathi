@@ -44,6 +44,7 @@ import {
   LEAF_IMPORT,
   SFC_FS,
   appDefines,
+  type BuiltScript,
   bundleScripts,
   devImportsPlugin,
   frameworkDep,
@@ -714,10 +715,35 @@ function scheduleViteRefresh(files: string[]) {
   assetTimer = setTimeout(() => void refreshViteFiles(files, revision), 350);
 }
 
+/** `MODULE_MAPS` and `MODULE_TEXTS` of the files in the bundles of workers. */
+const SCRIPT_MAPS = new Map<string, Mapper>();
+const SCRIPT_TEXTS = new Map<string, string>();
+
+const noteTransformed =
+  (maps: Map<string, Mapper>, texts: Map<string, string>) => (file: string, source: string, transformed: string) => {
+    if (source === transformed) return;
+    const back = alignment(source, transformed);
+    texts.set(resolve(file), source);
+    maps.set(resolve(file), (line, column) => {
+      const at = back(line, column);
+      return at && { source: resolve(file), ...at };
+    });
+  };
+
 const DEV_SCRIPTS = {
   outDir: DIST,
   minify: false,
   define: DEFINES,
+  sourceLoaded: noteTransformed(SCRIPT_MAPS, SCRIPT_TEXTS),
+  mapped: (key: string, script: string, { code, map }: { code: string; map: RawSourceMap }) =>
+    writeModuleMap(
+      key,
+      script,
+      debugMap(
+        { map, code, prefix: script.indexOf(code), steps: [], output: script, file: key, modules: SCRIPT_MAPS },
+        SCRIPT_TEXTS,
+      ),
+    ),
   pending: new Map<string, { file: string; kind: ScriptKind }>(),
 };
 /** Every file the app's shaders are made of, which may lie outside the source root. */
@@ -761,15 +787,7 @@ const shapesOptions = (dev: boolean) => ({
 });
 const DEV_SHAPES = {
   ...shapesOptions(true),
-  sourceLoaded: (file: string, source: string, transformed: string) => {
-    if (source === transformed) return;
-    const back = alignment(source, transformed);
-    MODULE_TEXTS.set(resolve(file), source);
-    MODULE_MAPS.set(resolve(file), (line, column) => {
-      const at = back(line, column);
-      return at && { source: resolve(file), ...at };
-    });
-  },
+  sourceLoaded: noteTransformed(MODULE_MAPS, MODULE_TEXTS),
 };
 const devShapesPlugin = viteShapesPlugin(DEV_SHAPES);
 const npmShapesPlugin = viteShapesPlugin(shapesOptions(false));
@@ -978,22 +996,26 @@ function dynamicImports(id: string, body: string, refs: ReturnType<typeof module
   return refs.filter((ref) => ref.dynamic).map(({ start, end }) => ({ start, end, text }));
 }
 
-/** The map of one module as the loader evaluates it; its sources are absolute paths, which the devtools open. */
+/** The map of one module as the loader evaluates it. */
 function moduleMap(id: string, map: RawSourceMap, code: string, steps: Edit[][], output: string): string {
+  const file = encId(id);
+  return debugMap({ map, code, prefix: 0, steps, output, file, modules: MODULE_MAPS }, MODULE_TEXTS, LOADER_LINES);
+}
+
+/** A map whose sources are absolute paths, which the devtools open. `before`: how many lines the app puts before the code. */
+function debugMap(
+  bundle: Omit<Parameters<typeof composeBundleMap>[0], "sourcePath" | "sourceName" | "readSource">,
+  texts: Map<string, string>,
+  before = 0,
+): string {
   const composed = composeBundleMap({
-    map,
-    code,
-    prefix: 0,
-    steps,
-    output,
-    file: encId(id),
+    ...bundle,
     sourcePath: (source) => (existsSync(resolve(source)) ? resolve(source) : null),
-    modules: MODULE_MAPS,
     sourceName: (path) => path.split(sep).join("/"),
-    readSource: (path) => MODULE_TEXTS.get(path) ?? null,
+    readSource: (path) => texts.get(path) ?? null,
   });
   // Bun maps the indentation of a line to the end of the token before it, which would place code of the compiler there.
-  const lines = output.split("\n");
+  const lines = bundle.output.split("\n");
   const tokens = decodeMappings(composed.mappings).map((segments, line) =>
     segments.filter(([column]) => /\S/.test(lines[line]?.[column] ?? "")),
   );
@@ -1003,7 +1025,7 @@ function moduleMap(id: string, map: RawSourceMap, code: string, steps: Edit[][],
     sources: composed.sources,
     sourcesContent: composed.sourcesContent,
     names: [],
-    mappings: ";".repeat(LOADER_LINES) + encodeMappings(tokens),
+    mappings: ";".repeat(before) + encodeMappings(tokens),
   });
 }
 
@@ -1030,8 +1052,15 @@ function pruneModuleMaps() {
   }
 }
 
-const noteScripts = (built: { key: string; path: string }[]) => {
-  for (const { key, path } of built) loadedFiles.set(`script ${key}`, [path]);
+/** By asset key: the ids of the app's files in the bundle of a worker. */
+const workerModules = new Map<string, string[]>();
+const noteScripts = (built: BuiltScript[]) => {
+  for (const { key, path, kind, inputs } of built) {
+    loadedFiles.set(`script ${key}`, [path]);
+    if (kind === "worklet") continue;
+    const own = inputs.filter((file) => file.startsWith(ID_ROOT + sep) && !file.includes(`${sep}node_modules${sep}`));
+    workerModules.set(key, own.map(toId));
+  }
 };
 
 async function buildModule(absPath: string, ids: Set<string>) {
@@ -1669,6 +1698,7 @@ function writeManifest(files: string[]) {
         shaderModel: readShaderModel(),
         ...(devPermissions() && { permissions: devPermissions() }),
         modules: ids,
+        workerModules: [...new Set([...workerModules.values()].flat())].sort(),
         projectAssets: projectAssets(viteFiles, publishedImports),
         assetFiles: Object.fromEntries(
           [...DEV_ASSET_FILES]

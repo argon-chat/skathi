@@ -185,7 +185,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         power::set_worker(info.id);
         install_profile(g, Profile::Worker, &[]);
         #[cfg(sk_devtools)]
-        crate::devtools::worker_started(info.id, g);
+        crate::devtools::worker_started(info, g);
     });
     // No JS runs here: the context's VM is destroyed right after, and the finalizers of its host
     // objects then close what a JS object owns.

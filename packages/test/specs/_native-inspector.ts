@@ -179,6 +179,9 @@ export interface InspectorState {
       outdated: boolean;
       shown: boolean;
     } | null;
+    /** What the rest is about: `main`, a worker or an isolate. */
+    context: string;
+    contexts: { context: string; name: string; paused: boolean; unavailable: string | null }[];
     /** The highlighted line. */
     marked: number | null;
     breakpoints: {

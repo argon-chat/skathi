@@ -43,13 +43,26 @@ createApp(App).mount();
 import { checkout, log } from "./cart";
 import { refund } from "./lib/price";
 
+let worker: Worker | undefined;
+function ask(): void {
+  worker ??= new Worker(new URL("./lib/tax.worker.ts", import.meta.url), { type: "module", name: "tax" });
+  worker.onmessage = (event: MessageEvent<number>) => log.push(\`tax \${event.data}\`);
+  worker.postMessage(20);
+}
 Object.assign(globalThis, { log });
 </script>
 
 <template>
   <button class="buy" @click="checkout(2)">Buy</button>
   <button class="refund" @click="refund()">Refund</button>
+  <button class="tax" @click="ask()">Tax</button>
 </template>
+`,
+  "lib/tax.worker.ts": `import { price } from "./price";
+
+self.onmessage = async (event: MessageEvent<number>) => {
+  self.postMessage(await price(event.data));
+};
 `,
   "cart.ts": CART,
   "lib/price.ts": PRICE,
@@ -100,6 +113,7 @@ describe("the Sources panel", () => {
         "src/App.vue",
         "src/cart.ts",
         "src/lib/price.ts",
+        "src/lib/tax.worker.ts",
         "src/main.ts",
       ]);
       await ui.key("ctrl+p");
@@ -279,6 +293,42 @@ describe("the Sources panel", () => {
         app.click(".buy");
         await Bun.sleep(100);
         expect(await watched()).toBe(before);
+      },
+      T,
+    );
+
+    test(
+      "shows the worker that pauses while the window goes on, and either when both do",
+      async () => {
+        await open("lib/price.ts");
+        await stopAt(5);
+        app.click(".tax");
+        let s = await wait((s) => s.context !== "main" && text(s, "n") === "20");
+        const worker = s.context;
+        expect(s.contexts).toMatchObject([
+          { context: "main", paused: false },
+          { context: worker, paused: true, unavailable: null },
+        ]);
+        expect(s.paused).toMatchObject({ function: "price", at: { file: file(s, "lib/price.ts"), line: 5 } });
+        expect(s.marked).toBe(5);
+        expect(s.awaiting[0]?.at).toMatchObject({ file: file(s, "lib/tax.worker.ts"), line: 4 });
+        await ui.key("f10");
+        await wait((s) => s.marked === 6 && text(s, "each") === "3");
+        const log = (): Promise<string[]> => app.app.eval("log.slice(-1)");
+        expect(await log()).not.toEqual(["tax 60"]);
+
+        // The window stops too, and the worker stays on screen until it is over or a person asks.
+        app.click(".buy");
+        s = await wait((s) => s.contexts.every((c) => c.paused));
+        expect([s.context, text(s, "n")]).toEqual([worker, "20"]);
+        await act("context", { name: "main" });
+        await wait((s) => s.context === "main" && text(s, "n") === "2");
+        await ui.key("f8");
+        await wait((s) => s.context === worker && text(s, "n") === "20" && !s.contexts[0]!.paused);
+        await clear(5);
+        await ui.key("f8");
+        await wait((s) => !s.paused && !s.on);
+        await app.until("the worker's answer", async () => (await log())[0] === "tax 60");
       },
       T,
     );

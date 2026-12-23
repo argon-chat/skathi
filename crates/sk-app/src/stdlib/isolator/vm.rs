@@ -185,6 +185,8 @@ impl Vm {
             s.target = Some(c.id());
             s.handle = Some(handle);
         }
+        #[cfg(sk_devtools)]
+        let name = grants.name.clone();
         #[cfg(feature = "storages")]
         let gate = grants.storage.disk.as_ref().map(|d| d.gate.clone());
         #[cfg(feature = "storages")]
@@ -200,6 +202,11 @@ impl Vm {
         #[cfg(feature = "storages")]
         drop(guard);
         web::set_thread_pump_budget_us(Some(0));
+        // SAFETY: this thread's context, until `Cleanup`.
+        #[cfg(sk_devtools)]
+        unsafe {
+            crate::devtools::debugger::started(format!("isolate:{}", self.id), name, g)
+        };
         if self.task_time.is_some() {
             let vm = Arc::clone(self);
             agent::spawn("skathi-isolate-deadline".into(), move || vm.watch())
@@ -325,6 +332,8 @@ struct Cleanup {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
+        #[cfg(sk_devtools)]
+        crate::devtools::debugger::ended();
         crate::permissions::forget_isolate();
         super::super::fs::forget_thread();
         super::super::network::forget(super::super::support::tasks::owner(self.g));
