@@ -69,7 +69,9 @@ fn main() {
 }
 ```
 
-With a leading `--devtools`, `skathi::run_exe()` starts the inspector directly. Without `inspector_exe`, F12 says why nothing opened. The [devtools command line](/devtools/scripting/) (`sk ctl`) still connects, all of it but the [debugger](/devtools/debugger/#where-it-does-not-work). The `no-devtools` feature compiles both out.
+With a leading `--devtools`, `skathi::run_exe()` starts the inspector directly. Without `inspector_exe`, F12 says why nothing opened. The [devtools command line](/devtools/scripting/) (`sk ctl`) still connects. The `no-devtools` feature compiles both out.
+
+The [debugger](/devtools/debugger/) does not work in your exe, because a pause would stop the rest of your program. To stop at a line of the app's JavaScript, run the app with `sk dev` without `--exe`; that host does not have your native modules.
 
 ## Logs and the allocator
 

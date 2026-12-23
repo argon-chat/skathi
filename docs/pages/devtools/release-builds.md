@@ -28,7 +28,7 @@ F12 in an app with devtools off prints why nothing opened, once, to the terminal
 
 `appDevtools` still exists in that build, so code that calls it does not need a check. `appDevtools.available` is `false`, `isEnabled()` returns `false`, and `open()` returns `false` and prints an advisory.
 
-On Windows x64 and macOS arm64, `sk publish --aot` with `"publishJit": false` and `"publishDevtools": true` uses the `aot-nojit-devtools` workload. The native inspector runs from the app's executable. Console expressions run in the app's interpreter, and it has no [debugger](/devtools/debugger/). See [Ship without the JIT](/guides/aot/#ship-without-the-jit).
+On Windows x64 and macOS arm64, `sk publish --aot` with `"publishJit": false` and `"publishDevtools": true` uses the `aot-nojit-devtools` workload. The native inspector runs from the app's executable. Console expressions run in the app's interpreter, and the [debugger](/devtools/debugger/#where-it-does-not-work) does not work there. See [Ship without the JIT](/guides/aot/#ship-without-the-jit).
 
 ### Embedded hosts
 

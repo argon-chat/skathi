@@ -161,7 +161,7 @@ End a session when you are done. While the debugger is attached, `await` takes a
 ## Where it does not work
 
 - On Linux.
-- In an app [embedded in your own executable](/embedding/dev-loop/): a pause would stop the rest of your program.
+- In an app [embedded in your own executable](/embedding/dev-loop/), `sk dev --exe` included: a pause would stop the rest of your program. Run the app with plain `sk dev` to debug it; that host does not have the native modules of your exe.
 - In an app that runs from its [native image](/guides/aot/#debugging): machine code has no places to stop at. Start the app with the environment variable `SK_APP_ENGINE=jit`, and it runs its JavaScript instead. Without a JIT (`"publishJit": false`) use `sk dev`, or publish without that setting.
 - In isolates with `IsolateLevel.Max`, which run in a process of their own, and in audio worklets.
 
