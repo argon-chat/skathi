@@ -819,6 +819,7 @@ pub fn host_info_json() -> String {
                 ("guaranteed", Json::arr(guaranteed)),
             ]),
         ),
+        ("trim", crate::trimmed::host_info()),
         ("jscPin", Json::s(env!("SK_JSC_PIN"))),
         (
             "payloadFormat",

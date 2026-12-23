@@ -177,7 +177,6 @@ pub fn queue_drops(k: WinKey, images: impl IntoIterator<Item = std::sync::Arc<gp
 }
 
 /// Hands this window's queued images back to its atlas.
-#[cfg(not(all(feature = "lottie", feature = "video")))]
 pub(crate) fn drain_drops(window: &mut gpui::Window, cx: &mut gpui::App) {
     for image in here(window, |w| std::mem::take(&mut w.pending_drops)) {
         cx.drop_image(image, Some(window));

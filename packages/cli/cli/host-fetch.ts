@@ -23,6 +23,7 @@ import {
   imageTemplatePath,
   requireHostArch,
   resolveHost,
+  trimTablePath,
   type HostInfo,
   type ResolvedHost,
   type ResolveOptions,
@@ -47,6 +48,8 @@ export interface HostManifestEntry {
   icu?: { file: string; sha256: string; size: number };
   /** A host with the native AOT loader: the empty container native images are written into, gzipped (`skimage.dll` once cached). */
   imageTemplate?: { file: string; sha256: string; size: number };
+  /** Where the parts of the host lie that `sk publish` can cut out, gzipped (`trim.json` once cached). */
+  trim?: { file: string; sha256: string; size: number };
   /** What `sk symbolicate` reads for a crash report of this host, a Breakpad symbol file packed with zstd; `debugId` is the host's. */
   symbols?: { file: string; sha256: string; size: number; debugId: string };
 }
@@ -100,6 +103,9 @@ export const hostAssetName = (platform: Platform, arch: string, variant: Variant
 
 export const symbolsAssetName = (platform: Platform, arch: string, variant: Variant, edition: string = DESKTOP) =>
   `sk-symbols-${platform}-${arch}-${workloadDir(variant, edition)}.sym.zst`;
+
+export const trimAssetName = (platform: Platform, arch: string, variant: Variant, edition: string = DESKTOP) =>
+  `sk-trim-${platform}-${arch}-${workloadDir(variant, edition)}.json.gz`;
 
 export const icuAssetName = (platform: Platform, arch: string): string => `sk-icu-${platform}-${arch}.dat.gz`;
 
@@ -271,6 +277,10 @@ export async function fetchHost(options: FetchOptions): Promise<{ path: string; 
   if (entry.imageTemplate) {
     const t = entry.imageTemplate;
     await cacheAsset(release, t.file, t.size, t.sha256, imageTemplatePath({ exe: dest }, platform), log);
+  }
+  rmSync(trimTablePath({ exe: dest }), { force: true });
+  if (entry.trim) {
+    await cacheAsset(release, entry.trim.file, entry.trim.size, entry.trim.sha256, trimTablePath({ exe: dest }), log);
   }
   writeFileSync(join(dirname(dest), "host.json"), JSON.stringify(entry.info, null, 2) + "\n");
   log(`cached ${workloadDir(options.variant, edition)} workload ${version} → ${dest}`);

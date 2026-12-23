@@ -16,12 +16,15 @@ interface Slot {
 
 /** Throws NotSupportedError in a host built without WebGPU; outside a host there is nothing to ask, so it passes. */
 function requireWebGpu(what: string): void {
-  const std = (globalThis as { __sk_std?: { runtime?: { features?: ReadonlySet<string> } } }).__sk_std;
+  const std = (
+    globalThis as { __sk_std?: { gpu?: { removed?: string }; runtime?: { features?: ReadonlySet<string> } } }
+  ).__sk_std;
   const features = std?.runtime?.features;
   if (!features || features.has("webgpu")) return;
   throw new DOMException(
-    `skathi:gpu ${what} needs WebGPU, and this host was built without it. Check runtime.features.has("webgpu") ` +
-      `before using a GPU, or build the app for an edition that has WebGPU ("edition": "desktop" in sk.config.json).`,
+    std?.gpu?.removed ??
+      `skathi:gpu ${what} needs WebGPU, and this host was built without it. Check runtime.features.has("webgpu") ` +
+        `before using a GPU, or build the app for an edition that has WebGPU ("edition": "desktop" in sk.config.json).`,
     "NotSupportedError",
   );
 }

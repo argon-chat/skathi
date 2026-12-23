@@ -6,7 +6,6 @@
 //! also move (implicit detach), `remove` destroys the whole subtree. Mutations mark the tree dirty
 //! and the frame pump notifies the root view after the JS wave.
 
-#[cfg(not(all(feature = "lottie", feature = "video")))]
 mod absent;
 mod anchor;
 mod aria;
@@ -158,7 +157,9 @@ pub struct EventPayload<'a> {
 
 use std::ffi::c_void;
 
+pub use absent::LOTTIE;
 use sk_runtime::redjs::api::Value;
+use sk_runtime::redjs::trim;
 use sk_runtime::redjs::webapi::util::read_string;
 use sk_runtime::{host_fn, JsRuntime};
 
@@ -180,7 +181,6 @@ host_fn!(fn sk_intern(g, args) {
 host_fn!(fn sk_create_element(g, args) {
     let tag = arg_id(args.arg(0));
     perf::note_dom(perf::DomOp::Create);
-    #[cfg(not(all(feature = "lottie", feature = "video")))]
     absent::advise(g, tag);
     if let Some(reason) = iframe::unavailable() {
         if tree::with_tree(|t| t.name(tag) == "iframe") {
@@ -585,9 +585,16 @@ host_fn!(fn sk_fullscreen_element(_g, args) {
 
 pub fn install(rt: &JsRuntime) {
     #[cfg(all(feature = "video", feature = "webgpu"))]
-    sk_runtime::redjs_webgpu::video::set_element_source(rt.raw(), video::webgpu_frame);
+    trim::when::<{ trim::WEB_GPU.id }>(|| {
+        sk_runtime::redjs_webgpu::video::set_element_source(rt.raw(), video::webgpu_frame)
+    });
     #[cfg(all(feature = "video", feature = "audio"))]
-    sk_runtime::redjs::webapi::audio::set_media_element_host(rt.raw(), video::graph_audio::connect);
+    trim::when::<{ trim::WEB_AUDIO.id }>(|| {
+        sk_runtime::redjs::webapi::audio::set_media_element_host(
+            rt.raw(),
+            video::graph_audio::connect,
+        )
+    });
     let fns: &[(&str, u32, *const c_void)] = &[
         ("__sk_intern", 1, sk_intern as *const _),
         ("__sk_create_element", 1, sk_create_element as *const _),
@@ -862,7 +869,7 @@ pub fn animating() -> bool {
 }
 
 pub fn lotties_animating() -> bool {
-    lottie::any_playing()
+    trim::with::<{ LOTTIE.id }, _>(lottie::any_playing, || false)
 }
 
 pub fn videos_playing() -> bool {
@@ -873,9 +880,9 @@ pub fn videos_playing() -> bool {
 /// image loads), which tells nobody when it has a new frame.
 pub fn media_polls() -> bool {
     video::any_playing()
-        || lottie::any_playing()
+        || lotties_animating()
         || img::loads_pending()
-        || render::sticker::polls()
+        || trim::with::<{ LOTTIE.id }, _>(render::sticker::polls, || false)
 }
 
 /// Publishes the renderer's D3D11 device so Media Foundation decodes onto gpui's texture pool.
@@ -950,9 +957,11 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     img::tick(window, cx);
     iframe::tick(window, cx);
     layer::tick(window);
-    let lottie_moved = lottie::tick(window, cx);
+    windows::drain_drops(window, cx);
+    let lottie_moved = trim::with::<{ LOTTIE.id }, _>(|| lottie::tick(window, cx), || false);
     let video_moved = video::tick(window, cx);
-    let stickers_moved = render::sticker::tick(window, cx);
+    let stickers_moved =
+        trim::with::<{ LOTTIE.id }, _>(|| render::sticker::tick(window, cx), || false);
     let canvas_moved = render::canvas::tick(window);
     surface::node::sample_display(window);
     let surfaces_moved = surface::node::tick(window, cx);
@@ -1011,10 +1020,11 @@ fn window_content_tick(window: &mut gpui::Window, cx: &mut gpui::App) {
     haptics::tick(window, cx);
     pointer::arm_hover_tick(window);
     img::evict_pending(window, cx);
-    lottie::window_tick(window, cx);
+    windows::drain_drops(window, cx);
+    trim::when::<{ LOTTIE.id }>(|| lottie::window_tick(window));
     video::drain_pending_drops_for(window, cx);
     video::drain_pending_uploads(window);
-    render::sticker::window_tick(window);
+    trim::when::<{ LOTTIE.id }>(|| render::sticker::window_tick(window));
     surface::node::sample_display(window);
     surface::node::window_tick(window);
     if surface::node::page_light_moved(window) {
@@ -1026,8 +1036,10 @@ fn window_content_tick(window: &mut gpui::Window, cx: &mut gpui::App) {
 /// still owed are dropped: another window's `drop_image` could remove keys that window re-inserted.
 pub fn forget_window(key: windows::WinKey) {
     windows::forget(key);
-    render::sticker::forget_window(key);
-    lottie::forget_window(key);
+    trim::when::<{ LOTTIE.id }>(|| {
+        render::sticker::forget_window(key);
+        lottie::forget_window(key);
+    });
     surface::input::window_closed(key);
     surface::node::forget_window(key);
     iframe::forget_window(key);
