@@ -13,7 +13,8 @@
 //!   A mode ending in `-rgba16f` (and `"cv-rgha"`) sets the surface to `SurfaceFormat::Rgba16Float`
 //!   and presents half floats instead: the colour is then linear `[r, g, b, a]`, and may go
 //!   above 1.0. `"cpu-rgba16f"` is the CPU path.
-//! - `"wgpu"` and `"wgpu-rgba16f"` present shared BGRA8 and linear RGBA16F targets on Windows.
+//! - `"wgpu"` and `"wgpu-rgba16f"` present shared BGRA8 and linear RGBA16F targets on Windows;
+//!   `"wgpu-own"` does it from a wgpu device of the program's own (surface/gpu_setup.rs).
 //! - `animate(name)` clears a texture to a moving colour at 60 Hz, at the element's painted size.
 //! - `layerLog()` answers and clears what the `<sk-layer name="probe">` layer was told:
 //!   `attach:<window>`, `place:x,y,w,h` in CSS px, `hide` and `presented`.
@@ -37,6 +38,12 @@
 //!   `"shared"` is a player with a device of its own: a shared texture and fence, as libmpv's.
 //! - `removeDevice(name)` removes the renderer's D3D12 device, as a driver reset does, and answers
 //!   when (`monotonic_ns`).
+//! - `many(count, fps)` (Windows) gives surfaces `many-0`, `many-1`… a new 256×256 D3D12 frame each,
+//!   `fps` times a second, until the next call; `uiCost()` answers the CPU time the UI thread has
+//!   used, the renderer's submits and `many-0`'s frames shown so far (scripts/surface-copies.ts).
+//! - `pickStart(name)` presents a new BGRA frame 60 times a second and notes every press;
+//!   `pickStop()` answers, per press, the frame the press named, the one `on_frame` later said was
+//!   on screen then, and the latest one presented.
 //! - `phaseStart(name)` and `phaseStop(name)`: where in the refresh the window's tick writes the
 //!   surface's frames, from a thread that watches `stats().shown` against the display clock; the
 //!   stop answers `{ count, p05, p50, p95 }` in refreshes.
@@ -51,6 +58,10 @@
 
 // The surface spec and its fixture still speak `appHost.call`.
 #![allow(deprecated)]
+
+#[cfg(all(windows, feature = "webgpu"))]
+#[path = "surface/gpu_setup.rs"]
+mod gpu_setup;
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -207,12 +218,12 @@ impl Fill {
 
 #[cfg(all(windows, feature = "webgpu"))]
 fn present_wgpu(
+    context: &sk_app::embed::WgpuContext,
     surface: &SurfaceHandle,
     color: Fill,
     w: u32,
     h: u32,
 ) -> Result<(), sk_app::embed::SurfaceError> {
-    let context = sk_app::embed::WgpuContext::request()?;
     let mut target = match color {
         Fill::Bgra(_) => context.create_target(w, h)?,
         Fill::Half(_) => context.create_target_with_format(w, h, SurfaceFormat::Rgba16Float)?,
@@ -297,6 +308,11 @@ fn main() {
             INPUT_WATCHES.lock().unwrap().clear();
             call.resolve("true");
         })
+        .function("pickStart", |call| {
+            pick::start(surface_of(&args_of(&call)));
+            call.resolve("true");
+        })
+        .function("pickStop", |call| call.resolve(pick::stop().to_string()))
         .function("inputMark", |call| {
             let args = args_of(&call);
             let text = args.first().and_then(Value::as_str).unwrap_or("");
@@ -326,7 +342,7 @@ fn main() {
             } else {
                 Fill::Bgra([0, 1, 2, 3].map(|i| channel(i) as u8))
             };
-            if mode != "wgpu" {
+            if !mode.starts_with("wgpu") {
                 surface.set_format(if halves {
                     SurfaceFormat::Rgba16Float
                 } else {
@@ -350,8 +366,15 @@ fn main() {
                     }),
                     ("texture", _) => gpu::present_texture(&surface, color, width, height),
                     #[cfg(all(windows, feature = "webgpu"))]
-                    ("wgpu", _) => {
-                        present_wgpu(&surface, color, width, height).map_err(|e| e.to_string())
+                    ("wgpu", _) => sk_app::embed::WgpuContext::request()
+                        .and_then(|gpu| present_wgpu(&gpu, &surface, color, width, height))
+                        .map_err(|e| e.to_string()),
+                    #[cfg(all(windows, feature = "webgpu"))]
+                    ("wgpu-own", _) => {
+                        gpu_setup::own().map_err(|e| e.to_string()).and_then(|gpu| {
+                            present_wgpu(&gpu, &surface, color, width, height)
+                                .map_err(|e| e.to_string())
+                        })
                     }
                     #[cfg(not(all(windows, feature = "webgpu")))]
                     ("wgpu", _) => Err(sk_app::embed::SurfaceError::NotSupported(
@@ -504,6 +527,38 @@ fn main() {
                 })
                 .to_string(),
             );
+        });
+    #[cfg(windows)]
+    let builder = builder
+        .function("many", |call| {
+            let args = args_of(&call);
+            let count = args.first().and_then(Value::as_u64).unwrap_or(1) as usize;
+            let fps = args.get(1).and_then(Value::as_f64).unwrap_or(60.0);
+            let reply = call.into_reply();
+            std::thread::spawn(move || match gpu::d3d12::many(count, fps) {
+                Ok(()) => reply.resolve("true"),
+                Err(e) => reply.reject(e),
+            });
+        })
+        .function("uiCost", |call| match gpu::d3d12::ui_cost() {
+            Ok(cost) => call.resolve(cost.to_string()),
+            Err(e) => call.reject(e),
+        });
+    #[cfg(all(windows, feature = "webgpu"))]
+    let builder = gpu_setup::configure(builder)
+        .function("gpuSetup", |call| {
+            call.resolve(&gpu_setup::report().to_string());
+        })
+        .function("gpuImpossible", |call| {
+            let reply = call.into_reply();
+            std::thread::spawn(move || match gpu_setup::impossible() {
+                Ok(shortfall) => reply.resolve(&shortfall.to_string()),
+                Err(e) => reply.reject(e),
+            });
+        })
+        .function("gpuMisuse", |call| match gpu_setup::misuse() {
+            Ok(()) => call.resolve("true"),
+            Err(e) => call.reject(e),
         });
     #[cfg(target_os = "macos")]
     if let Err(e) = builder.run_on_main_thread(|exit| i32::from(!exit.clean)) {
@@ -956,6 +1011,91 @@ float4 ps(float4 at : SV_Position) : SV_Target {
 
     unsafe fn bytes(blob: &ID3DBlob) -> &[u8] {
         unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
+    }
+}
+
+mod pick {
+    use super::*;
+    use std::sync::Arc;
+
+    struct Press {
+        at: u64,
+        named: Option<u64>,
+        latest: u64,
+    }
+
+    #[derive(Default)]
+    struct Log {
+        latest: u64,
+        presses: Vec<Press>,
+        shown: Vec<(u64, u64)>,
+    }
+
+    struct Run {
+        log: Arc<Mutex<Log>>,
+        _watches: (InputWatch, FrameWatch),
+    }
+
+    static RUN: Mutex<Option<Run>> = Mutex::new(None);
+
+    pub fn start(surface: SurfaceHandle) {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let presses = log.clone();
+        let input = surface.on_input(move |input| {
+            if let InputEvent::PointerButton { down: true, .. } = input.event {
+                let mut log = presses.lock().unwrap();
+                let latest = log.latest;
+                log.presses.push(Press {
+                    at: input.time_ns,
+                    named: input.shown_frame,
+                    latest,
+                });
+            }
+        });
+        let shown = log.clone();
+        let frames = surface.on_frame(move |event| {
+            if let FrameEvent::Presented {
+                frame, shown_at, ..
+            } = event
+            {
+                shown.lock().unwrap().shown.push((shown_at, frame));
+            }
+        });
+        *RUN.lock().unwrap() = Some(Run {
+            log: log.clone(),
+            _watches: (input, frames),
+        });
+        std::thread::spawn(move || {
+            let mut shade = 0u8;
+            while RUN
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|run| Arc::ptr_eq(&run.log, &log))
+            {
+                shade = shade.wrapping_add(8);
+                let pixels = [shade, 120, 200, 255].repeat(64 * 64);
+                if let Ok(frame) = surface.present_bgra(&pixels, 64, 64, 256) {
+                    log.lock().unwrap().latest = frame;
+                }
+                std::thread::sleep(Duration::from_micros(16_667));
+            }
+        });
+    }
+
+    pub fn stop() -> Value {
+        let Some(run) = RUN.lock().unwrap().take() else {
+            return Value::Null;
+        };
+        let log = run.log.lock().unwrap();
+        let on_screen = |at: u64| {
+            let shown = log.shown.iter().rev();
+            shown.copied().find(|(t, _)| *t <= at).map(|(_, f)| f)
+        };
+        let presses = log.presses.iter();
+        presses
+            .map(|p| json!({ "named": p.named, "shown": on_screen(p.at), "latest": p.latest }))
+            .collect()
     }
 }
 
@@ -1986,6 +2126,81 @@ mod gpu {
             } else {
                 Err("the release fence did not reach the returned value".into())
             }
+        }
+
+        /// Presents textures written once, so a frame costs its producer one copy and nothing else.
+        pub fn many(count: usize, fps: f64) -> Result<()> {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            use std::time::{Duration, Instant};
+            static RUN: AtomicU64 = AtomicU64::new(0);
+            let run = RUN.fetch_add(1, Ordering::Relaxed) + 1;
+            let mut surfaces = Vec::new();
+            for i in 0..count {
+                let surface = sk_app::embed::surface(&format!("many-{i}"));
+                let renderer = surface.d3d12_device().map_err(err)?;
+                let raw = renderer.as_raw();
+                let device = unsafe { ID3D12Device::from_raw_borrowed(&raw) }
+                    .ok_or("null device")?
+                    .clone();
+                let producer = Producer::new(device, false)?;
+                let mut textures = Vec::new();
+                for n in 0..3u64 {
+                    let color = Fill::Bgra([(n * 90) as u8, (i * 8) as u8, 120, 255]);
+                    let texture = producer.texture(256, 256, D3D12_HEAP_FLAG_NONE, color)?;
+                    producer.clear(&texture, color, D3D12_RESOURCE_STATE_RENDER_TARGET, n + 1)?;
+                    textures.push(texture);
+                }
+                surfaces.push((surface, textures));
+            }
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                for n in 0u32.. {
+                    if RUN.load(Ordering::Relaxed) != run {
+                        break;
+                    }
+                    for (surface, textures) in &surfaces {
+                        let texture = &textures[n as usize % textures.len()];
+                        let state = D3D12_RESOURCE_STATE_RENDER_TARGET.0;
+                        // SAFETY: written above, only read since, and alive until the loop ends.
+                        let _ = unsafe { surface.present_d3d12(texture.as_raw(), state, None) };
+                    }
+                    let next = started + Duration::from_secs_f64(f64::from(n + 1) / fps);
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+            });
+            Ok(())
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn QueryThreadCycleTime(thread: isize, cycles: *mut u64) -> i32;
+        }
+
+        fn thread_cycles() -> u64 {
+            let mut cycles = 0;
+            // SAFETY: the pseudo handle of this thread and a live out-pointer.
+            unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+            cycles
+        }
+
+        /// Called on the UI thread, whose cycles it reads.
+        pub fn ui_cost() -> Result<serde_json::Value> {
+            static HZ: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+            let hz = *HZ.get_or_init(|| {
+                let (at, from) = (std::time::Instant::now(), thread_cycles());
+                while at.elapsed().as_millis() < 50 {
+                    std::hint::spin_loop();
+                }
+                (thread_cycles() - from) as f64 / at.elapsed().as_secs_f64()
+            });
+            let submits =
+                gpui_platform_windows::renderer_submissions().ok_or("no D3D12 renderer")?;
+            Ok(serde_json::json!({
+                "cpuMs": thread_cycles() as f64 / hz * 1000.0,
+                "submits": submits,
+                "shown": sk_app::embed::surface("many-0").stats().shown,
+            }))
         }
 
         struct RingTexture {

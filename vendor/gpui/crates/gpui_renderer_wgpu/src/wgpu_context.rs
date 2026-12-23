@@ -456,15 +456,18 @@ impl WgpuContext {
     /// Sort adapters into a single priority order. Tiers (from highest to lowest):
     ///
     /// 1. GPUI_DEVICE_ID match — explicit user override
-    /// 2. Compositor GPU match — the GPU the display server is rendering on
-    /// 3. Device type (Discrete > Integrated > Other > Virtual > Cpu).
+    /// 2. The program's choice ([`gpui::gpu_adapter`])
+    /// 3. Compositor GPU match — the GPU the display server is rendering on
+    /// 4. Device type (Discrete > Integrated > Other > Virtual > Cpu).
     fn sort_adapters(
         adapters: &mut [wgpu::Adapter],
         device_id_filter: Option<u32>,
         compositor_gpu: Option<&CompositorGpuHint>,
     ) {
+        let choice = gpui::gpu_adapter::gpu_choice();
         adapters.sort_by_key(|adapter| {
             let info = adapter.get_info();
+            let unchosen = !is_choice(&choice, &info.name, info.device_type);
             // Some drivers report device=0, so device-based matching is only
             // meaningful when non-zero.
             let device_known = info.device != 0;
@@ -489,7 +492,7 @@ impl WgpuContext {
                 wgpu::DeviceType::VirtualGpu => 3,
                 wgpu::DeviceType::Cpu => 4,
             };
-            (user_override, compositor_match, type_priority)
+            (user_override, unchosen, compositor_match, type_priority)
         });
     }
 
@@ -583,6 +586,25 @@ impl WgpuContext {
     /// The device-wide error state, shared with renderers on this device.
     pub fn errors(&self) -> &Arc<DeviceErrorState> {
         &self.errors
+    }
+}
+
+/// Whether this is a GPU the program asked for. An index and a LUID name Windows adapters only.
+fn is_choice(
+    choice: &gpui::gpu_adapter::GpuChoice,
+    name: &str,
+    device_type: wgpu::DeviceType,
+) -> bool {
+    use gpui::gpu_adapter::{GpuChoice, GpuPreference};
+    match choice {
+        GpuChoice::Preference(GpuPreference::LowPower) => {
+            device_type == wgpu::DeviceType::IntegratedGpu
+        }
+        GpuChoice::Preference(GpuPreference::HighPerformance) => {
+            device_type == wgpu::DeviceType::DiscreteGpu
+        }
+        GpuChoice::Name(wanted) => name.to_lowercase().contains(wanted),
+        _ => false,
     }
 }
 

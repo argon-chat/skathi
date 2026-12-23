@@ -4,7 +4,184 @@ use sk_tree::surface::{HalfFloatTarget, NativeFrame};
 use std::sync::Arc;
 use windows::{core::Interface, Win32::Graphics::Direct3D12::*};
 
-/// The current renderer generation's shared WebGPU context. May be used from any thread.
+/// What a native renderer needs from a wgpu device of its own, for [`WgpuContext::request_own`].
+#[derive(Clone, Debug)]
+pub struct WgpuRequirements {
+    /// The device's name in wgpu's messages and in capture tools.
+    pub label: Option<String>,
+    /// The request fails with a [`WgpuShortfall`] when the adapter lacks one of them.
+    pub features: wgpu::Features,
+    /// Granted where the adapter has them; [`WgpuContext::features`] says which were.
+    pub optional_features: wgpu::Features,
+    /// Granted as asked, never higher. The default is WebGPU's default limits.
+    pub limits: wgpu::Limits,
+    /// The default is `MemoryUsage`; `Performance` takes about 200 MB of video memory up front.
+    pub memory_hints: wgpu::MemoryHints,
+    /// wgpu's consent to its `EXPERIMENTAL_*` features. Without it none is granted.
+    pub experimental_features: wgpu::ExperimentalFeatures,
+}
+
+impl Default for WgpuRequirements {
+    fn default() -> Self {
+        Self {
+            label: None,
+            features: wgpu::Features::empty(),
+            optional_features: wgpu::Features::empty(),
+            limits: wgpu::Limits::default(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        }
+    }
+}
+
+impl WgpuRequirements {
+    /// The features to ask the adapter for.
+    pub(crate) fn grant(&self, adapter: &wgpu::Adapter) -> Result<wgpu::Features, WgpuShortfall> {
+        let (features, short) = self.compare(adapter.features(), &adapter.limits());
+        let Some((missing_features, features_without_consent, limits)) = short else {
+            return Ok(features);
+        };
+        Err(WgpuShortfall {
+            adapter: adapter.get_info(),
+            missing_features,
+            features_without_consent,
+            limits,
+        })
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn compare(
+        &self,
+        available: wgpu::Features,
+        allowed: &wgpu::Limits,
+    ) -> (
+        wgpu::Features,
+        Option<(wgpu::Features, wgpu::Features, Vec<LimitShortfall>)>,
+    ) {
+        let refused = if self.experimental_features.is_enabled() {
+            wgpu::Features::empty()
+        } else {
+            wgpu::Features::all_experimental_mask()
+        };
+        let missing = self.features - available;
+        let unconsented = self.features & available & refused;
+        let mut limits = Vec::new();
+        self.limits
+            .check_limits_with_fail_fn(allowed, false, |name, wanted, available| {
+                limits.push(LimitShortfall {
+                    name,
+                    wanted,
+                    available,
+                });
+            });
+        let short = !(missing.is_empty() && unconsented.is_empty() && limits.is_empty());
+        (
+            self.features | (self.optional_features & (available - refused)),
+            short.then_some((missing, unconsented, limits)),
+        )
+    }
+}
+
+/// Everything the renderer's adapter lacks of a [`WgpuRequirements`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct WgpuShortfall {
+    /// Its name, driver and driver version.
+    pub adapter: wgpu::AdapterInfo,
+    pub missing_features: wgpu::Features,
+    /// The adapter has them, and they need [`WgpuRequirements::experimental_features`].
+    pub features_without_consent: wgpu::Features,
+    pub limits: Vec<LimitShortfall>,
+}
+
+/// A limit the adapter does not reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LimitShortfall {
+    /// The field of `wgpu::Limits`.
+    pub name: &'static str,
+    pub wanted: u64,
+    pub available: u64,
+}
+
+impl std::fmt::Display for WgpuShortfall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let wgpu::AdapterInfo {
+            name,
+            driver,
+            driver_info,
+            ..
+        } = &self.adapter;
+        write!(
+            f,
+            "{name} (driver {}) cannot run this renderer:",
+            format!("{driver} {driver_info}").trim()
+        )?;
+        let mut separator = " ";
+        for (what, features) in [
+            ("it lacks", self.missing_features),
+            (
+                "experimental_features must allow",
+                self.features_without_consent,
+            ),
+        ] {
+            if !features.is_empty() {
+                let names: Vec<_> = features.iter_names().map(|(name, _)| name).collect();
+                write!(f, "{separator}{what} {}", names.join(", "))?;
+                separator = "; ";
+            }
+        }
+        for limit in &self.limits {
+            write!(
+                f,
+                "{separator}{} is {}, {} needed",
+                limit.name, limit.available, limit.wanted
+            )?;
+            separator = "; ";
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for WgpuShortfall {}
+
+/// Why [`WgpuContext::request_own`] gave no device.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum WgpuRequestError {
+    /// This adapter can never give it: asking again does not help. The window is not affected.
+    Unsupported(Box<WgpuShortfall>),
+    /// As from [`WgpuContext::request`]: [`SurfaceError::NoDevice`] and
+    /// [`SurfaceError::DeviceChanged`] pass, so ask again on
+    /// [`SurfaceEvent::DeviceReady`](super::SurfaceEvent::DeviceReady).
+    Surface(SurfaceError),
+}
+
+impl From<WgpuShortfall> for WgpuRequestError {
+    fn from(shortfall: WgpuShortfall) -> Self {
+        Self::Unsupported(Box::new(shortfall))
+    }
+}
+
+impl From<SurfaceError> for WgpuRequestError {
+    fn from(error: SurfaceError) -> Self {
+        Self::Surface(error)
+    }
+}
+
+impl std::fmt::Display for WgpuRequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(shortfall) => shortfall.fmt(f),
+            Self::Surface(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for WgpuRequestError {}
+
+/// A wgpu device and queue on the current renderer generation's D3D12 device: the one WebGPU clients
+/// share, or one of the program's own. May be used from any thread.
 #[derive(Clone)]
 pub struct WgpuContext {
     generation: u64,
@@ -23,7 +200,26 @@ impl WgpuContext {
         Ok(shared)
     }
 
-    /// Shared with WebGPU clients. Do not destroy the device or replace its callbacks.
+    /// A device of the program's own, with the features and limits it needs. Acquire it on a worker
+    /// after the renderer starts. WebGPU clients in the page keep the shared device, and neither
+    /// side sees the other's errors or the loss of the other's wgpu device. Its frames reach a
+    /// surface like the shared context's.
+    ///
+    /// Each call makes a new device: keep the context, and ask again with the same requirements
+    /// once [`Self::is_lost`].
+    pub fn request_own(needs: &WgpuRequirements) -> Result<Self, WgpuRequestError> {
+        let (generation, context) = crate::shared_gpu::own_context(needs)?;
+        let own = Self {
+            generation,
+            context,
+        };
+        own.check()?;
+        Ok(own)
+    }
+
+    /// From [`Self::request`] it is shared with WebGPU clients: do not destroy it or replace its
+    /// callbacks. From [`Self::request_own`], set an uncaptured error handler, as wgpu's own panics,
+    /// and leave the device lost callback, which [`Self::is_lost`] needs.
     pub fn device(&self) -> &wgpu::Device {
         &self.context.device
     }
@@ -31,6 +227,16 @@ impl WgpuContext {
     /// Submit the render pass here before calling [`WgpuTarget::present`].
     pub fn queue(&self) -> &wgpu::Queue {
         &self.context.queue
+    }
+
+    /// The features the device was granted.
+    pub fn features(&self) -> wgpu::Features {
+        self.context.device.features()
+    }
+
+    /// The limits the device was granted.
+    pub fn limits(&self) -> wgpu::Limits {
+        self.context.device.limits()
     }
 
     /// The adapter selected by the renderer.
@@ -253,5 +459,44 @@ unsafe impl NativeFrame for Target {
             ready_fence: self.fence.as_raw(),
             ready_value: self.value,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shortfall_lists_everything_the_adapter_lacks() {
+        use wgpu::{Features, Limits};
+        let available = Features::TEXTURE_COMPRESSION_BC | Features::EXPERIMENTAL_RAY_QUERY;
+        let mut needs = WgpuRequirements {
+            features: available | Features::DEPTH_CLIP_CONTROL,
+            optional_features: Features::TIMESTAMP_QUERY,
+            limits: Limits {
+                max_storage_buffers_per_shader_stage: 1 << 20,
+                min_uniform_buffer_offset_alignment: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (_, short) = needs.compare(available, &Limits::default());
+        let (missing, unconsented, limits) = short.unwrap();
+        assert_eq!(missing, Features::DEPTH_CLIP_CONTROL);
+        assert_eq!(unconsented, Features::EXPERIMENTAL_RAY_QUERY);
+        let names: Vec<_> = limits.iter().map(|l| (l.name, l.wanted)).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&("max_storage_buffers_per_shader_stage", 1 << 20)));
+        assert!(names.contains(&("min_uniform_buffer_offset_alignment", 32)));
+
+        needs.features = Features::TEXTURE_COMPRESSION_BC;
+        needs.optional_features |= Features::EXPERIMENTAL_RAY_QUERY;
+        needs.limits = Limits::default();
+        let (granted, short) = needs.compare(available, &Limits::default());
+        assert!(short.is_none());
+        assert_eq!(granted, Features::TEXTURE_COMPRESSION_BC);
+        // SAFETY: no device is made.
+        needs.experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
+        assert_eq!(needs.compare(available, &Limits::default()).0, available);
     }
 }

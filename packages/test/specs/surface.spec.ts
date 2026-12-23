@@ -1396,6 +1396,30 @@ describe("a surface's input", () => {
   );
 
   test(
+    "a press names the frame that was on screen, not the latest one presented",
+    async () => {
+      await callOn(pads, "pickStart", "pad");
+      await Bun.sleep(700);
+      const count = 40;
+      for (let i = 0; i < count; i++) {
+        await mouse("down", 30, 40);
+        await mouse("up", 30, 40);
+        await Bun.sleep(20 + (i % 7));
+      }
+      await Bun.sleep(400);
+      const presses = (await callOn(pads, "pickStop")) as { named: number; shown: number; latest: number }[];
+      expect(presses.length).toBe(count);
+      const off = presses.map((p) => p.named - p.shown);
+      const told = `named - shown: ${off.join(" ")}; latest - shown: ${presses.map((p) => p.latest - p.shown).join(" ")}`;
+      expect(presses.some((p) => p.latest > p.shown)).toBe(true);
+      // A press within a refresh of a change may be given the neighbour.
+      expect(Math.max(...off.map(Math.abs)), told).toBeLessThanOrEqual(1);
+      expect(off.filter((o) => o === 0).length, told).toBeGreaterThan(count / 2);
+    },
+    T,
+  );
+
+  test(
     "positions are the content box's, scrolled and transformed",
     () =>
       listening("turned", async () => {

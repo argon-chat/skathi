@@ -186,6 +186,10 @@ pub use sk_app::embed::serde;
 pub use sk_app::embed::DynamicRangeLimit;
 pub use sk_app::embed::TextRendering;
 pub use sk_app::embed::{
+    active_gpu_adapter, gpu_adapters, gpu_capture, gpu_debug_layer, ActiveGpuAdapter, GpuAdapter,
+    GpuAdapterKind, GpuCaptureTool, GpuDebug, GpuPreference, GpuToolError,
+};
+pub use sk_app::embed::{
     bytes, encrypt_local_storage_at, reload_render_shaders, set_render_shaders, surface, Builder,
     Bytes, Call, Caller, D3D11Device, D3D12Device, D3D12Fence, Declared, EmitError, Error, Exit,
     Function, Handle, Handler, HostContext, HostCookie, HostFile, IntoModule, Job, Module,
@@ -209,9 +213,11 @@ pub use sk_app::embed::{
 pub use sk_app::embed::{
     HidRule, NetworkRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule,
 };
-pub use sk_app::embed::{MetalDevice, MetalEvent, MetalFrameSource, SurfaceDisplay, SurfaceFormat};
 #[cfg(all(windows, feature = "webgpu"))]
-pub use sk_app::embed::{WgpuContext, WgpuTarget};
+pub use sk_app::embed::{
+    LimitShortfall, WgpuContext, WgpuRequestError, WgpuRequirements, WgpuShortfall, WgpuTarget,
+};
+pub use sk_app::embed::{MetalDevice, MetalEvent, MetalFrameSource, SurfaceDisplay, SurfaceFormat};
 #[cfg(feature = "hotkeys")]
 pub use sk_app::hotkeys;
 pub use sk_app::isolator;

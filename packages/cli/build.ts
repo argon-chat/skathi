@@ -1697,6 +1697,7 @@ function writeManifest(files: string[]) {
         version: readAppVersion(),
         runtime: runtimeStamp(),
         ...(readSkConfig()?.memory === "low" && { memory: "low" }),
+        ...(typeof readSkConfig()?.gpu === "string" && { gpu: readSkConfig()?.gpu }),
         ...(typeof readSkConfig()?.textRendering === "string" && {
           textRendering: readSkConfig()?.textRendering,
         }),

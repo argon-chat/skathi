@@ -42,6 +42,7 @@ mod partition;
 mod types;
 #[cfg(all(windows, feature = "webgpu"))]
 mod wgpu_surface;
+pub use crate::gpu_setup::{gpu_capture, gpu_debug_layer, GpuCaptureTool, GpuDebug, GpuToolError};
 pub use crate::permissions::{HidRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule};
 pub use bytes::Bytes;
 pub use host_context::{HostContext, HostCookie, IsolateCookies, SameSite};
@@ -63,7 +64,9 @@ pub use sk_runtime::redjs::webapi::http::tls::{
 };
 pub use sk_runtime::runtime::set_crypto_registry;
 #[cfg(all(windows, feature = "webgpu"))]
-pub use wgpu_surface::{WgpuContext, WgpuTarget};
+pub use wgpu_surface::{
+    LimitShortfall, WgpuContext, WgpuRequestError, WgpuRequirements, WgpuShortfall, WgpuTarget,
+};
 
 /// Install a complete platform `.skrs` before calling `spawn`, `spawn_in_process` or `run_on_main_thread`.
 /// The host selects shaders at startup. A static slice such as `include_bytes!(...).as_slice()` is used in place.
@@ -87,6 +90,7 @@ pub mod __private {
     pub use super::module::private::*;
 }
 
+pub use gpui::gpu_adapter::{ActiveGpuAdapter, GpuAdapter, GpuAdapterKind, GpuPreference};
 /// What [`InputEvent`] is made of.
 pub use gpui::{Modifiers, Point, SharedString};
 /// [`SurfaceInfo::dynamic_range_limit`]'s type.
@@ -100,6 +104,30 @@ pub use sk_tree::surface::{
 };
 #[cfg(feature = "types")]
 pub use specta::{self, Type};
+
+/// The GPUs of this machine and its software renderers, in the order Windows lists them for this
+/// program. It may be called before [`Builder::spawn`] and makes no device. Empty on macOS and Linux.
+pub fn gpu_adapters() -> Vec<GpuAdapter> {
+    #[cfg(windows)]
+    {
+        gpui_platform_windows::gpu_adapters().unwrap_or_else(|error| {
+            log::warn!("[gpu] the adapters could not be listed: {error:#}");
+            Vec::new()
+        })
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// The adapter the renderer draws with now, and why it is not the one asked for, if it is not.
+/// `None` until the main window exists ([`Builder::setup`] is late enough), while a lost device is
+/// replaced, and on macOS and Linux.
+pub fn active_gpu_adapter() -> Option<ActiveGpuAdapter> {
+    #[cfg(windows)]
+    return gpui_platform_windows::active_gpu_adapter();
+    #[cfg(not(windows))]
+    None
+}
 
 type Setup = Box<dyn FnOnce(&HostContext) -> Result<(), String> + Send + 'static>;
 type PrepareDataDir = Box<dyn FnOnce(&Path) -> Result<(), String> + Send + 'static>;
@@ -204,6 +232,7 @@ struct Config {
     media: Vec<String>,
     backdrop: Option<String>,
     text_rendering: Option<TextRendering>,
+    gpu_preference: Option<GpuPreference>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     open_urls: Option<OpenUrls>,
 }
@@ -265,6 +294,11 @@ pub(crate) fn pinned_text_rendering() -> Option<gpui::TextRendering> {
         TextRendering::SkathiMode => gpui::TextRendering::SkathiMode,
         TextRendering::Optimized => gpui::TextRendering::Optimized,
     })
+}
+
+/// The adapter preference when the embedder set one with [`Builder::gpu_preference`].
+pub(crate) fn pinned_gpu_preference() -> Option<GpuPreference> {
+    CONFIG.get()?.gpu_preference
 }
 
 /// Seals a dormant profile's localStorage with the OS provider, no plaintext fallback.
@@ -548,6 +582,8 @@ pub struct Builder {
     display_change: Option<DisplayChange>,
     metal_frame_source: MetalFrameSource,
     text_rendering: Option<TextRendering>,
+    gpu_preference: Option<GpuPreference>,
+    gpu_debug: GpuDebug,
     open_urls: Option<OpenUrls>,
 }
 
@@ -644,6 +680,8 @@ impl Builder {
             display_change: None,
             metal_frame_source: MetalFrameSource::Auto,
             text_rendering: None,
+            gpu_preference: None,
+            gpu_debug: GpuDebug::new(),
             open_urls: None,
         }
     }
@@ -844,6 +882,21 @@ impl Builder {
     /// still decides over it.
     pub fn text_rendering(mut self, mode: TextRendering) -> Self {
         self.text_rendering = Some(mode);
+        self
+    }
+
+    /// Which GPU the windows, WebGPU and the shared devices use, over the payload's `"gpu"`;
+    /// `--sk-adapter` and `SK_ADAPTER` still decide over it. When that GPU is not available the
+    /// system's choice is used, and [`active_gpu_adapter`] says so. Windows and Linux.
+    pub fn gpu_preference(mut self, preference: GpuPreference) -> Self {
+        self.gpu_preference = Some(preference);
+        self
+    }
+
+    /// Windows: turns on GPU debugging tools for this launch, before the first device exists.
+    /// [`gpu_debug_layer`] and [`gpu_capture`] say what came of it.
+    pub fn gpu_debug(mut self, debug: GpuDebug) -> Self {
+        self.gpu_debug = debug;
         self
     }
 
@@ -1258,6 +1311,7 @@ impl Builder {
             }
         });
         gpui::present_feedback::set_feedback_after_composition(self.exact_frame_feedback);
+        crate::gpu_setup::turn_on(&self.gpu_debug);
         match self.display_change.take() {
             Some(changed) => sk_tree::surface::watch_displays(true, changed),
             None => sk_tree::surface::watch_displays(false, |_, _| {}),
@@ -1292,6 +1346,7 @@ impl Builder {
             app_menu: self.app_menu,
             backdrop: self.backdrop,
             text_rendering: self.text_rendering,
+            gpu_preference: self.gpu_preference,
             open_urls: self.open_urls,
         };
         if CONFIG.set(config).is_err() {

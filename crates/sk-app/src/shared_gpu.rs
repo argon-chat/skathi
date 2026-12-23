@@ -2,14 +2,14 @@
 //! Native D3D12 owns the renderer; WebGPU joins its generation on first use.
 
 #[path = "shared_gpu/conversion.rs"]
-mod conversion;
+pub(crate) mod conversion;
 
 #[path = "shared_gpu/native.rs"]
 mod implementation;
 
 pub(crate) use implementation::device_removed;
 pub use implementation::install;
-pub(crate) use implementation::shared_context;
+pub(crate) use implementation::{own_context, shared_context};
 
 pub(crate) struct Stats {
     pub generation: u64,

@@ -170,12 +170,16 @@ fn native_cold_atlas_full_writers_supersede_pending_copies() -> Result<()> {
             ATLAS_STATE,
             None,
             Arc::new(source.clone()),
+            true,
         )?
         .context("GPU writer refused")?;
     assert_eq!(copied.bounds, gpu_tile.bounds);
     assert_eq!(
-        submissions(&device),
-        before_gpu + 1,
+        (
+            submissions(&device),
+            atlas.state.lock().backend.uploads.pending()
+        ),
+        (before_gpu, (1, 0)),
         "GPU writer replaces the staged tile"
     );
     assert_eq!(read_tile(&device, &other, other_tile, 4)?, vec![61; 60]);
@@ -283,5 +287,140 @@ fn native_cold_atlas_releases_pages_after_idle_flushes() -> Result<()> {
     assert_eq!(submissions(&device), before);
     assert_eq!(atlas.state.lock().backend.uploads.pooled_pages(), 0);
     assert_eq!(read_tile(&device, &atlas, tile, 4)?, vec![73; 60]);
+    Ok(())
+}
+
+const SIDE: u32 = 64;
+const FRAME: usize = (SIDE * SIDE * 4) as usize;
+
+fn frame(device: &Device, value: u8) -> Result<ID3D12Resource> {
+    let source = device.create_texture(
+        SIDE,
+        SIDE,
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        D3D12_RESOURCE_FLAG_NONE,
+        ATLAS_STATE,
+    )?;
+    let size = (SIDE, SIDE);
+    device.upload_texture(&source, (0, 0), size, 4, &vec![value; FRAME], ATLAS_STATE)?;
+    Ok(source)
+}
+
+fn present(
+    atlas: &Atlas,
+    surface: usize,
+    source: &ID3D12Resource,
+    ready: Option<(&ID3D12Fence, u64)>,
+    owner: KeepAlive,
+) -> Result<AtlasTile> {
+    let side = SIDE as i32;
+    atlas
+        .upload_d3d12(
+            &image(surface),
+            size(side, side),
+            source,
+            ATLAS_STATE,
+            ready,
+            owner,
+            true,
+        )?
+        .context("Surface frame refused")
+}
+
+#[test]
+#[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
+fn native_surface_frames_of_a_draw_share_one_submit_and_keep_their_owners() -> Result<()> {
+    let device = Device::new()?;
+    let atlas = Atlas::new(device.clone());
+    let frames = (0..9)
+        .map(|i| frame(&device, 10 + i))
+        .collect::<Result<Vec<_>>>()?;
+    let gates: Vec<ID3D12Fence> = (0..2)
+        .map(|_| unsafe { device.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) })
+        .collect::<windows::core::Result<_>>()?;
+    let owners: Vec<Arc<u32>> = (0..9).map(Arc::new).collect();
+    device.wait_idle()?;
+    let before = submissions(&device);
+
+    // Surface 0 is written twice, 7 and 8 show one picture, and all share a page.
+    present(&atlas, 0, &frames[8], None, owners[8].clone())?;
+    let mut tiles = Vec::new();
+    for i in 0..8 {
+        let ready = gates.get(i).map(|gate| (gate, 1));
+        tiles.push(present(&atlas, i, &frames[i], ready, owners[i].clone())?);
+    }
+    tiles.push(present(&atlas, 8, &frames[7], None, owners[7].clone())?);
+    assert!(tiles.iter().all(|t| t.texture_id == tiles[0].texture_id));
+    assert_eq!(
+        Arc::strong_count(&owners[8]),
+        1,
+        "a replaced frame is let go at once"
+    );
+    assert_eq!(submissions(&device), before);
+    let texture = atlas.get_texture(tiles[0].texture_id)?.context("page")?;
+    assert_eq!(submissions(&device), before + 1);
+
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    unsafe { gates[0].Signal(1)? };
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(
+        owners[..8].iter().all(|o| Arc::strong_count(o) > 1),
+        "held until every producer is done and the copies ran"
+    );
+    unsafe { gates[1].Signal(1)? };
+    device.wait_idle()?;
+    assert!(owners.iter().all(|o| Arc::strong_count(o) == 1));
+    for (i, tile) in tiles.iter().enumerate() {
+        let origin = (tile.bounds.left().0 as u32, tile.bounds.top().0 as u32);
+        let size = (SIDE, SIDE);
+        let shown =
+            device.read_texture_for_test(&texture.resource, origin, size, 4, ATLAS_STATE)?;
+        assert_eq!(shown, vec![10 + i.min(7) as u8; FRAME], "surface {i}");
+    }
+
+    present(&atlas, 3, &frames[3], None, owners[3].clone())?;
+    atlas.remove(&image(3));
+    assert_eq!(Arc::strong_count(&owners[3]), 1);
+    let before = submissions(&device);
+    atlas.snapshot(std::iter::empty())?;
+    assert_eq!(submissions(&device), before);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
+fn native_surface_frame_the_gpu_refuses_leaves_the_others_and_the_glyphs() -> Result<()> {
+    let device = Device::new()?;
+    let atlas = Atlas::new(device.clone());
+    let good = [frame(&device, 21)?, frame(&device, 22)?];
+    let small = device.create_texture(
+        8,
+        8,
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        D3D12_RESOURCE_FLAG_NONE,
+        ATLAS_STATE,
+    )?;
+    let elsewhere = Device::new()?;
+    let stranger: ID3D12Fence = unsafe { elsewhere.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+    let first = present(&atlas, 0, &good[0], None, Arc::new(()))?;
+    let bad = present(&atlas, 1, &good[0], None, Arc::new(()))?;
+    if device.device.as_raw() != elsewhere.device.as_raw() {
+        assert!(present(&atlas, 3, &good[0], Some((&stranger, 1)), Arc::new(())).is_err());
+        assert!(!atlas.contains(&image(3)));
+    }
+    let second = present(&atlas, 2, &good[1], None, Arc::new(()))?;
+    let text = cached(&atlas, &glyph(1, false), size(5, 3), &[7; 15])?;
+    atlas.state.lock().backend.uploads.break_copy(bad, &small);
+    let before = submissions(&device);
+    atlas.snapshot(std::iter::empty())?;
+    assert_eq!(
+        submissions(&device),
+        before + 3,
+        "two frames and the glyphs, each alone"
+    );
+    assert_eq!(read_tile(&device, &atlas, first, 4)?, vec![21; FRAME]);
+    assert_eq!(read_tile(&device, &atlas, second, 4)?, vec![22; FRAME]);
+    assert_eq!(read_tile(&device, &atlas, text, 1)?, vec![7; 15]);
+    assert_eq!(atlas.state.lock().backend.uploads.pending(), (0, 0));
     Ok(())
 }

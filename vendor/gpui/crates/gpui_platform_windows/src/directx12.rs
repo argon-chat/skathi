@@ -2,6 +2,7 @@ use anyhow::Result;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use windows::{Win32::Graphics::Direct3D12::ID3D12Device, core::Interface};
 
+mod adapter;
 mod atlas;
 mod atlas_upload;
 mod device;
@@ -10,6 +11,7 @@ mod renderer;
 mod video;
 pub use video::{RendererD3D11Handle, ensure_renderer_d3d11_device, renderer_d3d11_device};
 
+pub use adapter::gpu_adapters;
 pub use renderer::DirectXRenderer;
 
 struct Published {
@@ -57,6 +59,32 @@ pub fn renderer_d3d12_device() -> Option<RendererD3D12Handle> {
         generation: current.generation,
         keep_alive: device,
     })
+}
+
+/// How many command lists the renderer has submitted, for benches.
+#[doc(hidden)]
+pub fn renderer_submissions() -> Option<u64> {
+    let current = CURRENT.lock().unwrap_or_else(|error| error.into_inner());
+    let stats = current.device.upgrade()?.command_stats();
+    Some(stats.created + stats.reused)
+}
+
+/// The adapter of the current renderer generation.
+pub fn active_gpu_adapter() -> Option<gpui::gpu_adapter::ActiveGpuAdapter> {
+    let device = CURRENT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .device
+        .upgrade()?;
+    let mut active = device.active_adapter.clone();
+    adapter::classify(std::slice::from_mut(&mut active.adapter));
+    Some(active)
+}
+
+/// Publishes a renderer generation without a window; dropping it ends the generation.
+#[doc(hidden)]
+pub fn publish_test_renderer() -> Result<impl Sized> {
+    DirectXDevices::new()
 }
 
 /// Waits for queued presents before a compositor readback.

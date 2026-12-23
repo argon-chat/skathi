@@ -34,6 +34,17 @@ struct Copy {
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 }
 
+/// A frame its producer finishes on the GPU by `ready`, copied whole into `tile`.
+/// The producer may not write `source` again before `owner` drops.
+pub(super) struct TextureCopy {
+    pub(super) tile: AtlasTile,
+    pub(super) source: ID3D12Resource,
+    pub(super) source_state: D3D12_RESOURCE_STATES,
+    pub(super) destination: ID3D12Resource,
+    pub(super) ready: Option<(ID3D12Fence, u64)>,
+    pub(super) owner: KeepAlive,
+}
+
 #[derive(Default)]
 pub(super) struct UploadBatch {
     active: Vec<Upload>,
@@ -41,9 +52,17 @@ pub(super) struct UploadBatch {
     #[cfg(test)]
     allocations: usize,
     copies: Vec<Copy>,
+    textures: Vec<TextureCopy>,
+    superseded: Vec<KeepAlive>,
 }
 
 impl UploadBatch {
+    /// Copies `copy` with the next [`Self::flush`], in place of what waits for its tile.
+    pub(super) fn queue_texture(&mut self, copy: TextureCopy) {
+        self.cancel(copy.tile);
+        self.textures.push(copy);
+    }
+
     pub(super) fn queue(
         &mut self,
         gpu: &Device,
@@ -182,6 +201,16 @@ impl UploadBatch {
         if self.copies.is_empty() {
             self.active.clear();
         }
+        let dropped = self.textures.extract_if(.., |copy| {
+            copy.tile.texture_id == tile.texture_id && copy.tile.tile_id == tile.tile_id
+        });
+        self.superseded.extend(dropped.map(|copy| copy.owner));
+    }
+
+    /// The owners of canceled copies, to drop once the atlas is unlocked: they run
+    /// their producers' code.
+    pub(super) fn take_superseded(&mut self) -> Vec<KeepAlive> {
+        std::mem::take(&mut self.superseded)
     }
 
     pub(super) fn flush(&mut self, gpu: &Device) -> Result<()> {
@@ -190,59 +219,27 @@ impl UploadBatch {
             page.idle_flushes += 1;
             page.idle_flushes < IDLE_FLUSHES
         });
-        if self.copies.is_empty() {
+        if self.copies.is_empty() && self.textures.is_empty() {
             return Ok(());
         }
         let _profile = gpui::native_profiling::current_span("native", "D3D12 flush atlas uploads");
-        let mut owners: Vec<KeepAlive> = Vec::with_capacity(self.active.len() + self.copies.len());
-        owners.extend(
-            self.active
-                .iter()
-                .map(|p| Arc::new(p.resource.clone()) as KeepAlive),
-        );
-        // Batched tiles are distinct live allocations (`cancel` drops a freed
-        // tile's copy before its space can be reused), so the copies never
-        // overlap: transition each page once around all of them.
-        let mut pages: Vec<&ID3D12Resource> = Vec::new();
-        for copy in &self.copies {
-            if !pages
-                .iter()
-                .any(|page| page.as_raw() == copy.destination.as_raw())
-            {
-                pages.push(&copy.destination);
-            }
-        }
-        owners.extend(pages.iter().map(|p| Arc::new((*p).clone()) as KeepAlive));
-        let fence = gpu.submit(owners, |commands| {
-            transitions(
-                commands,
-                &pages,
-                ATLAS_STATE,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-            );
-            for copy in &self.copies {
-                let target = TextureLocation::subresource(&copy.destination, 0);
-                let source =
-                    TextureLocation::placed(&self.active[copy.upload].resource, copy.footprint);
-                unsafe {
-                    commands.CopyTextureRegion(
-                        target.raw(),
-                        copy.tile.bounds.left().0 as u32,
-                        copy.tile.bounds.top().0 as u32,
-                        0,
-                        source.raw(),
-                        None,
-                    );
+        let textures = Arc::new(std::mem::take(&mut self.textures));
+        // The GPU may be done with them before this returns.
+        self.superseded.push(textures.clone());
+        let fence = match self.submit(gpu, &self.copies, &textures, 0..textures.len()) {
+            Err(error) if !textures.is_empty() && gpu.usable() => {
+                log::warn!(
+                    "D3D12 refused a batch of surface frames, copying each alone: {error:#}"
+                );
+                for i in 0..textures.len() {
+                    if let Err(error) = self.submit(gpu, &[], &textures, i..i + 1) {
+                        log::error!("D3D12 could not copy a surface frame: {error:#}");
+                    }
                 }
+                self.submit(gpu, &self.copies, &textures, 0..0)?
             }
-            transitions(
-                commands,
-                &pages,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                ATLAS_STATE,
-            );
-            Ok(())
-        })?;
+            submitted => submitted?,
+        };
         self.copies.clear();
         for mut page in self.active.drain(..) {
             if page.capacity == PAGE_BYTES && self.pool.len() < MAX_IDLE_PAGES {
@@ -254,9 +251,114 @@ impl UploadBatch {
         Ok(())
     }
 
+    /// One list with `copies` and `textures[range]`, whose tiles are all distinct live
+    /// allocations (`cancel` drops a freed or rewritten tile's copy), so nothing overlaps:
+    /// each page and source is transitioned once around all of them.
+    fn submit(
+        &self,
+        gpu: &Device,
+        copies: &[Copy],
+        textures: &Arc<Vec<TextureCopy>>,
+        range: std::ops::Range<usize>,
+    ) -> Result<u64> {
+        let mut owners: Vec<KeepAlive> = Vec::with_capacity(self.active.len() + copies.len() + 1);
+        owners.extend(
+            self.active
+                .iter()
+                .map(|p| Arc::new(p.resource.clone()) as KeepAlive),
+        );
+        owners.push(textures.clone());
+        let textures = &textures[range];
+        let mut pages: Vec<&ID3D12Resource> = Vec::new();
+        let destinations = copies.iter().map(|copy| &copy.destination);
+        for page in destinations.chain(textures.iter().map(|copy| &copy.destination)) {
+            if !pages.iter().any(|known| known.as_raw() == page.as_raw()) {
+                pages.push(page);
+            }
+        }
+        owners.extend(pages.iter().map(|p| Arc::new((*p).clone()) as KeepAlive));
+        let mut sources: Vec<(&ID3D12Resource, D3D12_RESOURCE_STATES)> = Vec::new();
+        let mut ready: Vec<(&ID3D12Fence, u64)> = Vec::new();
+        for copy in textures {
+            if !sources
+                .iter()
+                .any(|(known, _)| known.as_raw() == copy.source.as_raw())
+            {
+                sources.push((&copy.source, copy.source_state));
+            }
+            if let Some((fence, value)) = &copy.ready {
+                match ready
+                    .iter_mut()
+                    .find(|(known, _)| known.as_raw() == fence.as_raw())
+                {
+                    Some((_, latest)) => *latest = (*latest).max(*value),
+                    None => ready.push((fence, *value)),
+                }
+            }
+        }
+        gpu.submit_after(owners, ready, |commands| {
+            const TO: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_COPY_DEST;
+            const FROM: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            transitions(
+                commands,
+                pages
+                    .iter()
+                    .map(|&page| (page, ATLAS_STATE, TO))
+                    .chain(sources.iter().map(|&(source, state)| (source, state, FROM))),
+            );
+            let copy_to = |tile: &AtlasTile, page, source: TextureLocation, region| unsafe {
+                commands.CopyTextureRegion(
+                    TextureLocation::subresource(page, 0).raw(),
+                    tile.bounds.left().0 as u32,
+                    tile.bounds.top().0 as u32,
+                    0,
+                    source.raw(),
+                    region,
+                );
+            };
+            for copy in copies {
+                let staged = &self.active[copy.upload].resource;
+                let source = TextureLocation::placed(staged, copy.footprint);
+                copy_to(&copy.tile, &copy.destination, source, None);
+            }
+            for copy in textures {
+                let region = D3D12_BOX {
+                    left: 0,
+                    top: 0,
+                    front: 0,
+                    right: copy.tile.bounds.size.width.0 as u32,
+                    bottom: copy.tile.bounds.size.height.0 as u32,
+                    back: 1,
+                };
+                let source = TextureLocation::subresource(&copy.source, 0);
+                copy_to(
+                    &copy.tile,
+                    &copy.destination,
+                    source,
+                    Some(&raw const region),
+                );
+            }
+            transitions(
+                commands,
+                pages
+                    .iter()
+                    .map(|&page| (page, TO, ATLAS_STATE))
+                    .chain(sources.iter().map(|&(source, state)| (source, FROM, state))),
+            );
+            Ok(())
+        })
+    }
+
     #[cfg(test)]
     pub(super) fn pending(&self) -> (usize, usize) {
-        (self.copies.len(), self.active.len())
+        (self.copies.len() + self.textures.len(), self.active.len())
+    }
+
+    /// Points the copy waiting for `tile` at a texture too small for it.
+    #[cfg(test)]
+    pub(super) fn break_copy(&mut self, tile: AtlasTile, small: &ID3D12Resource) {
+        let copy = self.textures.iter_mut().find(|copy| copy.tile == tile);
+        copy.expect("a copy waits").source = small.clone();
     }
 
     #[cfg(test)]

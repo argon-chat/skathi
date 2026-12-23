@@ -536,6 +536,11 @@ fn present_key(window: &Window, here: WinKey) -> Option<u64> {
     })
 }
 
+/// [`present_key`] of a window that ticked since a surface was first watched.
+pub(super) fn known_present_key(here: WinKey) -> Option<u64> {
+    PRESENT_KEYS.with(|k| k.borrow().get(&here).copied())
+}
+
 /// Tells present feedback which frame of each surface `here`'s next present shows.
 fn carry(window: &Window, here: WinKey) {
     let Some(key) = present_key(window, here) else {
