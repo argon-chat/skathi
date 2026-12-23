@@ -11,6 +11,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CompilerInfo } from "../aot/pin";
+import { unpackSymbols } from "./breakpad";
 import { DESKTOP, EDITIONS, type Edition, isEdition, type Variant } from "./config";
 import {
   CLI_VERSION,
@@ -46,7 +47,7 @@ export interface HostManifestEntry {
   icu?: { file: string; sha256: string; size: number };
   /** A host with the native AOT loader: the empty container native images are written into, gzipped (`skimage.dll` once cached). */
   imageTemplate?: { file: string; sha256: string; size: number };
-  /** What `sk symbolicate` reads for a crash report of this host, a gzipped Breakpad symbol file; `debugId` is the host's. */
+  /** What `sk symbolicate` reads for a crash report of this host, a Breakpad symbol file packed with zstd; `debugId` is the host's. */
   symbols?: { file: string; sha256: string; size: number; debugId: string };
 }
 
@@ -98,7 +99,7 @@ export const hostAssetName = (platform: Platform, arch: string, variant: Variant
   `sk-host-${platform}-${arch}-${workloadDir(variant, edition)}${platform === "windows" ? ".exe" : ""}.gz`;
 
 export const symbolsAssetName = (platform: Platform, arch: string, variant: Variant, edition: string = DESKTOP) =>
-  `sk-symbols-${platform}-${arch}-${workloadDir(variant, edition)}.sym.gz`;
+  `sk-symbols-${platform}-${arch}-${workloadDir(variant, edition)}.sym.zst`;
 
 export const icuAssetName = (platform: Platform, arch: string): string => `sk-icu-${platform}-${arch}.dat.gz`;
 
@@ -193,7 +194,7 @@ async function readRelease(version: string): Promise<Release> {
   return { tag, repo, headers, manifest, asset };
 }
 
-/** The checked bytes of `name`, gunzipped. */
+/** The checked bytes of `name`, unpacked. */
 async function fetchAsset(
   release: Release,
   name: string,
@@ -205,7 +206,8 @@ async function fetchAsset(
   const asset = release.asset(name);
   if (!asset) throw new HostError(`release ${release.tag} lists ${name} in ${MANIFEST_NAME} but does not carry it`);
   log(`downloading ${name} (${(asset.size / 1048576).toFixed(1)} MB) from github.com/${release.repo} ${release.tag}`);
-  const bytes = Bun.gunzipSync(await download(asset, release.headers, onBytes));
+  const packed = await download(asset, release.headers, onBytes);
+  const bytes = name.endsWith(".zst") ? unpackSymbols(packed) : Bun.gunzipSync(packed);
   if (bytes.length !== size || sha256(bytes) !== digest) {
     throw new HostError(`${name} does not match the sha256 in ${MANIFEST_NAME}; nothing was cached`);
   }
@@ -278,7 +280,7 @@ export async function fetchHost(options: FetchOptions): Promise<{ path: string; 
 /** The cache folder of a version's symbol files, by the debug id of the host they belong to. */
 export const SYMBOLS_DIR = "symbols";
 const cachedSymbols = (version: string, debugId: string) =>
-  join(cacheRoot(currentPlatform()), version, SYMBOLS_DIR, `${debugId}.sym.gz`);
+  join(cacheRoot(currentPlatform()), version, SYMBOLS_DIR, `${debugId}.sym.zst`);
 
 export type SymbolsAnswer =
   | { kind: "found"; debugId: string; file: Uint8Array }
@@ -296,7 +298,7 @@ export async function fetchSymbols(
   for (const debugId of debugIds) {
     const path = cachedSymbols(version, debugId);
     if (existsSync(path)) {
-      return { kind: "found", debugId, file: Bun.gunzipSync(new Uint8Array(readFileSync(path))) };
+      return { kind: "found", debugId, file: unpackSymbols(new Uint8Array(readFileSync(path))) };
     }
   }
   const release = await readRelease(version);
@@ -309,7 +311,7 @@ export async function fetchSymbols(
   const file = await fetchAsset(release, entry.file, entry.size, entry.sha256, log);
   const path = cachedSymbols(version, entry.debugId);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.partial`, Bun.gzipSync(file, { level: 6 }));
+  writeFileSync(`${path}.partial`, Bun.zstdCompressSync(file));
   renameSync(`${path}.partial`, path);
   return { kind: "found", debugId: entry.debugId, file };
 }

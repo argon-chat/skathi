@@ -190,49 +190,169 @@ function inFunction(
   return places;
 }
 
+const enum Kind {
+  Line,
+  Module,
+  File,
+  Origin,
+  Inline,
+  Func,
+  Public,
+  Stack,
+}
+
+function kindOf(file: Uint8Array, at: number): Kind {
+  switch (file[at]) {
+    case 70: // F
+      if (file[at + 1] === 73) return Kind.File;
+      // A line's address can start with an `f` only in lower case.
+      return Kind.Func;
+    case 73: // I
+      if (file[at + 2] === 70) return Kind.Module; // INFO
+      return file[at + 6] === 95 ? Kind.Origin : Kind.Inline;
+    case 77:
+      return Kind.Module;
+    case 80:
+      return Kind.Public;
+    case 83:
+      return Kind.Stack;
+    default:
+      return Kind.Line;
+  }
+}
+
+function decimals(file: Uint8Array, from: number, count: number): number[] {
+  const found: number[] = [];
+  let at = from;
+  while (found.length < count) {
+    let value = 0;
+    for (; file[at]! >= 48 && file[at]! <= 57; at++) value = value * 10 + file[at]! - 48;
+    found.push(value);
+    at++;
+  }
+  return found;
+}
+
+/** The file of a line record, its last field. */
+function fileOfLine(file: Uint8Array, end: number): number {
+  let at = end;
+  while (file[at - 1]! < 48) at--;
+  while (file[at - 1] !== SPACE) at--;
+  return decimals(file, at, 1)[0]!;
+}
+
 /**
- * What of dump_syms's output a release keeps: no unwind records, which the report's stack does not need, and source
+ * What of dump_syms's output a release keeps: lines and inlined calls of the functions with code of this repository in
+ * them, and the name alone of every other one. No unwind records, which the report's stack does not need, and source
  * paths without the folders of the machine that built it.
  */
 export function trimSymbols(file: Uint8Array, checkout: string): Uint8Array<ArrayBuffer> {
+  const names = new Map<number, string>();
+  const own = new Set<number>();
+  const usedFiles = new Set<number>();
+  const usedOrigins = new Set<number>();
+  /** The FUNC records, by their offsets, that keep what follows them. */
+  const kept = new Set<number>();
+  const eachLine = (visit: (kind: Kind, at: number, end: number) => void) => {
+    for (let at = 0; at < file.length;) {
+      const next = file.indexOf(LF, at);
+      const end = next < 0 ? file.length : next + 1;
+      visit(kindOf(file, at), at, end);
+      at = end;
+    }
+  };
+
+  let open = -1;
+  let isOwn = false;
+  let files = new Set<number>();
+  let origins = new Set<number>();
+  const close = () => {
+    if (open >= 0 && isOwn) {
+      kept.add(open);
+      for (const id of files) usedFiles.add(id);
+      for (const id of origins) usedOrigins.add(id);
+    }
+    open = -1;
+    isOwn = false;
+    if (files.size) files = new Set();
+    if (origins.size) origins = new Set();
+  };
+  const refer = (id: number) => {
+    files.add(id);
+    isOwn ||= own.has(id);
+  };
+  eachLine((kind, at, end) => {
+    if (kind === Kind.Line) refer(fileOfLine(file, end));
+    else if (kind === Kind.Inline) {
+      const [, , callFile, origin] = decimals(file, at + 7, 4);
+      refer(callFile!);
+      origins.add(origin!);
+    } else {
+      close();
+      if (kind === Kind.Func) open = at;
+      if (kind === Kind.File) {
+        const [, id, path] = /^FILE (\S+) (.*?)\r?\n?$/.exec(decoder.decode(file.subarray(at, end)))!;
+        names.set(Number(id), sourceName(path!, checkout));
+        if (isOwnSource(path!, checkout)) own.add(Number(id));
+      }
+    }
+  });
+  close();
+  if (!own.size) {
+    throw new Error(
+      `none of the ${names.size} source files in the symbols is in ${checkout}: ${[...names.values()][0]}`,
+    );
+  }
+
   const out = new Uint8Array(file.length);
   const encoder = new TextEncoder();
   let length = 0;
-  let from = 0;
-  const keep = (end: number) => {
-    out.set(file.subarray(from, end), length);
-    length += end - from;
-  };
-  for (let at = 0; at < file.length;) {
-    const next = file.indexOf(LF, at);
-    const end = next < 0 ? file.length : next + 1;
-    if (file[at] === 83 && file[at + 1] === 84) {
-      keep(at);
-      from = end;
-    } else if (file[at] === 70 && file[at + 1] === 73) {
-      const [, id, path] = /^FILE (\S+) (.*?)\r?\n?$/.exec(decoder.decode(file.subarray(at, end)))!;
-      keep(at);
-      from = end;
-      const line = encoder.encode(`FILE ${id} ${sourceName(path!, checkout)}\n`);
+  let keeps = true;
+  eachLine((kind, at, end) => {
+    if (kind === Kind.File) {
+      const id = decimals(file, at + 5, 1)[0]!;
       // The name is never longer than the path it replaces.
-      out.set(line, length);
-      length += line.length;
+      if (usedFiles.has(id))
+        length += encoder.encodeInto(`FILE ${id} ${names.get(id)}\n`, out.subarray(length)).written;
+      return;
     }
-    at = end;
-  }
-  keep(file.length);
+    if (kind === Kind.Stack || (kind === Kind.Origin && !usedOrigins.has(decimals(file, at + 14, 1)[0]!))) return;
+    if (kind === Kind.Func) keeps = kept.has(at);
+    if ((kind === Kind.Line || kind === Kind.Inline) && !keeps) return;
+    out.set(file.subarray(at, end), length);
+    length += end - at;
+  });
   return out.slice(0, length);
 }
 
+const slashes = (path: string) => path.replaceAll("\\", "/").replace(/^\/\/\?\//, "");
+
+/** The path from the checkout, for a file in it; a compiler can have been given it relative to that already. */
+function inCheckout(path: string, checkout: string): string | null {
+  const slashed = slashes(path);
+  const root = `${slashes(checkout).replace(/\/+$/, "")}/`;
+  if (slashed.toLowerCase().startsWith(root.toLowerCase())) return slashed.slice(root.length);
+  return /^(?:[a-zA-Z]:)?\//.test(slashed) ? null : slashed;
+}
+
+const isOwnSource = (path: string, checkout: string) =>
+  /^(?:crates\/(?!sk-thorvg-sys\/thorvg\/)|iot\/|vendor\/(?:gpui|redjs|taffy)\/)/.test(
+    inCheckout(path, checkout) ?? "",
+  );
+
 /** `crates/sk-app/src/js.rs` for a file of the checkout, `image-0.25.1/src/lib.rs` for a crate's. */
 export function sourceName(path: string, checkout: string): string {
-  const slashed = path.replaceAll("\\", "/").replace(/^\/\/\?\//, "");
-  const root = `${checkout.replaceAll("\\", "/").replace(/\/+$/, "")}/`;
-  if (slashed.toLowerCase().startsWith(root.toLowerCase())) return slashed.slice(root.length);
+  const slashed = slashes(path);
   const crate = /\/(?:registry\/src|git\/checkouts)\/[^/]+\/(.+)$/.exec(slashed);
   if (crate) return crate[1]!;
   const std = /\/rustlib\/src\/rust\/(.+)$/.exec(slashed) ?? /^\/rustc\/[^/]+\/(.+)$/.exec(slashed);
   if (std) return std[1]!;
-  if (!/^(?:[a-zA-Z]:)?\//.test(slashed)) return slashed;
-  return slashed.split("/").slice(-3).join("/");
+  return inCheckout(path, checkout) ?? slashed.split("/").slice(-3).join("/");
+}
+
+/** The bytes of a symbol file, packed with zstd or gzip or not at all. */
+export function unpackSymbols(bytes: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) return Bun.gunzipSync(bytes);
+  const zstd = bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd;
+  return zstd ? new Uint8Array(Bun.zstdDecompressSync(bytes)) : bytes;
 }

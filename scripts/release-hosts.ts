@@ -70,6 +70,7 @@ import {
   workloadDir,
 } from "../packages/cli/cli/host";
 import { currentPlatform } from "../packages/cli/cli/platform";
+import { unpackSymbols } from "../packages/cli/cli/breakpad";
 import { capiHeaders, engineArchive, packageEngine } from "./build-capi";
 import { requireDumpSyms, symbolBuild, takeSymbols } from "./host-symbols";
 
@@ -144,7 +145,7 @@ if (values.merge) {
   // Two jobs may write an asset of one name; the download keeps one of them.
   const besideDigests = new Map<string, string>();
   for (const { file, sha256: digest } of beside) {
-    const actual = besideDigests.get(file) ?? sha256(Bun.gunzipSync(new Uint8Array(readFileSync(join(dir, file)))));
+    const actual = besideDigests.get(file) ?? sha256(unpackSymbols(new Uint8Array(readFileSync(join(dir, file)))));
     besideDigests.set(file, actual);
     if (actual !== digest) throw new Error(`${file} differs between the hosts that list it`);
   }
@@ -324,7 +325,7 @@ for (const variant of variants) {
   const file = hostAssetName(platform, arch, variant, hostEdition(info));
   writeFileSync(join(out, file), Bun.gzipSync(bytes, { level: 9 }));
   const symbolsFile = symbolsAssetName(platform, arch, variant, hostEdition(info));
-  const packed = Bun.gzipSync(taken.file, { level: 9 });
+  const packed = Bun.zstdCompressSync(taken.file, { level: 19 });
   writeFileSync(join(out, symbolsFile), packed);
   const entry: HostManifestEntry = {
     platform,
@@ -348,7 +349,7 @@ for (const variant of variants) {
   entries.push(entry);
   const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`;
   console.log(
-    `[release] ${file}: ${mb(bytes.length)} (${mb(linkedSize)} as linked), symbols ${mb(packed.length)} gzipped, ` +
+    `[release] ${file}: ${mb(bytes.length)} (${mb(linkedSize)} as linked), symbols ${mb(packed.length)} packed, ` +
       `cargo ${(ms / 1000).toFixed(0)} s`,
   );
 }

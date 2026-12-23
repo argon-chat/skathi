@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { mapperOf, type Mapper, type RawSourceMap } from "../sourcemap";
-import { lookup, readModule, type Place, type SymbolModule } from "./breakpad";
+import { lookup, readModule, unpackSymbols, type Place, type SymbolModule } from "./breakpad";
 import { ConfigError } from "./config";
 import { fetchSymbols } from "./host-fetch";
 import { SCRIPT_URL, type SymbolsManifest } from "./symbols";
@@ -117,19 +117,14 @@ interface Sources {
   app: { dir: string; manifest: SymbolsManifest } | null;
 }
 
-function readSymbols(path: string): Uint8Array {
-  const bytes = new Uint8Array(readFileSync(path));
-  return bytes[0] === 0x1f && bytes[1] === 0x8b ? Bun.gunzipSync(bytes) : bytes;
-}
-
 function collect(paths: readonly string[]): Sources {
   const sources: Sources = { files: [], app: null };
   for (const path of paths) {
     if (!existsSync(path)) throw new ConfigError(`--symbols ${path}: there is no such file or folder`);
     const folder = statSync(path).isDirectory();
     const files = folder ? readdirSync(path).map((n) => join(path, n)) : [path];
-    for (const file of files.filter((f) => /\.sym(?:\.gz)?$/.test(f))) {
-      const bytes = readSymbols(file);
+    for (const file of files.filter((f) => /\.sym(?:\.(?:gz|zst))?$/.test(f))) {
+      const bytes = unpackSymbols(new Uint8Array(readFileSync(file)));
       const module = readModule(bytes);
       if (!module) throw new ConfigError(`${file} is not a Breakpad symbol file`);
       sources.files.push({ module, read: () => bytes });

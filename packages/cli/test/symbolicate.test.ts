@@ -26,7 +26,7 @@ INLINE 1 12 0 0 2018 8
 2010 8 11 0
 2018 8 1050 2
 2020 e0 31 0
-FUNC m 2100 20 0 sk_app::js::folded
+FUNC m 2100 20 0 image::folded
 2100 20 90 1
 PUBLIC 3000 0 rjs_call
 PUBLIC m 4000 0 rjs_next
@@ -50,7 +50,7 @@ describe("symbol files", () => {
     expect(places.get(0x20ff)).toEqual([
       { name: "sk_app::js::call(u32, u32)", file: "crates/sk-app/src/js.rs", line: 31 },
     ]);
-    expect(places.get(0x2100)).toEqual([{ name: "sk_app::js::folded", file: "image-0.25.1/src/lib.rs", line: 90 }]);
+    expect(places.get(0x2100)).toEqual([{ name: "image::folded" }]);
     expect(places.has(0x2120)).toBe(false);
     expect(places.get(0x3fff)).toEqual([{ name: "rjs_call", near: true }]);
     expect(places.get(0x4000)).toEqual([{ name: "rjs_next", near: true }]);
@@ -61,6 +61,56 @@ describe("symbol files", () => {
     const text = new TextDecoder().decode(file);
     expect(text).not.toMatch(/STACK|Users|D:/);
     expect(text).toContain("FUNC 2000 100 0 sk_app::js::call(u32, u32)\n");
+  });
+
+  test.each([
+    [
+      "D:\\a\\skathi",
+      "d:\\a\\skathi\\vendor\\redjs\\redjs\\src\\web.rs",
+      "C:\\cargo\\git\\checkouts\\dep-1\\a1\\crates\\x.rs",
+    ],
+    [
+      "/Users/runner/work/skathi",
+      "/Users/runner/work/skathi/vendor/redjs/redjs/src/web.rs",
+      "/Users/runner/crates/x.rs",
+    ],
+    ["/home/runner/skathi", "vendor/redjs/redjs/src/web.rs", "/home/runner/skathi/target/release/build/x.rs"],
+  ])("under %s only functions with code of this repository keep their lines", (checkout, ours, dependency) => {
+    const text = `MODULE Linux x86_64 ${HOST_ID} sk-app
+FILE 0 ${ours}
+FILE 1 ${dependency}
+FILE 2 /rustc/1/library/core/src/cell.rs
+FILE 3 /usr/include/unused.h
+INLINE_ORIGIN 0 borrow
+INLINE_ORIGIN 1 only_in_the_dependency
+FUNC 1000 20 0 ours
+INLINE 0 7 0 0 1010 10
+1000 10 5 0
+1010 10 90 2
+FUNC 2000 20 0 dependency
+INLINE 0 8 1 1 2010 10
+2000 20 9 1
+FUNC 3000 20 0 calls_from_ours_inlined
+INLINE 0 7 0 0 3000 20
+3000 20 90 2
+PUBLIC 4000 0 exported
+`;
+    const kept = new TextDecoder().decode(trimSymbols(encode(text), checkout));
+    expect(kept).toBe(`MODULE Linux x86_64 ${HOST_ID} sk-app
+FILE 0 vendor/redjs/redjs/src/web.rs
+FILE 2 library/core/src/cell.rs
+INLINE_ORIGIN 0 borrow
+FUNC 1000 20 0 ours
+INLINE 0 7 0 0 1010 10
+1000 10 5 0
+1010 10 90 2
+FUNC 2000 20 0 dependency
+FUNC 3000 20 0 calls_from_ours_inlined
+INLINE 0 7 0 0 3000 20
+3000 20 90 2
+PUBLIC 4000 0 exported
+`);
+    expect(() => trimSymbols(encode(text.replace(ours, dependency)), checkout)).toThrow();
   });
 
   test("a path of neither the checkout nor a crate loses its first folders", () => {
@@ -101,7 +151,7 @@ describe("sk symbolicate", () => {
       requests.push(pathname);
       const assets: Record<string, Uint8Array<ArrayBuffer>> = {
         "hosts.json": encode(JSON.stringify(manifest)),
-        "host.sym.gz": Bun.gzipSync(symbols),
+        "host.sym.zst": new Uint8Array(Bun.zstdCompressSync(symbols)),
       };
       if (pathname === `/repos/o/r/releases/tags/v${VERSION}`) {
         return Response.json({
@@ -132,7 +182,7 @@ describe("sk symbolicate", () => {
     },
     ...extra,
   });
-  const withSymbols = { file: "host.sym.gz", sha256: sha256(symbols), size: symbols.length, debugId: HOST_ID };
+  const withSymbols = { file: "host.sym.zst", sha256: sha256(symbols), size: symbols.length, debugId: HOST_ID };
 
   const saved: Record<string, string | undefined> = {};
   let dir: string;
@@ -175,7 +225,7 @@ describe("sk symbolicate", () => {
 
   test("a fault keeps its first frame, at the address itself", async () => {
     const text = await symbolicate(report({ cause: "Fault: SIGSEGV at 0x8", stack: "  0 Hello.exe+0x2100" }));
-    expect(text).toContain("0 sk_app::js::folded at image-0.25.1/src/lib.rs:90");
+    expect(text).toContain("  0 image::folded\n");
   });
 
   test("a release without symbols and a host no release has are told apart, and keep their offsets", async () => {
