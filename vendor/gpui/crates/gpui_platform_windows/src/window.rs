@@ -95,6 +95,8 @@ pub struct WindowsWindowState {
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
     fullscreen: Cell<Option<StyleAndBounds>>,
+    /// A fullscreen toggle asked for while the window was minimized, due when it is restored.
+    fullscreen_toggle_pending: Cell<bool>,
     initial_placement: Cell<Option<WindowOpenStatus>>,
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
@@ -228,6 +230,7 @@ impl WindowsWindowState {
             corners: Default::default(),
             display: Cell::new(display),
             fullscreen: Cell::new(fullscreen),
+            fullscreen_toggle_pending: Cell::new(false),
             initial_placement: Cell::new(initial_placement),
             hwnd,
             draw_coordinator,
@@ -245,6 +248,11 @@ impl WindowsWindowState {
     #[inline]
     pub(crate) fn is_fullscreen(&self) -> bool {
         self.fullscreen.get().is_some()
+    }
+
+    /// The mode asked for last: a minimized window takes it on when it is restored.
+    fn wants_fullscreen(&self) -> bool {
+        self.is_fullscreen() != self.fullscreen_toggle_pending.get()
     }
 
     pub(crate) fn is_maximized(&self) -> bool {
@@ -301,10 +309,16 @@ impl WindowsWindowState {
     }
 
     fn window_bounds(&self) -> WindowBounds {
-        let (bounds, maximized) = self.calculate_window_bounds();
+        let (bounds, maximized) = match self.fullscreen.get() {
+            Some(before) => (
+                self.fullscreen_restore_bounds.get(),
+                before.style.contains(WS_MAXIMIZE),
+            ),
+            None => self.calculate_window_bounds(),
+        };
 
-        if self.is_fullscreen() {
-            WindowBounds::Fullscreen(self.fullscreen_restore_bounds.get())
+        if self.wants_fullscreen() {
+            WindowBounds::Fullscreen(bounds)
         } else if maximized {
             WindowBounds::Maximized(bounds)
         } else {
@@ -474,63 +488,85 @@ impl WindowsWindowInner {
         let this = self.clone();
         self.executor
             .spawn(async move {
-                let StyleAndBounds {
-                    style,
-                    x,
-                    y,
-                    cx,
-                    cy,
-                } = match this.state.fullscreen.take() {
-                    Some(state) => state,
-                    None => {
-                        let (window_bounds, _) = this.state.calculate_window_bounds();
-                        this.state.fullscreen_restore_bounds.set(window_bounds);
-
-                        let style =
-                            WINDOW_STYLE(unsafe { get_window_long(this.hwnd, GWL_STYLE) } as _);
-                        let mut rc = RECT::default();
-                        unsafe { GetWindowRect(this.hwnd, &mut rc) }
-                            .context("failed to get window rect")
-                            .log_err();
-                        let _ = this.state.fullscreen.set(Some(StyleAndBounds {
-                            style,
-                            x: rc.left,
-                            y: rc.top,
-                            cx: rc.right - rc.left,
-                            cy: rc.bottom - rc.top,
-                        }));
-                        let style = style
-                            & !(WS_THICKFRAME
-                                | WS_SYSMENU
-                                | WS_MAXIMIZEBOX
-                                | WS_MINIMIZEBOX
-                                | WS_CAPTION);
-                        let physical_bounds = this.state.display.get().physical_bounds();
-                        StyleAndBounds {
-                            style,
-                            x: physical_bounds.left().0,
-                            y: physical_bounds.top().0,
-                            cx: physical_bounds.size.width.0,
-                            cy: physical_bounds.size.height.0,
-                        }
-                    }
-                };
-                set_non_rude_hwnd(this.hwnd, !this.state.is_fullscreen());
-                unsafe { set_window_long(this.hwnd, GWL_STYLE, style.0 as isize) };
-                unsafe {
-                    SetWindowPos(
-                        this.hwnd,
-                        None,
-                        x,
-                        y,
-                        cx,
-                        cy,
-                        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
-                    )
+                // The style and rect of a minimized window are not the ones to save or replace:
+                // written over it, they leave a window that cannot be restored.
+                if unsafe { IsIconic(this.hwnd) }.as_bool() {
+                    let pending = &this.state.fullscreen_toggle_pending;
+                    pending.set(!pending.get());
+                } else {
+                    this.switch_fullscreen();
                 }
-                .log_err();
             })
             .detach();
+    }
+
+    pub(crate) fn apply_pending_fullscreen(self: &Rc<Self>) {
+        if !self.state.fullscreen_toggle_pending.get() {
+            return;
+        }
+        let this = self.clone();
+        self.executor
+            .spawn(async move {
+                if !unsafe { IsIconic(this.hwnd) }.as_bool()
+                    && this.state.fullscreen_toggle_pending.take()
+                {
+                    this.switch_fullscreen();
+                }
+            })
+            .detach();
+    }
+
+    fn switch_fullscreen(&self) {
+        let StyleAndBounds {
+            style,
+            x,
+            y,
+            cx,
+            cy,
+        } = match self.state.fullscreen.take() {
+            Some(state) => state,
+            None => {
+                let (window_bounds, _) = self.state.calculate_window_bounds();
+                self.state.fullscreen_restore_bounds.set(window_bounds);
+
+                let style = WINDOW_STYLE(unsafe { get_window_long(self.hwnd, GWL_STYLE) } as _);
+                let mut rc = RECT::default();
+                unsafe { GetWindowRect(self.hwnd, &mut rc) }
+                    .context("failed to get window rect")
+                    .log_err();
+                let _ = self.state.fullscreen.set(Some(StyleAndBounds {
+                    style,
+                    x: rc.left,
+                    y: rc.top,
+                    cx: rc.right - rc.left,
+                    cy: rc.bottom - rc.top,
+                }));
+                let style = style
+                    & !(WS_THICKFRAME | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_CAPTION);
+                let physical_bounds = self.state.display.get().physical_bounds();
+                StyleAndBounds {
+                    style,
+                    x: physical_bounds.left().0,
+                    y: physical_bounds.top().0,
+                    cx: physical_bounds.size.width.0,
+                    cy: physical_bounds.size.height.0,
+                }
+            }
+        };
+        set_non_rude_hwnd(self.hwnd, !self.state.is_fullscreen());
+        unsafe { set_window_long(self.hwnd, GWL_STYLE, style.0 as isize) };
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                None,
+                x,
+                y,
+                cx,
+                cy,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        }
+        .log_err();
     }
 
     fn set_window_placement(self: &Rc<Self>) -> Result<()> {
@@ -1594,7 +1630,7 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn is_fullscreen(&self) -> bool {
-        self.state.is_fullscreen()
+        self.state.wants_fullscreen()
     }
 
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
