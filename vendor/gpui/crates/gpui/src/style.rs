@@ -4304,43 +4304,78 @@ mod vn_mask_ring_tests {
 }
 
 #[cfg(test)]
-mod vn_gradient_tile_tests {
+mod vn_gradient_scale_tests {
     use crate::{
-        Context, Hsla, TestAppContext, Window, div, linear_color_stop, linear_gradient, prelude::*,
-        px,
+        Background, Context, Hsla, TestAppContext, Window, conic_gradient, div, linear_color_stop,
+        linear_gradient_stops, prelude::*, px, radial_gradient,
     };
 
-    struct Tiles;
+    /// Gradients with every length in pixels times `k`.
+    fn layers(k: f32) -> Vec<Background> {
+        let stops = |a, b| {
+            [
+                linear_color_stop(Hsla::black(), a),
+                linear_color_stop(Hsla::white(), b),
+            ]
+        };
+        let in_pixels = |background: Background| background.stop_in_pixels(0).stop_in_pixels(1);
+        let stripes = |at| in_pixels(linear_gradient_stops(90., &stops(at * k, at * k)));
+        let tiled = |background: Background, side| {
+            let (full, start) = ((false, false), (0., 0.));
+            background.tiled((side, side), full, start, full, (true, true))
+        };
+        let ramp = linear_gradient_stops(90., &stops(0.25, 0.75));
+        vec![
+            stripes(60.),
+            tiled(stripes(10.), 20. * k),
+            in_pixels(linear_gradient_stops(90., &stops(0., 10. * k))).repeating(true),
+            ramp.stop_at_calc(1, 1., -20. * k),
+            radial_gradient(&stops(0.25, 0.75))
+                .at((10. * k, 12. * k), true)
+                .with_radii((8. * k, 6. * k), true),
+            radial_gradient(&stops(0.25, 0.75))
+                .at((0.25, 0.5), false)
+                .with_radii((0.5, 0.25), false),
+            conic_gradient(45., &stops(0.25, 0.75)).at((10. * k, 12. * k), true),
+            ramp.tiled(
+                (20. * k, 0.5),
+                (false, true),
+                (30. * k, 0.25),
+                (false, true),
+                (true, true),
+            ),
+            ramp.tiled(
+                (0.5, 20. * k),
+                (true, false),
+                (0.25, 30. * k),
+                (true, false),
+                (true, true),
+            ),
+        ]
+    }
 
-    impl Render for Tiles {
+    struct Gradients;
+
+    impl Render for Gradients {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let stripes = linear_gradient(
-                90.,
-                linear_color_stop(Hsla::black(), 0.),
-                linear_color_stop(Hsla::white(), 1.),
-            );
-            let tiled =
-                |fraction| stripes.tiled((20., 0.5), fraction, (30., 0.25), fraction, (true, true));
             let mut d = div().w(px(120.)).h(px(40.)).rounded(px(8.));
-            d.style().background_layers = Some(vec![tiled((false, true)), tiled((true, false))]);
+            d.style().background_layers = Some(layers(1.));
             d
         }
     }
 
     #[gpui::test]
-    fn pixel_tiles_follow_the_display_scale(cx: &mut TestAppContext) {
-        let window = cx.add_window(|_, _| Tiles);
+    fn gradient_lengths_in_pixels_follow_the_display_scale(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Gradients);
         for scale in [1.5, 2.] {
             cx.simulate_window_scale_factor_change(window.into(), scale);
             cx.run_until_parked();
             let quads = window
                 .update(cx, |_, window, _| window.painted_quads())
                 .unwrap();
-            let width_in_pixels = [20. * scale, 0.5, 30. * scale, 0.25];
-            let height_in_pixels = [20., 0.5 * scale, 30., 0.25 * scale];
-            let mut tiles: Vec<_> = quads.iter().map(|q| q.background.tile).collect();
-            tiles.dedup();
-            assert_eq!(tiles, [width_in_pixels, height_in_pixels], "scale {scale}");
+            let mut painted: Vec<_> = quads.iter().map(|q| q.background).collect();
+            painted.dedup();
+            assert_eq!(painted, layers(scale), "scale {scale}");
         }
     }
 }

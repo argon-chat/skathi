@@ -71,11 +71,9 @@ pub(crate) fn paint_gradient(
         return window.paint_quad(quad(background));
     }
     let offset = area.origin - painted.0.origin;
-    // `paint_quad` takes the tiles to device pixels.
     window.paint_quad(quad(background.positioned_in(
         [offset.x.into(), offset.y.into()],
         [area.size.width.into(), area.size.height.into()],
-        1.,
     )));
 }
 
