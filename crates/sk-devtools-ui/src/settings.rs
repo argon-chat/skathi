@@ -27,7 +27,7 @@ impl Default for Settings {
     }
 }
 
-fn path() -> Option<PathBuf> {
+pub fn path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }

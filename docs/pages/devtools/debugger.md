@@ -3,10 +3,10 @@ title: Debugging JavaScript
 label: Debugger
 description: Stop a running app at a line, step through it, look at its variables and change them, from a terminal, a script or a coding agent with sk ctl debug.
 section: Devtools
-order: 9
+order: 10
 ---
 
-`sk ctl debug` stops the app's JavaScript at a line and shows what is there: the call stack, the variables, the exception. It works on a window started with `sk dev`, and on a packaged app that has the devtools. The debugger runs on Windows and macOS.
+`sk ctl debug` stops the app's JavaScript at a line and shows what is there: the call stack, the variables, the exception. It works on a window started with `sk dev`, and on a packaged app that has the devtools. The debugger runs on Windows and macOS. In the inspector it is the [Sources](/devtools/sources/) panel.
 
 ## Stop at a line
 
@@ -94,7 +94,7 @@ A pause stops the JavaScript of all the app's windows: input, timers, promises, 
 
 Breakpoints belong to a session, and the app resumes when the last session ends. `sk ctl` uses one named `ctl`, which ends with `debug detach` or five minutes after the last `debug` command; `eval`, `logs` and the others do not extend it. `--session <name>` keeps two scripts out of each other's way.
 
-End a session when you are done. While the debugger is attached, `await` takes about five times as long, and as soon as something can stop, code runs without the optimizing compiler: a tight loop can take fifty times as long. Without a session the app runs at full speed. Opening the devtools does not attach the debugger.
+End a session when you are done. While the debugger is attached, `await` takes about five times as long, and as soon as something can stop, code runs without the optimizing compiler: a tight loop can take fifty times as long. Without a session the app runs at full speed. Opening the devtools attaches the debugger only if they have breakpoints saved for the app.
 
 ## Where it does not work
 

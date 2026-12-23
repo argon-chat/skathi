@@ -1,0 +1,1271 @@
+//! The Sources panel: the app's files, breakpoints, and what a pause shows. The debugger is off in the
+//! app until something is to stop it, because an app with it on runs slower.
+
+mod highlight;
+mod view;
+
+use super::*;
+use gpui::Task;
+use sk_devtools_client::Failure;
+use sk_devtools_proto::debug::{self as proto, FEATURE};
+use sk_editor::{EditorValue, LineDecoration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    time::{Duration, SystemTime},
+};
+
+pub const SOURCES: usize = 8;
+/// The scroll area of the code; each file keeps its own place.
+const CODE: &str = "code";
+const LINE: f32 = 18.;
+const LONGEST_LINE: usize = 5000;
+const LARGEST_COLOURED: usize = 512 * 1024;
+const TICK: Duration = Duration::from_millis(500);
+/// A step shorter than this does not take the pause off the screen.
+const STEP_GRACE: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Kind {
+    Stop,
+    When(String),
+    Log(String),
+}
+
+#[derive(Clone, Debug)]
+struct Breakpoint {
+    id: u64,
+    /// A module's id, or the URL of a script that is none.
+    url: String,
+    line: u32,
+    kind: Kind,
+    on: bool,
+    /// What the app made of it.
+    set: Option<proto::Breakpoint>,
+    failed: Option<String>,
+}
+impl Breakpoint {
+    /// The line it stops in: a line without code stands for a later one.
+    fn shown(&self) -> u32 {
+        let places = self.set.iter().flat_map(|set| &set.places);
+        let mut lines = places.map(|place| place.line).peekable();
+        match lines.peek().copied() {
+            Some(first) if !lines.any(|line| line == self.line) => first,
+            _ => self.line,
+        }
+    }
+    fn problem(&self) -> Option<&str> {
+        let set = self.set.as_ref();
+        self.failed
+            .as_deref()
+            .or_else(|| set?.error.as_deref())
+            .or_else(|| set?.note.as_deref())
+    }
+}
+
+/// A file as the app knows it: a module by its id, any other script also by its number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    pub url: String,
+    pub script: Option<u32>,
+}
+impl File {
+    fn module(url: &str) -> Self {
+        Self {
+            url: url.into(),
+            script: None,
+        }
+    }
+    fn of(place: &proto::Place) -> Self {
+        match &place.module {
+            Some(id) => Self::module(id),
+            None => Self {
+                url: place.url.clone(),
+                script: Some(place.script),
+            },
+        }
+    }
+}
+
+struct Open {
+    file: File,
+    /// Its path on this disk.
+    path: Option<String>,
+    /// The text is on screen, or why it is not.
+    loaded: Option<Result<(), String>>,
+    /// The text came from the app and not from the disk.
+    running: bool,
+    outdated: bool,
+    /// Why the lines are those of the code the app runs.
+    unmapped: Option<String>,
+    lines: u32,
+    cut: bool,
+    reveal: Option<u32>,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Default)]
+pub struct SourcesView {
+    /// What the app's breakpoints are saved under.
+    app: String,
+    root: PathBuf,
+    modules: Vec<String>,
+    manifest: Option<SystemTime>,
+    scripts: Vec<proto::Script>,
+    closed: HashSet<String>,
+    open: Option<Open>,
+    /// The debugger is to be on. `kept`: a person asked for that, and not only a breakpoint.
+    on: bool,
+    kept: bool,
+    exceptions: Exceptions,
+    breakpoints: Vec<Breakpoint>,
+    last_id: u64,
+    requested: bool,
+    paused: Option<proto::Paused>,
+    /// How many pauses there were. The app numbers its own from 1 again when the debugger is turned on.
+    pauses: u64,
+    stepping: bool,
+    stack: Option<proto::Stack>,
+    scopes: Option<proto::Scopes>,
+    properties: HashMap<String, proto::Properties>,
+    /// Groups of frames that are not the app's, by their first.
+    unfolded: HashSet<u32>,
+    /// Scopes and values that are not as they start, by path.
+    flipped: HashSet<String>,
+    /// Commands a pause interrupted; their results come with its end.
+    interrupted: Vec<Value>,
+    /// A command was refused in this pause, so a panel may show old data after it.
+    refused: bool,
+    marked: Option<(u32, bool)>,
+    hover: Option<u32>,
+    pub narrow: bool,
+    watching: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Exceptions {
+    #[default]
+    None,
+    Uncaught,
+    All,
+}
+impl Exceptions {
+    const ALL: [(Self, &str, &str); 3] = [
+        (Self::None, "none", "Exceptions: off"),
+        (Self::Uncaught, "uncaught", "Exceptions: uncaught"),
+        (Self::All, "all", "Exceptions: all"),
+    ];
+    fn names(self) -> (&'static str, &'static str) {
+        let found = Self::ALL.iter().find(|(mode, ..)| *mode == self);
+        found.map_or(("none", ""), |(_, mode, label)| (mode, label))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum SourceOp {
+    Open(File, Option<u32>),
+    Folder(String),
+    /// The gutter of the open file.
+    Toggle(u32),
+    ToggleHere,
+    LineMenu(u32),
+    /// Asks for a condition, or with `true` for what to print.
+    Edit(u32, bool),
+    Remove(u64),
+    RemoveAll,
+    Turn(u64, bool),
+    Reveal(u64),
+    Debugger(bool),
+    Exceptions(Exceptions),
+    Go,
+    Step(&'static str),
+    Frame(u32),
+    Frames(u32),
+    Flip(String, Option<String>),
+    ShowPause,
+}
+
+/// What the builder of `sk dev` says of the app, and the name its breakpoints are saved under.
+fn app_of(slot: &Path) -> (String, PathBuf, Vec<String>) {
+    let text = std::fs::read(slot.join("manifest.json")).ok();
+    let manifest: Value = text
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
+    let Some(home) = manifest["appRoot"].as_str().map(PathBuf::from) else {
+        // A packaged app has a slot of its own in each run, in a folder with its name.
+        let name = slot.parent().unwrap_or(slot).to_string_lossy();
+        return (name.into_owned(), PathBuf::new(), vec![]);
+    };
+    // A module's id is its path from the workspace, which can be above the app.
+    let entry = manifest["entry"].as_str().unwrap_or_default();
+    let root = home.ancestors().find(|dir| dir.join(entry).is_file());
+    let root = root.unwrap_or(&home).to_owned();
+    let ids = array(&manifest["modules"]).iter().filter_map(Value::as_str);
+    let own = ids.filter(|id| !id.contains("node_modules") && root.join(id).is_file());
+    let own = own.map(str::to_owned).collect();
+    (home.to_string_lossy().into_owned(), root, own)
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+fn store() -> Option<PathBuf> {
+    Some(settings::path()?.with_file_name("breakpoints.json"))
+}
+fn stored() -> Value {
+    let text = store().and_then(|path| std::fs::read(path).ok());
+    text.and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default()
+}
+fn to_json(breakpoints: &[Breakpoint]) -> Value {
+    let one = |b: &Breakpoint| {
+        let mut v = json!({"url": b.url, "line": b.line, "on": b.on});
+        match &b.kind {
+            Kind::Stop => {}
+            Kind::When(text) => v["condition"] = (**text).into(),
+            Kind::Log(text) => v["log"] = (**text).into(),
+        }
+        v
+    };
+    breakpoints.iter().map(one).collect()
+}
+fn from_json(saved: &Value) -> Vec<Breakpoint> {
+    let one = |v: &Value| {
+        let text = |key: &str| v[key].as_str().map(str::to_owned);
+        Some(Breakpoint {
+            id: 0,
+            url: text("url")?,
+            line: v["line"].as_u64().filter(|n| *n > 0)?.try_into().ok()?,
+            kind: match (text("condition"), text("log")) {
+                (Some(condition), _) => Kind::When(condition),
+                (_, Some(log)) => Kind::Log(log),
+                _ => Kind::Stop,
+            },
+            on: v["on"] != false,
+            set: None,
+            failed: None,
+        })
+    };
+    array(saved).iter().filter_map(one).collect()
+}
+
+/// The folder all of the paths are in, with its slash.
+fn common_folder<'a>(mut paths: impl Iterator<Item = &'a str>) -> &'a str {
+    let folder = |path: &'a str| &path[..path.rfind('/').map_or(0, |at| at + 1)];
+    let mut common = paths.next().map_or("", folder);
+    for path in paths {
+        while !path.starts_with(common) {
+            common = folder(&common[..common.len() - 1]);
+        }
+    }
+    common
+}
+
+/// Cuts lines that are too long to draw. Whether it cut one.
+fn cut(text: &str) -> (String, bool) {
+    let mut any = false;
+    let lines = text.split('\n').map(|line| {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.len() <= LONGEST_LINE {
+            return line;
+        }
+        any = true;
+        &line[..line.floor_char_boundary(LONGEST_LINE)]
+    });
+    let lines: Vec<_> = lines.collect();
+    (lines.join("\n"), any)
+}
+
+impl Inspector {
+    fn debug(&self, op: &str, mut req: Value) {
+        req["cmd"] = FEATURE.into();
+        req["op"] = op.into();
+        self.client.request(req)
+    }
+    /// For what makes sense only in the pause on screen.
+    fn debug_pause(&self, op: &str, mut req: Value) {
+        if let Some(paused) = &self.sources.paused {
+            req["pause"] = paused.pause.into();
+            self.debug(op, req)
+        }
+    }
+    pub fn debugs(&self) -> bool {
+        self.has(FEATURE)
+    }
+    fn why_no_debugger(&self) -> Option<&'static str> {
+        if self.debugs() || self.version == 0 {
+            None
+        } else if cfg!(target_os = "linux") {
+            Some("Debugging works on Windows and macOS only. Here you can read the app's sources.")
+        } else {
+            Some(
+                "This app cannot be debugged: it is embedded in another program, or its Skathi is \
+                 older or was built without the debugger. You can read its sources.",
+            )
+        }
+    }
+    pub fn paused(&self) -> Option<&proto::Paused> {
+        self.sources.paused.as_ref()
+    }
+    /// The function whose variables an evaluation sees during a pause.
+    pub fn paused_in(&self) -> Option<String> {
+        let paused = self.paused()?;
+        let name = self
+            .selected_frame()
+            .map_or(&paused.function, |f| &f.function);
+        Some(named(name))
+    }
+    fn selected_frame(&self) -> Option<&proto::Frame> {
+        let now = self.paused()?.pause;
+        // Until the next one arrives, the calls of the last pause stay on screen.
+        let stack = self.sources.stack.as_ref().filter(|s| s.pause == now)?;
+        stack.frames.iter().find(|f| f.frame == stack.selected)
+    }
+
+    // -- the connection -----------------------------------------------------------------------------
+
+    pub fn sources_connected(&mut self, cx: &mut Context<Self>) {
+        self.engine_gone();
+        let slot = self.client.slot().to_owned();
+        let v = &mut self.sources;
+        v.manifest = modified(&slot.join("manifest.json"));
+        let app;
+        (app, v.root, v.modules) = app_of(&slot);
+        if v.app != app {
+            let saved = &stored()[&app];
+            v.breakpoints = from_json(&saved["breakpoints"]);
+            for (i, b) in v.breakpoints.iter_mut().enumerate() {
+                b.id = i as u64 + 1;
+            }
+            v.last_id = v.breakpoints.len() as u64;
+            v.on = saved["on"] != false && v.breakpoints.iter().any(|b| b.on);
+            v.app = app;
+            v.open = None;
+        }
+        if self.sources.on && self.debugs() {
+            self.turn(true)
+        }
+        self.load_open(cx);
+    }
+    pub fn sources_offline(&mut self) {
+        self.engine_gone();
+    }
+    /// Forgets what belongs to a run of the app.
+    fn engine_gone(&mut self) {
+        let v = &mut self.sources;
+        v.scripts.clear();
+        v.interrupted.clear();
+        v.requested = false;
+        v.refused = false;
+        for b in &mut v.breakpoints {
+            (b.set, b.failed) = (None, None);
+        }
+        if let Some(open) = &mut v.open {
+            open.outdated = false;
+        }
+        self.pause_over();
+    }
+    fn save_breakpoints(&self) {
+        let (Some(path), v) = (store(), &self.sources) else {
+            return;
+        };
+        let mut all = stored();
+        if !all.is_object() {
+            all = json!({});
+        }
+        // Another inspector may have written for its app.
+        if v.breakpoints.is_empty() {
+            all.as_object_mut().map(|all| all.remove(&v.app));
+        } else {
+            all[&v.app] = json!({"on": v.on, "breakpoints": to_json(&v.breakpoints)});
+        }
+        let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+        if let Err(e) = made.and_then(|()| std::fs::write(&path, format!("{all:#}\n"))) {
+            eprintln!("Cannot save breakpoints to {}: {e}", path.display());
+        }
+    }
+
+    // -- the debugger ----------------------------------------------------------------------------------
+
+    fn turn(&mut self, on: bool) {
+        self.sources.on = on;
+        if !on {
+            self.sources.kept = false;
+            self.sources.exceptions = Exceptions::None;
+            self.sources.scripts.clear();
+            for b in &mut self.sources.breakpoints {
+                (b.set, b.failed) = (None, None);
+            }
+            return self.debug("detach", json!({}));
+        }
+        self.debug("enable", json!({}));
+        if self.sources.exceptions != Exceptions::None {
+            let mode = self.sources.exceptions.names().0;
+            self.debug("exceptions", json!({"mode": mode}));
+        }
+        for i in 0..self.sources.breakpoints.len() {
+            self.set_breakpoint(i)
+        }
+        self.debug("scripts", json!({}));
+    }
+    fn need_debugger(&mut self, cx: &mut Context<Self>) {
+        if !self.sources.on {
+            self.turn(true);
+            self.load_open(cx)
+        }
+    }
+    /// Turns the debugger off once nothing is left that only it can do.
+    fn settle(&mut self) {
+        let v = &self.sources;
+        let wanted = v.kept
+            || v.paused.is_some()
+            || v.requested
+            || v.exceptions != Exceptions::None
+            || v.breakpoints.iter().any(|b| b.on);
+        if v.on && !wanted {
+            self.turn(false)
+        }
+    }
+    fn set_breakpoint(&mut self, i: usize) {
+        let b = &self.sources.breakpoints[i];
+        if !b.on || !self.sources.on || !self.debugs() {
+            return;
+        }
+        let mut req = json!({"url": b.url, "line": b.line, "local": b.id});
+        match &b.kind {
+            Kind::Stop => {}
+            Kind::When(text) => req["condition"] = (**text).into(),
+            Kind::Log(text) => req["log"] = (**text).into(),
+        }
+        self.debug("break", req)
+    }
+    fn unset(&self, b: &Breakpoint) {
+        if let Some(set) = &b.set {
+            self.debug("unbreak", json!({"breakpoint": set.breakpoint}))
+        }
+    }
+    /// Removes what is on the line and sets `kind` there, if any.
+    fn replace(&mut self, line: u32, kind: Option<Kind>, cx: &mut Context<Self>) {
+        let Some(url) = self.sources.open.as_ref().map(|o| o.file.url.clone()) else {
+            return;
+        };
+        let mut asked = line;
+        while let Some(i) = self.breakpoint_at(line) {
+            let old = self.sources.breakpoints.remove(i);
+            asked = old.line;
+            self.unset(&old);
+        }
+        if let Some(kind) = kind {
+            self.sources.last_id += 1;
+            self.sources.breakpoints.push(Breakpoint {
+                id: self.sources.last_id,
+                url,
+                line: asked,
+                kind,
+                on: true,
+                set: None,
+                failed: None,
+            });
+            self.sources
+                .breakpoints
+                .sort_by(|a, b| (&a.url, a.line).cmp(&(&b.url, b.line)));
+            if self.sources.on || !self.debugs() {
+                let last = self.sources.last_id;
+                let at = self.sources.breakpoints.iter().position(|b| b.id == last);
+                self.set_breakpoint(at.unwrap_or_default())
+            } else {
+                self.need_debugger(cx)
+            }
+        }
+        self.settle();
+        self.save_breakpoints()
+    }
+    fn breakpoint_at(&self, line: u32) -> Option<usize> {
+        let open = self.sources.open.as_ref()?;
+        let mut all = self.sources.breakpoints.iter();
+        all.position(|b| b.url == open.file.url && b.shown() == line)
+    }
+
+    pub fn source_op(&mut self, op: SourceOp, w: &mut Window, cx: &mut Context<Self>) {
+        match op {
+            SourceOp::Open(file, line) => {
+                if self.panel != SOURCES {
+                    self.act(Action::Panel(SOURCES), w, cx)
+                }
+                self.open_file(file, line, cx)
+            }
+            SourceOp::ShowPause => {
+                self.act(Action::Panel(SOURCES), w, cx);
+                self.show_frame(cx)
+            }
+            SourceOp::Folder(name) => {
+                if !self.sources.closed.remove(&name) {
+                    self.sources.closed.insert(name);
+                }
+            }
+            SourceOp::ToggleHere => {
+                let core = self.code_text.core.borrow();
+                let line = core.doc().line_at(core.selection().head) as u32 + 1;
+                drop(core);
+                self.source_op(SourceOp::Toggle(line), w, cx)
+            }
+            _ if !self.debugs() => {}
+            SourceOp::Toggle(line) => {
+                let there = self.breakpoint_at(line).is_some();
+                self.replace(line, (!there).then_some(Kind::Stop), cx)
+            }
+            SourceOp::LineMenu(line) => {
+                let edit = |label: &str, log| {
+                    let op = SourceOp::Edit(line, log);
+                    (label.to_owned(), Action::Debug(op))
+                };
+                let mut items = vec![];
+                match self.breakpoint_at(line) {
+                    None => {
+                        let toggle = Action::Debug(SourceOp::Toggle(line));
+                        items.push(("Add breakpoint".to_owned(), toggle));
+                        items.push(edit("Add conditional breakpoint…", false));
+                        items.push(edit("Add logpoint…", true));
+                    }
+                    Some(i) => {
+                        let b = &self.sources.breakpoints[i];
+                        items.push(edit("Edit condition…", false));
+                        items.push(edit("Edit logpoint…", true));
+                        let turn = SourceOp::Turn(b.id, !b.on);
+                        let label = if b.on { "Turn off" } else { "Turn on" };
+                        items.push((label.to_owned(), Action::Debug(turn)));
+                        let remove = Action::Debug(SourceOp::Remove(b.id));
+                        items.push(("Remove breakpoint".to_owned(), remove));
+                    }
+                }
+                self.open_menu(items)
+            }
+            SourceOp::Edit(line, log) => {
+                let there = self.breakpoint_at(line);
+                let text = match there.map(|i| &self.sources.breakpoints[i].kind) {
+                    Some(Kind::When(text)) if !log => text.clone(),
+                    Some(Kind::Log(text)) if log => text.clone(),
+                    _ => String::new(),
+                };
+                let title = if log {
+                    "Print to the console and do not stop"
+                } else {
+                    "Stop only when this is true"
+                };
+                let req = json!({"cmd": "breakpoint", "line": line, "log": log});
+                self.act(Action::Prompt(title, req, text), w, cx)
+            }
+            SourceOp::Remove(id) => {
+                if let Some(i) = self.sources.breakpoints.iter().position(|b| b.id == id) {
+                    let old = self.sources.breakpoints.remove(i);
+                    self.unset(&old);
+                    self.settle();
+                    self.save_breakpoints()
+                }
+            }
+            SourceOp::RemoveAll => {
+                for old in std::mem::take(&mut self.sources.breakpoints) {
+                    self.unset(&old)
+                }
+                self.settle();
+                self.save_breakpoints()
+            }
+            SourceOp::Turn(id, on) => {
+                let Some(i) = self.sources.breakpoints.iter().position(|b| b.id == id) else {
+                    return;
+                };
+                let old = self.sources.breakpoints[i].clone();
+                self.unset(&old);
+                // A late reply for the old one is not taken for the new one.
+                self.sources.last_id += 1;
+                let b = &mut self.sources.breakpoints[i];
+                (b.id, b.on, b.set, b.failed) = (self.sources.last_id, on, None, None);
+                if on && !self.sources.on {
+                    self.need_debugger(cx)
+                } else {
+                    self.set_breakpoint(i)
+                }
+                self.settle();
+                self.save_breakpoints()
+            }
+            SourceOp::Reveal(id) => {
+                if let Some(b) = self.sources.breakpoints.iter().find(|b| b.id == id) {
+                    let line = b.shown();
+                    let script = self.sources.scripts.iter().find(|s| s.url == b.url);
+                    let file = File {
+                        url: b.url.clone(),
+                        script: script.map(|s| s.script),
+                    };
+                    self.open_file(file, Some(line), cx)
+                }
+            }
+            SourceOp::Debugger(on) => {
+                self.sources.kept = on;
+                self.turn(on);
+                self.load_open(cx);
+                self.save_breakpoints()
+            }
+            SourceOp::Exceptions(mode) => {
+                self.sources.exceptions = mode;
+                if self.sources.on {
+                    self.debug("exceptions", json!({"mode": mode.names().0}));
+                    self.settle()
+                } else if mode != Exceptions::None {
+                    self.need_debugger(cx)
+                }
+            }
+            SourceOp::Go => {
+                if self.sources.paused.is_some() {
+                    self.debug_pause("resume", json!({}));
+                } else if !self.sources.requested {
+                    self.need_debugger(cx);
+                    self.sources.requested = true;
+                    self.debug("pause", json!({}))
+                }
+            }
+            SourceOp::Step(kind) => {
+                if self.sources.paused.is_some() && !self.sources.stepping {
+                    self.sources.stepping = true;
+                    self.debug_pause("step", json!({"kind": kind}))
+                }
+            }
+            SourceOp::Frame(frame) => self.debug_pause("select", json!({"frame": frame})),
+            SourceOp::Frames(first) => {
+                self.sources.unfolded.insert(first);
+            }
+            SourceOp::Flip(path, object) => {
+                if !self.sources.flipped.remove(&path) {
+                    self.sources.flipped.insert(path);
+                }
+                if let Some(object) = object
+                    && !self.sources.properties.contains_key(&object)
+                {
+                    self.debug_pause("properties", json!({"object": object}))
+                }
+            }
+        }
+    }
+    /// The answer of the box [`SourceOp::Edit`] opens. An empty one makes it stop every time.
+    pub fn edit_breakpoint(&mut self, req: &Value, text: &str, cx: &mut Context<Self>) {
+        let line = req["line"].as_u64().unwrap_or(1) as u32;
+        let kind = match text.trim() {
+            "" => Kind::Stop,
+            text if req["log"] == true => Kind::Log(text.into()),
+            text => Kind::When(text.into()),
+        };
+        self.replace(line, Some(kind), cx)
+    }
+
+    // -- what the app says ------------------------------------------------------------------------------
+
+    pub fn debug_event(&mut self, event: Value, cx: &mut Context<Self>) {
+        let Ok(event) = serde_json::from_value(event) else {
+            return;
+        };
+        match event {
+            proto::Event::State(state) => {
+                let paused = state.paused.clone();
+                self.debug_state(state);
+                match paused {
+                    Some(paused) => self.pause_began(paused, cx),
+                    None => self.pause_ended(cx),
+                }
+            }
+            proto::Event::Paused { paused, .. } => self.pause_began(paused, cx),
+            proto::Event::Resumed { pause, .. } => {
+                if self.paused().is_some_and(|p| p.pause <= pause) {
+                    self.pause_ended(cx)
+                }
+            }
+            proto::Event::Breakpoint { breakpoint, .. } => self.breakpoint_changed(breakpoint),
+            proto::Event::Finished { finished, .. } => {
+                let mut asked = self.sources.interrupted.iter();
+                if let Some(i) = asked.position(|req| req["cmd"] == *finished.command) {
+                    let request = self.sources.interrupted.remove(i);
+                    let result = sk_devtools_client::reply(finished.reply);
+                    self.event(Event::Reply { request, result }, cx)
+                }
+            }
+        }
+    }
+    fn debug_state(&mut self, state: proto::State) {
+        self.sources.requested = state.requested;
+        for b in state.breakpoints {
+            self.breakpoint_changed(b)
+        }
+    }
+    fn breakpoint_changed(&mut self, now: proto::Breakpoint) {
+        let of = |b: &&mut Breakpoint| {
+            let set = b.set.as_ref();
+            set.is_some_and(|set| set.breakpoint == now.breakpoint)
+        };
+        if let Some(b) = self.sources.breakpoints.iter_mut().find(of) {
+            let moved = b.line != now.line;
+            b.line = now.line;
+            b.set = Some(now);
+            if moved {
+                self.save_breakpoints()
+            }
+        }
+    }
+    fn pause_began(&mut self, paused: proto::Paused, cx: &mut Context<Self>) {
+        if self.paused().is_some_and(|p| p.pause == paused.pause) {
+            return;
+        }
+        let v = &mut self.sources;
+        v.paused = Some(paused);
+        v.pauses += 1;
+        v.stepping = false;
+        v.requested = false;
+        v.unfolded.clear();
+        self.debug_pause("stack", json!({}));
+        self.show_frame(cx)
+    }
+    fn pause_ended(&mut self, cx: &mut Context<Self>) {
+        if self.sources.paused.is_none() {
+            return self.settle();
+        }
+        if !std::mem::take(&mut self.sources.stepping) {
+            return self.pause_over();
+        }
+        let pauses = self.sources.pauses;
+        cx.spawn(async move |v, cx| {
+            cx.background_executor().timer(STEP_GRACE).await;
+            let _ = v.update(cx, |v, cx| {
+                if v.sources.pauses == pauses {
+                    v.pause_over();
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+    }
+    fn pause_over(&mut self) {
+        let v = &mut self.sources;
+        let was = v.paused.take().is_some();
+        v.stepping = false;
+        v.stack = None;
+        v.scopes = None;
+        v.properties.clear();
+        self.mark_lines();
+        if was && std::mem::take(&mut self.sources.refused) {
+            self.load_panel();
+            self.details()
+        }
+        if was {
+            self.settle()
+        }
+    }
+    /// Takes a reply that a pause withheld. `Some` is one to go on with, and `true` in it means that its
+    /// error is no fault to show.
+    pub fn withheld(
+        &mut self,
+        request: &Value,
+        result: Result<Value, Failure>,
+    ) -> Option<(Result<Value, Failure>, bool)> {
+        match result {
+            Err(e) if e.paused && e.pending => {
+                self.sources.interrupted.push(request.clone());
+                None
+            }
+            Err(mut e) if e.paused && request["cmd"] != FEATURE => {
+                self.sources.refused = true;
+                // Else a panel would replace what it shows with this message.
+                e.unavailable = request["cmd"] == "heap";
+                Some((Err(e), true))
+            }
+            result => Some((result, false)),
+        }
+    }
+    pub fn debug_reply(
+        &mut self,
+        req: &Value,
+        result: Result<Value, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        let op = req["op"].as_str().unwrap_or_default();
+        let data = match result {
+            Ok(data) => data,
+            Err(e) => {
+                match op {
+                    "break" => {
+                        let mut all = self.sources.breakpoints.iter_mut();
+                        if let Some(b) = all.find(|b| req["local"] == b.id) {
+                            b.failed = Some(sentence(&e.message))
+                        }
+                    }
+                    "source" => {
+                        if self.is_open(req) {
+                            self.read_disk(cx)
+                        }
+                    }
+                    "step" | "resume" => self.sources.stepping = false,
+                    // Of a pause that is over.
+                    "stack" | "select" | "scopes" | "properties" => {}
+                    _ => self.errors[SOURCES] = Some(sentence(&e.message)),
+                }
+                return;
+            }
+        };
+        fn read<T: serde::de::DeserializeOwned>(data: Value) -> Option<T> {
+            serde_json::from_value(data).ok()
+        }
+        let now = self.paused().map(|p| p.pause);
+        match op {
+            "break" => {
+                let Some(set) = read::<proto::Breakpoint>(data) else {
+                    return;
+                };
+                let mut all = self.sources.breakpoints.iter_mut();
+                match all.find(|b| req["local"] == b.id) {
+                    Some(b) => {
+                        b.failed = None;
+                        b.line = set.line;
+                        b.set = Some(set);
+                    }
+                    None => self.debug("unbreak", json!({"breakpoint": set.breakpoint})),
+                }
+            }
+            "stack" | "select" => {
+                let stack = read::<proto::Stack>(data).filter(|s| Some(s.pause) == now);
+                if let Some(stack) = stack {
+                    self.debug_pause("scopes", json!({"frame": stack.selected}));
+                    self.sources.stack = Some(stack);
+                    self.show_frame(cx)
+                }
+            }
+            "scopes" => {
+                if let Some(scopes) = read::<proto::Scopes>(data).filter(|s| Some(s.pause) == now) {
+                    self.sources.properties.clear();
+                    self.sources.scopes = Some(scopes);
+                    self.load_values()
+                }
+            }
+            "properties" => {
+                if req["pause"].as_u64() == now
+                    && let Some(found) = read::<proto::Properties>(data)
+                {
+                    self.sources.properties.insert(found.object.clone(), found);
+                    self.load_values()
+                }
+            }
+            "scripts" => {
+                if let Some(proto::Scripts { scripts }) = read(data) {
+                    self.sources.scripts = scripts;
+                    self.sources.scripts.retain(|s| !s.internal)
+                }
+            }
+            "source" => {
+                if self.is_open(req)
+                    && let Some(source) = read::<proto::Source>(data)
+                    && let Some(open) = &mut self.sources.open
+                {
+                    open.running = true;
+                    open.path = source.file.or(open.path.take());
+                    open.outdated = source.outdated;
+                    open.unmapped = source.unmapped;
+                    self.show_text(&source.text)
+                }
+            }
+            _ => {
+                if let Some(state) = read(data) {
+                    self.debug_state(state)
+                }
+            }
+        }
+    }
+    /// Asks for the properties of values that were open at the last pause, or are now.
+    fn load_values(&mut self) {
+        for (path, object) in self.open_objects() {
+            if !self.sources.properties.contains_key(&object) && !path.is_empty() {
+                self.debug_pause("properties", json!({"object": object}))
+            }
+        }
+    }
+
+    // -- files ---------------------------------------------------------------------------------------------
+
+    /// What the file list shows: the app's modules, or its scripts if there is no builder to tell them.
+    fn files(&self) -> Vec<File> {
+        let v = &self.sources;
+        let mut files: Vec<File> = v.modules.iter().map(|id| File::module(id)).collect();
+        for script in &v.scripts {
+            match &script.module {
+                Some(id) if v.modules.contains(id) => {}
+                Some(id) if v.root.join(id).is_file() => files.push(File::module(id)),
+                Some(_) => {}
+                None if v.modules.is_empty() => files.push(File {
+                    url: script.url.clone(),
+                    script: Some(script.script),
+                }),
+                None => {}
+            }
+        }
+        files.sort_by(|a, b| a.url.cmp(&b.url));
+        files.dedup_by(|a, b| a.url == b.url);
+        files
+    }
+    /// Files with `needle` in their path, those with it in their name first.
+    pub fn found_files(&self, needle: &str) -> Vec<(String, File)> {
+        let needle = needle.trim().to_lowercase();
+        let files = self.files();
+        let common = common_folder(files.iter().map(|f| &*f.url)).len();
+        let mut found: Vec<_> = files
+            .into_iter()
+            .map(|file| (file.url[common..].to_owned(), file))
+            .filter(|(label, _)| label.to_lowercase().contains(&needle))
+            .collect();
+        found.sort_by_key(|(label, _)| {
+            let name = label.rsplit('/').next().unwrap_or(label).to_lowercase();
+            (!name.starts_with(&needle), !name.contains(&needle))
+        });
+        found
+    }
+    pub fn load_sources(&mut self, cx: &mut Context<Self>) {
+        if self.sources.on && self.debugs() {
+            self.debug("scripts", json!({}))
+        }
+        if self.sources.open.is_none() && self.paused().is_none() {
+            // The root component tells more than the first file by name.
+            let files = self.files();
+            let main = |f: &&File| {
+                let name = f.url.rsplit('/').next().unwrap_or_default();
+                name.starts_with("App.")
+            };
+            if let Some(file) = files.iter().find(main).or(files.first()) {
+                return self.open_file(file.clone(), None, cx);
+            }
+        }
+        self.load_open(cx)
+    }
+    fn open_file(&mut self, file: File, line: Option<u32>, cx: &mut Context<Self>) {
+        let same = self.sources.open.as_mut().filter(|o| o.file == file);
+        if let Some(open) = same {
+            open.reveal = line.or(open.reveal);
+            if matches!(open.loaded, Some(Ok(()))) {
+                self.mark_lines();
+                return;
+            }
+        } else {
+            self.sources.open = Some(Open {
+                path: None,
+                loaded: None,
+                running: false,
+                outdated: false,
+                unmapped: None,
+                lines: 0,
+                cut: false,
+                reveal: line,
+                modified: None,
+                file,
+            });
+            self.sources.hover = None;
+        }
+        self.load_open(cx)
+    }
+    fn is_open(&self, req: &Value) -> bool {
+        let open = self.sources.open.as_ref();
+        open.is_some_and(|open| {
+            req["for"] == *open.file.url
+                && req["script"].as_u64() == open.file.script.map(u64::from)
+        })
+    }
+    /// From the app while the debugger is on, since that is the version it runs; else from the disk.
+    fn load_open(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.sources.open else {
+            return;
+        };
+        if !self.sources.on || !self.debugs() || self.offline.is_some() {
+            return self.read_disk(cx);
+        }
+        let url = &*open.file.url;
+        self.debug(
+            "source",
+            match open.file.script {
+                Some(script) => json!({"for": url, "script": script}),
+                None => json!({"for": url, "url": url}),
+            },
+        )
+    }
+    fn read_disk(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.sources.open else {
+            return;
+        };
+        let file = open.file.clone();
+        let path = self.sources.root.join(&file.url);
+        let read: Task<Option<(String, Option<SystemTime>)>> =
+            cx.background_executor().spawn(async move {
+                let text = file.script.is_none().then(|| std::fs::read(&path));
+                let text = String::from_utf8(text?.ok()?).ok()?;
+                let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
+                Some((text, modified(&path)))
+            });
+        let file = open.file.clone();
+        cx.spawn(async move |v, cx| {
+            let read = read.await;
+            let _ = v.update(cx, |v, cx| {
+                let path = v.sources.root.join(&file.url);
+                let Some(open) = v.sources.open.as_mut().filter(|o| o.file == file) else {
+                    return;
+                };
+                match read {
+                    Some((text, modified)) => {
+                        open.running = false;
+                        open.outdated = false;
+                        open.unmapped = None;
+                        open.path = Some(path.to_string_lossy().into_owned());
+                        open.modified = modified;
+                        v.show_text(&text)
+                    }
+                    // What is on screen stays: the file is gone, not what it said.
+                    None if matches!(open.loaded, Some(Ok(()))) => {}
+                    None => {
+                        open.loaded = Some(Err(
+                            "The app has not loaded this file, and it is not on this disk.".into(),
+                        ))
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+    fn show_text(&mut self, text: &str) {
+        let Some(open) = &mut self.sources.open else {
+            return;
+        };
+        let (text, was_cut) = cut(text);
+        open.cut = was_cut;
+        open.lines = text.split('\n').count() as u32;
+        let fresh = !matches!(open.loaded, Some(Ok(())));
+        open.loaded = Some(Ok(()));
+        let mut core = self.code_text.core.borrow_mut();
+        if fresh || core.doc().text() != text {
+            // The lines a file had say nothing about the next one.
+            core.set_line_decorations("pause", vec![]);
+            core.set_decorations("syntax", vec![]);
+            core.set_value(EditorValue::plain(&text));
+            if fresh {
+                core.set_selection(sk_editor::Selection::caret(0));
+            }
+            if text.len() <= LARGEST_COLOURED {
+                core.set_decorations("syntax", highlight::highlight(&open.file.url, &text));
+            }
+            self.sources.marked = None;
+        }
+        drop(core);
+        self.mark_lines()
+    }
+    fn show_frame(&mut self, cx: &mut Context<Self>) {
+        let paused = self.paused().and_then(|p| p.place.clone());
+        let selected = self.selected_frame().map(|frame| frame.place.clone());
+        if let Some(place) = selected.unwrap_or(paused) {
+            self.open_file(File::of(&place), Some(place.line), cx)
+        }
+        self.mark_lines()
+    }
+    /// The line the app is paused in, or the one a caller waits in.
+    fn mark_lines(&mut self) {
+        let frame = self.selected_frame().cloned();
+        let v = &mut self.sources;
+        let top = v.stack.as_ref().and_then(|s| s.frames.first());
+        let is_top = frame.is_none() || frame.as_ref().map(|f| f.frame) == top.map(|f| f.frame);
+        let place = match (&v.paused, &frame) {
+            (None, _) => None,
+            (_, Some(frame)) => frame.place.as_ref(),
+            (Some(paused), None) => paused.place.as_ref(),
+        };
+        let open = v.open.as_ref();
+        let place = place.filter(|place| open.is_some_and(|open| open.file == File::of(place)));
+        let mark = place.map(|place| (place.line, is_top));
+        if v.marked == mark {
+            return;
+        }
+        v.marked = mark;
+        let line = mark.map(|(line, top)| LineDecoration {
+            line: line.saturating_sub(1) as usize,
+            name: if top { "paused" } else { "waits" }.into(),
+            gutter: None,
+        });
+        let mut core = self.code_text.core.borrow_mut();
+        core.set_line_decorations("pause", line.into_iter().collect())
+    }
+
+    // -- edits while the panel is open -----------------------------------------------------------------------
+
+    /// Looks for a new build and for edits of the open file while the panel is on screen.
+    fn watch_files(&mut self, cx: &mut Context<Self>) {
+        if self.sources.watching {
+            return;
+        }
+        self.sources.watching = true;
+        cx.spawn(async move |v, cx| loop {
+            cx.background_executor().timer(TICK).await;
+            let asked = v.update(cx, |v, _| {
+                v.sources.watching = v.panel == SOURCES && v.offline.is_none();
+                let open = v.sources.open.as_ref().and_then(|open| open.path.clone());
+                let manifest = v.client.slot().join("manifest.json");
+                v.sources.watching.then_some((manifest, open))
+            });
+            let Ok(Some((manifest, open))) = asked else {
+                break;
+            };
+            let looks = cx.background_executor().spawn(async move {
+                (
+                    modified(&manifest),
+                    open.and_then(|path| modified(Path::new(&path))),
+                )
+            });
+            let (manifest, open) = looks.await;
+            if v.update(cx, |v, cx| v.files_seen(manifest, open, cx))
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
+    }
+    fn files_seen(
+        &mut self,
+        manifest: Option<SystemTime>,
+        file: Option<SystemTime>,
+        cx: &mut Context<Self>,
+    ) {
+        let built = self.sources.manifest != manifest;
+        if built {
+            self.sources.manifest = manifest;
+            (_, self.sources.root, self.sources.modules) = app_of(self.client.slot());
+            if self.sources.on && self.debugs() {
+                self.debug("scripts", json!({}))
+            }
+            cx.notify()
+        }
+        let paused = self.sources.paused.is_some();
+        let Some(open) = &mut self.sources.open else {
+            return;
+        };
+        let edited = open.modified != file;
+        open.modified = file;
+        // The app takes a build a moment after it was written, and a paused one after the pause.
+        if built || edited || (open.running && open.outdated && !paused) {
+            self.load_open(cx)
+        }
+    }
+
+    // -- for tests and agents ---------------------------------------------------------------------------------
+
+    pub fn source_action(&self, req: &Value) -> Result<SourceOp, String> {
+        let line = || req["line"].as_u64().map(|n| n as u32);
+        let at_line = || line().ok_or("Pass a line");
+        let named = |key: &str| req[key].as_str().ok_or(format!("Pass a {key}"));
+        Ok(match req["op"].as_str().unwrap_or_default() {
+            "open" => SourceOp::Open(File::module(named("file")?), line()),
+            "toggle" => SourceOp::Toggle(at_line()?),
+            "menu" => SourceOp::LineMenu(at_line()?),
+            "edit" => SourceOp::Edit(at_line()?, req["log"] == true),
+            "turn" => {
+                let i = self
+                    .breakpoint_at(at_line()?)
+                    .ok_or("No breakpoint there")?;
+                let b = &self.sources.breakpoints[i];
+                SourceOp::Turn(b.id, !b.on)
+            }
+            "frame" => SourceOp::Frame(req["frame"].as_u64().ok_or("Pass a frame")? as u32),
+            "flip" => {
+                let path = named("path")?;
+                let row = self.values().into_iter().find(|row| row.path == path);
+                SourceOp::Flip(path.into(), row.and_then(|row| row.object))
+            }
+            "exceptions" => {
+                let mode = named("mode")?;
+                let mut all = Exceptions::ALL.into_iter();
+                let found = all.find(|(_, name, _)| *name == mode);
+                SourceOp::Exceptions(found.ok_or("Unknown mode")?.0)
+            }
+            "debugger" => SourceOp::Debugger(req["on"] == true),
+            op => return Err(format!("Unknown sources op {op}")),
+        })
+    }
+    pub fn sources_state(&self) -> Value {
+        let v = &self.sources;
+        let at = |place: &Option<proto::Place>| {
+            let place = place.as_ref()?;
+            Some(json!({"file": File::of(place).url, "line": place.line}))
+        };
+        json!({
+            "available": self.debugs(), "on": v.on, "exceptions": v.exceptions.names().0,
+            "files": self.files().into_iter().map(|f| f.url).collect::<Vec<_>>(),
+            "open": v.open.as_ref().map(|o| json!({
+                "file": o.file.url, "path": o.path, "lines": o.lines, "running": o.running,
+                "outdated": o.outdated, "shown": matches!(o.loaded, Some(Ok(()))),
+            })),
+            "marked": v.marked.map(|(line, _)| line),
+            "breakpoints": v.breakpoints.iter().map(|b| {
+                let mut one = to_json(std::slice::from_ref(b))[0].take();
+                one["shown"] = b.shown().into();
+                one["set"] = b.set.as_ref().is_some_and(|s| !s.places.is_empty()).into();
+                one["problem"] = b.problem().into();
+                one
+            }).collect::<Vec<_>>(),
+            "paused": v.paused.as_ref().map(|p| json!({
+                "pause": p.pause, "reason": p.reason, "function": p.function, "at": at(&p.place),
+            })),
+            "frames": v.stack.iter().flat_map(|s| &s.frames).map(|f| json!({
+                "frame": f.frame, "function": f.function, "at": at(&f.place), "internal": f.internal,
+            })).collect::<Vec<_>>(),
+            "selected": v.stack.as_ref().map(|s| s.selected),
+            "awaiting": v.stack.iter().flat_map(|s| &s.awaiting).map(|f| json!({
+                "function": f.function, "at": at(&f.place),
+            })).collect::<Vec<_>>(),
+            "values": self.values().into_iter().map(|row| json!({
+                "path": row.path, "name": row.name, "text": row.text, "object": row.object,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+fn named(function: &str) -> String {
+    if function.is_empty() {
+        "(anonymous)".into()
+    } else {
+        function.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breakpoints_come_back_as_they_were_saved() {
+        let saved = json!([
+            {"url": "src/a.ts", "line": 3, "on": true},
+            {"url": "src/a.ts", "line": 9, "on": false, "condition": "n > 3"},
+            {"url": "src/b.vue", "line": 1, "on": true, "log": "'n', n"},
+        ]);
+        let read = from_json(&saved);
+        assert_eq!(read[1].kind, Kind::When("n > 3".into()));
+        assert_eq!(to_json(&read), saved);
+        assert!(from_json(&json!([{"line": 3}, {"url": "a", "line": 0}, 7])).is_empty());
+    }
+
+    #[test]
+    fn files_share_the_folder_they_are_all_in() {
+        let of = |paths: &[&'static str]| common_folder(paths.iter().copied());
+        assert_eq!(of(&["app/src/a.ts", "app/src/lib/b.ts"]), "app/src/");
+        assert_eq!(of(&["app/src/a.ts", "app/srcs/b.ts"]), "app/");
+        assert_eq!(of(&["a.ts", "src/b.ts"]), "");
+        assert_eq!(of(&["src/a.ts"]), "src/");
+        assert_eq!(of(&[]), "");
+    }
+
+    #[test]
+    fn a_line_too_long_to_draw_is_cut_between_characters() {
+        let long = "é".repeat(LONGEST_LINE);
+        let (text, was_cut) = cut(&format!("a\r\n{long}\nb"));
+        let lines: Vec<_> = text.split('\n').collect();
+        assert!(was_cut && lines[1].len() <= LONGEST_LINE);
+        assert_eq!((lines[0], lines[2]), ("a", "b"));
+    }
+}

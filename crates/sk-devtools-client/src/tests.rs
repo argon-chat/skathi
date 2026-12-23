@@ -93,7 +93,7 @@ fn interleaved_events_and_replies() {
             .unwrap()
         }
     });
-    client.subscribe(4, 0);
+    client.subscribe(4, 0, false);
     client.request(json!({"cmd":"styles"}));
     assert!(matches!(events.recv_blocking(), Ok(Event::Push(_))));
     assert!(

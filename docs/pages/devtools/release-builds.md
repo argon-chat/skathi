@@ -3,7 +3,7 @@ title: Turning devtools off and release builds
 label: Release builds
 description: Turn the devtools listener off in a build that has it, at startup or at runtime, and what a published build without devtools leaves out.
 section: Devtools
-order: 10
+order: 11
 ---
 
 The app’s local listener serves both the native inspector and [scripts](/devtools/scripting/). Opening the inspector starts another process of the app’s executable with `--devtools`. Closing the inspector leaves the app listening for the next connection.

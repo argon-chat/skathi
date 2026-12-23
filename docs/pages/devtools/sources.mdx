@@ -1,0 +1,65 @@
+---
+title: Sources
+description: Read the app's files, stop its JavaScript at a line, step through it and look at the calls and variables, in the inspector.
+section: Devtools
+order: 8
+---
+
+import Shot from "../../src/components/Shot.astro";
+import sourcesShot from "../../src/assets/devtools/sources.png";
+
+The basket shows the wrong total. Open **Sources** (Ctrl+9), click beside the line that adds it up, and press the button in the app: it stops there, and you see every value that went into the sum.
+
+<Shot
+  src={sourcesShot}
+  alt="The app is paused in cart.ts. The call stack shows checkout and the handler that awaits it, and Scopes shows the customer and the total."
+/>
+
+## Find a file
+
+The list has the app's own files. Press **Ctrl+P** in any panel to open one by a part of its name. The pencil above the code opens it in your editor, the one chosen in [Settings](/devtools/overview/#settings).
+
+A packaged app has no source files. Turn on **Debugger** to read the one script it runs.
+
+## Stop at a line
+
+Click beside a line number to set a breakpoint, and again to remove it. Right-click there for more:
+
+- **Add conditional breakpoint** stops only when an expression is true, for example `item.count > 10`. If the expression throws, the app does not stop, and the breakpoint shows the error.
+- **Add logpoint** prints to the console and never stops. Separate several expressions with commas, as in `console.log`.
+
+A breakpoint on a line without code stops at the next line that has some. A line of a template stops in the handler or where the component renders it; see [Which place a line is](/devtools/debugger/#which-place-a-line-is).
+
+**Exceptions** stops where an error is thrown: every one, or only those nothing catches. **Pause** (F8) stops at the next script that runs.
+
+Breakpoints are saved for each app and return with the next inspector. They follow their lines when a hot update changes the file. The checkbox in the list turns one off and keeps it.
+
+## Look around and go on
+
+While the app is paused, a bar in every panel says where. What the panels show is from before the pause; most of them cannot ask the app anything until it resumes, and say so.
+
+- **Call stack** lists the calls, and below them the functions that wait for this one at an `await`. Select a call to see its line and variables. Calls in packages and the runtime are folded into one row.
+- **Scopes** has the variables. Expand an object to see its properties. What you opened stays open at the next stop.
+- The **Console** runs what you enter in the selected call, with its variables. Press Ctrl+&#96; to have it below the code.
+
+| Key       | Action                                                  |
+| --------- | ------------------------------------------------------- |
+| F8        | Resume, or pause at the next statement                  |
+| F10       | Step over a call                                        |
+| F11       | Step into a call                                        |
+| Shift+F11 | Step out of the function                                |
+| F9        | Set or remove a breakpoint in the line you last clicked |
+
+## What it costs
+
+Reading files costs the app nothing. The first breakpoint turns **Debugger** on, and removing the last one turns it off. In between, `await` takes about five times as long and a tight loop far longer, so do not measure performance meanwhile. Turn **Debugger** on yourself to stop at `debugger` statements only.
+
+An app with saved breakpoints has the debugger on as soon as the inspector connects. Turn **Debugger** off to keep the breakpoints without it.
+
+## Where it does not work
+
+Debugging works on Windows and macOS. On Linux, and in an app [embedded in your own executable](/embedding/dev-loop/), Sources shows the files and nothing stops. Workers and isolates cannot be stopped yet.
+
+## See also
+
+- [Debugging JavaScript](/devtools/debugger/): the same debugger from a terminal, a script or a coding agent.

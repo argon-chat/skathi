@@ -139,8 +139,21 @@ impl Client {
     pub fn reconnect(&self) {
         let _ = self.tx.try_send(None);
     }
-    pub fn subscribe(&self, depth: usize, since: u64) {
-        self.request(json!({"sub":["tree","logs","net","perf","pick","windows","status","issues","components"],"depth":depth,"since":since}));
+    /// `debug`: also what the debugger does, which an app without that feature refuses.
+    pub fn subscribe(&self, depth: usize, since: u64, debug: bool) {
+        let mut streams = vec![
+            "tree",
+            "logs",
+            "net",
+            "perf",
+            "pick",
+            "windows",
+            "status",
+            "issues",
+            "components",
+        ];
+        streams.extend(debug.then_some("debug"));
+        self.request(json!({"sub":streams,"depth":depth,"since":since}));
     }
     pub fn snapshot(&self, depth: usize, window: Option<u64>) {
         for cmd in ["windows", "logs", "tree", "net", "perf"] {
@@ -228,10 +241,14 @@ async fn session(
 }
 
 /// A reply with `ok: false`. `unavailable` marks a state the app or build cannot serve, not a fault.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Failure {
     pub message: String,
     pub unavailable: bool,
+    /// The app is paused in the debugger.
+    pub paused: bool,
+    /// With `paused`: the request led to that pause, and its result comes after it.
+    pub pending: bool,
 }
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -243,12 +260,13 @@ impl From<&str> for Failure {
     fn from(message: &str) -> Self {
         Self {
             message: message.into(),
-            unavailable: false,
+            ..Self::default()
         }
     }
 }
 
-fn reply(mut value: Value) -> Result<Value, Failure> {
+/// What a reply of the app says.
+pub fn reply(mut value: Value) -> Result<Value, Failure> {
     if value["ok"] == true {
         Ok(value["data"].take())
     } else {
@@ -258,6 +276,8 @@ fn reply(mut value: Value) -> Result<Value, Failure> {
                 .unwrap_or("The target request failed")
                 .into(),
             unavailable: value["unavailable"] == true,
+            paused: value["paused"].is_number(),
+            pending: value["pending"] == true,
         })
     }
 }

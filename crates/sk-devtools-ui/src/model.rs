@@ -40,6 +40,7 @@ fn stream_panel(cmd: &str) -> usize {
         "eval" | "complete" | "logs" => 1,
         "net" => 2,
         "perf" => 3,
+        "debug" => sources::SOURCES,
         _ => 0,
     }
 }
@@ -133,6 +134,7 @@ impl Inspector {
         state["selection"] = self.selected_text().into();
         state["console"] = self.logs_state();
         state["traffic"] = self.traffic_state();
+        state["sources"] = self.sources_state();
         state
     }
     pub fn switch(&mut self, id: u64) {
@@ -188,7 +190,8 @@ impl Inspector {
     }
     pub fn refresh(&mut self) {
         if self.version >= 2 {
-            self.client.subscribe(self.depth, self.model.next_log);
+            self.client
+                .subscribe(self.depth, self.model.next_log, self.debugs());
         } else if self.version == 1 {
             self.model.requests.clear();
             self.client.snapshot(self.depth, self.window)
@@ -291,6 +294,20 @@ impl Inspector {
         }
     }
     pub fn event(&mut self, event: Event, cx: &mut Context<Self>) {
+        let (event, blameless) = match event {
+            Event::Reply { request, result } => match self.withheld(&request, result) {
+                Some((result, blameless)) => (Event::Reply { request, result }, blameless),
+                None => return cx.notify(),
+            },
+            event => (event, false),
+        };
+        let errors = blameless.then(|| self.errors.clone());
+        self.handle(event, cx);
+        if let Some(errors) = errors {
+            self.errors = errors
+        }
+    }
+    fn handle(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Connected(target) => {
                 let version = target.version;
@@ -316,6 +333,7 @@ impl Inspector {
                 self.styles = None;
                 (self.hooks.mark)("connected");
                 self.refresh();
+                self.sources_connected(cx);
                 if version >= 2 {
                     self.client.request(json!({"cmd":"net","since":0}));
                     if self.settings.awake {
@@ -337,6 +355,7 @@ impl Inspector {
                 self.picking = false;
                 self.menu = None;
                 self.save_interrupted();
+                self.sources_offline();
                 self.heap_reset()
             }
             Event::Push(data) => {
@@ -345,6 +364,11 @@ impl Inspector {
                     if self.panel == crate::components::COMPONENTS {
                         self.components_refresh();
                     }
+                    return;
+                }
+                if stream == "debug" {
+                    self.debug_event(data, cx);
+                    cx.notify();
                     return;
                 }
                 if stream == "issues" {
@@ -390,6 +414,11 @@ impl Inspector {
             }
             Event::Reply { request, result } => {
                 let cmd = request["cmd"].as_str().unwrap_or_default();
+                if cmd == "debug" {
+                    self.debug_reply(&request, result, cx);
+                    cx.notify();
+                    return;
+                }
                 if cmd == "stack" {
                     if let Ok(data) = result {
                         self.stack_reply(&request, data);

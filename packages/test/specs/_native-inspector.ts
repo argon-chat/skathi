@@ -165,6 +165,45 @@ export interface InspectorState {
   confirm: { title: string; request: Record<string, unknown>; may: boolean } | null;
   rendering:
     (Record<"paint" | "shifts" | "layers" | "hits" | "meter", boolean> & { fps?: number; frameMs?: number }) | null;
+  sources: {
+    /** The app can be debugged. */
+    available: boolean;
+    on: boolean;
+    exceptions: string;
+    files: string[];
+    open: {
+      file: string;
+      path: string | null;
+      lines: number;
+      running: boolean;
+      outdated: boolean;
+      shown: boolean;
+    } | null;
+    /** The highlighted line. */
+    marked: number | null;
+    breakpoints: {
+      url: string;
+      line: number;
+      on: boolean;
+      condition?: string;
+      log?: string;
+      /** The line it stops in. */
+      shown: number;
+      set: boolean;
+      problem: string | null;
+    }[];
+    paused: { pause: number; reason: string; function: string; at: SourceLine | null } | null;
+    frames: { frame: number; function: string; at: SourceLine | null; internal: boolean }[];
+    selected: number | null;
+    awaiting: { function: string; at: SourceLine | null }[];
+    /** The scopes as they are drawn: scopes, variables and the properties of open objects. */
+    values: { path: string; name: string; text: string; object: string | null }[];
+  };
+}
+
+interface SourceLine {
+  file: string;
+  line: number;
 }
 
 export function controls(app: SkApp) {

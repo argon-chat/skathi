@@ -14,6 +14,7 @@ mod panels;
 mod performance;
 mod recording;
 mod settings;
+mod sources;
 #[cfg(all(test, windows))]
 mod tests;
 mod theme;
@@ -61,6 +62,7 @@ const PANELS: &[&str] = &[
     "Application",
     "Components",
     "Issues",
+    "Sources",
 ];
 const SIDES: &[&str] = &["Styles", "Computed", "Box model", "Listeners"];
 const COMMANDS: &[(&str, Action)] = &[
@@ -78,6 +80,7 @@ const COMMANDS: &[(&str, Action)] = &[
     ),
     ("Import HAR", Action::Net(NetOp::Import)),
     ("Search", Action::Search),
+    ("Open file", Action::Menu(Menu::Files)),
     ("Refresh", Action::Refresh),
     ("Add declaration", Action::Edit(String::new())),
     ("Reconnect", Action::Reconnect),
@@ -277,6 +280,8 @@ enum Menu {
     Context,
     Levels,
     Sources,
+    /// The app's files, by name.
+    Files,
     Completion,
     Actions,
     Declaration,
@@ -299,7 +304,7 @@ struct Inspector {
     standalone: bool,
     offline: Option<String>,
     disabled: bool,
-    errors: [Option<String>; 8],
+    errors: [Option<String>; PANELS.len()],
     tools: Tools,
     panel: usize,
     side: usize,
@@ -333,6 +338,10 @@ struct Inspector {
     writes: u32,
     editor: Entity<EditorState>,
     shared: std::rc::Rc<EditorShared>,
+    sources: sources::SourcesView,
+    /// The code the Sources panel shows.
+    code: Entity<EditorState>,
+    code_text: std::rc::Rc<EditorShared>,
     history: Vec<String>,
     history_at: usize,
     draft: String,
@@ -378,6 +387,7 @@ impl Inspector {
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         let shared = EditorShared::new();
+        let code_text = EditorShared::new();
         // The editor's own keystroke interceptor and key bindings run before any capture
         // listener, so Enter, history and completion keys are claimed here first.
         let weak = cx.weak_entity();
@@ -458,6 +468,9 @@ impl Inspector {
             writes: 0,
             editor: cx.new(|cx| EditorState::new(shared.clone(), w, cx)),
             shared,
+            sources: Default::default(),
+            code: cx.new(|cx| EditorState::new(code_text.clone(), w, cx)),
+            code_text,
             history: vec![],
             history_at: 0,
             draft: String::new(),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::sources::{SourceOp, SOURCES};
 use sk_editor::{EditorValue, Selection as Caret};
 
 #[derive(Clone, Debug)]
@@ -56,6 +57,7 @@ pub enum Action {
     Overlay(&'static str),
     Comp(crate::components::CompOp),
     Issue(crate::issues::IssueOp),
+    Debug(crate::sources::SourceOp),
     Log(LogOp),
     Net(NetOp),
     Editing(crate::editing::EditOp),
@@ -124,6 +126,11 @@ impl Inspector {
                 .map(String::from)
                 .to_vec(),
             Some(Menu::Sources) => self.sources(),
+            Some(Menu::Files) => self
+                .found_files(self.field.read(cx).text())
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect(),
             Some(Menu::Actions) => self.menu_items.iter().map(|(l, _)| l.clone()).collect(),
             Some(Menu::Context) => self.context_items().into_iter().map(|(l, _)| l).collect(),
             Some(Menu::Completion) => self
@@ -135,6 +142,16 @@ impl Inspector {
         }
     }
     fn choose(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.menu == Some(Menu::Files) {
+            let mut found = self.found_files(self.field.read(cx).text());
+            if i < found.len() {
+                let (_, file) = found.swap_remove(i);
+                self.act(Action::Debug(SourceOp::Open(file, None)), w, cx)
+            }
+            self.menu = None;
+            self.focus.focus(w, cx);
+            return;
+        }
         let Some(choice) = self.choices(cx).get(i).cloned() else {
             return;
         };
@@ -337,6 +354,7 @@ impl Inspector {
                                 | "editor"
                                 | "net-custom"
                                 | "net-block"
+                                | "breakpoint"
                         )
                     )
                 {
@@ -434,6 +452,9 @@ impl Inspector {
                 self.needle.clear();
                 self.matches.clear();
                 self.stick_logs();
+                if i == SOURCES {
+                    self.load_sources(cx)
+                }
                 if i == 1 {
                     self.editor.focus_handle(cx).focus(w, cx)
                 } else {
@@ -512,7 +533,8 @@ impl Inspector {
             }
             Action::Refresh => {
                 self.refresh();
-                self.load_panel()
+                self.load_panel();
+                self.load_sources(cx)
             }
             Action::Reconnect => self.client.reconnect(),
             Action::Menu(menu) => {
@@ -524,7 +546,7 @@ impl Inspector {
                 if menu == Menu::Sources {
                     self.client.request(json!({"cmd":"sources"}));
                 }
-                if menu == Menu::Palette {
+                if matches!(menu, Menu::Palette | Menu::Files) {
                     self.field("", w, cx)
                 }
             }
@@ -604,6 +626,7 @@ impl Inspector {
             }
             Action::Comp(op) => self.comp_op(op),
             Action::Issue(op) => self.issue_op(op, cx),
+            Action::Debug(op) => self.source_op(op, w, cx),
             Action::Log(op) => self.log_op(op, cx),
             Action::Net(op) => self.net_op(op, w, cx),
             Action::Editing(op) => self.edit_op(op, w, cx),
@@ -627,6 +650,7 @@ impl Inspector {
         match req["cmd"].as_str() {
             Some(cmd @ ("net-custom" | "net-block")) => self.net_prompt(cmd, text, w, cx),
             Some("editor") => self.log_op(LogOp::Editor(text.trim().to_owned()), cx),
+            Some("breakpoint") => self.edit_breakpoint(&req, &text, cx),
             Some("components") => self.comp_op(crate::components::CompOp::Edit {
                 section: crate::tools::text(&req["section"]),
                 path: serde_json::from_value(req["path"].clone()).unwrap_or_default(),
@@ -676,6 +700,8 @@ impl Inspector {
         let field = [&self.field, &self.style_field, &self.comp_field]
             .iter()
             .any(|f| f.read(cx).is_focused(w));
+        let code = self.code.focus_handle(cx).is_focused(w);
+        let paused = self.paused().is_some();
         let pending = std::mem::take(&mut self.completing);
         let action = match key {
             "escape" | "esc" if pending => return true,
@@ -722,10 +748,16 @@ impl Inspector {
             "ctrl+`" | "ctrl+backtick" => Action::Drawer,
             "ctrl+l" => Action::Clear,
             "ctrl+f" => Action::Search,
-            "ctrl+c" if !editor && !field => Action::Copy,
-            "ctrl+a" if !editor && !field && self.menu.is_none() => Action::SelectAll,
+            "ctrl+p" => Action::Menu(Menu::Files),
+            "f8" if paused || self.panel == SOURCES => Action::Debug(SourceOp::Go),
+            "f9" if self.panel == SOURCES => Action::Debug(SourceOp::ToggleHere),
+            "f10" if paused => Action::Debug(SourceOp::Step("over")),
+            "f11" if paused => Action::Debug(SourceOp::Step("into")),
+            "shift+f11" if paused => Action::Debug(SourceOp::Step("out")),
+            "ctrl+c" if !editor && !field && !code => Action::Copy,
+            "ctrl+a" if !editor && !field && !code && self.menu.is_none() => Action::SelectAll,
             "ctrl+1" | "ctrl+2" | "ctrl+3" | "ctrl+4" | "ctrl+5" | "ctrl+6" | "ctrl+7"
-            | "ctrl+8" => Action::Panel((key.as_bytes()[5] - b'1') as usize),
+            | "ctrl+8" | "ctrl+9" => Action::Panel((key.as_bytes()[5] - b'1') as usize),
             "ctrl+z" if !editor && !field && self.menu.is_none() => {
                 Action::Editing(crate::editing::EditOp::Undo)
             }
@@ -771,6 +803,7 @@ impl Inspector {
             "enter" if editor => Action::Run,
             "tab" | "ctrl+space"
                 if editor
+                    && !paused
                     && (self.source.is_empty() || self.source == "main")
                     && self.version >= 2 =>
             {
