@@ -7,7 +7,7 @@ use gpui::{
     AtlasTextureKind, AtlasTextureList, AtlasTile, Bounds, D3D12TextureHandle, DevicePixels,
     GpuTextureHandle, PlatformAtlas, Point, Size,
 };
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use windows::{
     Win32::Graphics::{
         Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D},
@@ -19,8 +19,8 @@ use windows::{
 };
 
 use super::{
-    atlas_upload::UploadBatch,
-    device::{Device, KeepAlive},
+    atlas_upload::{TextureCopy, UploadBatch},
+    device::{Device, KeepAlive, check_copy},
 };
 
 pub(super) const ATLAS_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
@@ -101,6 +101,7 @@ impl Atlas {
                 entry.insert(page.texture.clone());
             }
         }
+        self.unlock(state);
         Ok(textures)
     }
 
@@ -110,19 +111,24 @@ impl Atlas {
     }
 
     pub(super) fn handle_device_lost(&self, device: Arc<Device>) {
-        self.state
-            .lock()
-            .clear(|textures| *textures = Textures::new(Some(device)));
+        self.reset(Some(device));
     }
 
     /// Drops every page and the device: D3D12 makes no new device while anything holds the
     /// removed one.
     pub(super) fn release_device(&self) {
-        self.state
-            .lock()
-            .clear(|textures| *textures = Textures::new(None));
+        self.reset(None);
     }
 
+    fn reset(&self, device: Option<Arc<Device>>) {
+        let mut old = Textures::new(device);
+        self.state
+            .lock()
+            .clear(|textures| std::mem::swap(textures, &mut old));
+    }
+
+    /// With `batched`, the copy runs with the frame's other uploads in [`Self::snapshot`], which
+    /// every draw takes; otherwise it is submitted here.
     fn upload_d3d12(
         &self,
         key: &AtlasKey,
@@ -131,6 +137,7 @@ impl Atlas {
         source_state: D3D12_RESOURCE_STATES,
         ready: Option<(&ID3D12Fence, u64)>,
         owner: KeepAlive,
+        batched: bool,
     ) -> Result<Option<AtlasTile>> {
         if size.width.0 <= 0
             || size.height.0 <= 0
@@ -165,16 +172,29 @@ impl Atlas {
             .backend
             .texture(tile.texture_id)
             .context("Allocated atlas page disappeared")?;
-        let copy = device.copy_texture(
-            resource,
-            source_state,
-            &page.texture.resource,
-            (tile.bounds.left().0 as u32, tile.bounds.top().0 as u32),
-            (size.width.0 as u32, size.height.0 as u32),
-            ATLAS_STATE,
-            owner,
-            ready,
-        );
+        let destination = page.texture.resource.clone();
+        let origin = (tile.bounds.left().0 as u32, tile.bounds.top().0 as u32);
+        let extent = (size.width.0 as u32, size.height.0 as u32);
+        let copy = if batched {
+            check_copy(resource, &destination, origin, extent).and_then(|()| {
+                if let Some((fence, _)) = ready {
+                    device.validate_resource_device(fence)?;
+                }
+                Ok(())
+            })
+        } else {
+            let copied = device.copy_texture(
+                resource,
+                source_state,
+                &destination,
+                origin,
+                extent,
+                ATLAS_STATE,
+                owner.clone(),
+                ready,
+            );
+            copied.map(drop)
+        };
         if let Err(error) = copy {
             if fresh {
                 state.backend.remove(tile);
@@ -183,18 +203,39 @@ impl Atlas {
         }
         // A successful full-tile write supersedes its pending copy. Other
         // allocations are disjoint, even on the same page.
-        state.backend.uploads.cancel(tile);
+        if batched {
+            state.backend.uploads.queue_texture(TextureCopy {
+                tile,
+                source: resource.clone(),
+                source_state,
+                destination,
+                ready: ready.map(|(fence, value)| (fence.clone(), value)),
+                owner,
+            });
+        } else {
+            state.backend.uploads.cancel(tile);
+        }
         if fresh {
             state.remove(key);
             state.insert_tile(key.clone(), tile);
         }
+        self.unlock(state);
         Ok(Some(tile))
+    }
+
+    /// Unlocks the atlas, then drops what canceled copies held.
+    fn unlock(&self, mut state: MutexGuard<'_, AtlasState<Textures>>) {
+        let superseded = state.backend.uploads.take_superseded();
+        drop(state);
+        drop(superseded);
     }
 }
 
 impl PlatformAtlas for Atlas {
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
-        self.state.lock().remove_where(predicate);
+        let mut state = self.state.lock();
+        state.remove_where(predicate);
+        self.unlock(state);
     }
     fn texture_bytes(&self, id: AtlasTextureId) -> usize {
         self.state.lock().backend.texture_bytes(id)
@@ -241,6 +282,7 @@ impl PlatformAtlas for Atlas {
             D3D12_RESOURCE_STATE_RENDER_TARGET,
             Some((fence, texture.ready_value)),
             owner,
+            true,
         )
     }
 
@@ -299,6 +341,7 @@ impl PlatformAtlas for Atlas {
             D3D12_RESOURCE_STATE_COMMON,
             None,
             owner,
+            false,
         );
         let (fence, value) = native.completion_point();
         let fences = [Some(fence)];
@@ -308,7 +351,9 @@ impl PlatformAtlas for Atlas {
     }
 
     fn remove(&self, key: &AtlasKey) {
-        self.state.lock().remove(key);
+        let mut state = self.state.lock();
+        state.remove(key);
+        self.unlock(state);
     }
 
     fn tile(&self, key: &AtlasKey) -> Option<AtlasTile> {
@@ -389,6 +434,7 @@ impl Atlas {
             state.remove(key);
             state.insert_tile(key.clone(), tile);
         }
+        self.unlock(state);
         Ok(Some(tile))
     }
 }

@@ -1,0 +1,13 @@
+{
+  "$comment": "A grid of <sk-surface>s with live D3D12 frames, for scripts/surface-copies.ts.",
+
+  "name": "sk-test-surfaces",
+
+  "window": {
+    "title": "Skathi — surfaces (bench)",
+    "width": 960,
+    "height": 480,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

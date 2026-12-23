@@ -37,6 +37,9 @@
 //!   `"shared"` is a player with a device of its own: a shared texture and fence, as libmpv's.
 //! - `removeDevice(name)` removes the renderer's D3D12 device, as a driver reset does, and answers
 //!   when (`monotonic_ns`).
+//! - `many(count, fps)` (Windows) gives surfaces `many-0`, `many-1`… a new 256×256 D3D12 frame each,
+//!   `fps` times a second, until the next call; `uiCost()` answers the CPU time the UI thread has
+//!   used, the renderer's submits and `many-0`'s frames shown so far (scripts/surface-copies.ts).
 //! - `phaseStart(name)` and `phaseStop(name)`: where in the refresh the window's tick writes the
 //!   surface's frames, from a thread that watches `stats().shown` against the display clock; the
 //!   stop answers `{ count, p05, p50, p95 }` in refreshes.
@@ -504,6 +507,22 @@ fn main() {
                 })
                 .to_string(),
             );
+        });
+    #[cfg(windows)]
+    let builder = builder
+        .function("many", |call| {
+            let args = args_of(&call);
+            let count = args.first().and_then(Value::as_u64).unwrap_or(1) as usize;
+            let fps = args.get(1).and_then(Value::as_f64).unwrap_or(60.0);
+            let reply = call.into_reply();
+            std::thread::spawn(move || match gpu::d3d12::many(count, fps) {
+                Ok(()) => reply.resolve("true"),
+                Err(e) => reply.reject(e),
+            });
+        })
+        .function("uiCost", |call| match gpu::d3d12::ui_cost() {
+            Ok(cost) => call.resolve(cost.to_string()),
+            Err(e) => call.reject(e),
         });
     #[cfg(target_os = "macos")]
     if let Err(e) = builder.run_on_main_thread(|exit| i32::from(!exit.clean)) {
@@ -1986,6 +2005,81 @@ mod gpu {
             } else {
                 Err("the release fence did not reach the returned value".into())
             }
+        }
+
+        /// Presents textures written once, so a frame costs its producer one copy and nothing else.
+        pub fn many(count: usize, fps: f64) -> Result<()> {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            use std::time::{Duration, Instant};
+            static RUN: AtomicU64 = AtomicU64::new(0);
+            let run = RUN.fetch_add(1, Ordering::Relaxed) + 1;
+            let mut surfaces = Vec::new();
+            for i in 0..count {
+                let surface = sk_app::embed::surface(&format!("many-{i}"));
+                let renderer = surface.d3d12_device().map_err(err)?;
+                let raw = renderer.as_raw();
+                let device = unsafe { ID3D12Device::from_raw_borrowed(&raw) }
+                    .ok_or("null device")?
+                    .clone();
+                let producer = Producer::new(device, false)?;
+                let mut textures = Vec::new();
+                for n in 0..3u64 {
+                    let color = Fill::Bgra([(n * 90) as u8, (i * 8) as u8, 120, 255]);
+                    let texture = producer.texture(256, 256, D3D12_HEAP_FLAG_NONE, color)?;
+                    producer.clear(&texture, color, D3D12_RESOURCE_STATE_RENDER_TARGET, n + 1)?;
+                    textures.push(texture);
+                }
+                surfaces.push((surface, textures));
+            }
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                for n in 0u32.. {
+                    if RUN.load(Ordering::Relaxed) != run {
+                        break;
+                    }
+                    for (surface, textures) in &surfaces {
+                        let texture = &textures[n as usize % textures.len()];
+                        let state = D3D12_RESOURCE_STATE_RENDER_TARGET.0;
+                        // SAFETY: written above, only read since, and alive until the loop ends.
+                        let _ = unsafe { surface.present_d3d12(texture.as_raw(), state, None) };
+                    }
+                    let next = started + Duration::from_secs_f64(f64::from(n + 1) / fps);
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+            });
+            Ok(())
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn QueryThreadCycleTime(thread: isize, cycles: *mut u64) -> i32;
+        }
+
+        fn thread_cycles() -> u64 {
+            let mut cycles = 0;
+            // SAFETY: the pseudo handle of this thread and a live out-pointer.
+            unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+            cycles
+        }
+
+        /// Called on the UI thread, whose cycles it reads.
+        pub fn ui_cost() -> Result<serde_json::Value> {
+            static HZ: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+            let hz = *HZ.get_or_init(|| {
+                let (at, from) = (std::time::Instant::now(), thread_cycles());
+                while at.elapsed().as_millis() < 50 {
+                    std::hint::spin_loop();
+                }
+                (thread_cycles() - from) as f64 / at.elapsed().as_secs_f64()
+            });
+            let submits =
+                gpui_platform_windows::renderer_submissions().ok_or("no D3D12 renderer")?;
+            Ok(serde_json::json!({
+                "cpuMs": thread_cycles() as f64 / hz * 1000.0,
+                "submits": submits,
+                "shown": sk_app::embed::surface("many-0").stats().shown,
+            }))
         }
 
         struct RingTexture {

@@ -59,6 +59,14 @@ pub fn renderer_d3d12_device() -> Option<RendererD3D12Handle> {
     })
 }
 
+/// How many command lists the renderer has submitted, for benches.
+#[doc(hidden)]
+pub fn renderer_submissions() -> Option<u64> {
+    let current = CURRENT.lock().unwrap_or_else(|error| error.into_inner());
+    let stats = current.device.upgrade()?.command_stats();
+    Some(stats.created + stats.reused)
+}
+
 /// Waits for queued presents before a compositor readback.
 pub fn wait_for_renderer() -> Result<()> {
     let device = CURRENT

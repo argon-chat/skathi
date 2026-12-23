@@ -267,12 +267,12 @@ impl Device {
         self.submit_after(owners, None, record)
     }
 
-    /// Orders a producer queue's fence before this queue's commands without
-    /// blocking the CPU. The producer must signal that fence independently.
-    pub(super) fn submit_after(
+    /// Orders producer queues' fences before this queue's commands without
+    /// blocking the CPU. The producers must signal them independently.
+    pub(super) fn submit_after<'a>(
         &self,
         mut owners: Vec<KeepAlive>,
-        ready: Option<(&ID3D12Fence, u64)>,
+        ready: impl IntoIterator<Item = (&'a ID3D12Fence, u64)>,
         record: impl FnOnce(&ID3D12GraphicsCommandList) -> Result<()>,
     ) -> Result<u64> {
         unsafe { self.device.GetDeviceRemovedReason()? };
@@ -336,9 +336,11 @@ impl Device {
                 .filter(|value| *value != u64::MAX)
                 .context("D3D12 fence value exhausted")?;
             let executable: ID3D12CommandList = pair.commands.cast()?;
-            if let Some((fence, ready_value)) = ready {
-                unsafe { self.queue.Wait(fence, ready_value)? };
-                owners.push(Arc::new(fence.clone()));
+            for (fence, ready_value) in ready {
+                if unsafe { fence.GetCompletedValue() } < ready_value {
+                    unsafe { self.queue.Wait(fence, ready_value)? };
+                    owners.push(Arc::new(fence.clone()));
+                }
             }
             submissions.next_value = value;
             // Publication precedes Execute: a failed Signal must retain every
@@ -370,6 +372,11 @@ impl Device {
     /// have no fence to wait on then, and every later submission is refused.
     pub(super) fn submission_failed(&self) -> bool {
         self.retirement.submissions.lock().failure.is_some()
+    }
+
+    /// Whether a submission can still succeed: the device is there and none failed on the queue.
+    pub(super) fn usable(&self) -> bool {
+        !self.submission_failed() && unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
     }
 
     pub(super) fn command_stats(&self) -> CommandStats {
@@ -670,39 +677,9 @@ impl Device {
         owner: KeepAlive,
         ready: Option<(&ID3D12Fence, u64)>,
     ) -> Result<u64> {
-        let source_descriptor = unsafe { source.GetDesc() };
-        let destination_descriptor = unsafe { destination.GetDesc() };
-        ensure!(
-            source_descriptor.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
-                && destination_descriptor.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-            "D3D12 atlas copy requires 2D resources"
-        );
-        ensure!(
-            source_descriptor.Format == destination_descriptor.Format
-                && source_descriptor.SampleDesc.Count == 1
-                && destination_descriptor.SampleDesc.Count == 1,
-            "D3D12 atlas copy format/sample mismatch"
-        );
-        ensure!(
-            source_descriptor.Width >= u64::from(size.0) && source_descriptor.Height >= size.1,
-            "D3D12 atlas source is too small"
-        );
-        ensure!(
-            u64::from(origin.0) + u64::from(size.0) <= destination_descriptor.Width
-                && u64::from(origin.1) + u64::from(size.1)
-                    <= u64::from(destination_descriptor.Height),
-            "D3D12 atlas copy exceeds destination bounds"
-        );
-        ensure!(
-            size.0 != 0 && size.1 != 0,
-            "D3D12 atlas copy must not be empty"
-        );
+        check_copy(source, destination, origin, size)?;
         self.validate_resource_device(source)?;
         self.validate_resource_device(destination)?;
-        ensure!(
-            source.as_raw() != destination.as_raw(),
-            "D3D12 atlas copy cannot alias its source"
-        );
         self.submit_after(
             vec![
                 owner,
@@ -760,7 +737,7 @@ impl Device {
         )
     }
 
-    pub(super) fn validate_resource_device(&self, resource: &ID3D12Resource) -> Result<()> {
+    pub(super) fn validate_resource_device(&self, resource: &ID3D12DeviceChild) -> Result<()> {
         let mut owner: Option<ID3D12Device> = None;
         unsafe { resource.GetDevice(&mut owner)? };
         let owner = owner.context("Resource has no D3D12 device")?;
@@ -911,6 +888,46 @@ impl Retirement {
     }
 }
 
+/// What a list would only refuse when it closes, along with every other copy in it.
+pub(super) fn check_copy(
+    source: &ID3D12Resource,
+    destination: &ID3D12Resource,
+    origin: (u32, u32),
+    size: (u32, u32),
+) -> Result<()> {
+    let source_descriptor = unsafe { source.GetDesc() };
+    let destination_descriptor = unsafe { destination.GetDesc() };
+    ensure!(
+        source_descriptor.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            && destination_descriptor.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        "D3D12 atlas copy requires 2D resources"
+    );
+    ensure!(
+        source_descriptor.Format == destination_descriptor.Format
+            && source_descriptor.SampleDesc.Count == 1
+            && destination_descriptor.SampleDesc.Count == 1,
+        "D3D12 atlas copy format/sample mismatch"
+    );
+    ensure!(
+        source_descriptor.Width >= u64::from(size.0) && source_descriptor.Height >= size.1,
+        "D3D12 atlas source is too small"
+    );
+    ensure!(
+        u64::from(origin.0) + u64::from(size.0) <= destination_descriptor.Width
+            && u64::from(origin.1) + u64::from(size.1) <= u64::from(destination_descriptor.Height),
+        "D3D12 atlas copy exceeds destination bounds"
+    );
+    ensure!(
+        size.0 != 0 && size.1 != 0,
+        "D3D12 atlas copy must not be empty"
+    );
+    ensure!(
+        source.as_raw() != destination.as_raw(),
+        "D3D12 atlas copy cannot alias its source"
+    );
+    Ok(())
+}
+
 pub(super) fn transition(
     commands: &ID3D12GraphicsCommandList,
     resource: &ID3D12Resource,
@@ -938,25 +955,26 @@ pub(super) fn transition(
     }
 }
 
-/// Moves every resource between the same two states in one `ResourceBarrier`
-/// call, so the GPU drains once rather than once per resource.
-pub(super) fn transitions(
+/// Moves every resource from its first state to its second in one
+/// `ResourceBarrier` call, so the GPU drains once rather than once per resource.
+pub(super) fn transitions<'a>(
     commands: &ID3D12GraphicsCommandList,
-    resources: &[&ID3D12Resource],
-    before: D3D12_RESOURCE_STATES,
-    after: D3D12_RESOURCE_STATES,
+    resources: impl Iterator<
+        Item = (
+            &'a ID3D12Resource,
+            D3D12_RESOURCE_STATES,
+            D3D12_RESOURCE_STATES,
+        ),
+    >,
 ) {
-    if before == after || resources.is_empty() {
-        return;
-    }
     let mut barriers: Vec<_> = resources
-        .iter()
-        .map(|resource| D3D12_RESOURCE_BARRIER {
+        .filter(|(_, before, after)| before != after)
+        .map(|(resource, before, after)| D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
             Anonymous: D3D12_RESOURCE_BARRIER_0 {
                 Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
-                    pResource: ManuallyDrop::new(Some((*resource).clone())),
+                    pResource: ManuallyDrop::new(Some(resource.clone())),
                     Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                     StateBefore: before,
                     StateAfter: after,
@@ -964,6 +982,9 @@ pub(super) fn transitions(
             },
         })
         .collect();
+    if barriers.is_empty() {
+        return;
+    }
     unsafe {
         commands.ResourceBarrier(&barriers);
         for barrier in &mut barriers {
