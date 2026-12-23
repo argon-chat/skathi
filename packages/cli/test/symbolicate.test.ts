@@ -55,6 +55,9 @@ describe("symbol files", () => {
     expect(places.get(0x3fff)).toEqual([{ name: "rjs_call", near: true }]);
     expect(places.get(0x4000)).toEqual([{ name: "rjs_next", near: true }]);
     expect(places.has(0x500)).toBe(false);
+    // Past the end of a function that comes after the export.
+    const later = encode("PUBLIC 1000 0 exported\nFUNC 2000 10 0 between\n");
+    expect([...lookup(later, [0x1fff, 0x2010]).keys()]).toEqual([0x1fff]);
   });
 
   test("what is kept names no folder of the build machine and no unwind record", () => {

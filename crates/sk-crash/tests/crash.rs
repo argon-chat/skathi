@@ -151,6 +151,7 @@ unsafe extern "system" {
     fn IsBadReadPtr(at: *const std::ffi::c_void, size: usize) -> i32;
 }
 
+#[cfg(all(target_arch = "x86_64", not(target_os = "macos")))]
 extern "C" fn write_to_nowhere() {
     black_box(inner(black_box("null")));
 }

@@ -54,6 +54,8 @@ export function lookup(file: Uint8Array, offsets: readonly number[]): Map<number
   const wanted = [...new Set(offsets)].sort((a, b) => a - b);
   const functions = new Map<number, Function>();
   const publics = new Map<number, { address: number; line: number }>();
+  /** The last function that starts before the address, whether it reaches it or not. */
+  const before = new Map<number, number>();
   const files = new Map<string, number>();
   const origins = new Map<string, number>();
   const atOrAfter = (address: number) => {
@@ -83,7 +85,9 @@ export function lookup(file: Uint8Array, offsets: readonly number[]): Map<number
       open = null;
       const start = address(at + 5);
       const size = hex(file, start.next + 1).value;
-      for (let i = atOrAfter(start.value); i < wanted.length && wanted[i]! < start.value + size; i++) {
+      for (let i = atOrAfter(start.value); i < wanted.length; i++) {
+        before.set(wanted[i]!, Math.max(before.get(wanted[i]!) ?? 0, start.value));
+        if (wanted[i]! >= start.value + size) continue;
         open ??= { start: at, end: file.length, address: start.value };
         const known = functions.get(wanted[i]!);
         if (!known || known.address < start.value) functions.set(wanted[i]!, open);
@@ -133,7 +137,7 @@ export function lookup(file: Uint8Array, offsets: readonly number[]): Map<number
       continue;
     }
     const near = publics.get(offset);
-    if (near) {
+    if (near && near.address >= (before.get(offset) ?? 0)) {
       const name = /^PUBLIC (?:m )?\S+ \S+ (.*)$/.exec(text(near.line))?.[1] ?? "?";
       places.set(offset, [{ name, near: true }]);
     }
