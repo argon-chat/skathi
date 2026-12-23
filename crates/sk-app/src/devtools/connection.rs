@@ -540,8 +540,9 @@ fn broadcast_records(subs: &mut [Sub]) {
         }
     }
 
+    // A push without rows says that a socket has new messages.
     let net = super::net::drain();
-    if !net.is_empty() {
+    if super::net::take_messages() || !net.is_empty() {
         #[derive(serde::Serialize)]
         struct NetPush {
             event: &'static str,

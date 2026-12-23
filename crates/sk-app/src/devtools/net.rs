@@ -13,7 +13,10 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 use sk_runtime::redjs::webapi::{cookies, fetch};
 
@@ -1058,6 +1061,13 @@ fn now_ms() -> f64 {
 }
 
 static RING: Mutex<Option<Ring>> = Mutex::new(None);
+
+/// A socket has messages that no push has told of. They are never rows of their own.
+static MESSAGES: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn take_messages() -> bool {
+    MESSAGES.swap(false, Ordering::Relaxed)
+}
 
 fn with_ring<T>(f: impl FnOnce(&mut Ring) -> T) -> T {
     let mut slot = RING.lock().unwrap();

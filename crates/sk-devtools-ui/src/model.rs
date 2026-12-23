@@ -393,8 +393,11 @@ impl Inspector {
                     }
                     self.ingest(&stream, data)
                 }
+                // An app without the push for messages tells of them only by drawing.
+                if stream == "net" || stream == "perf" {
+                    self.poll_frames()
+                }
                 if stream == "perf" {
-                    self.poll_frames();
                     if let Some(start) = self.tools.lease
                         && start.elapsed().as_secs() >= 4
                     {
