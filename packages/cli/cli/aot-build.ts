@@ -175,6 +175,8 @@ export interface NativeBuild {
   manifestPath: string;
   imageBytes: number;
   entry: number;
+  /** Lines of the image's input before app.prod.js. */
+  lineOffset: number;
   compiler: CompilerChoice;
 }
 
@@ -273,6 +275,7 @@ export async function buildNative(options: {
     manifestPath,
     imageBytes: native.image.length,
     entry: native.entry,
+    lineOffset: native.sourceLineOffset ?? 0,
     compiler,
   };
 }

@@ -189,11 +189,13 @@ pub fn install_panic_hook() {
     }));
 }
 
-unsafe fn throw_error(g: *mut c_void, kind: u32, msg: &str) -> u64 {
+/// Throws the error of a caught panic, and gives the crash report the JavaScript stack it has.
+unsafe fn throw_panic(g: *mut c_void, msg: &str) -> u64 {
     let utf16: Vec<u16> = msg.encode_utf16().collect();
     let mut err = 0u64;
     unsafe {
-        if redjs::ffi::redjs_error_create(g, kind, utf16.as_ptr(), utf16.len(), &mut err) == 0 {
+        if redjs::ffi::redjs_error_create(g, 0, utf16.as_ptr(), utf16.len(), &mut err) == 0 {
+            sk_crash::javascript(&crate::runtime::describe_raw(g, err).stack);
             redjs::ffi::redjs_throw(g, err);
         }
     }
@@ -210,7 +212,7 @@ pub unsafe fn panic_to_js(g: *mut c_void, payload: Box<dyn Any + Send>) -> u64 {
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .unwrap_or(msg);
     poison_with(describe_panic(&text, &loc));
-    unsafe { throw_error(g, 0, &format!("native panic at {loc}: {text}")) }
+    unsafe { throw_panic(g, &format!("native panic at {loc}: {text}")) }
 }
 
 #[cfg(test)]

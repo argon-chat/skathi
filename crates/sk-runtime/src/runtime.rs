@@ -319,7 +319,7 @@ unsafe extern "C" fn on_uncaught(g: *mut c_void, exc: u64) {
     });
 }
 
-fn describe_raw(g: *mut c_void, exc: u64) -> JsError {
+pub(crate) fn describe_raw(g: *mut c_void, exc: u64) -> JsError {
     unsafe {
         let (mut msg_v, mut stack_v) = (0u64, 0u64);
         ffi::redjs_error_info(g, exc, &mut msg_v, &mut stack_v);
