@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import { appHaptics } from "skathi:app";
+import AnchorCard from "../components/AnchorCard.vue";
 import Card from "../components/Card.vue";
 import Page from "../components/Page.vue";
 
@@ -105,6 +106,8 @@ const ratioLabel = computed(() => ratio.value.replace(" / ", ":"));
         <span class="faint">Drag the handle. The card answers to its own width, not the window's.</span>
       </div>
     </Card>
+
+    <AnchorCard />
 
     <Card title="Sticky headers" api="position: sticky">
       <div class="contacts">

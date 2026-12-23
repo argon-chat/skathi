@@ -40,7 +40,7 @@ export const pages: PageEntry[] = [
     title: "Window",
     icon: "window",
     section: "Desktop",
-    blurb: "Animated resizing and a pop-out with live size limits, proportions and opacity",
+    blurb: "Animated resizing, round corners and a pop-out with live size limits and opacity",
     component: WindowPage,
   },
   {
@@ -112,7 +112,7 @@ export const pages: PageEntry[] = [
     title: "Network",
     icon: "network",
     section: "Data",
-    blurb: "fetch, WebSocket and an embedded web page",
+    blurb: "fetch, streamed downloads, WebSocket and an embedded web page",
     component: NetworkPage,
   },
   {
@@ -160,7 +160,7 @@ export const pages: PageEntry[] = [
     title: "Motion",
     icon: "motion",
     section: "Interface",
-    blurb: "Transitions, keyframes, list moves and the Web Animations API",
+    blurb: "Springs, gliding lists, rolling numbers and scroll-driven animations",
     component: MotionPage,
   },
   {
@@ -168,7 +168,7 @@ export const pages: PageEntry[] = [
     title: "Styles",
     icon: "styles",
     section: "Interface",
-    blurb: "Gradients, CSS-driven inline SVG, shadows and engine shading",
+    blurb: "Mesh gradients, colour filters, inline SVG, shadows and engine shading",
     component: StylesPage,
   },
   {
@@ -176,7 +176,7 @@ export const pages: PageEntry[] = [
     title: "Layout",
     icon: "layout",
     section: "Interface",
-    blurb: "Container queries, sticky headers and tactile scroll snapping",
+    blurb: "Anchored menus, container queries, sticky headers and scroll snapping",
     component: LayoutPage,
   },
   {
