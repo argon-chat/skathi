@@ -1328,7 +1328,7 @@ export function loadAppConfig(
   const both = keep.find((name) => remove.includes(name));
   if (both) throw new ConfigError(`sk.config.json has ${JSON.stringify(both)} in both "keep" and "remove"`);
   if (raw.trim !== true && (keep.length || remove.length))
-    warnings.push('sk.config.json "keep" and "remove" change nothing without "trim": true');
+    warnings.push('sk.config.json "keep" and "remove" change nothing without "trim": true or sk publish --trim');
   if (raw.aot !== undefined && typeof raw.aot !== "boolean") {
     throw new ConfigError('sk.config.json "aot" must be true or false');
   }

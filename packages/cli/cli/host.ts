@@ -511,8 +511,11 @@ export function addHost(exe: string, log: (line: string) => void = () => {}): { 
   if (icu && existsSync(icu)) copyFileSync(icu, icuDataPath({ exe: dest, info })!);
   if (existsSync(imageTemplatePath({ exe: src })))
     copyFileSync(imageTemplatePath({ exe: src }), imageTemplatePath({ exe: dest }));
-  rmSync(trimTablePath({ exe: dest }), { force: true });
-  if (existsSync(trimTablePath({ exe: src }))) copyFileSync(trimTablePath({ exe: src }), trimTablePath({ exe: dest }));
+  const [table, cachedTable] = [trimTablePath({ exe: src }), trimTablePath({ exe: dest })];
+  if (resolve(table) !== resolve(cachedTable)) {
+    rmSync(cachedTable, { force: true });
+    if (existsSync(table)) copyFileSync(table, cachedTable);
+  }
   writeFileSync(join(dirname(dest), "host.json"), JSON.stringify(info, null, 2) + "\n");
   log(`cached ${workloadDir(info.variant, edition)} workload ${info.skathi} (${info.profile}) → ${dest}`);
   return { path: dest, info };
