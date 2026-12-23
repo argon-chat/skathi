@@ -110,7 +110,8 @@ jobs:
           '
           "$exe" run probe.image | tee run.txt
           grep -q 'aot_active=true probe=42' run.txt
-          printf 'function inner(n) { if (n > 1) throw Error("x"); return n; }\nfunction outer(n) { return inner(n + 1) + 1; }\ntry { outer(Date.now()); } catch {}\n' > named.js
+          # On globalThis, or the compiler drops both: nothing would see what they do.
+          printf 'function inner(n) { if (n > 1) throw Error("x"); return n; }\nfunction outer(n) { return inner(n + 1) + 1; }\nObject.assign(globalThis, { inner, outer });\n' > named.js
           "$exe" compile named.js named.ir named.image
           "$exe" symbols named.image named.symbols
           expect_symbol() {
