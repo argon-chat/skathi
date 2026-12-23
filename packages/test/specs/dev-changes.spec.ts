@@ -43,11 +43,11 @@ test("changes published faster than the host looks for them all apply once", asy
 }, 30_000);
 
 // No frame is due before the change has long been applied: only the published build can wake the app.
-// Elsewhere the frame clock never waits, and a window another one covers may get no frame to report.
+// The garbage collector has a timer of its own, due after seconds or hours.
 const idle = async () => {
-  while (WINDOWS) {
+  for (;;) {
     const state = (await app.send("perf")).idle as { onDemand: boolean; waitMs: number | null } | null;
-    if (state && (state.onDemand || (state.waitMs ?? 0) > 60_000)) return;
+    if (state && (state.onDemand || (state.waitMs ?? 0) > 5_000)) return;
     await Bun.sleep(50);
   }
 };
