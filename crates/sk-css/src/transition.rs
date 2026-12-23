@@ -17,6 +17,8 @@ pub enum TransitionProperty {
     Opacity,
     Color,
     BackgroundColor,
+    BackgroundImage,
+    MaskImage,
     BorderColor,
     OutlineColor,
     OutlineWidth,
@@ -90,7 +92,7 @@ pub enum TransitionProperty {
     Other(Rc<str>),
 }
 
-pub const ANIMATABLE_COUNT: usize = 49;
+pub const ANIMATABLE_COUNT: usize = 51;
 
 impl TransitionProperty {
     /// By value: the enum carries an `Rc`, so it is neither `Sync` nor const-promotable.
@@ -100,6 +102,8 @@ impl TransitionProperty {
             Opacity,
             Color,
             BackgroundColor,
+            BackgroundImage,
+            MaskImage,
             BorderColor,
             OutlineColor,
             OutlineWidth,
@@ -182,6 +186,8 @@ impl TransitionProperty {
             Opacity => "opacity",
             Color => "color",
             BackgroundColor => "background-color",
+            BackgroundImage => "background-image",
+            MaskImage => "mask-image",
             BorderColor => "border-color",
             OutlineColor => "outline-color",
             OutlineWidth => "outline-width",
@@ -963,7 +969,10 @@ fn expand(id: &PropertyId) -> Expansion {
         "all" => one(All),
         "opacity" => one(Opacity),
         "color" => one(Color),
-        "background" | "background-color" => one(BackgroundColor),
+        "background" => Expansion::Props(vec![BackgroundColor, BackgroundImage]),
+        "background-color" => one(BackgroundColor),
+        "background-image" => one(BackgroundImage),
+        "mask" | "mask-image" => one(MaskImage),
         "border" => Expansion::Props(vec![
             BorderColor,
             BorderTopWidth,

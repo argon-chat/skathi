@@ -1040,7 +1040,7 @@ impl Extras {
     }
 
     /// One clip for the color, then one per painted quad or URL, bottom first.
-    pub fn resolve_background_clips(&self) -> Vec<gpui::VnClipBox> {
+    pub fn resolve_background_clips(&self, meshes: &gpui::VnMeshLayers) -> Vec<gpui::VnClipBox> {
         let Some(clips) = self.background_clips.as_deref() else {
             return Vec::new();
         };
@@ -1048,7 +1048,9 @@ impl Extras {
         let images = self
             .background_images
             .iter()
-            .flat_map(|layers| layers.iter().map(|l| l.index));
+            .flat_map(|layers| layers.iter().map(|l| l.index))
+            .filter(|index| !has_mesh(meshes, *index))
+            .chain(meshes.iter().map(|l| l.index));
         let urls = self
             .background_urls
             .iter()
@@ -1060,29 +1062,64 @@ impl Extras {
             .collect()
     }
 
-    pub fn resolve_background_layers(&self) -> Vec<gpui::Background> {
-        let Some(images) = self.background_images.as_ref() else {
-            return Vec::new();
-        };
-        let mut out: Vec<gpui::Background> = images
+    /// The gradients, bottom first. Each of `meshes`, the style's `mesh-gradient()`s, is a
+    /// [`gpui::Background::vn_mesh`] in place of what the list holds at its index.
+    pub fn resolve_background_layers(&self, meshes: &gpui::VnMeshLayers) -> Vec<gpui::Background> {
+        let tiles = self.background_tiles();
+        let mut out: Vec<(u16, gpui::Background)> = self
+            .background_images
             .iter()
-            .map(|layer| self.tiled_gradient(layer))
+            .flat_map(|images| images.iter())
+            .filter(|layer| !has_mesh(meshes, layer.index))
+            .map(|layer| (layer.index, tiles.gradient(layer)))
             .collect();
-        out.reverse();
-        out
+        if !meshes.is_empty() {
+            out.extend(meshes.iter().enumerate().map(|(slot, layer)| {
+                let layer = BackgroundLayer {
+                    index: layer.index,
+                    background: gpui::Background::vn_mesh(slot),
+                };
+                (layer.index, tiles.gradient(&layer))
+            }));
+            out.sort_by_key(|(index, _)| *index);
+        }
+        out.into_iter()
+            .rev()
+            .map(|(_, background)| background)
+            .collect()
     }
 
-    pub fn resolve_background_stack(&self) -> Option<Vec<PaintLayer>> {
+    /// The computed `background-image`, `None` when it holds a gradient of another kind.
+    pub fn background_image_css(&self, meshes: &gpui::VnMeshLayers) -> Option<String> {
+        image_list_css(
+            self.background_images.as_deref(),
+            self.background_urls.as_deref(),
+            meshes,
+        )
+    }
+
+    /// The computed `mask-image`, `None` when it holds a gradient of another kind.
+    pub fn mask_image_css(&self, meshes: &gpui::VnMeshLayers) -> Option<String> {
+        let mask = self.mask.as_deref();
+        image_list_css(
+            mask.and_then(|mask| mask.images.as_deref()),
+            mask.and_then(|mask| mask.urls.as_deref()),
+            meshes,
+        )
+    }
+
+    pub fn resolve_background_stack(&self, meshes: &gpui::VnMeshLayers) -> Option<Vec<PaintLayer>> {
         self.background_urls.as_ref().filter(|u| !u.is_empty())?;
         Some(self.background_tiles().stack(
             self.background_images.as_deref(),
             self.background_urls.as_deref(),
+            meshes,
         ))
     }
 
     /// The `mask` to paint, or `None` when every layer is `none`. Not for the gradient-border ring
     /// ([`Extras::mask_ring`]), which the background paints itself.
-    pub fn resolve_mask_stack(&self) -> Option<MaskStack> {
+    pub fn resolve_mask_stack(&self, meshes: &gpui::VnMeshLayers) -> Option<MaskStack> {
         if self.mask_ring() {
             return None;
         }
@@ -1097,7 +1134,7 @@ impl Extras {
         }
         let images = m.images.as_deref().map_or(&[][..], Vec::as_slice);
         let urls = m.urls.as_deref().map_or(&[][..], Vec::as_slice);
-        if images.is_empty() && urls.is_empty() {
+        if images.is_empty() && urls.is_empty() && meshes.is_empty() {
             return None;
         }
         let mut layers = Vec::with_capacity(images.len() + urls.len());
@@ -1106,8 +1143,14 @@ impl Extras {
         let mut groups = Vec::with_capacity(m.count);
         for i in (0..m.count).rev() {
             let start = layers.len();
+            let mesh = meshes.iter().position(|l| usize::from(l.index) == i);
+            if let Some(slot) = mesh {
+                layers.push(tiles.mesh(meshes, slot));
+            }
             while let Some(layer) = images.next_if(|l| usize::from(l.index) == i) {
-                layers.push(PaintLayer::Gradient(tiles.gradient(layer)));
+                if mesh.is_none() {
+                    layers.push(PaintLayer::Gradient(tiles.gradient(layer)));
+                }
             }
             if let Some(url) = urls.next_if(|u| usize::from(u.index) == i) {
                 layers.push(tiles.image(url));
@@ -1123,7 +1166,7 @@ impl Extras {
                 let (x, y) = cycled(m.position.as_ref(), i)
                     .unwrap_or((TileLength::Fraction(0.), TileLength::Fraction(0.)));
                 for layer in &mut layers[start..] {
-                    if let PaintLayer::Gradient(bg) = layer {
+                    if let PaintLayer::Gradient(bg) | PaintLayer::Mesh(bg, _) = layer {
                         *bg = bg.tiled(
                             (w.value(), h.value()),
                             (w.is_fraction(), h.is_fraction()),
@@ -1164,10 +1207,6 @@ impl Extras {
             position: self.background_position.as_ref(),
             repeat: self.background_repeat.as_ref(),
         }
-    }
-
-    fn tiled_gradient(&self, layer: &BackgroundLayer) -> gpui::Background {
-        self.background_tiles().gradient(layer)
     }
 
     pub fn z(&self) -> Option<i32> {
@@ -1795,6 +1834,9 @@ fn reset_box_property(name: &str, r: &mut StyleRefinement) -> bool {
         "background" | "background-color" | "background-image" => {
             r.background = None;
             r.background_layers = None;
+            if name != "background-color" {
+                r.vn_background_meshes = None;
+            }
         }
         "border" => {
             r.border_widths = Default::default();
@@ -3939,6 +3981,39 @@ fn cycled<T: Copy>(list: Option<&Rc<Vec<T>>>, i: usize) -> Option<T> {
     Some(list[i % list.len()])
 }
 
+/// The `url()`s and `mesh-gradient()`s of an image list as CSS, `None` when it holds another image.
+fn image_list_css(
+    gradients: Option<&Vec<BackgroundLayer>>,
+    urls: Option<&Vec<BackgroundUrl>>,
+    meshes: &gpui::VnMeshLayers,
+) -> Option<String> {
+    let mut list: Vec<(u16, String)> = Vec::new();
+    if gradients
+        .into_iter()
+        .flatten()
+        .any(|layer| !has_mesh(meshes, layer.index))
+    {
+        return None;
+    }
+    for url in urls.into_iter().flatten() {
+        list.push((url.index, format!("url({})", crate::css_string(&url.url))));
+    }
+    for layer in meshes.iter() {
+        list.push((layer.index, mesh_gradient_css(&layer.mesh)));
+    }
+    list.sort_by_key(|(index, _)| *index);
+    let count = list.last().map_or(1, |(index, _)| usize::from(*index) + 1);
+    let mut out = vec!["none".to_owned(); count];
+    for (index, css) in list {
+        out[usize::from(index)] = css;
+    }
+    Some(out.join(", "))
+}
+
+fn has_mesh(meshes: &gpui::VnMeshLayers, index: u16) -> bool {
+    meshes.iter().any(|layer| layer.index == index)
+}
+
 /// The size, position and repeat lists of a `background` or a `mask`, cycled over its layers.
 struct Tiles<'a> {
     size: Option<&'a Rc<Vec<BackgroundSize>>>,
@@ -3971,15 +4046,29 @@ impl Tiles<'_> {
         background
     }
 
+    fn mesh(&self, meshes: &gpui::VnMeshLayers, slot: usize) -> PaintLayer {
+        let layer = BackgroundLayer {
+            index: meshes[slot].index,
+            background: gpui::Background::vn_mesh(slot),
+        };
+        PaintLayer::Mesh(self.gradient(&layer), meshes[slot].mesh.clone())
+    }
+
     /// Every layer, bottom first.
     fn stack(
         &self,
         images: Option<&Vec<BackgroundLayer>>,
         urls: Option<&Vec<BackgroundUrl>>,
+        meshes: &gpui::VnMeshLayers,
     ) -> Vec<PaintLayer> {
         let mut stack: Vec<(u16, PaintLayer)> = Vec::new();
         for layer in images.into_iter().flatten() {
-            stack.push((layer.index, PaintLayer::Gradient(self.gradient(layer))));
+            if !has_mesh(meshes, layer.index) {
+                stack.push((layer.index, PaintLayer::Gradient(self.gradient(layer))));
+            }
+        }
+        for (slot, layer) in meshes.iter().enumerate() {
+            stack.push((layer.index, self.mesh(meshes, slot)));
         }
         for u in urls.into_iter().flatten() {
             stack.push((u.index, self.image(u)));
@@ -4015,6 +4104,8 @@ pub enum BackgroundSize {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaintLayer {
     Gradient(gpui::Background),
+    /// A `mesh-gradient()`; the background holds its size, position and repeat.
+    Mesh(gpui::Background, std::sync::Arc<gpui::VnMeshGradient>),
     Image {
         url: Rc<str>,
         size: BackgroundSize,
@@ -4362,9 +4453,13 @@ fn band_stops(stops: &[Stop]) -> Vec<Vec<Stop>> {
 }
 
 fn mask_images<'a>(
+    layers: &interpolation::Layers,
     images: impl Iterator<Item = &'a lightningcss::values::image::Image<'a>>,
 ) -> MaskImages {
     use lightningcss::values::image::Image;
+    if layers.has_mesh() {
+        return MaskImages::Other;
+    }
     let images: Vec<_> = images.collect();
     if images.iter().all(|i| matches!(i, Image::None)) {
         MaskImages::None
@@ -4458,12 +4553,12 @@ fn mask_clip(c: &lightningcss::properties::masking::MaskClip) -> MaskBox {
 }
 
 fn collect_mask_images<'a>(
-    methods: &[Option<interpolation::Method>],
+    layers: &interpolation::Layers,
     images: impl Iterator<Item = &'a lightningcss::values::image::Image<'a>>,
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) {
-    let mut layers: Vec<BackgroundLayer> = Vec::new();
+    let mut gradients: Vec<BackgroundLayer> = Vec::new();
     let mut urls: Vec<BackgroundUrl> = Vec::new();
     x.mask_mut().count = 0;
     for (index, image) in images.take(65536).enumerate() {
@@ -4488,17 +4583,17 @@ fn collect_mask_images<'a>(
         }
         if let Some((backgrounds, _)) = gradient_layer(
             image,
-            methods.get(index as usize).copied().flatten(),
+            layers.methods.get(index as usize).copied().flatten(),
             diagnostics,
         ) {
-            layers.extend(
+            gradients.extend(
                 backgrounds
                     .into_iter()
                     .map(|background| BackgroundLayer { index, background }),
             );
         }
     }
-    x.mask_mut().images = Some(Rc::new(layers));
+    x.mask_mut().images = Some(Rc::new(gradients));
     x.mask_mut().urls = Some(Rc::new(urls));
 }
 
@@ -4547,12 +4642,12 @@ fn background_clips<'a>(
 }
 
 fn collect_background_images<'a>(
-    methods: &[Option<interpolation::Method>],
+    layers: &interpolation::Layers,
     images: impl Iterator<Item = &'a lightningcss::values::image::Image<'a>>,
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) {
-    let mut layers: Vec<BackgroundLayer> = Vec::new();
+    let mut gradients: Vec<BackgroundLayer> = Vec::new();
     let mut urls: Vec<BackgroundUrl> = Vec::new();
     x.background_last = 0;
     for (index, image) in images.enumerate() {
@@ -4566,9 +4661,15 @@ fn collect_background_images<'a>(
             }
             continue;
         }
+        if let Some(key) = layers.mesh_key_color(index) {
+            if x.background_key_color.is_none() || index == 0 {
+                x.background_key_color = Some(key);
+            }
+            continue;
+        }
         let Some((backgrounds, key)) = gradient_layer(
             image,
-            methods.get(index as usize).copied().flatten(),
+            layers.methods.get(index as usize).copied().flatten(),
             diagnostics,
         ) else {
             continue;
@@ -4577,13 +4678,13 @@ fn collect_background_images<'a>(
             x.background_key_color = Some(key);
         }
         for background in backgrounds {
-            layers.push(BackgroundLayer {
+            gradients.push(BackgroundLayer {
                 index: index.min(u16::MAX as usize) as u16,
                 background,
             });
         }
     }
-    x.background_images = Some(Rc::new(layers));
+    x.background_images = Some(Rc::new(gradients));
     x.background_urls = Some(Rc::new(urls));
 }
 
@@ -6174,7 +6275,7 @@ fn apply_property(
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
 ) {
-    apply_with_interpolation(p, r, x, diagnostics, &[])
+    apply_with_interpolation(p, r, x, diagnostics, &Default::default())
 }
 
 fn apply_with_interpolation(
@@ -6182,7 +6283,7 @@ fn apply_with_interpolation(
     r: &mut StyleRefinement,
     x: &mut Extras,
     diagnostics: &mut Vec<String>,
-    methods: &[Option<interpolation::Method>],
+    layers: &interpolation::Layers,
 ) {
     use Property::*;
     if matches!(
@@ -6694,9 +6795,9 @@ fn apply_with_interpolation(
             }
             None => unresolved_color(diagnostics, "background-color"),
         },
-        Background(layers) => {
-            background_clips(layers.iter().map(|l| &l.clip), x, diagnostics);
-            if let Some(last) = layers.last() {
+        Background(list) => {
+            background_clips(list.iter().map(|l| &l.clip), x, diagnostics);
+            if let Some(last) = list.last() {
                 if last.color == CssColor::CurrentColor {
                     x.current_color.0 |= CurrentColorTargets::BACKGROUND;
                 } else if let Some(c) = color(&last.color) {
@@ -6704,25 +6805,23 @@ fn apply_with_interpolation(
                     x.background_key_color = Some(c);
                 }
             }
-            collect_background_images(methods, layers.iter().map(|l| &l.image), x, diagnostics);
+            collect_background_images(layers, list.iter().map(|l| &l.image), x, diagnostics);
+            r.vn_background_meshes = Some(layers.meshes());
             x.background_size = Some(Rc::new(
-                layers.iter().map(|l| background_size(&l.size)).collect(),
+                list.iter().map(|l| background_size(&l.size)).collect(),
             ));
             x.background_position = Some(Rc::new(
-                layers
-                    .iter()
+                list.iter()
                     .map(|l| background_position(&l.position, diagnostics))
                     .collect(),
             ));
             x.background_repeat = Some(Rc::new(
-                layers
-                    .iter()
-                    .map(|l| background_repeat(&l.repeat))
-                    .collect(),
+                list.iter().map(|l| background_repeat(&l.repeat)).collect(),
             ));
         }
         BackgroundImage(images) => {
-            collect_background_images(methods, images.iter(), x, diagnostics);
+            collect_background_images(layers, images.iter(), x, diagnostics);
+            r.vn_background_meshes = Some(layers.meshes());
         }
         BackgroundSize(sizes) => {
             x.background_size = Some(Rc::new(sizes.iter().map(background_size).collect()));
@@ -6778,49 +6877,42 @@ fn apply_with_interpolation(
             ));
         }
         BackgroundClip(v, _) => background_clips(v.iter(), x, diagnostics),
-        Mask(layers, _) => {
-            let images = mask_images(layers.iter().map(|l| &l.image));
+        Mask(list, _) => {
+            let images = mask_images(layers, list.iter().map(|l| &l.image));
             x.mask_images = Some(images);
-            x.mask_clips = Some(mask_clips(layers.iter().map(|l| &l.clip)));
+            x.mask_clips = Some(mask_clips(list.iter().map(|l| &l.clip)));
             x.mask_composite = Some(
-                layers
-                    .first()
+                list.first()
                     .map_or(MaskCompositing::Add, |l| mask_compositing(l.composite)),
             );
-            collect_mask_images(methods, layers.iter().map(|l| &l.image), x, diagnostics);
+            collect_mask_images(layers, list.iter().map(|l| &l.image), x, diagnostics);
+            r.vn_mask_meshes = Some(layers.meshes());
             x.mask_mut().size = Some(Rc::new(
-                layers.iter().map(|l| background_size(&l.size)).collect(),
+                list.iter().map(|l| background_size(&l.size)).collect(),
             ));
             x.mask_mut().position = Some(Rc::new(
-                layers
-                    .iter()
+                list.iter()
                     .map(|l| mask_position(&l.position, diagnostics))
                     .collect(),
             ));
             x.mask_mut().repeat = Some(Rc::new(
-                layers
-                    .iter()
-                    .map(|l| background_repeat(&l.repeat))
-                    .collect(),
+                list.iter().map(|l| background_repeat(&l.repeat)).collect(),
             ));
             x.mask_mut().modes = Some(Rc::new(
-                layers.iter().map(|l| mask_luminance(&l.mode)).collect(),
+                list.iter().map(|l| mask_luminance(&l.mode)).collect(),
             ));
-            x.mask_mut().origins = Some(Rc::new(
-                layers.iter().map(|l| mask_box(&l.origin)).collect(),
-            ));
-            x.mask_mut().clips = Some(Rc::new(layers.iter().map(|l| mask_clip(&l.clip)).collect()));
+            x.mask_mut().origins =
+                Some(Rc::new(list.iter().map(|l| mask_box(&l.origin)).collect()));
+            x.mask_mut().clips = Some(Rc::new(list.iter().map(|l| mask_clip(&l.clip)).collect()));
             x.mask_mut().composites = Some(Rc::new(
-                layers
-                    .iter()
-                    .map(|l| mask_compositing(l.composite))
-                    .collect(),
+                list.iter().map(|l| mask_compositing(l.composite)).collect(),
             ));
         }
         MaskImage(images, _) => {
-            let kinds = mask_images(images.iter());
+            let kinds = mask_images(layers, images.iter());
             x.mask_images = Some(kinds);
-            collect_mask_images(methods, images.iter(), x, diagnostics);
+            collect_mask_images(layers, images.iter(), x, diagnostics);
+            r.vn_mask_meshes = Some(layers.meshes());
         }
         MaskClip(clips, _) => {
             let kinds = mask_clips(clips.iter());
@@ -8724,6 +8816,8 @@ fn apply_calc_size(
 /// A value lightningcss left as tokens without a substitution in it; false when it is not one the
 /// mapper knows, which is to say invalid.
 mod interpolation;
+pub(crate) use interpolation::mesh::matched as matched_meshes;
+pub use interpolation::mesh::to_css as mesh_gradient_css;
 
 const COLUMN_START: u8 = 1;
 const COLUMN_END: u8 = 2;
@@ -10807,7 +10901,7 @@ mod tests {
         let (_, x, d) =
             map_full("background-image: linear-gradient(color(srgb 1.5 0.5 0.5), 30%, black)");
         assert!(d.is_empty(), "{d:?}");
-        let layers = x.resolve_background_layers();
+        let layers = x.resolve_background_layers(&Default::default());
         let stops = layers[0].live_stops();
         assert_eq!(stops[1].color.h, HINT);
         assert!((stops[1].percentage - 0.30).abs() < 1e-5);
@@ -10841,7 +10935,7 @@ mod tests {
         let layers = |body: &str| {
             let (_, x, d) = map_full(body);
             assert!(d.is_empty(), "{body}: {d:?}");
-            x.resolve_background_layers()
+            x.resolve_background_layers(&Default::default())
         };
         let one = |body: &str| {
             let list = layers(body);
@@ -10897,7 +10991,7 @@ mod tests {
             "background-image: linear-gradient(rgba(255,255,255,.02) 1px, transparent 1px),              linear-gradient(90deg, rgba(255,255,255,.02) 1px, transparent 1px);              background-size: 64px 64px",
         );
         assert!(d.is_empty(), "{d:?}");
-        let layers = x.resolve_background_layers();
+        let layers = x.resolve_background_layers(&Default::default());
         assert_eq!(layers.len(), 2);
         for layer in &layers {
             assert!(layer.is_tiled(), "{layer:?}");
@@ -10906,7 +11000,7 @@ mod tests {
         assert!(format!("{:?}", layers[0]).contains("LinearGradient(90"));
 
         let (_, x, _) = map_full("background-image: linear-gradient(#f00, #00f)");
-        assert!(!x.resolve_background_layers()[0].is_tiled());
+        assert!(!x.resolve_background_layers(&Default::default())[0].is_tiled());
     }
 
     #[test]
@@ -10918,7 +11012,7 @@ mod tests {
         assert!(d.is_empty(), "{d:?}");
         assert_eq!(r.background, None);
         assert_eq!(
-            x.resolve_background_stack(),
+            x.resolve_background_stack(&Default::default()),
             Some(vec![PaintLayer::Image {
                 url: Rc::from("atlas.webp"),
                 size: BackgroundSize::Explicit(
@@ -10934,7 +11028,7 @@ mod tests {
             "background-image: url(\"a.png\"); background-size: 1342px 268px; \
              background-position: -88px -44px",
         );
-        let stack = x.resolve_background_stack().unwrap();
+        let stack = x.resolve_background_stack(&Default::default()).unwrap();
         let [PaintLayer::Image {
             size,
             position,
@@ -10956,7 +11050,11 @@ mod tests {
             (TileLength::Pixels(-88.0), TileLength::Pixels(-44.0))
         );
         assert_eq!(*repeat, (true, true));
-        let size_of = |body: &str| match map_full(body).1.resolve_background_stack().unwrap()[0] {
+        let size_of = |body: &str| match map_full(body)
+            .1
+            .resolve_background_stack(&Default::default())
+            .unwrap()[0]
+        {
             PaintLayer::Image { size, .. } => size,
             ref other => panic!("{other:?}"),
         };
@@ -10971,16 +11069,16 @@ mod tests {
 
         let (_, x, _) =
             map_full("background-image: linear-gradient(#0008, #0008), url(banner.png)");
-        let stack = x.resolve_background_stack().unwrap();
+        let stack = x.resolve_background_stack(&Default::default()).unwrap();
         assert!(matches!(stack[0], PaintLayer::Image { .. }), "{stack:?}");
         assert!(matches!(stack[1], PaintLayer::Gradient(_)), "{stack:?}");
 
         let (_, x, _) = map_full("background-image: linear-gradient(#f00, #00f)");
-        assert_eq!(x.resolve_background_stack(), None);
+        assert_eq!(x.resolve_background_stack(&Default::default()), None);
         assert_eq!(
             map_full("background-image: url(\"\")")
                 .1
-                .resolve_background_stack(),
+                .resolve_background_stack(&Default::default()),
             None
         );
     }
@@ -10990,8 +11088,8 @@ mod tests {
         let (_, mut x, _) = map_full("background-image: url(a.png)");
         let (_, later, _) = map_full("background-image: linear-gradient(#f00, #00f)");
         x.refine(&later);
-        assert_eq!(x.resolve_background_stack(), None);
-        assert_eq!(x.resolve_background_layers().len(), 1);
+        assert_eq!(x.resolve_background_stack(&Default::default()), None);
+        assert_eq!(x.resolve_background_layers(&Default::default()).len(), 1);
     }
 
     #[test]
@@ -11594,18 +11692,24 @@ mod tests {
         use gpui::VnClipBox::{Border, Content, Padding};
         let (x,_) = extras("background-image: linear-gradient(red, red), url(icon.png), none; background-clip:content-box, padding-box");
         assert_eq!(
-            x.resolve_background_clips(),
+            x.resolve_background_clips(&Default::default()),
             vec![Content, Padding, Content]
         );
         let (x, _) = extras("background:linear-gradient(red, blue) padding-box, blue content-box");
-        assert_eq!(x.resolve_background_clips(), vec![Content, Padding]);
+        assert_eq!(
+            x.resolve_background_clips(&Default::default()),
+            vec![Content, Padding]
+        );
         let (x, _) =
             extras("background-clip: text; background: green; background-clip: border-box");
         assert_eq!(x.background_clip_text, Some(false));
-        assert!(x.resolve_background_clips().is_empty());
+        assert!(x.resolve_background_clips(&Default::default()).is_empty());
         let (x, _) =
             extras("background-image: url(icon.png),none; background-clip:content-box,border-box");
-        assert_eq!(x.resolve_background_clips(), vec![Border, Content]);
+        assert_eq!(
+            x.resolve_background_clips(&Default::default()),
+            vec![Border, Content]
+        );
     }
 
     #[test]
@@ -12247,13 +12351,16 @@ mod tests {
             "mask-repeat:no-repeat",
         ] {
             let (_, x, _) = map_full(&format!("{ring}; {value}"));
-            assert!(x.resolve_mask_stack().is_some(), "{value}");
+            assert!(
+                x.resolve_mask_stack(&Default::default()).is_some(),
+                "{value}"
+            );
             let op = "-webkit-mask-composite:destination-out";
             for tail in [format!("{op};{value}"), format!("{value};{op}")] {
                 let (_, x, d) = map_full(&format!("mask:linear-gradient(white,white) content-box,linear-gradient(black,black);{tail}"));
                 assert!(d.is_empty(), "{d:?}");
                 assert_eq!(
-                    x.resolve_mask_stack().unwrap().groups[1].composite,
+                    x.resolve_mask_stack(&Default::default()).unwrap().groups[1].composite,
                     MaskCompositing::DestinationOut
                 );
             }
@@ -12301,7 +12408,7 @@ mod tests {
              mask-position: center",
         );
         assert!(d.is_empty(), "{d:?}");
-        let stack = x.resolve_mask_stack().expect("a mask");
+        let stack = x.resolve_mask_stack(&Default::default()).expect("a mask");
         assert!(!stack.luminance);
         assert_eq!(
             stack.layers,
@@ -12319,7 +12426,7 @@ mod tests {
              linear-gradient(to bottom, #000 80%, transparent) luminance",
         );
         assert!(d.is_empty(), "{d:?}");
-        let stack = x.resolve_mask_stack().expect("a mask");
+        let stack = x.resolve_mask_stack(&Default::default()).expect("a mask");
         let [PaintLayer::Gradient(_), PaintLayer::Image {
             size,
             position,
@@ -12335,10 +12442,14 @@ mod tests {
         assert_eq!(*repeat, (true, false));
 
         let (_, x, _) = map_full("mask-image: url(a.svg); mask-image: none");
-        assert_eq!(x.resolve_mask_stack(), None);
+        assert_eq!(x.resolve_mask_stack(&Default::default()), None);
         let (_, x, _) =
             map_full("mask-image: linear-gradient(#000, transparent); mask-mode: luminance");
-        assert!(x.resolve_mask_stack().expect("a mask").luminance);
+        assert!(
+            x.resolve_mask_stack(&Default::default())
+                .expect("a mask")
+                .luminance
+        );
     }
 
     #[test]
@@ -12348,24 +12459,29 @@ mod tests {
             "-webkit-mask: url(icon.svg) center / contain no-repeat",
         ] {
             let (_, x, d) = map_full(prefixed);
-            assert!(x.resolve_mask_stack().is_some(), "{prefixed}");
+            assert!(
+                x.resolve_mask_stack(&Default::default()).is_some(),
+                "{prefixed}"
+            );
             assert!(d.is_empty(), "{prefixed}: {d:?}");
         }
         let (_,x,d)=map_full("-webkit-mask-image:url(icon.svg);-webkit-mask-mode:luminance;-webkit-mask-repeat:no-repeat");
         assert!(
-            d.is_empty() && x.resolve_mask_stack().unwrap().luminance,
+            d.is_empty() && x.resolve_mask_stack(&Default::default()).unwrap().luminance,
             "{d:?}"
         );
         assert_eq!(
             map_full("mask-image:url(a);-webkit-mask-image:url(b)")
                 .1
-                .resolve_mask_stack(),
-            map_full("mask-image:url(a)").1.resolve_mask_stack()
+                .resolve_mask_stack(&Default::default()),
+            map_full("mask-image:url(a)")
+                .1
+                .resolve_mask_stack(&Default::default())
         );
         assert!(!map_full("-webkit-mask-composite:clear").2.is_empty());
         let (_, x, _) =
             map_full("mask-image: url(icon.svg); -webkit-mask-position: 0 0; mask-position: right");
-        let stack = x.resolve_mask_stack().expect("a mask");
+        let stack = x.resolve_mask_stack(&Default::default()).expect("a mask");
         assert!(
             matches!(stack.layers[0], PaintLayer::Image { position: (TileLength::Fraction(f), _), .. } if f == 1.0),
             "{stack:?}"
@@ -12374,7 +12490,7 @@ mod tests {
                     -webkit-mask-composite: xor";
         let (_, x, d) = map_full(ring);
         assert!(d.is_empty() && x.mask_ring(), "{d:?}");
-        assert_eq!(x.resolve_mask_stack(), None);
+        assert_eq!(x.resolve_mask_stack(&Default::default()), None);
     }
 
     #[test]

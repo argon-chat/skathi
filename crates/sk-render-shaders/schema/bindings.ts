@@ -52,6 +52,7 @@ const instances: Record<string, [string, string, string]> = {
   shadow: ["shadows", "Shadow", "ShadowInputIndex.Shadows"],
   underline: ["underlines", "Underline", "UnderlineInputIndex.Underlines"],
   path_tile: ["path_tiles", "PathTile", "PathTileInputIndex.Tiles"],
+  vn_mesh: ["meshes", "VnMesh", "VnMeshInputIndex.Meshes"],
   monochrome_sprite: ["sprites", "MonochromeSprite", "SpriteInputIndex.Sprites"],
   subpixel_sprite: ["sprites", "SubpixelSprite", "SpriteInputIndex.Sprites"],
   polychrome_sprite: ["sprites", "PolychromeSprite", "SpriteInputIndex.Sprites"],
@@ -163,6 +164,8 @@ export function verifyBindings(slots: Slots, json: Record<string, unknown>, targ
     } else if (primitive === "path_tile") {
       buffer("path_curves", metal ? "PathTileInputIndex.Curves" : "D3dResource.PathCurves", "PathCurve");
       buffer("path_paints", metal ? "PathTileInputIndex.Paints" : "D3dResource.PathPaints", "PathPaint");
+    } else if (primitive === "vn_mesh") {
+      buffer("mesh_points", metal ? "VnMeshInputIndex.Points" : "D3dResource.PathCurves", "VnMeshPoint");
     } else if (primitive === "vn_layer") {
       buffer("segments", metal ? "VnLayerInputIndex.Segments" : "D3dResource.Segments");
       buffer(

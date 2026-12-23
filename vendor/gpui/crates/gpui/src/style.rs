@@ -731,6 +731,10 @@ pub struct Style {
     pub background_layers: Vec<Background>,
     /// Color clip followed by the image clips in paint order. Empty uses the border box.
     pub vn_background_clips: Vec<VnClipBox>,
+    /// vue-native fork: the points of the `mesh-gradient()`s among `background_layers`.
+    pub vn_background_meshes: crate::VnMeshLayers,
+    /// vue-native fork: the points of the `mesh-gradient()`s of the CSS `mask`.
+    pub vn_mask_meshes: crate::VnMeshLayers,
 
     /// CSS color inheritance is resolved per longhand after the cascade.
     #[refineable]
@@ -1423,6 +1427,8 @@ pub struct VnTextFill {
     pub group_id: u64,
     /// Backgrounds, bottom first, retaining their gradient and tile parameters.
     pub backgrounds: Vec<Background>,
+    /// The points of the `mesh-gradient()`s among them.
+    pub meshes: crate::VnMeshLayers,
 }
 
 /// A text background resolved against its element, in logical CSS pixels.
@@ -1767,7 +1773,8 @@ fn representative_color(background: &Background) -> Hsla {
         }
         BackgroundTag::LinearGradient
         | BackgroundTag::RadialGradient
-        | BackgroundTag::ConicGradient => background
+        | BackgroundTag::ConicGradient
+        | BackgroundTag::MeshGradient => background
             .live_stops()
             .first()
             .map(|stop| stop.color)
@@ -3003,19 +3010,22 @@ impl Style {
             }
             let mut border_color = representative_color(layer);
             border_color.a = 0.;
+            let mesh = self.vn_background_meshes.of(layer);
             let (layer, widths) = fill(*layer);
             window.with_content_mask(self.background_clip(i + 1, bounds, rem_size), |window| {
-                window.paint_quad(
-                    quad(
-                        bounds,
-                        corner_radii,
-                        layer,
-                        widths,
-                        border_color,
-                        self.border_style,
-                    )
-                    .corner_shapes(self.vn_corner_shapes),
+                let quad = quad(
+                    bounds,
+                    corner_radii,
+                    layer,
+                    widths,
+                    border_color,
+                    self.border_style,
                 )
+                .corner_shapes(self.vn_corner_shapes);
+                match mesh {
+                    Some(mesh) => window.vn_paint_mesh(quad, bounds, mesh),
+                    None => window.paint_quad(quad),
+                }
             });
         }
 
@@ -3263,6 +3273,8 @@ impl Default for Style {
             background: None,
             background_layers: Vec::new(),
             vn_background_clips: Vec::new(),
+            vn_background_meshes: Default::default(),
+            vn_mask_meshes: Default::default(),
             vn_inherit_border: Edges::default(),
             vn_inherit_background: false,
             vn_inherit_outline: false,
@@ -6034,6 +6046,7 @@ mod vn_light_limit_tests {
                 move |bounds, (), window, _| {
                     let fill = || crate::VnTextFill {
                         group_id: 1,
+                        meshes: Default::default(),
                         backgrounds: vec![light(8.).into()],
                     };
                     let red = |paint: std::sync::Arc<crate::VnTextPaint>| {

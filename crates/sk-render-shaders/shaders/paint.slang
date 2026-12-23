@@ -178,7 +178,9 @@ float css_lab_inverse(float v) {
     return (116.0 * v - 16.0) * (27.0 / 24389.0);
 }
 
-float3 css_rgb(float3 value, uint space) {
+// `light` is the brightest encoded channel the paint may hold. Above SDR white the colour is
+// clipped there instead of mapped into the sRGB gamut.
+float3 css_rgb(float3 value, uint space, float light) {
     float3 v = value;
     if (space >= 8u) {
         float3 k = abs(frac((float3)(v.z / 360.0) + float3(0.0, 0.66666667, 0.33333333)) * 6.0 - (float3)(3.0));
@@ -209,7 +211,12 @@ float3 css_rgb(float3 value, uint space) {
             dot(xyz, float3(-0.97879548, 1.91625438, 0.03344287)),
             dot(xyz, float3(0.07195539, -0.22897676, 1.40538604)));
     }
+    if (light > 1.0) { return min(linear_to_srgb(max(rgb, 0.0)), light); }
     return linear_to_srgb(css_gamut(rgb));
+}
+
+float3 css_rgb(float3 value, uint space) {
+    return css_rgb(value, space, 1.0);
 }
 
 float css_borrow(float a, float b) {

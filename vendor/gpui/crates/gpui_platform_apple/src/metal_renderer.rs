@@ -325,6 +325,8 @@ pub struct MetalRenderer {
     polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     native_views_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// vue-native fork: built by the first frame with a `mesh-gradient()`.
+    vn_meshes_pipeline_state: Option<Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
     backdrop: backdrop::BackdropState,
     final_color: Option<Box<final_color::State>>,
     vn_layers: vn_layer::VnLayerState,
@@ -596,6 +598,7 @@ impl MetalRenderer {
             polychrome_sprites_pipeline_state,
             surfaces_pipeline_state,
             native_views_pipeline_state,
+            vn_meshes_pipeline_state: None,
             shaders,
             backdrop: backdrop::BackdropState::default(),
             final_color: None,
@@ -750,6 +753,7 @@ impl MetalRenderer {
     }
 
     fn swap_pipelines(&mut self, pipelines: FramePipelines) -> FramePipelines {
+        self.vn_meshes_pipeline_state = None;
         FramePipelines {
             path_tiles_pipeline_state: mem::replace(
                 &mut self.path_tiles_pipeline_state,
@@ -1230,6 +1234,18 @@ impl MetalRenderer {
                 }
             }
         }
+        if !scene.vn_meshes.is_empty() && self.vn_meshes_pipeline_state.is_none() {
+            let library = self.shaders.library(&self.device, "vn_mesh_vertex")?;
+            self.vn_meshes_pipeline_state = Some(build_pipeline_state(
+                &self.device,
+                &library,
+                "vn_meshes",
+                "vn_mesh_vertex",
+                "vn_mesh_fragment",
+                self.target_format,
+                true,
+            )?);
+        }
         self.frame_effects.clear();
         let mut writer = InstanceBufferWriter::new(
             &self.device,
@@ -1678,6 +1694,7 @@ impl MetalRenderer {
                 PrimitiveBatch::Shadows(_)
                 | PrimitiveBatch::Quads(_)
                 | PrimitiveBatch::Paths(_)
+                | PrimitiveBatch::VnMeshes(_)
                 | PrimitiveBatch::Underlines(_)
                 | PrimitiveBatch::MonochromeSprites { .. }
                 | PrimitiveBatch::PolychromeSprites { .. } => {
@@ -1713,6 +1730,9 @@ impl MetalRenderer {
                 viewport_size,
                 command_encoder,
             ),
+            PrimitiveBatch::VnMeshes(range) => {
+                self.draw_vn_meshes(range, instance_bindings, viewport_size, command_encoder)
+            }
             PrimitiveBatch::Underlines(range) => {
                 self.draw_underlines(range, instance_bindings, viewport_size, command_encoder)
             }
@@ -1824,6 +1844,56 @@ impl MetalRenderer {
                 tiles.len(),
                 tiles.start,
             );
+        }
+    }
+
+    fn draw_vn_meshes(
+        &self,
+        range: Range<usize>,
+        instance_bindings: &InstanceBindings,
+        viewport_size: Size<DevicePixels>,
+        command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    ) {
+        let (Some(bindings), Some(pipeline)) =
+            (&instance_bindings.vn_meshes, &self.vn_meshes_pipeline_state)
+        else {
+            return;
+        };
+        command_encoder.setRenderPipelineState(pipeline);
+        // SAFETY: The meshes and their points match the uploaded shader layouts and slots, and every
+        // draw names one of the uploaded meshes. Metal retains the buffers, writer.finish publishes
+        // their writes, and viewport bytes are copied.
+        unsafe {
+            for (binding, slot) in [
+                (&bindings.meshes, VnMeshInputIndex::Meshes),
+                (&bindings.points, VnMeshInputIndex::Points),
+            ] {
+                let slot = slot as usize;
+                command_encoder.setVertexBuffer_offset_atIndex(
+                    Some(&binding.buffer),
+                    binding.offset,
+                    slot,
+                );
+                command_encoder.setFragmentBuffer_offset_atIndex(
+                    Some(&binding.buffer),
+                    binding.offset,
+                    slot,
+                );
+            }
+            command_encoder.setVertexBytes_length_atIndex(
+                ptr::NonNull::from(&viewport_size).cast(),
+                mem::size_of_val(&viewport_size),
+                VnMeshInputIndex::ViewportSize as usize,
+            );
+            for draw in &bindings.draws[range] {
+                command_encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    draw.vertices as usize,
+                    draw.instances as usize,
+                    draw.first_instance as usize,
+                );
+            }
         }
     }
 
@@ -2626,6 +2696,7 @@ struct InstanceBindings {
     path_paints: InstanceBinding,
     /// The first tile of each of `Scene::paths`, and one past the last.
     path_tile_starts: Vec<usize>,
+    vn_meshes: Option<VnMeshBindings>,
     shadows: InstanceBinding,
     backdrop_blur_rects: InstanceBinding,
     /// The colour stages of the blur rects, only in a frame where one has any.
@@ -2639,6 +2710,37 @@ struct InstanceBindings {
     native_views: InstanceBinding,
     /// vue-native fork: `Scene::vn_underlays`, only in a frame where one has a picture.
     vn_underlays: Option<InstanceBinding>,
+}
+
+/// vue-native fork: the frame's meshes and their points.
+struct VnMeshBindings {
+    meshes: InstanceBinding,
+    points: InstanceBinding,
+    draws: Vec<gpui::VnMeshDraw>,
+}
+
+impl VnMeshBindings {
+    fn new(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<Option<Self>> {
+        if scene.vn_meshes.is_empty() {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            scene.vn_meshes.len() <= gpui::VnPaintedMesh::MAX_IN_BUFFER,
+            "too many meshes in one frame"
+        );
+        let mut meshes = Vec::with_capacity(scene.vn_meshes.len());
+        let mut points = Vec::new();
+        for mesh in &scene.vn_meshes {
+            mesh.append_to(&mut meshes, &mut points);
+        }
+        Ok(Some(Self {
+            meshes: writer.write(&meshes)?,
+            points: writer.write(&points)?,
+            draws: (scene.vn_meshes.iter().enumerate())
+                .map(|(index, mesh)| mesh.draw(index))
+                .collect(),
+        }))
+    }
 }
 
 impl InstanceBindings {
@@ -2667,6 +2769,7 @@ fn write_instances(
         path_curves: writer.write(&path_curves)?,
         path_paints: writer.write(&path_paints)?,
         path_tile_starts,
+        vn_meshes: VnMeshBindings::new(scene, writer)?,
         shadows: writer.write(&scene.shadows)?,
         backdrop_blur_rects: writer.write(&scene.backdrop_blur_rects)?,
         backdrop_filters: (scene.backdrop_blur_rects.iter())
@@ -2890,6 +2993,13 @@ enum PathTileInputIndex {
     Tiles = 0,
     Curves = 1,
     Paints = 2,
+    ViewportSize = 3,
+}
+
+#[repr(C)]
+enum VnMeshInputIndex {
+    Meshes = 0,
+    Points = 1,
     ViewportSize = 3,
 }
 

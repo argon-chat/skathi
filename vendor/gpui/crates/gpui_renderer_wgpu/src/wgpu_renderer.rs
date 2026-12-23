@@ -14,7 +14,7 @@ use bytemuck::{Pod, Zeroable};
 use gpui::support::collections::FxHashMap;
 use gpui::{
     AtlasTextureId, BackdropBlurRect, DevicePixels, GpuSpecs, HdrOutput, PrimitiveBatch, Scene,
-    Size, SurfaceBounds, VnBatch, get_gamma_correction_ratios,
+    Size, SurfaceBounds, VnBatch, VnPaintedMesh, get_gamma_correction_ratios,
 };
 #[cfg(test)]
 use gpui::{Bounds, ScaledPixels};
@@ -39,6 +39,9 @@ struct GlobalParams {
     path_tile_base: u32,
     path_curve_base: u32,
     path_paint_base: u32,
+    /// vue-native fork: likewise for the points of the frame's meshes.
+    vn_mesh_point_base: u32,
+    pad: u32,
 }
 
 #[repr(C)]
@@ -109,6 +112,7 @@ struct WgpuPipelines {
     quads: wgpu::RenderPipeline,
     shadows: wgpu::RenderPipeline,
     path_tiles: wgpu::RenderPipeline,
+    vn_meshes: std::cell::OnceCell<wgpu::RenderPipeline>,
     underlines: wgpu::RenderPipeline,
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
@@ -142,6 +146,9 @@ struct InstanceBindings {
     quads: InstanceBinding,
     shadows: InstanceBinding,
     path_tiles: PathTileBinding,
+    /// vue-native fork: `Scene::vn_meshes`, then their points, which start at the base.
+    vn_meshes: Option<InstanceBinding>,
+    vn_mesh_point_base: u32,
     backdrop_blur_rects: InstanceBinding,
     effect_quads: InstanceBinding,
     effect_colors: Option<InstanceBinding>,
@@ -723,6 +730,7 @@ impl WgpuRendererCore {
         data_layout: &wgpu::BindGroupLayout,
         texture_layout: Option<&wgpu::BindGroupLayout>,
         color_targets: &[Option<wgpu::ColorTargetState>],
+        topology: wgpu::PrimitiveTopology,
     ) -> wgpu::RenderPipeline {
         let mut bind_group_layouts = vec![Some(globals_layout), Some(data_layout)];
         bind_group_layouts.extend(texture_layout.map(Some));
@@ -748,7 +756,7 @@ impl WgpuRendererCore {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             }),
             primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                topology,
                 strip_index_format: None,
                 front_face: wgpu::FrontFace::Ccw,
                 cull_mode: None,
@@ -765,6 +773,22 @@ impl WgpuRendererCore {
             multiview_mask: None,
             cache: None,
         })
+    }
+
+    fn color_target(
+        format: wgpu::TextureFormat,
+        alpha_mode: wgpu::CompositeAlphaMode,
+    ) -> wgpu::ColorTargetState {
+        wgpu::ColorTargetState {
+            format,
+            blend: Some(match alpha_mode {
+                wgpu::CompositeAlphaMode::PreMultiplied => {
+                    wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
+                }
+                _ => wgpu::BlendState::ALPHA_BLENDING,
+            }),
+            write_mask: wgpu::ColorWrites::ALL,
+        }
     }
 
     fn prepare_wgsl(
@@ -838,21 +862,11 @@ impl WgpuRendererCore {
                 data,
                 textured.then_some(&layouts.texture),
                 &[Some(target)],
+                wgpu::PrimitiveTopology::TriangleStrip,
             )
         };
 
-        let blend_mode = match alpha_mode {
-            wgpu::CompositeAlphaMode::PreMultiplied => {
-                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
-            }
-            _ => wgpu::BlendState::ALPHA_BLENDING,
-        };
-
-        let color_target = wgpu::ColorTargetState {
-            format: surface_format,
-            blend: Some(blend_mode),
-            write_mask: wgpu::ColorWrites::ALL,
-        };
+        let color_target = Self::color_target(surface_format, alpha_mode);
 
         let primitive = |input| pipeline(input, &layouts.instances, false, color_target.clone());
         let first = || (primitive(shader("quad")), primitive(shader("shadow")));
@@ -921,6 +935,7 @@ impl WgpuRendererCore {
             quads,
             shadows,
             path_tiles,
+            vn_meshes: Default::default(),
             underlines,
             mono_sprites,
             subpixel_sprites,
@@ -1347,6 +1362,8 @@ impl WgpuRendererCore {
             path_tile_base: 0,
             path_curve_base: 0,
             path_paint_base: 0,
+            vn_mesh_point_base: 0,
+            pad: 0,
         };
         self.resources.queue.write_buffer(
             &self.resources.globals_buffer,
@@ -1413,6 +1430,7 @@ impl WgpuRendererCore {
             path_tile_base: 0,
             path_curve_base: instance_bindings.path_tiles.curve_base,
             path_paint_base: instance_bindings.path_tiles.paint_base,
+            vn_mesh_point_base: instance_bindings.vn_mesh_point_base,
             ..globals
         };
         self.resources().queue.write_buffer(
@@ -1583,6 +1601,7 @@ impl WgpuRendererCore {
                     PrimitiveBatch::Quads(_)
                     | PrimitiveBatch::Shadows(_)
                     | PrimitiveBatch::Paths(_)
+                    | PrimitiveBatch::VnMeshes(_)
                     | PrimitiveBatch::Underlines(_)
                     | PrimitiveBatch::MonochromeSprites { .. }
                     | PrimitiveBatch::SubpixelSprites { .. }
@@ -1633,6 +1652,7 @@ impl WgpuRendererCore {
                     pass.draw(0..4, tiles);
                 }
             }
+            PrimitiveBatch::VnMeshes(range) => self.draw_vn_meshes(draw, range, pass),
             PrimitiveBatch::Underlines(range) => self.draw_instances(
                 &instance_bindings.underlines,
                 &self.resources().pipelines.underlines,
@@ -1682,7 +1702,10 @@ impl WgpuRendererCore {
         effect_quads: &[gpui::EffectQuad],
         instance_offset: &mut u64,
     ) -> Result<InstanceBindings> {
+        let (vn_meshes, vn_mesh_point_base) = self.write_vn_meshes(scene, instance_offset)?;
         Ok(InstanceBindings {
+            vn_meshes,
+            vn_mesh_point_base,
             quads: self.write_instance_binding(
                 "quads_bind_group",
                 instance_offset,
@@ -1907,6 +1930,81 @@ impl WgpuRendererCore {
             tile_starts,
             curve_base,
             paint_base,
+        })
+    }
+
+    fn write_vn_meshes(
+        &mut self,
+        scene: &Scene,
+        instance_offset: &mut u64,
+    ) -> Result<(Option<InstanceBinding>, u32)> {
+        if scene.vn_meshes.is_empty() {
+            return Ok((None, 0));
+        }
+        anyhow::ensure!(
+            scene.vn_meshes.len() <= VnPaintedMesh::MAX_IN_BUFFER,
+            "too many meshes in one frame"
+        );
+        let mut meshes = Vec::with_capacity(scene.vn_meshes.len());
+        let mut points = Vec::new();
+        for mesh in &scene.vn_meshes {
+            mesh.append_to(&mut meshes, &mut points);
+        }
+        let mut bytes = Vec::with_capacity(size_of_val(&*meshes) + size_of_val(&*points));
+        // SAFETY: both are `#[repr(C)]` records of 4-byte fields without padding.
+        unsafe {
+            bytes.extend_from_slice(Self::instance_bytes(&meshes));
+            bytes.extend_from_slice(Self::instance_bytes(&points));
+        }
+        let binding =
+            self.write_instance_binding("vn_meshes_bind_group", instance_offset, &bytes)?;
+        Ok((Some(binding), (size_of_val(&*meshes) / 4) as u32))
+    }
+
+    fn draw_vn_meshes(
+        &self,
+        draw: &GroupDraw<'_>,
+        range: Range<usize>,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) {
+        let Some(binding) = &draw.instances.vn_meshes else {
+            return;
+        };
+        let resources = self.resources();
+        pass.set_pipeline(self.vn_mesh_pipeline());
+        pass.set_bind_group(slot::GROUP_GLOBALS, &resources.globals_bind_group, &[]);
+        pass.set_bind_group(slot::GROUP_INSTANCES, &binding.bind_group, &[]);
+        for index in range {
+            let mesh = draw.scene.vn_meshes[index].draw(index);
+            pass.draw(
+                0..mesh.vertices,
+                mesh.first_instance..mesh.first_instance + mesh.instances,
+            );
+        }
+    }
+
+    /// Built by the first frame with a `mesh-gradient()`.
+    fn vn_mesh_pipeline(&self) -> &wgpu::RenderPipeline {
+        let resources = self.resources();
+        resources.pipelines.vn_meshes.get_or_init(|| {
+            let name = "vn_mesh";
+            let set = self.shaders.set().expect("wgpu renderer shader set");
+            let (vertex, fragment) =
+                PipelineShader::from_set(set, name).modules(&resources.device, name);
+            Self::create_pipeline(
+                &resources.device,
+                name,
+                (&format!("{name}_vertex"), &vertex),
+                (&format!("{name}_fragment"), &fragment),
+                &resources.bind_group_layouts.globals,
+                &resources.bind_group_layouts.instances,
+                None,
+                &[Some(Self::color_target(
+                    self.target_format,
+                    self.alpha_mode,
+                ))],
+                wgpu::PrimitiveTopology::TriangleList,
+            )
         })
     }
 
@@ -2930,6 +3028,7 @@ mod tests {
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
+                wgpu::PrimitiveTopology::TriangleStrip,
             );
             if i > 0 {
                 times.push(start.elapsed().as_secs_f64() * 1e3);

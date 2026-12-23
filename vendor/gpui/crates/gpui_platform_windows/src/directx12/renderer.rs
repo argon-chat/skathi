@@ -1595,6 +1595,7 @@ impl Renderer {
                 1,
             ),
             (!scene.paths.is_empty(), ShaderModule::PathTile, 1),
+            (!scene.vn_meshes.is_empty(), ShaderModule::VnMesh, 1),
             (!scene.vn_layers.is_empty(), ShaderModule::VnLayer, 1),
             (!scene.vn_underlays.is_empty(), ShaderModule::VnUnderlay, 1),
             (
@@ -3041,6 +3042,7 @@ impl Encoding<'_> {
                     1,
                 )
             }
+            PrimitiveBatch::VnMeshes(range) => self.meshes(range),
             PrimitiveBatch::Underlines(range) => {
                 let buffer = self.data.underlines;
                 self.draw(
@@ -3157,6 +3159,39 @@ impl Encoding<'_> {
             None,
             1,
         )
+    }
+    fn meshes(&mut self, range: std::ops::Range<usize>) -> Result<()> {
+        let mut records = Vec::with_capacity(range.len());
+        let mut points = Vec::new();
+        let meshes = &self.scene.vn_meshes[range];
+        ensure!(
+            meshes.len() <= gpui::VnPaintedMesh::MAX_IN_BUFFER,
+            "too many meshes in one frame"
+        );
+        for mesh in meshes {
+            mesh.append_to(&mut records, &mut points);
+        }
+        let points = upload(self.gpu, &self.retained, self.uploads, &points)?;
+        let buffer = upload(self.gpu, &self.retained, self.uploads, &records)?;
+        self.bind_root();
+        unsafe {
+            self.list
+                .SetGraphicsRootShaderResourceView(ROOT_PATH_CURVES, points);
+        }
+        for (index, mesh) in meshes.iter().enumerate() {
+            let draw = mesh.draw(index);
+            self.draw(
+                ShaderModule::VnMesh,
+                buffer,
+                draw.first_instance,
+                draw.instances,
+                draw.vertices,
+                None,
+                None,
+                1,
+            )?;
+        }
+        Ok(())
     }
     /// The linear copy at full size, then `levels` half-float pyramid levels.
     fn ensure_linear(&mut self, levels: usize) -> Result<()> {
@@ -4833,6 +4868,7 @@ mod tests {
         let text_paint = Arc::new(VnTextPaint {
             fill: VnTextFill {
                 group_id: 1,
+                meshes: Default::default(),
                 backgrounds: vec![linear_gradient(
                     90.,
                     linear_color_stop(rgb(0xff0000), 0.),
@@ -5336,6 +5372,7 @@ mod tests {
                 Case::Quads | Case::Solid | Case::Corners => ShaderModule::Quad,
                 Case::Shadows => ShaderModule::Shadow,
                 Case::Underlines => ShaderModule::Underline,
+                Case::Meshes => ShaderModule::VnMesh,
                 Case::Monochrome => ShaderModule::MonochromeSprite,
                 Case::Polychrome => ShaderModule::PolychromeSprite,
             };

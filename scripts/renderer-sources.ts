@@ -16,6 +16,7 @@ export const primitives = [
   "shadow",
   "underline",
   "path_tile",
+  "vn_mesh",
   "monochrome_sprite",
   "polychrome_sprite",
   "subpixel_sprite",
@@ -59,6 +60,7 @@ export async function rendererShaderRequest(compiler: string, primitive: Primiti
     "layout.slang",
     "paint.slang",
     "corners.slang",
+    "quad_shape.slang",
     "atlas.slang",
     "backdrop.slang",
     "filter.slang",
@@ -145,7 +147,7 @@ export async function compileRendererSource(compiler: string, primitive: Primiti
       throw new Error(`${file} must pass the clip distances to the fragment stage.`);
     }
   } else if (
-    (["quad", "shadow", "underline", "surface"].includes(primitive) || primitive.endsWith("_sprite")) &&
+    (["quad", "shadow", "underline", "vn_mesh", "surface"].includes(primitive) || primitive.endsWith("_sprite")) &&
     !code.includes(backend === "metal" ? "[[clip_distance]]" : "SV_ClipDistance")
   ) {
     throw new Error(`${file} is missing the clip planes. Rebuild redslangc with clip distance support.`);

@@ -42,6 +42,7 @@ enum Animatable {
     Overflow(gpui::Overflow),
     ObjectPosition(gpui::ObjectPosition),
     CornerShape(gpui::CornerShape),
+    Meshes(gpui::VnMeshLayers),
     TextShadows(TextShadows),
     BoxShadows(BoxShadows),
     Filters(FilterList),
@@ -353,6 +354,13 @@ fn slot_shape(v: Option<gpui::CornerShape>) -> Slot {
     v.map_or(Slot::Missing, |s| Slot::Value(Animatable::CornerShape(s)))
 }
 
+fn slot_meshes(v: &Option<gpui::VnMeshLayers>) -> Slot {
+    match v {
+        Some(meshes) if !meshes.is_empty() => Slot::Value(Animatable::Meshes(meshes.clone())),
+        _ => Slot::Missing,
+    }
+}
+
 fn slot_color(v: Option<Hsla>) -> Slot {
     v.map_or(Slot::Missing, |c| Slot::Value(Animatable::Color(c)))
 }
@@ -424,6 +432,8 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
                 None => Slot::Opaque(Opaque::NonSolidFill),
             },
         },
+        BackgroundImage => slot_meshes(&r.vn_background_meshes),
+        MaskImage => slot_meshes(&r.vn_mask_meshes),
         OutlineColor => slot_color(r.vn_outline.map(|ring| ring.color)),
         OutlineWidth => r.vn_outline.map_or(Slot::Missing, |ring| {
             Slot::Value(Animatable::Pixels(ring.width))
@@ -638,6 +648,15 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
         }
         Color => r.text.color = color(),
         BackgroundColor => r.background = color().map(|c| gpui::Fill::Color(c.into())),
+        BackgroundImage | MaskImage => {
+            if let Animatable::Meshes(meshes) = v {
+                *(if *p == BackgroundImage {
+                    &mut r.vn_background_meshes
+                } else {
+                    &mut r.vn_mask_meshes
+                }) = Some(meshes);
+            }
+        }
         OutlineColor | OutlineWidth | OutlineOffset => {
             if let Some(mut ring) = r.vn_outline.or(base.vn_outline) {
                 match (p, v) {
@@ -843,6 +862,8 @@ fn clear(r: &mut StyleRefinement, p: &TransitionProperty) {
         // it here would leave a hover colour painted by nobody.
         Fill | Stroke => {}
         BackgroundColor => r.background = None,
+        BackgroundImage => r.vn_background_meshes = None,
+        MaskImage => r.vn_mask_meshes = None,
         OutlineColor | OutlineWidth | OutlineOffset => r.vn_outline = None,
         BorderColor => {
             r.border_color = None;
@@ -917,6 +938,8 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         Filter => dst.vn_filter = src.vn_filter.clone(),
         Fill | Stroke => {}
         BackgroundColor => dst.background = src.background.clone(),
+        BackgroundImage => dst.vn_background_meshes = src.vn_background_meshes.clone(),
+        MaskImage => dst.vn_mask_meshes = src.vn_mask_meshes.clone(),
         OutlineColor | OutlineWidth | OutlineOffset => dst.vn_outline = src.vn_outline,
         BorderColor => {
             dst.border_color = src.border_color;
@@ -1111,6 +1134,7 @@ fn unify(a: Animatable, b: Animatable) -> Option<(Animatable, Animatable)> {
         (Filters(x), Filters(y)) if x.interpolates_with(y) => Some((a, b)),
         (ObjectPosition(_), ObjectPosition(_)) => Some((a, b)),
         (CornerShape(_), CornerShape(_)) => Some((a, b)),
+        (Meshes(from), Meshes(to)) => Some((Meshes(crate::mapper::matched_meshes(from, to)?), b)),
         (TextShadows(_), TextShadows(_)) => Some((a, b)),
         (BoxShadows(x), BoxShadows(y)) if x.interpolates_with(y) => Some((a, b)),
         (Size(x), Size(y)) if x.basis.is_none() || y.basis.is_none() || x.basis == y.basis => {
@@ -1182,6 +1206,7 @@ fn lerp(from: Animatable, to: Animatable, t: f32) -> Animatable {
             y_offset: gpui::Pixels::interpolate(a.y_offset, b.y_offset, t),
         }),
         (CornerShape(a), CornerShape(b)) => CornerShape(a.interpolate(b, t)),
+        (Meshes(a), Meshes(b)) => Meshes(a.vn_lerp(&b, t).unwrap_or(b)),
         (TextShadows(a), TextShadows(b)) => TextShadows(lerp_text_shadows(a, b, t)),
         (BoxShadows(a), BoxShadows(b)) => BoxShadows(lerp_box_shadows(a, b, t)),
         (Size(a), Size(b)) => Size(SizeForm::lerp(a, b, t)),
@@ -2184,6 +2209,9 @@ impl Animator {
         }
         let (from, to) = match (from, to) {
             (Slot::Value(a), Slot::Value(b)) => (a, b),
+            // Any other image is discrete, and a transition of it does not run.
+            (Slot::Missing, Slot::Value(Animatable::Meshes(_)))
+            | (Slot::Value(Animatable::Meshes(_)), Slot::Missing) => return Endpoints::Snap,
             (Slot::Missing, Slot::Value(b)) => match initial(property) {
                 Some(a) => (a, b),
                 None => {
@@ -2250,6 +2278,18 @@ impl Animator {
                 (Animatable::BoxShadows(_), Animatable::BoxShadows(_))
             ) =>
             {
+                Endpoints::Snap
+            }
+            None if matches!(
+                property,
+                TransitionProperty::BackgroundImage | TransitionProperty::MaskImage
+            ) =>
+            {
+                self.warn_once(format!(
+                    "transition of {} between `mesh-gradient()`s of different sizes snaps. Give \
+                     both the same number of columns and rows, in the same layers",
+                    property.name()
+                ));
                 Endpoints::Snap
             }
             None => {

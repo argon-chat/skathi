@@ -10,6 +10,8 @@ pub(crate) enum ShaderModule {
     BackdropFilter,
     Underline,
     PathTile,
+    /// vue-native fork: a `mesh-gradient()`; the D3D12 renderer's only.
+    VnMesh,
     MonochromeSprite,
     SubpixelSprite,
     PolychromeSprite,

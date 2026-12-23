@@ -1618,6 +1618,7 @@ mod tests {
                 let text_paint = window.vn_text_paint(
                     crate::VnTextFill {
                         group_id: 1,
+                        meshes: Default::default(),
                         backgrounds: vec![crate::blue().into()],
                     },
                     Bounds::new(point(px(0.), px(0.)), size(px(200.), px(100.))),
@@ -1709,6 +1710,7 @@ mod tests {
                 let paint = window.vn_text_paint(
                     crate::VnTextFill {
                         group_id: 1,
+                        meshes: Default::default(),
                         backgrounds: vec![crate::blue().into()],
                     },
                     Bounds::new(point(px(0.), px(0.)), size(px(200.), px(100.))),

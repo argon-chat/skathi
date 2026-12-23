@@ -158,6 +158,12 @@ fn scale(s: &mut StyleRefinement, z: f32) {
     if let Some(origin) = &mut s.vn_transform_origin {
         transform_lengths(origin, z);
     }
+    for meshes in [&mut s.vn_background_meshes, &mut s.vn_mask_meshes]
+        .into_iter()
+        .flatten()
+    {
+        meshes.vn_scale_pixels(z);
+    }
     if let Some(o) = &mut s.vn_outline {
         o.width *= z;
         o.offset *= z;

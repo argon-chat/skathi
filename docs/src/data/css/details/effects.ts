@@ -353,6 +353,7 @@ function reveal() {
     edgeCases: [
       "A masked SVG stays sharp under `transform: scale()`.",
       "A gradient mask tiles only when `mask-size` gives both axes; otherwise it covers the box once.",
+      "The layers of a mask with a `mesh-gradient()` add up in one `mask-mode` inside the box. Another `mask-composite`, mixed modes and `mask-clip: no-clip` give an advisory.",
     ],
   },
   "mask-position": {
