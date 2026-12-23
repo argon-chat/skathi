@@ -1,11 +1,12 @@
 //! Which boxes share lines of text (CSS 2 §9.2), and the white space at the ends of those lines
 //! (CSS Text 3 §4.1). The lines themselves are gpui's [`gpui::Paragraph`].
 
-use gpui::{AnyElement, IntoElement as _, VnInlineAlign};
-use sk_css::{Extras, WhiteSpaceMode};
+use gpui::{AnyElement, Display, IntoElement as _, Position, VnInlineAlign, VnOuterDisplay};
+use sk_css::{Interaction, WhiteSpaceMode};
 
 use crate::render::{popped_out, white_space_at};
 use crate::tree::{Kind, Node, Tree};
+use crate::{live_state, tree};
 
 /// Is the element inline-level unless `display` says otherwise?
 pub(crate) fn inline_level_tag(tag: &str) -> bool {
@@ -92,24 +93,98 @@ impl Level {
     }
 }
 
-/// A flex or grid container: each of its children is an item, with lines of its own.
-pub(crate) fn lays_out_items(node: &Node) -> bool {
-    node.kind == Kind::Element
-        && matches!(
-            node.computed.as_ref().and_then(|cs| cs.base.display),
-            Some(gpui::Display::Flex | gpui::Display::Grid | gpui::Display::GridLanes)
-        )
+/// The declarations that place a box among its siblings.
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    display: Option<Display>,
+    outer: Option<VnOuterDisplay>,
+    position: Option<Position>,
 }
 
-fn styled_level(tag: Option<&str>, style: Option<(&gpui::StyleRefinement, &Extras)>) -> Level {
-    let display = style.and_then(|(base, _)| base.display);
-    if display == Some(gpui::Display::None) {
+impl Placement {
+    fn of(style: &gpui::StyleRefinement) -> Self {
+        Self {
+            display: style.display,
+            outer: style.vn_outer_display,
+            position: style.position,
+        }
+    }
+
+    /// The declarations in force for element `id`, with those of the states that hold.
+    fn in_force(
+        t: &Tree,
+        id: u32,
+        cs: &sk_css::ComputedStates,
+        focus_holds: fn(&Tree, u32, Interaction) -> bool,
+    ) -> Self {
+        let mut placement = Self::of(&cs.base);
+        if cs.state_may_change_geometry {
+            let inert = cs.extras.pointer_events_none == Some(true);
+            for (key, state, rung) in cs.rungs(id.into()) {
+                if rung.display.is_none() && rung.position.is_none() {
+                    continue;
+                }
+                let key = key as u32;
+                let holds = match state {
+                    Interaction::Hover => tree::is_hovered(key),
+                    // The renderer gives an inert element no `:active` rung.
+                    Interaction::Active => !inert && live_state::active_holds(t, key),
+                    _ => focus_holds(t, key, state),
+                };
+                if holds {
+                    if rung.display.is_some() {
+                        placement.display = rung.display;
+                        placement.outer = rung.vn_outer_display;
+                    }
+                    placement.position = rung.position.or(placement.position);
+                }
+            }
+        }
+        if placement.display == Some(Display::None)
+            && !cs.transitions.is_empty()
+            && let Some((display, outer)) = tree::lingering_display(id)
+        {
+            placement.display = outer.map(|_| display);
+            placement.outer = outer;
+        }
+        placement
+    }
+
+    fn lays_out_items(&self) -> bool {
+        matches!(
+            self.display,
+            Some(Display::Flex | Display::Grid | Display::GridLanes)
+        )
+    }
+}
+
+fn placement(t: &Tree, id: u32, node: &Node) -> Placement {
+    node.computed
+        .as_ref()
+        .map_or_else(Placement::default, |cs| {
+            Placement::in_force(t, id, cs, live_state::drawn_focus_holds)
+        })
+}
+
+/// A flex or grid container: each of its children is an item, with lines of its own.
+pub(crate) fn lays_out_items(t: &Tree, id: u32, node: &Node) -> bool {
+    node.kind == Kind::Element && placement(t, id, node).lays_out_items()
+}
+
+fn placed_level(tag: Option<&str>, placement: Placement) -> Level {
+    let Placement {
+        display,
+        outer,
+        position,
+    } = placement;
+    if display == Some(Display::None) {
         return Level::Hidden;
     }
-    let declared = style.and_then(|(_, extras)| extras.inline_level);
-    let inline_level =
-        declared.unwrap_or_else(|| display.is_none() && tag.is_none_or(inline_level_tag));
-    if style.is_some_and(|(base, _)| base.position == Some(gpui::Position::Absolute)) {
+    let inline_level = match outer {
+        Some(outer) => outer != VnOuterDisplay::Block,
+        None => display.is_none() && tag.is_none_or(inline_level_tag),
+    };
+    if position == Some(Position::Absolute) {
         return Level::OutOfFlow {
             block_level: !inline_level,
         };
@@ -117,7 +192,7 @@ fn styled_level(tag: Option<&str>, style: Option<(&gpui::StyleRefinement, &Extra
     if !inline_level {
         return Level::Block;
     }
-    let flows = display.is_none() || style.is_some_and(|(_, x)| x.inline_flow == Some(true));
+    let flows = display.is_none() || outer == Some(VnOuterDisplay::InlineFlow);
     if flows && !tag.is_some_and(|tag| REPLACED_TAGS.contains(&tag)) {
         Level::Inline
     } else {
@@ -126,9 +201,8 @@ fn styled_level(tag: Option<&str>, style: Option<(&gpui::StyleRefinement, &Extra
 }
 
 /// The level of an element in its parent, whether or not it generates a box.
-pub(crate) fn element_level(t: &Tree, node: &Node) -> Level {
-    let style = node.computed.as_ref().map(|cs| (&*cs.base, &cs.extras));
-    let level = styled_level(Some(t.name(node.tag)), style);
+pub(crate) fn element_level(t: &Tree, id: u32, node: &Node) -> Level {
+    let level = placed_level(Some(t.name(node.tag)), placement(t, id, node));
     match level {
         Level::Inline | Level::Atom => {}
         level => return level,
@@ -136,28 +210,28 @@ pub(crate) fn element_level(t: &Tree, node: &Node) -> Level {
     let Some(parent) = t.node(node.parent) else {
         return Level::Block;
     };
-    if lays_out_items(parent) || t.name(parent.tag) == crate::editor::TAG {
+    if lays_out_items(t, node.parent, parent) || t.name(parent.tag) == crate::editor::TAG {
         return Level::Block;
     }
     // A block box in an inline one interrupts its lines, so the inline box is laid out as a block
     // around lines and blocks.
-    if level == Level::Inline && holds_a_block(t, node) {
+    if level == Level::Inline && holds_a_block(t, id, node) {
         return Level::Block;
     }
     level
 }
 
-fn holds_a_block(t: &Tree, node: &Node) -> bool {
+fn holds_a_block(t: &Tree, id: u32, node: &Node) -> bool {
     pseudos(node, Side::After)
         .into_iter()
         .flatten()
-        .any(|pseudo| pseudo_level(node, pseudo) == Level::Block)
+        .any(|pseudo| pseudo_level(t, id, node, pseudo) == Level::Block)
         || node.children.iter().any(|&c| {
             !popped_out(c)
                 && t.node(c).is_some_and(|kid| {
                     kid.kind == Kind::Element
                         && !kid.menu_popup
-                        && element_level(t, kid) == Level::Block
+                        && element_level(t, c, kid) == Level::Block
                 })
         })
 }
@@ -172,21 +246,26 @@ pub(crate) fn level(t: &Tree, id: u32) -> Option<Level> {
         Kind::Anchor => None,
         Kind::Text => (!node.text.is_empty()).then_some(Level::Text),
         Kind::Element if node.menu_popup => None,
-        Kind::Element => Some(element_level(t, node)),
+        Kind::Element => Some(element_level(t, id, node)),
     }
 }
 
 /// The level of a `::before` or `::after` in its element.
-pub(crate) fn pseudo_level(owner: &Node, pseudo: &sk_css::PseudoBox) -> Level {
-    match styled_level(None, Some((&pseudo.style, &pseudo.extras))) {
-        Level::Inline | Level::Atom if lays_out_items(owner) => Level::Block,
+pub(crate) fn pseudo_level(
+    t: &Tree,
+    owner_id: u32,
+    owner: &Node,
+    pseudo: &sk_css::PseudoBox,
+) -> Level {
+    match placed_level(None, Placement::of(&pseudo.style)) {
+        Level::Inline | Level::Atom if lays_out_items(t, owner_id, owner) => Level::Block,
         level => level,
     }
 }
 
 /// Is the element an inline box, its content in the lines of a block container around it?
 pub(crate) fn is_inline_box(t: &Tree, id: u32, node: &Node) -> bool {
-    node.kind == Kind::Element && !popped_out(id) && element_level(t, node) == Level::Inline
+    node.kind == Kind::Element && !popped_out(id) && element_level(t, id, node) == Level::Inline
 }
 
 /// The computed value of `display`: a flex or grid item, an absolutely positioned box and the root are
@@ -203,14 +282,15 @@ pub(crate) fn computed_display(
         return "block";
     };
     let tag = (!pseudo).then(|| t.name(node.tag));
-    let parent = if pseudo {
-        Some(node)
-    } else {
-        t.node(node.parent)
+    let parent = if pseudo { id } else { node.parent };
+    let placement = match pseudo {
+        true => Placement::of(&cs.base),
+        false => Placement::in_force(t, id, cs, live_state::focus_holds),
     };
-    let level = styled_level(tag, Some((&cs.base, &cs.extras)));
-    let inline = level.is_inline_level() && !parent.is_none_or(lays_out_items);
-    match (shown.or(cs.base.display), inline) {
+    let inline = placed_level(tag, placement).is_inline_level()
+        && t.node(parent)
+            .is_some_and(|node| !lays_out_items(t, parent, node));
+    match (shown.or(placement.display), inline) {
         (Some(D::None), _) => "none",
         (Some(D::Flex), false) => "flex",
         (Some(D::Flex), true) => "inline-flex",
@@ -219,7 +299,7 @@ pub(crate) fn computed_display(
         (Some(D::GridLanes), false) => "grid-lanes",
         (Some(D::GridLanes), true) => "inline-grid-lanes",
         (_, false) => "block",
-        (Some(_), true) if cs.extras.inline_flow == Some(true) => "inline",
+        (Some(_), true) if placement.outer == Some(VnOuterDisplay::InlineFlow) => "inline",
         (None, true) if !matches!(tag, Some("button" | "input" | "select" | "textarea")) => {
             "inline"
         }
@@ -228,10 +308,12 @@ pub(crate) fn computed_display(
 }
 
 /// Does the node's place depend on a line it shares with its siblings?
-pub(crate) fn in_a_line(t: &Tree, node: &Node) -> bool {
+pub(crate) fn in_a_line(t: &Tree, id: u32, node: &Node) -> bool {
     match node.kind {
-        Kind::Text => !t.node(node.parent).is_some_and(lays_out_items),
-        Kind::Element => element_level(t, node).is_inline_level(),
+        Kind::Text => !t
+            .node(node.parent)
+            .is_some_and(|parent| lays_out_items(t, node.parent, parent)),
+        Kind::Element => element_level(t, id, node).is_inline_level(),
         Kind::Anchor => false,
     }
 }
@@ -294,13 +376,15 @@ fn text_edge(text: &str, mode: WhiteSpaceMode, side: Side) -> Option<Edge> {
 }
 
 fn pseudo_edge(
+    t: &Tree,
+    owner_id: u32,
     owner: &Node,
     pseudo: Option<&sk_css::PseudoBox>,
     mode: WhiteSpaceMode,
     side: Side,
 ) -> Option<Edge> {
     let pseudo = pseudo?;
-    match pseudo_level(owner, pseudo) {
+    match pseudo_level(t, owner_id, owner, pseudo) {
         Level::Block => Some(Edge::Line),
         Level::Atom => Some(Edge::Content),
         Level::Inline => {
@@ -343,10 +427,10 @@ fn node_edge(t: &Tree, id: u32, side: Side) -> Option<Edge> {
         Level::Inline => {
             let mode = white_space_at(t, id);
             let [near, far] = pseudos(node, side);
-            pseudo_edge(node, near, mode, side)
+            pseudo_edge(t, id, node, near, mode, side)
                 .or_else(|| text_edge(&node.text, mode, side))
                 .or_else(|| children_edge(t, &node.children, side))
-                .or_else(|| pseudo_edge(node, far, mode, side))
+                .or_else(|| pseudo_edge(t, id, node, far, mode, side))
         }
     }
 }
@@ -369,7 +453,7 @@ fn edge_beside(t: &Tree, id: u32, child: Option<u32>, side: Side) -> Edge {
             }
         }
         let [_, pseudo] = pseudos(node, side);
-        if let Some(edge) = pseudo_edge(node, pseudo, white_space_at(t, id), side) {
+        if let Some(edge) = pseudo_edge(t, id, node, pseudo, white_space_at(t, id), side) {
             return edge;
         }
         if !is_inline_box(t, id, node) {
@@ -416,7 +500,9 @@ pub(crate) fn text_makes_a_box(t: &Tree, id: u32, node: &Node) -> bool {
     if !mode.collapses_spaces() || (mode.preserves_newlines() && node.text.contains('\n')) {
         return true;
     }
-    if t.node(node.parent).is_none_or(lays_out_items) {
+    if t.node(node.parent)
+        .is_none_or(|parent| lays_out_items(t, node.parent, parent))
+    {
         return false;
     }
     edge_beside(t, node.parent, Some(id), Side::Before) == Edge::Content
@@ -439,7 +525,7 @@ pub(crate) fn trim_edges<'a>(
     let Some(parent) = t.node(node.parent) else {
         return text;
     };
-    if lays_out_items(parent) {
+    if lays_out_items(t, node.parent, parent) {
         // Contiguous text is one anonymous item; its ends are where the run meets an element.
         let mut prev = None;
         let mut next = None;

@@ -144,12 +144,6 @@ pub struct Extras {
     /// `user-select` as declared; `auto` defers to the parent when a selection asks
     /// (`sk_tree::selection`), so it is not folded down.
     pub user_select: Option<UserSelect>,
-    /// The `display` had an inline outer type. taffy lays the box out block-level, which ignores
-    /// the parent's `text-align`; the renderer advises (`advise_inline_level`).
-    pub inline_level: Option<bool>,
-    /// The `display` was `inline`: the box's content joins the parent's lines instead of
-    /// starting its own (`inline-block` and `inline-flex` start their own).
-    pub inline_flow: Option<bool>,
     pub appearance_none: Option<bool>,
     pub appearance_textfield: Option<bool>,
     pub field_sizing: Option<crate::LayoutValue<crate::FieldSizing>>,
@@ -863,12 +857,6 @@ impl Extras {
         }
         if other.user_select.is_some() {
             self.user_select = other.user_select;
-        }
-        if other.inline_level.is_some() {
-            self.inline_level = other.inline_level;
-        }
-        if other.inline_flow.is_some() {
-            self.inline_flow = other.inline_flow;
         }
         if other.fill.is_some() {
             self.fill = other.fill;
@@ -1883,7 +1871,10 @@ fn reset_box_property(name: &str, r: &mut StyleRefinement) -> bool {
             r.vn_outline = None
         }
         "opacity" => r.opacity = None,
-        "display" => r.display = None,
+        "display" => {
+            r.display = None;
+            r.vn_outer_display = None;
+        }
         _ => return false,
     }
     true
@@ -1931,10 +1922,6 @@ pub(crate) fn apply_dynamic(
     let value = siblings.unwrap_or(value);
     if reset_to_default(name, value.trim(), r) {
         set_paint_inheritance(r, paint_channels(name), false);
-        if name == "display" {
-            x.inline_level = None;
-            x.inline_flow = None;
-        }
         if matches!(name, "background" | "background-image") {
             x.background_images = None;
             x.background_urls = None;
@@ -6312,18 +6299,16 @@ fn apply_with_interpolation(
     match p {
         Display(d) => {
             use lightningcss::properties::display::{Display as D, DisplayOutside};
-            // Reset on every `display` declaration, so a later `display: flex` un-does an earlier
+            // Set on every `display` declaration, so a later `display: flex` un-does an earlier
             // `display: inline-flex` rather than leaving the flag behind (`refine` is later-wins
             // per FIELD).
-            x.inline_level = Some(matches!(
-                d,
-                D::Pair(p) if matches!(p.outside, DisplayOutside::Inline)
-            ));
-            x.inline_flow = Some(matches!(
-                d,
-                D::Pair(p) if matches!(p.outside, DisplayOutside::Inline)
-                    && matches!(p.inside, DisplayInside::Flow)
-            ));
+            r.vn_outer_display = Some(match d {
+                D::Pair(p) if matches!(p.outside, DisplayOutside::Inline) => match p.inside {
+                    DisplayInside::Flow => gpui::VnOuterDisplay::InlineFlow,
+                    _ => gpui::VnOuterDisplay::Inline,
+                },
+                _ => gpui::VnOuterDisplay::Block,
+            });
             r.display = Some(match d {
                 D::Keyword(DisplayKeyword::None) => gpui::Display::None,
                 D::Pair(pair) => match pair.inside {
@@ -8933,8 +8918,10 @@ fn apply_unparsed(
         };
         if let Some(inline) = lanes {
             r.display = Some(gpui::Display::GridLanes);
-            x.inline_level = Some(inline);
-            x.inline_flow = Some(false);
+            r.vn_outer_display = Some(match inline {
+                true => gpui::VnOuterDisplay::Inline,
+                false => gpui::VnOuterDisplay::Block,
+            });
             return true;
         }
     }
@@ -10431,9 +10418,9 @@ mod tests {
         ] {
             assert!(!crate::catalog::supports(name, value), "{name} {value}");
         }
-        let (r, x, _) = map_full("display: inline-grid-lanes; display: flex");
+        let r = clean("display: inline-grid-lanes; display: flex");
         assert_eq!(r.display, Some(gpui::Display::Flex));
-        assert_eq!(x.inline_level, Some(false));
+        assert_eq!(r.vn_outer_display, Some(gpui::VnOuterDisplay::Block));
         let r = clean("display:grid; display:grid-lanes; grid-template-columns: repeat(auto-fit,auto); grid-auto-flow:dense");
         assert_eq!(r.display, Some(gpui::Display::GridLanes));
         assert!(r.vn_grid_cols_auto.unwrap().fit);

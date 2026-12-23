@@ -749,6 +749,9 @@ pub struct Style {
     pub vn_background_meshes: crate::VnMeshLayers,
     /// vue-native fork: the points of the `mesh-gradient()`s of the CSS `mask`.
     pub vn_mask_meshes: crate::VnMeshLayers,
+    /// vue-native fork: what the declared CSS `display` makes of the box in its parent. The embedder
+    /// reads it; the layout does not.
+    pub vn_outer_display: VnOuterDisplay,
 
     /// CSS color inheritance is resolved per longhand after the cascade.
     #[refineable]
@@ -3305,6 +3308,7 @@ impl Default for Style {
             vn_background_clips: Vec::new(),
             vn_background_meshes: Default::default(),
             vn_mask_meshes: Default::default(),
+            vn_outer_display: Default::default(),
             vn_inherit_border: Edges::default(),
             vn_inherit_background: false,
             vn_inherit_outline: false,
@@ -3717,6 +3721,19 @@ pub enum Display {
     Inline,
     /// The children will not be laid out, and will follow absolute positioning
     None,
+}
+
+/// vue-native fork: the outer type of a CSS `display` value.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+pub enum VnOuterDisplay {
+    /// The box starts a line of its own.
+    #[default]
+    Block,
+    /// `inline-block`, `inline-flex` and the like: the box is in a line as a whole.
+    Inline,
+    /// `inline`: the content of the box is in the lines of its parent.
+    InlineFlow,
 }
 
 /// Controls whether flex items are forced onto one line or can wrap onto multiple lines.

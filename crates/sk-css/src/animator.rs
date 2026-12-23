@@ -34,7 +34,8 @@ enum Animatable {
     /// A cross-fade between different effects: the first at `1 - t` beneath the second at `t`.
     EffectFade(EffectSpec, EffectSpec, f32),
     Transform(TransformSpec),
-    Display(gpui::Display),
+    /// The outer type is `None` for the display an element has without a declaration.
+    Display(gpui::Display, Option<gpui::VnOuterDisplay>),
     ContentHidden(bool),
     Cursor(gpui::CursorStyle),
     FlexDirection(gpui::FlexDirection),
@@ -505,7 +506,7 @@ fn slot_of(r: &StyleRefinement, p: &TransitionProperty) -> Slot {
         BorderBottomWidth => slot_absolute(r.border_widths.bottom),
         BorderLeftWidth => slot_absolute(r.border_widths.left),
         Display => r.display.map_or(Slot::Missing, |display| {
-            Slot::Value(Animatable::Display(display))
+            Slot::Value(Animatable::Display(display, r.vn_outer_display))
         }),
         ContentVisibility => r.vn_content_hidden.map_or(Slot::Missing, |hidden| {
             Slot::Value(Animatable::ContentHidden(hidden))
@@ -774,8 +775,9 @@ fn install(r: &mut StyleRefinement, base: &StyleRefinement, p: &TransitionProper
         BorderBottomWidth => r.border_widths.bottom = to_absolute(&v),
         BorderLeftWidth => r.border_widths.left = to_absolute(&v),
         Display => {
-            if let Animatable::Display(display) = v {
+            if let Animatable::Display(display, outer) = v {
                 r.display = Some(display);
+                r.vn_outer_display = outer;
             }
         }
         ContentVisibility => {
@@ -899,7 +901,10 @@ fn clear(r: &mut StyleRefinement, p: &TransitionProperty) {
         BorderRightWidth => r.border_widths.right = None,
         BorderBottomWidth => r.border_widths.bottom = None,
         BorderLeftWidth => r.border_widths.left = None,
-        Display => r.display = None,
+        Display => {
+            r.display = None;
+            r.vn_outer_display = None;
+        }
         ContentVisibility => r.vn_content_hidden = None,
         Cursor => r.mouse_cursor = None,
         FlexDirection => r.flex_direction = None,
@@ -979,7 +984,10 @@ fn copy_property(dst: &mut StyleRefinement, src: &StyleRefinement, p: &Transitio
         BorderRightWidth => dst.border_widths.right = src.border_widths.right,
         BorderBottomWidth => dst.border_widths.bottom = src.border_widths.bottom,
         BorderLeftWidth => dst.border_widths.left = src.border_widths.left,
-        Display => dst.display = src.display,
+        Display => {
+            dst.display = src.display;
+            dst.vn_outer_display = src.vn_outer_display;
+        }
         ContentVisibility => dst.vn_content_hidden = src.vn_content_hidden,
         Cursor => dst.mouse_cursor = src.mouse_cursor,
         FlexDirection => dst.flex_direction = src.flex_direction,
@@ -1090,7 +1098,7 @@ fn initial(p: &TransitionProperty) -> Option<Animatable> {
         | BorderLeftWidth
         | RowGap
         | ColumnGap => Some(Animatable::Pixels(Pixels::from(0.0))),
-        Display => Some(Animatable::Display(gpui::Display::default())),
+        Display => Some(Animatable::Display(gpui::Display::default(), None)),
         ContentVisibility => Some(Animatable::ContentHidden(false)),
         Cursor => Some(Animatable::Cursor(gpui::CursorStyle::Arrow)),
         FlexDirection => Some(Animatable::FlexDirection(gpui::FlexDirection::Row)),
@@ -1487,11 +1495,11 @@ impl Track {
             return self.from.clone();
         }
         match (&self.from, &self.to) {
-            (Animatable::Display(gpui::Display::None), Animatable::Display(_))
+            (Animatable::Display(gpui::Display::None, _), Animatable::Display(..))
             | (Animatable::ContentHidden(true), Animatable::ContentHidden(false)) => {
                 self.to.clone()
             }
-            (Animatable::Display(_), Animatable::Display(gpui::Display::None))
+            (Animatable::Display(..), Animatable::Display(gpui::Display::None, _))
             | (Animatable::ContentHidden(false), Animatable::ContentHidden(true)) => {
                 if self.finished(now) {
                     self.to.clone()
@@ -1892,10 +1900,19 @@ impl Animator {
     }
 
     pub fn display_at(&self, node: u32, now: Instant) -> Option<gpui::Display> {
+        self.displays_at(node, now).map(|(display, _)| display)
+    }
+
+    /// [`Animator::display_at`] with the outer type, `None` for a display nothing declared.
+    pub fn displays_at(
+        &self,
+        node: u32,
+        now: Instant,
+    ) -> Option<(gpui::Display, Option<gpui::VnOuterDisplay>)> {
         self.nodes.get(&node)?.iter().find_map(|track| {
             if track.property == TransitionProperty::Display && !track.finished(now) {
-                if let Animatable::Display(display) = track.value(now) {
-                    return Some(display);
+                if let Animatable::Display(display, outer) = track.value(now) {
+                    return Some((display, outer));
                 }
             }
             None

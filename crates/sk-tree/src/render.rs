@@ -3146,9 +3146,9 @@ fn build_node<V: 'static>(
                     }
                     let background_kids = kids.len();
                     if d.style().vn_content_hidden != Some(true) {
-                        let items = crate::inline::lays_out_items(node);
+                        let items = crate::inline::lays_out_items(t, id, node);
                         let mut flow: Vec<Built> = Vec::new();
-                        let mut child = |c: u32, window: &mut Window, cx: &mut Context<V>| {
+                        let child = |c: u32, window: &mut Window, cx: &mut Context<V>| {
                             let level = match items {
                                 true => Level::Block,
                                 false => crate::inline::level(t, c).unwrap_or(Level::Hidden),
@@ -3563,9 +3563,9 @@ pub(crate) fn clip_replaced(
 
 /// Does the box's position in its parent follow its baseline (a baseline-aligned flex or grid
 /// item, or an item of a line)?
-pub(crate) fn placed_by_baseline(t: &Tree, node: &crate::tree::Node) -> bool {
+pub(crate) fn placed_by_baseline(t: &Tree, id: u32, node: &crate::tree::Node) -> bool {
     let own = node.computed.as_ref().and_then(|cs| cs.base.align_self);
-    if own == Some(gpui::AlignSelf::Baseline) || crate::inline::in_a_line(t, node) {
+    if own == Some(gpui::AlignSelf::Baseline) || crate::inline::in_a_line(t, id, node) {
         return true;
     }
     let Some(parent) = t.node(node.parent) else {
@@ -3734,7 +3734,7 @@ fn pseudo_element(
     stacking: &Stacking,
     window: &Window,
 ) -> Built {
-    let level = crate::inline::pseudo_level(node, pb);
+    let level = crate::inline::pseudo_level(t, owner, node, pb);
     let align = crate::vertical_align::pseudo_in_line(t, owner, pb, level, window);
     let mut d = div();
     *d.style() = (*pb.style).clone();
@@ -8647,8 +8647,8 @@ mod tests {
                 set_style(t, row, &|cs| {
                     let mut base = gpui::StyleRefinement::default();
                     base.display = Some(gpui::Display::Flex);
+                    base.vn_outer_display = Some(gpui::VnOuterDisplay::Block);
                     cs.base = std::rc::Rc::new(base);
-                    cs.extras.inline_level = Some(false);
                 });
             }
             assert!(!generates_a_box(t, row_gap));
@@ -9002,12 +9002,8 @@ mod tests {
             }
             let inline_flex = || {
                 Some(computed(
-                    displayed(gpui::Display::Flex),
-                    sk_css::Extras {
-                        inline_level: Some(true),
-                        inline_flow: Some(false),
-                        ..Default::default()
-                    },
+                    outer(gpui::Display::Flex, gpui::VnOuterDisplay::Inline),
+                    Default::default(),
                 ))
             };
 
@@ -9047,12 +9043,8 @@ mod tests {
             let declared_inline = t.create_element(span);
             t.insert(declared_inline, para, 0);
             t.node_mut(declared_inline).unwrap().computed = Some(computed(
-                displayed(gpui::Display::Block),
-                sk_css::Extras {
-                    inline_level: Some(true),
-                    inline_flow: Some(true),
-                    ..Default::default()
-                },
+                outer(gpui::Display::Block, gpui::VnOuterDisplay::InlineFlow),
+                Default::default(),
             ));
             let kept = text_in(t, declared_inline, " b ");
             text_in(t, para, "c");
@@ -9061,12 +9053,8 @@ mod tests {
             let chip = t.create_element(span);
             t.insert(chip, para, 0);
             t.node_mut(chip).unwrap().computed = Some(computed(
-                displayed(gpui::Display::Block),
-                sk_css::Extras {
-                    inline_level: Some(true),
-                    inline_flow: Some(false),
-                    ..Default::default()
-                },
+                outer(gpui::Display::Block, gpui::VnOuterDisplay::Inline),
+                Default::default(),
             ));
             let boxed = text_in(t, chip, " d ");
             assert_eq!(shown(t, boxed), "d");
@@ -9097,6 +9085,13 @@ mod tests {
             base: std::rc::Rc::new(base),
             extras,
             ..Default::default()
+        }
+    }
+
+    fn outer(d: gpui::Display, outer: gpui::VnOuterDisplay) -> gpui::StyleRefinement {
+        gpui::StyleRefinement {
+            vn_outer_display: Some(outer),
+            ..displayed(d)
         }
     }
 

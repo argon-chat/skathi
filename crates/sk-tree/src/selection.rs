@@ -463,7 +463,8 @@ fn is_block(t: &Tree, n: &Node) -> bool {
         }
     }
     let cs = n.computed.as_ref();
-    if cs.is_some_and(|cs| cs.extras.inline_level == Some(true)) {
+    let outer = cs.and_then(|cs| cs.base.vn_outer_display);
+    if outer.is_some_and(|outer| outer != gpui::VnOuterDisplay::Block) {
         return false;
     }
     let declared = cs.and_then(|cs| cs.base.display);

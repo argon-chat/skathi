@@ -95,6 +95,97 @@ describe("the lines of nested boxes", () => {
   );
 });
 
+describe("an element a state shows", () => {
+  /** The boxes in a row of its own at rest, in the state, and with the state's rules always on. */
+  async function shown(what: string, press = false): Promise<Record<"rest" | "held" | "on", string>> {
+    const boxes = (then: string) =>
+      app.eval(`(() => {
+        const row = document.querySelector(".row");
+        ${then}
+        const o = row.getBoundingClientRect();
+        return JSON.stringify([...row.querySelectorAll("*")].map((e) => {
+          const r = e.getBoundingClientRect();
+          return [e.className, getComputedStyle(e).display, r.x - o.x, r.y - o.y, r.width, r.height];
+        }));
+      })()`);
+    await app.eval(`(() => {
+      const row = document.createElement("div");
+      row.className = "row";
+      row.append("Row ", document.createElement("span"), " ", document.createElement("i"), " tail");
+      row.children[0].className = ${JSON.stringify(what)};
+      row.children[0].append("Edit");
+      row.children[1].append("after");
+      document.getElementById("root").prepend(row);
+    })()`);
+    const mouse = (kind: string, y: number, extra = {}) => app.send("mouse", { x: 5, y, kind, ...extra });
+    try {
+      await mouse("move", 500);
+      const rest = String(await boxes(""));
+      await mouse("move", 10);
+      if (press) await mouse("down", 10);
+      await Bun.sleep(100);
+      const held = String(await boxes(""));
+      if (press) await mouse("up", 10);
+      await mouse("move", 500);
+      await Bun.sleep(100);
+      expect(String(await boxes(""))).toBe(rest);
+      return { rest, held, on: String(await boxes(`row.classList.add("on");`)) };
+    } finally {
+      await app.eval(`document.querySelector(".row").remove()`);
+    }
+  }
+
+  for (const [state, what] of [
+    [":hover", "act flex"],
+    [":hover", "act block"],
+    [":hover", "act text"],
+    [":hover", "out"],
+    [":active", "act press"],
+  ] as const)
+    test(
+      `${what} on ${state}`,
+      async () => {
+        const { rest, held, on } = await shown(what, state === ":active");
+        expect(held).toBe(on);
+        expect(held).not.toBe(rest);
+      },
+      T,
+    );
+});
+
+test(
+  "an inline-block an ellipsis or a line clamp cut off takes no click",
+  async () => {
+    const CUT = {
+      ellipsis: "width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis",
+      clamp: "width:120px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden",
+      none: "width:240px",
+    };
+    const clicks = async (style: string) => {
+      const x = Number(
+        await app.eval(`(() => {
+          const p = document.createElement("p");
+          p.id = "cut";
+          p.setAttribute("style", ${JSON.stringify(style)});
+          const button = document.createElement("button");
+          globalThis.clicks = 0;
+          button.addEventListener("click", () => globalThis.clicks++);
+          button.append("Delete");
+          p.append("one two ", button, " and");
+          document.getElementById("root").prepend(p);
+          return button.getBoundingClientRect().x;
+        })()`),
+      );
+      await Bun.sleep(100);
+      for (const kind of ["move", "down", "up"]) await app.send("mouse", { x: Math.max(x, 80) + 15, y: 10, kind });
+      await Bun.sleep(50);
+      return app.eval(`document.getElementById("cut").remove(), globalThis.clicks`);
+    };
+    expect([await clicks(CUT.ellipsis), await clicks(CUT.clamp), await clicks(CUT.none)]).toEqual([0, 0, 1]);
+  },
+  T,
+);
+
 describe("a paragraph that changes", () => {
   /** The boxes in the case after `change`, and those of the same content in new elements. */
   async function changed(name: string, change: string): Promise<{ before: unknown; after: unknown; fresh: unknown }> {

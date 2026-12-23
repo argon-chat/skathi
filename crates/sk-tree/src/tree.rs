@@ -706,10 +706,12 @@ impl Tree {
                 if let Some(watchers) = self.group_focus_deps.get(&at) {
                     deps.extend_from_slice(watchers);
                 }
-                if n.computed
-                    .as_ref()
-                    .is_some_and(|cs| cs.focus_within.is_some())
-                {
+                if n.computed.as_ref().is_some_and(|cs| {
+                    cs.focus_within.is_some()
+                        || (at == start
+                            && (moves_box(cs.focus.as_ref())
+                                || moves_box(cs.focus_visible.as_ref())))
+                }) {
                     deps.push(at);
                 }
                 if n.parent == 0 || n.parent == at {
@@ -723,14 +725,24 @@ impl Tree {
         }
     }
 
-    /// The press moved onto or off `id`: the elements whose transitions follow the `:active` of it
-    /// or of a box above it, up to `root`. The rest of an `:active` bucket needs no rebuild.
+    /// The press moved onto or off `id`: the elements whose transitions, or place among their siblings,
+    /// follow the `:active` of it or of a box above it, up to `root`. The rest of an `:active` bucket
+    /// needs no rebuild.
     pub(crate) fn touch_active_watchers(&mut self, id: u32, root: u32) {
         states_moved();
         let mut deps = Vec::new();
+        let mut moved = Vec::new();
         let mut at = id;
         while let Some(n) = self.node(at) {
             let watchers = self.group_active_deps.get(&at).into_iter().flatten();
+            moved.extend(watchers.clone().copied().chain([at]).filter(|&dep| {
+                self.node(dep)
+                    .and_then(|n| n.computed.as_ref())
+                    .is_some_and(|cs| {
+                        moves_box(cs.active.as_ref())
+                            || moves_box(cs.group_active.as_ref().map(|(_, rung)| rung))
+                    })
+            }));
             deps.extend(watchers.copied().chain([at]).filter(|&dep| {
                 self.node(dep)
                     .and_then(|n| n.computed.as_ref())
@@ -745,6 +757,9 @@ impl Tree {
         }
         for dep in deps {
             self.touch_repaint(dep);
+        }
+        for dep in moved {
+            self.touch(dep);
         }
     }
 
@@ -3076,6 +3091,15 @@ pub(crate) fn displayed(id: u32, style: &gpui::StyleRefinement) -> bool {
         })
 }
 
+/// The `display` a transition to `none` still shows `id` with; see [`sk_css::Animator::displays_at`].
+pub(crate) fn lingering_display(id: u32) -> Option<(gpui::Display, Option<gpui::VnOuterDisplay>)> {
+    ANIMATOR.with(|a| {
+        a.borrow()
+            .displays_at(id, crate::containers::layout_time())
+            .filter(|(display, _)| *display != gpui::Display::None)
+    })
+}
+
 /// Moves a length that reads an anchor to its new value, through its transition; true when one
 /// runs.
 pub(crate) fn transition_length(
@@ -3281,6 +3305,11 @@ fn fold_hover_target(id: u32, cs: &sk_css::ComputedStates) -> Option<gpui::Style
         });
         cs.hovered(own, group)
     })
+}
+
+/// Whether a state bucket may change how the box takes part in the layout of its parent.
+fn moves_box(rung: Option<&std::rc::Rc<gpui::StyleRefinement>>) -> bool {
+    rung.is_some_and(|rung| rung.display.is_some() || rung.position.is_some())
 }
 
 /// Whether a state of the element, or of one its rules watch, changes what it transitions.

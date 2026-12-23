@@ -24,6 +24,27 @@
   border: 1px solid;
   font: inherit;
 }
+.act {
+  display: none;
+}
+.row:hover .flex,
+.row:active .press,
+.row.on .flex,
+.row.on .press {
+  display: inline-flex;
+}
+.row:hover .block,
+.row.on .block {
+  display: inline-block;
+}
+.row:hover .text,
+.row.on .text {
+  display: inline;
+}
+.row:hover .out,
+.row.on .out {
+  position: absolute;
+}
 #root sub,
 #root sup {
   font-size: 5px;
