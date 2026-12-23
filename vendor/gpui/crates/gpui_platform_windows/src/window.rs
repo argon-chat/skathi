@@ -95,7 +95,7 @@ pub struct WindowsWindowState {
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
     fullscreen: Cell<Option<StyleAndBounds>>,
-    /// A fullscreen toggle asked for while the window was minimized, due when it is restored.
+    /// A fullscreen toggle asked for and not applied yet; a minimized window keeps it until restored.
     fullscreen_toggle_pending: Cell<bool>,
     initial_placement: Cell<Option<WindowOpenStatus>>,
     hwnd: HWND,
@@ -250,7 +250,7 @@ impl WindowsWindowState {
         self.fullscreen.get().is_some()
     }
 
-    /// The mode asked for last: a minimized window takes it on when it is restored.
+    /// The mode asked for last, which the window may not have taken on yet.
     fn wants_fullscreen(&self) -> bool {
         self.is_fullscreen() != self.fullscreen_toggle_pending.get()
     }
@@ -485,19 +485,9 @@ impl WindowsWindowInner {
     }
 
     fn toggle_fullscreen(self: &Rc<Self>) {
-        let this = self.clone();
-        self.executor
-            .spawn(async move {
-                // The style and rect of a minimized window are not the ones to save or replace:
-                // written over it, they leave a window that cannot be restored.
-                if unsafe { IsIconic(this.hwnd) }.as_bool() {
-                    let pending = &this.state.fullscreen_toggle_pending;
-                    pending.set(!pending.get());
-                } else {
-                    this.switch_fullscreen();
-                }
-            })
-            .detach();
+        let pending = &self.state.fullscreen_toggle_pending;
+        pending.set(!pending.get());
+        self.apply_pending_fullscreen();
     }
 
     pub(crate) fn apply_pending_fullscreen(self: &Rc<Self>) {
@@ -507,6 +497,8 @@ impl WindowsWindowInner {
         let this = self.clone();
         self.executor
             .spawn(async move {
+                // The style and rect of a minimized window are not the ones to save or replace:
+                // written over it, they leave a window that cannot be restored.
                 if !unsafe { IsIconic(this.hwnd) }.as_bool()
                     && this.state.fullscreen_toggle_pending.take()
                 {

@@ -373,8 +373,8 @@ for (const maximized of [false, true]) {
       await app.eval("__SK_WINDOW__.appWindow.setFullscreen(true); 'ok'");
       await expectFullscreenCoversTheMonitor(null);
       await whileMinimized(async () => {
-        await leaveMinimized();
-        // Asking twice is asking once.
+        // Asking twice is asking once, in one turn or in two.
+        await leave("for (let i = 0; i < 2; i++) __SK_WINDOW__.appWindow.setFullscreen(false); 'ok'");
         await leaveMinimized();
       });
       await expectBack();
