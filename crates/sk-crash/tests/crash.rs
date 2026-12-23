@@ -54,6 +54,11 @@ fn middle(kind: &str) -> usize {
 fn inner(kind: &str) -> usize {
     match kind {
         "panic" | "thread" => panic!("lost /home/ann/secret/plan.txt for good"),
+        #[cfg(unix)]
+        "interrupted" => {
+            interrupt_every_50_us();
+            unsafe { black_box(std::ptr::dangling_mut::<usize>()).write_volatile(1) }
+        }
         "null" => unsafe { black_box(std::ptr::dangling_mut::<usize>()).write_volatile(1) },
         "trap" => trap(),
         "abort" => unsafe { abort() },
@@ -65,6 +70,27 @@ fn inner(kind: &str) -> usize {
         _ => panic!("no case {kind}"),
     }
     black_box(1)
+}
+
+/// Signals that end a wait early, as a profiler's or a timer's do.
+#[cfg(unix)]
+fn interrupt_every_50_us() {
+    extern "C" fn ignore(_: libc::c_int) {}
+    let every = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 50,
+    };
+    let timer = libc::itimerval {
+        it_interval: every,
+        it_value: every,
+    };
+    unsafe {
+        libc::signal(
+            libc::SIGALRM,
+            ignore as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
+        libc::setitimer(libc::ITIMER_REAL, &timer, std::ptr::null_mut());
+    }
 }
 
 #[inline(never)]
@@ -284,6 +310,8 @@ fn main() {
             &["inner", "middle", "outer"],
         ),
         ("null", "Fault: ", &["inner", "middle", "outer"]),
+        #[cfg(unix)]
+        ("interrupted", "Fault: ", &["inner", "middle", "outer"]),
         ("trap", "Fault: ", &["inner", "middle", "outer"]),
         ("abort", "Fault: ", &["inner", "middle", "outer"]),
         ("overflow", "Fault: ", &[]),

@@ -38,6 +38,7 @@ unsafe extern "system" {
     fn CreateDirectoryW(path: *const u16, security: *const c_void) -> i32;
     fn GetFileAttributesExW(path: *const u16, level: i32, out: *mut FileAttributes) -> i32;
     fn GetStdHandle(which: u32) -> HANDLE;
+    fn GetTickCount64() -> u64;
     fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
     fn SetEvent(event: HANDLE) -> i32;
     fn Sleep(ms: u32);
@@ -560,14 +561,14 @@ fn hand_over(fault: &Fault) {
             }
         }
     }
-    let mut waited = 0;
+    // SAFETY: always callable, here and in the loop.
+    let started = unsafe { GetTickCount64() };
     while let Err(first) = FAULTED.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
         // The process ends with the first fault, once its report is written.
-        if first == me || waited >= FAULT_LIMIT.as_millis() {
+        let waited = unsafe { GetTickCount64() } - started;
+        if first == me || u128::from(waited) >= FAULT_LIMIT.as_millis() {
             return;
         }
-        waited += 1;
-        // SAFETY: always callable.
         unsafe { Sleep(1) };
     }
     FAULT.store(std::ptr::from_ref(fault).cast_mut(), Ordering::Release);

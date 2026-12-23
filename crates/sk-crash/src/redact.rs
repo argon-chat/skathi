@@ -50,36 +50,83 @@ fn end_of_path(bytes: &[u8], at: usize, before: Option<u8>) -> usize {
         .map_or(bytes.len(), |n| at + n)
 }
 
-/// Passes `text` to `put` with every absolute path in it as `<path>` and each of `homes` as `~`.
+fn home_at(bytes: &[u8], at: usize, homes: &[String]) -> Option<usize> {
+    homes
+        .iter()
+        .find(|h| {
+            bytes
+                .get(at..at + h.len())
+                .is_some_and(|t| t.eq_ignore_ascii_case(h.as_bytes()))
+        })
+        .map(|h| h.len())
+}
+
+/// Where the path at `at` ends. The name of a home folder can have spaces in it.
+fn after_path(bytes: &[u8], at: usize, before: Option<u8>, homes: &[String]) -> usize {
+    let start = if bytes[at..].starts_with(br"\\?\") {
+        at + 4
+    } else {
+        at
+    };
+    let home = home_at(bytes, start, homes).unwrap_or(0);
+    end_of_path(bytes, start + home, before)
+}
+
+/// The end of the `user:password@` at `at`, or `at`.
+fn after_credentials(bytes: &[u8], at: usize) -> usize {
+    let host = bytes[at..]
+        .split(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'?' | b'#' | b'"'))
+        .next()
+        .unwrap_or_default();
+    host.iter()
+        .rposition(|&b| b == b'@')
+        .map_or(at, |n| at + n + 1)
+}
+
+/// Passes `text` to `put` with every absolute path in it as `<path>` and each of `homes` as `~`. A URL
+/// loses its credentials and its query.
 pub fn write(text: &str, homes: &[String], put: &mut dyn FnMut(&str)) {
     let bytes = text.as_bytes();
     let (mut kept, mut at) = (0, 0);
+    let mut url = false;
     while at < bytes.len() {
         let before = at.checked_sub(1).map(|i| bytes[i]);
+        url &= !bytes[at].is_ascii_whitespace() && bytes[at] != b'"';
+        if url && bytes[at] == b'?' {
+            put(&text[kept..at]);
+            at = bytes[at..]
+                .iter()
+                .position(|b| b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'`'))
+                .map_or(bytes.len(), |n| at + n);
+            (kept, url) = (at, false);
+            continue;
+        }
         if bytes[at..].starts_with(FILE_URL) {
             at += FILE_URL.len();
             put(&text[kept..at]);
             put("<path>");
-            at = end_of_path(bytes, at, before);
+            at = after_path(bytes, at, before, homes);
             kept = at;
             continue;
         }
+        if bytes[at..].starts_with(b"://") && before.is_some_and(|b| b.is_ascii_alphanumeric()) {
+            at += 3;
+            put(&text[kept..at]);
+            at = after_credentials(bytes, at);
+            (kept, url) = (at, true);
+            continue;
+        }
         if starts_path(&bytes[at..], before) {
-            let end = end_of_path(bytes, at, before);
+            let end = after_path(bytes, at, before, homes);
             put(&text[kept..at]);
             put("<path>");
             (kept, at) = (end, end);
             continue;
         }
-        let home = homes.iter().find(|h| {
-            bytes
-                .get(at..at + h.len())
-                .is_some_and(|t| t.eq_ignore_ascii_case(h.as_bytes()))
-        });
-        if let Some(home) = home {
+        if let Some(home) = home_at(bytes, at, homes) {
             put(&text[kept..at]);
             put("~");
-            at += home.len();
+            at += home;
             kept = at;
             continue;
         }
@@ -142,7 +189,26 @@ mod tests {
             ),
             ("in 'C:/a b/c' twice /var/x/y", "in '<path>' twice <path>"),
             ("f@file:///home/ann/x.js:2:1", "f@file://<path>"),
-            ("under C:\\Users\\Ann B", "under <path> B"),
+            ("under C:\\Users\\Ann B", "under <path>"),
+            (r"open C:\Users\Ann B\notes.txt now", "open <path> now"),
+            (r"open \\?\C:\Users\Ann B\notes.txt now", "open <path> now"),
+        ] {
+            assert_eq!(redacted(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_url_loses_its_credentials_and_query() {
+        for (text, expected) in [
+            (
+                "GET https://ann:p@ss,w@example.com/a?token=1 failed",
+                "GET https://example.com/a failed",
+            ),
+            (r#"load "wss://h/x?key=a,b" now"#, r#"load "wss://h/x" now"#),
+            (
+                "is it https://example.com/a or b?",
+                "is it https://example.com/a or b?",
+            ),
         ] {
             assert_eq!(redacted(text), expected, "{text}");
         }

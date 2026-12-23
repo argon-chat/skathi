@@ -66,7 +66,7 @@ Signing, packaging and `"publishSingleFile"` do not change which symbols belong 
 - For a crash: the exception or signal, and the address it accessed.
 - The native stack as module file names with offsets, and the id of each module.
 
-It contains no environment variables, arguments or memory contents. Absolute paths in a panic message are replaced with `<path>`, and the user's home folder with `~`. The rest of the message is as the code wrote it, so read a report before you publish it.
+It contains no environment variables, arguments or memory contents. Absolute paths in a panic message are replaced with `<path>`, and the user's home folder with `~`; URLs lose their credentials and query. The rest of the message is as the code wrote it, so read a report before you publish it.
 
 ## What is reported
 
@@ -74,7 +74,7 @@ It contains no environment variables, arguments or memory contents. Absolute pat
 - **An access violation, illegal instruction, division by zero or stack overflow**, and an `abort()` of the engine's C++ code.
 - **An [isolate](/guides/isolates/) in a process of its own** writes its report into the same folder.
 
-A process that Windows ends at once, such as by a failed buffer check or Rust's `abort`, leaves no report of its own; the panic before a Rust abort does. On Windows on Arm and on systems other than Windows, macOS and Linux, the report has no native stack.
+A process that Windows ends at once, such as by a failed buffer check or Rust's `abort`, leaves no report of its own; the panic before a Rust abort does. On Linux, a stack overflow in native code usually leaves none either. On Windows on Arm and on systems other than Windows, macOS and Linux, the report has no native stack.
 
 ### In your own executable
 

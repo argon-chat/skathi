@@ -36,8 +36,15 @@ export interface CrashReport {
   scriptStart: number;
 }
 
+/** The version becomes part of a URL and of a cache path. */
+const HOST = /^Skathi (\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?: |$)/;
+
 export function parseReport(text: string): CrashReport {
-  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  // The file comes from someone else and what is in it goes to a terminal.
+  const lines = text
+    .replace(/^\uFEFF/, "")
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\p{Cc}/gu, ""));
   if (!/^Skathi crash report \d+$/.test(lines[0] ?? "")) {
     throw new ConfigError("this is not a Skathi crash report: its first line is not `Skathi crash report 1`");
   }
@@ -56,7 +63,7 @@ export function parseReport(text: string): CrashReport {
   };
   const report: CrashReport = {
     head,
-    skathi: /^Skathi (\S+)/.exec(field("Host") ?? "")?.[1] ?? null,
+    skathi: HOST.exec(field("Host") ?? "")?.[1] ?? null,
     build: field("Build"),
     panic: field("Panic") !== null,
     frames: [],

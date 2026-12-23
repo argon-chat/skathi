@@ -189,6 +189,14 @@ describe("sk symbolicate", () => {
     expect(note(none)).not.toBe(note(unknown));
   });
 
+  test("a version that is a path asks no release", async () => {
+    for (const version of ["0.1/../../../../../evil/repo/releases/latest", "..", "1.0.0-../x", "1.0.0?x"]) {
+      const text = await symbolicate(report({ host: `Host: Skathi ${version} windows x86_64 aot-nojit` }));
+      expect(text).toContain("  1 Hello.exe+0x201b\n");
+    }
+    expect(requests).toEqual([]);
+  });
+
   test("a symbol file of one's own needs no release", async () => {
     writeFileSync(join(dir, "host.sym"), symbols);
     const text = await symbolicate(report({ host: "Host: Skathi 0.0.1 linux x86_64 standard" }), {
@@ -254,6 +262,17 @@ describe("sk symbolicate", () => {
     const text = await symbolicate(report({ js: "  save@sk://app.prod.js:1:11" }), { symbols: [appSymbols("b2")] });
     expect(text).not.toContain("App.vue");
   });
+});
+
+test("escape sequences of a report do not reach the terminal", async () => {
+  const text = await symbolicate(
+    report({
+      cause: "Panic: \x1b[31mred\x1b]0;title\x07\x9b2J",
+      stack: "",
+      js: "  a\x1b[2J@b:1:1",
+    }),
+  );
+  expect(text).not.toMatch(/(?!\n)\p{Cc}/u);
 });
 
 test("a message of several lines does not end the head of a report", () => {

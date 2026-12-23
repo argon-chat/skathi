@@ -385,9 +385,31 @@ unsafe fn binary_registers(_: *const c_void) -> Registers {
     Registers([0; reg::COUNT])
 }
 
+fn monotonic_ms() -> i64 {
+    // SAFETY: a plain struct for an async-signal-safe call to fill.
+    let now = unsafe {
+        let mut now: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);
+        now
+    };
+    now.tv_sec as i64 * 1000 + now.tv_nsec as i64 / 1_000_000
+}
+
+/// Waits until one of `ends` is readable or [`FAULT_LIMIT`] is over. A signal ends `poll` early.
+fn wait(ends: &mut [libc::pollfd]) {
+    let deadline = monotonic_ms() + FAULT_LIMIT.as_millis() as i64;
+    loop {
+        let left = deadline - monotonic_ms();
+        // SAFETY: async-signal-safe, on a slice of its own length.
+        if left <= 0 || unsafe { libc::poll(ends.as_mut_ptr(), ends.len() as _, left as c_int) } > 0
+        {
+            return;
+        }
+    }
+}
+
 /// Hands the fault to the reporting thread and waits: this may run on a small alternate stack.
 fn hand_over(fault: &Fault) {
-    let limit = FAULT_LIMIT.as_millis() as c_int;
     let me = fault.thread;
     // SAFETY: async-signal-safe calls on descriptors that are never closed.
     unsafe {
@@ -405,18 +427,17 @@ fn hand_over(fault: &Fault) {
         if let Err(first) = FAULTED.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
             if first != me {
                 // The process ends with the first fault, once its report is written.
-                libc::poll(null_mut(), 0, limit);
+                wait(&mut []);
             }
             return;
         }
         FAULT.store(std::ptr::from_ref(fault).cast_mut(), Ordering::Release);
         write_all(WAKE.load(Ordering::Acquire), &[0]);
-        let mut answer = libc::pollfd {
+        wait(&mut [libc::pollfd {
             fd: ANSWER.load(Ordering::Acquire),
             events: libc::POLLIN,
             revents: 0,
-        };
-        libc::poll(&mut answer, 1, limit);
+        }]);
     }
 }
 

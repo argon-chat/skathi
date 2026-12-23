@@ -4,7 +4,7 @@
 // The tool is Mozilla's dump_syms (`cargo install --locked dump_syms@2.3.9`), on PATH or named by SK_DUMP_SYMS.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { readModule, trimSymbols } from "../packages/cli/cli/breakpad";
 import type { Platform } from "../packages/cli/cli/platform";
@@ -39,12 +39,16 @@ export function requireDumpSyms(): string {
 /** Where the linker left the debug information of `exe`. */
 function debugFile(exe: string, platform: Platform): string {
   const name = basename(exe).replace(/\.exe$/, "");
-  const path =
-    platform === "windows"
-      ? join(dirname(exe), `${name.replaceAll("-", "_")}.pdb`)
-      : platform === "macos"
-        ? join(dirname(exe), `${name}.dSYM`, "Contents", "Resources", "DWARF", name)
-        : exe;
+  let path = exe;
+  if (platform === "windows") path = join(dirname(exe), `${name.replaceAll("-", "_")}.pdb`);
+  if (platform === "macos") {
+    // Named after rustc's output, not after the executable cargo makes of it.
+    const dir = join(dirname(exe), `${name}.dSYM`, "Contents", "Resources", "DWARF");
+    const [file, ...more] = existsSync(dir) ? readdirSync(dir) : [];
+    if (!file || more.length)
+      throw new Error(`${dir} must hold one file: ${[file, ...more].join(", ") || "it has none"}`);
+    path = join(dir, file);
+  }
   if (!existsSync(path)) throw new Error(`the link of ${exe} left no ${path}`);
   if (statSync(path).mtimeMs + 60_000 < statSync(exe).mtimeMs) throw new Error(`${path} is older than ${exe}`);
   return path;
