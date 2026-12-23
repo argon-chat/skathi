@@ -24,7 +24,7 @@ let watch = surface.on_input(move |input| match &input.event {
 
 It listens until the returned `InputWatch` is dropped. Keep it for as long as the program wants input; the callback itself may drop it.
 
-The callback runs on the UI thread, in the order the window received the events, and before the page hears the same event. It must not block: pass the event to your own thread and return. Several registrations on one surface each hear every event, in the order they were made.
+The callback runs on the UI thread, in the order the window received the events, and before the page hears the same event. It must not block, because the whole UI waits for it: put the event in a queue for your own thread and return, and do the picking there. Several registrations on one surface each hear every event, in the order they were made.
 
 The page still gets everything. Its listeners, shortcuts and accessibility work as they do without a callback, and `preventDefault()` in the page withholds nothing from Rust.
 
@@ -62,6 +62,36 @@ When only the pointer lock is released and the element keeps focus, the releases
 `time_ns` is when the system says the event happened, on the clock of `skathi::monotonic_ns()`. [Frame events](/embedding/native-frames/#the-clock) use the same clock, so the time from a key press to the frame that shows it is a subtraction. It never decreases from one event to the next.
 
 Its resolution is the system's: a tick of 10 to 16 ms on Windows (finer for a pen), a millisecond on Wayland, and finer on macOS. An event without a time of its own, such as a change of focus, has the time Skathi noticed it.
+
+## The frame on screen
+
+A renderer is usually a frame or two ahead of the screen. To find out what the user clicked, look at the frame they saw, not at the latest one. `shown_frame` is its id, the same number `present` returned:
+
+```rust
+// The renderer, with each frame:
+let frame = surface.present_d3d12(texture, state, Some((fence, value)))?.frame;
+history.push(frame, camera.clone()); // the last 16 or so
+
+// Your thread, with an event from the queue:
+if let Some(camera) = input.shown_frame.and_then(|frame| history.get(frame)) {
+    select(pick(camera, position));
+}
+```
+
+It is `None` while no frame of the surface has been shown, and after `clear()` until the next one is. When a surface is in several windows, it is the frame in the window that got the event.
+
+It is the newest frame that was on screen at `time_ns`, so it is as exact as that time and the system's word on when frames were shown:
+
+- An event close to a frame change can name the frame next to the right one. On Windows the time of a mouse or key event is only good to 10 to 16 ms, about one frame at 60 Hz.
+- The system confirms a frame a few refreshes after it was shown. For the newest ones Skathi goes by how long the last confirmed frame took, so an uneven frame rate can put it one frame off. Such a frame may also be reported later as `Dropped` by [`on_frame`](/embedding/native-frames/#knowing-when-a-frame-is-on-screen).
+- In the first few refreshes after the first `on_input`, a frame that was already on its way may not be named yet.
+- On Linux the time a frame is shown is always an estimate.
+
+Skathi follows a surface's frames only while something listens with `on_input` or `on_frame`.
+
+## What is merged
+
+Skathi passes on every event it gets from the system, one call each, and doesn't gather them into frames. Buttons, keys and the wheel are never merged. Pointer moves can be: Windows and macOS keep only the latest position while the UI thread is busy, and a move that ends at the same spot is not reported. `PointerDelta` is one per report of the mouse, so nothing of the motion is lost.
 
 ## Mouse look
 

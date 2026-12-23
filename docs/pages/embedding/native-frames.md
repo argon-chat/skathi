@@ -109,6 +109,8 @@ std::thread::spawn(move || {
 
 Nothing waits for the UI. A present stores the frame and returns; the element takes the newest one on its next paint, and only while it is visible: a frame presented under `display: none`, outside a scroll clip or in a hidden window costs no upload. A producer that presents faster than the screen refreshes only loses frames, never time: while the newest GPU frame is still being copied, the element shows the newest frame whose copy has finished, so a producer at or above the refresh rate drops frames instead of freezing. `stats().shown` against `stats().presented` tells how many reach the screen; [`on_frame`](#knowing-when-a-frame-is-on-screen) tells which, and when.
 
+Many small surfaces are fine too, such as material previews or live thumbnails. On Windows, the D3D12 and shared wgpu frames that are ready for one UI frame go to the window in a single GPU submit; a frame that is not ready waits for the next one without holding up the others. In our test on an RTX 5070, going from 1 to 32 surfaces of 256 × 256 at 60 fps added about 0.3 ms of UI-thread time per frame. There is no fixed limit on their number. D3D11 and CPU frames are still one upload each, and so is the 8-bit conversion of a half-float frame in an SDR window, so prefer D3D12 or wgpu and `Bgra8` for a whole wall of them.
+
 A surface can also be the picture of an `<sk-layer>` ([What backdrops see](/embedding/native-layer/#what-backdrops-see)). The backdrops over the layer then count as one more place it is shown: `info().visible` is true while an element showing it can be on screen or one of those backdrops read it in the frame last drawn, and the layer's box competes with the elements' for `info()`'s size.
 
 ## GPU frames, Windows and macOS
@@ -259,6 +261,30 @@ On macOS a screen's `headroom` stays 1.0 until some window on it asks for EDR, s
 
 macOS raises a screen's headroom above 1.0 only while a window on it asks for EDR, and decides how far. On macOS 26 and later the window sets its layer's `preferredDynamicRange` to high and tags the layer's `contentsHeadroom` with the most that any such element's `dynamic-range-limit` allows at the screen's `potential_headroom`: 2.0 under `constrained`, the screen's maximum under `no-limit`, and in between for a `dynamic-range-limit-mix()`. The system then raises the headroom no further than that tag, so a window that only needs 2.0 does not push the screen to its maximum. The tag follows the elements while the window stays in HDR, and when the window goes back to standard output it sets the layer to standard range and clears the tag. Before macOS 26 the window sets `wantsExtendedDynamicRangeContent` instead, and the system may then raise the headroom up to the screen's maximum whatever the limit is. The element is still clamped to its limit. Which of the two the window uses is decided when the app runs, so one build covers both.
 
+## Colour, alpha and white
+
+What a compositor needs to know to match the page exactly:
+
+|                | `Bgra8` frames                            | `Rgba16Float` frames                                      |
+| -------------- | ----------------------------------------- | --------------------------------------------------------- |
+| Primaries      | sRGB (BT.709), D65                        | the same; negative values reach colours outside it in HDR |
+| Transfer curve | sRGB-encoded                              | none, linear light                                        |
+| 1.0 means      | SDR white (code value 255)                | SDR white; more is brighter                               |
+| Alpha          | straight: don't multiply the colour by it | straight                                                  |
+
+- **An `_SRGB` texture format changes nothing here.** Skathi reads its bytes as they are stored, already encoded.
+- **The page blends encoded values**, not light, as browsers do: `out = frame × alpha + page × (1 − alpha)` on sRGB-encoded colours, with the element's `opacity` multiplied into `alpha`. A half-float frame is encoded first, and an HDR window blends the same way with the sRGB curve continued above 1.0. So a half-transparent frame looks a little different from the same blend done in linear light. To get your own blend, do it in your renderer and present an opaque frame.
+- **White in the page is SDR white, never the screen's peak.** On an SDR window, `#ffffff` and a frame's 1.0 are both code value 255. On an HDR window they both land at the SDR white level: `sdr_white_nits` on Windows, which the user picks with the "SDR content brightness" slider, and EDR's 1.0 on macOS. This is the reference, or paper, white to put your own UI at.
+
+Skathi doesn't know your scene's exposure or working colour space. Apply exposure, tone mapping and the conversion to BT.709 before you present. A renderer that works in nits divides by `sdr_white_nits` to get surface values:
+
+```rust
+let white = info.display.sdr_white_nits.unwrap_or(80.0); // SDR: 1.0 is all there is
+let surface_value = scene_nits / white; // tone-mapped to at most info.content_headroom()
+```
+
+Skathi doesn't hand out its own UI as a texture. For labels that belong inside your scene, draw them in your renderer; for UI over the scene, put elements over the `<sk-surface>`, and they blend as above, after your exposure.
+
 ## The display
 
 `info().display` is a `SurfaceDisplay`: the screen the largest element showing the surface is on. `on_change` hears `SurfaceEvent::DisplayChanged` when it is first known, when it changes, and when that element moves to another screen; each element fires `surfacedisplaychange` for its own. While no element shows the surface, the last one known stays.
@@ -272,16 +298,23 @@ Brightness is in the surface's unit, where 1.0 is SDR white (paper white), on ev
 | `output_headroom`              | the brightest a frame reaches the screen with: `headroom` where the window can draw HDR, else 1.0                                                                                                                                  |
 | `output_hdr`                   | whether the element's window draws HDR now (half-float swap chain or layer); see [HDR windows](#hdr-windows)                                                                                                                       |
 | `sdr_white_nits`               | SDR white in nits, on Windows in HDR mode (the "SDR content brightness" slider); `None` elsewhere                                                                                                                                  |
-| `peak_nits`, `full_frame_nits` | the screen's luminance, where Windows knows it                                                                                                                                                                                     |
+| `peak_nits`, `full_frame_nits` | the screen's peak and full-screen luminance, where Windows knows it                                                                                                                                                                |
+| `min_nits`                     | the darkest the screen shows, where Windows knows it; 0 on many OLED screens                                                                                                                                                       |
+| `primaries`, `white_point`     | the screen's red, green and blue, and its white, as CIE 1931 xy, where Windows knows them                                                                                                                                          |
 | `hdr`                          | Windows' HDR mode is on, or the macOS screen has EDR headroom                                                                                                                                                                      |
 | `hdr_capable`                  | whether the display supports HDR, even when disabled. `None` if unknown                                                                                                                                                            |
 | `refresh_hz`                   | Windows: the current mode's rate; macOS: the screen's maximum (`maximumFramesPerSecond`)                                                                                                                                           |
 | `variable_refresh`             | macOS: whether the screen's refresh interval has a range (ProMotion, Adaptive-Sync); `None` on Windows                                                                                                                             |
 | `refresh_period`               | the refresh period: on Windows, measured from Skathi's own vblank waits on the window's display; elsewhere, and until then, the nominal one from `refresh_hz`                                                                      |
 | `last_vblank`                  | when the latest vblank was, in [`monotonic_ns`](#the-clock)'s clock, read as `info()` is called: never ahead of that moment, and at most `refresh_period` before it. It stays known once it was, through a refresh-rate change too |
+| `revision`                     | how many times this surface's display was reported: compare it to see whether anything changed. 0 until `known`                                                                                                                    |
 | `known`                        | `false` on Linux, and before the window first draws                                                                                                                                                                                |
 
 1.0 as SDR white is what macOS EDR values already are, and how Windows composes SDR content in HDR mode: at the white level the user picked. On macOS `headroom` is 1.0 until a window on the screen asks for EDR, then what the system grants, which follows the brightness and, from macOS 26, goes no higher than the window's tag unless something else on the screen asks for more (see [HDR windows](#hdr-windows)). On Windows, `headroom` is the screen's peak over that white (`MaxLuminance` / SDR white), and a scRGB value, where 1.0 is 80 nits, is a surface value times `sdr_white_nits / 80`. In SDR mode it is 1.0.
+
+The luminance range, the primaries and the white point describe the screen, not what reaches it. While `output_hdr` is `false` the window is 8-bit sRGB: a frame is cut at 1.0 and at BT.709, however bright and wide the screen is, so tone-map to `content_headroom()`, which is 1.0 when the window can't draw HDR. Windows fills these fields in with HDR switched off too, often with generic values such as 270 and 0.5 nits. Use them for tone and gamut mapping only when `hdr` is `true`. macOS doesn't report them.
+
+`revision` goes up by one with every `SurfaceEvent::DisplayChanged`, and at no other time. Build your output LUT on the event, or keep the revision you built it for and compare it as you render. Moving a window to another monitor, switching HDR and dragging the brightness slider all count; a window that stays put reports nothing. Two surfaces count separately, and in `ui.display()` and `on_display_change` the number counts the window's own reports.
 
 macOS sends nothing when the EDR headroom moves with the brightness, and Windows nothing when the SDR slider moves, so Skathi reads the display as it draws: on macOS every frame, on Windows the monitor and DXGI's state every frame and the display configuration once a second (at once on a move to another monitor or a display change). While a surface is visible and nothing else draws, it looks four times a second. A change smaller than 1 % is not reported. A level that keeps moving, as macOS's headroom does for a second or two after a window enters or leaves EDR, is reported at most every 200 ms and once more where it settles, so a producer that re-derives its tone mapping on each event is not run on every frame of the ramp. Only the reports are spaced: the clamp an HDR window paints a surface with follows the headroom every frame, while `content_headroom()`, like `info().display`, moves with the reports. `known`, `hdr`, `hdr_capable` and `output_hdr` are reported at once, and a `variable_refresh` change once it has held for 100 ms: macOS's refresh range can blink for a few milliseconds. Windows does not say whether a screen refreshes at a variable rate, and Linux reports nothing yet.
 
