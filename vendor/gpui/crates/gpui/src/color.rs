@@ -1424,7 +1424,26 @@ impl Background {
         self
     }
 
-    /// Resolve tiles against a positioning area inside a larger painted quad, in device pixels.
+    /// The tile's pixel lengths times `scale`; its fractions stay.
+    pub(crate) fn scale_tile(mut self, scale: f32) -> Self {
+        if self.is_tiled() {
+            let fractions = [
+                BG_TILE_W_FRACTION,
+                BG_TILE_H_FRACTION,
+                BG_TILE_X_FRACTION,
+                BG_TILE_Y_FRACTION,
+            ];
+            for (length, fraction) in self.tile.iter_mut().zip(fractions) {
+                if self.flags & fraction == 0 {
+                    *length *= scale;
+                }
+            }
+        }
+        self
+    }
+
+    /// Resolve tiles against a positioning area inside a larger painted quad. `scale` takes the
+    /// tile's own pixel lengths to the unit of `origin` and `size`.
     pub fn positioned_in(mut self, origin: [f32; 2], size: [f32; 2], scale: f32) -> Self {
         if !self.is_tiled() {
             return self.tiled(

@@ -4303,6 +4303,48 @@ mod vn_mask_ring_tests {
     }
 }
 
+#[cfg(test)]
+mod vn_gradient_tile_tests {
+    use crate::{
+        Context, Hsla, TestAppContext, Window, div, linear_color_stop, linear_gradient, prelude::*,
+        px,
+    };
+
+    struct Tiles;
+
+    impl Render for Tiles {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let stripes = linear_gradient(
+                90.,
+                linear_color_stop(Hsla::black(), 0.),
+                linear_color_stop(Hsla::white(), 1.),
+            );
+            let tiled =
+                |fraction| stripes.tiled((20., 0.5), fraction, (30., 0.25), fraction, (true, true));
+            let mut d = div().w(px(120.)).h(px(40.)).rounded(px(8.));
+            d.style().background_layers = Some(vec![tiled((false, true)), tiled((true, false))]);
+            d
+        }
+    }
+
+    #[gpui::test]
+    fn pixel_tiles_follow_the_display_scale(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Tiles);
+        for scale in [1.5, 2.] {
+            cx.simulate_window_scale_factor_change(window.into(), scale);
+            cx.run_until_parked();
+            let quads = window
+                .update(cx, |_, window, _| window.painted_quads())
+                .unwrap();
+            let width_in_pixels = [20. * scale, 0.5, 30. * scale, 0.25];
+            let height_in_pixels = [20., 0.5 * scale, 30., 0.25 * scale];
+            let mut tiles: Vec<_> = quads.iter().map(|q| q.background.tile).collect();
+            tiles.dedup();
+            assert_eq!(tiles, [width_in_pixels, height_in_pixels], "scale {scale}");
+        }
+    }
+}
+
 /// vue-native fork: `overflow` under a `border-radius` clips to the rounded
 /// padding box, and what is painted inside carries that mask.
 #[cfg(test)]
