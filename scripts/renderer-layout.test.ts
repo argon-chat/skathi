@@ -56,9 +56,10 @@ test("a WGSL instance buffer cannot move to another bind group", async () => {
   );
 });
 
-test("Naga catches implicit std140 tail padding on the 24-byte frame uniform", async () => {
+test("Naga catches implicit std140 tail padding on a 36-byte frame uniform", async () => {
   const request = await rendererShaderRequest(path, "quad", "wgsl");
   request.file["common.slang"] = request.file["common.slang"]!.replace("WgpuGlobals, ScalarDataLayout", "WgpuGlobals");
+  request.file["layout.slang"] = request.file["layout.slang"]!.replace("uint pad;", "uint pad;\n    uint tail;");
   const json = await compile(request);
-  await expect(verifyRendererReflection(path, "wgsl", json, "quad")).rejects.toThrow("stride 32, expected 24");
+  await expect(verifyRendererReflection(path, "wgsl", json, "quad")).rejects.toThrow("stride 48, expected 32");
 });

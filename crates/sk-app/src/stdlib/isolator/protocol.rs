@@ -723,13 +723,31 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
     }
 }
 
+/// Tells the app's devtools what an isolate's network does, from any thread.
 #[cfg(sk_devtools)]
-pub(crate) fn network(g: G, line: String) {
-    // Watching an isolate must not be what ends it.
-    if let Some(e) = current(g).filter(|e| e.budget.free() > line.len() * 2)
-        && let Some(charge) = e.charge(line.len())
-    {
-        e.send(Frame::Network(line), charge);
+pub(crate) struct NetworkReporter {
+    backend: Arc<dyn Backend>,
+    budget: Arc<Budget>,
+}
+
+#[cfg(sk_devtools)]
+impl NetworkReporter {
+    /// For the isolate whose context is `g`, on its thread.
+    pub(crate) fn of(g: G) -> Option<Self> {
+        current(g).map(|e| Self {
+            backend: e.backend.clone(),
+            budget: e.budget.clone(),
+        })
+    }
+
+    pub(crate) fn send(&self, line: String) {
+        // Watching an isolate must not be what ends it: all that sending accounts for is charged here,
+        // where a full budget only loses the report.
+        let mut charge = Charge::new(&self.budget);
+        if self.budget.free() > line.len() * 2 && charge.add(size_of::<Frame>() + line.len()) {
+            let frame = Frame::Network(line);
+            self.backend.send(true, Envelope { frame, charge });
+        }
     }
 }
 

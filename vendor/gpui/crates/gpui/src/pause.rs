@@ -127,13 +127,14 @@ impl PauseMailbox {
         }
     }
 
-    /// Lets the callback answer what waits.
+    /// Lets the callback answer what waits. Once the pause has ended, that is left to the running app,
+    /// though the native loop can still be on its way out.
     pub fn answer(&self) {
         let Ok(mut commands) = self.commands.try_borrow_mut() else {
             self.asked_again.set(true);
             return;
         };
-        loop {
+        while !(suspended() && END.get().is_some()) {
             self.asked_again.set(false);
             if let Some(end) = commands() {
                 request_end(end);
@@ -255,6 +256,21 @@ mod tests {
         BOX.set(Some(mailbox.clone()));
         mailbox.answer();
         BOX.set(None);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn a_command_that_arrives_after_the_end_is_not_answered_by_the_pause() {
+        let calls = Rc::new(Cell::new(0));
+        let count = calls.clone();
+        let mailbox = PauseMailbox::new(Box::new(move || {
+            count.set(count.get() + 1);
+            (count.get() == 2).then_some(PauseEnd::Resume)
+        }));
+        let _pause = suspend();
+        for _ in 0..4 {
+            mailbox.answer();
+        }
         assert_eq!(calls.get(), 2);
     }
 

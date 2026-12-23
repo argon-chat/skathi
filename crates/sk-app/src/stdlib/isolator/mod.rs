@@ -35,7 +35,7 @@ pub(super) use binding::install;
 pub(crate) use binding::terminate_for_reload;
 pub(crate) use protocol::callback_identity;
 #[cfg(sk_devtools)]
-pub(crate) use protocol::network;
+pub(crate) use protocol::NetworkReporter;
 type G = *mut c_void;
 
 struct Root {

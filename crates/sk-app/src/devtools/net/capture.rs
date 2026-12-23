@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     devtools::{native::Scope, sources},
     js::{Context, Error, Result as JsResult, Value},
+    stdlib::isolator::NetworkReporter,
 };
 use serde_json::{json, Value as Data};
 use sk_runtime::redjs::{
@@ -56,6 +57,11 @@ impl Capture {
         cap
     }
     fn post(self, g: *mut c_void, op: &str, raw: String, body: Option<Body>) {
+        if let Some(reporter) = NetworkReporter::of(g) {
+            self.report(&reporter, op, raw, body)
+        }
+    }
+    fn report(self, reporter: &NetworkReporter, op: &str, raw: String, body: Option<Body>) {
         if raw.len() > META_CAP {
             return;
         }
@@ -68,7 +74,7 @@ impl Capture {
             body: body.map(|b| redjs::webapi::fsutil::b64_encode(&b.bytes)),
         };
         if let Ok(line) = serde_json::to_string(&msg) {
-            crate::stdlib::isolator::network(g, line)
+            reporter.send(line)
         }
     }
     fn elapsed(self) -> f64 {
@@ -342,8 +348,8 @@ fn media(ct: &str) -> bool {
 /// Shows the panel a response body as it arrives, from the network's threads.
 struct Watcher {
     cap: Capture,
-    /// Where an isolate reports from.
-    report: Option<(usize, ContextId)>,
+    /// How an isolate reports, and the context that waits for more to report.
+    report: Option<(Arc<NetworkReporter>, usize, ContextId)>,
     state: Arc<Mutex<Watched>>,
 }
 
@@ -358,13 +364,35 @@ struct Watched {
     waiting: bool,
 }
 
+impl Watched {
+    /// Under the lock, so that reports of several threads leave in order.
+    fn report(&mut self, cap: Capture, reporter: &NetworkReporter) {
+        if !std::mem::take(&mut self.fresh) {
+            return;
+        }
+        let body = Body {
+            bytes: std::mem::take(&mut self.bytes),
+            text: false,
+            cut: false,
+            meta: vec![],
+            evicted: false,
+        };
+        cap.report(
+            reporter,
+            "arrived",
+            json!(self.news).to_string(),
+            Some(body),
+        );
+    }
+}
+
 impl Watcher {
     fn new(js: &Scope, cap: Capture, preview: bool) -> Self {
         let g = js.c.raw();
-        let id = cap.isolated.then(|| context::id_of(g)).flatten();
+        let reporter = cap.isolated.then(|| NetworkReporter::of(g)).flatten();
         Self {
             cap,
-            report: id.map(|id| (g as usize, id)),
+            report: reporter.and_then(|r| Some((Arc::new(r), g as usize, context::id_of(g)?))),
             state: Arc::new(Mutex::new(Watched {
                 room: if preview { BODY_CAP } else { 0 },
                 ..Default::default()
@@ -386,34 +414,26 @@ impl Watcher {
             let news = s.news.clone();
             return with_ring(|ring| ring.arrived(self.cap.id, &bytes[..n], news));
         }
+        let Some((reporter, g, id)) = &self.report else {
+            return;
+        };
         s.bytes.extend_from_slice(&bytes[..n]);
         s.fresh = true;
-        if s.waiting && !s.news.over {
+        // Script hears of the end after this call and may end the isolate at once, with every task of it.
+        if s.news.over {
+            return s.report(self.cap, reporter);
+        }
+        if std::mem::replace(&mut s.waiting, true) {
             return;
         }
-        s.waiting = true;
-        let delay = if s.news.over { 0.0 } else { REPORT_EVERY_MS };
         drop(s);
-        let Some((g, id)) = self.report else { return };
-        let (cap, state) = (self.cap, self.state.clone());
-        let report = move |g| {
+        let (cap, state, reporter) = (self.cap, self.state.clone(), reporter.clone());
+        let report = move |_| {
             let mut s = state.lock().unwrap();
             s.waiting = false;
-            if !std::mem::take(&mut s.fresh) {
-                return;
-            }
-            let body = Body {
-                bytes: std::mem::take(&mut s.bytes),
-                text: false,
-                cut: false,
-                meta: vec![],
-                evicted: false,
-            };
-            let raw = json!(s.news).to_string();
-            drop(s);
-            cap.post(g, "arrived", raw, Some(body));
+            s.report(cap, &reporter);
         };
-        web::schedule_for(g as *mut c_void, id, delay, Box::new(report));
+        web::schedule_for(*g as *mut c_void, *id, REPORT_EVERY_MS, Box::new(report));
     }
 }
 
