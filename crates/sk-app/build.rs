@@ -30,6 +30,10 @@ fn main() {
     if macos {
         macos_link();
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        // Not every linker driver asks for it, and crash reports name the host by it.
+        println!("cargo:rustc-link-arg-bins=-Wl,--build-id=sha1");
+    }
     if msvc || macos {
         link_map(msvc);
     }

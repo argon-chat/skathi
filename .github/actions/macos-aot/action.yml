@@ -16,6 +16,7 @@ runs:
     - name: Remove JIT and WebAssembly entry points
       shell: bash
       run: bun scripts/aot/no-jit.ts --out release-no-jit
+    - uses: ./.github/actions/dump-syms
     - name: Build and verify release workloads
       shell: bash
       run: bun scripts/release-hosts.ts --out release-hosts --native-aot .tools/sk-aot --no-jit release-no-jit

@@ -1,0 +1,18 @@
+{
+  "name": "sk-test-crash",
+  "version": "1.2.3",
+  "assets": [],
+  "permissions": {
+    "ffi": [
+      {
+        "name": "crt",
+        "path": { "windows": "$SYSTEM/msvcrt", "macos": "$SYSTEM/libSystem.B.dylib", "linux": "$SYSTEM/libc.so.6" }
+      }
+    ]
+  },
+  "window": {
+    "title": "Skathi — crash report (fixture)",
+    "width": 320,
+    "height": 200
+  }
+}

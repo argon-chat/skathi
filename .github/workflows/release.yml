@@ -109,6 +109,7 @@ jobs:
       - name: Check the tag
         shell: bash
         run: bun scripts/release-hosts.ts --check-tag "$TAG"
+      - uses: ./.github/actions/dump-syms
       - if: matrix.aot != ''
         uses: actions/download-artifact@v4
         with:

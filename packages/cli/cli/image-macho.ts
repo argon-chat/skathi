@@ -399,9 +399,18 @@ export function appendMachOImage(template: Uint8Array, image: Uint8Array, kernel
   return bytes;
 }
 
+const imageHeader = (bytes: Uint8Array) =>
+  commands(bytes).find((c) => view(c).getUint32(0, true) === SEGMENT && readName(c, 8) === "__SKHDR");
+
+/** Where the loader puts the image, from the start of the dylib; null when it holds none. */
+export function machOImageAddress(bytes: Uint8Array): number | null {
+  const segment = imageHeader(bytes);
+  return segment ? Number(view(segment).getBigUint64(24, true)) : null;
+}
+
 /** Reads the image bytes from an unsigned or signed dylib. */
 export function readMachOImage(bytes: Uint8Array): Uint8Array | null {
-  const header = commands(bytes).find((c) => view(c).getUint32(0, true) === SEGMENT && readName(c, 8) === "__SKHDR");
+  const header = imageHeader(bytes);
   if (!header) return null;
   const offset = Number(view(header).getBigUint64(40, true));
   if (!offset || offset % PAGE || offset + 40 > bytes.length) throw new Error("invalid Mach-O native AOT image offset");

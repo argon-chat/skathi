@@ -61,9 +61,9 @@ fn setup() -> &'static Setup {
         let release = cfg!(feature = "prod") && !cfg!(debug_assertions);
         let asked = std::env::var("SK_DIAGNOSTICS").is_ok_and(|v| v.trim() == "1");
         let dir = (!devtools)
-            .then(super::fs::dirs::layout)
+            .then(super::own_folder)
             .flatten()
-            .and_then(|l| l.data.parent().map(|root| root.join("diagnostics")));
+            .map(|root| root.join("diagnostics"));
         Setup {
             enabled: !devtools && (release || asked),
             start_ms: now_ms(),

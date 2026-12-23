@@ -75,7 +75,7 @@ export const REPO_RELEASE_EXE = REPO_ROOT ? repoHostExe(REPO_ROOT, hostsFor(curr
 /** The cargo package a checkout builds the host of each edition but desktop from. */
 export const EDITION_PACKAGES: Readonly<Partial<Record<Edition, string>>> = { iot: "sk-iot-host" };
 
-const editionPackage = (edition: Edition): string => EDITION_PACKAGES[edition] ?? "sk-app";
+export const editionPackage = (edition: Edition): string => EDITION_PACKAGES[edition] ?? "sk-app";
 
 /** The checkout's host of `edition` as cargo builds it for this OS; null outside a checkout. */
 export function repoEditionExe(edition: Edition, profile: "release" | "debug"): string | null {
@@ -541,6 +541,8 @@ export interface CargoExtras {
   features?: string[];
   env?: Record<string, string>;
   edition?: Edition;
+  /** `KEY=VALUE` of cargo's configuration. */
+  config?: string[];
 }
 
 /** A checkout builds the host of every edition but desktop on Linux only, where that host runs. */
@@ -567,7 +569,10 @@ export function cargoBuildHost(
   }
   const edition = extras.edition ?? DESKTOP;
   requireCheckoutBuild(edition);
-  const args = hostCargoArgs(variant, extras.features, edition);
+  const args = [
+    ...hostCargoArgs(variant, extras.features, edition),
+    ...(extras.config ?? []).flatMap((c) => ["--config", c]),
+  ];
   log(`cargo ${args.join(" ")}`);
   const t0 = performance.now();
   const r = spawnSync(cargo(), args, {

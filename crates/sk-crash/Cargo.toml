@@ -1,0 +1,23 @@
+[package]
+name = "sk-crash"
+description = "Skathi's crash report: a small text file with the panic or fault and an unsymbolicated native stack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+sk-windows = { workspace = true, features = ["raw"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gimli = { version = "0.32", default-features = false, features = ["read-core"] }
+
+[[test]]
+name = "crash"
+harness = false
+
+[lints]

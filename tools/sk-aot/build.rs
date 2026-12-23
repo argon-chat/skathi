@@ -83,6 +83,7 @@ fn main() {
     compiler
         .cpp(true)
         .file("engine/compile.cpp")
+        .file("engine/symbols.cpp")
         .include(&include)
         .include(include.join("JavaScriptCore"))
         .include(include.join("JavaScriptCore/aot"))
