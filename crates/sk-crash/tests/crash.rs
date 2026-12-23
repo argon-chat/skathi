@@ -205,6 +205,42 @@ fn child(kind: &str, dir: PathBuf) {
     }
 }
 
+/// Of a large reservation a core dump gets what was written to, and little else.
+#[cfg(target_os = "linux")]
+fn only_used_memory_is_dumped() {
+    const SIZE: usize = 256 << 20;
+    let used = unsafe {
+        let start = libc::mmap(
+            std::ptr::null_mut(),
+            SIZE,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+            -1,
+            0,
+        );
+        assert_ne!(start, libc::MAP_FAILED);
+        start.cast::<u8>().add(SIZE / 2)
+    };
+    unsafe { used.write_volatile(1) };
+    sk_crash::leave_out_unused_memory();
+    let start = used as usize - SIZE / 2;
+    let (mut dumped, mut mapping) = (Vec::new(), 0..0);
+    for line in std::fs::read_to_string("/proc/self/smaps").unwrap().lines() {
+        let first = line.split(' ').next().unwrap();
+        if let Some((from, to)) = first.split_once('-') {
+            let address = |text| usize::from_str_radix(text, 16).unwrap();
+            mapping = address(from)..address(to);
+        } else if first == "VmFlags:" && !line.split(' ').any(|flag| flag == "dd") {
+            dumped.push(mapping.clone());
+        }
+    }
+    dumped.retain(|m| m.start < start + SIZE && m.end > start);
+    assert!(dumped.iter().any(|m| m.contains(&(used as usize))));
+    // Transparent huge pages make the written one 2 MiB.
+    let size: usize = dumped.iter().map(|m| m.len()).sum();
+    assert!(size <= 8 << 20, "{size}");
+}
+
 struct Outcome {
     code: Option<i32>,
     stdout: String,
@@ -355,6 +391,9 @@ fn main() {
         println!("handled: {}", if ok { "ok" } else { "FAILED" });
         failed |= !ok;
     }
+
+    #[cfg(target_os = "linux")]
+    only_used_memory_is_dumped();
 
     // The folder never holds more than its slots.
     let dir = root.join("slots");
