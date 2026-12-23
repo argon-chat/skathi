@@ -110,11 +110,18 @@ jobs:
           '
           "$exe" run probe.image | tee run.txt
           grep -q 'aot_active=true probe=42' run.txt
-          printf 'function inner(n) { if (n > 1) throw Error("x"); return n; }\nfunction outer(n) { return inner(n + 1) + 1; }\ntry { outer(Date.now()); } catch {}\n' > named.js
+          # On globalThis, or the compiler drops both: nothing would see what they do.
+          printf 'function inner(n) { if (n > 1) throw Error("x"); return n; }\nfunction outer(n) { return inner(n + 1) + 1; }\nObject.assign(globalThis, { inner, outer });\n' > named.js
           "$exe" compile named.js named.ir named.image
           "$exe" symbols named.image named.symbols
-          awk -F'\t' '$1 == "F" && $4 == 1 && $6 == "inner" { found = 1 } END { exit !found }' named.symbols
-          awk -F'\t' '$1 == "C" && $3 == 2 && $5 == "outer" { found = 1 } END { exit !found }' named.symbols
+          expect_symbol() {
+            awk -F'\t' "$2"' { found = 1 } END { exit !found }' named.symbols && return
+            echo "::error::named.symbols has no $1"
+            cat -A named.symbols
+            exit 1
+          }
+          expect_symbol 'function inner on line 1' '$1 == "F" && $4 == 1 && $6 == "inner"'
+          expect_symbol 'call in outer on line 2' '$1 == "C" && $3 == 2 && $5 == "outer"'
 
       - if: runner.os == 'Windows'
         name: Closed image permits source in a dedicated VM

@@ -133,7 +133,8 @@ test("the boxes beside the text move with it", async () => {
   await still();
   const end = await left("after");
   expect(end - before[1]).toBeGreaterThan(15);
-  expect(half[1] - before[1]).toBeCloseTo((end - before[1]) / 2, 0);
+  // Boxes stand on whole pixels, so an odd distance has its middle half a pixel off.
+  expect(Math.abs(half[1] - before[1] - (end - before[1]) / 2)).toBeLessThanOrEqual(0.5);
 });
 
 test("a roll draws without styling or building more than the changed line", async () => {

@@ -33,6 +33,11 @@ pub fn locate(address: usize) -> Option<(String, usize)> {
     platform::module_at(address).map(|m| (m.name().to_string(), address - m.base))
 }
 
+/// Leaves memory that was reserved and never used out of this process's core dump, as a fault does.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use platform::core_dump::leave_out_unused_memory;
+
 /// Reports kept in the folder; the next one replaces the oldest.
 const SLOTS: usize = 8;
 /// A panic in a loop must not push out the reports of other runs.

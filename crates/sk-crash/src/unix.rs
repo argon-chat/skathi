@@ -25,6 +25,10 @@ mod binary {
 
 pub use binary::{module_at, walk};
 
+#[cfg(target_os = "linux")]
+#[path = "core_dump.rs"]
+pub mod core_dump;
+
 #[cfg(target_arch = "x86_64")]
 pub mod reg {
     /// DWARF's numbers.
@@ -253,6 +257,8 @@ pub fn install() {
                     match unsafe { FAULT.swap(null_mut(), Ordering::AcqRel).as_ref() } {
                         Some(fault) => {
                             report_fault(fault);
+                            #[cfg(target_os = "linux")]
+                            core_dump::leave_out_unused_memory();
                             write_all(done, &[1]);
                         }
                         None => super::prepare(),

@@ -104,13 +104,43 @@ test("rows control the axis unless a direction overrides the templates", async (
     [30, 40, 10, 40],
   ];
   expect(await layout(row, items)).toEqual(expected);
-  expect(await computed("display", "grid-template-rows")).toEqual(["inline-grid-lanes", "30px 40px"]);
+  // `position: fixed` makes the box block-level.
+  expect(await computed("display", "grid-template-rows")).toEqual(["grid-lanes", "30px 40px"]);
   expect(await layout(row + ";grid-template-columns:210px;grid-lanes-direction:row", items)).toEqual(expected);
   expect(await computed("grid-lanes-direction")).toEqual(["row"]);
   expect(await layout(row + ";grid-template-columns:100px 100px;grid-lanes-direction:column", [10, 20])).toEqual([
     [0, 0, 100, 10],
     [110, 0, 100, 20],
   ]);
+});
+
+test("an inline-level display computes to its block-level one in a flex or grid container and out of flow", async () => {
+  const displays = {
+    inline: "block",
+    "inline-block": "block",
+    "inline-flex": "flex",
+    "inline-grid": "grid",
+    "inline-grid-lanes": "grid-lanes",
+  };
+  const seen = await app.eval(`(() => {
+    const read = (parent, position) => {
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;left:0;top:0;width:200px;display:" + parent;
+      document.body.appendChild(box);
+      const found = ${JSON.stringify(Object.keys(displays))}.map((display) => {
+        const child = document.createElement("div");
+        child.style.cssText = "position:" + position + ";display:" + display;
+        box.appendChild(child);
+        return getComputedStyle(child).display;
+      });
+      box.remove();
+      return found;
+    };
+    return [["block", "static"], ["flex", "static"], ["grid", "static"], ["grid-lanes", "static"],
+      ["block", "absolute"], ["block", "fixed"]].map(([parent, position]) => read(parent, position));
+  })()`);
+  const blocks = Object.values(displays);
+  expect(seen).toEqual([Object.keys(displays), blocks, blocks, blocks, blocks, blocks]);
 });
 
 test("fit tolerance uses the grid axis and the local font size", async () => {
