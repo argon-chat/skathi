@@ -426,7 +426,10 @@ impl Inspector {
             }),
         );
         let options = EditorOptions {
-            placeholder: "Evaluate JavaScript".into(),
+            placeholder: match self.paused_in() {
+                Some(function) => format!("Evaluate in {function}").into(),
+                None => "Evaluate JavaScript".into(),
+            },
             font_size: px(12.),
             tab_index: Some(0),
             text_color: t.text,

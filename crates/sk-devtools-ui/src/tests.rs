@@ -685,7 +685,7 @@ fn a_page_of_records_that_does_not_load_leaves_the_cursor() {
         ui.act(Action::Send(page("02".into())));
         let failure = sk_devtools_client::Failure {
             message: "gone".into(),
-            unavailable: false,
+            ..Default::default()
         };
         reply(ui, page("02".into()), Err(failure));
         assert_eq!(after(ui), "01");
@@ -788,7 +788,7 @@ fn an_app_without_heap_snapshots_keeps_the_rest_of_the_panel() {
                 request: json!({"cmd":"heap","op":"list"}),
                 result: Err(sk_devtools_client::Failure {
                     message: "unknown command `heap`".into(),
-                    unavailable: false,
+                    ..Default::default()
                 }),
             },
             cx,
@@ -871,4 +871,121 @@ fn what_destroys_data_is_confirmed_first() {
             assert_eq!(request["caches"], true);
         })
         .unwrap();
+}
+
+fn debugged(ui: &mut Shell) {
+    let target = Target {
+        version: 2,
+        features: vec!["debug".into()],
+        ..Default::default()
+    };
+    ui.update(|v, _, cx| v.event(Event::Connected(target), cx));
+    ui.push(json!({"event":"debug","type":"state","context":"main","attached":false,"paused":null,"exceptions":"none","breakpoints":[]}));
+    ui.act(Action::Panel(sources::SOURCES));
+}
+fn pauses(ui: &mut Shell, pause: u64) {
+    ui.push(json!({
+        "event":"debug","type":"paused","context":"main","pause":pause,"reason":"breakpoint","function":"f",
+        "place":{"script":4,"url":"sk://dev/1/src/a.ts","module":"src/a.ts","line":3,"column":1},
+    }));
+}
+fn answer(ui: &mut Shell, request: Value, result: Value) {
+    let result = sk_devtools_client::reply(result);
+    ui.update(|v, _, cx| v.event(Event::Reply { request, result }, cx))
+}
+fn sources_of(ui: &mut Shell) -> Value {
+    ui.update(|v, w, cx| v.state(w, cx)["sources"].take())
+}
+
+#[test]
+fn replies_about_an_earlier_pause_or_a_removed_breakpoint_change_nothing() {
+    shell(|ui| {
+        debugged(ui);
+        pauses(ui, 1);
+        assert_eq!(sources_of(ui)["open"]["file"], "src/a.ts");
+        let stack = |pause: u64, name: &str| json!({"ok":true,"data":{"pause":pause,"selected":0,"total":1,"frames":[{"frame":0,"function":name,"place":null}]}});
+        let asked = |pause: u64| json!({"cmd":"debug","op":"stack","pause":pause});
+        answer(ui, asked(1), stack(1, "first"));
+        ui.push(json!({"event":"debug","type":"resumed","context":"main","pause":1}));
+        assert_eq!(sources_of(ui)["paused"], Value::Null);
+        pauses(ui, 2);
+        answer(ui, asked(1), stack(1, "first"));
+        assert_eq!(sources_of(ui)["frames"], json!([]));
+        answer(ui, asked(2), stack(2, "second"));
+        assert_eq!(sources_of(ui)["frames"][0]["function"], "second");
+
+        // Set, removed and set again before the app answers the first time.
+        for _ in 0..3 {
+            ui.act(Action::Debug(sources::SourceOp::Toggle(9)));
+        }
+        let set = |number: u64, line: u32| {
+            json!({"ok":true,"data":{
+                "breakpoint":number,"session":"connection","url":"src/a.ts","line":line,
+                "places":[{"script":4,"url":"sk://dev/1/src/a.ts","module":"src/a.ts","line":line,"column":1}],
+            }})
+        };
+        let asked = |local: u64| json!({"cmd":"debug","op":"break","url":"src/a.ts","local":local});
+        answer(ui, asked(1), set(5, 9));
+        assert_eq!(sources_of(ui)["breakpoints"][0]["set"], false);
+        // The line has no code, so it stops in a later one, which is the one to click then.
+        answer(ui, asked(2), set(6, 11));
+        assert_eq!(sources_of(ui)["breakpoints"][0]["shown"], 11);
+        ui.act(Action::Debug(sources::SourceOp::Toggle(11)));
+        assert_eq!(sources_of(ui)["breakpoints"], json!([]));
+    });
+}
+
+#[test]
+fn a_step_that_took_long_ends_no_later_pause_of_the_same_number() {
+    shell(|ui| {
+        debugged(ui);
+        let resumed =
+            |pause: u64| json!({"event":"debug","type":"resumed","context":"main","pause":pause});
+        pauses(ui, 1);
+        ui.act(Action::Debug(sources::SourceOp::Step("over")));
+        ui.push(resumed(1));
+        pauses(ui, 2);
+        ui.push(resumed(2));
+        assert_eq!(sources_of(ui)["paused"], Value::Null);
+        pauses(ui, 1);
+        ui.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        assert_eq!(sources_of(ui)["paused"]["pause"], 1);
+
+        ui.act(Action::Debug(sources::SourceOp::Step("over")));
+        ui.push(resumed(1));
+        ui.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        assert_eq!(sources_of(ui)["paused"], Value::Null);
+    });
+}
+
+#[test]
+fn a_pause_neither_empties_a_panel_nor_loses_what_it_interrupted() {
+    shell(|ui| {
+        debugged(ui);
+        let list = json!({"cmd":"storage","area":"local","op":"list"});
+        let rows = json!({"entries":[{"key":"a","value":"b"}]});
+        answer(ui, list.clone(), json!({"ok":true,"data":rows}));
+        pauses(ui, 1);
+        let refused = json!({"ok":false,"error":"paused","unavailable":true,"paused":1});
+        answer(ui, list, refused);
+        ui.update(|v, _, _| {
+            assert_eq!(*v.tools.get("local"), rows);
+            assert!(v.errors.iter().all(Option::is_none));
+        });
+
+        let eval = json!({"cmd":"eval","js":"f()","source":""});
+        let pending =
+            json!({"ok":false,"error":"paused","unavailable":true,"paused":1,"pending":true});
+        answer(ui, eval, pending);
+        assert!(texts(ui).is_empty());
+        ui.push(json!({
+            "event":"debug","type":"finished","context":"main","pause":1,"command":"eval",
+            "reply":{"ok":true,"data":{"type":"number","value":41}},
+        }));
+        assert_eq!(texts(ui), ["41"]);
+    });
 }

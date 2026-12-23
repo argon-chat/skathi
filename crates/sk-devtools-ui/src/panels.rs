@@ -968,7 +968,8 @@ impl Render for Inspector {
                 .child(self.primary("Close", Action::Close, cx).mt_2()),
             );
         }
-        let mut main = fill().bg(t.surface);
+        self.sources.narrow = f32::from(w.viewport_size().width) < 820.;
+        let mut main = fill().bg(t.surface).children(self.paused_bar(cx));
         if let Some(reason) = &self.offline {
             main = main.child(
                 row()
@@ -995,7 +996,7 @@ impl Render for Inspector {
         if self.search
             && !matches!(
                 self.menu,
-                Some(Menu::Palette | Menu::Declaration | Menu::Value)
+                Some(Menu::Palette | Menu::Files | Menu::Declaration | Menu::Value)
             )
         {
             let count = if self.panel == 1 {
@@ -1077,6 +1078,7 @@ impl Render for Inspector {
             4 => self.memory(cx),
             5 => self.application(cx),
             components::COMPONENTS => self.components_panel(cx),
+            sources::SOURCES => self.sources_panel(cx),
             _ => self.issues_panel(cx),
         });
         if self.drawer && self.panel != 1 {

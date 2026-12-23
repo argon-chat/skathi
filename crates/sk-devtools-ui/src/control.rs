@@ -434,6 +434,10 @@ impl Inspector {
                         self.act(Action::Menu(Menu::Context), w, cx);
                         self.act(Action::Choose(i), w, cx)
                     }
+                    "sources" => {
+                        let op = self.source_action(&req)?;
+                        self.act(Action::Debug(op), w, cx)
+                    }
                     "issues-group" => self.act(
                         Action::Issue(crate::issues::IssueOp::Group(req["byFile"] == true)),
                         w,

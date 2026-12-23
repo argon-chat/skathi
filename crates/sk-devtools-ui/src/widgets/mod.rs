@@ -376,10 +376,19 @@ impl Inspector {
                 }
             }))
     }
+    /// The line whose condition or logpoint is being entered.
+    fn breakpoint_prompt(&self) -> Option<u64> {
+        let (_, req) = self.tools.prompt.as_ref()?;
+        (req["cmd"] == "breakpoint").then(|| req["line"].as_u64())?
+    }
     pub fn input(&self, placeholder: &'static str, cx: &mut Context<Self>) -> Div {
         let view = cx.weak_entity();
         let t = self.theme;
         let field = self.field.clone();
+        let sign = match self.menu {
+            Some(Menu::Value | Menu::Declaration) => Icon::Pencil,
+            _ => Icon::Search,
+        };
         row()
             .flex_1()
             .min_w_0()
@@ -395,7 +404,7 @@ impl Inspector {
                 MouseButton::Left,
                 cx.listener(move |_, _, w, cx| field.update(cx, |f, cx| f.focus(w, cx))),
             )
-            .child(icon(Icon::Search).size(px(14.)).text_color(t.subtle))
+            .child(icon(sign).size(px(14.)).text_color(t.subtle))
             .child(div().flex_1().min_w_0().child(sk_elements::text_input(
                 &self.field,
                 TextInputOptions {
@@ -491,14 +500,14 @@ impl Inspector {
         let choices = self.choices(cx);
         let viewport = w.viewport_size();
         let width = (f32::from(viewport.width) - 32.).min(match menu {
-            Menu::Palette | Menu::Value | Menu::Declaration => 480.,
+            Menu::Palette | Menu::Files | Menu::Value | Menu::Declaration => 480.,
             Menu::Confirm => 400.,
             Menu::Completion => 320.,
             _ => 280.,
         });
         let completion = menu == Menu::Completion;
         let left = match menu {
-            Menu::Palette | Menu::Value | Menu::Declaration | Menu::Confirm => {
+            Menu::Palette | Menu::Files | Menu::Value | Menu::Declaration | Menu::Confirm => {
                 (viewport.width - px(width)) * 0.5
             }
             Menu::Completion => px(28.),
@@ -520,7 +529,11 @@ impl Inspector {
             .when(completion, |b| b.bottom(px(self.input_height() + 4.)))
             .when(!completion, |b| {
                 b.top(px(match menu {
-                    Menu::Palette | Menu::Value | Menu::Declaration | Menu::Confirm => 72.,
+                    Menu::Palette
+                    | Menu::Files
+                    | Menu::Value
+                    | Menu::Declaration
+                    | Menu::Confirm => 72.,
                     Menu::Windows => 34.,
                     _ => self.anchor.1,
                 }))
@@ -536,15 +549,30 @@ impl Inspector {
                 .p_3()
                 .gap_3()
                 .child(
-                    div().font_weight(FontWeight::MEDIUM).child(
-                        self.tools
-                            .prompt
-                            .as_ref()
-                            .map(|(title, _)| *title)
-                            .unwrap_or_default(),
-                    ),
+                    row()
+                        .gap_2()
+                        .child(
+                            div().font_weight(FontWeight::MEDIUM).child(
+                                self.tools
+                                    .prompt
+                                    .as_ref()
+                                    .map(|(title, _)| *title)
+                                    .unwrap_or_default(),
+                            ),
+                        )
+                        .children(self.breakpoint_prompt().map(|line| {
+                            let line = format!("Line {line}");
+                            div().ml_auto().text_color(self.theme.subtle).child(line)
+                        })),
                 )
-                .child(row().child(self.input("Enter value", cx)))
+                .child(row().child(self.input(
+                    if self.breakpoint_prompt().is_some() {
+                        "A JavaScript expression"
+                    } else {
+                        "Enter value"
+                    },
+                    cx,
+                )))
                 .child(
                     row()
                         .justify_end()
@@ -553,12 +581,12 @@ impl Inspector {
                         .child(self.primary("Apply", Action::Submit, cx)),
                 );
         }
-        if matches!(menu, Menu::Palette | Menu::Declaration) {
+        if matches!(menu, Menu::Palette | Menu::Files | Menu::Declaration) {
             menu_box = menu_box.child(row().p_1().pb_2().child(self.input(
-                if menu == Menu::Palette {
-                    "Type a command"
-                } else {
-                    "property: value"
+                match menu {
+                    Menu::Palette => "Type a command",
+                    Menu::Files => "Open a file by name",
+                    _ => "property: value",
                 },
                 cx,
             )));
@@ -577,6 +605,8 @@ impl Inspector {
                 "Application" => "Ctrl+6",
                 "Components" => "Ctrl+7",
                 "Issues" => "Ctrl+8",
+                "Sources" => "Ctrl+9",
+                "Open file" => "Ctrl+P",
                 "Undo edit" => "Ctrl+Z",
                 "Pick element" => "Ctrl+Shift+C",
                 "Toggle console" => "Ctrl+`",

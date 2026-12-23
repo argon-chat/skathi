@@ -3,7 +3,7 @@ title: Scripting the app from outside
 label: Scripting and agents
 description: Drive a running app from the command line with sk ctl, the protocol the inspector itself uses. Read the tree, click, type, evaluate, record frames and take screenshots from scripts, tests and coding agents.
 section: Devtools
-order: 8
+order: 9
 ---
 
 `sk ctl` sends one command to a running app and prints the reply as JSON. It uses the same local protocol as the native inspector. You can run commands from a terminal, test or coding agent without opening the inspector window.
