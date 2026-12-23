@@ -279,8 +279,8 @@ export interface BuildResult {
   /** The full ICU data shipped beside the app (`"intl": "full"` on a host that links only the root locale). */
   icu: { path: string; bytes: number } | null;
   aotInputs: string | null;
-  /** `sk publish`: the manifest of the symbols folder in the output's `.sk/`, which never ships. */
-  symbols: string | null;
+  /** The manifest of the symbols folder in the output's `.sk/`, which never ships. */
+  symbols: string;
   /** What `"trim": true` took out of the executable; null when it was off or nothing can be cut. */
   trim: Omit<Trimmed, "exe"> | null;
   /** The app's own --shading effects, compiled into the payload. */
@@ -770,8 +770,8 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const scriptsJson = join(work, "scripts.json");
   const kernelPlans = join(work, "kernels.f32");
   const shadersJson = join(work, "shaders.json");
-  const symbolsDir = options.mode === "release" ? join(work, "symbols") : null;
-  const sourceMap = symbolsDir && join(symbolsDir, "app.prod.js.map");
+  const symbolsDir = join(work, "symbols");
+  const sourceMap = join(symbolsDir, "app.prod.js.map");
   // A stale list from an older build must not survive a builder that wrote none.
   rmSync(assetsJson, { force: true });
   rmSync(stylesJson, { force: true });
@@ -779,7 +779,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   rmSync(kernelPlans, { force: true });
   rmSync(shadersJson, { force: true });
   rmSync(join(work, SHADERS_DIR), { recursive: true, force: true });
-  if (symbolsDir) for (const file of SYMBOL_FILES) rmSync(join(symbolsDir, file), { force: true });
+  for (const file of SYMBOL_FILES) rmSync(join(symbolsDir, file), { force: true });
   const tb = performance.now();
   const defineArgs = (options.defines ?? []).map((d) => `--define=${d}`);
   const signingFiles = signingKeyPaths(config, signingOptions);
@@ -792,7 +792,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     ...(config.configPath ? [`--config=${config.configPath}`] : []),
     ...(options.aotInputs ? [`--aot-inputs=${join(work, "aot-inputs")}`] : []),
     ...(options.mode === "debug" ? ["--no-minify"] : []),
-    ...(sourceMap ? [`--source-map=${sourceMap}`] : []),
+    `--source-map=${sourceMap}`,
     ...(host?.info.stdModules ? [`--std-modules=${host.info.stdModules.join(",")}`] : []),
     ...(cpu ? [`--host-cpu=${JSON.stringify(cpu)}`] : []),
     ...(formatKernels ? [formatKernels === 1 ? "--kernel-f32=1" : `--kernel-32=${formatKernels}`] : []),
@@ -1049,7 +1049,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   let trimmed: Trimmed | null = null;
   let stampedHost = host;
   const cutExe = join(work, "sk-app.trimmed.exe");
-  if (host && trimmable && sourceMap) {
+  if (host && trimmable && options.mode === "release") {
     progress.step("trim");
     const map = JSON.parse(readFileSync(sourceMap, "utf8")) as RawSourceMap;
     trimmed = trimHost({
@@ -1099,33 +1099,30 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   }
   if (stampedHost !== host) rmSync(cutExe, { force: true });
   writeFileSync(skpk, workPayload);
-  let symbols: string | null = null;
-  if (symbolsDir) {
-    const build = createHash("sha256")
-      .update(readPayload(packaged?.payload ?? workPayload).index)
-      .digest("hex");
-    let image: ImageSymbols | null = null;
-    const holder = singleFile
-      ? packaged && { module: basename(packaged.exe), bytes: new Uint8Array(readFileSync(packaged.exe)) }
-      : { module: appContainer, bytes: containers.get(appContainer) };
-    if (native && holder?.bytes) {
-      const written = await imageSymbols(native.compiler.path, join(work, "aot"));
-      const address =
-        platform === "macos" ? machOImageAddress(holder.bytes) : imageSectionsAddress(holder.bytes, APP_SECTIONS);
-      if ("problem" in written)
-        warnings.push(`sk symbolicate will not name the functions of the native image: ${written.problem}`);
-      else if (address !== null)
-        image = { symbols: written.path, module: holder.module, address, lineOffset: native.lineOffset };
-    }
-    const about = {
-      app: { name: config.name, version: config.version, build },
-      host: { skathi: host?.info.skathi ?? CLI_VERSION, variant },
-      platform,
-      arch: process.arch,
-      engine: native ? ("aot" as const) : ("jit" as const),
-    };
-    symbols = writeSymbols(symbolsDir, script, about, image);
+  const payloadHash = createHash("sha256")
+    .update(readPayload(packaged?.payload ?? workPayload).index)
+    .digest("hex");
+  let image: ImageSymbols | null = null;
+  const holder = singleFile
+    ? packaged && { module: basename(packaged.exe), bytes: new Uint8Array(readFileSync(packaged.exe)) }
+    : { module: appContainer, bytes: containers.get(appContainer) };
+  if (native && holder?.bytes) {
+    const written = await imageSymbols(native.compiler.path, join(work, "aot"));
+    const address =
+      platform === "macos" ? machOImageAddress(holder.bytes) : imageSectionsAddress(holder.bytes, APP_SECTIONS);
+    if ("problem" in written)
+      warnings.push(`sk symbolicate will not name the functions of the native image: ${written.problem}`);
+    else if (address !== null)
+      image = { symbols: written.path, module: holder.module, address, lineOffset: native.lineOffset };
   }
+  const about = {
+    app: { name: config.name, version: config.version, build: payloadHash },
+    host: { skathi: host?.info.skathi ?? CLI_VERSION, variant },
+    platform,
+    arch: process.arch,
+    engine: native ? ("aot" as const) : ("jit" as const),
+  };
+  const symbols = writeSymbols(symbolsDir, script, about, image);
   const msStamp = performance.now() - ts;
   progress.detail(mib(workPayload.length));
   if (packaged?.bundle) progress.detail(mib(packaged.bundle.bytes));
@@ -1271,7 +1268,7 @@ export function summary(r: BuildResult, color = false): string {
   }
   for (const pk of r.packs)
     lines.push(row("pack", `${pk.name}: ${pk.assets} asset(s), ${kib(pk.bytes)} ${p.dim(pk.path)}`));
-  if (r.symbols) lines.push(row("symbols", `source map and debug ID, not shipped ${p.dim(dirname(r.symbols))}`));
+  lines.push(row("symbols", `source map and debug ID, not shipped ${p.dim(dirname(r.symbols))}`));
   if (r.icu) lines.push(row("icu", `every locale, ${mib(r.icu.bytes)} ${p.dim(r.icu.path)}`));
   lines.push(`${p.green("done")} in ${seconds(r.ms.total)}`);
   return lines.join("\n");

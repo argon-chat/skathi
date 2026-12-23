@@ -7,6 +7,7 @@
 //! may touch gpui's state until that returns.
 
 mod agents;
+mod dom;
 
 pub(super) use agents::route;
 pub(crate) use agents::{ended, isolate_ended, isolate_started, realm_opened, started};
@@ -190,6 +191,8 @@ struct Shared {
     /// Who ended a session by which command. What they sent before may still be in another queue.
     detached: Vec<(Owner, u64)>,
     breakpoints: Vec<Entry>,
+    /// Those at the window's elements.
+    dom: Vec<dom::Entry>,
     last_breakpoint: u32,
     /// The window's is the first.
     contexts: Vec<Known>,
@@ -227,6 +230,8 @@ thread_local! {
     static BOUND: RefCell<BTreeMap<u32, Bound>> = const { RefCell::new(BTreeMap::new()) };
     static STEP: Cell<Option<Resume>> = const { Cell::new(None) };
     static SELECTED: Cell<u32> = const { Cell::new(0) };
+    /// The first call of the app's own code, where what stopped it is in a call further in.
+    static ORIGIN: Cell<u32> = const { Cell::new(0) };
     /// Where a `step` with `to` runs to, and whose it is.
     static RUN_TO: RefCell<Option<(Owner, Vec<engine::BreakpointId>)>> = const { RefCell::new(None) };
     static WALK: RefCell<Option<Walk>> = const { RefCell::new(None) };
@@ -250,8 +255,23 @@ const EMBEDDED: &str =
     "an app embedded in another program cannot be debugged yet: a pause would stop \
                         that program too. Run the app with `sk dev` to debug it";
 
-pub(super) fn available() -> bool {
-    !crate::embed::active()
+const COMPILED: &str = if cfg!(feature = "no-jit") {
+    "this app is compiled to machine code (AOT), which has no places to stop at. Debug it with \
+     `sk dev`, or publish it without \"publishJit\": false"
+} else {
+    "this app is compiled to machine code (AOT), which has no places to stop at. Start it with the \
+     environment variable SK_APP_ENGINE=jit, and it runs its JavaScript, which can be debugged"
+};
+
+/// Why nothing here can be debugged.
+pub(super) fn why_not() -> Option<&'static str> {
+    if crate::embed::active() {
+        Some(EMBEDDED)
+    } else if crate::stdlib::app_native() {
+        Some(COMPILED)
+    } else {
+        None
+    }
 }
 
 /// The pause of the window's context.
@@ -298,6 +318,7 @@ impl Shared {
             sessions: Vec::new(),
             detached: Vec::new(),
             breakpoints: Vec::new(),
+            dom: Vec::new(),
             last_breakpoint: 0,
             contexts: vec![Known::new(MAIN_AGENT.clone(), String::new())],
             others: Vec::new(),
@@ -440,10 +461,12 @@ impl Shared {
         agents
     }
 
-    fn needs_engine(&self, session: &Session) -> bool {
+    fn needs_engine(&self, session: &Session, agent: &Agent) -> bool {
+        let mut elements = self.dom.iter();
         session.enabled
             || session.exceptions != Exceptions::None
             || self.breakpoints.iter().any(|b| b.owner == session.owner)
+            || (agent.is_main() && elements.any(|b| b.owner == session.owner))
     }
 
     fn exceptions(&self) -> Exceptions {
@@ -471,6 +494,7 @@ impl Shared {
             }
             .into(),
             breakpoints: self.breakpoints.iter().map(|b| b.wire.clone()).collect(),
+            dom_breakpoints: self.dom.iter().map(|b| b.wire.clone()).collect(),
             finished: known.and_then(|at| at.finished.clone()),
             contexts: self.names(),
         }
@@ -571,7 +595,7 @@ pub(super) fn sweep() {
             return;
         }
         let ended = shared.end_sessions(|s| s.ended(now));
-        shared.remove_breakpoints(|entry| ended.contains(&entry.owner));
+        shared.remove_breakpoints(|owner, _| ended.contains(owner));
         (ended, shared.known(&agent).is_some_and(|at| at.requested))
     };
     // What [`interrupt`] asked for.
@@ -597,31 +621,36 @@ fn remove_all(debugger: &Debugger, ids: &[engine::BreakpointId]) {
 
 impl Shared {
     /// How many went. [`settle`] takes them out of the engines.
-    fn remove_breakpoints(&mut self, which: impl Fn(&Entry) -> bool) -> usize {
-        let before = self.breakpoints.len();
-        self.breakpoints.retain(|entry| !which(entry));
-        before - self.breakpoints.len()
+    fn remove_breakpoints(&mut self, which: impl Fn(&Owner, u32) -> bool) -> usize {
+        let before = self.breakpoints.len() + self.dom.len();
+        self.breakpoints
+            .retain(|at| !which(&at.owner, at.wire.breakpoint));
+        self.dom.retain(|at| !which(&at.owner, at.wire.breakpoint));
+        before - self.breakpoints.len() - self.dom.len()
     }
 }
 
 /// Brings the engine of this thread's context in line with what the sessions want, and lets go of
 /// it when that is nothing.
 fn settle() {
+    let agent = here();
     let (wanted, exceptions, statements, breakpoints) = {
         let shared = shared();
         let wanting: Vec<&Session> = shared
             .sessions
             .iter()
-            .filter(|session| shared.needs_engine(session))
+            .filter(|session| shared.needs_engine(session, &agent))
             .collect();
         (
             !wanting.is_empty(),
             shared.exceptions(),
             wanting.iter().any(|session| session.statements),
-            !shared.breakpoints.is_empty(),
+            !shared.breakpoints.is_empty() || (agent.is_main() && !shared.dom.is_empty()),
         )
     };
-    let agent = here();
+    if agent.is_main() {
+        dom::watch();
+    }
     let debugger = match debugger() {
         Some(debugger) => Some(debugger),
         // One that cannot be told a command that asks for it.
@@ -746,13 +775,14 @@ pub(super) fn revoke() {
     let waiters = {
         let mut shared = shared();
         shared.end_sessions(|_| true);
-        shared.remove_breakpoints(|_| true);
+        shared.remove_breakpoints(|_, _| true);
         std::mem::take(&mut shared.waiters)
     };
     for waiter in waiters {
         waiter.reply.send(err(super::REVOKED));
     }
     here().outdate();
+    dom::watch();
     if let Some(debugger) = debugger() {
         debugger.set_pause_on_exceptions(Exceptions::None);
         debugger.set_pause_on_debugger_statements(false);
@@ -797,6 +827,7 @@ pub(crate) fn quit_asked() {
 
 /// `location.reload()`, which runs once script is off the stack.
 pub(crate) fn reload_requested() {
+    dom::page_ends();
     if paused().is_some() {
         quiet(Quiet::Reload);
         gpui::pause::request_end(PauseEnd::Resume);
@@ -1003,7 +1034,6 @@ impl engine::Handler for Host {
         }
         let info = describe(pause, &ran_to);
         PAUSE.set(Some(pause.clone()));
-        SELECTED.set(0);
         STEP.set(None);
         let waiters = {
             let mut shared = shared();
@@ -1248,8 +1278,8 @@ pub(super) fn hear(
     connection: &Weak<()>,
     reply: &Destination,
 ) -> Heard {
-    if !available() {
-        return Heard::Answer(super::unavailable(EMBEDDED));
+    if let Some(why) = why_not() {
+        return Heard::Answer(super::unavailable(why));
     }
     let named = args.context.as_deref().filter(|name| !name.is_empty());
     let owner = Owner::of(args, connection);
@@ -1420,7 +1450,7 @@ pub(super) fn command(args: Debug, caller: &Caller, reply: &Destination) -> Resu
             {
                 let mut shared = shared();
                 shared.end_sessions(|session| session.owner == owner);
-                shared.remove_breakpoints(|entry| entry.owner == owner);
+                shared.remove_breakpoints(|of, _| *of == owner);
                 let detached = &mut shared.detached;
                 detached.retain(|(who, _)| *who != owner && !who.gone());
                 shared.detached.push((owner, caller.order));
@@ -1434,12 +1464,13 @@ pub(super) fn command(args: Debug, caller: &Caller, reply: &Destination) -> Resu
                 .filter(|_| agent.pause().is_some());
             return done(ending(end), end);
         }
+        "break" if args.node.is_some() || args.selector.is_some() => {
+            proto::Reply::DomBreakpoint(dom::set_breakpoint(&args, owner)?)
+        }
         "break" => return Ok((set_breakpoint(args, owner, reply)?, None)),
         "unbreak" => {
             let id = args.breakpoint.map(|n| n as u32);
-            let mine = |entry: &Entry| {
-                entry.owner == owner && id.is_none_or(|id| entry.wire.breakpoint == id)
-            };
+            let mine = |of: &Owner, at: u32| *of == owner && id.is_none_or(|id| at == id);
             let removed = shared().remove_breakpoints(mine);
             if removed == 0
                 && let Some(id) = id
@@ -1509,7 +1540,8 @@ pub(super) fn command(args: Debug, caller: &Caller, reply: &Destination) -> Resu
                     ))
                 }
             };
-            STEP.set(Some(kind));
+            let inside = ORIGIN.get() > 0;
+            STEP.set(Some(if inside { Resume::Out } else { kind }));
             WALK.set(Walk::from(&pause, kind));
             let end = Some(PauseEnd::Step);
             return done(ending(end), end);
@@ -1555,12 +1587,19 @@ pub(super) fn command(args: Debug, caller: &Caller, reply: &Destination) -> Resu
                     module: module_of(&script.url).map(str::to_owned),
                     lines: script.end.0 + 1 - script.start.0.min(script.end.0),
                     internal: internal(&script.url),
+                    files: packaged_files(&script),
                 })
                 .collect();
             scripts.sort_by_key(|script| script.script);
             proto::Reply::Scripts(proto::Scripts { scripts })
         }
         "source" => proto::Reply::Source(source(&args)?),
+        "symbols" => {
+            let folder = args.folder.as_deref();
+            maps::use_symbols(folder.ok_or("symbols needs a `folder`")?)?;
+            MAPS.take();
+            state()
+        }
         other => return Err(format!("debug has no op `{other}`")),
     };
     done(reply, None)
@@ -1590,14 +1629,15 @@ fn over(asked: u64, now: Option<u64>) -> String {
 
 fn not_mine(id: u32) -> String {
     let shared = shared();
-    match shared
-        .breakpoints
-        .iter()
-        .find(|entry| entry.wire.breakpoint == id)
-    {
-        Some(entry) => format!(
+    let mut lines = shared.breakpoints.iter();
+    let mut elements = shared.dom.iter();
+    let owner = lines
+        .find_map(|at| (at.wire.breakpoint == id).then_some(&at.owner))
+        .or_else(|| elements.find_map(|at| (at.wire.breakpoint == id).then_some(&at.owner)));
+    match owner {
+        Some(owner) => format!(
             "breakpoint {id} belongs to the session `{}`; name that `session` to remove it",
-            entry.owner.name()
+            owner.name()
         ),
         None => format!("there is no breakpoint {id}"),
     }
@@ -1631,10 +1671,18 @@ type KnownMap = (Option<SystemTime>, Result<Rc<Map>, &'static str>);
 
 /// The map of a script, or why it has none.
 fn map_of(script: &engine::Script) -> Result<Rc<Map>, &'static str> {
-    let name = &script.source_map_url;
-    let built = module_of(&script.url).is_some() || is_bundle(script);
-    let path = built.then(|| Map::path(name)).flatten();
-    let path = path.ok_or("it has no source map")?;
+    let packaged = script.url == maps::PACKAGED;
+    let name = map_name(script);
+    let path = if packaged {
+        maps::symbols().ok_or(
+            "its source map is not beside the app: `sk ctl debug symbols <folder>` takes the \
+             .sk/symbols folder of its build",
+        )?
+    } else {
+        let built = module_of(&script.url).is_some() || is_bundle(script);
+        let path = built.then(|| Map::path(name)).flatten();
+        path.ok_or("it has no source map")?
+    };
     let written = maps::modified(&path);
     MAPS.with_borrow_mut(|known| {
         // The builder removes old maps, and code that is still paused may need them.
@@ -1643,16 +1691,36 @@ fn map_of(script: &engine::Script) -> Result<Rc<Map>, &'static str> {
         {
             return map.clone();
         }
-        let map = match (written, Map::read(name)) {
+        let map = match (written, Map::read(&path)) {
             (None, _) => Err("the source map of this version is gone"),
             (_, None) => Err("its source map cannot be read"),
             (_, Some(map)) => Ok(Rc::new(map)),
         };
         let live = debugger().map(|debugger| debugger.scripts());
-        known.retain(|name, _| live.iter().flatten().any(|s| s.source_map_url == *name));
-        known.insert(name.clone(), (written, map.clone()));
+        known.retain(|name, _| live.iter().flatten().any(|s| map_name(s) == name));
+        known.insert(name.to_owned(), (written, map.clone()));
         map
     })
+}
+
+/// What the map of a script is known by.
+fn map_name(script: &engine::Script) -> &str {
+    if script.url == maps::PACKAGED {
+        maps::PACKAGED
+    } else {
+        &script.source_map_url
+    }
+}
+
+/// The app's own files in a packaged script.
+fn packaged_files(script: &engine::Script) -> Vec<String> {
+    let map = (script.url == maps::PACKAGED).then(|| map_of(script).ok());
+    let map = map.flatten();
+    let files = map.iter().flat_map(|map| &map.sources);
+    let own = files
+        .map(|source| &source.file)
+        .filter(|file| std::path::Path::new(file).is_absolute() && !maps::of_package(file));
+    own.cloned().collect()
 }
 
 fn code_of(debugger: &Debugger, script: engine::ScriptId) -> Option<Rc<Code>> {
@@ -1676,8 +1744,11 @@ fn own_source(map: &Map, id: &str) -> u32 {
     at.unwrap_or(0) as u32
 }
 
-/// A worker's file with everything it imports, which a dev build makes one script of.
+/// One script made of many files: a worker's in a dev build, and that of a packaged app.
 fn is_bundle(script: &engine::Script) -> bool {
+    if script.url == maps::PACKAGED {
+        return maps::symbols().is_some();
+    }
     script.url.contains("/_vn/fs/") && !script.source_map_url.is_empty()
 }
 
@@ -1696,6 +1767,19 @@ fn bundled(map: &Map, name: Option<&str>, wanted: &str) -> Option<u32> {
 /// Code of the runtime or of a package.
 fn library(script: &engine::Script) -> bool {
     internal(&script.url) || (module_of(&script.url).is_some() && script.source_map_url.is_empty())
+}
+
+/// Whether a place is in the app's own code. A bundle has that of its packages too.
+fn own(script: &engine::Script, at: lines::Generated) -> bool {
+    if library(script) {
+        return false;
+    }
+    if !is_bundle(script) {
+        return true;
+    }
+    let map = map_of(script).ok();
+    let file = map.and_then(|map| Some(map.source(lines::shown(&map, at)?)?.file.clone()));
+    file.is_none_or(|file| !maps::of_package(&file))
 }
 
 /// `sk://<module id>`: the script that hands a module's code to the dev loader.
@@ -1764,7 +1848,11 @@ fn resolve(names: impl Iterator<Item = String>, wanted: &str) -> Result<Option<S
 fn resolved(wanted: &str) -> Result<Option<String>, String> {
     let loaded = debugger().map(|debugger| debugger.scripts());
     let loaded = loaded.iter().flatten();
-    let loaded = loaded.map(|script| name_of(&script.url).to_owned());
+    let loaded = loaded.flat_map(|script| {
+        let mut names = packaged_files(script);
+        names.push(name_of(&script.url).to_owned());
+        names
+    });
     resolve(loaded.chain(maps::modules()), wanted)
 }
 
@@ -1990,7 +2078,7 @@ fn set_breakpoint(
     let wire = shared.entry(number).map(|entry| entry.wire.clone());
     let wire = wire.ok_or_else(|| format!("breakpoint {number} was removed"))?;
     if let (true, Some(nowhere)) = (wire.places.is_empty(), nowhere) {
-        shared.remove_breakpoints(|entry| entry.wire.breakpoint == number);
+        shared.remove_breakpoints(|_, at| at == number);
         drop(shared);
         settle();
         return Err(nowhere);
@@ -2147,6 +2235,8 @@ struct Walk {
     depth: u32,
     /// The last stop was in a call from there.
     deeper: bool,
+    /// It began in such a call and is to leave the one it is counted from.
+    out: bool,
     /// It went on too long in calls: it leaves them and goes into none.
     leaving: bool,
     left: u32,
@@ -2155,18 +2245,24 @@ struct Walk {
 impl Walk {
     /// None for a step that begins in the runtime or a package, where it stops everywhere.
     fn from(pause: &engine::Pause, kind: Resume) -> Option<Self> {
-        let page = pause.frames(0, 1).ok()?;
+        let origin = ORIGIN.get();
+        let inside = origin > 0;
+        let page = pause.frames(origin, 1).ok()?;
         let top = page.list.first()?;
         let script = pause.debugger().script(top.script?)?;
         let at = (top.line, top.column);
-        (!library(&script)).then(|| Self {
-            kind,
+        own(&script, at).then(|| Self {
+            kind: match kind {
+                Resume::Into if inside => Resume::Over,
+                kind => kind,
+            },
             from: (script.id, at),
             origin: map_of(&script)
                 .ok()
                 .and_then(|map| lines::written(&map, at)),
-            depth: page.total,
-            deeper: false,
+            depth: page.total - origin,
+            deeper: inside,
+            out: inside && kind == Resume::Out,
             leaving: false,
             left: LONGEST_WALK,
         })
@@ -2179,8 +2275,9 @@ impl Walk {
         let script = top.script.and_then(|id| pause.debugger().script(id));
         let inside = self.kind == Resume::Into && page.total >= self.depth;
         let returned = std::mem::replace(&mut self.deeper, page.total > self.depth);
-        let next = match script.filter(|script| !library(script)) {
+        let next = match script.filter(|script| own(script, (top.line, top.column))) {
             _ if self.leaving && page.total > self.depth => Resume::Out,
+            _ if self.out && page.total >= self.depth => Resume::Out,
             // Into it, for the function of the app that it may call.
             None if inside => Resume::Into,
             None => Resume::Out,
@@ -2343,8 +2440,17 @@ fn describe(pause: &engine::Pause, ran_to: &[engine::BreakpointId]) -> proto::Pa
         Reason::Exception => pause.exception().ok().flatten().map(value),
         _ => None,
     };
+    let change = dom::CHANGE.take().filter(|_| reason == Reason::Here);
+    let first = match change {
+        Some(_) => first_own(pause),
+        None => 0,
+    };
+    ORIGIN.set(first);
+    SELECTED.set(first);
+    let (dom, attribute) = change.unzip();
+    let breakpoint = breakpoint.or(dom.as_ref().map(|dom| dom.breakpoint));
     let top = pause
-        .frames(0, 1)
+        .frames(first, 1)
         .ok()
         .and_then(|page| page.list.into_iter().next());
     let at = top.as_ref().and_then(|frame| frame_place(debugger, frame));
@@ -2354,12 +2460,15 @@ fn describe(pause: &engine::Pause, ran_to: &[engine::BreakpointId]) -> proto::Pa
             Reason::Breakpoint(id) if ran_to.contains(&id) => "step",
             Reason::Breakpoint(_) => "breakpoint",
             Reason::Exception => "exception",
+            Reason::Here if dom.is_some() => "dom",
             Reason::DebuggerStatement | Reason::Here => "debugger-statement",
             Reason::Step => "step",
             _ => "pause",
         }
         .into(),
         breakpoint,
+        dom,
+        attribute: attribute.flatten(),
         exception,
         function: top.map(|frame| frame.function).unwrap_or_default(),
         code: at
@@ -2368,6 +2477,18 @@ fn describe(pause: &engine::Pause, ran_to: &[engine::BreakpointId]) -> proto::Pa
             .unwrap_or_default(),
         place: at,
     }
+}
+
+/// The innermost call of the app's own code; 0 if there is none.
+fn first_own(pause: &engine::Pause) -> u32 {
+    let frames = pause.frames(0, 200).map(|page| page.list);
+    let own = frames.ok().and_then(|frames| {
+        frames.iter().position(|frame| {
+            let script = frame.script.and_then(|id| pause.debugger().script(id));
+            script.is_some_and(|script| own(&script, (frame.line, frame.column)))
+        })
+    });
+    own.unwrap_or_default() as u32
 }
 
 fn line_of(debugger: &Debugger, at: &proto::Place) -> Option<String> {
@@ -2425,7 +2546,7 @@ fn stack(pause: &engine::Pause, args: &Debug) -> Result<proto::Stack, String> {
                 let script = frame.script.and_then(|id| debugger.script(id));
                 proto::Frame {
                     frame: frame.id.to_parts().1,
-                    internal: script.is_none_or(|script| library(&script)),
+                    internal: script.is_none_or(|script| !own(&script, (frame.line, frame.column))),
                     function: frame.function,
                     place,
                 }

@@ -195,6 +195,10 @@ export interface InspectorState {
       set: boolean;
       problem: string | null;
     }[];
+    /** Breakpoints at elements. */
+    elements: { node: number; on: string; label: string; active: boolean; set: boolean; problem: string | null }[];
+    /** Why the app cannot be debugged. */
+    unavailable: string | null;
     paused: { pause: number; reason: string; function: string; at: SourceLine | null } | null;
     frames: { frame: number; function: string; at: SourceLine | null; internal: boolean }[];
     selected: number | null;

@@ -343,6 +343,7 @@ fn connected(ui: &mut Shell, pid: u64) {
         features: vec!["stack".into()],
         pid,
         started: None,
+        no_debugger: None,
     };
     ui.update(|v, _, cx| v.event(Event::Connected(target), cx));
 }
@@ -440,6 +441,7 @@ fn a_reopened_inspector_keeps_lines_the_app_no_longer_has() {
             features: vec![],
             pid: 1,
             started: Some(77),
+            no_debugger: None,
         };
         let connect = |ui: &mut Shell| {
             ui.update(|v, _, cx| {
@@ -1023,6 +1025,70 @@ fn a_step_that_took_long_ends_no_later_pause_of_the_same_number() {
 }
 
 /// Shows a file of a hundred lines in Sources.
+#[test]
+fn a_breakpoint_at_an_element_ends_with_it_and_a_late_answer_revives_none() {
+    shell(|ui| {
+        debugged(ui);
+        let set = |ui: &mut Shell, number: u64| {
+            ui.act(Action::Debug(sources::SourceOp::Element(4, "removal")));
+            let local = ui.update(|v, _, _| v.sources.last_element());
+            let request = json!({"cmd":"debug","op":"break","node":4,"on":"removal","local":local});
+            let reply = json!({"ok":true,"data":{
+                "breakpoint":number,"session":"connection","node":4,"label":"b.x","on":"removal",
+            }});
+            (local, request, reply)
+        };
+        let (_, request, reply) = set(ui, 1);
+        answer(ui, request, reply);
+        assert_eq!(sources_of(ui)["elements"][0]["label"], "b.x");
+        ui.push(json!({
+            "event":"debug","type":"state","context":"main","attached":true,"paused":null,
+            "exceptions":"none","breakpoints":[],"domBreakpoints":[{
+                "breakpoint":1,"session":"connection","node":4,"label":"b.x","on":"removal","note":"gone",
+            }],
+        }));
+        let now = sources_of(ui);
+        assert_eq!(now["elements"][0]["active"], false);
+        assert_eq!(now["elements"][0]["problem"], "Gone.");
+        // Nothing else needs the debugger.
+        assert_eq!(now["on"], false);
+
+        let (local, request, reply) = set(ui, 2);
+        ui.act(Action::Debug(sources::SourceOp::Remove(local)));
+        answer(ui, request, reply);
+        assert_eq!(sources_of(ui)["elements"].as_array().unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn a_key_of_the_element_menu_is_not_taken_from_a_field_or_selected_text() {
+    shell(|ui| {
+        let root = json!({"id":1,"kind":"element","tag":"root","children":[
+            {"id":2,"kind":"element","tag":"main"},
+        ]});
+        ui.push(json!({"event":"tree","seq":10,"root":root}));
+        ui.act(Action::Select(1));
+        ui.cx.simulate_keystrokes("f2");
+        ui.update(|v, _, _| assert_eq!(v.menu, None));
+        ui.act(Action::Select(2));
+        ui.act(Action::Menu(Menu::Context));
+        ui.cx.simulate_keystrokes("f2");
+        ui.update(|v, _, _| {
+            assert_eq!(v.menu, Some(Menu::Value));
+            v.tools.prompt = None;
+        });
+        // The field of the prompt has the focus.
+        ui.cx.simulate_keystrokes("f2 delete");
+        ui.update(|v, _, _| {
+            assert!(v.tools.prompt.is_none());
+            assert!(v.context_key("ctrl+c").is_some());
+            v.log("log", "line".into());
+            v.selection.select(0, false);
+            assert!(v.context_key("ctrl+c").is_none());
+        });
+    });
+}
+
 fn shows(ui: &mut Shell, file: &str) {
     let text = vec!["code();"; 100].join("\n");
     let source = json!({"script":4,"url":file,"module":file,"line":1,"lines":100,"text":text});

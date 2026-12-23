@@ -629,7 +629,9 @@ fn live(generation: u64) -> bool {
 
 /// What the app can do, for the features of `ping` and of a subscription.
 fn features() -> Vec<String> {
-    let debug = debugger::available().then_some(proto::debug::FEATURE);
+    let debug = debugger::why_not()
+        .is_none()
+        .then_some(proto::debug::FEATURE);
     let all = proto::FEATURES.iter().copied().chain(debug);
     all.map(str::to_owned).collect()
 }
@@ -980,6 +982,7 @@ fn without_window(command: Command) -> Result<String, Command> {
         Command::Ping(_) => ok(wire::Ping {
             proto: Some(proto::PROTO),
             features: features(),
+            no_debugger: debugger::why_not().map(str::to_owned),
             pid: std::process::id(),
             started: Some(*STARTED),
             root: sk_tree::devtools::root_id(),

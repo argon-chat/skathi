@@ -19,7 +19,7 @@ The basket shows the wrong total. Open **Sources** (Ctrl+9), click beside the li
 
 The list has the app's own files. Press **Ctrl+P** in any panel to open one by a part of its name. A click on a stack trace in the [Console](/devtools/console/) opens its line here. The pencil above the code opens it in your editor, the one chosen in [Settings](/devtools/overview/#settings).
 
-A packaged app has no source files. Turn on **Debugger** to read the one script it runs.
+In a packaged app, turn on **Debugger** to see its files. They come from the source map that `sk build` and `sk publish` write beside the app; [an installed copy](/devtools/debugger/#a-packaged-app) has to be told where that is. Without the map you read the one script the app runs.
 
 ## Stop at a line
 
@@ -29,6 +29,8 @@ Click beside a line number to set a breakpoint, and again to remove it. Right-cl
 - **Add logpoint** prints to the console and never stops. Separate several expressions with commas, as in `console.log`.
 
 A breakpoint on a line without code stops at the next line that has some. A line of a template stops in the handler or where the component renders it; see [Which place a line is](/devtools/debugger/#which-place-a-line-is).
+
+To find what changes an element, right-click it in [Elements](/devtools/elements/) and choose **Break on child changes**, **Break on attribute changes** or **Break on removal**. The app stops [before the change](/devtools/debugger/#stop-before-an-element-changes), and the list has the breakpoint until you close the inspector.
 
 **Exceptions** stops where an error is thrown: every one, or only those nothing catches. **Pause** (F8) stops at the next script that runs.
 
@@ -67,7 +69,7 @@ An app with saved breakpoints has the debugger on as soon as the inspector conne
 
 ## Where it does not work
 
-Debugging works on Windows and macOS. On Linux, and in an app [embedded in your own executable](/embedding/dev-loop/), Sources shows the files and nothing stops. An isolate with `IsolateLevel.Max` runs in a process of its own and cannot be stopped, nor can an audio worklet.
+Debugging works on Windows and macOS. On Linux, and in an app [embedded in your own executable](/embedding/dev-loop/), Sources shows the files and nothing stops. An app compiled to a [native image](/guides/aot/#debugging) has to be started with `SK_APP_ENGINE=jit`; the panel says so. An isolate with `IsolateLevel.Max` runs in a process of its own and cannot be stopped, nor can an audio worklet.
 
 ## See also
 

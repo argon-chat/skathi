@@ -258,19 +258,22 @@ impl Inspector {
     fn log_text(&self, line: &LogEntry) -> Selectable {
         self.selectable_styled(line.text.clone().into(), styled(line))
     }
-    pub fn copy(&self, cx: &App) {
+    /// The selected text, or else the selected lines of the console.
+    pub fn copyable(&self) -> String {
         let selected = self.selected_text();
         if !selected.is_empty() {
-            return cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            return selected;
         }
-        let text = self
-            .lines()
+        self.lines()
             .into_iter()
             .enumerate()
             .filter(|(i, _)| self.selection.contains(*i))
             .map(|(_, l)| l.text.as_str())
             .collect::<Vec<_>>()
-            .join("\n");
+            .join("\n")
+    }
+    pub fn copy(&self, cx: &App) {
+        let text = self.copyable();
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text))
         }

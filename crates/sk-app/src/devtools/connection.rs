@@ -307,7 +307,7 @@ fn subscribe(
             Some("tree") => WANT_TREE,
             Some("issues") => WANT_ISSUES,
             Some("components") => WANT_COMPONENTS,
-            Some("debug") if super::debugger::available() => WANT_DEBUG,
+            Some("debug") if super::debugger::why_not().is_none() => WANT_DEBUG,
             _ => return Err(format!("unknown stream {}", name.to_json())),
         };
     }

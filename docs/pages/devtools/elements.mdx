@@ -69,6 +69,9 @@ Double-click an attribute name or value in the tree to edit it, or the text of a
 - **Edit as HTML** replaces the element with the markup you type.
 - **Duplicate element** and **Delete element**.
 - **Copy selector** copies a selector that matches only this element, and **Copy outerHTML** its markup.
+- **Break on child changes**, **Break on attribute changes** and **Break on removal** [stop the app](/devtools/debugger/#stop-before-an-element-changes) before its JavaScript does that. [Sources](/devtools/sources/) lists them.
+
+The menu shows the keys that do the same to the selected element: **F2** edits it as HTML, **Ctrl+D** duplicates it, **Delete** deletes it, **Ctrl+C** copies its markup unless text is selected, and **F5** loads the tree again.
 
 Press **Ctrl+Z** outside a text field to undo the last tree edit. Edits affect only the running app. A component may restore its own values the next time it renders.
 

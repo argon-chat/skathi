@@ -21,6 +21,7 @@ mod cull;
 mod date_picker;
 mod datetime;
 mod dom;
+pub mod dom_watch;
 mod editor;
 mod effect_texture;
 mod filter;
@@ -155,6 +156,7 @@ pub struct EventPayload<'a> {
     pub key: Option<&'a str>,
 }
 
+use dom_watch::Change;
 use std::ffi::c_void;
 
 pub use absent::LOTTIE;
@@ -213,6 +215,7 @@ host_fn!(fn sk_set_text(g, args) {
     let id = arg_id(args.arg(0));
     let text = unsafe { read_string(g, args.arg(1).0) }.unwrap_or_default();
     perf::note_dom(perf::DomOp::Text);
+    dom_watch::before(Change::Text(id, &text));
     tree::with_tree(|t| t.set_text(id, text));
     UNDEF
 });
@@ -221,6 +224,7 @@ host_fn!(fn sk_set_element_text(g, args) {
     let id = arg_id(args.arg(0));
     let text = unsafe { read_string(g, args.arg(1).0) }.unwrap_or_default();
     perf::note_dom(perf::DomOp::Text);
+    dom_watch::before(Change::ElementText(id, &text));
     tree::with_tree(|t| t.set_element_text(id, text));
     UNDEF
 });
@@ -228,6 +232,7 @@ host_fn!(fn sk_set_element_text(g, args) {
 host_fn!(fn sk_insert(g, args) {
     let (child, parent, anchor) = (arg_id(args.arg(0)), arg_id(args.arg(1)), arg_id(args.arg(2)));
     perf::note_dom(perf::DomOp::Insert);
+    dom_watch::before(Change::Insert { child, parent });
     let close = tree::with_tree(|t| {
         t.insert(child, parent, anchor);
         details::inserted(t, child)
@@ -242,6 +247,7 @@ host_fn!(fn sk_insert(g, args) {
 host_fn!(fn sk_remove(_g, args) {
     let id = arg_id(args.arg(0));
     perf::note_dom(perf::DomOp::Remove);
+    dom_watch::before(Change::Remove(id));
     tree::with_tree(|t| t.remove(id));
     iframe::note_structure();
     UNDEF
@@ -252,6 +258,7 @@ host_fn!(fn sk_set_style(g, args) {
     let key = arg_id(args.arg(1));
     let value = unsafe { read_string(g, args.arg(2).0) }.unwrap_or_default();
     perf::note_dom(perf::DomOp::Style);
+    dom_watch::before(Change::Style(id));
     tree::with_tree(|t| t.set_style(id, key, value));
     UNDEF
 });
@@ -269,6 +276,7 @@ host_fn!(fn sk_set_class(g, args) {
     let id = arg_id(args.arg(0));
     let classes = unsafe { read_string(g, args.arg(1).0) }.unwrap_or_default();
     perf::note_dom(perf::DomOp::Class);
+    dom_watch::before(Change::Attribute(id, "class", Some(&classes)));
     tree::with_tree(|t| t.set_class(id, &classes));
     UNDEF
 });
@@ -282,6 +290,7 @@ host_fn!(fn sk_set_prop(g, args) {
         unsafe { read_string(g, args.arg(2).0) }
     };
     perf::note_dom(perf::DomOp::Prop);
+    dom_watch::before(Change::Property(id, key, value.as_deref()));
     let (img_src, frame_attr, change, pattern) = tree::with_tree(|t| {
         let details = matches!(t.name(key), "open" | "name")
             && t.node(id).is_some_and(|n| t.name(n.tag) == "details");

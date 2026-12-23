@@ -23,6 +23,7 @@ use super::support::tasks;
 use super::support::*;
 
 mod context;
+pub(crate) use context::app_debug_id;
 mod outbox;
 mod sender;
 mod session;
@@ -463,7 +464,7 @@ std_fn!(fn set_consent(g, args) {
 std_fn!(fn debug_ids(g, _args) {
     begin();
     let o = new_object(g, UNDEF);
-    if let Some(id) = context::app_debug_id() {
+    if let Some(id) = app_debug_id() {
         define(g, o, APP_URL, js_string(g, id), 0);
     }
     Ok(o)

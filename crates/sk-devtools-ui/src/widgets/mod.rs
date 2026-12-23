@@ -19,6 +19,31 @@ pub fn fill() -> Div {
     column().flex_1().overflow_hidden()
 }
 
+/// A key as it is on a keyboard, each of those held together in a frame of its own.
+fn keys(keys: &'static str, t: Theme) -> Div {
+    let names = keys.split('+').map(|key| match key {
+        "Ctrl" if cfg!(target_os = "macos") => "⌘",
+        "Delete" => "Del",
+        key => key,
+    });
+    let caps = names.map(|name| {
+        row()
+            .justify_center()
+            .h(px(16.))
+            .min_w(px(16.))
+            .px(px(4.))
+            .rounded(px(3.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface)
+            .text_size(px(10.))
+            .line_height(px(14.))
+            .text_color(t.muted)
+            .child(name)
+    });
+    row().gap(px(3.)).children(caps)
+}
+
 struct Tip(String, Option<&'static str>, Theme);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -37,9 +62,7 @@ impl Render for Tip {
             .px_2()
             .py_1()
             .child(self.0.clone())
-            .when_some(self.1, |r, key| {
-                r.child(div().text_color(t.subtle).child(key))
-            })
+            .when_some(self.1, |r, key| r.child(keys(key, t)))
     }
 }
 impl Inspector {
@@ -507,6 +530,22 @@ impl Inspector {
             _ => 280.,
         });
         let completion = menu == Menu::Completion;
+        let item = px(26.);
+        // The icon and key of each item of the context menu, and whether a line goes above it.
+        let marks: Vec<(Icon, Option<&str>, bool)> = if menu == Menu::Context {
+            let groups = self.context_groups().into_iter().enumerate();
+            let marks = groups.flat_map(|(group, items)| {
+                let items = items.into_iter().enumerate();
+                items.map(move |(i, item)| (item.icon, item.key, group > 0 && i == 0))
+            });
+            marks.collect()
+        } else {
+            vec![]
+        };
+        let lines = px(9. * marks.iter().filter(|(.., line)| *line).count() as f32);
+        let room = f32::from(viewport.height - lines) - 160.;
+        let visible = (room / f32::from(item)).max(3.) as usize;
+        let visible = if completion { visible.min(8) } else { visible };
         let left = match menu {
             Menu::Palette | Menu::Files | Menu::Value | Menu::Declaration | Menu::Confirm => {
                 (viewport.width - px(width)) * 0.5
@@ -540,7 +579,10 @@ impl Inspector {
                     | Menu::Declaration
                     | Menu::Confirm => 72.,
                     Menu::Windows => 34.,
-                    _ => self.anchor.1,
+                    _ => {
+                        let height = item * visible.min(choices.len()) as f32 + lines + px(18.);
+                        self.anchor.1.min(f32::from(viewport.height - height))
+                    }
                 }))
             })
             .when_some(at_line, |b, (left, width, place)| {
@@ -603,9 +645,6 @@ impl Inspector {
                 cx,
             )));
         }
-        let item = px(26.);
-        let visible = ((f32::from(viewport.height) - 160.) / f32::from(item)).max(3.) as usize;
-        let visible = if completion { visible.min(8) } else { visible };
         let start = (self.cursor + 1).saturating_sub(visible);
         let shortcuts = |name: &str| -> Option<&'static str> {
             Some(match name {
@@ -632,21 +671,21 @@ impl Inspector {
             .child(
                 column()
                     .id("choices")
-                    .max_h(item * (visible as f32))
+                    .max_h(item * (visible as f32) + lines)
                     .overflow_y_scroll()
-                    .children(
-                        choices
-                            .into_iter()
-                            .enumerate()
-                            .skip(start)
-                            .map(|(i, label)| {
-                                let key = if menu == Menu::Palette {
-                                    shortcuts(&label)
-                                } else {
-                                    None
-                                };
-                                let current = i == self.cursor;
-                                self.clickable(
+                    .children(choices.into_iter().enumerate().skip(start).flat_map(
+                        |(i, label)| {
+                            let mark = marks.get(i).copied();
+                            let line = mark.is_some_and(|(.., line)| line) && i > start;
+                            let line = line.then(|| div().h(px(1.)).my_1().bg(t.border));
+                            let key = if menu == Menu::Palette {
+                                shortcuts(&label)
+                            } else {
+                                mark.and_then(|(_, key, _)| key)
+                            };
+                            let current = i == self.cursor;
+                            let choice = self
+                                .clickable(
                                     SharedString::from(format!("choice-{i}-{label}")),
                                     Action::Choose(i),
                                     cx,
@@ -661,14 +700,17 @@ impl Inspector {
                                 .when(menu == Menu::Windows, |b| {
                                     b.child(icon(Icon::Window).size(px(14.)).text_color(t.muted))
                                 })
+                                .children(mark.map(|(mark, ..)| {
+                                    let set = mark == Icon::Record;
+                                    let color = if set { t.error } else { t.muted };
+                                    icon(mark).size(px(14.)).text_color(color)
+                                }))
                                 .child(div().flex_1().min_w_0().truncate().child(label))
-                                .when_some(key, |b, key| {
-                                    b.child(
-                                        div().text_size(px(11.)).text_color(t.subtle).child(key),
-                                    )
-                                })
-                            }),
-                    ),
+                                .when_some(key, |b, key| b.child(keys(key, t)));
+                            let line = line.map(IntoElement::into_any_element);
+                            line.into_iter().chain([choice.into_any_element()])
+                        },
+                    )),
             )
             .when(completion && kinds > 0, |b| {
                 b.child(

@@ -42,6 +42,8 @@ pub enum Event {
 pub struct Target {
     pub version: u64,
     pub features: Vec<String>,
+    /// Why its JavaScript cannot be debugged.
+    pub no_debugger: Option<String>,
     pub pid: u64,
     /// When the process started; absent for an older app.
     pub started: Option<u64>,
@@ -196,6 +198,7 @@ async fn session(
     let target = Target {
         version,
         features: serde_json::from_value(data["features"].clone()).unwrap_or_default(),
+        no_debugger: data["noDebugger"].as_str().map(str::to_owned),
         pid: data["pid"].as_u64().unwrap_or_default(),
         started: data["started"].as_u64(),
     };

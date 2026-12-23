@@ -68,6 +68,22 @@ pub struct Breakpoint {
     pub error: Option<String>,
 }
 
+/// Stops before script changes an element, while the tree is still as it was. Only the window has some.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DomBreakpoint {
+    /// Counted together with those in the code.
+    pub breakpoint: u32,
+    pub session: String,
+    pub node: u32,
+    /// The tag, id and classes the element had when this was set.
+    pub label: String,
+    /// `children`, `attributes` or `removal`.
+    pub on: String,
+    /// Why it stops no more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Value {
     /// `undefined`, `null`, `boolean`, `number`, `string`, `symbol`, `bigint`, `function` or `object`.
@@ -89,10 +105,16 @@ pub struct Value {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Paused {
     pub pause: u64,
-    /// `breakpoint`, `exception`, `debugger-statement`, `pause` or `step`.
+    /// `breakpoint`, `dom`, `exception`, `debugger-statement`, `pause` or `step`.
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakpoint: Option<u32>,
+    /// What is about to change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dom: Option<DomBreakpoint>,
+    /// Which attribute of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribute: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exception: Option<Value>,
     pub function: String,
@@ -139,6 +161,8 @@ pub struct State {
     /// `none`, `uncaught` or `all`: the strictest any session asked for.
     pub exceptions: String,
     pub breakpoints: Vec<Breakpoint>,
+    #[serde(default, rename = "domBreakpoints")]
+    pub dom_breakpoints: Vec<DomBreakpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished: Option<Finished>,
     #[serde(default)]
@@ -259,6 +283,9 @@ pub struct Script {
     pub lines: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub internal: bool,
+    /// The source files of the app that a packaged script was made of, if its map was found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -294,12 +321,13 @@ pub struct Stopped {
     pub stopped: bool,
 }
 
-/// By `op`: `break` answers with a [`Breakpoint`]; `stack`, `scopes`, `properties`, `eval`, `set`,
+/// By `op`: `break` answers with a [`Breakpoint`], or a [`DomBreakpoint`] for an element; `stack`, `scopes`, `properties`, `eval`, `set`,
 /// `scripts`, `source` and `stop` with what they name; every other one with the [`State`] after it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Reply {
     Breakpoint(Breakpoint),
+    DomBreakpoint(DomBreakpoint),
     Stack(Stack),
     Scopes(Scopes),
     Properties(Properties),

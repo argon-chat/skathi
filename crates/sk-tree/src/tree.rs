@@ -1232,6 +1232,7 @@ impl Tree {
         let Some(node) = self.nodes.get_mut(id as usize).and_then(Option::take) else {
             return;
         };
+        crate::dom_watch::freed(id);
         self.details.forget(id);
         self.grid_fallbacks.remove(&id);
         self.validation.forget(id);

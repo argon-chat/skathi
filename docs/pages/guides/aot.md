@@ -466,6 +466,7 @@ The bundle runs from the image, and nothing falls back to the JIT. Once a proces
 
   A run under `SK_APP_ENGINE=jit` logs `SK_APP_ENGINE=jit: running app.prod.js instead of the native image`.
 
+- **Set breakpoints with the JIT.** The [debugger](/devtools/debugger/) cannot stop in machine code, and says so. Start the same exe with `SK_APP_ENGINE=jit` to debug it.
 - **Bisect with the JIT.** If a bug appears only in the AOT build, start the same exe with `SK_APP_ENGINE=jit`. A difference points at a built-in the code changes or code created at run time; run `sk check` again.
 - **Look at the input.** `dist/<debug|release>/.sk/aot/native-input.js` is exactly what `sk-aot` compiled. When `sk-aot` fails, its error names this file.
 
