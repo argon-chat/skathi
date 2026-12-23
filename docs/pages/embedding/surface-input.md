@@ -83,7 +83,7 @@ It is `None` while no frame of the surface has been shown, and after `clear()` u
 It is the newest frame that was on screen at `time_ns`, so it is as exact as that time and the system's word on when frames were shown:
 
 - An event close to a frame change can name the frame next to the right one. On Windows the time of a mouse or key event is only good to 10 to 16 ms, about one frame at 60 Hz.
-- The system confirms a frame a few refreshes after it was shown. For the newest ones Skathi goes by how long the last confirmed frame took, so an uneven frame rate can put it one frame off. Such a frame may also be reported later as `Dropped` by [`on_frame`](/embedding/native-frames/#knowing-when-a-frame-is-on-screen).
+- The system confirms a frame a few refreshes after it was shown. For the newest ones Skathi goes by how long the last confirmed frame took, so it can be a frame off, or a few on a slow machine with an uneven frame rate. Such a frame may also be reported later as `Dropped` by [`on_frame`](/embedding/native-frames/#knowing-when-a-frame-is-on-screen).
 - In the first few refreshes after the first `on_input`, a frame that was already on its way may not be named yet.
 - On Linux the time a frame is shown is always an estimate.
 

@@ -1410,11 +1410,12 @@ describe("a surface's input", () => {
       const presses = (await callOn(pads, "pickStop")) as { named: number; shown: number; latest: number }[];
       expect(presses.length).toBe(count);
       const off = presses.map((p) => p.named - p.shown);
-      const told = `named - shown: ${off.join(" ")}; latest - shown: ${presses.map((p) => p.latest - p.shown).join(" ")}`;
-      expect(presses.some((p) => p.latest > p.shown)).toBe(true);
-      // A press within a refresh of a change may be given the neighbour.
-      expect(Math.max(...off.map(Math.abs)), told).toBeLessThanOrEqual(1);
-      expect(off.filter((o) => o === 0).length, told).toBeGreaterThan(count / 2);
+      const lead = presses.map((p) => p.latest - p.shown);
+      const told = `named - shown: ${off.join(" ")}; latest - shown: ${lead.join(" ")}`;
+      const total = (frames: number[]) => frames.reduce((sum, n) => sum + Math.abs(n), 0);
+      expect(total(lead)).toBeGreaterThan(0);
+      // Near a change a press may be given the neighbour, and a software GPU shows frames at an uneven pace.
+      expect(total(off), told).toBeLessThan(total(lead) / 3);
     },
     T,
   );

@@ -73,7 +73,7 @@ describe.skipIf(!WINDOWS || process.env.SK_GPU_SHARED === "0")("the GPU an embed
   test(
     "a renderer's own device presents beside a WebGPU client, and a misuse reaches the log",
     async () => {
-      const app = await open("gpu-own", { SURFACE_GPU_DEBUG: "layer" });
+      const app = await open("gpu-own", { SURFACE_GPU_DEBUG: "layer", SK_LOG: "error" });
       await call(app, "present", "fill", "wgpu-own", [0, 128, 255, 255], 16, 16);
       const shown = await until(
         async () => (await call(app, "stats", "fill")) as { shown: number },
