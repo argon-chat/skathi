@@ -8,6 +8,7 @@ order: 5
 since: "0.15"
 ---
 
+import Demo from "../../src/components/Demo.astro";
 import Sample from "../../src/components/Sample.astro";
 
 CSS anchor positioning places an out-of-flow box against another element, its anchor. The box follows the anchor through scrolling, resizing and layout changes in the same frame, with no script and no `getBoundingClientRect()`. It works for boxes inside the window. A menu that must reach past the window's edge needs its own window: use [`SkContextMenu`](/elements/sk-context-menu/).
@@ -15,6 +16,14 @@ CSS anchor positioning places an out-of-flow box against another element, its an
 It takes three steps: name the anchor with [`anchor-name`](/css/anchor-name/), take the box out of the flow with `position: absolute` or `fixed`, and point it at the name with [`position-anchor`](/css/position-anchor/).
 
 ## A menu under its button
+
+<Demo
+  id="css-guides/menu"
+  caption="The menu opens below its button, or above it near the window's edge, and stays with it while the list scrolls."
+  label="A list of files with a menu button in each row: the menu of a row near the top opens downwards, the menu of a row near the bottom opens upwards, and it follows its row while the list scrolls and changes sides at the window's edge"
+  width={1280}
+  height={842}
+/>
 
 <Sample src="anchor-positioning/SortMenu" focus="css" />
 
@@ -27,6 +36,14 @@ It takes three steps: name the anchor with [`anchor-name`](/css/anchor-name/), t
 ## One tooltip for a toolbar
 
 A name can move. Here the hovered button takes it, and one tooltip serves every button:
+
+<Demo
+  id="css-guides/tooltip"
+  caption="One tooltip for every button. It slides along at the window's side and turns upwards at the bottom."
+  label="The pointer goes along a toolbar and a status bar: one tooltip appears centred under each toolbar button, moves inwards near the window's side and sits above the status bar's items"
+  width={1280}
+  height={842}
+/>
 
 <Sample src="anchor-positioning/ToolbarTooltip" focus="css" />
 
@@ -78,6 +95,14 @@ A long list is better on the side with more room, scrolling if it has to. [`posi
 A box disappears while its anchor is scrolled out of view, so a menu does not float over a row that is gone. [`position-visibility: always`](/css/position-visibility/) keeps it.
 
 ## Line up single edges
+
+<Demo
+  id="css-guides/tabs"
+  caption="The underline takes the place and the width of the selected tab."
+  label="Four tabs of different widths: with each click the underline slides to the selected tab and takes its width"
+  width={1280}
+  height={842}
+/>
 
 Use [`anchor()`](/css/function-anchor/) in `top`, `right`, `bottom`, `left` and `inset` to line up one edge at a time, alone or in `calc()`. This underline slides between tabs, because a transition also runs when the anchor changes:
 

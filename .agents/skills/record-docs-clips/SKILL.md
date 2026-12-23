@@ -48,7 +48,8 @@ Clips come from a demo app in `apps/` driven by a plan in `scripts/record/plans/
 
    `--out` takes the lossless captures, which are large: put them on a drive with room, outside the
    repo. `--encode-only` re-encodes them, `--media <dir>` writes the clips elsewhere,
-   `--display \\.\DISPLAYn` picks the monitor when there is more than one secondary, `--hold <s>`
+   `--display \\.\DISPLAYn` picks the monitor when there is more than one secondary, `--area <w>x<h>`
+   records in its top-left part of that size (to stay clear of a build watermark), `--hold <s>`
    launches and waits for poking at the page with devtools.
 
 4. Review: the poster plus a few frames of each clip (ffmpeg `-ss <t> -frames:v 1`), and the first and

@@ -1,0 +1,18 @@
+{
+  "$comment": "Clips for the CSS guides, recorded by scripts/record/plans/css-guides.ts (`__clips.show(id)`).",
+
+  "name": "css-guides",
+  "id": "land.skathi.samples.css-guides",
+  "productName": "CSS guides",
+  "version": "0.1.0",
+
+  "window": {
+    "title": "CSS guides",
+    "width": 900,
+    "height": 560,
+    "titleBarStyle": "hidden",
+    "titleBarHeight": 0,
+    "titleBarFallback": false,
+    "backdrop": "acrylic"
+  }
+}

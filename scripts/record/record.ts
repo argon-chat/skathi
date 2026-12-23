@@ -7,6 +7,7 @@
 //   --out <dir>      where the lossless captures go (large: keep it off a nearly full drive)
 //   --media <dir>    where .webm, .mp4 and -poster.webp go; docs/public/media/<plan.group> by default
 //   --display <dev>  the monitor, e.g. \\.\DISPLAY1; by default the only non-primary one
+//   --area <w>x<h>   use only the monitor's top-left part of this size, in physical pixels
 //   --build          cargo build the host (and the surface example, if a clip needs it) first
 //   --shots          one still per clip into <out>/shots, nothing recorded
 //   --encode-only    re-encode existing captures
@@ -63,7 +64,7 @@ const SURFACE_EXE = join(REPO, "target", TARGET, "debug", "examples", "surface.e
 
 const log = (...a: unknown[]) => console.log("[record]", ...a);
 const argv = process.argv.slice(2);
-const VALUED = new Set(["--out", "--media", "--display", "--hold"]);
+const VALUED = new Set(["--out", "--media", "--display", "--area", "--hold"]);
 const option = (name: string) => {
   const i = argv.indexOf(name);
   return i >= 0 ? argv[i + 1] : undefined;
@@ -115,6 +116,8 @@ function cargo(args: string[]) {
 function preflight(): Monitor {
   const mon = recordingMonitor(option("--display"));
   log(`monitor ${mon.device}: ${mon.width}x${mon.height} at ${mon.left},${mon.top}, ${mon.dpi} dpi`);
+  const area = option("--area")?.split("x").map(Number);
+  if (area) mon.work = { ...mon.work, width: area[0]!, height: area[1]! };
   if (plans.backdrop !== "opaque") {
     const wall = wallpapers().get(`${mon.left},${mon.top},${mon.width},${mon.height}`);
     if (wall === undefined) log("could not read this monitor's wallpaper; check it shows the one meant for the clips");
@@ -144,10 +147,10 @@ async function place(app: SkApp, hwnd: bigint, mon: Monitor): Promise<{ region: 
     return "ok";
   })()`);
   await sleep(350);
-  const scale = Number(await app.eval("__SK_WINDOW__.appWindow.scaleFactor")) || 1;
   centre(hwnd, mon);
   await sleep(250);
   const client = centre(hwnd, mon);
+  const scale = Number(await app.eval("__SK_WINDOW__.appWindow.scaleFactor")) || 1;
   if (client.left < mon.left || client.left + client.width > mon.left + mon.width) {
     throw new Error(`the window is at ${client.left},${client.top}, outside ${mon.device}`);
   }
@@ -156,10 +159,10 @@ async function place(app: SkApp, hwnd: bigint, mon: Monitor): Promise<{ region: 
     throw new Error(`the window has no backdrop material; set "backdrop" in apps/${plans.app}/sk.config.json`);
   log(`window ${client.width}x${client.height} at ${client.left},${client.top}, backdrop ${backdrop}`);
   const m = plans.backdrop === "opaque" ? 0 : Math.round(MARGIN_CSS * scale);
-  const left = Math.max(mon.left, client.left - m);
-  const top = Math.max(mon.top, client.top - m);
-  const right = Math.min(mon.left + mon.width, client.left + client.width + m);
-  const bottom = Math.min(mon.top + mon.height, client.top + client.height + m);
+  const left = Math.max(mon.work.left, client.left - m);
+  const top = Math.max(mon.work.top, client.top - m);
+  const right = Math.min(mon.work.left + mon.work.width, client.left + client.width + m);
+  const bottom = Math.min(mon.work.top + mon.work.height, client.top + client.height + m);
   return { region: { left, top, width: (right - left) & ~1, height: (bottom - top) & ~1 }, client, scale };
 }
 

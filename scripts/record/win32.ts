@@ -33,7 +33,8 @@ const U = user32.symbols;
 U.SetProcessDpiAwarenessContext(-4);
 
 export type Rect = { left: number; top: number; width: number; height: number };
-export type Monitor = Rect & { device: string; dpi: number; primary: boolean };
+/** `work` is the monitor without its taskbar. */
+export type Monitor = Rect & { device: string; dpi: number; primary: boolean; work: Rect };
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -54,6 +55,7 @@ export function monitors(): Monitor[] {
           width: info[3]! - info[1]!,
           height: info[4]! - info[2]!,
           primary: (info[9]! & 1) === 1,
+          work: { left: info[5]!, top: info[6]!, width: info[7]! - info[5]!, height: info[8]! - info[6]! },
           dpi: dx[0] || 96,
         });
       }
@@ -189,8 +191,8 @@ export function earlyPlacer(mon: Monitor, exeName: string): { stop(): void } {
 export function centre(hwnd: bigint, mon: Monitor): Rect {
   const outer = windowRect(hwnd);
   const client = clientRect(hwnd);
-  const x = Math.round(mon.left + (mon.width - client.width) / 2 - (client.left - outer.left));
-  const y = Math.round(mon.top + (mon.height - client.height) / 2 - (client.top - outer.top));
+  const x = Math.round(mon.work.left + (mon.work.width - client.width) / 2 - (client.left - outer.left));
+  const y = Math.round(mon.work.top + (mon.work.height - client.height) / 2 - (client.top - outer.top));
   U.SetWindowPos(hwnd, 0n, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
   return clientRect(hwnd);
 }
