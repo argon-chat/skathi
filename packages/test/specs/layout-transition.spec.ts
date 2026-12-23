@@ -216,11 +216,15 @@ test("an element that was not rendered, a window resize and a sibling's own anim
   );
   expect(new Set(track(hidden.slice(1), "card", "x").filter((x) => x > 0))).toEqual(new Set([40]));
 
-  const pushed = await film(app, `document.getElementById("pusher").className = "pusher open"`, ["pushed"], 700);
-  const ys = track(pushed, "pushed", "y");
-  expect(ys.at(-1)).toBeCloseTo(380, 0);
-  const late = pushed.filter((s) => s.t > 380).map((s) => s["pushed"]!.y);
-  for (const y of late) expect(y).toBeCloseTo(380, 0);
+  const pushed = await film(
+    app,
+    `document.getElementById("pusher").className = "pusher open"`,
+    ["above", "pushed"],
+    700,
+  );
+  expect(pushed.at(-1)!["pushed"]!.y).toBeCloseTo(380, 0);
+  // Its place follows the growing box; a move of its own would trail behind.
+  for (const s of pushed) near(s["pushed"]!.y, s["above"]!.y + s["above"]!.h);
 
   const resized = await film(app, "resizeTo(outerWidth - 60, outerHeight)", ["edge"], 900);
   const xs = [...new Set(track(resized, "edge", "x").map(Math.round))];

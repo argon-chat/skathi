@@ -97,7 +97,7 @@ describe("the lines of nested boxes", () => {
 
 describe("an element a state shows", () => {
   /** The boxes in a row of its own at rest, in the state, and with the state's rules always on. */
-  async function shown(what: string, press = false): Promise<Record<"rest" | "held" | "on", string>> {
+  async function shown(what: string, state: ":hover" | ":active"): Promise<Record<"rest" | "held" | "on", string>> {
     const boxes = (then: string) =>
       app.eval(`(() => {
         const row = document.querySelector(".row");
@@ -118,16 +118,25 @@ describe("an element a state shows", () => {
       document.getElementById("root").prepend(row);
     })()`);
     const mouse = (kind: string, y: number, extra = {}) => app.send("mouse", { x: 5, y, kind, ...extra });
+    const press = state === ":active";
+    const holds = async (on: boolean) => {
+      const deadline = Date.now() + 5000;
+      while ((await app.eval(`document.querySelector(".row").matches("${state}")`)) !== on) {
+        if (Date.now() > deadline) throw new Error(`${state} is not ${on}`);
+        await Bun.sleep(10);
+      }
+    };
     try {
       await mouse("move", 500);
+      await holds(false);
       const rest = String(await boxes(""));
       await mouse("move", 10);
       if (press) await mouse("down", 10);
-      await Bun.sleep(100);
+      await holds(true);
       const held = String(await boxes(""));
       if (press) await mouse("up", 10);
       await mouse("move", 500);
-      await Bun.sleep(100);
+      await holds(false);
       expect(String(await boxes(""))).toBe(rest);
       return { rest, held, on: String(await boxes(`row.classList.add("on");`)) };
     } finally {
@@ -145,7 +154,7 @@ describe("an element a state shows", () => {
     test(
       `${what} on ${state}`,
       async () => {
-        const { rest, held, on } = await shown(what, state === ":active");
+        const { rest, held, on } = await shown(what, state);
         expect(held).toBe(on);
         expect(held).not.toBe(rest);
       },

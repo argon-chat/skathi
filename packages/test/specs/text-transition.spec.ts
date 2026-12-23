@@ -86,8 +86,8 @@ test.skipIf(!SCREENSHOTS)(
     await Bun.sleep(200);
     const at = await capture();
     const [grown, fallen] = [at(420, 10, 80, 100), at(420, 130, 80, 100)];
-    // Half-way both show the 1 above the 8.
-    expect(grown).toEqual(fallen);
+    // Half-way both show the 1 above the 8, blended in the opposite order.
+    expect(Math.max(...grown.map((v, i) => Math.abs(v - fallen[i]!)))).toBeLessThanOrEqual(2);
     const middle = grown.length / 2;
     expect(ink(grown.slice(middle))).toBeGreaterThan(ink(grown.slice(0, middle)) * 1.2);
     expect(ink(grown.slice(0, middle))).toBeGreaterThan(1000);

@@ -23,7 +23,7 @@ Object.assign(globalThis, { rows, cells });
     <div id="card" class="card"><div id="label" class="label">two words</div></div>
     <div id="ball" class="ball" />
     <div id="pusher" class="pusher">
-      <div class="above" />
+      <div id="above" class="above" />
       <div id="pushed" class="pushed" />
     </div>
     <div id="edge" class="edge" />

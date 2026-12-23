@@ -1036,10 +1036,14 @@ async function measureReplies(slowFrame: boolean) {
             else visibleFrames.push(times.length-n);
           }
           if(!hidden){
-            times.length=0;
-            const idleStart=performance.now();
-            while(performance.now()-idleStart<1000)await new Promise(r=>requestAnimationFrame(r));
-            idle=cadence();
+            // The jobs are measured on a machine that draws steadily without them.
+            const deadline=performance.now()+10000;
+            do {
+              times.length=0;
+              const idleStart=performance.now();
+              while(performance.now()-idleStart<1000)await new Promise(r=>requestAnimationFrame(r));
+              idle=cadence();
+            } while(idle.p95>=100&&performance.now()<deadline);
             times.length=0;
             const start=performance.now();
             while(jobs.length<1000){
