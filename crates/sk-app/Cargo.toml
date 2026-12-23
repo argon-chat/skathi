@@ -171,7 +171,7 @@ sk-effects.workspace = true
 sk-elements.workspace = true
 sk-runtime = { workspace = true, features = ["net-h2"] }
 # Direct, so build.rs gets the engine pin (DEP_REDJS_WEBKIT_VERSION).
-redjs = { path = "../../vendor/redjs/redjs", version = "0.14.0", default-features = false, features = ["canvas"] }
+redjs = { path = "../../vendor/redjs/redjs", version = "0.15.0", default-features = false, features = ["canvas"] }
 sk-devtools-client.workspace = true
 sk-devtools-proto.workspace = true
 sk-devtools-ui.workspace = true
@@ -264,7 +264,7 @@ embed-resource = "=3.0.12"
 
 # `debugger`: the platforms whose window can be paused.
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-redjs = { path = "../../vendor/redjs/redjs", version = "0.14.0", default-features = false, features = ["debugger"], optional = true }
+redjs = { path = "../../vendor/redjs/redjs", version = "0.15.0", default-features = false, features = ["debugger"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit"] }

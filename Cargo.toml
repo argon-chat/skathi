@@ -50,61 +50,61 @@ exclude = ["vendor/redjs", "vendor/taffy", "vendor/redslangc", "crates/sk-image"
 
 [workspace.package]
 edition = "2024"
-version = "0.14.2"
+version = "0.15.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/argon-chat/skathi"
 homepage = "https://skathi.land"
 
 [workspace.dependencies]
 # Keep cyclic gpui dev-dependencies path-only in their crates so Cargo omits them on publish.
-gpui = { package = "skathi-gpui", path = "vendor/gpui/crates/gpui", version = "0.14.2", default-features = false }
-gpui_macros = { package = "skathi-gpui-macros", path = "vendor/gpui/crates/gpui_macros", version = "0.14.2" }
-gpui_platform = { package = "skathi-gpui-platform", path = "vendor/gpui/crates/gpui_platform", version = "0.14.2", default-features = false }
-gpui_platform_apple = { package = "skathi-gpui-apple", path = "vendor/gpui/crates/gpui_platform_apple", version = "0.14.2" }
-gpui_platform_ios = { package = "skathi-gpui-ios", path = "vendor/gpui/crates/gpui_platform_ios", version = "0.14.2" }
-gpui_platform_linux = { package = "skathi-gpui-linux", path = "vendor/gpui/crates/gpui_platform_linux", version = "0.14.2", default-features = false }
-gpui_platform_macos = { package = "skathi-gpui-macos", path = "vendor/gpui/crates/gpui_platform_macos", version = "0.14.2", default-features = false }
-gpui_platform_windows = { package = "skathi-gpui-windows", path = "vendor/gpui/crates/gpui_platform_windows", version = "0.14.2", default-features = false }
-gpui_renderer_wgpu = { package = "skathi-gpui-wgpu", path = "vendor/gpui/crates/gpui_renderer_wgpu", version = "0.14.2" }
-sk-app = { path = "crates/sk-app", version = "0.14.2", default-features = false }
-sk-audio = { path = "crates/sk-audio", version = "0.14.2" }
-sk-clipboard = { path = "crates/sk-clipboard", version = "0.14.2" }
-sk-crash = { path = "crates/sk-crash", version = "0.14.2" }
-sk-css = { path = "crates/sk-css", version = "0.14.2" }
-sk-desktop = { path = "crates/sk-desktop", version = "0.14.2", default-features = false }
-sk-devtools-client = { path = "crates/sk-devtools-client", version = "0.14.2" }
-sk-devtools-proto = { path = "crates/sk-devtools-proto", version = "0.14.2" }
-sk-devtools-ui = { path = "crates/sk-devtools-ui", version = "0.14.2" }
-sk-editor = { path = "crates/sk-editor", version = "0.14.2" }
-sk-effects = { path = "crates/sk-effects", version = "0.14.2" }
-sk-elements = { path = "crates/sk-elements", version = "0.14.2" }
-sk-ffi = { path = "crates/sk-ffi", version = "0.14.2" }
-sk-gamepad = { path = "crates/sk-gamepad", version = "0.14.2" }
-sk-hid = { path = "crates/sk-hid", version = "0.14.2" }
-sk-hotkeys = { path = "crates/sk-hotkeys", version = "0.14.2" }
-sk-intrinsics = { path = "crates/sk-intrinsics", version = "0.14.2" }
-sk-iot-crypto = { path = "iot/crypto", version = "0.14.2" }
-sk-isolate = { path = "crates/sk-isolate", version = "0.14.2" }
-sk-locale = { path = "crates/sk-locale", version = "0.14.2" }
-sk-lottie = { path = "crates/sk-lottie", version = "0.14.2" }
-sk-net = { path = "crates/sk-net", version = "0.14.2" }
-sk-payload = { path = "crates/sk-payload", version = "0.14.2" }
-sk-permissions = { path = "crates/sk-permissions", version = "0.14.2" }
-sk-render-shaders = { path = "crates/sk-render-shaders", version = "=0.14.2" }
-sk-resample = { path = "crates/sk-resample", version = "0.14.2" }
-sk-runtime = { path = "crates/sk-runtime", version = "0.14.2", default-features = false }
-sk-serial = { path = "crates/sk-serial", version = "0.14.2" }
-sk-sticker = { path = "crates/sk-sticker", version = "0.14.2", default-features = false }
-sk-storage = { path = "crates/sk-storage", version = "0.14.2", default-features = false }
-sk-thorvg-sys = { path = "crates/sk-thorvg-sys", version = "0.14.2" }
-sk-tree = { path = "crates/sk-tree", version = "0.14.2", default-features = false }
-sk-usb = { path = "crates/sk-usb", version = "0.14.2" }
-sk-video = { path = "crates/sk-video", version = "0.14.2" }
-sk-vpx-sys = { path = "crates/sk-vpx-sys", version = "0.14.2" }
-sk-webview = { path = "crates/sk-webview", version = "0.14.2" }
-sk-windows = { path = "crates/sk-windows", version = "0.14.2" }
-sk-yuv = { path = "crates/sk-yuv", version = "0.14.2" }
-skathi-macros = { path = "crates/skathi-macros", version = "0.14.2" }
+gpui = { package = "skathi-gpui", path = "vendor/gpui/crates/gpui", version = "0.15.0", default-features = false }
+gpui_macros = { package = "skathi-gpui-macros", path = "vendor/gpui/crates/gpui_macros", version = "0.15.0" }
+gpui_platform = { package = "skathi-gpui-platform", path = "vendor/gpui/crates/gpui_platform", version = "0.15.0", default-features = false }
+gpui_platform_apple = { package = "skathi-gpui-apple", path = "vendor/gpui/crates/gpui_platform_apple", version = "0.15.0" }
+gpui_platform_ios = { package = "skathi-gpui-ios", path = "vendor/gpui/crates/gpui_platform_ios", version = "0.15.0" }
+gpui_platform_linux = { package = "skathi-gpui-linux", path = "vendor/gpui/crates/gpui_platform_linux", version = "0.15.0", default-features = false }
+gpui_platform_macos = { package = "skathi-gpui-macos", path = "vendor/gpui/crates/gpui_platform_macos", version = "0.15.0", default-features = false }
+gpui_platform_windows = { package = "skathi-gpui-windows", path = "vendor/gpui/crates/gpui_platform_windows", version = "0.15.0", default-features = false }
+gpui_renderer_wgpu = { package = "skathi-gpui-wgpu", path = "vendor/gpui/crates/gpui_renderer_wgpu", version = "0.15.0" }
+sk-app = { path = "crates/sk-app", version = "0.15.0", default-features = false }
+sk-audio = { path = "crates/sk-audio", version = "0.15.0" }
+sk-clipboard = { path = "crates/sk-clipboard", version = "0.15.0" }
+sk-crash = { path = "crates/sk-crash", version = "0.15.0" }
+sk-css = { path = "crates/sk-css", version = "0.15.0" }
+sk-desktop = { path = "crates/sk-desktop", version = "0.15.0", default-features = false }
+sk-devtools-client = { path = "crates/sk-devtools-client", version = "0.15.0" }
+sk-devtools-proto = { path = "crates/sk-devtools-proto", version = "0.15.0" }
+sk-devtools-ui = { path = "crates/sk-devtools-ui", version = "0.15.0" }
+sk-editor = { path = "crates/sk-editor", version = "0.15.0" }
+sk-effects = { path = "crates/sk-effects", version = "0.15.0" }
+sk-elements = { path = "crates/sk-elements", version = "0.15.0" }
+sk-ffi = { path = "crates/sk-ffi", version = "0.15.0" }
+sk-gamepad = { path = "crates/sk-gamepad", version = "0.15.0" }
+sk-hid = { path = "crates/sk-hid", version = "0.15.0" }
+sk-hotkeys = { path = "crates/sk-hotkeys", version = "0.15.0" }
+sk-intrinsics = { path = "crates/sk-intrinsics", version = "0.15.0" }
+sk-iot-crypto = { path = "iot/crypto", version = "0.15.0" }
+sk-isolate = { path = "crates/sk-isolate", version = "0.15.0" }
+sk-locale = { path = "crates/sk-locale", version = "0.15.0" }
+sk-lottie = { path = "crates/sk-lottie", version = "0.15.0" }
+sk-net = { path = "crates/sk-net", version = "0.15.0" }
+sk-payload = { path = "crates/sk-payload", version = "0.15.0" }
+sk-permissions = { path = "crates/sk-permissions", version = "0.15.0" }
+sk-render-shaders = { path = "crates/sk-render-shaders", version = "=0.15.0" }
+sk-resample = { path = "crates/sk-resample", version = "0.15.0" }
+sk-runtime = { path = "crates/sk-runtime", version = "0.15.0", default-features = false }
+sk-serial = { path = "crates/sk-serial", version = "0.15.0" }
+sk-sticker = { path = "crates/sk-sticker", version = "0.15.0", default-features = false }
+sk-storage = { path = "crates/sk-storage", version = "0.15.0", default-features = false }
+sk-thorvg-sys = { path = "crates/sk-thorvg-sys", version = "0.15.0" }
+sk-tree = { path = "crates/sk-tree", version = "0.15.0", default-features = false }
+sk-usb = { path = "crates/sk-usb", version = "0.15.0" }
+sk-video = { path = "crates/sk-video", version = "0.15.0" }
+sk-vpx-sys = { path = "crates/sk-vpx-sys", version = "0.15.0" }
+sk-webview = { path = "crates/sk-webview", version = "0.15.0" }
+sk-windows = { path = "crates/sk-windows", version = "0.15.0" }
+sk-yuv = { path = "crates/sk-yuv", version = "0.15.0" }
+skathi-macros = { path = "crates/skathi-macros", version = "0.15.0" }
 
 accesskit_macos = "0.26.0"
 accesskit_unix = "0.22"
@@ -317,7 +317,7 @@ serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
 smallvec = { version = "1.6", features = ["union", "const_new"] }
 spin = { version = "0.10", default-features = false, features = ["mutex", "spin_mutex", "lock_api"] }
 syn = { version = "2.0", default-features = false, features = ["proc-macro"] }
-taffy = { package = "skathi-taffy", version = "=0.17.0", default-features = false }
+taffy = { package = "skathi-taffy", version = "=0.17.1", default-features = false }
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 usvg = { version = "0.49", default-features = false, features = ["svgz"] }
 uuid = { version = "1.1", features = ["serde"] }
