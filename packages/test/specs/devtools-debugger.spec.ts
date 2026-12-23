@@ -94,6 +94,13 @@ if (LINUX) {
     }
   }
 
+  /** The state once the engine is let go of: a pause ends before the UI thread gets to that. */
+  const detached = () =>
+    until("the detach", async () => {
+      const state = await app.send("debug", { op: "status" });
+      return !state.attached && state;
+    });
+
   const ctl = async (...args: string[]): Promise<Reply & { code: number; text: string }> => {
     const child = Bun.spawn(
       [process.execPath, join(REPO, "packages/cli/devtools/ctl.ts"), "--dist", app.slotDir, "--json", ...args],
@@ -306,7 +313,7 @@ if (LINUX) {
       expect((await b.debug("status")).paused).not.toBeNull();
       await b.debug("detach", { session: "named" });
       await until("the click", async () => (await trail()).length === 1);
-      expect(await app.send("debug", { op: "status" })).toMatchObject({ attached: false, breakpoints: [] });
+      expect(await detached()).toMatchObject({ breakpoints: [] });
     },
     T,
   );
@@ -362,7 +369,7 @@ if (LINUX) {
       await waits.debug("break", { ...at, condition: endless, session: "leased", leaseMs: 1000 });
       void click(waits, ".repeat");
       await until("the loop", async () => (await trail()).length === 6);
-      expect(await app.send("debug", { op: "status" })).toMatchObject({ attached: false, breakpoints: [] });
+      expect(await detached()).toMatchObject({ breakpoints: [] });
     },
     T,
   );
@@ -376,8 +383,8 @@ if (LINUX) {
       await c.pause();
       c.close();
       await until("the click", async () => (await trail()).length === 1);
-      const left = await app.send("debug", { op: "status" });
-      expect([left.attached, left.finished]).toEqual([false, undefined]);
+      const left = await detached();
+      expect([left.breakpoints, left.finished]).toEqual([[], undefined]);
     },
     T,
   );

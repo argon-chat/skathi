@@ -679,7 +679,7 @@ thread_local! {
     /// Set inside JS dispatches no gpui listener is under ([`off_input`]).
     static OFF_INPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LOCAL_TREE_REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// [`render::build_count`] at the last flush that took changes; while equal, nothing has laid it out.
+    /// [`render::build_count`] at the last change of the tree or of a state; while equal, nothing has laid it out.
     static FLUSHED_AT_BUILD: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     static VIEWPORT_LAYOUT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SHELL_REDRAW_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -735,6 +735,12 @@ pub fn layout_owed() -> bool {
         || layout_move::owes_layout()
         || tree::read_tree(|t| t.is_dirty())
         || FLUSHED_AT_BUILD.with(|c| c.get()) == Some(render::build_count())
+}
+
+/// Boxes moved without a change of the tree, as when a `:hover` rule begins or ends: a read before the
+/// next frame lays them out.
+pub(crate) fn owe_layout() {
+    FLUSHED_AT_BUILD.with(|c| c.set(Some(render::build_count())));
 }
 
 /// Installs the host's "draw one frame now" callback (`sk-tree` cannot depend on `sk-app`).
