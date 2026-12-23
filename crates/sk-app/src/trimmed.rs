@@ -1,9 +1,9 @@
 //! The parts `sk publish` can cut out of this host, and the ones it has cut.
 
-use sk_runtime::redjs::trim::{self, Part};
+use sk_runtime::redjs::trim;
 
 struct Entry {
-    part: &'static Part,
+    part: &'static trim::Part,
     present: fn() -> bool,
     /// What `payload::FEATURES` calls it.
     features: &'static [&'static str],
@@ -30,7 +30,7 @@ const PARTS: &[Entry] = &[
     },
 ];
 
-pub(crate) fn removed() -> impl Iterator<Item = &'static Part> {
+pub(crate) fn removed() -> impl Iterator<Item = &'static trim::Part> {
     PARTS.iter().filter(|e| !(e.present)()).map(|e| e.part)
 }
 
