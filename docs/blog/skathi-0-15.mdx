@@ -50,10 +50,10 @@ The other big one: you can now stop your app at a line. The inspector has a debu
     Read a response while it is still on its way.
   </Feature>
   <Feature icon="package" title="Smaller apps" href="#pack-lighter" tone="lilac">
-    `"trim": true` leaves out WebGPU, Web Audio and Lottie when you don't use them.
+    `"trim": true` leaves out WebGPU, Web Audio and Lottie when you don't use them. Experimental.
   </Feature>
   <Feature icon="alert" title="Crash reports" href="#when-it-does-crash" tone="pink">
-    A small text file, and a command that turns it into names and lines.
+    A small text file, and an experimental command that turns it into names and lines.
   </Feature>
   <Feature icon="gauge" title="Smoother WebGPU" href="#no-more-frozen-first-frames" tone="blue">
     Pipelines compile in the background instead of freezing the first frames.
@@ -293,6 +293,8 @@ trim: removed WebGPU (5.3 MB), Lottie (2.6 MB); the executable is 8.2 MB smaller
 trim: kept Web Audio: AudioContext in src/sound.ts:18
 ```
 
+Trimming is experimental. Try the published app before you ship it, and tell us if it cut something you use.
+
 Linux and macOS apps shrink without doing anything. The Linux x64 host went from 142.5 to 113.6 MB, and the one for Apple silicon from 117.2 to 93.1 MB.
 
 ## When it does crash
@@ -303,7 +305,7 @@ When native code in a published app crashes, the app now leaves a small text fil
 bunx sk symbolicate crash-1.txt --symbols dist/release/.sk/symbols
 ```
 
-Out come function names, files and lines. [Where to find the reports](/guides/crash-reports/) on each system.
+Out come function names, files and lines. `sk symbolicate` is experimental too, so its output may still change. [Where to find the reports](/guides/crash-reports/) on each system.
 
 ## Edit, save, see
 
