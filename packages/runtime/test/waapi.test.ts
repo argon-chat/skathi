@@ -3,9 +3,24 @@
 
 import { describe, expect, test } from "bun:test";
 import { installWaapi } from "../src/waapi";
-import { createReferenceWaapiCore, referenceEffect, referenceValues } from "./fixtures/waapi-core-reference";
+import {
+  createReferenceWaapiCore,
+  FakePercent,
+  type FakeTimeline,
+  referenceEffect,
+  referenceValues,
+} from "./fixtures/waapi-core-reference";
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/** The engine's `dispatchEvent` runs the `on…` property itself; bun's does not. */
+class HandlerTarget extends EventTarget {
+  override dispatchEvent(event: Event): boolean {
+    const go = super.dispatchEvent(event);
+    (this as Any)[`on${event.type}`]?.(event);
+    return go;
+  }
+}
 
 function world() {
   let now = 1000;
@@ -17,14 +32,21 @@ function world() {
   const warnings: string[] = [];
   const styles: [string, string][] = [];
   let values: string | null = null;
+  let heard: (id: number, gone: boolean) => void = () => {};
   const host = {
     setEffect(id: number, node: number, frames: Any[], timing: Any) {
       const projected = referenceEffect(frames);
       calls.push({ op: "set", id, node, frames: projected.frames, timing: { ...timing }, easing: timing.easing });
       return projected.notes;
     },
-    clock(id: number, start: number, hold: number, rate: number) {
-      calls.push({ op: "clock", id, start, hold, rate });
+    clock(id: number, start: number, hold: number, rate: number, align: boolean) {
+      calls.push({ op: "clock", id, start, hold, rate, align });
+    },
+    attach(id: number, timeline: object | null, start: string, end: string) {
+      calls.push({ op: "attach", id, timeline, start, end });
+    },
+    watch(cb: (id: number, gone: boolean) => void) {
+      heard = cb;
     },
     drop(id: number) {
       calls.push({ op: "drop", id });
@@ -65,7 +87,7 @@ function world() {
     },
     defineGlobal: (name, value) => (globals[name] = value),
     doc,
-    EventTarget,
+    EventTarget: HandlerTarget,
     Event,
     DOMException: DOMException as Any,
   });
@@ -95,6 +117,7 @@ function world() {
     el,
     frame,
     flush,
+    hear: (gone = false) => heard(calls.find((c) => c.op === "set").id, gone),
     raf: (cb: (ts: number) => void) => frames.push(cb),
     tick: (ms: number) => void (now += ms),
     HTMLProto,
@@ -373,5 +396,104 @@ describe("Element.animate()", () => {
     await w.frame();
     await w.frame(120);
     expect(done).toBe(true);
+  });
+});
+
+describe("on a scroll or view timeline", () => {
+  const start = (now: number | null, options: object = {}) => {
+    const w = world();
+    const timeline: FakeTimeline = { now, range: [20, 60] };
+    const target = w.el(1);
+    const a: Any = target.animate({ opacity: [0, 1] }, { duration: 1000, timeline, ...options });
+    return { w, a, timeline, target };
+  };
+  const times = (a: Any) => [a.startTime?.value ?? null, a.currentTime?.value ?? null, a.playState];
+
+  test("starts at the edge of its range, tells the time in percent and leaves the frames to the host", async () => {
+    const { w, a, timeline } = start(30, { rangeStart: "entry", rangeEnd: "exit" });
+    expect(w.last("attach")).toMatchObject({ timeline, start: "entry", end: "exit" });
+    expect(w.last("clock")).toMatchObject({ start: NaN, hold: NaN, align: true });
+    expect(a.playState).toBe("running");
+    await w.frame();
+    await a.ready;
+    expect(times(a)).toEqual([20, 10, "running"]);
+    expect(a.startTime).toBeInstanceOf(FakePercent);
+    expect(a.effect.getComputedTiming().localTime).toEqual(new FakePercent(10));
+    const calls = w.calls.length;
+    timeline.now = 50;
+    timeline.range = [40, 60];
+    expect(times(a)).toEqual([40, 10, "running"]);
+    for (let i = 0; i < 5; i++) await w.frame();
+    expect(w.calls.length).toBe(calls);
+    expect(w.warnings).toEqual([]);
+  });
+
+  test("waits for its timeline to become active", async () => {
+    const { w, a, timeline } = start(null);
+    let ready = false;
+    a.ready.then(() => (ready = true));
+    await w.frame();
+    expect([ready, a.pending, a.currentTime]).toEqual([false, true, null]);
+    timeline.now = 40;
+    w.hear();
+    await w.flush();
+    expect([ready, ...times(a)]).toEqual([true, 20, 20, "running"]);
+  });
+
+  test("finishes past the end, resumes when the scroll turns back and stays with its element", async () => {
+    const { w, a, timeline, target } = start(30);
+    const finished: Any[] = [];
+    a.onfinish = (e: Any) => finished.push([e.currentTime.value, e.timelineTime.value]);
+    await w.frame();
+    timeline.now = 80;
+    w.hear();
+    await w.flush();
+    await w.frame();
+    expect(finished).toEqual([[40, 80]]);
+    expect(times(a)).toEqual([20, 40, "finished"]);
+    expect(w.last("clock")).toMatchObject({ hold: NaN, align: true });
+    expect(target.getAnimations()).toEqual([a]);
+    timeline.now = 40;
+    w.hear();
+    expect(times(a)).toEqual([20, 20, "running"]);
+    w.hear(true);
+    expect(target.getAnimations()).toEqual([]);
+  });
+
+  test("pauses, seeks, reverses and cancels", async () => {
+    const { w, a, timeline } = start(30);
+    await w.frame();
+    a.reverse();
+    expect(times(a)).toEqual([null, 10, "running"]);
+    await w.frame();
+    expect(times(a)).toEqual([60, 30, "running"]);
+    a.pause();
+    await w.frame();
+    timeline.now = 50;
+    expect(times(a)).toEqual([null, 30, "paused"]);
+    expect(w.last("clock")).toMatchObject({ hold: 30 });
+    a.currentTime = new FakePercent(5);
+    expect(a.currentTime.value).toBe(5);
+    expect(() => (a.currentTime = 100)).toThrow(TypeError);
+    expect(() => (a.rangeStart = "bogus")).toThrow(TypeError);
+    a.cancel();
+    expect(times(a)).toEqual([null, null, "idle"]);
+    expect(w.last("drop")).toBeDefined();
+    expect(w.doc.getAnimations && (w.doc.getAnimations as Any)()).toEqual([]);
+  });
+
+  test("moves between the document's timeline and a scroll's with its progress", async () => {
+    const w = world();
+    const a: Any = w.el(1).animate({ opacity: [0, 1] }, 1000);
+    await w.frame();
+    const timeline: FakeTimeline = { now: 50, range: [0, 100] };
+    a.timeline = timeline;
+    expect(a.timeline).toBe(timeline);
+    await w.frame();
+    expect(times(a)).toEqual([0, 50, "running"]);
+    a.timeline = w.doc.timeline;
+    expect(a.currentTime).toBe(500);
+    expect(w.last("attach").timeline).toBeNull();
+    expect(() => (a.timeline = {})).toThrow(TypeError);
   });
 });

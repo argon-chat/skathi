@@ -376,15 +376,26 @@ function processTiming(base: Timing, input: unknown, where: string): Timing {
 // the install
 // ---------------------------------------------------------------------------
 
+/** Stands in for a native scroll or view timeline: what the host would read, in percent. */
+export interface FakeTimeline { now: number | null; range: [number, number] }
+export class FakePercent { constructor(readonly value: number) {} }
+const fake = (timeline: object): timeline is FakeTimeline => "range" in timeline;
+
 export function createReferenceWaapiCore(): WaapiCore {
   return {
+    read: (timeline) => !fake(timeline) ? undefined : timeline.now === null ? null : [timeline.now, ...timeline.range],
+    percent: (value) => new FakePercent(value),
+    fromPercent: (value) => value instanceof FakePercent ? value.value : undefined,
+    rangeEdge: (value) => typeof value === "string" && value !== "bogus" ? value : undefined,
+    rangeValue: (text) => text,
+    timelines() {},
     keyframes(input, where) {
       return processKeyframes(input, where).map((frame) => ({ ...frame, props: [...frame.props] }));
     },
     timing: processTiming,
     computed(timing, local, backwards) {
       const resolved = resolveTiming(timing), result = sample(resolved, local, backwards);
-      return { fill: resolved.fill, duration: resolved.duration,
+      return { fill: resolved.fill, delay: resolved.delay, endDelay: resolved.endDelay, duration: resolved.duration,
         endTime: endTimeOf(resolved), activeDuration: activeDuration(resolved),
         localTime: local, progress: result.progress, currentIteration: result.currentIteration };
     },

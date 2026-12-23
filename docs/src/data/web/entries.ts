@@ -715,9 +715,30 @@ const domAndEvents = section("DOM and events", [
     "Animates elements from script with keyframes and timing, and controls running animations.",
     {
       aliases: ["Animation", "KeyframeEffect", "element.animate", "animate()"],
-      related: ["view-transitions"],
+      related: ["scroll-timeline", "view-timeline", "view-transitions"],
     },
   ),
+  iface("ScrollTimeline", OK, "Runs an animation from the position of a scroll container instead of time.", {
+    since: "Unreleased",
+    notes: [
+      "Takes a `source`, the page by default, and an `axis`: `block`, `inline`, `x` or `y`.",
+      "Pass it as the `timeline` of `element.animate()`, with `rangeStart` and `rangeEnd` for a part of the scroll.",
+      "Each frame draws the values of the scroll position it draws, without running a script.",
+    ],
+    limitations: ["A box with `overflow: hidden` does not scroll, so its timeline is inactive."],
+    aliases: ["animation timeline", "rangeStart", "rangeEnd", "CSS.percent", "CSSUnitValue"],
+    related: ["view-timeline", "web-animations"],
+  }),
+  iface("ViewTimeline", OK, "Runs an animation from an element's way through its scroll container.", {
+    since: "Unreleased",
+    notes: [
+      "Takes a `subject`, an `axis`, and an `inset` as CSS text or an array of `CSS.px()` and `CSS.percent()`.",
+      "`rangeStart` and `rangeEnd` of `element.animate()` take the names `cover`, `contain`, `entry`, `exit`, `entry-crossing`, `exit-crossing` and `scroll`.",
+    ],
+    limitations: ["The `offset` of a keyframe takes a number, not a range name such as `entry 0%`."],
+    aliases: ["rangeStart", "rangeEnd", "startOffset", "endOffset", "scroll-driven animations"],
+    related: ["scroll-timeline", "web-animations", "intersection-observer"],
+  }),
   api("view-transitions", "View Transitions", PART, "Animates between two states of the document.", {
     limitations: ["Same-document transitions only, in the main window."],
     related: ["web-animations"],
@@ -786,17 +807,16 @@ const domAndEvents = section("DOM and events", [
 ]);
 
 const FETCH_NOTE = "HTTP/1.1 and HTTP/2, with an HTTP cache and a cookie jar.";
-const FETCH_LIMIT = "Response bodies are buffered: `res.body` streams a body that has already arrived in full.";
+const BODY_NOTE = "Resolves when the headers arrive. `res.body` reads from the network as fast as you take it.";
 const STREAM_BODY =
-  "A `ReadableStream` body is refused with a `TypeError` by `fetch`, `new Request()` and `new Response()`. Collect the chunks into a `Blob` and send that.";
-const BODY_USED = "Reading `res.body` marks the body used at once, so a later `res.text()` or `res.json()` rejects.";
+  "A `ReadableStream` body is refused with a `TypeError` by `fetch` and `new Request()`. Collect the chunks into a `Blob` and send that.";
 const FETCH = ["fetch", "request", "response", "headers"];
 const fetchRelated = (slug: string) => FETCH.filter((s) => s !== slug);
 
 const networking = section("Networking", [
   fn("fetch", OK, "Makes an HTTP request and returns a promise for its response.", {
-    notes: [FETCH_NOTE],
-    limitations: [FETCH_LIMIT, STREAM_BODY],
+    notes: [FETCH_NOTE, BODY_NOTE],
+    limitations: [STREAM_BODY],
     related: [...fetchRelated("fetch"), "xml-http-request", "abort-controller"],
   }),
   iface("Request", OK, "An HTTP request, as passed to `fetch`.", {
@@ -805,8 +825,7 @@ const networking = section("Networking", [
     related: fetchRelated("request"),
   }),
   iface("Response", OK, "The response to an HTTP request, with its status, headers and body.", {
-    notes: [FETCH_NOTE],
-    limitations: [FETCH_LIMIT, STREAM_BODY, BODY_USED],
+    notes: [FETCH_NOTE, "Its body streams from the network, and can be a `ReadableStream` of your own."],
     related: fetchRelated("response"),
   }),
   iface("Headers", OK, "A list of HTTP headers of a request or response.", {

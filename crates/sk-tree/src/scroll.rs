@@ -25,6 +25,9 @@ use crate::render;
 use crate::tree;
 
 pub(crate) fn scroll_parent(t: &tree::Tree, id: u32) -> u32 {
+    if let Some(block) = crate::anchor::block_for_scroll(id) {
+        return block;
+    }
     if t.node(id)
         .and_then(|n| n.computed.as_ref())
         .is_some_and(|c| c.extras.fixed == Some(true))
@@ -366,6 +369,13 @@ pub(crate) fn note_built(id: u32, handle: &ScrollHandle) {
     });
 }
 
+/// How far `id` was scrolled in the frame its rectangles come from.
+pub(crate) fn drawn_at(id: u32, horizontal: bool) -> f32 {
+    AT_BUILD
+        .with(|m| m.borrow().get(&id).copied())
+        .map_or(0.0, |at| if horizontal { at.0 } else { at.1 })
+}
+
 pub(crate) fn unpainted_shift(id: u32) -> (f32, f32) {
     shift_with(id, &[])
 }
@@ -377,7 +387,8 @@ fn shift_with(id: u32, planned: &[(u32, Point<Pixels>)]) -> (f32, f32) {
     let moved = |node| scrolled_since_build(node, planned);
     let (dx, dy) = moved(id);
     let (sx, sy) = crate::sticky::unpainted(id, moved);
-    (dx + sx, dy + sy)
+    let (ax, ay) = crate::anchor::unpainted(id, moved);
+    (dx + sx + ax, dy + sy + ay)
 }
 
 fn scrolled_since_build(id: u32, planned: &[(u32, Point<Pixels>)]) -> (f32, f32) {

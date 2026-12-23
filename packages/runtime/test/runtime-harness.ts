@@ -921,6 +921,8 @@ export function createRuntime(
           },
           clock: (id: number, start: number, hold: number, rate: number) =>
             host.anim.calls.push(["clock", id, start, hold, rate]),
+          attach: () => {},
+          watch: () => {},
           drop: (id: number) => host.anim.calls.push(["drop", id]),
           values(id: number) {
             host.anim.calls.push(["values", id]);

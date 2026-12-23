@@ -725,7 +725,8 @@ pub(super) unsafe fn deliver(g: G, e: &Endpoint, env: Envelope) {
 
 #[cfg(sk_devtools)]
 pub(crate) fn network(g: G, line: String) {
-    if let Some(e) = current(g)
+    // Watching an isolate must not be what ends it.
+    if let Some(e) = current(g).filter(|e| e.budget.free() > line.len() * 2)
         && let Some(charge) = e.charge(line.len())
     {
         e.send(Frame::Network(line), charge);

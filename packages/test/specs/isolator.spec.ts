@@ -757,7 +757,7 @@ test.each(LEVELS)(
 );
 
 test.each(LEVELS)(
-  "%s reclaims dropped responses and rejects only the oversized response",
+  "%s reclaims dropped responses and rejects only a body that is read whole and does not fit",
   async (level) => {
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -779,8 +779,10 @@ test.each(LEVELS)(
           }
         }
       }
-      const e=await fetch("${origin}/70").catch(e=>e);
-      return [e.name,(await fetch("${origin}/1")).status];
+      const e=await fetch("${origin}/70").then(r=>r.arrayBuffer()).catch(e=>e);
+      let n=0;
+      for await(const chunk of (await fetch("${origin}/200")).body)n+=chunk.length;
+      return [e.name,n>>20,(await fetch("${origin}/1")).status];
     })()`;
       expect(
         await runAt(
@@ -791,7 +793,7 @@ test.each(LEVELS)(
     `,
           90000,
         ),
-      ).toEqual(["QuotaExceededError", 200]);
+      ).toEqual(["QuotaExceededError", 200, 200]);
     } finally {
       server.stop(true);
     }
@@ -955,7 +957,7 @@ test("realm response pressure keeps frames moving", async () => {
       globalThis.held=new Blob([new Uint8Array(63<<20)]);
       let denied=0;
       for(let j=0;j<20;j++){
-        await fetch("http://127.0.0.1:${server.port}/").catch(e=>{if(e.name==="QuotaExceededError")denied++});
+        await fetch("http://127.0.0.1:${server.port}/").then(r=>r.text()).catch(e=>{if(e.name==="QuotaExceededError")denied++});
         await new Promise(r=>setTimeout(r,30));
       }
       return denied;

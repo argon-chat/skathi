@@ -71,6 +71,9 @@ impl Budget {
     pub fn held(&self) -> usize {
         self.0.load(Ordering::Acquire)
     }
+    pub fn free(&self) -> usize {
+        BYTE_LIMIT.saturating_sub(self.held())
+    }
     pub fn reserve(&self, bytes: usize) -> bool {
         self.0
             .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {

@@ -46,6 +46,9 @@ impl sk_runtime::redjs::webapi::isolate::ByteBudget for Vm {
     fn held_bytes(&self) -> usize {
         self.budget.held()
     }
+    fn free_bytes(&self) -> usize {
+        self.budget.free()
+    }
     fn storage_active(&self) -> bool {
         self.exit().is_none()
     }
