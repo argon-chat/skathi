@@ -28,7 +28,7 @@ export interface SelectionEnv {
   isNode(x: unknown): x is SelNode;
   root(): SelNode | null;
   materialize(el: SelNode): SelNode | null;
-  rect(el: SelNode): DOMRectLike;
+  rects(el: SelNode): Iterable<DOMRectLike>;
   makeRect(x: number, y: number, w: number, h: number): DOMRectLike;
   createText(data: string): SelNode;
   createFragment(): SelNode;
@@ -301,7 +301,7 @@ export function installSelection(env: SelectionEnv): void {
         const el = n && (n.kind === 1 ? n : n.parentNode);
         if (!el || seen.has(el)) return;
         seen.add(el);
-        out.push(env.rect(el));
+        out.push(...env.rects(el));
       };
       const partial = isText(this._sc) || isText(this._ec);
       const whole = contained(this);

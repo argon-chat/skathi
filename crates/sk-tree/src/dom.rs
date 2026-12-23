@@ -914,20 +914,10 @@ fn computed_with(
             .flatten()
             .unwrap_or_else(|| "none".into())
         }
-        "display" => match overlay
-            .as_ref()
-            .and_then(|style| style.display)
-            .or(cs.base.display)
-            .unwrap_or(gpui::Display::Block)
-        {
-            gpui::Display::Block => "block",
-            gpui::Display::Flex => "flex",
-            gpui::Display::Grid => "grid",
-            gpui::Display::GridLanes if cs.extras.inline_level == Some(true) => "inline-grid-lanes",
-            gpui::Display::GridLanes => "grid-lanes",
-            gpui::Display::None => "none",
+        "display" => {
+            let shown = overlay.as_ref().and_then(|style| style.display);
+            crate::inline::computed_display(t, id, shown, cs, pseudo).into()
         }
-        .into(),
         // `fixed` is laid out as absolute (see the mapper) but the AUTHORED value is what a
         // component reads back, and @floating-ui branches on exactly this string.
         "position" => match (cs.extras.fixed, cs.base.position) {

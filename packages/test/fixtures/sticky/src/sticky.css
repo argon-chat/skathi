@@ -151,3 +151,70 @@
   height: 300px;
   background: rgb(20, 190, 20);
 }
+
+#page {
+  height: 1600px;
+  padding: 20px;
+  background: #fff;
+}
+#progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 8px;
+  background: rgb(230, 20, 20);
+  transform-origin: 0 0;
+  animation: progress linear;
+  animation-timeline: scroll(root);
+}
+@keyframes progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+#panel {
+  width: 200px;
+  height: 150px;
+  overflow: auto;
+  background: rgb(20, 190, 20);
+}
+#panel-fill {
+  height: 600px;
+}
+#badge {
+  position: fixed;
+  right: 10px;
+  bottom: 10px;
+  width: 25%;
+  height: 10vh;
+  background: rgb(20, 40, 230);
+}
+#badge-mark {
+  width: 20px;
+  height: 20px;
+  background: rgb(230, 20, 20);
+}
+#unset {
+  position: fixed;
+  width: 40px;
+  height: 20px;
+  background: rgb(230, 20, 20);
+}
+#held {
+  will-change: transform;
+  width: 200px;
+  height: 100px;
+  background: rgb(20, 190, 20);
+}
+#held-corner {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 50%;
+  height: 20px;
+  background: rgb(20, 40, 230);
+}

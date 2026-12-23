@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeAtomic } from "../atomic";
 import { createLoader } from "../../runtime/test/loader-harness";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -771,7 +772,8 @@ describe("build.ts (dev): what a failed pass built is published once the build i
     tmpDirs.push(app, dist);
     const put = (path: string, text: string) => {
       mkdirSync(dirname(join(app, path)), { recursive: true });
-      writeFileSync(join(app, path), text);
+      // Whole: the builder would publish a file it met emptied and not yet written.
+      writeAtomic(join(app, path), text);
     };
     for (const [path, text] of Object.entries(files)) put(path, text);
     const id = (path: string) => "packages/cli/test/fixtures/" + app.split(/[\\/]/).pop() + "/" + path;
@@ -850,6 +852,29 @@ describe("build.ts (dev): what a failed pass built is published once the build i
       f.put("src/z.ts", "export const z = 2;\n");
       expect(await until(() => f.changes().some((c) => c.id === f.id("src/z.ts")))).toBe(true);
       expect(f.changes()).toContainEqual({ id: f.id("src/a.ts"), kind: "restart" });
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  }, 90_000);
+
+  test("a restart owed by a module that failed after its worker was bundled is asked for once it builds", async () => {
+    const start = 'export const start = () => new Worker(new URL("./w.ts", import.meta.url));\n';
+    const f = fixture({
+      "src/helper.ts": 'export const answer = "first";\n',
+      "src/main.ts": start,
+      "src/w.ts": 'import { answer } from "./helper";\nself.postMessage(answer);\n',
+    });
+    const proc = await watchBuild(join(f.app, "src/main.ts"), f.dist, f.errors);
+    try {
+      const failed = f.failure();
+      f.put("src/main.ts", start + "export const glob = import.meta.glob;\n");
+      f.put("src/helper.ts", 'export const answer = "second";\n');
+      expect(await until(() => read(f.bundle(/w\.js$/)!).includes('"second"'))).toBe(true);
+      expect(await failed("import.meta.glob")).toBe(true);
+      f.put("src/main.ts", start);
+      expect(await until(() => f.changes().some((c) => c.id === f.id("src/helper.ts")))).toBe(true);
+      expect(f.changes()).toContainEqual({ id: f.id("src/main.ts"), kind: "restart" });
     } finally {
       proc.kill();
       await proc.exited;

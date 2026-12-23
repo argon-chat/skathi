@@ -1,0 +1,11 @@
+{
+  "name": "inline-layout",
+
+  "window": {
+    "title": "Skathi — inline-layout (fixture)",
+    "width": 480,
+    "height": 900,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

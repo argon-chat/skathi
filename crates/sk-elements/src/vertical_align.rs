@@ -92,6 +92,7 @@ impl VerticalAlign {
     pub fn alignment(self, line: &LineText) -> Alignment {
         let shift = |own, height, offset| {
             Alignment::Baseline(VnBaselineShift {
+                source: Default::default(),
                 own,
                 height,
                 offset,

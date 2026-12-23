@@ -287,7 +287,7 @@ impl Parts for Animatable {
             Meshes(layers) => layers
                 .iter()
                 .for_each(|layer| mesh_parts(&mut out, &layer.mesh)),
-            EffectFade(..) | Display(_) | ContentHidden(_) | Cursor(_) | FlexDirection(_)
+            EffectFade(..) | Display(..) | ContentHidden(_) | Cursor(_) | FlexDirection(_)
             | FlexWrap(_) | Overflow(_) => {}
         }
         out

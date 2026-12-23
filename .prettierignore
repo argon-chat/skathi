@@ -18,6 +18,7 @@ packages/cli/check/webcrypto.json
 *.slang.d.ts
 
 # Third-party sources and test data.
+packages/test/fixtures/inline-layout/chromium.json
 crates/sk-vpx-sys/libvpx/
 crates/sk-vpx-sys/config/
 crates/sk-thorvg-sys/thorvg/

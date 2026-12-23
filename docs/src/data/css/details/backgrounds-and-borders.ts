@@ -841,7 +841,8 @@ button.danger:focus-visible {
   },
   "box-decoration-break": {
     edgeCases: [
-      "Cloning works for plain text or a single text child. With mixed content, wrap each text run separately to repeat padding and rounded corners on every line.",
+      "`clone` takes room for the padding and border at both ends of every line, so the text may wrap earlier.",
+      "Neither value repeats a `url()` background image for each line: the image covers the whole element.",
     ],
     examples: [
       {

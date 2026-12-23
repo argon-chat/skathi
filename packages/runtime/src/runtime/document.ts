@@ -225,7 +225,7 @@ installSelection({
     materializeOwnText(el as MirrorElement);
     return el.childNodes[0] ?? null;
   },
-  rect: (el) => (el as MirrorElement).getBoundingClientRect(),
+  rects: (el) => (el as MirrorElement).getClientRects(),
   makeRect: (x, y, w, h) => asDomRect({ x, y, width: w, height: h, top: y, left: x, right: x + w, bottom: y + h }),
   createText: (data) => looseCreated(nodeOps.createText(data)),
   createFragment: () => new (globalThis as unknown as { DocumentFragment: new () => MirrorElement }).DocumentFragment(),

@@ -2023,6 +2023,7 @@ impl Div {
 /// a child element of the `Div`. These IDs are used to query the layout engine for the computed
 /// bounds of the children after the layout phase is complete.
 pub struct DivFrameState {
+    layout_id: LayoutId,
     child_layout_ids: SmallVec<[LayoutId; 2]>,
     /// vue-native fork: did `prepaint` visit the children? `paint` must not
     /// visit them when it did not. The two phases compute the style
@@ -2120,6 +2121,11 @@ impl Element for Div {
             .image_cache
             .as_mut()
             .map(|provider| provider.provide(window, cx));
+        let inline_box = self
+            .interactivity
+            .vn_inline_box
+            .clone()
+            .filter(|_| window.in_paragraph());
 
         let layout_id = window.with_image_cache(image_cache, |window| {
             self.interactivity.request_layout(
@@ -2129,6 +2135,13 @@ impl Element for Div {
                 cx,
                 |style, window, cx| {
                     window.with_text_style(style.text_style().cloned(), |window| {
+                        if let Some(inline) = &inline_box {
+                            return window.request_inline_box(&style, inline, cx, |window, cx| {
+                                for child in &mut self.children {
+                                    child.request_layout(window, cx);
+                                }
+                            });
+                        }
                         child_layout_ids = self
                             .children
                             .iter_mut()
@@ -2143,6 +2156,7 @@ impl Element for Div {
         (
             layout_id,
             DivFrameState {
+                layout_id,
                 child_layout_ids,
                 children_prepainted: false,
             },
@@ -2184,9 +2198,15 @@ impl Element for Div {
         // added to. Spanned with the rest, a close button in the padding or a
         // scrollbar at the padding box's corner counted the padding twice and
         // made every padded scroll container scroll by it.
+        // A `position: fixed` child counts only where it scrolls with the content.
+        let contains_fixed =
+            self.interactivity.base_style.vn_fixed_block == Some(crate::VnFixedBlock::Box);
         let mut out_of_flow_extent = Size::<Pixels>::default();
         let mut in_flow = 0usize;
-        let mut measure = |child_bounds: Bounds<Pixels>, absolute: bool| {
+        let mut measure = |child_bounds: Bounds<Pixels>, absolute: bool, fixed: bool| {
+            if fixed && !contains_fixed {
+                return;
+            }
             if absolute {
                 let far = child_bounds.bottom_right() - bounds.origin;
                 out_of_flow_extent.width = out_of_flow_extent.width.max(far.x);
@@ -2204,7 +2224,11 @@ impl Element for Div {
             state.child_bounds = Vec::with_capacity(request_layout.child_layout_ids.len());
             for child_layout_id in &request_layout.child_layout_ids {
                 let child_bounds = window.layout_bounds(*child_layout_id);
-                measure(child_bounds, window.layout_is_absolute(*child_layout_id));
+                measure(
+                    child_bounds,
+                    window.layout_is_absolute(*child_layout_id),
+                    window.vn_layout_is_fixed(*child_layout_id),
+                );
                 state.child_bounds.push(child_bounds);
             }
             if in_flow == 0 {
@@ -2215,7 +2239,11 @@ impl Element for Div {
         } else {
             for child_layout_id in &request_layout.child_layout_ids {
                 let child_bounds = window.layout_bounds(*child_layout_id);
-                measure(child_bounds, window.layout_is_absolute(*child_layout_id));
+                measure(
+                    child_bounds,
+                    window.layout_is_absolute(*child_layout_id),
+                    window.vn_layout_is_fixed(*child_layout_id),
+                );
 
                 if has_prepaint_listener {
                     children_bounds.push(child_bounds);
@@ -2245,6 +2273,11 @@ impl Element for Div {
                 }
                 request_layout.children_prepainted = true;
 
+                let outer_fixed_block = window.vn_enter_fixed_block(
+                    style.vn_fixed_block,
+                    request_layout.layout_id,
+                    scroll_offset,
+                );
                 window.with_image_cache(image_cache, |window| {
                     window.with_element_offset(scroll_offset, |window| {
                         if let Some(order_fn) = &self.prepaint_order_fn {
@@ -2265,6 +2298,9 @@ impl Element for Div {
                         listener(children_bounds, window, cx);
                     }
                 });
+                if let Some(outer) = outer_fixed_block {
+                    window.vn_leave_fixed_block(outer);
+                }
 
                 hitbox
             },
@@ -2362,10 +2398,10 @@ pub struct Interactivity {
     /// vue-native fork: whether the element has children to paint; [`Div`]'s
     /// prepaint sets it.
     pub(crate) vn_has_children: bool,
+    /// vue-native fork: set for an inline box of the [`crate::Paragraph`] around the element.
+    pub vn_inline_box: Option<Box<crate::VnInlineBox>>,
     /// vue-native fork: the size layout gave the element when it is drawn at another one.
     pub(crate) vn_laid_out: Option<Size<Pixels>>,
-    /// The text that fragments this inline box and whether to clone its decoration.
-    pub vn_inline_text: Option<(crate::TextLayout, bool)>,
     pub(crate) key_context: Option<KeyContext>,
     pub(crate) focusable: bool,
     pub(crate) tracked_focus_handle: Option<FocusHandle>,
@@ -2550,6 +2586,11 @@ impl Interactivity {
         f: impl FnOnce(&Style, Point<Pixels>, Option<Hitbox>, &mut Window, &mut App) -> R,
     ) -> R {
         self.content_size = content_size;
+        let fragments = self
+            .vn_inline_box
+            .as_ref()
+            .map(|inline| inline.fragments.get())
+            .unwrap_or_default();
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         window.with_inspector_state(
@@ -2654,40 +2695,42 @@ impl Interactivity {
                             // draw deferred from in here would not notice.
                             let outer_hidden = window.vn_hidden;
                             window.vn_hidden |= style.visibility == Visibility::Hidden;
-                            let result =
-                                window.with_text_style(
-                                    style.text_style_for_bounds(bounds, window),
-                                    |window| {
-                                        // vue-native fork: `clip-path` cuts the hit test
-                                        // of the element and its subtree, as `Style::paint`
-                                        // cuts their painting.
-                                        let clip = style.vn_clip_mask(bounds, window.rem_size());
-                                        let outline =
-                                            style.vn_clip_outline(bounds, window.rem_size());
-                                        window.with_content_mask(clip, |window| {
-                                            window.vn_with_clip_shape(outline.as_ref(), |window| {
-                                                window.vn_with_mask(
-                                                    &style,
-                                                    bounds,
-                                                    cx,
-                                                    |window, cx| {
-                                                        let filters =
-                                                            style.vn_filter_layers(key, window);
-                                                        window.vn_with_filters_grouped(
-                                                            filters,
-                                                            group.map(|group| (group, key)),
-                                                            |window| {
-                                                                window.with_content_mask(
+                            let result = window.with_text_style(
+                                style.text_style_for_bounds(bounds, window),
+                                |window| {
+                                    // vue-native fork: `clip-path` cuts the hit test
+                                    // of the element and its subtree, as `Style::paint`
+                                    // cuts their painting.
+                                    let clip = style.vn_clip_mask(bounds, window.rem_size());
+                                    let outline = style.vn_clip_outline(bounds, window.rem_size());
+                                    window.with_content_mask(clip, |window| {
+                                        window.vn_with_clip_shape(outline.as_ref(), |window| {
+                                            window.vn_with_mask(&style, bounds, cx, |window, cx| {
+                                                let filters = style.vn_filter_layers(key, window);
+                                                window.vn_with_filters_grouped(
+                                                    filters,
+                                                    group.map(|group| (group, key)),
+                                                    |window| {
+                                                        window.with_content_mask(
                             style.overflow_mask(bounds, window.rem_size()),
                             |window| {
                                 let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                    Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                    Some(window.insert_fragmented_hitbox(
+                                        bounds,
+                                        &fragments,
+                                        self.hitbox_behavior,
+                                    ))
                                 } else {
                                     // vue-native fork: the embedder's hit
                                     // targeting needs every box, listening
                                     // or not (`Window::vn_insert_pick`).
                                     if window.vn_picks_every_box() {
-                                        window.vn_insert_pick(bounds);
+                                        if fragments.is_empty() {
+                                            window.vn_insert_pick(bounds);
+                                        }
+                                        for fragment in &fragments {
+                                            window.vn_insert_pick(*fragment);
+                                        }
                                     }
                                     None
                                 };
@@ -2718,14 +2761,13 @@ impl Interactivity {
                                 (result, element_state)
                             },
                         )
-                                                            },
-                                                        )
                                                     },
                                                 )
                                             })
                                         })
-                                    },
-                                );
+                                    })
+                                },
+                            );
                             window.vn_leave_light_limit(outer_light);
                             window.vn_hidden = outer_hidden;
                             result
@@ -2922,7 +2964,10 @@ impl Interactivity {
                     let group = style.vn_opacity_group(self.vn_has_children);
                     let opacity = style.opacity.filter(|_| group.is_none());
                     window.with_element_opacity(opacity, |window| {
-                        let inline = self.vn_inline_text.clone();
+                        let inline = self
+                            .vn_inline_box
+                            .as_ref()
+                            .map(|inline| (inline.fragments.get(), inline.clone));
                         style.vn_paint_inline(bounds, group, inline, window, cx, |window, cx| {
                             window.with_text_style(
                                 style.text_style_for_bounds(bounds, window),
@@ -3960,6 +4005,9 @@ impl Interactivity {
             }
         }
 
+        if self.vn_inline_box.is_some() {
+            style.vn_clear_for_inline_box();
+        }
         style
     }
 

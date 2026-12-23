@@ -500,7 +500,7 @@ pub(crate) fn boundary<V: 'static>(
     if shape.blocked
         || shape.nodes < min_nodes()
         || margin_leaks(t, node)
-        || render::placed_by_baseline(t, node)
+        || render::placed_by_baseline(t, id, node)
     {
         return None;
     }

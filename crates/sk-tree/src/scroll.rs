@@ -32,7 +32,7 @@ pub(crate) fn scroll_parent(t: &tree::Tree, id: u32) -> u32 {
         .and_then(|n| n.computed.as_ref())
         .is_some_and(|c| c.extras.fixed == Some(true))
     {
-        return 0;
+        return crate::anchor::fixed_block(t, id).unwrap_or(0);
     }
     crate::windows::painted_parent(t, id)
 }

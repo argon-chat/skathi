@@ -125,11 +125,18 @@ host_fn!(fn bounding_client_rect(g, args) {
 host_fn!(fn client_rects(g, args) {
     unsafe {
         let list = new_object(g, RECT_LIST.get());
-        let r = rect(g, args.this().0, "getClientRects()", true).filter(|r| r.2 != 0.0 || r.3 != 0.0);
+        let this = args.this().0;
         let mut len = 0;
-        if let Some(r) = r {
-            set_i(g, list, 0, dom_rect(g, r));
-            len = 1;
+        if let Some(r) = rect(g, this, "getClientRects()", true) {
+            let lines = node_id(g, this).and_then(crate::render::line_rects_of);
+            let one: [Rect; 1] = [(0.0, 0.0, r.2, r.3)];
+            for line in lines.as_deref().unwrap_or(&one) {
+                if line.2 == 0.0 && line.3 == 0.0 {
+                    continue;
+                }
+                set_i(g, list, len, dom_rect(g, (r.0 + line.0, r.1 + line.1, line.2, line.3)));
+                len += 1;
+            }
         }
         glue::rjs_define(g, list, LIST_LENGTH.get() as *mut c_void, enc_f64(f64::from(len)), 1 | 2 | 4);
         list

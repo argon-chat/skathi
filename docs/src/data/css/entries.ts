@@ -282,8 +282,6 @@ const LOGICAL_SIZING = [
   "max-block-size",
 ];
 const FLOW_RELATIVE = "Mapped left-to-right, top-to-bottom.";
-const INLINE_DISPLAY_NOTE =
-  "No line boxes: a run of inline content flows as a wrapping row, and an inline box among blocks takes its own line.";
 const MASK_LIMITS = [
   "SVG and raster `url()` images and gradients work.",
   "`url(#id)` references are not applied.",
@@ -596,22 +594,26 @@ const layout = section("Layout", [
       v("flex", OK),
       v("grid", OK),
       v("grid-lanes", OK, "Experimental. Each item stacks in the shortest available lane.", "0.14.0"),
-      v("inline-grid-lanes", PART, "Experimental. " + INLINE_DISPLAY_NOTE, "0.14.0"),
+      v("inline-grid-lanes", OK, "Experimental.", "0.14.0"),
       v("block grid-lanes", OK, "Equivalent to grid-lanes.", "0.14.0"),
-      v("inline grid-lanes", PART, "Equivalent to inline-grid-lanes. " + INLINE_DISPLAY_NOTE, "0.14.0"),
+      v("inline grid-lanes", OK, "Equivalent to inline-grid-lanes.", "0.14.0"),
       v("none", OK),
       v(
         "flow-root",
         PART,
         "Lays out as `block`, so a child's margins still collapse through it; add `padding` or `overflow: hidden`.",
       ),
-      v("inline", PART, INLINE_DISPLAY_NOTE),
-      v("inline-block", PART, INLINE_DISPLAY_NOTE),
-      v("inline-flex", PART, INLINE_DISPLAY_NOTE),
-      v("inline-grid", PART, INLINE_DISPLAY_NOTE),
+      v("inline", PART, "An inline element with a block inside it is laid out as a block."),
+      v("inline-block", OK),
+      v("inline-flex", OK),
+      v("inline-grid", OK),
       v("list-item", PART, "Laid out as a block; markers are drawn on `<li>` only."),
       v("contents", NO, "Laid out as `block` without an advisory."),
       v("table and the other table values", NO, "Laid out as blocks; build tables with grid or flex rows."),
+    ],
+    notes: [
+      "Text and inline-level boxes between two blocks share lines: they wrap together at every break opportunity, whichever elements the words are in. The background, border and padding of an inline element continue from line to line, see `box-decoration-break`.",
+      "`<canvas>`, `<video>`, `<iframe>`, `<lottie>`, `<sk-layer>` and `<sk-surface>` are blocks until `display` says otherwise, unlike the first three in a browser. Give one `display: inline-block` to set it in a line of text.",
     ],
     aliases: [
       "display: grid-lanes",
@@ -811,7 +813,7 @@ const layout = section("Layout", [
       v("static", OK, "`top`, `right`, `bottom` and `left` do not move the box."),
       v("relative", OK, "With `z-index: auto` or `0`, the box paints above in-flow siblings."),
       v("absolute", OK),
-      v("fixed", PART, 'Placed against the parent: exact at the app root or in a `<Teleport to="body">`.'),
+      v("fixed", OK, "Placed against the window, and stays there whatever scrolls around it."),
       v(
         "sticky",
         OK,
@@ -820,11 +822,13 @@ const layout = section("Layout", [
       ),
     ],
     notes: [
+      "A `fixed` box is not clipped by the `overflow` of its ancestors. As in browsers, an ancestor with a `transform`, `filter`, `backdrop-filter`, `will-change: transform` or `contain: layout` or `paint` contains the box instead of the window: the box is placed in that ancestor, scrolls with it and is clipped by it.",
       "A `sticky` box's offset is applied when the frame is painted, from that frame's scroll position: no scroll listener or re-render is involved.",
       "`getBoundingClientRect()`, `offsetTop`, `elementFromPoint()` and `IntersectionObserver` see a stuck box where it is painted.",
       "As in browsers, an ancestor with `overflow: hidden` is a scroll container, so a `sticky` box inside it sticks to that ancestor. Use `overflow: clip` to clip without becoming the reference.",
     ],
     limitations: [
+      "The app's root element stands for the window: a `transform` or `filter` on it does not contain `fixed` boxes. Nor does a `transform` that only a running animation or transition sets.",
       "Under an ancestor with a `transform` that sits between a `sticky` box and its scroll container, the box is held against the untransformed edges.",
     ],
     related: ["top", "right", "bottom", "left", "inset", "z-index"],
@@ -1461,15 +1465,11 @@ const typography = section("Typography and text", [
       ),
     ],
     notes: [
-      "Applies to the elements in a line of mixed inline content (text beside `<span>`, `<sup>`, `<img>`, an `inline-block`) and to the atoms of an `<sk-editor>`. The line grows to hold what moves.",
+      "Applies to the elements in a line of text (`<span>`, `<sup>`, `<img>`, an `inline-block`) and to the atoms of an `<sk-editor>`. The line grows to hold what moves.",
+      "The baseline of an `inline-block` is its last line's, or its bottom margin edge when it has no text or its `overflow` is `hidden`, `auto` or `scroll`. An `inline-flex` or `inline-grid` box has its first line's.",
       "Not inherited. Ignored on block-level, flex and grid items, as in CSS.",
     ],
-    limitations: [
-      "A line of mixed inline content is a wrapping row of boxes: text wraps inside each element, not across elements, so a shifted `<span>` that wraps moves all its lines together.",
-      "A box's baseline is its first line's; an `inline-block` with several lines aligns by its first, not its last.",
-      "A `bottom` box taller than its line puts the line's text at the top, not the bottom.",
-      "Table cells: there is no table layout.",
-    ],
+    limitations: ["Table cells: there is no table layout."],
   }),
   nativeProp("tab-size", "Sets the width of a tab character.", {
     notes: [
@@ -2817,6 +2817,7 @@ const svgSection = section("SVG properties in CSS", [
 const containment = section("Containment and hints", [
   prop("contain", PART, "Isolates an element's layout, paint or size from the rest of the page, for performance.", {
     values: [
+      v("layout", OK, "Contains `position: fixed` descendants."),
       v("paint", OK, "Clips."),
       v("content", OK, "Clips."),
       v("strict", OK, "Clips, and sizes the box as if it were empty.", "0.4.0"),
@@ -2832,6 +2833,7 @@ const containment = section("Containment and hints", [
   nativeProp("will-change", "Hints which properties of an element are expected to change.", {
     notes: [
       "`transform` (or `translate`, `scale`, `rotate`) makes the text of the element and its descendants move as one layer: under a moving translation it is resampled between pixels and keeps its place against the box, instead of stepping by whole device pixels down and by subpixel steps across. Once the transform has been still for 200 ms the text is drawn sharp at its new place.",
+      "`transform` (or `translate`, `scale`, `rotate`) also makes the element contain its `position: fixed` descendants.",
       "Every other value is a hint and changes nothing.",
     ],
   }),

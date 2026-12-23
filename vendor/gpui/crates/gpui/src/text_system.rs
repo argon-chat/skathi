@@ -6,6 +6,7 @@ mod font_features;
 mod font_list;
 mod font_variations;
 mod generic_family;
+pub(crate) mod inline_layout;
 mod line;
 mod line_layout;
 mod line_wrapper;
@@ -24,6 +25,7 @@ pub use font_features::*;
 pub use font_list::*;
 pub use font_variations::*;
 pub use generic_family::*;
+pub use inline_layout::VnInlineAlign;
 pub use line::*;
 pub use line_layout::*;
 pub use line_wrapper::*;
@@ -61,7 +63,7 @@ use std::{
 };
 
 /// An opaque identifier for a specific font.
-#[derive(Hash, PartialEq, Eq, Clone, Copy, Debug)]
+#[derive(Hash, PartialEq, Eq, Clone, Copy, Debug, Default)]
 #[repr(C)]
 pub struct FontId(pub usize);
 
@@ -1381,6 +1383,32 @@ impl WindowTextSystem {
         self.font_runs_buffer.set(font_runs);
         self.layout_spans_buffer.set(spans);
         layout
+    }
+
+    /// vue-native fork: what `run` shapes with.
+    pub(crate) fn font_run(&self, run: &TextRun) -> FontRun {
+        FontRun {
+            len: run.len,
+            font_id: self.resolve_font(&spacing_font(&run.font, run.tracking)),
+            tracking: run.tracking,
+            word_spacing: run.word_spacing,
+        }
+    }
+
+    /// vue-native fork: shapes a stretch of a paragraph that holds no line break.
+    pub(crate) fn layout_segment(
+        &self,
+        text: &str,
+        font_size: Pixels,
+        runs: &[FontRun],
+        rules: TextWrap,
+    ) -> Arc<LineLayout> {
+        let rules = TextWrap {
+            indent: px(0.),
+            ..rules
+        };
+        self.line_layout_cache
+            .layout_line_with(text, font_size, runs, &[], None, rules)
     }
 
     fn font_runs(&self, runs: &[TextRun]) -> Vec<FontRun> {

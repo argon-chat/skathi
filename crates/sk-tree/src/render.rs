@@ -13,6 +13,7 @@ use gpui::{
 use sk_css::{WindowControl, WindowDrag};
 
 use crate::img as img_src;
+use crate::inline::{Built, Level};
 use crate::tree::{self, Kind, Tree};
 use crate::windows::{self, PendingMouseMove, Rect, WinKey};
 use crate::EventPayload;
@@ -50,7 +51,6 @@ thread_local! {
     /// Nodes painted by another window: they stay in the retained tree but generate no box where
     /// declared; the other window builds them as its own root via [`build_subtree`].
     static POPPED_OUT: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
-    static SETTLING: RefCell<HashMap<u32, u8>> = RefCell::new(HashMap::new());
 }
 
 /// Whether every node gets a hitbox; off unless the devtools boot enables it (otherwise only
@@ -298,6 +298,13 @@ pub(crate) fn prev_rect_of(id: u32) -> Option<Rect> {
     windows::peek(k, |w| w.prev_rect(id)).flatten()
 }
 
+/// The painted boxes of an inline box's lines, from the corner of the box around them; `None` for an
+/// element that has one box.
+pub(crate) fn line_rects_of(id: u32) -> Option<Box<[Rect]>> {
+    let k = windows::window_of_node(id);
+    windows::peek(k, |w| w.line_rects.get(&id).cloned()).flatten()
+}
+
 /// The previous frame's border-box size before snapping (see [`windows::WindowState::exact_sizes`]).
 pub(crate) fn prev_exact_size_of(id: u32) -> Option<(f32, f32)> {
     let k = windows::window_of_node(id);
@@ -312,6 +319,40 @@ struct BoundsProbe {
     root: bool,
     moves: Option<sk_css::LayoutTransition>,
     inner: AnyElement,
+    /// Set for an inline box: where its lines put it.
+    lines: Option<gpui::VnInlineFragments>,
+}
+
+impl BoundsProbe {
+    fn record_lines(
+        &self,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        matrix: gpui::TransformationMatrix,
+        window: &Window,
+    ) {
+        let Some(lines) = &self.lines else { return };
+        let lines = Some(lines.get())
+            .filter(|lines| lines.len() != 1)
+            .map(|lines| {
+                let painted = |b| rect_of(window.transformed_bounds(matrix, b));
+                let corner = painted(bounds);
+                lines
+                    .iter()
+                    .map(|&line| {
+                        let line = painted(line);
+                        (line.0 - corner.0, line.1 - corner.1, line.2, line.3)
+                    })
+                    .collect::<Box<[Rect]>>()
+            });
+        windows::here(window, |w| match lines {
+            Some(lines) => {
+                w.line_rects.insert(self.id, lines);
+            }
+            None => {
+                w.line_rects.remove(&self.id);
+            }
+        });
+    }
 }
 
 impl gpui::Element for BoundsProbe {
@@ -374,12 +415,16 @@ impl gpui::Element for BoundsProbe {
             None => (ancestors, bounds),
         };
         record_drawn(self.id, bounds, drawn, ancestors, window);
+        self.record_lines(bounds, ancestors, window);
         crate::anchor::note_clip(self.id, window);
         if let Some(size) = window.vn_unrounded_layout_size(*layout) {
             let size = (f32::from(size.width), f32::from(size.height));
             let lanes = window.grid_lane_tracks(*layout);
             windows::here(window, |w| {
                 w.exact_sizes.insert(self.id, size);
+                if self.lines.is_none() && !w.line_rects.is_empty() {
+                    w.line_rects.remove(&self.id);
+                }
                 if let Some(tracks) = lanes {
                     w.lanes.insert(self.id, tracks);
                 } else if !w.lanes.is_empty() {
@@ -458,6 +503,8 @@ impl gpui::Element for BoundsProbe {
 
 /// What moves a box away from where layout has it, besides scrolling and transforms.
 struct Placing {
+    /// Set for an inline box.
+    lines: Option<gpui::VnInlineFragments>,
     sticky: Option<crate::sticky::Spec>,
     moves: Option<sk_css::LayoutTransition>,
 }
@@ -465,7 +512,14 @@ struct Placing {
 /// The probe, shifted by `position: sticky` when the box has a [`crate::sticky::Spec`]: outside the
 /// probe, so rectangles and hit tests see where it is painted.
 fn placed(id: u32, by: Placing, root: bool, inner: AnyElement) -> AnyElement {
-    let placed = crate::sticky::wrap(id, by.sticky, probe_at(id, root, by.moves, inner));
+    let probe = BoundsProbe {
+        id,
+        root,
+        moves: by.moves,
+        inner,
+        lines: by.lines,
+    };
+    let placed = crate::sticky::wrap(id, by.sticky, probe.into_any_element());
     tree::read_tree(|t| crate::text_roll::glide(t, id, false, placed))
 }
 
@@ -480,6 +534,7 @@ pub(crate) fn probe_at(
         root,
         moves,
         inner,
+        lines: None,
     }
     .into_any_element()
 }
@@ -494,7 +549,6 @@ pub(crate) fn gc_node_state() {
     INPUT_CARETS.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
     SCROLL_HANDLES.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
     SCROLL_REPORTED.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
-    SETTLING.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
     crate::cache::gc(&live);
     crate::cull::gc(&live);
     crate::scroll::gc(&live);
@@ -526,6 +580,7 @@ pub(crate) fn gc_node_state() {
         w.exact_sizes.retain(|&id, _| live(id));
         w.prev_exact_sizes.retain(|&id, _| live(id));
         w.lanes.retain(|&id, _| live(id));
+        w.line_rects.retain(|&id, _| live(id));
         w.focus_subs.retain(|&id, _| live(id));
         w.passive_wheels.retain(|(id, _)| live(*id));
         w.haptics.gc(&live);
@@ -2097,7 +2152,6 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
                     None,
                     None,
                     Stacking::default(),
-                    None,
                 )
             }
         }
@@ -2261,7 +2315,6 @@ fn build_fullscreen<V: 'static>(
             inherited.ws,
             inherited.align,
             Stacking::default(),
-            None,
         ))
         .into_any_element();
     let element = if id == document_root {
@@ -2294,7 +2347,6 @@ fn build_detached_subtree<V: 'static>(
         inherited.ws,
         inherited.align,
         Stacking::default(),
-        None,
     );
     DocumentText(child, text.clone(), Some(inherited_light(t, id))).into_any()
 }
@@ -2397,7 +2449,7 @@ pub(crate) fn build_cached<V: 'static>(
     let open = OPEN_CONTEXTS.with(|c| std::mem::take(&mut *c.borrow_mut()));
     let (el, ids) = tree::read_tree(|t| {
         let el = build_node(
-            t, id, root, window, cx, now, ctx.drag, ctx.case, ctx.ws, ctx.align, ctx.stack, None,
+            t, id, root, window, cx, now, ctx.drag, ctx.case, ctx.ws, ctx.align, ctx.stack,
         );
         // The whole subtree: when this boundary replays nothing else carries a nested boundary's
         // rectangles (`cache::Entry::ids`).
@@ -2427,7 +2479,6 @@ fn build_node<V: 'static>(
     parent_ws: Option<sk_css::WhiteSpaceMode>,
     parent_align: Option<gpui::TextAlign>,
     parent_stack: Stacking,
-    fragment: Option<(&mut gpui::Interactivity, bool)>,
 ) -> AnyElement {
     let Some(node) = t.node(id) else {
         return Empty.into_any_element();
@@ -2469,8 +2520,6 @@ fn build_node<V: 'static>(
     let case = extras.text_transform.or(parent_case);
     // `white-space` inherits too, and a text node has no declarations of its own.
     let ws = extras.white_space.or(parent_ws);
-    // `text-align` inherits too and layout needs it: `apply_inline_row` turns mixed inline content
-    // into a flex row, which is justified, not text-aligned.
     let align = node
         .computed
         .as_ref()
@@ -2513,7 +2562,12 @@ fn build_node<V: 'static>(
     let anchored = node
         .computed
         .as_ref()
-        .filter(|cs| id != root && (cs.extras.anchor.is_some() || crate::anchor::was_placed(id)))
+        .filter(|cs| {
+            id != root
+                && (cs.extras.anchor.is_some()
+                    || cs.extras.fixed == Some(true)
+                    || crate::anchor::was_placed(id))
+        })
         .and_then(|cs| {
             let of = crate::anchor::Positioned {
                 node: id,
@@ -2521,25 +2575,20 @@ fn build_node<V: 'static>(
             };
             crate::anchor::spec(t, of, &cs.base, &extras, win)
         });
-    advise_out_of_flow(
-        t,
-        id,
-        node,
-        &extras,
-        anchored.is_some(),
-        windows::key(window),
-    );
+    advise_fixed_in_popout(&extras, win);
+    let inline_box = id != root
+        && id != crate::cache::boundary_root()
+        && crate::inline::is_inline_box(t, id, node);
+    let fragments = inline_box.then(gpui::VnInlineFragments::default);
     let placing = Placing {
+        lines: fragments.clone().filter(|_| t.name(node.tag) != "br"),
         sticky,
         moves: crate::layout_move::spec_of(&extras).filter(|_| {
             let display = node.computed.as_ref().and_then(|cs| cs.base.display);
-            id != root && display != Some(gpui::Display::None)
+            id != root && display != Some(gpui::Display::None) && !inline_box
         }),
     };
     let split = Cell::new(false);
-    if node.kind == Kind::Element && synthetic_inline_item(t, node) {
-        crate::vertical_align::note_line_item(t, id, node, window);
-    }
     match node.kind {
         // An empty text node takes no space in a browser but gpui lays it out as a full line box,
         // and Vue anchors every Fragment with `createText("")`: leaving it in adds a blank line per
@@ -2550,23 +2599,15 @@ fn build_node<V: 'static>(
             let collapsed =
                 processed_text(&node.text, ws.unwrap_or(sk_css::WhiteSpaceMode::Normal));
             crate::fonts::want_for_text(t, node.parent, &collapsed, cx.text_system());
-            match trim_edges(t, node, id, &collapsed, ws) {
+            match crate::inline::trim_edges(t, node, id, &collapsed, ws) {
                 "" => Empty.into_any_element(),
                 // The plain text element unless a selection paints on it or a drag is recording
                 // (`crate::selection`).
                 text => {
                     let lead = text.as_ptr() as usize - collapsed.as_ptr() as usize;
-                    let text = crate::selection::text_element(
-                        t, id, &node.text, ws, lead, text, case, fragment,
-                    );
-                    let item = if synthetic_inline_item(t, node) {
-                        let mut anonymous = div();
-                        apply_inline_item_style(anonymous.style(), t, node);
-                        anonymous.child(text).into_any_element()
-                    } else {
-                        text
-                    };
-                    crate::text_roll::glide(t, id, true, item)
+                    let text =
+                        crate::selection::text_element(t, id, &node.text, ws, lead, text, case);
+                    crate::text_roll::glide(t, id, true, text)
                 }
             }
         }
@@ -2754,19 +2795,25 @@ fn build_node<V: 'static>(
                     && !matches!(t.name(node.tag), "input" | "textarea" | "select" | "li")
                     && !paints_children(t, node);
                 crate::mask::apply(d.style(), id, &extras, leaf);
-                if t.name(node.tag) != "details" {
-                    apply_inline_row(d.style(), t, node, align);
-                }
-                apply_inline_item_style(d.style(), t, node);
-                apply_inline_align(d.style(), t, node, &extras, align);
                 align_control_content(d.style(), t, node);
-                advise_inline_level(t, id, node, &extras, d.style());
+                if let Some(fragments) = fragments {
+                    d.style().overflow = Default::default();
+                    gpui::InteractiveElement::interactivity(&mut d).vn_inline_box =
+                        Some(Box::new(gpui::VnInlineBox {
+                            align: crate::vertical_align::in_line(t, id, node, window),
+                            clone: extras.clone_decoration == Some(true),
+                            positioned: extras.positioned == Some(true) || bg_stack.is_some(),
+                            line_break: t.name(node.tag) == "br",
+                            fragments,
+                        }));
+                }
                 // The window is the root (`createApp().mount()`): the root element is the viewport and
                 // fills the host's box unless a rule says otherwise. Otherwise `height: 100%` on its
                 // child resolves against an indefinite parent, `overflow: auto` never scrolls and
                 // `position: fixed` lands wherever the content ends.
                 if id == root {
                     let style = d.style();
+                    style.vn_fixed_block = Some(gpui::VnFixedBlock::Viewport);
                     let full = gpui::Length::Definite(gpui::relative(1.0));
                     style.size.width.get_or_insert(full);
                     style.size.height.get_or_insert(full);
@@ -2788,6 +2835,9 @@ fn build_node<V: 'static>(
                     let full = gpui::Length::Definite(gpui::relative(1.0));
                     style.size.width.get_or_insert(full);
                     style.size.height.get_or_insert(full);
+                }
+                if id != root && crate::anchor::contains_fixed(t, id) {
+                    d.style().vn_fixed_block = Some(gpui::VnFixedBlock::Box);
                 }
                 if extras.scrollbar_gutter.is_some() {
                     crate::scroll::reserve_gutter(
@@ -2984,7 +3034,6 @@ fn build_node<V: 'static>(
                     let inert = extras.pointer_events_none == Some(true);
                     let (input, focus_target) = if is_editor {
                         let children = laid_out_children(t, node);
-                        let _row = BuildingChildren::enter(t, node, &children);
                         let atoms = crate::editor::atom_children(t, &children, window)
                             .into_iter()
                             .map(|(c, atom, atom_align)| {
@@ -3000,7 +3049,6 @@ fn build_node<V: 'static>(
                                     ws,
                                     align,
                                     stacking.clone(),
-                                    None,
                                 );
                                 (atom, element, atom_align)
                             })
@@ -3091,7 +3139,7 @@ fn build_node<V: 'static>(
                         Some(cs) => (cs.before.clone(), cs.after.clone()),
                         None => (None, None),
                     };
-                    let own_display = node.computed.as_ref().and_then(|cs| cs.base.display);
+                    let align_text = align;
                     let text_trim = (!pseudo
                         && matches!(d.style().display, None | Some(gpui::Display::Block)))
                     .then(|| crate::text_box::Trim::for_node(t, id))
@@ -3103,51 +3151,83 @@ fn build_node<V: 'static>(
                     // The `bgimage` painter child goes first, so it paints under every real child
                     // (`crate::bgimage`).
                     if let Some(stack) = bg_stack {
-                        kids.push(crate::bgimage::layer_element(id, stack, d.style()));
+                        let layer = crate::bgimage::layer_element(id, stack, d.style());
+                        kids.push(match inline_box {
+                            true => gpui::inline_out_of_flow(layer, false).into_any_element(),
+                            false => layer,
+                        });
                     }
                     let background_kids = kids.len();
                     if d.style().vn_content_hidden != Some(true) {
-                        if let Some(marker) = list_marker_for(t, id, node, &extras) {
-                            kids.push(marker);
-                        }
+                        let items = crate::inline::lays_out_items(t, id, node);
+                        let mut flow: Vec<Built> = Vec::new();
+                        let child = |c: u32, window: &mut Window, cx: &mut Context<V>| {
+                            let level = match items {
+                                true => Level::Block,
+                                false => crate::inline::level(t, c).unwrap_or(Level::Hidden),
+                            };
+                            let align = match (level, t.node(c)) {
+                                (Level::Atom, Some(n)) => {
+                                    crate::vertical_align::in_line(t, c, n, window)
+                                }
+                                _ => Default::default(),
+                            };
+                            let element = build_node(
+                                t,
+                                c,
+                                root,
+                                window,
+                                cx,
+                                now,
+                                drag,
+                                case,
+                                ws,
+                                align_text,
+                                stacking.clone(),
+                            );
+                            Built {
+                                element,
+                                level,
+                                align,
+                            }
+                        };
                         if let Some(pb) = before {
                             crate::fonts::want_for_pseudo(t, id, &pb, cx.text_system());
-                            kids.push(pseudo_element(
+                            flow.push(pseudo_element(
+                                t,
                                 id,
+                                node,
                                 crate::anchor::Pseudo::Before,
                                 &pb,
                                 case,
                                 &stacking,
-                                own_display,
+                                window,
                             ));
                         }
                         if is_file_input {
                             let dark = crate::scheme::declared(t, id, window) == Some(true);
-                            kids.push(file_input_children(t, id, node, case, dark));
+                            flow.push(Built::block(file_input_children(t, id, node, case, dark)));
                         } else if let Some(k) = toggle {
                             let skin = extras.appearance_none != Some(true);
                             crate::toggle::defaults(d.style(), k, skin);
                             if skin {
-                                kids.push(crate::toggle::skin(t, id, k, window));
+                                flow.push(Built::block(crate::toggle::skin(t, id, k, window)));
                             }
                         } else if is_select {
                             let skin = extras.appearance_none != Some(true);
-                            kids.extend(crate::select::closed_children(
-                                t,
-                                id,
-                                skin,
-                                case,
-                                size_to_content,
-                            ));
+                            let closed =
+                                crate::select::closed_children(t, id, skin, case, size_to_content);
+                            flow.extend(closed.into_iter().map(Built::block));
                             if let Some(popup) =
                                 crate::select::popup_child(t, id, node, case, window, cx)
                             {
-                                kids.push(popup);
+                                flow.push(Built::block(popup));
                             }
                         } else if let Some(label) = button_label.as_deref() {
                             if !label.is_empty() {
                                 crate::fonts::want_for_text(t, id, label, cx.text_system());
-                                kids.push(transformed_text(label, case).into_any_element());
+                                let label = transformed_text(label, case).into_any_element();
+                                flow.push(Built::block(label));
                             }
                         } else if let Some(slice) = scroll_handle.as_ref().and_then(|_| {
                             crate::cull::column(
@@ -3165,24 +3245,11 @@ fn build_node<V: 'static>(
                                 win,
                             )
                         }) {
-                            kids.extend(slice.spacer(true));
-                            for child in slice.children() {
-                                kids.push(build_node(
-                                    t,
-                                    child,
-                                    root,
-                                    window,
-                                    cx,
-                                    now,
-                                    drag,
-                                    case,
-                                    ws,
-                                    align,
-                                    stacking.clone(),
-                                    None,
-                                ));
+                            flow.extend(slice.spacer(true).map(Built::block));
+                            for c in slice.children() {
+                                flow.push(child(c, window, cx));
                             }
-                            kids.extend(slice.spacer(false));
+                            flow.extend(slice.spacer(false).map(Built::block));
                         } else {
                             let mut children = laid_out_children(t, node);
                             let details = t.name(node.tag) == "details";
@@ -3196,37 +3263,15 @@ fn build_node<V: 'static>(
                                 if let Some(c) = summary {
                                     if let Some(at) = children.iter().position(|&id| id == c) {
                                         children.remove(at);
-                                        kids.push(build_node(
-                                            t,
-                                            c,
-                                            root,
-                                            window,
-                                            cx,
-                                            now,
-                                            drag,
-                                            case,
-                                            ws,
-                                            align,
-                                            stacking.clone(),
-                                            None,
-                                        ));
+                                        flow.push(child(c, window, cx));
                                     }
                                 } else {
-                                    kids.push(crate::details::default_summary(id, open));
+                                    let summary = crate::details::default_summary(id, open);
+                                    flow.push(Built::block(summary));
                                 }
                             }
                             if !details || open {
-                                let start = kids.len();
-                                let _row = BuildingChildren::enter(t, node, &children);
-                                let fragment = extras
-                                    .clone_decoration
-                                    .filter(|_| {
-                                        joins_parent_lines(t, node)
-                                            || extras.inline_flow == Some(true)
-                                    })
-                                    .map(|clone| {
-                                        (gpui::InteractiveElement::interactivity(&mut d), clone)
-                                    });
+                                let start = flow.len();
                                 if !node.text.is_empty() {
                                     // Inline text from `setElementText` (an element whose only child is text).
                                     let collapsed = processed_text(
@@ -3239,66 +3284,79 @@ fn build_node<V: 'static>(
                                         &collapsed,
                                         cx.text_system(),
                                     );
-                                    let text = trim_own_edges(t, node, &collapsed, ws);
+                                    let text = crate::inline::trim_own_edges(t, id, &collapsed, ws);
                                     if !text.is_empty() {
                                         let lead =
                                             text.as_ptr() as usize - collapsed.as_ptr() as usize;
                                         let text = crate::selection::text_element(
-                                            t, id, &node.text, ws, lead, text, case, fragment,
+                                            t, id, &node.text, ws, lead, text, case,
                                         );
-                                        kids.push(crate::text_box::Trim::wrap(text_trim, text));
+                                        flow.push(Built {
+                                            element: crate::text_box::Trim::wrap(text_trim, text),
+                                            level: Level::Text,
+                                            align: Default::default(),
+                                        });
                                     }
+                                } else if inline_box && t.name(node.tag) == "wbr" {
+                                    flow.push(Built {
+                                        element: "\u{200b}".into_any_element(),
+                                        level: Level::Text,
+                                        align: Default::default(),
+                                    });
                                 } else {
                                     let sole_text = children.len() == 1
                                         && t.node(children[0])
                                             .is_some_and(|child| child.kind == Kind::Text);
-                                    let mut fragment = fragment.filter(|_| sole_text);
-                                    kids.extend(children.into_iter().map(|c| {
-                                        let element = build_node(
-                                            t,
-                                            c,
-                                            root,
-                                            window,
-                                            cx,
-                                            now,
-                                            drag,
-                                            case,
-                                            ws,
-                                            align,
-                                            stacking.clone(),
-                                            fragment.take(),
-                                        );
-                                        crate::text_box::Trim::wrap(
+                                    flow.extend(children.into_iter().map(|c| {
+                                        let mut built = child(c, window, cx);
+                                        built.element = crate::text_box::Trim::wrap(
                                             text_trim.filter(|_| sole_text),
-                                            element,
-                                        )
+                                            built.element,
+                                        );
+                                        built
                                     }));
                                 }
                                 if details {
-                                    let mut content = div();
+                                    let mut wrapper = div();
                                     if let Some(r) = node
                                         .computed
                                         .as_ref()
                                         .and_then(|cs| cs.details_content.as_ref())
                                     {
-                                        content.style().refine(r);
+                                        wrapper.style().refine(r);
                                     }
-                                    apply_inline_row(content.style(), t, node, align);
-                                    let content = content.children(kids.drain(start..));
-                                    kids.push(content.into_any_element());
+                                    let mut inside = Vec::new();
+                                    crate::inline::extend_flow(&mut inside, flow.split_off(start));
+                                    let wrapper = wrapper.children(inside);
+                                    flow.push(Built::block(wrapper.into_any_element()));
                                 }
                             }
                         }
                         if let Some(pb) = after {
                             crate::fonts::want_for_pseudo(t, id, &pb, cx.text_system());
-                            kids.push(pseudo_element(
+                            flow.push(pseudo_element(
+                                t,
                                 id,
+                                node,
                                 crate::anchor::Pseudo::After,
                                 &pb,
                                 case,
                                 &stacking,
-                                own_display,
+                                window,
                             ));
+                        }
+                        let before_block = flow.first().is_some_and(|b| b.level == Level::Block);
+                        if let Some(marker) =
+                            list_marker_for(t, id, node, &extras, before_block && !items)
+                        {
+                            flow.insert(0, marker);
+                        }
+                        if items {
+                            kids.extend(flow.into_iter().map(|b| b.element));
+                        } else if inline_box {
+                            crate::inline::extend_lines(&mut kids, flow);
+                        } else {
+                            crate::inline::extend_flow(&mut kids, flow);
                         }
                         // The overlay scrollbar and its wheel routing. Last child: its hitboxes sit above
                         // the content's and its capture-phase wheel listener registers after the
@@ -3514,90 +3572,11 @@ pub(crate) fn clip_replaced(
     clip.into_any_element()
 }
 
-pub(crate) const INLINE_LEVEL_TAGS: &[&str] = &[
-    "a", "abbr", "b", "bdi", "bdo", "br", "button", "cite", "code", "data", "dfn", "em", "i",
-    "img", "input", "kbd", "label", "mark", "output", "q", "rp", "rt", "ruby", "s", "samp",
-    "select", "small", "span", "strong", "sub", "sup", "svg", "textarea", "time", "u", "var",
-    "wbr",
-];
-
-/// Mixed inline content (a text node next to a `<span>`) laid out as one line: taffy has no line
-/// box, so such a block would break the line mid-sentence. It becomes a wrapping, baseline-aligned
-/// flex row, with `text-align` re-expressed as `justify-content` (the inherited value, hence the
-/// threading in `build_node`). Text wraps inside its own run, not across element boundaries.
-fn apply_inline_row(
-    style: &mut gpui::StyleRefinement,
-    t: &Tree,
-    node: &crate::tree::Node,
-    align: Option<gpui::TextAlign>,
-) {
-    if !inline_row_applies(t, node, style.display) {
-        return;
-    }
-    style.display = Some(gpui::Display::Flex);
-    style.flex_direction = Some(gpui::FlexDirection::Row);
-    style.flex_wrap = Some(gpui::FlexWrap::Wrap);
-    style.align_items.get_or_insert(gpui::AlignItems::Baseline);
-    if style.justify_content.is_none() {
-        style.justify_content = match align {
-            Some(gpui::TextAlign::Center) => Some(gpui::JustifyContent::Center),
-            Some(gpui::TextAlign::Right) => Some(gpui::JustifyContent::End),
-            _ => None,
-        };
-    }
-}
-
-// A synthesized inline row uses flex only because taffy has no inline formatting context; its text
-// must not inherit a flex item's min-content floor: `overflow-wrap: break-word` excludes emergency
-// breaks from min-content, so one long word would paint outside the paragraph.
-fn synthetic_inline_item(t: &Tree, node: &crate::tree::Node) -> bool {
-    let Some(parent) = t.node(node.parent) else {
-        return false;
-    };
-    let display = parent
-        .computed
-        .as_ref()
-        .and_then(|style| style.base.display);
-    inline_row_applies(t, parent, display)
-}
-
-fn apply_inline_item_style(style: &mut gpui::StyleRefinement, t: &Tree, node: &crate::tree::Node) {
-    if !synthetic_inline_item(t, node) {
-        return;
-    }
-    // GPUI starts a separate text layout for each run of the same inline row.
-    if let Some(first) = t
-        .node(node.parent)
-        .and_then(|parent| {
-            parent
-                .children
-                .iter()
-                .copied()
-                .find(|&id| generates_a_box(t, id))
-        })
-        .and_then(|id| t.node(id))
-        && !std::ptr::eq(first, node)
-    {
-        style.text.vn_text_indent.get_or_insert(gpui::px(0.).into());
-    }
-    let declared = node
-        .computed
-        .as_ref()
-        .and_then(|computed| computed.base.display);
-    if !matches!(
-        declared,
-        Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes)
-    ) && style.size.width.is_none()
-    {
-        style.min_size.width.get_or_insert(gpui::px(0.0).into());
-    }
-}
-
 /// Does the box's position in its parent follow its baseline (a baseline-aligned flex or grid
 /// item, or an item of a line)?
-pub(crate) fn placed_by_baseline(t: &Tree, node: &crate::tree::Node) -> bool {
+pub(crate) fn placed_by_baseline(t: &Tree, id: u32, node: &crate::tree::Node) -> bool {
     let own = node.computed.as_ref().and_then(|cs| cs.base.align_self);
-    if own == Some(gpui::AlignSelf::Baseline) {
+    if own == Some(gpui::AlignSelf::Baseline) || crate::inline::in_a_line(t, id, node) {
         return true;
     }
     let Some(parent) = t.node(node.parent) else {
@@ -3606,84 +3585,7 @@ pub(crate) fn placed_by_baseline(t: &Tree, node: &crate::tree::Node) -> bool {
     let Some(pcs) = parent.computed.as_ref() else {
         return false;
     };
-    own.is_none()
-        && (pcs.base.align_items == Some(gpui::AlignItems::Baseline)
-            || inline_row_applies(t, parent, pcs.base.display))
-}
-
-thread_local! {
-    static BUILDING_CHILDREN: Cell<Option<(*const tree::Node, bool)>> = const { Cell::new(None) };
-}
-
-// Siblings ask the same question about their parent. Scope the answer to this immutable build:
-// pop-outs, whitespace and display changes can all change which children generate boxes.
-struct BuildingChildren(Option<(*const tree::Node, bool)>);
-
-impl BuildingChildren {
-    fn enter(t: &Tree, parent: &tree::Node, children: &[u32]) -> Self {
-        let inline = children.len() >= 2
-            && children.iter().all(|&id| {
-                t.node(id)
-                    .is_some_and(|n| n.kind == Kind::Text || inline_level_element(t, n))
-            });
-        Self(BUILDING_CHILDREN.replace(Some((parent, inline))))
-    }
-}
-
-impl Drop for BuildingChildren {
-    fn drop(&mut self) {
-        BUILDING_CHILDREN.set(self.0);
-    }
-}
-
-fn inline_row_applies(t: &Tree, node: &crate::tree::Node, display: Option<gpui::Display>) -> bool {
-    // An author-declared display is authority (`display: flex` on a paragraph means flex).
-    if node.children.len() < 2 || !matches!(display, None | Some(gpui::Display::Block)) {
-        return false;
-    }
-    if let Some((parent, inline)) = BUILDING_CHILDREN.get() {
-        if std::ptr::eq(parent, node) {
-            return inline;
-        }
-    }
-    let mut boxes = 0;
-    for &id in &node.children {
-        if generates_a_box(t, id) {
-            let kid = t.node(id).unwrap();
-            if kid.kind == Kind::Element && !inline_level_element(t, kid) {
-                return false;
-            }
-            boxes += 1;
-        }
-    }
-    boxes >= 2
-}
-
-fn inline_level_element(t: &Tree, kid: &crate::tree::Node) -> bool {
-    if !INLINE_LEVEL_TAGS.contains(&t.name(kid.tag)) {
-        return false;
-    }
-    // The author can opt a `<span>` out with `display: block`, but `display: inline` must not
-    // count: the mapper folds every inline outer type onto its block-level equivalent, so it
-    // arrives as `Some(Block)` and would opt the whole row out.
-    let declared = kid.computed.as_ref().and_then(|cs| cs.base.display);
-    let inline_level = kid
-        .computed
-        .as_ref()
-        .is_some_and(|cs| cs.extras.inline_level == Some(true));
-    inline_level
-        || !matches!(
-            declared,
-            Some(gpui::Display::Block)
-                | Some(gpui::Display::Grid | gpui::Display::GridLanes)
-                | Some(gpui::Display::Flex)
-        )
-}
-
-const COLLAPSIBLE_WS: [char; 5] = [' ', '\t', '\n', '\r', '\u{c}'];
-
-fn is_blank(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|c| COLLAPSIBLE_WS.contains(&c))
+    own.is_none() && pcs.base.align_items == Some(gpui::AlignItems::Baseline)
 }
 
 pub(crate) fn white_space_at(t: &Tree, mut id: u32) -> sk_css::WhiteSpaceMode {
@@ -3697,91 +3599,6 @@ pub(crate) fn white_space_at(t: &Tree, mut id: u32) -> sk_css::WhiteSpaceMode {
         id = n.parent;
     }
     sk_css::WhiteSpaceMode::Normal
-}
-
-/// A text node of collapsible white space only renders nothing (css-text-3 §4.1.1, CSS 2 §9.2.2.1):
-/// in a flex or grid container, beside a block-level box, or at a line's start or end. Between two
-/// pieces of inline content it is the word gap.
-fn blank_collapses_away(t: &Tree, id: u32, node: &crate::tree::Node) -> bool {
-    if !is_blank(&node.text) {
-        return false;
-    }
-    let mode = white_space_at(t, node.parent);
-    if !mode.collapses_spaces() || (mode.preserves_newlines() && node.text.contains('\n')) {
-        return false;
-    }
-    let Some(parent) = t.node(node.parent) else {
-        return false;
-    };
-    let display = parent.computed.as_ref().and_then(|cs| cs.base.display);
-    if matches!(
-        display,
-        Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes)
-    ) {
-        return true;
-    }
-    if joins_parent_lines(t, parent) {
-        return false;
-    }
-    let content = |c: u32| {
-        !popped_out(c)
-            && t.node(c).is_some_and(|n| match n.kind {
-                Kind::Anchor => false,
-                Kind::Text => !n.text.is_empty() && !is_blank(&n.text),
-                Kind::Element => true,
-            })
-    };
-    let mut before = false;
-    let mut after = false;
-    let mut seen_self = false;
-    for &c in &parent.children {
-        if c == id {
-            seen_self = true;
-            continue;
-        }
-        if !content(c) {
-            continue;
-        }
-        let Some(kid) = t.node(c) else { continue };
-        if kid.kind == Kind::Element && !inline_level_element(t, kid) {
-            return true;
-        }
-        if seen_self {
-            after = true;
-        } else {
-            before = true;
-        }
-    }
-    !(before && after)
-}
-
-/// `text-align` on a block container centres its inline-level children with auto margins (the
-/// block-layout spelling of `text-align: center` for a definite-width box); an author's margin
-/// stays authoritative. Only in a block container: in flex or grid, auto margins take free space
-/// before `justify-content` sees it.
-fn apply_inline_align(
-    style: &mut gpui::StyleRefinement,
-    t: &Tree,
-    node: &crate::tree::Node,
-    extras: &sk_css::Extras,
-    align: Option<gpui::TextAlign>,
-) {
-    if extras.inline_level != Some(true) {
-        return;
-    }
-    if parent_is_flex_or_grid(t, node) {
-        return;
-    }
-    match align {
-        Some(gpui::TextAlign::Center) => {
-            style.margin.left.get_or_insert(gpui::Length::Auto);
-            style.margin.right.get_or_insert(gpui::Length::Auto);
-        }
-        Some(gpui::TextAlign::Right) => {
-            style.margin.left.get_or_insert(gpui::Length::Auto);
-        }
-        _ => {}
-    }
 }
 
 /// In block layout, centre the control's label vertically while it fits in the content box.
@@ -3802,17 +3619,6 @@ fn size_content_field(style: &mut gpui::StyleRefinement) {
             scale: 1.0,
             offset: gpui::px(0.0).into(),
         }));
-    }
-}
-
-fn parent_is_flex_or_grid(t: &Tree, node: &crate::tree::Node) -> bool {
-    let Some(parent) = t.node(node.parent) else {
-        return false;
-    };
-    let display = parent.computed.as_ref().and_then(|cs| cs.base.display);
-    match display {
-        Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes) => true,
-        _ => inline_row_applies(t, parent, display),
     }
 }
 
@@ -3930,16 +3736,28 @@ fn advise_drop_shadow_shape(id: u32, at: impl FnOnce() -> String) {
 /// retained-tree node. An empty `content: ""` box carries no child because gpui's text shaper needs
 /// a leaf.
 fn pseudo_element(
+    t: &Tree,
     owner: u32,
+    node: &crate::tree::Node,
     pseudo: crate::anchor::Pseudo,
     pb: &sk_css::PseudoBox,
     parent_case: Option<sk_css::TextTransform>,
     stacking: &Stacking,
-    parent_display: Option<gpui::Display>,
-) -> AnyElement {
+    window: &Window,
+) -> Built {
+    let level = crate::inline::pseudo_level(t, owner, node, pb);
+    let align = crate::vertical_align::pseudo_in_line(t, owner, pb, level, window);
     let mut d = div();
     *d.style() = (*pb.style).clone();
     apply_background_layers(d.style(), &pb.extras, false);
+    if level == Level::Inline {
+        gpui::InteractiveElement::interactivity(&mut d).vn_inline_box =
+            Some(Box::new(gpui::VnInlineBox {
+                align,
+                clone: pb.extras.clone_decoration == Some(true),
+                ..Default::default()
+            }));
+    }
     if pb.extras.mask_ring() {
         d.style().vn_mask_ring = Some(true);
     }
@@ -3952,22 +3770,30 @@ fn pseudo_element(
             .into_any_element()
     };
     let effect = effect_context(&pb.extras, &pb.style);
+    let parent_display = node.computed.as_ref().and_then(|cs| cs.base.display);
     let layer = layer_of(&pb.extras, pb.style.position, effect, parent_display);
     let entered = stacking.enter(layer, next_stack_ordinal());
     if entered.negative {
         note_negative_z();
     }
-    let anchored = pb.extras.anchor.as_ref().and_then(|_| {
-        tree::read_tree(|t| {
-            let of = crate::anchor::Positioned {
-                node: owner,
-                pseudo,
-            };
-            let win = windows::window_of_node_in(t, owner);
-            crate::anchor::spec(t, of, &pb.style, &pb.extras, win)
+    let placed = pb.extras.anchor.is_some() || pb.extras.fixed == Some(true);
+    let anchored = placed
+        .then(|| {
+            tree::read_tree(|t| {
+                let of = crate::anchor::Positioned {
+                    node: owner,
+                    pseudo,
+                };
+                let win = windows::window_of_node_in(t, owner);
+                crate::anchor::spec(t, of, &pb.style, &pb.extras, win)
+            })
         })
-    });
-    stack(entered.own, anchored, &pb.extras, e)
+        .flatten();
+    Built {
+        element: stack(entered.own, anchored, &pb.extras, e),
+        level,
+        align,
+    }
 }
 
 /// The marker box an `<li>` gets from the `list-style-type` in force: inherited, so the nearest
@@ -3978,7 +3804,8 @@ fn list_marker_for(
     id: u32,
     node: &crate::tree::Node,
     extras: &sk_css::Extras,
-) -> Option<AnyElement> {
+    before_block: bool,
+) -> Option<Built> {
     if t.name(node.tag) != "li" {
         return None;
     }
@@ -4034,7 +3861,17 @@ fn list_marker_for(
         // `outside`: the marker sits in the item's padding area, not taking content width.
         style.margin.left = Some(gpui::rems(-1.25).into());
     }
-    Some(d.child(SharedString::from(text)).into_any_element())
+    let level = if before_block && !inside {
+        style.position = Some(gpui::Position::Absolute);
+        Level::OutOfFlow { block_level: true }
+    } else {
+        Level::Atom
+    };
+    Some(Built {
+        element: d.child(SharedString::from(text)).into_any_element(),
+        level,
+        align: Default::default(),
+    })
 }
 
 /// A text leaf with `text-transform` applied to the string, since gpui's `TextStyle` has no case
@@ -4097,137 +3934,6 @@ pub(crate) fn processed_text(raw: &str, mode: sk_css::WhiteSpaceMode) -> std::bo
     std::borrow::Cow::Owned(out)
 }
 
-/// Removes white space at the start and end of a line. A text node's ends are a line's ends only
-/// when nothing inline sits beside them, so `a<span> </span>b` keeps its space. Allocates nothing
-/// when there is nothing to trim.
-pub(crate) fn trim_edges<'a>(
-    t: &Tree,
-    node: &crate::tree::Node,
-    id: u32,
-    text: &'a str,
-    mode: Option<sk_css::WhiteSpaceMode>,
-) -> &'a str {
-    const COLLAPSIBLE: [char; 4] = [' ', '\t', '\n', '\r'];
-    // `pre*` preserves the edges too: the trim is the second half of the collapsing rule.
-    if (!text.starts_with(COLLAPSIBLE) && !text.ends_with(COLLAPSIBLE))
-        || !mode
-            .unwrap_or(sk_css::WhiteSpaceMode::Normal)
-            .collapses_spaces()
-    {
-        return text;
-    }
-    let Some(parent) = t.node(node.parent) else {
-        return text;
-    };
-    if joins_parent_lines(t, parent) {
-        return text;
-    }
-    let boxes = parent
-        .children
-        .iter()
-        .copied()
-        .filter(|&c| generates_a_box(t, c));
-    let (first, last) = if lays_out_items(parent) {
-        // Contiguous text is one anonymous item; its ends are where the run meets an element.
-        let mut prev = None;
-        let mut next = None;
-        let mut seen = false;
-        for c in boxes {
-            if c == id {
-                seen = true;
-            } else if seen {
-                next = Some(c);
-                break;
-            } else {
-                prev = Some(c);
-            }
-        }
-        let text_node = |c: Option<u32>| {
-            c.and_then(|c| t.node(c))
-                .is_some_and(|n| n.kind == Kind::Text)
-        };
-        (
-            (!text_node(prev)).then_some(id),
-            (!text_node(next)).then_some(id),
-        )
-    } else {
-        let mut boxes = boxes;
-        let first = boxes.next();
-        (first, boxes.last().or(first))
-    };
-    let text = if first == Some(id) {
-        text.trim_start_matches(COLLAPSIBLE)
-    } else {
-        text
-    };
-    if last == Some(id) {
-        text.trim_end_matches(COLLAPSIBLE)
-    } else {
-        text
-    }
-}
-
-pub(crate) fn trim_own_edges<'a>(
-    t: &Tree,
-    node: &crate::tree::Node,
-    text: &'a str,
-    mode: Option<sk_css::WhiteSpaceMode>,
-) -> &'a str {
-    const COLLAPSIBLE: [char; 4] = [' ', '\t', '\n', '\r'];
-    if (!text.starts_with(COLLAPSIBLE) && !text.ends_with(COLLAPSIBLE))
-        || !mode
-            .unwrap_or(sk_css::WhiteSpaceMode::Normal)
-            .collapses_spaces()
-    {
-        return text;
-    }
-    if joins_parent_lines(t, node)
-        && t.node(node.parent).is_some_and(|parent| {
-            parent
-                .children
-                .iter()
-                .filter(|&&c| generates_a_box(t, c))
-                .nth(1)
-                .is_some()
-        })
-    {
-        return text;
-    }
-    text.trim_matches(COLLAPSIBLE)
-}
-
-/// A flex or grid container: each run of its text is an item of its own, with lines of its own.
-fn lays_out_items(node: &crate::tree::Node) -> bool {
-    node.kind == Kind::Element
-        && matches!(
-            node.computed.as_ref().and_then(|cs| cs.base.display),
-            Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes)
-        )
-}
-
-/// An inline-level element whose content sits in its parent's lines, so the edges of its text are
-/// not line edges. A box that is block-level or blockified (`display: block | inline-block`, a
-/// flex or grid container or item, out of flow) has lines of its own.
-fn joins_parent_lines(t: &Tree, node: &crate::tree::Node) -> bool {
-    if node.kind != Kind::Element || !INLINE_LEVEL_TAGS.contains(&t.name(node.tag)) {
-        return false;
-    }
-    // A button is `inline-block` by default: atomic in its parent's line.
-    if t.name(node.tag) == "button" {
-        return false;
-    }
-    let cs = node.computed.as_ref();
-    let display = cs.and_then(|cs| cs.base.display);
-    let inline = match display {
-        None => true,
-        Some(gpui::Display::Block) => cs.is_some_and(|cs| cs.extras.inline_flow == Some(true)),
-        _ => false,
-    };
-    inline
-        && !cs.is_some_and(|cs| cs.base.position == Some(gpui::Position::Absolute))
-        && !t.node(node.parent).is_some_and(lays_out_items)
-}
-
 /// Does this node produce a box the parent's layout makes room for? Vue anchors every Fragment with
 /// `createComment()` / `createText("")`; a browser generates no box for them, so lowering them
 /// would add flex items and extra `gap`s. They stay real retained-tree nodes; only layout skips
@@ -4241,7 +3947,7 @@ fn generates_a_box(t: &Tree, id: u32) -> bool {
         Some(n) if n.menu_popup => false,
         Some(n) => match n.kind {
             Kind::Anchor => false,
-            Kind::Text => !n.text.is_empty() && !blank_collapses_away(t, id, n),
+            Kind::Text => crate::inline::text_makes_a_box(t, id, n),
             Kind::Element => true,
         },
     }
@@ -4258,158 +3964,15 @@ fn laid_out_children(t: &Tree, node: &crate::tree::Node) -> Vec<u32> {
         .collect()
 }
 
-/// `display: inline-*` mapped onto its block-level equivalent, advised only where it is visible: an
-/// in-flow inline-level box with no width in a block container that did not become a row (CSS
-/// blockifies the rest, [`apply_inline_row`] covers all-inline blocks).
-fn advise_inline_level(
-    t: &Tree,
-    id: u32,
-    node: &crate::tree::Node,
-    extras: &sk_css::Extras,
-    style: &gpui::StyleRefinement,
-) {
-    if !sk_css::diagnostics::needs_line_box(extras.inline_level, Some(style)) {
-        return;
-    }
-    let Some(parent) = t.node(node.parent) else {
-        return;
-    };
-    let parent_display = parent.computed.as_ref().and_then(|cs| cs.base.display);
-    if matches!(
-        parent_display,
-        Some(gpui::Display::Flex) | Some(gpui::Display::Grid | gpui::Display::GridLanes)
-    ) {
-        return;
-    }
-    if inline_row_applies(t, parent, parent_display) {
-        return;
-    }
-    warn_compat_at(
-        "display-inline-level-stretches",
-        Some(id),
-        || node_prefix(t, id),
-        sk_css::diagnostics::INLINE_LEVEL,
-    );
-}
-
-/// `position: fixed`, which taffy cannot express, advised only where it comes out different: taffy
-/// resolves it against the parent, CSS against the viewport; they agree when the parent is the
-/// viewport (app root, `<Teleport to="body">`). A box an anchor places is laid out against the
-/// viewport itself.
-fn advise_out_of_flow(
-    t: &Tree,
-    id: u32,
-    node: &crate::tree::Node,
-    extras: &sk_css::Extras,
-    anchored: bool,
-    win: WinKey,
-) {
-    // The behaviour is the browser's (a fixed element in a second window anchors to that window's
-    // viewport), but it is a real change for the same element once popped out, so say so once.
+/// The behaviour is the browser's (a fixed element in a second window anchors to that window's
+/// viewport), but it is a real change for the same element once popped out, so say so once.
+fn advise_fixed_in_popout(extras: &sk_css::Extras, win: WinKey) {
     if extras.fixed == Some(true) && !windows::is_primary(win) {
         warn_compat(
             "position-fixed-in-popout",
             "A-M03: `position: fixed` inside a pop-out resolves against THAT window's viewport, not the main window's — the element anchors to the edges of the window that paints it. That is what a second browser window does too, and it is still a behaviour change for an element that was pinned to the document's viewport a moment ago.",
         );
     }
-    if extras.fixed == Some(true)
-        && settled(id, !anchored && !fixed_lands_on_the_viewport(t, node, win))
-    {
-        warn_compat_at(
-            "position-fixed-not-portalled",
-            Some(id),
-            || node_prefix(t, id),
-            "`position: fixed` is laid out against a box that is NOT the viewport (v1)              — gpui/taffy have no viewport-relative position, so the element resolves              against its PARENT, and this element's parent is a different size from the              window. It is still painted in a deferred layer, so it stacks above its              siblings; portal it to the app root (Vue's `<Teleport to=\"body\">`, which              is what every overlay library already does) and the two agree exactly",
-        );
-    }
-}
-
-/// True once `holds` has been true for this node on [`SETTLED_FRAMES`] consecutive builds; `false`
-/// resets the count. The first frames' layout is not final (`vh` is flattened at sheet-compile
-/// time) and an advisory cannot be retracted, so it waits.
-fn settled(id: u32, holds: bool) -> bool {
-    const SETTLED_FRAMES: u8 = 3;
-    SETTLING.with(|m| {
-        let mut m = m.borrow_mut();
-        if !holds {
-            m.remove(&id);
-            return false;
-        }
-        let n = m.entry(id).or_insert(0);
-        *n = n.saturating_add(1);
-        *n == SETTLED_FRAMES
-    })
-}
-
-/// `(the node whose box is this window's viewport, the key [`painted_bounds_in`] addresses that
-/// window by)`. They differ only for the primary window: its painted root is the sentinel `0` while
-/// the viewport node is `t.root`.
-fn window_viewport(t: &Tree, win: WinKey) -> (u32, u32) {
-    match windows::root_of(win) {
-        0 => (t.root, 0),
-        popped => (popped, popped),
-    }
-}
-
-fn fixed_lands_on_the_viewport(t: &Tree, node: &crate::tree::Node, win: WinKey) -> bool {
-    // The viewport is the painting window's: `painted_bounds` searches every window and would
-    // compare a pop-out's box against the main root, two coordinate spaces.
-    let (viewport, painted_root) = window_viewport(t, win);
-    if node.parent == viewport {
-        return true;
-    }
-    let (Some(parent), Some(root)) = (
-        painted_bounds_in(painted_root, node.parent),
-        painted_bounds_in(painted_root, viewport),
-    ) else {
-        return true;
-    };
-    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-    if !(near(parent.0, root.0)
-        && near(parent.1, root.1)
-        && near(parent.2, root.2)
-        && near(parent.3, root.3))
-    {
-        return false;
-    }
-    // The containing block is the parent's padding box, so a padded or bordered wrapper of exactly
-    // viewport size still insets it.
-    t.node(node.parent)
-        .and_then(|p| p.computed.as_ref())
-        .is_none_or(|cs| no_inner_inset(&cs.base))
-}
-
-fn no_inner_inset(style: &gpui::StyleRefinement) -> bool {
-    let zero_definite = |v: &Option<gpui::DefiniteLength>| match v {
-        None => true,
-        Some(gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Pixels(p))) => {
-            f32::from(*p) == 0.0
-        }
-        Some(gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Rems(r))) => r.0 == 0.0,
-        Some(gpui::DefiniteLength::Fraction(f)) => *f == 0.0,
-        Some(gpui::DefiniteLength::Calc { .. }) => false,
-    };
-    let zero_absolute = |v: &Option<gpui::AbsoluteLength>| match v {
-        None => true,
-        Some(gpui::AbsoluteLength::Pixels(p)) => f32::from(*p) == 0.0,
-        Some(gpui::AbsoluteLength::Rems(r)) => r.0 == 0.0,
-    };
-    [
-        &style.padding.top,
-        &style.padding.right,
-        &style.padding.bottom,
-        &style.padding.left,
-    ]
-    .into_iter()
-    .all(zero_definite)
-        && [
-            &style.border_widths.top,
-            &style.border_widths.right,
-            &style.border_widths.bottom,
-            &style.border_widths.left,
-        ]
-        .into_iter()
-        .all(zero_absolute)
 }
 
 pub(crate) fn is_metadata(tag: &str) -> bool {
@@ -4533,7 +4096,6 @@ where
     if let Some(limit) = cs.extras.dynamic_range_limit {
         e.style().vn_light_limit = Some(limit.headroom(PAGE_LIGHT.with(Cell::get)));
     }
-    crate::vertical_align::apply(e.style(), id);
     if let Some(capture) = crate::view_transition::capture_of(id) {
         e.style().vn_capture = Some(capture);
     }
@@ -4845,7 +4407,7 @@ pub(crate) fn effect_context(extras: &sk_css::Extras, style: &gpui::StyleRefinem
 
 /// An effect that shades the element's own painting contains its positioned descendants, as a
 /// filter does.
-fn reads_content(style: &gpui::StyleRefinement) -> bool {
+pub(crate) fn reads_content(style: &gpui::StyleRefinement) -> bool {
     [
         style.vn_effect.as_ref(),
         style.vn_effect_fade.as_ref().map(|fade| &fade.from),
@@ -5013,13 +4575,15 @@ fn stack(
         return crate::anchor::wrap(spec, key, el);
     }
     match key {
+        Some(key) if extras.fixed == Some(true) => gpui::deferred(el)
+            .with_stack_key(key)
+            .in_fixed_block()
+            .into_any_element(),
+        // A `z-index`ed element escapes its siblings' PAINT ORDER, not its ancestors'
+        // `overflow` — CSS clips it to the scroll container it is laid out inside.
         Some(key) => gpui::deferred(el)
             .with_stack_key(key)
-            // `position: fixed` keeps the escape hatch: it is laid out against the parent, not the
-            // viewport, so clipping it would make it vanish.
-            // A `z-index`ed element escapes its siblings' PAINT ORDER, not its ancestors'
-            // `overflow` — CSS clips it to the scroll container it is laid out inside.
-            .clip_to_ancestors(extras.fixed != Some(true))
+            .clip_to_ancestors(true)
             .into_any_element(),
         None => el,
     }
@@ -8183,6 +7747,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::inline::{trim_edges, trim_own_edges};
     use crate::tree::with_tree;
 
     fn dom_press(target: u32, button: f64) -> Press {
@@ -8950,24 +8515,22 @@ mod tests {
             // The word gap of `<span>a</span> <span>b</span>`, and a line's trailing space.
             let line = t.create_element(div);
             let a = element(t, span, line);
+            text(t, "a", a);
             let gap = text(t, " ", line);
             let b = element(t, span, line);
+            text(t, "b", b);
             let trailing = text(t, " ", line);
             assert_eq!(laid_out_children(t, t.node(line).unwrap()), vec![a, gap, b]);
             assert!(!generates_a_box(t, trailing));
-            let mut style = gpui::StyleRefinement::default();
-            apply_inline_row(&mut style, t, t.node(line).unwrap(), None);
-            assert_eq!(style.display, Some(gpui::Display::Flex));
 
-            // Text beside it counts as inline content, and so does a blank inside an inline element.
+            // Of two spaces in a row the first stays, whichever elements they are in.
             let words = t.create_element(div);
             text(t, "a", words);
-            let word_gap = text(t, " ", words);
-            element(t, span, words);
-            assert!(generates_a_box(t, word_gap));
             let inner = element(t, span, words);
             let inside = text(t, " ", inner);
-            assert!(generates_a_box(t, inside));
+            let second = text(t, " ", words);
+            text(t, "b", words);
+            assert!(generates_a_box(t, inside) && !generates_a_box(t, second));
 
             // A flex container renders no white-space-only run, even between inline items.
             let flex = t.create_element(div);
@@ -8990,8 +8553,8 @@ mod tests {
                 set_style(t, row, &|cs| {
                     let mut base = gpui::StyleRefinement::default();
                     base.display = Some(gpui::Display::Flex);
+                    base.vn_outer_display = Some(gpui::VnOuterDisplay::Block);
                     cs.base = std::rc::Rc::new(base);
-                    cs.extras.inline_level = Some(false);
                 });
             }
             assert!(!generates_a_box(t, row_gap));
@@ -9013,55 +8576,6 @@ mod tests {
             let newline = text(t, "\n", pre_line);
             assert!(!generates_a_box(t, space));
             assert!(generates_a_box(t, newline));
-        });
-    }
-
-    #[test]
-    fn inline_children_share_a_line_even_with_no_bare_text() {
-        with_tree(|t| {
-            let div = t.intern("div");
-            let span = t.intern("span");
-
-            let block = t.create_element(div);
-            for i in 0..2u32 {
-                let s = t.create_element(span);
-                let text = t.create_text();
-                t.set_text(text, "x".to_string());
-                t.insert(text, s, 0);
-                t.insert(s, block, i);
-            }
-            let mut style = gpui::StyleRefinement::default();
-            apply_inline_row(&mut style, t, t.node(block).unwrap(), None);
-            assert_eq!(style.display, Some(gpui::Display::Flex));
-            assert_eq!(style.flex_direction, Some(gpui::FlexDirection::Row));
-
-            let mixed = t.create_element(div);
-            let inline = t.create_element(span);
-            let blocky = t.create_element(div);
-            t.insert(inline, mixed, 0);
-            t.insert(blocky, mixed, 1);
-            let mut style2 = gpui::StyleRefinement::default();
-            apply_inline_row(&mut style2, t, t.node(mixed).unwrap(), None);
-            assert_eq!(style2.display, None);
-
-            // `display: inline` on a child folds to `Block` in the mapper (taffy models the inner
-            // type only), so without the `inline_level` check it read as an opt-out.
-            let declared = t.create_element(div);
-            for i in 0..2u32 {
-                let s = t.create_element(span);
-                t.insert(s, declared, i);
-                let mut base = gpui::StyleRefinement::default();
-                base.display = Some(gpui::Display::Block);
-                let mut cs = sk_css::ComputedStates::default();
-                cs.base = std::rc::Rc::new(base);
-                cs.extras.inline_level = Some(true);
-                if let Some(n) = t.node_mut(s) {
-                    n.computed = Some(cs);
-                }
-            }
-            let mut style3 = gpui::StyleRefinement::default();
-            apply_inline_row(&mut style3, t, t.node(declared).unwrap(), None);
-            assert_eq!(style3.display, Some(gpui::Display::Flex));
         });
     }
 
@@ -9207,63 +8721,6 @@ mod tests {
     }
 
     #[test]
-    fn text_align_adds_auto_margins_in_a_block_parent_only() {
-        with_tree(|t| {
-            let div = t.intern("div");
-            let span = t.intern("span");
-            let extras = sk_css::Extras {
-                inline_level: Some(true),
-                ..Default::default()
-            };
-            let centred = |t: &Tree, child: u32| {
-                let mut s = gpui::StyleRefinement::default();
-                apply_inline_align(
-                    &mut s,
-                    t,
-                    t.node(child).unwrap(),
-                    &extras,
-                    Some(gpui::TextAlign::Center),
-                );
-                (s.margin.left, s.margin.right)
-            };
-            let with_display = |t: &mut Tree, id: u32, display: gpui::Display| {
-                let mut base = gpui::StyleRefinement::default();
-                base.display = Some(display);
-                let mut cs = sk_css::ComputedStates::default();
-                cs.base = std::rc::Rc::new(base);
-                if let Some(n) = t.node_mut(id) {
-                    n.computed = Some(cs);
-                }
-            };
-            let auto = (Some(gpui::Length::Auto), Some(gpui::Length::Auto));
-
-            let block = t.create_element(div);
-            let badge = t.create_element(div);
-            let sibling = t.create_element(div);
-            t.insert(badge, block, 0);
-            t.insert(sibling, block, 1);
-            assert_eq!(centred(t, badge), auto);
-
-            for display in [gpui::Display::Flex, gpui::Display::Grid] {
-                let parent = t.create_element(div);
-                let item = t.create_element(div);
-                t.insert(item, parent, 0);
-                with_display(t, parent, display);
-                assert_eq!(centred(t, item), (None, None), "{display:?}");
-            }
-
-            let row = t.create_element(div);
-            let text = t.create_text();
-            t.set_text(text, "Argon".to_string());
-            let run = t.create_element(span);
-            t.insert(text, row, 0);
-            t.insert(run, row, 1);
-            assert!(inline_row_applies(t, t.node(row).unwrap(), None));
-            assert_eq!(centred(t, run), (None, None));
-        });
-    }
-
-    #[test]
     fn the_click_count_rides_above_the_modifiers() {
         use gpui::px;
         let m = gpui::Modifiers {
@@ -9368,11 +8825,10 @@ mod tests {
                     &t.node(tail).unwrap().text,
                     None
                 ),
-                " b"
+                "b"
             );
 
-            // `a<span> </span>b`: the span's only child is a space a browser renders (mid-line), so
-            // an inline-level parent with siblings suppresses the trim.
+            // `a<span> </span>b`: the span's only child is a space in the middle of the line.
             let line = t.create_element(p);
             let before = t.create_text();
             t.set_text(before, "a".to_string());
@@ -9407,19 +8863,14 @@ mod tests {
             let block = t.create_element(p);
             t.set_element_text(block, " Secure video meetings ".to_string());
             assert_eq!(
-                trim_own_edges(
-                    t,
-                    t.node(block).unwrap(),
-                    &t.node(block).unwrap().text,
-                    None
-                ),
+                trim_own_edges(t, block, &t.node(block).unwrap().text, None),
                 "Secure video meetings"
             );
 
             let lone = t.create_element(span);
             t.set_element_text(lone, " x ".to_string());
             assert_eq!(
-                trim_own_edges(t, t.node(lone).unwrap(), &t.node(lone).unwrap().text, None),
+                trim_own_edges(t, lone, &t.node(lone).unwrap().text, None),
                 "x"
             );
 
@@ -9431,13 +8882,8 @@ mod tests {
             t.insert(inline, row, 0);
             t.set_element_text(inline, " b ".to_string());
             assert_eq!(
-                trim_own_edges(
-                    t,
-                    t.node(inline).unwrap(),
-                    &t.node(inline).unwrap().text,
-                    None
-                ),
-                " b "
+                trim_own_edges(t, inline, &t.node(inline).unwrap().text, None),
+                " b"
             );
         });
     }
@@ -9462,12 +8908,8 @@ mod tests {
             }
             let inline_flex = || {
                 Some(computed(
-                    displayed(gpui::Display::Flex),
-                    sk_css::Extras {
-                        inline_level: Some(true),
-                        inline_flow: Some(false),
-                        ..Default::default()
-                    },
+                    outer(gpui::Display::Flex, gpui::VnOuterDisplay::Inline),
+                    Default::default(),
                 ))
             };
 
@@ -9507,12 +8949,8 @@ mod tests {
             let declared_inline = t.create_element(span);
             t.insert(declared_inline, para, 0);
             t.node_mut(declared_inline).unwrap().computed = Some(computed(
-                displayed(gpui::Display::Block),
-                sk_css::Extras {
-                    inline_level: Some(true),
-                    inline_flow: Some(true),
-                    ..Default::default()
-                },
+                outer(gpui::Display::Block, gpui::VnOuterDisplay::InlineFlow),
+                Default::default(),
             ));
             let kept = text_in(t, declared_inline, " b ");
             text_in(t, para, "c");
@@ -9521,12 +8959,8 @@ mod tests {
             let chip = t.create_element(span);
             t.insert(chip, para, 0);
             t.node_mut(chip).unwrap().computed = Some(computed(
-                displayed(gpui::Display::Block),
-                sk_css::Extras {
-                    inline_level: Some(true),
-                    inline_flow: Some(false),
-                    ..Default::default()
-                },
+                outer(gpui::Display::Block, gpui::VnOuterDisplay::Inline),
+                Default::default(),
             ));
             let boxed = text_in(t, chip, " d ");
             assert_eq!(shown(t, boxed), "d");
@@ -9542,19 +8976,10 @@ mod tests {
             ));
             t.set_element_text(badge, " 9 ".to_string());
             assert_eq!(
-                trim_own_edges(
-                    t,
-                    t.node(badge).unwrap(),
-                    &t.node(badge).unwrap().text,
-                    None
-                ),
+                trim_own_edges(t, badge, &t.node(badge).unwrap().text, None),
                 "9"
             );
         });
-    }
-
-    fn spoke(key: &str) -> bool {
-        WARNED.with(|w| w.borrow().contains(key))
     }
 
     fn computed(base: gpui::StyleRefinement, extras: sk_css::Extras) -> sk_css::ComputedStates {
@@ -9565,283 +8990,17 @@ mod tests {
         }
     }
 
+    fn outer(d: gpui::Display, outer: gpui::VnOuterDisplay) -> gpui::StyleRefinement {
+        gpui::StyleRefinement {
+            vn_outer_display: Some(outer),
+            ..displayed(d)
+        }
+    }
+
     fn displayed(d: gpui::Display) -> gpui::StyleRefinement {
         gpui::StyleRefinement {
             display: Some(d),
             ..Default::default()
         }
-    }
-
-    fn inline_level() -> sk_css::Extras {
-        sk_css::Extras {
-            inline_level: Some(true),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn advise_inline_level_is_silent_wherever_css_blockifies_too() {
-        const KEY: &str = "display-inline-level-stretches";
-        with_tree(|t| {
-            let div = t.intern("div");
-            let span = t.intern("span");
-            let auto = gpui::StyleRefinement::default();
-
-            let flex = t.create_element(div);
-            t.node_mut(flex).unwrap().computed =
-                Some(computed(displayed(gpui::Display::Flex), Default::default()));
-            let item = t.create_element(span);
-            t.insert(item, flex, 0);
-            advise_inline_level(t, item, t.node(item).unwrap(), &inline_level(), &auto);
-            assert!(!spoke(KEY), "a flex item is blockified by CSS");
-
-            let grid = t.create_element(div);
-            t.node_mut(grid).unwrap().computed =
-                Some(computed(displayed(gpui::Display::Grid), Default::default()));
-            let cell = t.create_element(span);
-            t.insert(cell, grid, 0);
-            advise_inline_level(t, cell, t.node(cell).unwrap(), &inline_level(), &auto);
-            assert!(!spoke(KEY), "a grid item is blockified by CSS");
-
-            let block = t.create_element(div);
-            t.node_mut(block).unwrap().computed = Some(computed(
-                displayed(gpui::Display::Block),
-                Default::default(),
-            ));
-            let badge = t.create_element(span);
-            t.insert(badge, block, 0);
-            let sibling = t.create_element(div);
-            t.insert(sibling, block, 1);
-            t.node_mut(sibling).unwrap().computed = Some(computed(
-                displayed(gpui::Display::Block),
-                Default::default(),
-            ));
-
-            let absolute = gpui::StyleRefinement {
-                position: Some(gpui::Position::Absolute),
-                ..Default::default()
-            };
-            advise_inline_level(t, badge, t.node(badge).unwrap(), &inline_level(), &absolute);
-            assert!(!spoke(KEY), "an out-of-flow box is blockified by CSS");
-
-            let mut sized = gpui::StyleRefinement::default();
-            sized.size.width = Some(gpui::px(120.0).into());
-            advise_inline_level(t, badge, t.node(badge).unwrap(), &inline_level(), &sized);
-            assert!(!spoke(KEY), "a definite width answers it");
-
-            let row = t.create_element(div);
-            let a = t.create_element(span);
-            let b = t.create_element(span);
-            t.insert(a, row, 0);
-            t.insert(b, row, 1);
-            for kid in [a, b] {
-                t.node_mut(kid).unwrap().computed =
-                    Some(computed(Default::default(), inline_level()));
-            }
-            advise_inline_level(t, a, t.node(a).unwrap(), &inline_level(), &auto);
-            assert!(
-                !spoke(KEY),
-                "the parent becomes an inline row and sizes it to content"
-            );
-
-            advise_inline_level(t, badge, t.node(badge).unwrap(), &inline_level(), &auto);
-            assert!(
-                spoke(KEY),
-                "an in-flow inline box beside a block sibling really stretches"
-            );
-        });
-    }
-
-    #[test]
-    fn advise_out_of_flow_speaks_only_for_a_fixed_box_in_a_smaller_parent() {
-        const KEY: &str = "position-fixed-not-portalled";
-        let fixed = || sk_css::Extras {
-            fixed: Some(true),
-            ..Default::default()
-        };
-        with_tree(|t| {
-            let div = t.intern("div");
-            let root = t.create_root();
-            // The previous frame's rectangles: a build cannot see this frame's layout, which
-            // `painted_bounds` reads.
-            let win = windows::primary();
-            windows::of(win, |w| {
-                w.bounds.insert(root, (0.0, 0.0, 1200.0, 800.0));
-            });
-
-            let overlay = t.create_element(div);
-            t.insert(overlay, root, 0);
-            for _ in 0..4 {
-                advise_out_of_flow(t, overlay, t.node(overlay).unwrap(), &fixed(), false, win);
-            }
-            assert!(
-                !spoke(KEY),
-                "a Teleport-to-body overlay lands on the viewport"
-            );
-
-            let wrapper = t.create_element(div);
-            t.insert(wrapper, root, 1);
-            windows::of(win, |w| {
-                w.bounds.insert(wrapper, (0.0, 0.0, 1200.0, 800.0));
-            });
-            let full_bleed = t.create_element(div);
-            t.insert(full_bleed, wrapper, 0);
-            for _ in 0..4 {
-                advise_out_of_flow(
-                    t,
-                    full_bleed,
-                    t.node(full_bleed).unwrap(),
-                    &fixed(),
-                    false,
-                    win,
-                );
-            }
-            assert!(
-                !spoke(KEY),
-                "a full-bleed wrapper of viewport size diverges by nothing"
-            );
-
-            // A zero-height wrapper, and not on the first two builds (the boot guard).
-            let squashed = t.create_element(div);
-            t.insert(squashed, root, 2);
-            windows::of(win, |w| {
-                w.bounds.insert(squashed, (0.0, 0.0, 1200.0, 0.0));
-            });
-            let child = t.create_element(div);
-            t.insert(child, squashed, 0);
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
-            assert!(!spoke(KEY), "two builds is not settled");
-            advise_out_of_flow(t, child, t.node(child).unwrap(), &fixed(), false, win);
-            assert!(spoke(KEY), "three consecutive builds is");
-        });
-    }
-
-    #[test]
-    fn a_fixed_box_in_a_popout_resolves_against_that_windows_viewport() {
-        const KEY: &str = "position-fixed-not-portalled";
-        let fixed = || sk_css::Extras {
-            fixed: Some(true),
-            ..Default::default()
-        };
-        let popout: windows::WinKey = 4242;
-        let (panel, toolbar, inner, pinned) = with_tree(|t| {
-            let div = t.intern("div");
-            let root = t.create_root();
-            let panel = t.create_element(div);
-            t.insert(panel, root, 0);
-            let toolbar = t.create_element(div);
-            t.insert(toolbar, panel, 0);
-            let inner = t.create_element(div);
-            t.insert(inner, panel, 1);
-            let pinned = t.create_element(div);
-            t.insert(pinned, inner, 0);
-            windows::of(windows::primary(), |w| {
-                w.bounds.insert(root, (0.0, 0.0, 1200.0, 800.0));
-            });
-            (panel, toolbar, inner, pinned)
-        });
-        windows::set_painted_root(popout, panel);
-        windows::of(popout, |w| {
-            w.bounds.insert(panel, (0.0, 0.0, 360.0, 280.0));
-            w.bounds.insert(inner, (0.0, 0.0, 360.0, 40.0));
-        });
-        with_tree(|t| {
-            for _ in 0..4 {
-                advise_out_of_flow(
-                    t,
-                    toolbar,
-                    t.node(toolbar).unwrap(),
-                    &fixed(),
-                    false,
-                    popout,
-                );
-            }
-            assert!(!spoke(KEY), "the pop-out's painted root IS its viewport");
-
-            for _ in 0..3 {
-                advise_out_of_flow(t, pinned, t.node(pinned).unwrap(), &fixed(), false, popout);
-            }
-            assert!(
-                spoke(KEY),
-                "a 40px-tall wrapper in a 280px window is not the viewport"
-            );
-        });
-        windows::forget(popout);
-    }
-
-    #[test]
-    fn only_the_first_nested_inline_run_inherits_the_indent() {
-        with_tree(|tree| {
-            let p = tree.intern("p");
-            let span = tree.intern("span");
-            let strong = tree.intern("strong");
-            let paragraph = tree.create_element(p);
-            let empty = tree.create_text();
-            let lead = tree.create_element(span);
-            let word = tree.create_element(strong);
-            tree.set_element_text(word, "First".into());
-            let next = tree.create_text();
-            tree.set_text(next, " run".into());
-            let tail = tree.create_element(span);
-            tree.set_element_text(tail, "last".into());
-            tree.insert(empty, paragraph, 0);
-            tree.insert(lead, paragraph, 0);
-            tree.insert(word, lead, 0);
-            tree.insert(next, lead, 0);
-            tree.insert(tail, paragraph, 0);
-            let inherited = |id, mut text: gpui::TextStyle| {
-                let mut style = gpui::StyleRefinement::default();
-                apply_inline_item_style(&mut style, tree, tree.node(id).unwrap());
-                text.refine(&style.text);
-                text
-            };
-            let mut start = gpui::TextStyle::default();
-            start.vn_text_indent = gpui::px(12.).into();
-            let nested = inherited(lead, start.clone());
-            assert_eq!(
-                inherited(word, nested.clone()).vn_text_indent,
-                gpui::px(12.).into()
-            );
-            assert_eq!(inherited(next, nested).vn_text_indent, gpui::px(0.).into());
-            assert_eq!(inherited(tail, start).vn_text_indent, gpui::px(0.).into());
-        });
-    }
-
-    #[test]
-    fn synthetic_inline_rows_allow_text_to_shrink_but_keep_authored_flex_minimums() {
-        with_tree(|tree| {
-            let div = tree.intern("div");
-            let span = tree.intern("span");
-            let parent = tree.create_element(div);
-            let text = tree.create_text();
-            tree.set_text(text, "unbrokenword".repeat(60));
-            tree.insert(text, parent, 0);
-            let timestamp = tree.create_element(span);
-            tree.set_element_text(timestamp, "11:55".into());
-            tree.insert(timestamp, parent, 0);
-            assert!(synthetic_inline_item(tree, tree.node(text).expect("text")));
-            let mut style = gpui::StyleRefinement::default();
-            apply_inline_item_style(&mut style, tree, tree.node(timestamp).expect("timestamp"));
-            assert_eq!(style.min_size.width, Some(gpui::px(0.0).into()));
-            style.min_size.width = Some(gpui::px(12.0).into());
-            apply_inline_item_style(&mut style, tree, tree.node(timestamp).expect("timestamp"));
-            assert_eq!(
-                style.min_size.width,
-                Some(gpui::px(12.0).into()),
-                "an authored minimum remains authoritative"
-            );
-            let parent_node = tree.node_mut(parent).expect("parent");
-            let mut computed = sk_css::ComputedStates::default();
-            computed.base = std::rc::Rc::new(gpui::StyleRefinement {
-                display: Some(gpui::Display::Flex),
-                ..Default::default()
-            });
-            parent_node.computed = Some(computed);
-            assert!(
-                !synthetic_inline_item(tree, tree.node(text).expect("text")),
-                "a real flex container keeps CSS min-content behavior"
-            );
-        });
     }
 }

@@ -1330,6 +1330,16 @@ pub struct VnClipState {
     clip: Option<Arc<crate::VnClipNode>>,
 }
 
+/// vue-native fork: the nearest element around that contains `position: fixed` boxes.
+#[derive(Clone)]
+pub(crate) struct VnFixedFrame {
+    block: LayoutId,
+    /// The element offset of the boxes in it.
+    offset: Point<Pixels>,
+    /// `None` clips to nothing.
+    clip: Option<VnClipState>,
+}
+
 pub(crate) struct DeferredDraw {
     current_view: EntityId,
     priority: usize,
@@ -1376,6 +1386,7 @@ pub(crate) struct DeferredDraw {
     /// vue-native fork: the `[SkContent]` effect the draw was deferred from
     /// inside, which paints it into its content ([`VnDeferScope`]).
     vn_scope: Option<VnDeferScope>,
+    vn_fixed_frame: Option<Rc<VnFixedFrame>>,
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
     /// The entities the deferred element accessed while it was last drawn, in
@@ -2198,6 +2209,8 @@ pub struct Window {
     rem_size_override_stack: SmallVec<[Pixels; 8]>,
     pub(crate) viewport_size: Size<Pixels>,
     layout_engine: Option<TaffyLayoutEngine>,
+    /// vue-native fork: the paragraph whose children are requesting their layout.
+    pub(crate) inline_builder: Option<Box<crate::elements::InlineBuilder>>,
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: ElementIdStack,
     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
@@ -2366,6 +2379,7 @@ pub struct Window {
     /// vue-native fork: the scope a draw deferred now goes to, while
     /// prepainting.
     vn_defer_scope: Option<VnDeferScope>,
+    vn_fixed_frame: Option<Rc<VnFixedFrame>>,
     /// vue-native fork: the scopes whose content painted their draws this
     /// frame.
     vn_scopes_painted: FxHashSet<u64>,
@@ -3771,6 +3785,7 @@ impl Window {
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
             layout_engine: Some(TaffyLayoutEngine::new()),
+            inline_builder: None,
             root: None,
             element_id_stack: ElementIdStack::default(),
             text_style_stack: Vec::new(),
@@ -3851,6 +3866,7 @@ impl Window {
             vn_effect_ticks: FxHashMap::default(),
             vn_effect_wakeup: None,
             vn_defer_scope: None,
+            vn_fixed_frame: None,
             vn_scopes_painted: FxHashSet::default(),
             pointer_inside: hovered.get(),
             hovered,
@@ -4125,21 +4141,22 @@ where
     }
 }
 
-/// `background` with its tiles, if it has any, in device pixels from the corner of `bounds`.
-fn vn_mesh_placement(
+/// `background` with its lengths in device pixels, and its tiles, if it has any, from the corner of
+/// `bounds`.
+fn vn_background_placement(
     background: &Background,
     bounds: Bounds<ScaledPixels>,
     area: Bounds<ScaledPixels>,
     scale: f32,
 ) -> Background {
+    let background = background.scale_lengths(scale);
     if !background.is_tiled() && bounds == area {
-        return *background;
+        return background;
     }
     let offset = area.origin - bounds.origin;
     background.positioned_in(
         [offset.x.0, offset.y.0],
         [area.size.width.0, area.size.height.0],
-        scale,
     )
 }
 
@@ -6657,6 +6674,7 @@ impl Window {
                     content_mask,
                     vn_clip,
                     vn_scope,
+                    vn_fixed_frame,
                     prepaint_range,
                 ) = {
                     let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
@@ -6677,6 +6695,7 @@ impl Window {
                         deferred_draw.content_mask,
                         deferred_draw.vn_clip.clone(),
                         deferred_draw.vn_scope.clone(),
+                        deferred_draw.vn_fixed_frame.clone(),
                         deferred_draw.prepaint_range.clone(),
                     )
                 };
@@ -6695,6 +6714,7 @@ impl Window {
                     let outer_light = self.vn_light_limit;
                     self.vn_put_light_limit(light_limit);
                     let outer_hidden = mem::replace(&mut self.vn_hidden, hidden);
+                    let outer_fixed = mem::replace(&mut self.vn_fixed_frame, vn_fixed_frame);
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                         self.with_rendered_view(current_view, |window| {
                             window.with_rem_size(Some(rem_size), |window| {
@@ -6729,6 +6749,7 @@ impl Window {
                     });
                     self.vn_put_light_limit(outer_light);
                     self.vn_hidden = outer_hidden;
+                    self.vn_fixed_frame = outer_fixed;
                     if a11y_parent.is_some() {
                         self.a11y.nodes.end_adopted();
                     }
@@ -7037,6 +7058,7 @@ impl Window {
                     vn_hidden: deferred_draw.vn_hidden,
                     vn_clip: deferred_draw.vn_clip.clone(),
                     vn_scope: deferred_draw.vn_scope.clone(),
+                    vn_fixed_frame: None,
                     prepaint_range: deferred_draw.prepaint_range.clone(),
                     paint_range: deferred_draw.paint_range.clone(),
                     accessed_entities: deferred_draw.accessed_entities.clone(),
@@ -7374,7 +7396,7 @@ impl Window {
             let quad = Quad {
                 bounds,
                 content_mask: paint.content_mask,
-                background: vn_mesh_placement(background, bounds, bounds, paint.scale_factor),
+                background: vn_background_placement(background, bounds, bounds, paint.scale_factor),
                 transformation,
                 ..Default::default()
             };
@@ -8531,6 +8553,45 @@ impl Window {
         result
     }
 
+    /// Before the children of an element that contains `position: fixed` boxes prepaint;
+    /// `None` when it does not. [`Self::vn_leave_fixed_block`] takes what this returns.
+    pub(crate) fn vn_enter_fixed_block(
+        &mut self,
+        kind: crate::VnFixedBlock,
+        block: LayoutId,
+        scroll: Point<Pixels>,
+    ) -> Option<Option<Rc<VnFixedFrame>>> {
+        let offset = self.element_offset();
+        let (offset, clip) = match kind {
+            crate::VnFixedBlock::None => return None,
+            crate::VnFixedBlock::Viewport => (offset, None),
+            crate::VnFixedBlock::Box => (offset + scroll, Some(self.vn_clip_state())),
+        };
+        let frame = VnFixedFrame {
+            block,
+            offset,
+            clip,
+        };
+        Some(self.vn_fixed_frame.replace(Rc::new(frame)))
+    }
+
+    pub(crate) fn vn_leave_fixed_block(&mut self, outer: Option<Rc<VnFixedFrame>>) {
+        self.vn_fixed_frame = outer;
+    }
+
+    /// The element offset of the containing block of the `position: fixed` node `id`, and its clip
+    /// when it has one. `None` where the two are not laid out together.
+    pub(crate) fn vn_fixed_block_of(
+        &self,
+        id: LayoutId,
+    ) -> Option<(Point<Pixels>, Option<VnClipState>)> {
+        let frame = self.vn_fixed_frame.as_ref()?;
+        let engine = self.layout_engine.as_ref()?;
+        engine
+            .contains_fixed(frame.block, id)
+            .then(|| (frame.offset, frame.clip.clone()))
+    }
+
     /// vue-native fork: the clip in force, for [`Window::vn_defer_draw_in`].
     pub fn vn_clip_state(&self) -> VnClipState {
         VnClipState {
@@ -8587,6 +8648,7 @@ impl Window {
             vn_hidden: self.vn_hidden,
             vn_clip: clip,
             vn_scope: self.vn_defer_scope.clone(),
+            vn_fixed_frame: self.vn_fixed_frame.clone(),
             prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
             paint_range: PaintIndex::default()..PaintIndex::default(),
             accessed_entities: FxHashSet::default(),
@@ -8871,7 +8933,10 @@ impl Window {
             order: 0,
             bounds: snapped_bounds,
             content_mask: self.snapped_content_mask(),
-            background: quad.background.opacity(opacity),
+            background: quad
+                .background
+                .opacity(opacity)
+                .scale_lengths(self.scale_factor()),
             border_color: quad.border_color.opacity(opacity),
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,
@@ -8898,7 +8963,7 @@ impl Window {
             order: 0,
             bounds,
             content_mask: self.snapped_content_mask(),
-            background: vn_mesh_placement(&quad.background, bounds, area, self.scale_factor),
+            background: vn_background_placement(&quad.background, bounds, area, self.scale_factor),
             border_color: quad.border_color,
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths,
@@ -10655,10 +10720,10 @@ impl Window {
     }
 
     /// Also supplies the leaf baseline for CSS baseline alignment.
-    pub fn request_measured_layout_with_baseline<F>(
+    pub(crate) fn request_measured_layout_with_baseline<F>(
         &mut self,
         style: Style,
-        baseline: Option<Pixels>,
+        baseline: Option<crate::taffy::LeafBaseline>,
         measure: F,
     ) -> LayoutId
     where
@@ -10756,7 +10821,7 @@ impl Window {
     pub(crate) fn request_keyed_measure_with_baseline<K, F>(
         &mut self,
         style: &Style,
-        baseline: impl Fn(&K) -> Option<Pixels>,
+        baseline: impl Fn(&K) -> Option<crate::taffy::LeafBaseline>,
         key: K,
         reuse: impl FnOnce(&mut K, &mut K) -> bool,
         measure: F,
@@ -10792,6 +10857,36 @@ impl Window {
             reuse,
             measure,
         )
+    }
+
+    pub(crate) fn request_paragraph(
+        &mut self,
+        children: &[LayoutId],
+        measure: crate::elements::ParagraphMeasure,
+    ) -> LayoutId {
+        self.invalidator.debug_assert_prepaint();
+        let rem_size = self.rem_size();
+        let scale_factor = self.scale_factor();
+        let engine = self.layout_engine.as_mut().unwrap();
+        let scope = if engine.retention_enabled() {
+            crate::taffy::MeasureScope::Retained(self.element_id_stack.global_id())
+        } else {
+            crate::taffy::MeasureScope::Frame(self.element_id_stack.hash())
+        };
+        engine.request_paragraph(
+            scope,
+            rem_size,
+            scale_factor,
+            children,
+            measure,
+            &self.text_system,
+        )
+    }
+
+    pub(crate) fn note_paragraph_escape(&mut self, id: LayoutId) {
+        if let Some(engine) = &mut self.layout_engine {
+            engine.note_paragraph_escape(id);
+        }
     }
 
     /// Drops the layout nodes kept from earlier frames, so the next frame builds its
@@ -10866,6 +10961,12 @@ impl Window {
         self.layout_engine
             .as_ref()
             .is_some_and(|engine| engine.is_absolute(layout_id))
+    }
+
+    pub(crate) fn vn_layout_is_fixed(&self, layout_id: LayoutId) -> bool {
+        self.layout_engine
+            .as_ref()
+            .is_some_and(|engine| engine.is_fixed(layout_id))
     }
 
     /// The containing block's percentage basis for a box in the current prepaint, in logical pixels.
@@ -10962,6 +11063,31 @@ impl Window {
                 .vn_tagged_hitboxes
                 .push((self.vn_hitbox_tag, hitbox.clone()));
         }
+        hitbox
+    }
+
+    /// vue-native fork: [`Self::insert_hitbox`] for a box in several pieces, such as an inline box on
+    /// two lines. The hitbox's own bounds span them all.
+    pub(crate) fn insert_fragmented_hitbox(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        fragments: &[Bounds<Pixels>],
+        behavior: HitboxBehavior,
+    ) -> Hitbox {
+        let [first, rest @ ..] = fragments else {
+            return self.insert_hitbox(bounds, behavior);
+        };
+        let mut hitbox = self.insert_hitbox(*first, behavior);
+        for fragment in rest {
+            hitbox.bounds = *fragment;
+            self.next_frame.hitboxes.push(hitbox.clone());
+            if self.vn_hitbox_tag != 0 {
+                self.next_frame
+                    .vn_tagged_hitboxes
+                    .push((self.vn_hitbox_tag, hitbox.clone()));
+            }
+        }
+        hitbox.bounds = bounds;
         hitbox
     }
 

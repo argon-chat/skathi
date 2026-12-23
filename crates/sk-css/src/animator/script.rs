@@ -485,7 +485,7 @@ fn css_value(v: Animatable, current: impl FnOnce() -> Hsla) -> Option<String> {
         Animatable::TextShadows(shadows) => crate::text_shadow_css(shadows.list(), shadows.current),
         Animatable::BoxShadows(shadows) => crate::box_shadow_css(&shadows.list(), current()),
         Animatable::Size(form) => form.length().to_string(),
-        Animatable::Display(_)
+        Animatable::Display(..)
         | Animatable::ContentHidden(_)
         | Animatable::Cursor(_)
         | Animatable::FlexDirection(_)

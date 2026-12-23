@@ -1,0 +1,51 @@
+/* Press Start 2P has an ascent of one em, no descent and one advance for every glyph, so boxes and
+   lines land on whole pixels in every engine. */
+
+@font-face {
+  font-family: "SK Pixel";
+  src: url("../../line-height/src/fonts/PressStart2P-Regular.ttf") format("truetype");
+}
+
+#root {
+  position: relative;
+  width: 240px;
+  font: 10px/20px "SK Pixel";
+}
+.case {
+  margin: 0 0 40px;
+}
+#root p {
+  box-sizing: border-box;
+  width: 240px;
+  margin: 0;
+}
+#root button {
+  padding: 2px 4px;
+  border: 1px solid;
+  font: inherit;
+}
+.act {
+  display: none;
+}
+.row:hover .flex,
+.row:active .press,
+.row.on .flex,
+.row.on .press {
+  display: inline-flex;
+}
+.row:hover .block,
+.row.on .block {
+  display: inline-block;
+}
+.row:hover .text,
+.row.on .text {
+  display: inline;
+}
+.row:hover .out,
+.row.on .out {
+  position: absolute;
+}
+#root sub,
+#root sup {
+  font-size: 5px;
+}

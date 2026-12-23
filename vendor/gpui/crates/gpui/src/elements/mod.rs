@@ -7,6 +7,7 @@ mod div;
 mod image_cache;
 mod img;
 mod list;
+mod paragraph;
 mod surface;
 mod svg;
 mod text;
@@ -21,6 +22,13 @@ pub use div::*;
 pub use image_cache::*;
 pub use img::*;
 pub use list::*;
+pub(crate) use paragraph::{
+    InlineBuilder, InlineNode, ParagraphInput, ParagraphMeasure, node_bounds,
+};
+pub use paragraph::{
+    InlineChild, Paragraph, VnInlineBox, VnInlineFragments, inline_atom, inline_out_of_flow,
+    paragraph,
+};
 pub use surface::*;
 pub use svg::*;
 pub use text::*;

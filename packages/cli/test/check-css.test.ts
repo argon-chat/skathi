@@ -146,9 +146,9 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     expect(code("width", "FIT-CONTENT")).toBeNull();
     expect(code("display", "grid-lanes")).toBeNull();
     expect(code("display", "block grid-lanes")).toBeNull();
-    expect(code("display", "inline grid-lanes")).toBe("SK4006");
+    expect(code("display", "inline grid-lanes")).toBeNull();
     expect(code("grid-template-columns", "repeat(auto-fill, auto)")).toBe("SK4002");
-    expect(code("display", "inline-grid-lanes")).toBe("SK4006");
+    expect(code("display", "inline-grid-lanes")).toBeNull();
     expect(code("grid-lanes-direction", "row")).toBeNull();
     expect(code("fit-tolerance", "5%")).toBeNull();
     expect(code("order", "calc(12 * -1)")).toBeNull();
@@ -268,7 +268,6 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
       "17:3:SK4002",
       "23:3:SK4006",
       "26:3:SK4006",
-      "29:3:SK4006",
       "35:3:SK4008",
       "38:3:SK4009",
     ]);
@@ -281,9 +280,9 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     expect(stop?.range.start.character).toBe(source.indexOf("float"));
   });
 
-  test("the conditional advisories respect explicit paint and layout", () => {
+  test("the conditional advisories respect explicit paint", () => {
     const source =
-      ".card { filter: drop-shadow(0 1px 2px black); background: red } svg { filter: drop-shadow(0 1px 2px black) } .sized { display:inline-flex; width:10px }";
+      ".card { filter: drop-shadow(0 1px 2px black); background: red } svg { filter: drop-shadow(0 1px 2px black) }";
     expect(fileFindings("explicit.css", source, false)).toEqual([]);
     expect(fileFindings("Icon.svelte", '<svg style="filter:drop-shadow(0 1px 2px black)"/>', false)).toEqual([]);
   });

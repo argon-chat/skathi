@@ -57,6 +57,8 @@ impl Positioned {
 pub(crate) struct Spec {
     of: Positioned,
     fixed: bool,
+    /// Placed here only because the layout around it is an anchored box's own.
+    nested: bool,
     /// The element whose padding box is the containing block; `None` is the viewport.
     block: Option<u32>,
     /// The child of `block` the box is in, which notes the clip in force there.
@@ -102,6 +104,8 @@ thread_local! {
     /// Per build: the elements with a name, by the element that scopes it, in tree order.
     static INDEX: RefCell<Option<HashMap<(Name, u32), Vec<u32>>>> = const { RefCell::new(None) };
     static WATCHING: Cell<bool> = const { Cell::new(false) };
+    /// Whether any box has been `position: fixed`: until one is, nobody asks what contains it.
+    static FIXED: Cell<bool> = const { Cell::new(false) };
     static CLIPS: RefCell<IdMap<Option<VnClipState>>> = RefCell::new(IdMap::default());
     static PLACED: RefCell<HashMap<Positioned, Placed>> = RefCell::new(HashMap::new());
 }
@@ -137,8 +141,13 @@ pub(crate) fn places_pseudo(cs: &sk_css::ComputedStates) -> bool {
         .any(|p| p.extras.anchor.is_some())
 }
 
-pub(crate) fn note_computed(id: u32, extras: &sk_css::Extras) {
-    let named = extras
+pub(crate) fn note_computed(id: u32, cs: &sk_css::ComputedStates) {
+    let pseudos = [&cs.before, &cs.after].into_iter().flatten();
+    if cs.extras.fixed == Some(true) || pseudos.into_iter().any(|p| p.extras.fixed == Some(true)) {
+        FIXED.set(true);
+    }
+    let named = cs
+        .extras
         .anchor
         .as_deref()
         .is_some_and(|a| a.names.as_deref().is_some_and(|n| !n.is_empty()));
@@ -197,6 +206,62 @@ fn contains_positioned(t: &Tree, id: u32, fixed: bool) -> bool {
             .any(|list| !list.is_empty())
         || x.filter_url().is_some()
         || x.contain_paint == Some(true)
+        || x.contain_layout == Some(true)
+        || crate::render::reads_content(s)
+}
+
+/// Whether the element, which is not the root of its window, contains the `position: fixed` boxes in
+/// it. No inline box does: it has no transform.
+pub(crate) fn contains_fixed(t: &Tree, id: u32) -> bool {
+    FIXED.get()
+        && contains_positioned(t, id, true)
+        && t.node(id)
+            .is_some_and(|n| !crate::inline::is_inline_box(t, id, n))
+}
+
+/// The element that contains the `position: fixed` box `id`; `None` is the viewport.
+pub(crate) fn fixed_block(t: &Tree, id: u32) -> Option<u32> {
+    let mut cur = windows::painted_parent(t, id);
+    while cur != 0 {
+        let up = windows::painted_parent(t, cur);
+        if up != 0 && contains_fixed(t, cur) {
+            return Some(cur);
+        }
+        cur = up;
+    }
+    None
+}
+
+/// The parent of `id`, or what contains it when it is `position: fixed`: 0 for the viewport.
+pub(crate) fn containing_parent(t: &Tree, id: u32, node: &crate::tree::Node) -> u32 {
+    let fixed = |cs: &sk_css::ComputedStates| cs.extras.fixed == Some(true);
+    if node.computed.as_ref().is_some_and(fixed) {
+        return fixed_block(t, id).unwrap_or(0);
+    }
+    node.parent
+}
+
+/// Whether an anchored box stands between a `position: fixed` one and what contains it. Such a box is
+/// laid out after the rest of the page, so what is in it cannot be laid out with the page.
+fn in_anchored(t: &Tree, of: Positioned) -> bool {
+    if PLACED.with(|m| m.borrow().is_empty()) && NAMED.with(|m| m.borrow().is_empty()) {
+        return false;
+    }
+    let mut cur = of.parent(t);
+    while cur != 0 {
+        let Some(cs) = t.node(cur).and_then(|n| n.computed.as_ref()) else {
+            return false;
+        };
+        let up = windows::painted_parent(t, cur);
+        if up == 0 || contains_fixed(t, cur) {
+            return false;
+        }
+        if sk_css::anchor::places(cs) || placed(cur, |p| p.live) == Some(true) {
+            return true;
+        }
+        cur = up;
+    }
+    false
 }
 
 /// The containing block of an out-of-flow box whose parent is `parent`, and the ancestor of the box
@@ -450,7 +515,8 @@ pub(crate) fn spec(
             .is_some_and(|cs| sk_css::anchor::places(cs) || leaves(of.node, cs)),
         _ => sk_css::anchor::places_style(style, x),
     };
-    if !places || !crate::tree::displayed(of.node, style) {
+    let nested = !places && x.fixed == Some(true) && in_anchored(t, of);
+    if !(places || nested) || !crate::tree::displayed(of.node, style) {
         PLACED.with(|m| m.borrow_mut().remove(&of));
         return None;
     }
@@ -485,6 +551,7 @@ pub(crate) fn spec(
     Some(Spec {
         of,
         fixed,
+        nested,
         block,
         clip_from,
         defaults,
@@ -981,6 +1048,14 @@ impl Body {
 
     fn block_area(&self, t: &Tree, window: &Window) -> Area {
         let viewport = || {
+            let root = match windows::root_of(windows::key(window)) {
+                0 => t.root,
+                popped => popped,
+            };
+            let rect = windows::here(window, |w| w.rect(root));
+            if let Some(rect) = rect.filter(|_| self.spec.nested) {
+                return Area::of(rect);
+            }
             let size = window.viewport_size();
             Area::of((0., 0., f32::from(size.width), f32::from(size.height)))
         };
@@ -1327,7 +1402,8 @@ impl Body {
             let animated = read_tree(|t| {
                 let id = self.spec.of.node;
                 let cs = t.node(id)?.computed.as_ref()?;
-                if !cs.transitions.is_empty() && self.transition(cs, &resting) {
+                if !cs.transitions.is_empty() && !self.spec.nested && self.transition(cs, &resting)
+                {
                     window.request_animation_frame();
                 }
                 let style = if option == 0 {

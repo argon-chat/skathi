@@ -88,7 +88,8 @@ struct Gesture {
 
 struct Recorded {
     layout: TextLayout,
-    visible: Bounds<Pixels>,
+    /// The text's box, or its part of each line it shares.
+    visible: Vec<Bounds<Pixels>>,
     win: WinKey,
     ws: Option<WhiteSpaceMode>,
     case: Option<TextTransform>,
@@ -408,8 +409,8 @@ fn map_of(
     let n = t.node(holder)?;
     let collapsed = crate::render::processed_text(&n.text, ws.unwrap_or(WhiteSpaceMode::Normal));
     let shown = match n.kind {
-        Kind::Text => crate::render::trim_edges(t, n, holder, &collapsed, ws),
-        _ => crate::render::trim_own_edges(t, n, &collapsed, ws),
+        Kind::Text => crate::inline::trim_edges(t, n, holder, &collapsed, ws),
+        _ => crate::inline::trim_own_edges(t, holder, &collapsed, ws),
     };
     let lead = shown.as_ptr() as usize - collapsed.as_ptr() as usize;
     Some(TextMap::new(&n.text, ws, lead, shown.len(), case))
@@ -462,11 +463,12 @@ fn is_block(t: &Tree, n: &Node) -> bool {
         }
     }
     let cs = n.computed.as_ref();
-    if cs.is_some_and(|cs| cs.extras.inline_level == Some(true)) {
+    let outer = cs.and_then(|cs| cs.base.vn_outer_display);
+    if outer.is_some_and(|outer| outer != gpui::VnOuterDisplay::Block) {
         return false;
     }
     let declared = cs.and_then(|cs| cs.base.display);
-    !(declared.is_none() && crate::render::INLINE_LEVEL_TAGS.contains(&t.name(n.tag)))
+    !(declared.is_none() && crate::inline::inline_level_tag(t.name(n.tag)))
 }
 
 /// The selection's text as `Selection.toString()` and a copy give it: painted text in document
@@ -701,7 +703,6 @@ pub(crate) fn text_element(
     lead: usize,
     shown: &str,
     case: Option<TextTransform>,
-    fragment: Option<(&mut gpui::Interactivity, bool)>,
 ) -> AnyElement {
     let display = t.node(holder).unwrap().display_text(shown, ws, lead, case);
     let range = if PAINTING.with(|c| c.get()) {
@@ -711,7 +712,7 @@ pub(crate) fn text_element(
     };
     let record = RECORDING.with(|c| c.get());
     let rolls = crate::text_roll::applies(t, holder);
-    if range.is_none() && !record && fragment.is_none() && !rolls {
+    if range.is_none() && !record && !rolls {
         return display.into_any_element();
     }
     let mut styled = StyledText::new(display.clone());
@@ -721,9 +722,6 @@ pub(crate) fn text_element(
         if a < b {
             styled = styled.with_highlights([(a..b, highlight(t, holder))]);
         }
-    }
-    if let Some((parent, clone)) = fragment {
-        parent.vn_inline_text = Some((styled.layout().clone(), clone));
     }
     let layout = rolls.then(|| styled.layout().clone());
     let element = if record {
@@ -827,7 +825,18 @@ impl Element for Recorder {
         self.inner
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
         let layout = self.inner.layout().clone();
-        let visible = layout.bounds().intersect(&window.content_mask().bounds);
+        let mask = window.content_mask().bounds;
+        let rows = layout.paragraph_rows();
+        let visible = if rows.is_empty() {
+            vec![layout.bounds()]
+        } else {
+            rows
+        };
+        let visible = visible
+            .into_iter()
+            .map(|row: Bounds<Pixels>| row.intersect(&mask))
+            .filter(|row| !row.is_empty())
+            .collect();
         let rec = Recorded {
             layout,
             visible,
@@ -917,6 +926,17 @@ fn contains(r: crate::windows::Rect, p: Point<Pixels>) -> bool {
     x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
 }
 
+fn covers(w: &windows::WindowState, id: u32, p: Point<Pixels>) -> bool {
+    let Some(r) = w.rect(id) else { return false };
+    let Some(lines) = w.line_rects.get(&id) else {
+        return contains(r, p);
+    };
+    let (x, y, ..) = w.transformed_rect(id).unwrap_or(r);
+    lines
+        .iter()
+        .any(|line| contains((x + line.0, y + line.1, line.2, line.3), p))
+}
+
 fn deepest_at(t: &Tree, k: WinKey, from: u32, p: Point<Pixels>) -> u32 {
     let mut cur = from;
     'down: for _ in 0..4096 {
@@ -926,10 +946,7 @@ fn deepest_at(t: &Tree, k: WinKey, from: u32, p: Point<Pixels>) -> u32 {
             if kid.kind != Kind::Element || skipped(t, kid) {
                 continue;
             }
-            if windows::peek(k, |w| w.rect(c))
-                .flatten()
-                .is_some_and(|r| contains(r, p))
-            {
+            if windows::peek(k, |w| covers(w, c, p)) == Some(true) {
                 cur = c;
                 continue 'down;
             }
@@ -961,9 +978,10 @@ fn distance(b: Bounds<Pixels>, p: Point<Pixels>) -> (f32, f32) {
 fn offset_in(t: &Tree, holder: u32, rec: &Recorded, p: Point<Pixels>) -> u32 {
     let layout = &rec.layout;
     let b = layout.bounds();
-    let byte = if p.y < b.top() {
+    let shares_lines = !layout.paragraph_rows().is_empty();
+    let byte = if p.y < b.top() && !shares_lines {
         0
-    } else if p.y >= b.bottom() {
+    } else if p.y >= b.bottom() && !shares_lines {
         layout.len()
     } else {
         match layout.index_for_position(p) {
@@ -1033,7 +1051,10 @@ fn hit(window: &Window, p: Point<Pixels>) -> Hit {
                             // Clipped out of sight: a pointer cannot be over it.
                             Some(rec) if rec.visible.is_empty() => {}
                             Some(rec) => {
-                                let d = distance(rec.visible, p);
+                                let d = rec.visible.iter().map(|row| distance(*row, p)).fold(
+                                    (f32::INFINITY, f32::INFINITY),
+                                    |near, d| if d < near { d } else { near },
+                                );
                                 if best.is_none_or(|(bd, _)| d < bd) {
                                     best = Some((d, id));
                                 }

@@ -144,12 +144,6 @@ pub struct Extras {
     /// `user-select` as declared; `auto` defers to the parent when a selection asks
     /// (`sk_tree::selection`), so it is not folded down.
     pub user_select: Option<UserSelect>,
-    /// The `display` had an inline outer type. taffy lays the box out block-level, which ignores
-    /// the parent's `text-align`; the renderer advises (`advise_inline_level`).
-    pub inline_level: Option<bool>,
-    /// The `display` was `inline`: the box's content joins the parent's lines instead of
-    /// starting its own (`inline-block` and `inline-flex` start their own).
-    pub inline_flow: Option<bool>,
     pub appearance_none: Option<bool>,
     pub appearance_textfield: Option<bool>,
     pub field_sizing: Option<crate::LayoutValue<crate::FieldSizing>>,
@@ -209,6 +203,8 @@ pub struct Extras {
     pub touch_action: Option<crate::LayoutValue<TouchAction>>,
     /// `contain` includes paint containment: the box clips its content as `overflow: clip` does.
     pub contain_paint: Option<bool>,
+    /// `contain` includes layout containment.
+    pub contain_layout: Option<bool>,
     /// The axes `contain` size-contains ([`Extras::CONTAIN_WIDTH`], [`Extras::CONTAIN_HEIGHT`]).
     pub contain_size: Option<u8>,
     /// `container-type` as the axes it queries ([`crate::container::INLINE`], [`crate::container::BLOCK`]); `Some(0)` is `normal`.
@@ -864,12 +860,6 @@ impl Extras {
         if other.user_select.is_some() {
             self.user_select = other.user_select;
         }
-        if other.inline_level.is_some() {
-            self.inline_level = other.inline_level;
-        }
-        if other.inline_flow.is_some() {
-            self.inline_flow = other.inline_flow;
-        }
         if other.fill.is_some() {
             self.fill = other.fill;
         }
@@ -976,6 +966,9 @@ impl Extras {
         }
         if other.contain_paint.is_some() {
             self.contain_paint = other.contain_paint;
+        }
+        if other.contain_layout.is_some() {
+            self.contain_layout = other.contain_layout;
         }
         if other.contain_size.is_some() {
             self.contain_size = other.contain_size;
@@ -1883,7 +1876,10 @@ fn reset_box_property(name: &str, r: &mut StyleRefinement) -> bool {
             r.vn_outline = None
         }
         "opacity" => r.opacity = None,
-        "display" => r.display = None,
+        "display" => {
+            r.display = None;
+            r.vn_outer_display = None;
+        }
         _ => return false,
     }
     true
@@ -1931,10 +1927,6 @@ pub(crate) fn apply_dynamic(
     let value = siblings.unwrap_or(value);
     if reset_to_default(name, value.trim(), r) {
         set_paint_inheritance(r, paint_channels(name), false);
-        if name == "display" {
-            x.inline_level = None;
-            x.inline_flow = None;
-        }
         if matches!(name, "background" | "background-image") {
             x.background_images = None;
             x.background_urls = None;
@@ -6070,18 +6062,23 @@ fn scrollbar_color(
 fn contain(
     value: &lightningcss::properties::custom::TokenList,
     diagnostics: &mut Vec<String>,
-) -> Option<(bool, u8)> {
+) -> Option<(bool, bool, u8)> {
     use lightningcss::properties::custom::{Token, TokenOrValue};
-    let (mut paint, mut size) = (false, 0);
+    let (mut paint, mut layout, mut size) = (false, false, 0);
     for token in value.0.iter().filter(|t| !t.is_whitespace()) {
         let TokenOrValue::Token(Token::Ident(id)) = token else {
             unsupported(diagnostics, "contain");
             return None;
         };
         match id.to_ascii_lowercase().as_str() {
-            "none" | "layout" | "style" => {}
-            "paint" | "content" => paint = true,
-            "strict" => (paint, size) = (true, Extras::CONTAIN_WIDTH | Extras::CONTAIN_HEIGHT),
+            "none" | "style" => {}
+            "layout" => layout = true,
+            "paint" => paint = true,
+            "content" => (paint, layout) = (true, true),
+            "strict" => {
+                (paint, layout) = (true, true);
+                size = Extras::CONTAIN_WIDTH | Extras::CONTAIN_HEIGHT;
+            }
             "size" => size = Extras::CONTAIN_WIDTH | Extras::CONTAIN_HEIGHT,
             "inline-size" => size |= Extras::CONTAIN_WIDTH,
             _ => {
@@ -6090,7 +6087,7 @@ fn contain(
             }
         }
     }
-    Some((paint, size))
+    Some((paint, layout, size))
 }
 
 fn container_axes(
@@ -6312,18 +6309,16 @@ fn apply_with_interpolation(
     match p {
         Display(d) => {
             use lightningcss::properties::display::{Display as D, DisplayOutside};
-            // Reset on every `display` declaration, so a later `display: flex` un-does an earlier
+            // Set on every `display` declaration, so a later `display: flex` un-does an earlier
             // `display: inline-flex` rather than leaving the flag behind (`refine` is later-wins
             // per FIELD).
-            x.inline_level = Some(matches!(
-                d,
-                D::Pair(p) if matches!(p.outside, DisplayOutside::Inline)
-            ));
-            x.inline_flow = Some(matches!(
-                d,
-                D::Pair(p) if matches!(p.outside, DisplayOutside::Inline)
-                    && matches!(p.inside, DisplayInside::Flow)
-            ));
+            r.vn_outer_display = Some(match d {
+                D::Pair(p) if matches!(p.outside, DisplayOutside::Inline) => match p.inside {
+                    DisplayInside::Flow => gpui::VnOuterDisplay::InlineFlow,
+                    _ => gpui::VnOuterDisplay::Inline,
+                },
+                _ => gpui::VnOuterDisplay::Block,
+            });
             r.display = Some(match d {
                 D::Keyword(DisplayKeyword::None) => gpui::Display::None,
                 D::Pair(pair) => match pair.inside {
@@ -6520,13 +6515,9 @@ fn apply_with_interpolation(
             x.fixed = Some(matches!(v, P::Fixed));
             x.sticky = Some(matches!(v, P::Sticky(_)));
             x.positioned = Some(!matches!(v, P::Static));
+            r.vn_fixed = Some(matches!(v, P::Fixed));
             r.position = Some(match v {
-                P::Absolute => gpui::Position::Absolute,
-                // `fixed` becomes taffy's one out-of-flow mode, resolved against the parent, plus a
-                // deferred layer; this matches when the parent is the window (portalled overlays)
-                // and diverges inside a smaller ancestor. The renderer advises, since only it sees
-                // ancestors.
-                P::Fixed => gpui::Position::Absolute,
+                P::Absolute | P::Fixed => gpui::Position::Absolute,
                 P::Static | P::Relative => gpui::Position::Relative,
                 _ => gpui::Position::Relative,
             });
@@ -8371,8 +8362,9 @@ fn apply_with_interpolation(
             lightningcss::properties::custom::CustomPropertyName::Unknown(name)
                 if name.0.as_ref() == "contain" =>
             {
-                if let Some((paint, size)) = contain(&c.value, diagnostics) {
+                if let Some((paint, layout, size)) = contain(&c.value, diagnostics) {
                     x.contain_paint = Some(paint);
+                    x.contain_layout = Some(layout);
                     x.contain_size = Some(size);
                 }
             }
@@ -8933,8 +8925,10 @@ fn apply_unparsed(
         };
         if let Some(inline) = lanes {
             r.display = Some(gpui::Display::GridLanes);
-            x.inline_level = Some(inline);
-            x.inline_flow = Some(false);
+            r.vn_outer_display = Some(match inline {
+                true => gpui::VnOuterDisplay::Inline,
+                false => gpui::VnOuterDisplay::Block,
+            });
             return true;
         }
     }
@@ -9790,6 +9784,14 @@ impl Extras {
     pub const CONTAIN_WIDTH: u8 = 1;
     pub const CONTAIN_HEIGHT: u8 = 2;
 
+    /// `overflow` is neither `visible` nor `clip`. Both axes compute alike.
+    pub fn is_scroll_container(&self, base: &StyleRefinement) -> bool {
+        !matches!(
+            overflow_keyword(base.overflow.y, self.overflow_y),
+            OverflowKeyword::Visible | OverflowKeyword::Clip
+        )
+    }
+
     /// The SVG filter `filter: url(#id)` names.
     pub fn filter_url(&self) -> Option<&Rc<str>> {
         self.filter_url.as_ref()?.as_ref()
@@ -10423,9 +10425,9 @@ mod tests {
         ] {
             assert!(!crate::catalog::supports(name, value), "{name} {value}");
         }
-        let (r, x, _) = map_full("display: inline-grid-lanes; display: flex");
+        let r = clean("display: inline-grid-lanes; display: flex");
         assert_eq!(r.display, Some(gpui::Display::Flex));
-        assert_eq!(x.inline_level, Some(false));
+        assert_eq!(r.vn_outer_display, Some(gpui::VnOuterDisplay::Block));
         let r = clean("display:grid; display:grid-lanes; grid-template-columns: repeat(auto-fit,auto); grid-auto-flow:dense");
         assert_eq!(r.display, Some(gpui::Display::GridLanes));
         assert!(r.vn_grid_cols_auto.unwrap().fit);
@@ -10757,7 +10759,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_is_absolute_plus_a_deferred_layer_and_no_advisory() {
+    fn fixed_is_out_of_flow_in_a_deferred_layer_with_no_advisory() {
         let (x, d) = extras("position: fixed");
         assert_eq!(x.fixed, Some(true));
         assert!(x.may_defer());

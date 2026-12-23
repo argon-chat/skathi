@@ -1010,7 +1010,7 @@ const expanded = ref(false);
     edgeCases: [
       "An atom's baseline is its bottom edge, as for an image, even when the atom element holds text.",
       "In an editor, a `bottom` atom taller than its row pushes the row's baseline down and a `top` atom the row's bottom. In other lines, the text of a line with a tall `bottom` box stays at the top.",
-      "`overflow: hidden` on an `inline-block` does not move its baseline to its bottom edge as CSS does; it still aligns by its first line.",
+      "An `inline-block` with `overflow: hidden`, `auto` or `scroll` has its bottom margin edge for a baseline, so the text beside it drops to its bottom; `overflow: clip` keeps its last line's.",
       "Tailwind's preflight sets `vertical-align: middle` together with `display: block` on images, so it changes nothing, as in a browser.",
     ],
   },

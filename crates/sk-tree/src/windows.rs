@@ -67,6 +67,9 @@ pub struct WindowState {
     pub exact_sizes: IdMap<(f32, f32)>,
     pub prev_exact_sizes: IdMap<(f32, f32)>,
     pub lanes: HashMap<u32, gpui::GridLaneTracks>,
+    /// The box of each line of the inline boxes that are on several (or none), as painted, from the
+    /// corner of the element's painted rectangle: a frame that only moves an element keeps them.
+    pub(crate) line_rects: IdMap<Box<[Rect]>>,
 
     pub pending_mouse_move: Option<PendingMouseMove>,
     pub(crate) wheel_latch: Option<crate::wheel_latch::Latch>,

@@ -62,7 +62,6 @@ const COMPAT: &str = "SK4006";
 const ABOVE_WHITE: &str = "SK4009";
 pub const DROP_SHADOW: &str =
     "A box needs an opaque solid background for `drop-shadow()`. Inline SVG can shadow its shapes.";
-pub const INLINE_LEVEL: &str = "An auto-width inline-level box among block siblings fills its own line. Flex and grid parents and all-inline rows have their own layout.";
 pub const PAINT_SERVER: &str = "An inline SVG shape paints this CSS fill or stroke in currentColor. Put the paint server URL on the shape as a presentation attribute.";
 
 pub fn opaque_background(style: &gpui::StyleRefinement) -> bool {
@@ -72,15 +71,6 @@ pub fn opaque_background(style: &gpui::StyleRefinement) -> bool {
         .and_then(|v| v.color())
         .and_then(|v| v.as_solid())
         .is_some_and(|c| c.a >= 0.99)
-}
-
-/// Whether an inline-level box still depends on its parent providing a line box.
-pub fn needs_line_box(inline: Option<bool>, style: Option<&gpui::StyleRefinement>) -> bool {
-    inline == Some(true)
-        && !style.is_some_and(|s| {
-            s.position == Some(gpui::Position::Absolute)
-                || !matches!(s.size.width, None | Some(gpui::Length::Auto))
-        })
 }
 
 /// Audits a style block or static style attribute before framework scoping changes its locations.
@@ -563,22 +553,6 @@ fn declaration(
                     PAINT_SERVER,
                 );
             }
-        }
-        "display"
-            if needs_line_box(
-                crate::parse_inline_style(&format!("{name}:{value}"), &mut Vec::new())
-                    .extras
-                    .inline_level,
-                style,
-            ) =>
-        {
-            emit(
-                out,
-                at,
-                COMPAT,
-                INLINE_LEVEL,
-                "Check the surrounding layout, or give the inline box a width.",
-            );
         }
         _ => {}
     }

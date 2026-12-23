@@ -6774,10 +6774,13 @@ mod tests {
             None,
             &Env::default(),
         );
-        assert_eq!(a.extras.inline_level, Some(true));
+        assert_eq!(a.base.vn_outer_display, Some(gpui::VnOuterDisplay::Inline));
         assert_eq!(a.base.display, Some(gpui::Display::Flex));
-        assert_eq!(b.extras.inline_level, Some(false));
-        assert_eq!(c.extras.inline_level, Some(true));
+        assert_eq!(b.base.vn_outer_display, Some(gpui::VnOuterDisplay::Block));
+        assert_eq!(
+            c.base.vn_outer_display,
+            Some(gpui::VnOuterDisplay::InlineFlow)
+        );
     }
 
     #[test]
@@ -10533,11 +10536,14 @@ mod tests {
                 let state = animated(&format!(".box {{display:inline-flex;display:{value}}}"));
                 if matches!(keyword, "initial" | "unset") {
                     assert_eq!(state.base.display, None, "{value}");
-                    assert_eq!(state.extras.inline_level, None, "{value}");
-                    assert_eq!(state.extras.inline_flow, None, "{value}");
+                    assert_eq!(state.base.vn_outer_display, None, "{value}");
                 } else {
                     assert_eq!(state.base.display, Some(Flex), "{value}");
-                    assert_eq!(state.extras.inline_level, Some(true), "{value}");
+                    assert_eq!(
+                        state.base.vn_outer_display,
+                        Some(gpui::VnOuterDisplay::Inline),
+                        "{value}"
+                    );
                 }
             }
         }

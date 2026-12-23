@@ -16,6 +16,9 @@ const line = (name: string, item: ReturnType<typeof h>, cls?: string) =>
 const box = (name: string, align?: string) =>
   h("span", { id: name, class: "box", style: align ? { verticalAlign: align } : {} });
 
+/** Two lines of text in a box, for its baseline. */
+const two = (tag: string, name: string, cls = "two") => h(tag, { id: name, class: cls }, "one two");
+
 createApp({
   setup() {
     return () =>
@@ -32,6 +35,14 @@ createApp({
         line("text-bottom", box("text-bottom", "text-bottom")),
         line("img-base", h("img", { id: "img-base", class: "pic", src: PIXEL }), "big"),
         line("img", h("img", { id: "img", class: "pic", src: PIXEL, style: { verticalAlign: "middle" } }), "big"),
+        line("one-line", h("span", { id: "one-line", class: "two one" }, "one")),
+        line("last-line", two("span", "last-line")),
+        line("clip", two("span", "clip", "two clip")),
+        line("button", two("button", "button")),
+        line("hidden", two("span", "hidden", "two hidden")),
+        line("empty", h("span", { id: "empty", class: "two empty" })),
+        line("img-margin", h("img", { id: "img-margin", class: "pic margin", src: PIXEL })),
+        line("inline-flex", h("span", { id: "inline-flex", class: "two flex" }, [h("span", "one two")])),
         h("div", { id: "ex-ruler", class: "big" }),
       ]);
   },

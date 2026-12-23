@@ -988,6 +988,19 @@ fn f16_bits(v: f32) -> u16 {
     sign | round(((exp as u32) << 23) | man, 13).min(0x7bff) as u16
 }
 
+/// The value of [`f16_bits`], which are never infinite or NaN.
+fn f16_value(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1. } else { 1. };
+    let exp = u32::from(bits >> 10) & 0x1f;
+    let man = u32::from(bits) & 0x3ff;
+    let value = if exp == 0 {
+        man as f32 / (1u32 << 24) as f32
+    } else {
+        f32::from_bits(((exp + 112) << 23) | (man << 13))
+    };
+    sign * value
+}
+
 /// A color space for color interpolation.
 ///
 /// References:
@@ -1424,8 +1437,45 @@ impl Background {
         self
     }
 
-    /// Resolve tiles against a positioning area inside a larger painted quad, in device pixels.
-    pub fn positioned_in(mut self, origin: [f32; 2], size: [f32; 2], scale: f32) -> Self {
+    /// Every length in pixels of a gradient and its tile times `scale`; fractions and angles stay.
+    pub(crate) fn scale_lengths(mut self, scale: f32) -> Self {
+        if scale == 1. || (self.stop_count == 0 && !self.is_tiled()) {
+            return self;
+        }
+        if self.is_tiled() {
+            let fractions = [
+                BG_TILE_W_FRACTION,
+                BG_TILE_H_FRACTION,
+                BG_TILE_X_FRACTION,
+                BG_TILE_Y_FRACTION,
+            ];
+            for (length, fraction) in self.tile.iter_mut().zip(fractions) {
+                if self.flags & fraction == 0 {
+                    *length *= scale;
+                }
+            }
+        }
+        let (center, radii) = self.params.split_at_mut(2);
+        for (lengths, in_pixels) in [(center, BG_CENTER_PX), (radii, BG_RADIUS_PX)] {
+            if self.flags & in_pixels != 0 {
+                lengths.iter_mut().for_each(|length| *length *= scale);
+            }
+        }
+        let live = (self.stop_count as usize).min(GRADIENT_STOPS);
+        for (i, stop) in self.colors[..live].iter_mut().enumerate() {
+            if self.flags & (1 << (BG_STOP_PX_SHIFT + i as u32)) != 0 {
+                stop.percentage *= scale;
+            } else if self.flags & (1 << (BG_STOP_CALC_SHIFT + i as u32)) != 0 {
+                let bits = stop.percentage.to_bits();
+                let pixels = f16_bits(f16_value(bits as u16) * scale);
+                stop.percentage = f32::from_bits((bits & 0xffff_0000) | u32::from(pixels));
+            }
+        }
+        self
+    }
+
+    /// Resolve tiles against a positioning area inside a larger painted quad, all in one unit.
+    pub fn positioned_in(mut self, origin: [f32; 2], size: [f32; 2]) -> Self {
         if !self.is_tiled() {
             return self.tiled(
                 (size[0], size[1]),
@@ -1438,18 +1488,13 @@ impl Background {
         for axis in 0..2 {
             let dimension = [BG_TILE_W_FRACTION, BG_TILE_H_FRACTION][axis];
             let position = [BG_TILE_X_FRACTION, BG_TILE_Y_FRACTION][axis];
-            self.tile[axis] *= if self.flags & dimension != 0 {
-                size[axis]
-            } else {
-                scale
-            };
-            self.tile[axis + 2] = origin[axis]
-                + self.tile[axis + 2]
-                    * if self.flags & position != 0 {
-                        size[axis] - self.tile[axis]
-                    } else {
-                        scale
-                    };
+            if self.flags & dimension != 0 {
+                self.tile[axis] *= size[axis];
+            }
+            if self.flags & position != 0 {
+                self.tile[axis + 2] *= size[axis] - self.tile[axis];
+            }
+            self.tile[axis + 2] += origin[axis];
             self.flags &= !(dimension | position);
         }
         self
@@ -1578,6 +1623,7 @@ mod tests {
         ];
         for (value, bits) in cases {
             assert_eq!(f16_bits(value), bits, "{value}");
+            assert_eq!(f16_bits(f16_value(bits)), bits, "{value}");
         }
     }
 
@@ -1643,7 +1689,7 @@ mod tests {
             linear_color_stop(rgba(0xff0000ff), 0.25),
             linear_color_stop(rgba(0x0000ffff), 1.),
         );
-        let full = bg.positioned_in([10., 10.], [100., 80.], 1.);
+        let full = bg.positioned_in([10., 10.], [100., 80.]);
         assert_eq!(full.tile[2] + full.tile[0] * 0.25, 35.);
         let half = bg
             .tiled(
@@ -1653,7 +1699,8 @@ mod tests {
                 (true, false),
                 (true, false),
             )
-            .positioned_in([10., 10.], [100., 80.], 2.);
+            .scale_lengths(2.)
+            .positioned_in([10., 10.], [100., 80.]);
         assert_eq!(half.tile, [50., 40., 35., 16.]);
         assert_ne!(half.flags & BG_NO_REPEAT_Y, 0);
     }

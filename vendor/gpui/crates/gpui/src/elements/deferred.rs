@@ -10,6 +10,7 @@ pub fn deferred(child: impl IntoElement) -> Deferred {
         child: Some(child.into_any_element()),
         priority: 0,
         clip_to_ancestors: false,
+        in_fixed_block: false,
         stack_key: None,
     }
 }
@@ -20,6 +21,7 @@ pub struct Deferred {
     child: Option<AnyElement>,
     priority: usize,
     clip_to_ancestors: bool,
+    in_fixed_block: bool,
     stack_key: Option<Rc<[u128]>>,
 }
 
@@ -49,6 +51,13 @@ impl Deferred {
         self
     }
 
+    /// vue-native fork: draws a [`crate::Style::vn_fixed`] child where its containing block has it,
+    /// under the scrolling and the clip of that one in place of its ancestors'.
+    pub fn in_fixed_block(mut self) -> Self {
+        self.in_fixed_block = true;
+        self
+    }
+
     /// vue-native fork: where this draw sorts among the deferred draws of the
     /// same `priority`, compared lexicographically, a key that is a prefix of
     /// another sorting first. Draws without a key sort before every keyed one.
@@ -66,7 +75,7 @@ impl Deferred {
 }
 
 impl Element for Deferred {
-    type RequestLayoutState = ();
+    type RequestLayoutState = LayoutId;
     type PrepaintState = ();
 
     fn id(&self) -> Option<crate::ElementId> {
@@ -83,9 +92,9 @@ impl Element for Deferred {
         _inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, LayoutId) {
         let layout_id = self.child.as_mut().unwrap().request_layout(window, cx);
-        (layout_id, ())
+        (layout_id, layout_id)
     }
 
     fn prepaint(
@@ -93,11 +102,21 @@ impl Element for Deferred {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        layout_id: &mut Self::RequestLayoutState,
         window: &mut Window,
         _cx: &mut App,
     ) {
         let child = self.child.take().unwrap();
+        if self.in_fixed_block
+            && let Some((offset, clip)) = window.vn_fixed_block_of(*layout_id)
+        {
+            let key = self.stack_key.take();
+            match clip {
+                Some(clip) => window.vn_defer_draw_in(child, offset, clip, key),
+                None => window.defer_draw_with_stack_key(child, offset, self.priority, None, key),
+            }
+            return;
+        }
         let element_offset = window.element_offset();
         let mask = self.clip_to_ancestors.then(|| window.content_mask());
         window.defer_draw_with_stack_key(

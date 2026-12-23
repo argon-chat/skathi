@@ -25,13 +25,13 @@ describe("vertical-align in a line of text", () => {
       const plain = await box("#plain-line");
       const sup = await line("sup");
       const raised = sup.ref.y - sup.item.y;
-      expect(raised).toBeGreaterThan(4);
-      expect(raised).toBeLessThan(9);
+      expect(raised).toBeGreaterThan(2);
+      expect(raised).toBeLessThan(6);
       expect(sup.row.h).toBeGreaterThan(plain.h + 4);
       const sub = await line("sub");
       const lowered = sub.item.y - sub.ref.y;
-      expect(lowered).toBeGreaterThan(2.5);
-      expect(lowered).toBeLessThan(6.5);
+      expect(lowered).toBeGreaterThan(4);
+      expect(lowered).toBeLessThan(8);
       expect(sub.row.h).toBeGreaterThan(plain.h + 2);
     },
     T,
@@ -82,6 +82,31 @@ describe("vertical-align in a line of text", () => {
       const image = await middleRise("img-base", "img");
       expect(Math.abs(image.baselineBelowRef - block.baselineBelowRef)).toBeLessThanOrEqual(2);
       expect(Math.abs(image.rise - (await halfExOf()))).toBeLessThanOrEqual(SNAP);
+    },
+    T,
+  );
+
+  test(
+    "an inline-block aligns by its last line, or by its margin edge without one",
+    async () => {
+      const [one, last, clip, button, flex] = await Promise.all([
+        line("one-line"),
+        line("last-line"),
+        line("clip"),
+        line("button"),
+        line("inline-flex"),
+      ]);
+      const bottom = (l: Awaited<ReturnType<typeof line>>) => l.item.y + l.item.h - l.ref.y;
+      expect(last.item.h).toBeGreaterThan(one.item.h * 1.5);
+      for (const l of [last, clip, button]) expect(Math.abs(bottom(l) - bottom(one))).toBeLessThanOrEqual(1);
+      expect(Math.abs(flex.item.y - flex.ref.y - (one.item.y - one.ref.y))).toBeLessThanOrEqual(1);
+
+      const base = await line("base");
+      const image = await line("img-margin");
+      const [hidden, empty] = [await line("hidden"), await line("empty")];
+      expect(base.row.h).toBeGreaterThan(0);
+      for (const l of [hidden, empty]) expect(Math.abs(bottom(l) - bottom(image))).toBeLessThanOrEqual(1);
+      expect(bottom(one) - bottom(hidden)).toBeGreaterThan(7);
     },
     T,
   );
