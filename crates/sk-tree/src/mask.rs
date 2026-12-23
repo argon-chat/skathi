@@ -23,9 +23,13 @@ pub(crate) fn apply(
     extras: &sk_css::Extras,
     leaf: bool,
 ) {
-    let Some(stack) = extras.resolve_mask_stack() else {
+    let meshes = style.vn_mask_meshes.clone().unwrap_or_default();
+    let Some(mut stack) = extras.resolve_mask_stack(&meshes) else {
         return;
     };
+    if !meshes.is_empty() {
+        simplify(&mut stack);
+    }
     let simple = stack.groups.iter().all(|l| {
         l.origin == MaskBox::Border
             && l.clip == MaskBox::Border
@@ -39,7 +43,7 @@ pub(crate) fn apply(
             .layers
             .iter()
             .all(|l| matches!(l, PaintLayer::Image { .. }));
-    let in_composite = !simple
+    let in_composite = meshes.is_empty() && !simple
         || (!tint_leaf
             && stack
                 .layers
@@ -66,10 +70,45 @@ pub(crate) fn apply(
                 let layers = brushes(id, &stack, boxes, window, cx);
                 window.vn_mask_layers(layers);
             } else {
-                paint(id, &stack, boxes[0].0, tint, window, cx)
+                paint(id, &stack, simple, boxes, tint, window, cx)
             }
         })),
     });
+}
+
+/// Mesh gradients are drawn, not evaluated in the compositing shader, so the layers of a mask with
+/// one add up in one mode, inside their boxes.
+fn simplify(stack: &mut MaskStack) {
+    let mut advise = false;
+    for group in &mut stack.groups {
+        if group.composite != MaskCompositing::Add
+            || group.clip == MaskBox::NoClip
+            || group.luminance != stack.luminance
+        {
+            advise = true;
+            group.composite = MaskCompositing::Add;
+            group.luminance = stack.luminance;
+            if group.clip == MaskBox::NoClip {
+                group.clip = MaskBox::Border;
+            }
+        }
+    }
+    if advise {
+        crate::render::warn_compat(
+            "mask-mesh-gradient",
+            "a mask with a `mesh-gradient()` layer adds its layers up in one `mask-mode`, inside \
+             the box. `mask-composite` other than `add`, different modes and `mask-clip: no-clip` \
+             are not applied to it. Put the mesh in a mask of its own on a wrapping element",
+        );
+    }
+}
+
+fn mask_box(boxes: gpui::VnMaskBoxes, at: MaskBox) -> (Bounds<Pixels>, Corners<Pixels>) {
+    match at {
+        MaskBox::Border | MaskBox::NoClip => boxes[0],
+        MaskBox::Padding => boxes[1],
+        MaskBox::Content => boxes[2],
+    }
 }
 
 fn mask_frame(image: &gpui::RenderImage, window: &Window, cx: &App) -> usize {
@@ -88,11 +127,7 @@ fn brushes(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<gpui::VnMaskLayer> {
-    let reference = |b| match b {
-        MaskBox::Border | MaskBox::NoClip => boxes[0],
-        MaskBox::Padding => boxes[1],
-        MaskBox::Content => boxes[2],
-    };
+    let reference = |b| mask_box(boxes, b);
     let mut out = Vec::with_capacity(stack.layers.len());
     for group in &stack.groups {
         let area = reference(group.origin).0;
@@ -115,6 +150,7 @@ fn brushes(
         for (i, part) in parts.iter().enumerate() {
             match part {
                 PaintLayer::Gradient(bg) => layer.background = *bg,
+                PaintLayer::Mesh(..) => {}
                 PaintLayer::Image {
                     url,
                     size: mask_size,
@@ -169,29 +205,53 @@ fn brushes(
 fn paint(
     id: u32,
     stack: &MaskStack,
-    area: Bounds<Pixels>,
+    simple: bool,
+    boxes: gpui::VnMaskBoxes,
     tint: Option<Hsla>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if area.size.width <= px(0.) || area.size.height <= px(0.) {
+    for group in &stack.groups {
+        let area = mask_box(boxes, group.origin).0;
+        let (clip, radii) = mask_box(boxes, group.clip);
+        let mut mask = gpui::ContentMask::rect(clip);
+        // A simple mask is not cut by the element's `border-radius`.
+        if !simple {
+            mask.corner_radii = radii;
+        }
+        paint_group(
+            id,
+            stack,
+            &stack.layers[group.start..group.end],
+            (area, mask),
+            tint,
+            window,
+            cx,
+        );
+    }
+}
+
+fn paint_group(
+    id: u32,
+    stack: &MaskStack,
+    layers: &[PaintLayer],
+    (area, mask): (Bounds<Pixels>, gpui::ContentMask<Pixels>),
+    tint: Option<Hsla>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let empty = |b: Bounds<Pixels>| b.size.width <= px(0.) || b.size.height <= px(0.);
+    if empty(area) || empty(mask.bounds) {
         return;
     }
-    let clip = Some(gpui::ContentMask {
-        bounds: area,
-        ..Default::default()
-    });
-    window.with_content_mask(clip, |window| {
-        for layer in &stack.layers {
+    let painted = mask.bounds;
+    window.with_content_mask(Some(mask), |window| {
+        for layer in layers {
             match layer {
-                PaintLayer::Gradient(background) => window.paint_quad(gpui::quad(
-                    area,
-                    Corners::default(),
-                    *background,
-                    gpui::Edges::default(),
-                    gpui::transparent_black(),
-                    gpui::BorderStyle::default(),
-                )),
+                PaintLayer::Gradient(background) | PaintLayer::Mesh(background, _) => {
+                    let painted = (painted, Corners::default());
+                    crate::bgimage::paint_gradient(layer, *background, painted, area, window)
+                }
                 PaintLayer::Image {
                     url,
                     size: mask_size,

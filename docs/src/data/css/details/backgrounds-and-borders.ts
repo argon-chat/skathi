@@ -82,7 +82,7 @@ const folders = ["inbox", "drafts", "archive"];
       },
     ],
     edgeCases: [
-      "`transition: background` animates only the background color; image and gradient layers snap to the new value.",
+      "`transition: background` animates the background color and `mesh-gradient()` layers; other image and gradient layers snap to the new value.",
       "Once any layer is a `url()`, the whole stack is painted by an extra child box under the element's content, so gradient layers keep their place in the stack.",
     ],
   },
@@ -304,6 +304,53 @@ defineProps<{ percent: number }>();
   background: linear-gradient(135deg, #27272a, #3f3f46);
 }`,
       },
+    ],
+  },
+  "function-mesh-gradient": {
+    examples: [
+      {
+        title: "Fill a hero section with soft color",
+        lang: "css",
+        code: `.hero {
+  border-radius: 24px;
+  background: mesh-gradient(3 3 in oklab,
+    #0ea5e9 0% 0%,   #6366f1 50% 0%,   #a855f7 100% 0%,
+    #22d3ee 0% 50%,  #f472b6 60% 40%,  #fb7185 100% 50%,
+    #34d399 0% 100%, #facc15 50% 100%, #f97316 100% 100%);
+}`,
+        note: "Moving the middle point bends the colors around it.",
+      },
+      {
+        title: "Let the middle of a background drift",
+        lang: "css",
+        code: `@keyframes drift {
+  to {
+    background-image: mesh-gradient(3 3,
+      #0f172a, #1e3a8a, #0f172a,
+      #1e3a8a, #38bdf8 70% 65%, #312e81,
+      #0f172a, #312e81, #0f172a);
+  }
+}
+
+.stage {
+  background-image: mesh-gradient(3 3,
+    #0f172a, #1e3a8a, #0f172a,
+    #1e3a8a, #38bdf8 30% 35%, #312e81,
+    #0f172a, #312e81, #0f172a);
+  animation: drift 8s ease-in-out infinite alternate;
+}`,
+        note: "The points move without laying the page out again.",
+      },
+    ],
+    edgeCases: [
+      "Neighboring cells meet with the same color and the same slope, so no edge shows between them. Two equal neighbors keep a flat color between them.",
+      "The rim of the grid is not pinned to the box. Where outer points move inside, the box shows what is under the gradient; where they move outside, the gradient is cut at the box.",
+      "When a point crosses its neighbor the grid folds over itself. Cells paint row by row, from left to right, so the later cell covers the earlier one.",
+      "Without a method, colors mix in sRGB, or in Oklab when a point uses a modern color such as `oklch()`, as in the other gradients. Keyframes with another color space mix in the space of the later one.",
+      "A percentage is a part of the gradient's box and may lie outside `0%` to `100%`; lengths and `calc()` work too.",
+      "It tiles only when `background-size` gives both axes, as the other gradients do. A size that needs more than 65536 tiles is not painted.",
+      "A transition between grids of different sizes snaps, with an advisory.",
+      "`getComputedStyle()` returns each point's color in the interpolation space, with its position.",
     ],
   },
   "function-webkit-gradient": {

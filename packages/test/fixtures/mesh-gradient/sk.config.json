@@ -1,0 +1,10 @@
+{
+  "name": "sk-test-mesh-gradient",
+  "window": {
+    "title": "Mesh gradients",
+    "width": 610,
+    "height": 370,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

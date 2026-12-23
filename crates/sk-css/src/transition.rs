@@ -17,6 +17,8 @@ pub enum TransitionProperty {
     Opacity,
     Color,
     BackgroundColor,
+    BackgroundImage,
+    MaskImage,
     BorderColor,
     OutlineColor,
     OutlineWidth,
@@ -90,7 +92,7 @@ pub enum TransitionProperty {
     Other(Rc<str>),
 }
 
-pub const ANIMATABLE_COUNT: usize = 49;
+pub const ANIMATABLE_COUNT: usize = 51;
 
 impl TransitionProperty {
     /// By value: the enum carries an `Rc`, so it is neither `Sync` nor const-promotable.
@@ -100,6 +102,8 @@ impl TransitionProperty {
             Opacity,
             Color,
             BackgroundColor,
+            BackgroundImage,
+            MaskImage,
             BorderColor,
             OutlineColor,
             OutlineWidth,
@@ -182,6 +186,8 @@ impl TransitionProperty {
             Opacity => "opacity",
             Color => "color",
             BackgroundColor => "background-color",
+            BackgroundImage => "background-image",
+            MaskImage => "mask-image",
             BorderColor => "border-color",
             OutlineColor => "outline-color",
             OutlineWidth => "outline-width",
@@ -847,6 +853,38 @@ pub(crate) fn parse_layout_transition(
     }
     let mut input = lightningcss_parser::ParserInput::new(value);
     let mut input = lightningcss_parser::Parser::new(&mut input);
+    parse_timing(&mut input, "layout-transition", true, diagnostics).map(Some)
+}
+
+static TEXT_TRANSITION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether any style ever turned `text-transition` on. Without one no text has to be watched.
+pub fn uses_text_transition() -> bool {
+    TEXT_TRANSITION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `none | numeric <time> <timing-function>?`, the time as in [`parse_layout_transition`].
+pub(crate) fn parse_text_transition(
+    value: &str,
+    diagnostics: &mut Vec<String>,
+) -> Option<Option<LayoutTransition>> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Some(None);
+    }
+    let mut input = lightningcss_parser::ParserInput::new(value);
+    let mut input = lightningcss_parser::Parser::new(&mut input);
+    input.expect_ident_matching("numeric").ok()?;
+    let timing = parse_timing(&mut input, "text-transition", false, diagnostics)?;
+    TEXT_TRANSITION.store(true, std::sync::atomic::Ordering::Relaxed);
+    Some(Some(timing))
+}
+
+fn parse_timing(
+    input: &mut lightningcss_parser::Parser<'_, '_>,
+    what: &str,
+    delays: bool,
+    diagnostics: &mut Vec<String>,
+) -> Option<LayoutTransition> {
     let (mut duration, mut delay, mut easing) = (None, None, None);
     while !input.is_exhausted() {
         if easing.is_none() {
@@ -857,24 +895,22 @@ pub(crate) fn parse_layout_transition(
         }
         let slot = if duration.is_none() {
             &mut duration
-        } else {
+        } else if delays && delay.is_none() {
             &mut delay
-        };
-        if slot.is_some() {
+        } else {
             return None;
-        }
+        };
         *slot = Some(input.try_parse(Time::parse).ok()?);
     }
     let easing = easing.unwrap_or(Easing::Ease);
     if duration.is_none() && easing.run_time(Duration::ZERO).is_zero() {
         return None;
     }
-    let what = "layout-transition";
-    Some(Some(LayoutTransition {
+    Some(LayoutTransition {
         duration: duration.map_or(Duration::ZERO, |t| duration_of(&t, what, diagnostics)),
         easing,
         delay: delay.map_or(Delay::ZERO, |t| delay_of(&t, what, diagnostics)),
-    }))
+    })
 }
 
 /// A `*-timing-function` list with a `spring()` in it.
@@ -933,7 +969,10 @@ fn expand(id: &PropertyId) -> Expansion {
         "all" => one(All),
         "opacity" => one(Opacity),
         "color" => one(Color),
-        "background" | "background-color" => one(BackgroundColor),
+        "background" => Expansion::Props(vec![BackgroundColor, BackgroundImage]),
+        "background-color" => one(BackgroundColor),
+        "background-image" => one(BackgroundImage),
+        "mask" | "mask-image" => one(MaskImage),
         "border" => Expansion::Props(vec![
             BorderColor,
             BorderTopWidth,

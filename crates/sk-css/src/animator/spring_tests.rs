@@ -439,3 +439,33 @@ fn no_spring_is_too_extreme_to_time_or_to_draw() {
         );
     }
 }
+
+#[test]
+fn the_points_of_a_mesh_keep_their_speed() {
+    let mesh = |x: i32, color: &str| {
+        format!(
+            "background: mesh-gradient(2 2, red {x}% 0%, {color}, red, red); \
+             transition: background-image 400ms spring(0.3)"
+        )
+    };
+    let mut e = Element::new(&mesh(0, "rgb(255 0 0 / 50%)"));
+    e.set(0.0, &mesh(50, "blue"));
+    let point = |e: &Element, ms: f64| {
+        let meshes = e.drawn(ms).vn_background_meshes.unwrap_or_default();
+        let points = &meshes[0].mesh.points;
+        (points[0].position[0].fraction, points[1].color)
+    };
+    let speed = |e: &Element, ms: f64| point(e, ms + 0.5).0 - point(e, ms).0;
+    let (before, shown) = (speed(&e, 99.0), point(&e, 100.0));
+    assert!(before > 0.0);
+    e.set(100.0, &mesh(0, "rgb(255 0 0 / 50%)"));
+    assert!((point(&e, 100.0).0 - shown.0).abs() < 1e-3);
+    assert!(
+        speed(&e, 100.0) > before * 0.5,
+        "the point stopped at the turn"
+    );
+    for (a, b) in point(&e, 100.0).1.iter().zip(shown.1) {
+        assert!((a - b).abs() < 0.01, "{shown:?}");
+    }
+    assert_eq!(point(&e, 5000.0).0, 0.0);
+}

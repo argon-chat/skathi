@@ -178,6 +178,7 @@ impl ShapedLine {
             &self.decoration_runs,
             &[],
             &[],
+            None,
             window,
             &mut paint_underline,
         )
@@ -427,6 +428,7 @@ impl LineLayout {
             decoration_runs,
             &[],
             &[],
+            None,
             window,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
         )
@@ -462,6 +464,17 @@ impl LineLayout {
             window,
         )
     }
+}
+
+/// vue-native fork: where a character of a line is, from the line's start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VnCharBox {
+    /// Its bytes in the text.
+    pub range: Range<usize>,
+    /// Its left edge.
+    pub left: Pixels,
+    /// The left edge of what follows it.
+    pub right: Pixels,
 }
 
 /// A line of text that has been shaped, decorated, and wrapped by the text layout system.
@@ -506,11 +519,87 @@ impl WrappedLine {
             &self.decoration_runs,
             &self.wrap_boundaries,
             &self.layout.hyphen_breaks,
+            None,
             window,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
         )?;
 
         Ok(())
+    }
+
+    /// vue-native fork: [`Self::paint`] with the glyphs of `motion` away from their places.
+    pub(crate) fn vn_paint_moved(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        align: TextAlign,
+        width: Pixels,
+        motion: &VnTextMotion,
+        window: &mut Window,
+    ) -> Result<()> {
+        paint_line(
+            origin,
+            &self.layout.unwrapped_layout,
+            line_height,
+            self.layout.leading,
+            align,
+            Some(width),
+            &self.decoration_runs,
+            &self.wrap_boundaries,
+            &self.layout.hyphen_breaks,
+            Some(motion),
+            window,
+            &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
+        )
+    }
+
+    /// vue-native fork: the characters of a text on one line, `None` when it wraps or a glyph
+    /// belongs to more than one of them.
+    pub(crate) fn vn_chars(&self) -> Option<Vec<VnCharBox>> {
+        let layout = &self.layout.unwrapped_layout;
+        if !self.wrap_boundaries.is_empty() {
+            return None;
+        }
+        let mut glyphs: Vec<(Pixels, usize)> = Vec::new();
+        for run in &layout.runs {
+            if run.inline_box {
+                return None;
+            }
+            glyphs.extend(
+                run.glyphs
+                    .iter()
+                    .map(|glyph| (glyph.position.x, glyph.index)),
+            );
+        }
+        glyphs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut chars: Vec<VnCharBox> = self
+            .text
+            .char_indices()
+            .map(|(at, c)| VnCharBox {
+                range: at..at + c.len_utf8(),
+                left: Pixels::MAX,
+                right: Pixels::MIN,
+            })
+            .collect();
+        for (i, &(x, index)) in glyphs.iter().enumerate() {
+            let end = glyphs.get(i + 1).map_or(layout.width, |next| next.0);
+            let at = chars.partition_point(|char| char.range.end <= index);
+            let char = chars.get_mut(at)?;
+            char.left = char.left.min(x);
+            char.right = char.right.max(end);
+        }
+        chars.iter().all(|c| c.left <= c.right).then_some(chars)
+    }
+
+    /// vue-native fork: where the first line starts within `width`.
+    pub(crate) fn vn_start(&self, align: TextAlign, width: Pixels) -> Pixels {
+        let layout = &self.layout.unwrapped_layout;
+        aligned_origin_x(Point::default(), width, px(0.), &align, layout, None)
+    }
+
+    /// vue-native fork: the ascent and descent of the line's fonts.
+    pub(crate) fn vn_font_height(&self) -> Pixels {
+        self.layout.unwrapped_layout.ascent + self.layout.unwrapped_layout.descent
     }
 
     /// Paint the background of line of text to the window.
@@ -547,6 +636,57 @@ impl WrappedLine {
     }
 }
 
+/// vue-native fork: the glyphs of a line painted away from their places, and glyphs that are not in
+/// it, for a frame of CSS `text-transition`.
+#[derive(Debug, Default)]
+pub struct VnTextMotion {
+    /// One entry per character, in order.
+    pub chars: Vec<VnMovedChar>,
+    /// Text painted beside them.
+    pub extra: Vec<VnExtraText>,
+    /// How far the ends of the line are from their places, for its decorations.
+    pub edges: [Pixels; 2],
+}
+
+/// vue-native fork: a character of a [`VnTextMotion`].
+#[derive(Clone, Copy, Debug)]
+pub struct VnMovedChar {
+    /// The byte its glyphs' indices stay below.
+    pub end: usize,
+    /// The offset from its place.
+    pub shift: Point<Pixels>,
+    /// The share of its opacity.
+    pub opacity: f32,
+}
+
+/// vue-native fork: text of its own on the baseline of a line, in the style of the line's start.
+#[derive(Debug)]
+pub struct VnExtraText {
+    /// The text, on one line.
+    pub line: WrappedLine,
+    /// The offset from the line's start and its baseline.
+    pub origin: Point<Pixels>,
+    /// The share of its opacity.
+    pub opacity: f32,
+}
+
+impl VnTextMotion {
+    fn at(&self, index: usize) -> (Point<Pixels>, f32) {
+        let char = self.chars.partition_point(|char| char.end <= index);
+        self.chars
+            .get(char)
+            .map_or((Point::default(), 1.), |c| (c.shift, c.opacity))
+    }
+}
+
+fn faded<R>(opacity: f32, window: &mut Window, paint: impl FnOnce(&mut Window) -> R) -> R {
+    if opacity >= 1. {
+        paint(window)
+    } else {
+        window.with_element_opacity(Some(opacity), paint)
+    }
+}
+
 fn paint_line(
     origin: Point<Pixels>,
     layout: &LineLayout,
@@ -557,6 +697,7 @@ fn paint_line(
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
     hyphen_breaks: &[usize],
+    motion: Option<&VnTextMotion>,
     window: &mut Window,
     paint_underline: &mut dyn FnMut(
         Range<usize>,
@@ -636,6 +777,7 @@ fn paint_line(
             if wrap_boundaries.is_empty()
                 && layout.runs.len() == 1
                 && shadow_ix.is_none()
+                && motion.is_none()
                 && (origin.y >= clip.bottom() || origin.y + max_glyph_size.height <= clip.top())
                 && decoration_runs
                     .as_slice()
@@ -650,6 +792,9 @@ fn paint_line(
                 if glyph_ix == 0 && run_ix == 0 {
                     first_glyph_x = glyph_origin.x;
                 }
+                let (shift, opacity) =
+                    motion.map_or((Point::default(), 1.), |motion| motion.at(glyph.index));
+                glyph_origin.x += shift.x;
 
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
@@ -767,6 +912,10 @@ fn paint_line(
                 let mut finished_underline: Option<(Point<Pixels>, UnderlineStyle, Range<usize>)> =
                     None;
                 let mut finished_strikethrough: Option<(Point<Pixels>, StrikethroughStyle)> = None;
+                let decorated_x = match motion {
+                    Some(motion) if glyph_ix == 0 && run_ix == 0 => first_glyph_x + motion.edges[0],
+                    _ => glyph_origin.x,
+                };
                 if glyph.index >= run_end {
                     let mut style_run = decoration_runs.next();
 
@@ -799,7 +948,7 @@ fn paint_line(
                                 // `UnderlineStyle::offset`, added to upstream's shared
                                 // underline position.
                                 point(
-                                    glyph_origin.x,
+                                    decorated_x,
                                     glyph_origin.y + underline_y_offset + run_underline.offset,
                                 ),
                                 UnderlineStyle {
@@ -821,7 +970,7 @@ fn paint_line(
                         {
                             current_strikethrough.get_or_insert((
                                 point(
-                                    glyph_origin.x,
+                                    decorated_x,
                                     glyph_origin.y
                                         + (((layout.ascent * 0.5) + baseline_offset.y) * 0.5),
                                 ),
@@ -871,47 +1020,51 @@ fn paint_line(
                     );
                 }
 
-                if run.inline_box {
+                if run.inline_box || opacity <= 0. {
                     continue;
                 }
                 let max_glyph_bounds = Bounds {
-                    origin: glyph_origin,
+                    origin: point(glyph_origin.x, glyph_origin.y + shift.y),
                     size: max_glyph_size,
                 };
+                let vertical_offset = point(px(0.0), glyph.position.y + shift.y);
 
                 if shadow_ix.is_some() {
                     if let Some(shadow) = shadow
                         && shadow_glyph_bounds(max_glyph_bounds, shadow).intersects(&clip)
                     {
-                        paint_shadow_glyph(
-                            window,
-                            shadow,
-                            color,
-                            glyph_origin + baseline_offset + point(px(0.0), glyph.position.y),
-                            run.font_id,
-                            glyph.id,
-                            run.font_size,
-                            glyph.is_emoji,
-                        )?;
+                        faded(opacity, window, |window| {
+                            paint_shadow_glyph(
+                                window,
+                                shadow,
+                                color,
+                                glyph_origin + baseline_offset + vertical_offset,
+                                run.font_id,
+                                glyph.id,
+                                run.font_size,
+                                glyph.is_emoji,
+                            )
+                        })?;
                     }
                     continue;
                 }
                 if (color.a > 0. || text_paint.is_some()) && max_glyph_bounds.intersects(&clip) {
-                    let vertical_offset = point(px(0.0), glyph.position.y);
                     if let Some(text_paint) = &text_paint {
                         window.vn_with_text_mask(text_paint.clone(), |window| {
-                            let origin = glyph_origin + baseline_offset + vertical_offset;
-                            if glyph.is_emoji {
-                                window.paint_emoji(origin, run.font_id, glyph.id, run.font_size)
-                            } else {
-                                window.paint_glyph(
-                                    origin,
-                                    run.font_id,
-                                    glyph.id,
-                                    run.font_size,
-                                    crate::white(),
-                                )
-                            }
+                            faded(opacity, window, |window| {
+                                let origin = glyph_origin + baseline_offset + vertical_offset;
+                                if glyph.is_emoji {
+                                    window.paint_emoji(origin, run.font_id, glyph.id, run.font_size)
+                                } else {
+                                    window.paint_glyph(
+                                        origin,
+                                        run.font_id,
+                                        glyph.id,
+                                        run.font_size,
+                                        crate::white(),
+                                    )
+                                }
+                            })
                         })?;
                     }
                     if color.a == 0. {
@@ -920,7 +1073,7 @@ fn paint_line(
                     if glyph.is_emoji {
                         // Color glyphs keep their own RGB, but still inherit the text alpha.
                         // A transparent Unicode fallback must not paint over its sprite.
-                        window.with_element_opacity(Some(color.a), |window| {
+                        window.with_element_opacity(Some(color.a * opacity), |window| {
                             window.paint_emoji(
                                 glyph_origin + baseline_offset + vertical_offset,
                                 run.font_id,
@@ -929,13 +1082,15 @@ fn paint_line(
                             )
                         })?;
                     } else {
-                        window.paint_glyph(
-                            glyph_origin + baseline_offset + vertical_offset,
-                            run.font_id,
-                            glyph.id,
-                            run.font_size,
-                            color,
-                        )?;
+                        faded(opacity, window, |window| {
+                            window.paint_glyph(
+                                glyph_origin + baseline_offset + vertical_offset,
+                                run.font_id,
+                                glyph.id,
+                                run.font_size,
+                                color,
+                            )
+                        })?;
                     }
                 }
             }
@@ -950,6 +1105,9 @@ fn paint_line(
             let run = &layout.runs[boundary.run_ix];
             let glyph = &run.glyphs[boundary.glyph_ix];
             last_line_end_x -= glyph.position.x;
+        }
+        if let Some(motion) = motion {
+            last_line_end_x += motion.edges[1];
         }
 
         if let Some((mut underline_start, underline_style, underline_range)) =
@@ -980,6 +1138,47 @@ fn paint_line(
 
         Ok(())
     };
+    for extra in motion.iter().flat_map(|motion| &motion.extra) {
+        let own = &extra.line;
+        let style = decoration_runs.first().map(|run| DecorationRun {
+            len: own.text.len() as u32,
+            underline: None,
+            strikethrough: None,
+            ..run.clone()
+        });
+        let baseline = |layout: &LineLayout, leading, wraps| {
+            layout
+                .visual_lines(wraps, line_height, leading)
+                .get(0)
+                .baseline
+        };
+        let start = aligned_origin_x(
+            origin,
+            align_width.unwrap_or(layout.width),
+            px(0.),
+            &align,
+            layout,
+            None,
+        );
+        let drop = baseline(layout, leading, wrap_boundaries)
+            - baseline(&own.layout.unwrapped_layout, own.layout.leading, &[]);
+        faded(extra.opacity, window, |window| {
+            paint_line(
+                point(start, origin.y + drop) + extra.origin,
+                &own.layout.unwrapped_layout,
+                line_height,
+                own.layout.leading,
+                TextAlign::Left,
+                None,
+                style.as_slice(),
+                &[],
+                &[],
+                None,
+                window,
+                &mut |_, _, _, _, _| {},
+            )
+        })?;
+    }
     let shadow_count = decoration_runs
         .iter()
         .map(|run| run.text_shadow.len())
@@ -1441,6 +1640,7 @@ mod tests {
                 let text_paint = window.vn_text_paint(
                     crate::VnTextFill {
                         group_id: 1,
+                        meshes: Default::default(),
                         backgrounds: vec![crate::blue().into()],
                     },
                     Bounds::new(point(px(0.), px(0.)), size(px(200.), px(100.))),
@@ -1532,6 +1732,7 @@ mod tests {
                 let paint = window.vn_text_paint(
                     crate::VnTextFill {
                         group_id: 1,
+                        meshes: Default::default(),
                         backgrounds: vec![crate::blue().into()],
                     },
                     Bounds::new(point(px(0.), px(0.)), size(px(200.), px(100.))),
@@ -2125,6 +2326,7 @@ mod tests {
                     &wrapped.decoration_runs,
                     &wrapped.wrap_boundaries,
                     &wrapped.hyphen_breaks,
+                    None,
                     window,
                     &mut |range, origin, width, style, window| {
                         strokes.push((range, origin, width, *style));

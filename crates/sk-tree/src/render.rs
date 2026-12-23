@@ -519,7 +519,8 @@ fn placed(id: u32, by: Placing, root: bool, inner: AnyElement) -> AnyElement {
         inner,
         lines: by.lines,
     };
-    crate::sticky::wrap(id, by.sticky, probe.into_any_element())
+    let placed = crate::sticky::wrap(id, by.sticky, probe.into_any_element());
+    tree::read_tree(|t| crate::text_roll::glide(t, id, false, placed))
 }
 
 pub(crate) fn probe_at(
@@ -553,6 +554,7 @@ pub(crate) fn gc_node_state() {
     crate::cull::gc(&live);
     crate::scroll::gc(&live);
     crate::sticky::gc(&live);
+    crate::text_roll::gc(&live);
     crate::anchor::gc(&live);
     crate::layout_move::gc(&live);
     img_src::gc(live);
@@ -2108,6 +2110,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
     if !windows::is_primary(win) {
         windows::set_primary(win);
     }
+    tree::read_tree(|t| crate::text_roll::begin_frame(t, win));
     reset_bounds(win);
     crate::sticky::begin_frame(win);
     crate::anchor::begin_frame(win);
@@ -2365,6 +2368,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
     // is on screen; `windows::window_of_node` routes atlas tiles, `@media` environments and hit
     // tests from it.
     windows::set_painted_root(win, id);
+    tree::read_tree(|t| crate::text_roll::begin_frame(t, win));
     reset_bounds(win);
     crate::sticky::begin_frame(win);
     crate::anchor::begin_frame(win);
@@ -2602,7 +2606,9 @@ fn build_node<V: 'static>(
                 // (`crate::selection`).
                 text => {
                     let lead = text.as_ptr() as usize - collapsed.as_ptr() as usize;
-                    crate::selection::text_element(t, id, &node.text, ws, lead, text, case)
+                    let text =
+                        crate::selection::text_element(t, id, &node.text, ws, lead, text, case);
+                    crate::text_roll::glide(t, id, true, text)
                 }
             }
         }
@@ -2752,7 +2758,8 @@ fn build_node<V: 'static>(
                 // A `url()` layer anywhere in the stack moves the whole stack into a painter child
                 // (`crate::bgimage`) so gradients and images keep CSS order; gpui keeps only the
                 // colour.
-                let bg_stack = extras.resolve_background_stack();
+                let meshes = d.style().vn_background_meshes.clone().unwrap_or_default();
+                let bg_stack = extras.resolve_background_stack(&meshes);
                 apply_background_layers(d.style(), &extras, bg_stack.is_some());
                 apply_background_clip_text(d.style(), &extras, id as u64);
                 apply_self_blur(d.style(), t, id, node);
@@ -3431,6 +3438,7 @@ fn apply_background_clip_text(style: &mut gpui::StyleRefinement, extras: &sk_css
     style.vn_text_fill = Some(gpui::VnTextFill {
         group_id: id,
         backgrounds,
+        meshes: style.vn_background_meshes.clone().unwrap_or_default(),
     });
     style.background = Some(gpui::Fill::Color(gpui::transparent_black().into()));
     style.background_layers = Some(Vec::new());
@@ -3445,17 +3453,18 @@ fn apply_background_layers(
     extras: &sk_css::Extras,
     painted_by_child: bool,
 ) {
+    let meshes = style.vn_background_meshes.clone().unwrap_or_default();
     if extras.background_clips.is_some() {
-        style.vn_background_clips = Some(extras.resolve_background_clips());
+        style.vn_background_clips = Some(extras.resolve_background_clips(&meshes));
     }
-    if extras.background_images.is_none() {
+    if extras.background_images.is_none() && meshes.is_empty() {
         return;
     }
     if painted_by_child {
         style.background_layers = Some(Vec::new());
         return;
     }
-    let layers = extras.resolve_background_layers();
+    let layers = extras.resolve_background_layers(&meshes);
     if !layers.is_empty() {
         style.background_layers = Some(layers);
     }
@@ -3729,6 +3738,7 @@ fn pseudo_element(
     let align = crate::vertical_align::pseudo_in_line(t, owner, pb, level, window);
     let mut d = div();
     *d.style() = (*pb.style).clone();
+    apply_background_layers(d.style(), &pb.extras, false);
     if level == Level::Inline {
         gpui::InteractiveElement::interactivity(&mut d).vn_inline_box =
             Some(Box::new(gpui::VnInlineBox {

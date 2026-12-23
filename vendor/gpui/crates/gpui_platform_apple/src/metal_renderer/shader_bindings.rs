@@ -33,6 +33,9 @@ const _: () = {
     assert!(PathTileInputIndex::Curves as usize == 1);
     assert!(PathTileInputIndex::Paints as usize == 2);
     assert!(PathTileInputIndex::ViewportSize as usize == 3);
+    assert!(VnMeshInputIndex::Meshes as usize == 0);
+    assert!(VnMeshInputIndex::Points as usize == 1);
+    assert!(VnMeshInputIndex::ViewportSize as usize == 3);
     assert!(BackdropInputIndex::Globals as usize == 0);
     assert!(BackdropInputIndex::Instances as usize == 1);
     assert!(BackdropInputIndex::ViewportSize as usize == 2);

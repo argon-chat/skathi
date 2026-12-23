@@ -95,6 +95,7 @@ fn module_name(module: ShaderModule) -> &'static str {
         ShaderModule::BackdropFilter => "backdrop_filter",
         ShaderModule::Underline => "underline",
         ShaderModule::PathTile => "path_tile",
+        ShaderModule::VnMesh => "vn_mesh",
         ShaderModule::MonochromeSprite => "monochrome_sprite",
         ShaderModule::SubpixelSprite => "subpixel_sprite",
         ShaderModule::PolychromeSprite => "polychrome_sprite",

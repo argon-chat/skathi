@@ -321,8 +321,9 @@ fn part_style(t: &Tree, id: u32, thumb: bool, window: &Window) -> Option<StyleRe
         focus,
     );
     let mut style = style.clone();
-    if extras.background_images.is_some() {
-        style.background_layers = Some(extras.resolve_background_layers());
+    let meshes = style.vn_background_meshes.clone().unwrap_or_default();
+    if extras.background_images.is_some() || !meshes.is_empty() {
+        style.background_layers = Some(extras.resolve_background_layers(&meshes));
     }
     Some(style)
 }

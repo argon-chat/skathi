@@ -505,6 +505,54 @@ body {
       "Copied text and `getSelection().toString()` have the transformed case; `textContent` keeps the text as written.",
     ],
   },
+  "text-transition": {
+    examples: [
+      {
+        title: "Roll a price to its new value",
+        lang: "vue",
+        code: `<script setup lang="ts">
+import { computed, ref } from "vue";
+
+const count = ref(1);
+const total = computed(() => (count.value * 9.5).toLocaleString("en", { style: "currency", currency: "USD" }));
+</script>
+
+<template>
+  <button @click="count++">Add one</button>
+  <span class="total">{{ total }}</span>
+</template>
+
+<style scoped>
+.total {
+  font-variant-numeric: tabular-nums;
+  text-transition: numeric 300ms ease-out;
+}
+</style>`,
+      },
+      {
+        title: "Roll a counter on a spring, unless motion is unwelcome",
+        lang: "css",
+        code: `.counter {
+  text-transition: numeric 400ms spring(0.2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .counter {
+    text-transition: none;
+  }
+}`,
+      },
+    ],
+    edgeCases: [
+      "`1,234` reads as the element's language writes numbers, taken from the nearest `lang`. Without one, it is the reading that keeps more digits in their places.",
+      "Only the element's own text rolls. Child elements stay as they are and need a declaration of their own.",
+      "A digit that rolls fades in and out within one line above and below its place and is not clipped to the element, unless the element or an ancestor hides its overflow.",
+      "A value that changes faster than the transition runs, such as a counter tied to a pointer, keeps rolling at most two digits behind and shows the last one when it stops.",
+      "A text that changed while its element was hidden or scrolled out of view does not roll when it comes back.",
+      "A box beside the text that has its own `layout-transition` moves by that one.",
+      "When the system asks for reduced motion, a new text is shown at once, like transitions.",
+    ],
+  },
   "text-decoration": {
     examples: [
       {

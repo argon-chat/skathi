@@ -915,9 +915,10 @@ impl Tree {
                     self.mark_with_followers(parent);
                 }
                 self.touch_mutated(id, false);
-                return;
+            } else {
+                self.touch(id);
             }
-            self.touch(id);
+            crate::text_roll::changed(self, id);
         }
     }
 
@@ -951,6 +952,7 @@ impl Tree {
             self.mark_restyle(id);
         }
         self.touch_mutated(id, true);
+        crate::text_roll::changed(self, id);
     }
 
     /// Insert-or-move `child` under `parent`, before `anchor` (0 = append).
@@ -1022,6 +1024,9 @@ impl Tree {
             self.touch_mutated(old_parent, true);
         }
         self.touch_mutated(child, false);
+        if self.node(child).is_some_and(|c| c.kind == Kind::Text) {
+            crate::text_roll::changed(self, child);
+        }
     }
 
     fn detach(&mut self, id: u32) -> usize {
@@ -3400,6 +3405,7 @@ pub fn animating() -> bool {
         read_tree(|t| {
             a.moving_nodes(now).any(|id| t.animation_attached(id))
                 || !crate::layout_move::moving(t).is_empty()
+                || !crate::text_roll::moving(t, now).is_empty()
         })
     })
 }
@@ -3410,7 +3416,8 @@ pub(crate) fn moving_paths(now: std::time::Instant, out: &mut std::collections::
     ANIMATOR.with(|a| {
         let a = a.borrow();
         read_tree(|t| {
-            for id in a.moving_nodes(now).chain(crate::layout_move::moving(t)) {
+            let boxes = a.moving_nodes(now).chain(crate::layout_move::moving(t));
+            for id in boxes.chain(crate::text_roll::moving(t, now)) {
                 if !t.animation_attached(id) {
                     continue;
                 }
@@ -3434,6 +3441,7 @@ pub(crate) fn moving_nodes(now: std::time::Instant, out: &mut std::collections::
                     .filter(|&id| t.animation_attached(id)),
             );
             out.extend(crate::layout_move::moving(t));
+            out.extend(crate::text_roll::moving(t, now));
         });
     });
 }

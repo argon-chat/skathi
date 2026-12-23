@@ -92,6 +92,7 @@ pub struct Scene {
     pub effect_texture_sets: Vec<std::sync::Arc<crate::EffectTextureSet>>,
     effect_texture_set_index: HashMap<crate::EffectTextureKey, usize>,
     pub paths: Vec<PaintedPath>,
+    pub vn_meshes: Vec<crate::VnPaintedMesh>,
     pub underlines: Vec<Underline>,
     pub monochrome_sprites: Vec<MonochromeSprite>,
     pub subpixel_sprites: Vec<SubpixelSprite>,
@@ -301,7 +302,8 @@ pub struct VnTextBackground {
 /// [`Scene::vn_clip_segments`] under `fill_rule` (bit 0: 0 nonzero, 1
 /// evenodd), and by the content mask. Bits 1–2 of `fill_rule` name a mask
 /// ([`Scene::vn_begin_mask`]): 1 multiplies by the alpha, 2 by the luminance
-/// of group `group + 1`, which the renderer draws into a target of its own.
+/// of group `group + 1`, which the renderer draws into a target of its own; 3 fills
+/// the group's coverage with it ([`Scene::vn_begin_text_fill`]).
 ///
 /// A snapshot composite ([`vn_layer_flags::SNAPSHOT`]) samples the snapshot
 /// instead: each device pixel maps through `source_transform` into the
@@ -493,6 +495,7 @@ pub struct VnGroupRanges {
     backdrop_blur_rects: Range<usize>,
     effect_quads: Range<usize>,
     paths: Range<usize>,
+    vn_meshes: Range<usize>,
     underlines: Range<usize>,
     monochrome_sprites: Range<usize>,
     subpixel_sprites: Range<usize>,
@@ -514,6 +517,7 @@ struct VnGroupLists {
     backdrop_blur_rects: Vec<BackdropBlurRect>,
     effect_quads: Vec<EffectQuad>,
     paths: Vec<PaintedPath>,
+    vn_meshes: Vec<crate::VnPaintedMesh>,
     underlines: Vec<Underline>,
     monochrome_sprites: Vec<MonochromeSprite>,
     subpixel_sprites: Vec<SubpixelSprite>,
@@ -535,6 +539,7 @@ impl VnGroupLists {
         self.backdrop_blur_rects.clear();
         self.effect_quads.clear();
         self.paths.clear();
+        self.vn_meshes.clear();
         self.underlines.clear();
         self.monochrome_sprites.clear();
         self.subpixel_sprites.clear();
@@ -561,6 +566,7 @@ impl VnGroupLists {
             && self.backdrop_blur_rects.is_empty()
             && self.effect_quads.is_empty()
             && self.paths.is_empty()
+            && self.vn_meshes.is_empty()
             && self.underlines.is_empty()
             && self.monochrome_sprites.is_empty()
             && self.subpixel_sprites.is_empty()
@@ -627,6 +633,15 @@ impl VnGroupLists {
         }
         for path in &self.paths {
             seen(&mut ink, path.bounds, None, &path.paint.content_mask);
+        }
+        for mesh in &self.vn_meshes {
+            let quad = &mesh.mesh.quad;
+            seen(
+                &mut ink,
+                quad.bounds,
+                Some(&quad.transformation),
+                &quad.content_mask,
+            );
         }
         for underline in &self.underlines {
             seen(
@@ -698,6 +713,7 @@ impl VnGroupLists {
             )
         });
         self.paths.sort_by_key(|path| path.order);
+        self.vn_meshes.sort_by_key(|mesh| mesh.mesh.quad.order);
         sort_in_place(&mut self.underlines, keys, |underline| (underline.order, 0));
         sort_in_place(&mut self.monochrome_sprites, keys, |sprite| {
             (sprite.order, sprite.tile.texture_id.index)
@@ -776,9 +792,9 @@ struct VnOpenGroup {
     existing_group: Option<usize>,
     shared_key: Option<(u8, u64, usize)>,
     context: usize,
-    /// Once the mask is painting: the group's own lists, and whether the mask
-    /// is luminance.
-    mask: Option<(VnGroupLists, bool)>,
+    /// Once the mask is painting: the group's own lists, and the mode bits of
+    /// [`VnLayer::fill_rule`].
+    mask: Option<(VnGroupLists, u32)>,
     brushes: Option<(Rc<[VnMaskLayer]>, TransformationMatrix, f32)>,
 }
 
@@ -791,6 +807,7 @@ impl Scene {
         self.layer_stack.clear();
         self.layers.clear();
         self.paths.clear();
+        self.vn_meshes.clear();
         self.shadows.clear();
         self.quads.clear();
         self.backdrop_blur_rects.clear();
@@ -966,6 +983,7 @@ impl Scene {
         );
         mem::swap(&mut self.effect_quads, &mut lists.effect_quads);
         mem::swap(&mut self.paths, &mut lists.paths);
+        mem::swap(&mut self.vn_meshes, &mut lists.vn_meshes);
         mem::swap(&mut self.underlines, &mut lists.underlines);
         mem::swap(&mut self.monochrome_sprites, &mut lists.monochrome_sprites);
         mem::swap(&mut self.subpixel_sprites, &mut lists.subpixel_sprites);
@@ -1068,10 +1086,27 @@ impl Scene {
         {
             return;
         }
+        self.vn_open_mask(if luminance { 2 } else { 1 });
+    }
+
+    /// vue-native fork: what the innermost text mask paints from here to its
+    /// [`Scene::vn_pop_isolation`] fills its glyphs, instead of the brushes of its text paint.
+    pub fn vn_begin_text_fill(&mut self) {
+        self.paint_operations.push(PaintOperation::VnBeginTextFill);
+        if self
+            .vn_open
+            .last()
+            .is_some_and(|open| open.mask.is_none() && open.isolation.text_paint.is_some())
+        {
+            self.vn_open_mask(3);
+        }
+    }
+
+    fn vn_open_mask(&mut self, mode: u32) {
         let mut content = self.vn_spare_lists.pop().unwrap_or_default();
         self.vn_swap_lists(&mut content);
         if let Some(open) = self.vn_open.last_mut() {
-            open.mask = Some((content, luminance));
+            open.mask = Some((content, mode));
         }
     }
 
@@ -1250,7 +1285,7 @@ impl Scene {
         }
         let (mut group, mask_group) = match open.mask {
             Some((content, _)) if open.brushes.is_some() => (content, None),
-            Some((content, luminance)) => (content, Some((group, luminance))),
+            Some((content, mode)) => (content, Some((group, mode))),
             None => (group, None),
         };
         if let Some(index) = open.existing_group {
@@ -1341,11 +1376,11 @@ impl Scene {
         }
         self.vn_groups.push(group);
         let mask_mode = match mask_group {
-            Some((mut lists, luminance)) => {
+            Some((mut lists, mode)) => {
                 lists.primitive_bounds = BoundsTree::default();
                 lists.layer_stack = Vec::new();
                 self.vn_groups.push(lists);
-                if luminance { 2 } else { 1 }
+                mode
             }
             None => 0,
         };
@@ -1353,7 +1388,9 @@ impl Scene {
         let segment_start = self.vn_clip_segments.len() as u32;
         self.vn_clip_segments.extend_from_slice(&geometry.segments);
         let text_start = self.vn_text_backgrounds.len() as u32;
-        if let Some(text) = &open.isolation.text_paint {
+        if let Some(text) = &open.isolation.text_paint
+            && mask_mode == 0
+        {
             let m = text.inverse;
             self.vn_text_backgrounds
                 .extend(
@@ -1641,6 +1678,7 @@ impl Scene {
                 .to_vec(),
             effect_quads: self.effect_quads[ranges.effect_quads.clone()].to_vec(),
             paths: self.paths[ranges.paths.clone()].to_vec(),
+            vn_meshes: self.vn_meshes[ranges.vn_meshes.clone()].to_vec(),
             underlines: self.underlines[ranges.underlines.clone()].to_vec(),
             monochrome_sprites: self.monochrome_sprites[ranges.monochrome_sprites.clone()].to_vec(),
             subpixel_sprites: self.subpixel_sprites[ranges.subpixel_sprites.clone()].to_vec(),
@@ -1785,6 +1823,7 @@ impl Scene {
             ),
             effect_quads: append(&mut self.effect_quads, &mut group.effect_quads),
             paths: append(&mut self.paths, &mut group.paths),
+            vn_meshes: append(&mut self.vn_meshes, &mut group.vn_meshes),
             underlines: append(&mut self.underlines, &mut group.underlines),
             monochrome_sprites: append(&mut self.monochrome_sprites, &mut group.monochrome_sprites),
             subpixel_sprites: append(&mut self.subpixel_sprites, &mut group.subpixel_sprites),
@@ -1804,6 +1843,7 @@ impl Scene {
             backdrop_blur_rects: 0..self.backdrop_blur_rects.len(),
             effect_quads: 0..self.effect_quads.len(),
             paths: 0..self.paths.len(),
+            vn_meshes: 0..self.vn_meshes.len(),
             underlines: 0..self.underlines.len(),
             monochrome_sprites: 0..self.monochrome_sprites.len(),
             subpixel_sprites: 0..self.subpixel_sprites.len(),
@@ -2149,6 +2189,10 @@ impl Scene {
                 path.order = order;
                 self.paths.push(path);
             }
+            Primitive::VnMesh(mut mesh) => {
+                mesh.mesh.quad.order = order;
+                self.vn_meshes.push(*mesh);
+            }
             Primitive::Underline(underline) => {
                 self.underlines.push(Underline { order, ..underline })
             }
@@ -2234,6 +2278,7 @@ impl Scene {
                 PaintOperation::VnEndIsolation => self.vn_pop_isolation(),
                 PaintOperation::VnSnapshot(paint) => self.vn_insert_snapshot(*paint),
                 PaintOperation::VnBeginMask(luminance) => self.vn_begin_mask(*luminance),
+                PaintOperation::VnBeginTextFill => self.vn_begin_text_fill(),
                 PaintOperation::VnMaskLayers(l, m, s) => self.vn_mask_layers(l.clone(), *m, *s),
                 PaintOperation::VnUnderlay(underlay, frame) => {
                     self.vn_insert_underlay_frame(*underlay, frame.clone());
@@ -2443,6 +2488,7 @@ pub(crate) enum PrimitiveKind {
     BackdropBlurRect,
     EffectQuad,
     Path,
+    VnMesh,
     Underline,
     MonochromeSprite,
     SubpixelSprite,
@@ -2490,6 +2536,8 @@ pub(crate) enum PaintOperation {
     VnSnapshot(VnSnapshotPaint),
     /// vue-native fork: [`Scene::vn_begin_mask`].
     VnBeginMask(bool),
+    /// vue-native fork: [`Scene::vn_begin_text_fill`].
+    VnBeginTextFill,
     VnMaskLayers(Rc<[VnMaskLayer]>, TransformationMatrix, f32),
     /// vue-native fork: [`Scene::vn_insert_underlay`].
     VnUnderlay(VnUnderlay, Option<Rc<Cell<u64>>>),
@@ -2507,6 +2555,7 @@ pub enum Primitive {
     /// vue-native fork: with the images it samples.
     EffectQuad(EffectQuad, Option<std::sync::Arc<crate::EffectTextureSet>>),
     Path(PaintedPath),
+    VnMesh(Box<crate::VnPaintedMesh>),
     Underline(Underline),
     MonochromeSprite(MonochromeSprite),
     SubpixelSprite(SubpixelSprite),
@@ -2527,6 +2576,7 @@ impl Primitive {
             }
             Primitive::BackdropBlurRect(rect) => rect.tint = rect.tint.vn_clip_light(limit),
             Primitive::Path(path) => path.paint.color.vn_clip_light(limit),
+            Primitive::VnMesh(mesh) => mesh.vn_clip_light(limit),
             Primitive::Underline(underline) => {
                 underline.color = underline.color.vn_clip_light(limit)
             }
@@ -2545,6 +2595,7 @@ impl Primitive {
             Primitive::BackdropBlurRect(_) => PrimitiveKind::BackdropBlurRect,
             Primitive::EffectQuad(..) => PrimitiveKind::EffectQuad,
             Primitive::Path(_) => PrimitiveKind::Path,
+            Primitive::VnMesh(_) => PrimitiveKind::VnMesh,
             Primitive::Underline(_) => PrimitiveKind::Underline,
             Primitive::MonochromeSprite(_) => PrimitiveKind::MonochromeSprite,
             Primitive::SubpixelSprite(_) => PrimitiveKind::SubpixelSprite,
@@ -2561,6 +2612,7 @@ impl Primitive {
             Primitive::BackdropBlurRect(backdrop_blur_rect) => &backdrop_blur_rect.bounds,
             Primitive::EffectQuad(effect_quad, _) => &effect_quad.bounds,
             Primitive::Path(path) => &path.bounds,
+            Primitive::VnMesh(mesh) => &mesh.mesh.quad.bounds,
             Primitive::Underline(underline) => &underline.bounds,
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
             Primitive::SubpixelSprite(sprite) => &sprite.bounds,
@@ -2579,6 +2631,7 @@ impl Primitive {
         match self {
             Primitive::Shadow(shadow) => Some(shadow.transformation),
             Primitive::Quad(quad) => Some(quad.transformation),
+            Primitive::VnMesh(mesh) => Some(mesh.mesh.quad.transformation),
             Primitive::Underline(underline) => Some(underline.transformation),
             Primitive::MonochromeSprite(sprite) => Some(sprite.transformation),
             Primitive::SubpixelSprite(sprite) => Some(sprite.transformation),
@@ -2615,6 +2668,7 @@ impl Primitive {
             Primitive::BackdropBlurRect(backdrop_blur_rect) => &backdrop_blur_rect.content_mask,
             Primitive::EffectQuad(effect_quad, _) => &effect_quad.content_mask,
             Primitive::Path(path) => &path.paint.content_mask,
+            Primitive::VnMesh(mesh) => &mesh.mesh.quad.content_mask,
             Primitive::Underline(underline) => &underline.content_mask,
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
             Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
@@ -2643,6 +2697,8 @@ struct BatchIterator<'a> {
     effect_quads_iter: Peekable<slice::Iter<'a, EffectQuad>>,
     paths_start: usize,
     paths_iter: Peekable<slice::Iter<'a, PaintedPath>>,
+    vn_meshes_start: usize,
+    vn_meshes_iter: Peekable<slice::Iter<'a, crate::VnPaintedMesh>>,
     underlines_start: usize,
     underlines_iter: Peekable<slice::Iter<'a, Underline>>,
     monochrome_sprites_start: usize,
@@ -2676,6 +2732,8 @@ impl<'a> BatchIterator<'a> {
             effect_quads_iter: scene.effect_quads[r.effect_quads].iter().peekable(),
             paths_start: r.paths.start,
             paths_iter: scene.paths[r.paths].iter().peekable(),
+            vn_meshes_start: r.vn_meshes.start,
+            vn_meshes_iter: scene.vn_meshes[r.vn_meshes].iter().peekable(),
             underlines_start: r.underlines.start,
             underlines_iter: scene.underlines[r.underlines].iter().peekable(),
             monochrome_sprites_start: r.monochrome_sprites.start,
@@ -2712,6 +2770,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                 self.backdrop_blur_rects_iter.peek().map(|b| b.order),
                 self.effect_quads_iter.peek().map(|e| e.order),
                 self.paths_iter.peek().map(|p| p.order),
+                self.vn_meshes_iter.peek().map(|m| m.mesh.quad.order),
                 self.underlines_iter.peek().map(|u| u.order),
                 self.monochrome_sprites_iter.peek().map(|s| s.order),
                 self.subpixel_sprites_iter.peek().map(|s| s.order),
@@ -2763,6 +2822,10 @@ impl<'a> BatchIterator<'a> {
             (
                 self.paths_iter.peek().map(|path| path.order),
                 PrimitiveKind::Path,
+            ),
+            (
+                self.vn_meshes_iter.peek().map(|m| m.mesh.quad.order),
+                PrimitiveKind::VnMesh,
             ),
             (
                 self.underlines_iter.peek().map(|u| u.order),
@@ -2889,6 +2952,20 @@ impl<'a> BatchIterator<'a> {
                 }
                 self.paths_start = paths_end;
                 Some(PrimitiveBatch::Paths(paths_start..paths_end))
+            }
+            PrimitiveKind::VnMesh => {
+                let start = self.vn_meshes_start;
+                let mut end = start + 1;
+                self.vn_meshes_iter.next();
+                while self
+                    .vn_meshes_iter
+                    .next_if(|mesh| (mesh.mesh.quad.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    end += 1;
+                }
+                self.vn_meshes_start = end;
+                Some(PrimitiveBatch::VnMeshes(start..end))
             }
             PrimitiveKind::Underline => {
                 let underlines_start = self.underlines_start;
@@ -3021,6 +3098,7 @@ pub enum PrimitiveBatch {
         range: Range<usize>,
     },
     Paths(Range<usize>),
+    VnMeshes(Range<usize>),
     Underlines(Range<usize>),
     MonochromeSprites {
         texture_id: AtlasTextureId,
@@ -3052,6 +3130,7 @@ impl PrimitiveBatch {
                 format!("effect quads ({}) with effect {}", range.len(), effect_id)
             }
             Self::Paths(range) => format!("paths ({})", range.len()),
+            Self::VnMeshes(range) => format!("meshes ({})", range.len()),
             Self::Underlines(range) => format!("underlines ({})", range.len()),
             Self::MonochromeSprites { texture_id, range } => {
                 format!(
@@ -5575,6 +5654,7 @@ mod vn_color_group_tests {
         isolation.text_paint = Some(Arc::new(crate::VnTextPaint {
             fill: crate::VnTextFill {
                 group_id: id,
+                meshes: Default::default(),
                 backgrounds: vec![crate::red().into(), crate::blue().into()],
             },
             bounds: [10., 20., 40., 30.],

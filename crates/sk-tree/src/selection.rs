@@ -710,10 +710,11 @@ pub(crate) fn text_element(
         None
     };
     let record = RECORDING.with(|c| c.get());
-    if range.is_none() && !record {
+    let rolls = crate::text_roll::applies(t, holder);
+    if range.is_none() && !record && !rolls {
         return display.into_any_element();
     }
-    let mut styled = StyledText::new(display);
+    let mut styled = StyledText::new(display.clone());
     if let Some((from, to)) = range {
         let map = TextMap::new(raw, ws, lead, shown.len(), case);
         let (a, b) = (map.to_display(from), map.to_display(to));
@@ -721,7 +722,8 @@ pub(crate) fn text_element(
             styled = styled.with_highlights([(a..b, highlight(t, holder))]);
         }
     }
-    if record {
+    let layout = rolls.then(|| styled.layout().clone());
+    let element = if record {
         Recorder {
             holder,
             ws,
@@ -733,6 +735,10 @@ pub(crate) fn text_element(
         .into_any_element()
     } else {
         styled.into_any_element()
+    };
+    match layout {
+        Some(layout) => crate::text_roll::wrap(t, holder, display, layout, element),
+        None => element,
     }
 }
 
