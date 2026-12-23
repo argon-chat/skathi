@@ -70,15 +70,10 @@ pub(crate) fn paint_gradient(
     if area == painted.0 && !background.is_tiled() {
         return window.paint_quad(quad(background));
     }
-    let scale = window.scale_factor();
     let offset = area.origin - painted.0.origin;
     window.paint_quad(quad(background.positioned_in(
-        [f32::from(offset.x) * scale, f32::from(offset.y) * scale],
-        [
-            f32::from(area.size.width) * scale,
-            f32::from(area.size.height) * scale,
-        ],
-        scale,
+        [offset.x.into(), offset.y.into()],
+        [area.size.width.into(), area.size.height.into()],
     )));
 }
 

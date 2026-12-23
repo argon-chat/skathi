@@ -670,7 +670,8 @@ mod tests {
         let tiled = |size: (f32, f32), offset: (f32, f32), repeat| {
             Background::vn_mesh(0)
                 .tiled(size, (false, false), offset, (false, false), repeat)
-                .positioned_in([0., 0.], [300., 200.], 2.)
+                .scale_lengths(2.)
+                .positioned_in([0., 0.], [300., 200.])
         };
         // 40x25 CSS pixels at scale 2, the first one half a tile in.
         let mesh_of = |b| painted(&mesh, b);

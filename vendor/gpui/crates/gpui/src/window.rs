@@ -4128,21 +4128,22 @@ where
     }
 }
 
-/// `background` with its tiles, if it has any, in device pixels from the corner of `bounds`.
-fn vn_mesh_placement(
+/// `background` with its lengths in device pixels, and its tiles, if it has any, from the corner of
+/// `bounds`.
+fn vn_background_placement(
     background: &Background,
     bounds: Bounds<ScaledPixels>,
     area: Bounds<ScaledPixels>,
     scale: f32,
 ) -> Background {
+    let background = background.scale_lengths(scale);
     if !background.is_tiled() && bounds == area {
-        return *background;
+        return background;
     }
     let offset = area.origin - bounds.origin;
     background.positioned_in(
         [offset.x.0, offset.y.0],
         [area.size.width.0, area.size.height.0],
-        scale,
     )
 }
 
@@ -7377,7 +7378,7 @@ impl Window {
             let quad = Quad {
                 bounds,
                 content_mask: paint.content_mask,
-                background: vn_mesh_placement(background, bounds, bounds, paint.scale_factor),
+                background: vn_background_placement(background, bounds, bounds, paint.scale_factor),
                 transformation,
                 ..Default::default()
             };
@@ -8874,7 +8875,10 @@ impl Window {
             order: 0,
             bounds: snapped_bounds,
             content_mask: self.snapped_content_mask(),
-            background: quad.background.opacity(opacity),
+            background: quad
+                .background
+                .opacity(opacity)
+                .scale_lengths(self.scale_factor()),
             border_color: quad.border_color.opacity(opacity),
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,
@@ -8901,7 +8905,7 @@ impl Window {
             order: 0,
             bounds,
             content_mask: self.snapped_content_mask(),
-            background: vn_mesh_placement(&quad.background, bounds, area, self.scale_factor),
+            background: vn_background_placement(&quad.background, bounds, area, self.scale_factor),
             border_color: quad.border_color,
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths,
