@@ -557,6 +557,7 @@ impl WindowsWindowInner {
         }
 
         self.handle_size_change(new_size, scale_factor, should_resize_renderer);
+        self.apply_pending_fullscreen();
         Some(0)
     }
 

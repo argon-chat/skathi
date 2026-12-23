@@ -19,6 +19,8 @@ const user32 =
         GetMonitorInfoW: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
         EnumDisplayMonitors: { args: [FFIType.u64, FFIType.ptr, FFIType.function, FFIType.i64], returns: FFIType.i32 },
         IsZoomed: { args: [FFIType.u64], returns: FFIType.i32 },
+        IsIconic: { args: [FFIType.u64], returns: FFIType.i32 },
+        ShowWindow: { args: [FFIType.u64, FFIType.i32], returns: FFIType.i32 },
         SetWindowPos: {
           args: [FFIType.u64, FFIType.u64, FFIType.i32, FFIType.i32, FFIType.i32, FFIType.i32, FFIType.u32],
           returns: FFIType.i32,
@@ -338,3 +340,61 @@ test.skipIf(!user32)(
   },
   T,
 );
+
+const iconic = () => win().IsIconic(hwnd) !== 0;
+async function whileMinimized(steps: () => Promise<void>) {
+  await app.eval("__sk_window_verb('minimize'); 'ok'");
+  await until(iconic, (m) => m, "the window to minimize");
+  await steps();
+  expect(iconic()).toBe(true);
+  win().ShowWindow(hwnd, 9 /* SW_RESTORE */);
+  await until(iconic, (m) => !m, "the window to restore");
+}
+async function enterMinimized() {
+  await app.eval("__SK_WINDOW__.appWindow.setFullscreen(true); 'ok'");
+  await until(page, (p) => p.fullscreen, "isFullscreen() while minimized");
+}
+const leaveMinimized = () => leave("__SK_WINDOW__.appWindow.setFullscreen(false); 'ok'");
+
+for (const maximized of [false, true]) {
+  test.skipIf(!user32)(
+    `fullscreen changed while minimized applies on restore, ${maximized ? "maximized" : "windowed"} before`,
+    async () => {
+      if (maximized) {
+        await app.eval("__sk_window_verb('maximize'); 'ok'");
+        await until(native, (n) => n.zoomed && sameRect(n.client, n.work), "the maximized client rect");
+      }
+      const before = native();
+      const expectBack = async () => {
+        const after = await until(native, (n) => sameRect(n.window, before.window), "the rect from before fullscreen");
+        expect(after).toEqual(before);
+      };
+
+      await app.eval("__SK_WINDOW__.appWindow.setFullscreen(true); 'ok'");
+      await expectFullscreenCoversTheMonitor(null);
+      await whileMinimized(async () => {
+        // Asking twice is asking once, in one turn or in two.
+        await leave("for (let i = 0; i < 2; i++) __SK_WINDOW__.appWindow.setFullscreen(false); 'ok'");
+        await leaveMinimized();
+      });
+      await expectBack();
+
+      await whileMinimized(enterMinimized);
+      await expectFullscreenCoversTheMonitor(null);
+      await leaveMinimized();
+      await expectBack();
+
+      await whileMinimized(async () => {
+        await enterMinimized();
+        await leaveMinimized();
+      });
+      await expectBack();
+
+      if (maximized) {
+        await app.eval("__sk_window_verb('unmaximize'); 'ok'");
+        await until(native, (n) => !n.zoomed, "the window to unmaximize");
+      }
+    },
+    T,
+  );
+}
