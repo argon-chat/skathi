@@ -15,7 +15,7 @@ declare namespace SkathiElements {
     x: number;
     y: number;
   };
-  export interface Events {
+  export interface $Events {
     "node-graph": {
       select: number[];
       move: Moved;

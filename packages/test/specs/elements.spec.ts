@@ -120,6 +120,104 @@ describe("a picture beside the same elements of the page", () => {
   );
 });
 
+describe("a picture on a page whose styles change", () => {
+  let app: SkApp;
+  afterAll(() => app.close());
+
+  /** The program's picture and the page's elements, pixel by pixel. */
+  async function twins(kind = ".pane") {
+    await Bun.sleep(120);
+    const shot = readPng(await app.screenshot());
+    const scale = Number(await app.eval("devicePixelRatio"));
+    const [program, page] = [
+      await app.locator(`${kind}.program`).boundingBox(),
+      await app.locator(`${kind}.page`).boundingBox(),
+    ];
+    const at = (box: typeof page, x: number, y: number) =>
+      shot.at(Math.round(box.x * scale) + x, Math.round(box.y * scale) + y);
+    const different: string[] = [];
+    const colors = new Map<string, number>();
+    for (let y = 0; y < Math.round(page.h * scale); y++)
+      for (let x = 0; x < Math.round(page.w * scale); x++) {
+        const [a, b] = [at(program, x, y), at(page, x, y)];
+        colors.set(b.join(), (colors.get(b.join()) ?? 0) + 1);
+        if (a.some((v, i) => Math.abs(v - b[i]!) > 8)) different.push(`${x},${y}: ${a} / ${b}`);
+      }
+    return { different: different.slice(0, 5), colors };
+  }
+
+  test(
+    "follows its query container",
+    async () => {
+      app = await launch({
+        app: "packages/test/fixtures/elements-styles/src/main.ts",
+        exe: EXE,
+        window: [700, 400],
+        label: "elements-styles",
+        env: { NODE_GRAPH_PROBE: "1" },
+      });
+      await until("the first face", async () =>
+        app.eval("[...document.fonts].find(f => f.family === 'Twin').status === 'loaded'"),
+      );
+      const wide = await twins();
+      expect(wide.different).toEqual([]);
+      expect(wide.colors.has("128,48,64")).toBe(true);
+      await app.eval("widen(false)");
+      const narrow = await twins();
+      expect(narrow.different).toEqual([]);
+      expect(narrow.colors.has("128,48,64")).toBe(false);
+    },
+    T,
+  );
+
+  test(
+    "takes a face of its font that comes later, and asks for one only it names",
+    async () => {
+      expect(await app.eval("[...document.fonts].find(f => f.family === 'Solo').status")).toBe("loaded");
+      const before = readPng(await app.screenshot());
+      await app.eval(`(async () => {
+        const file = await fetch("/src/bold.woff2");
+        const bold = new FontFace("Twin", await file.arrayBuffer(), { weight: "700" });
+        document.fonts.add(await bold.load());
+      })()`);
+      await until("the page to use it", async () => changedRegion(before, readPng(await app.screenshot())));
+      expect((await twins()).different).toEqual([]);
+    },
+    T,
+  );
+
+  test(
+    "is after a change of its contents what a new element paints",
+    async () => {
+      await app.eval("grow(2)");
+      const few = await twins(".tall");
+      expect(few.different).toEqual([]);
+      await app.eval("grow(6)");
+      const more = await twins(".tall");
+      expect(more.different).toEqual([]);
+      expect(more.colors.get("95,107,128")).toBeGreaterThan(few.colors.get("95,107,128") ?? 0);
+      await app.eval("grow(0)");
+    },
+    T,
+  );
+
+  test(
+    "goes with its focused element, removed by a timer",
+    async () => {
+      const box = await app.locator(".focusable").boundingBox();
+      const head = async () => readPng(await app.screenshot()).at(Math.round(box.x + 30), Math.round(box.y + 30));
+      await app.locator(".focusable").focus();
+      await until("the look of the focus", async () => (await head()).join() === "47,98,217");
+      await app.eval("removeLater()");
+      await until("it to go", async () => (await app.locator(".focusable").count()) === 0);
+      await Bun.sleep(100);
+      expect(await head()).toEqual([16, 18, 22]);
+      await app.expectNoErrors();
+    },
+    T,
+  );
+});
+
 test(
   "a Svelte page listens to an element with its own attributes",
   async () => {
@@ -244,12 +342,26 @@ describe("the node graph", () => {
       await app.locator("button.theme").click();
       const light = await shot("light");
       expect(changedRegion(dark, light, 12, { x: left, y: top, w: 700, h: 500 })?.w).toBe(700);
+      // A locked node is selected and stays where it is.
       await app.locator("button.lock").click();
-      await mouse({ x: 5, y: 5, kind: "move" });
+      await reads("button.lock", "Unlock");
       await heard();
-      await app.locator("button.more").click();
-      const more = await shot("more");
-      expect(changedRegion(light, more, 12, { x: left, y: top, w: 700, h: 500 })).not.toBeNull();
+      await mouse({ x: 5, y: 5, kind: "click" });
+      await mouse({ x: 5, y: 5, kind: "click", clicks: 2 });
+      await reads(".selected", "nothing");
+      const still = await shot("locked");
+      const [, node] = (await heard()).findLast((e: unknown[]) => e[0] === "view");
+      const over = { x: node.x + 300 * node.scale, y: node.y + 60 * node.scale };
+      await heard();
+      await mouse({ ...over, kind: "down" });
+      await mouse({ x: over.x + 50, y: over.y + 50, kind: "move", held: true });
+      await mouse({ x: over.x + 50, y: over.y + 50, kind: "up" });
+      await reads(".selected", "1");
+      expect((await heard()).map((e: unknown[]) => e[0])).not.toContain("move");
+      await mouse({ x: 5, y: 5, kind: "click" });
+      await reads(".selected", "nothing");
+      const graph = { x: left, y: top, w: 700, h: 500 };
+      expect(changedRegion(still, await shot("still"), 12, graph)).toBeNull();
     },
     T,
   );

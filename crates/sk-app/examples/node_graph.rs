@@ -165,6 +165,8 @@ enum Drag {
 
 struct NodeGraph {
     graph: Graph,
+    /// Counts the graphs made. A node or a wire of another graph is another picture.
+    made: u64,
     view: View,
     hovered: Option<usize>,
     selected: BTreeSet<usize>,
@@ -176,6 +178,7 @@ impl NodeGraph {
     fn new(cx: &mut ElementContext) -> Self {
         let mut own = Self {
             graph: Graph::default(),
+            made: 0,
             view: View::new(1., at(24., 24.)),
             hovered: None,
             selected: BTreeSet::new(),
@@ -195,6 +198,7 @@ impl NodeGraph {
                 cx.move_part(("node", node as u64), Point::default());
             }
             self.graph = Graph::new(count);
+            self.made += 1;
             self.hovered = None;
             self.selected.clear();
             self.drag = Drag::None;
@@ -203,9 +207,18 @@ impl NodeGraph {
         self.locked = cx.attribute("locked").is_some_and(|v| v != "false");
     }
 
-    /// What a node looks like, as the revision of its part.
+    /// What a node looks like.
     fn look(&self, node: usize) -> u64 {
         u64::from(self.hovered == Some(node)) | u64::from(self.selected.contains(&node)) << 1
+    }
+
+    /// The revision of the part of a node with `look`.
+    fn node_revision(&self, look: u64) -> u64 {
+        self.made << 2 | look
+    }
+
+    fn wire_revision(&self, wire: &Wire) -> u64 {
+        self.made << 32 | wire.revision
     }
 
     fn paint_node(node: &Node, look: u64, canvas: &mut Canvas) {
@@ -272,7 +285,7 @@ impl NodeGraph {
 
     fn redraw(&self, node: usize, cx: &mut ElementContext) {
         let look = self.look(node);
-        cx.record_part(("node", node as u64), look, |c| {
+        cx.record_part(("node", node as u64), self.node_revision(look), |c| {
             Self::paint_node(&self.graph.nodes[node], look, c)
         });
     }
@@ -285,10 +298,8 @@ impl NodeGraph {
         for changed in old.into_iter().chain(node) {
             self.redraw(changed, cx);
         }
-        cx.cursor(match node.is_some() && !self.locked {
-            true => Cursor::PointingHand,
-            false => Cursor::Arrow,
-        });
+        let grabs = node.is_some() && !self.locked;
+        cx.cursor(grabs.then_some(Cursor::PointingHand));
     }
 
     fn select(&mut self, nodes: BTreeSet<usize>, cx: &mut ElementContext) {
@@ -316,7 +327,7 @@ impl NodeGraph {
             self.graph.wires[index].revision += 1;
             let wire = &self.graph.wires[index];
             let curve = self.graph.curve(wire);
-            cx.record_part(("wire", index as u64), wire.revision, |c| {
+            cx.record_part(("wire", index as u64), self.wire_revision(wire), |c| {
                 Self::paint_wire(curve, c)
             });
         }
@@ -421,17 +432,15 @@ impl NativeElement for NodeGraph {
     fn paint(&mut self, canvas: &mut Canvas) {
         let size = canvas.size();
         canvas.world("graph", |c| {
-            c.part("grid", self.graph.nodes.len() as u64, |c| {
-                Self::paint_grid(self.graph.size, c)
-            });
+            c.part("grid", self.made, |c| Self::paint_grid(self.graph.size, c));
             for (at, wire) in self.graph.wires.iter().enumerate() {
-                c.part(("wire", at as u64), wire.revision, |c| {
+                c.part(("wire", at as u64), self.wire_revision(wire), |c| {
                     Self::paint_wire(self.graph.curve(wire), c)
                 });
             }
             for (at, node) in self.graph.nodes.iter().enumerate() {
                 let look = self.look(at);
-                c.part(("node", at as u64), look, |c| {
+                c.part(("node", at as u64), self.node_revision(look), |c| {
                     Self::paint_node(node, look, c)
                 });
             }
@@ -528,7 +537,7 @@ impl NativeElement for NodeGraph {
 }
 
 /// `<frame-probe>`, for the specs: animates while it is seen, lets the pointer through at its left
-/// edge, and panics when pressed.
+/// edge, writes in the font its `face` names, and panics when pressed.
 struct Probe;
 
 impl NativeElement for Probe {
@@ -536,6 +545,11 @@ impl NativeElement for Probe {
         let size = canvas.size();
         canvas.set_fill(rgb(0xff3366));
         canvas.fill_rect(Rect::new(0., 0., size.width, size.height));
+        if let Some(face) = canvas.attribute("face") {
+            canvas.set_font_family(Some(face));
+            canvas.set_fill(rgb(0xffffff));
+            canvas.fill_text("text", at(20., 20.));
+        }
     }
 
     fn update(&mut self, change: Change, cx: &mut ElementContext) {

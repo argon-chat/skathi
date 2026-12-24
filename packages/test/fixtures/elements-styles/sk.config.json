@@ -1,0 +1,13 @@
+{
+  "$comment": "A program's picture while the styles around it change.",
+
+  "name": "sk-test-elements-styles",
+
+  "window": {
+    "title": "Skathi — elements and styles (fixture)",
+    "width": 700,
+    "height": 400,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

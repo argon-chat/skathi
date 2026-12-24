@@ -44,6 +44,8 @@
     "windows/src/**/*.vue",
     "elements/src/**/*.ts",
     "elements/src/**/*.vue",
+    "elements-styles/src/**/*.ts",
+    "elements-styles/src/**/*.vue",
     "node-graph/src/**/*.ts",
     "node-graph/src/**/*.vue",
     "pen-draw/src/**/*.ts",
