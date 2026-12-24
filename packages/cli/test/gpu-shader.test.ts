@@ -29,6 +29,7 @@ import {
   vertexBufferLayout,
 } from "../effects/gpu-shader";
 import { prune } from "../effects/gpu/codegen";
+import { ShaderInputs } from "../effects/inputs";
 import { resolveCompiler, ShaderCompilerError } from "../effects/redslangc";
 import { defineShader } from "../../runtime/src/std/gpu";
 
@@ -951,6 +952,20 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       ["bloomFragment", {}],
     ]);
   });
+});
+
+test("a first read is checked even when the importer has no watcher", async () => {
+  const part = write(join(scratch, "first-read.h"), "one");
+  const inputs = new ShaderInputs(undefined);
+  const out = await inputs.run(async () => {
+    const text = readFileSync(part, "utf8");
+    if (text === "one") write(part, "two");
+    return { text, dependencies: [part], probed: [] };
+  });
+  expect(out.text).toBe("two");
+  expect(new ShaderInputs(inputs).unchanged).toBe(true);
+  write(part, "three");
+  expect(new ShaderInputs(inputs).unchanged).toBe(false);
 });
 
 describe.skipIf(!compiler)("importing a .slang file", () => {

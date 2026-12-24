@@ -13,13 +13,14 @@ function digest(file: string): string | null {
 export class ShaderInputs {
   readonly files = new Map<string, string | null>();
   private readonly before = new Map<string, string | null>();
+  private verified = true;
   readonly unchanged: boolean;
 
   constructor(
     previous: ShaderInputs | undefined,
     private readonly visit?: (file: string) => void,
   ) {
-    this.unchanged = previous !== undefined;
+    this.unchanged = previous?.verified ?? false;
     for (const [file, hash] of previous?.files ?? []) {
       visit?.(file);
       const current = digest(file);
@@ -40,7 +41,7 @@ export class ShaderInputs {
       const hash = digest(path);
       this.files.set(path, hash);
       // A file first reported after the read may already have changed. A miss can be checked directly.
-      if (this.visit && (dependencies.includes(path) || hash !== null)) retry = true;
+      if (dependencies.includes(path) || hash !== null) retry = true;
     }
     return retry;
   }
@@ -48,8 +49,9 @@ export class ShaderInputs {
   async run<T extends CompilerFiles>(compile: () => Promise<T>): Promise<T> {
     const result = await compile();
     if (!this.track(result)) return result;
-    const watched = await compile();
-    this.track(watched);
-    return watched;
+    const confirmed = await compile();
+    // An edit during validation can introduce a second set of inputs.
+    if (this.track(confirmed)) this.verified = false;
+    return confirmed;
   }
 }

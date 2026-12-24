@@ -4,16 +4,16 @@
 // vendor/redslangc, or `cargo install redslangc`).
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { cacheRoot } from "../cli/host";
 import type { OnBytes } from "../cli/host-fetch";
 import { currentPlatform, type Platform } from "../cli/platform";
 import { isRecord, list } from "./common/text";
-import { COMPILER_JOBS, requestCompiler, ShaderCompilerError } from "./server";
+import { COMPILER_JOBS, compilerStamp, requestCompiler, ShaderCompilerError } from "./server";
 
-export { ShaderCompilerError };
+export { compilerStamp, ShaderCompilerError };
 
 /** One message as redslangc reports it. */
 export interface CompilerMessage {
@@ -112,20 +112,20 @@ function assetKey(platform: Platform = currentPlatform(), arch: string = process
   return `${platform}-${arch}`;
 }
 
-const versions = new Map<string, { size: number; mtimeMs: number; version: string; slang: string }>();
+const versions = new Map<string, { stamp: string; version: string; slang: string }>();
 
 /** What `redslangc --version` says: `redslangc 0.1.0 (Slang 2026.12)`. */
 export function compilerVersion(path: string): { version: string; slang: string } {
   if (path === cachedCompiler()) return PIN;
-  const { size, mtimeMs } = statSync(path);
+  const stamp = compilerStamp(path);
   const known = versions.get(path);
-  if (known && known.size === size && known.mtimeMs === mtimeMs) return known;
+  if (known?.stamp === stamp) return known;
   const r = spawnSync(path, ["--version"], { encoding: "utf8", timeout: 30_000, windowsHide: true });
   if (r.error) throw new ShaderCompilerError(`${path} could not be run: ${r.error.message}`);
   const m = /redslangc\s+(\S+)\s+\(Slang\s+([^)]+)\)/.exec(r.stdout ?? "");
   if (r.status !== 0 || !m) throw new ShaderCompilerError(`${path} is not redslangc (--version: ${r.stdout.trim()})`);
   const version = { version: m[1]!, slang: m[2]!.trim() };
-  versions.set(path, { ...version, size, mtimeMs });
+  versions.set(path, { ...version, stamp });
   return version;
 }
 

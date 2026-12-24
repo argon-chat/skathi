@@ -1,5 +1,6 @@
 // A separate CLI process must finish with its compiler servers still warm.
 import { strict as assert } from "node:assert";
+import { utimesSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { resolveCompiler, runCompiler } from "../effects/redslangc";
 
@@ -39,4 +40,11 @@ assert.deepEqual(
   (await Promise.all(batch())).map((r) => r.pid),
   pids,
 );
+const codegen = () => runCompiler(compiler, { codegen: {} });
+const idle = (await ask({}, true)).pid;
+const normal = (await codegen()).json.pid;
+const time = new Date(Date.now() - 60_000);
+utimesSync(compiler, time, time);
+assert.notEqual((await codegen()).json.pid, normal);
+assert.notEqual((await ask({}, true)).pid, idle);
 console.log("done");

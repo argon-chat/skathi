@@ -1,13 +1,22 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { statSync } from "node:fs";
 import { availableParallelism, constants, setPriority } from "node:os";
 import { isRecord } from "./common/text";
 
 export class ShaderCompilerError extends Error {}
 
+/** Identifies the executable that must answer a request and populate its caches. */
+export function compilerStamp(path: string): string {
+  const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat) throw new ShaderCompilerError(`no redslangc at ${path}`);
+  return [path, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("\0");
+}
+
 type Reply = Record<string, unknown>;
 
 interface Job {
   compiler: string;
+  stamp: string;
   name: string;
   frame: Buffer;
   resolve: (value: Reply) => void;
@@ -27,6 +36,7 @@ class Server {
   constructor(
     private readonly pool: Pool,
     readonly compiler: string,
+    readonly stamp: string,
     idle: boolean,
   ) {
     // A server inherits a snapshot of the environment. DXC is selected per request.
@@ -136,15 +146,19 @@ class Pool {
       const free = [...this.servers].filter((s) => !s.active);
       if (!free.length && this.servers.size >= this.limit) return;
       // Keep later passes and edits on the process that has this shader's imports.
-      const owner = (job: Job) => [...this.servers].find((s) => s.compiler === job.compiler && s.names.has(job.name));
+      const owner = (job: Job) => [...this.servers].find((s) => s.stamp === job.stamp && s.names.has(job.name));
       const next = this.queue.findIndex((job) => !owner(job)?.active);
       if (next < 0) return;
       const job = this.queue.splice(next, 1)[0]!;
-      let server = owner(job) ?? free.find((s) => s.compiler === job.compiler);
+      let server: Server | undefined;
       try {
+        if (job.stamp !== compilerStamp(job.compiler))
+          throw new Error("compiler changed while the request was queued, retry the build");
+        for (const s of free) if (s.compiler === job.compiler && s.stamp !== job.stamp) s.stop();
+        server = owner(job) ?? free.find((s) => s.stamp === job.stamp);
         if (!server) {
           if (this.servers.size >= this.limit) free[0]!.stop();
-          server = new Server(this, job.compiler, this.idle);
+          server = new Server(this, job.compiler, job.stamp, this.idle);
           this.servers.add(server);
         }
         server.send(job);
@@ -167,6 +181,6 @@ export function requestCompiler(compiler: string, request: object, idle: boolean
   frame.writeUInt32LE(frame.length - 4);
   frame.write(json, 4);
   return new Promise((resolve, reject) => {
-    (idle ? background : foreground).run({ compiler, name, frame, resolve, reject });
+    (idle ? background : foreground).run({ compiler, stamp: compilerStamp(compiler), name, frame, resolve, reject });
   });
 }

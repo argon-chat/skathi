@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { EffectsError, formatProblems, type Problem } from "../common/problem";
 import { posix, readText, sha256 } from "../common/text";
 import { ShaderInputs } from "../inputs";
-import { compileShaders, resolveCompiler, ShaderCompilerError } from "../redslangc";
+import { compilerStamp, compileShaders, resolveCompiler, ShaderCompilerError } from "../redslangc";
 import type { Backend } from "./backends";
 import { compileGpuShader } from "./compile";
 import { shaderModule } from "./descriptor";
@@ -160,7 +160,7 @@ export async function slangImport(o: ShaderOptions, file: string, depends?: (fil
   const blobs = [backends.join(","), background.join(","), o.asked];
   const mine = ++compiles;
   newest.set(set, mine);
-  const id = [file, compiler, process.env.REDSLANG_DXC, sha256(source), ...blobs].join("\0");
+  const id = [file, key, compilerStamp(compiler), process.env.REDSLANG_DXC, sha256(source), ...blobs].join("\0");
   const previous = compiled.get(set);
   const inputs = new ShaderInputs(previous?.inputs, o.depends || depends ? visit : undefined);
   let build = previous;

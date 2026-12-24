@@ -31,6 +31,7 @@ import { ShaderInputs } from "./inputs";
 import { type Apple, metallib } from "./metallib";
 import {
   type CompilerMessage,
+  compilerStamp,
   compilerVersion,
   compileShaders,
   PIN,
@@ -360,7 +361,13 @@ export async function compileEffects(
   }
   const build = async (s: EffectSource) => {
     if (!watch) return compile(compiler, s, includes, options);
-    const id = JSON.stringify([compiler, process.env.REDSLANG_DXC, options.formats, options.metal, sha256(s.source)]);
+    const id = JSON.stringify([
+      compilerStamp(compiler),
+      process.env.REDSLANG_DXC,
+      options.formats,
+      options.metal,
+      sha256(s.source),
+    ]);
     const before = watch.previous.get(s.file);
     const inputs = new ShaderInputs(before?.inputs, watch.visit);
     if (before?.id === id && inputs.unchanged) return before.compiled;
