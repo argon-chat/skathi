@@ -34,7 +34,7 @@ function slangFields(lines: string[], layout: RecordLayout, prefix = "value", st
     // Avoid copying all eight stops per pixel when indexing WGSL's function-local arrays.
     const lazyStops = layout.name === "Background" && name === "colors";
     if (lazyStops) {
-      lines.push("#if defined(SK_WGPU)", `    ${prefix}.stop_base = base + ${start + offset / 4}u;`, "#else");
+      lines.push("#if defined(SK_LAZY_STOPS)", `    ${prefix}.stop_base = base + ${start + offset / 4}u;`, "#else");
     }
     for (let i = 0; i < count; ++i) {
       const index = start + (offset + i * (size / count)) / 4;
@@ -100,7 +100,7 @@ function slang(records: Records): string {
     "#endif",
     "",
     "LinearColorStop gradient_stop(Background background, uint index) {",
-    "#if defined(SK_WGPU)",
+    "#if defined(SK_LAZY_STOPS)",
     `    return read_linear_color_stop(background.stop_base + index * ${record(records, "LinearColorStop").stride / 4}u);`,
     "#else",
     "    return background.colors[index];",
@@ -123,7 +123,10 @@ function rust(records: Records, layoutHash: string): string {
   const lines = [
     generated,
     "use super::*;",
-    "use crate::{DevicePixels, LinearColorStop, VnMesh, VnMeshPoint};",
+    "use crate::{",
+    "    DevicePixels, LinearColorStop, VnDrawChunk, VnDrawGlyph, VnDrawPart, VnDrawView, VnMesh,",
+    "    VnMeshPoint,",
+    "};",
     "",
     "/// SHA-256 of the renderer's instance records, frame uniforms and binding slots.",
     "pub const RENDER_SHADER_LAYOUT_HASH: &str =",
@@ -212,7 +215,7 @@ async function probe(compiler: string, layout: string): Promise<RendererLayout> 
     compareRecord(expected, record(metal, name), "metal");
     return expected;
   });
-  const decoders = slang(records.filter((r) => !uniforms.includes(r.name)));
+  const decoders = slang(records.filter((r) => !uniforms.includes(r.name) && !r.name.startsWith("VnDraw")));
   return { records, slots: bindings.reflect(json), decoders };
 }
 
@@ -297,6 +300,8 @@ export async function generateRendererLayout(check: boolean, compiler: string): 
         WgpuGroup: "GROUP",
         WgpuFrame: "FRAME",
         WgpuInstance: "INSTANCE",
+        WgpuDrawing: "DRAWING",
+        WgpuDrawingTexture: "DRAWING_TEXTURE",
         WgpuTexture: "TEXTURE",
         WgpuOutput: "OUTPUT",
       }),

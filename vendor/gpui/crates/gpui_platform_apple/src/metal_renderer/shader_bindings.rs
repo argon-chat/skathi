@@ -36,6 +36,17 @@ const _: () = {
     assert!(VnMeshInputIndex::Meshes as usize == 0);
     assert!(VnMeshInputIndex::Points as usize == 1);
     assert!(VnMeshInputIndex::ViewportSize as usize == 3);
+    assert!(VnDrawingInputIndex::Items as usize == 0);
+    assert!(VnDrawingInputIndex::Parts as usize == 1);
+    assert!(VnDrawingInputIndex::Glyphs as usize == 2);
+    assert!(VnDrawingInputIndex::ViewportSize as usize == 3);
+    assert!(VnDrawingInputIndex::Chunks as usize == 4);
+    assert!(VnDrawingInputIndex::Views as usize == 5);
+    assert!(VnDrawingInputIndex::GlyphTexture as usize == 6);
+    assert!(VnDrawingInputIndex::Image0 as usize == 7);
+    assert!(VnDrawingInputIndex::Image1 as usize == 8);
+    assert!(VnDrawingInputIndex::Image2 as usize == 9);
+    assert!(VnDrawingInputIndex::Image3 as usize == 10);
     assert!(BackdropInputIndex::Globals as usize == 0);
     assert!(BackdropInputIndex::Instances as usize == 1);
     assert!(BackdropInputIndex::ViewportSize as usize == 2);

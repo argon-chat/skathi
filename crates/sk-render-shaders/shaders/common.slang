@@ -1,14 +1,18 @@
 #include "layout.slang"
 
 #if defined(SK_D3D12)
+#if !defined(SK_VN_DRAWING)
 #define SK_STRUCTURED_INSTANCES
+#endif
 ConstantBuffer<FrameGlobals> globals : register(b0);
 cbuffer BatchParams : register(b1) {
     uint batch_start_index;
 };
 #elif defined(SK_METAL)
+#if !defined(SK_VN_DRAWING)
 #define SK_STRUCTURED_INSTANCES
-#if defined(SK_PATH_TILE) || defined(SK_VN_LAYER) || defined(SK_VN_MESH)
+#endif
+#if defined(SK_PATH_TILE) || defined(SK_VN_LAYER) || defined(SK_VN_MESH) || defined(SK_VN_DRAWING)
 [[vk::binding(3, 0)]] cbuffer Viewport : register(b3) { int2 viewport_size; };
 #else
 #if !defined(SK_EFFECTS) && !defined(SK_VN_UNDERLAY) && !defined(SK_BLUR_RECT) && !defined(SK_NATIVE_VIEW)
@@ -25,13 +29,30 @@ cbuffer BatchParams : register(b1) {
 #endif
 #if defined(SK_SURFACE)
 [[vk::binding(0, 1)]] ConstantBuffer<SurfaceBounds> surface_locals;
-#else
+#elif !defined(SK_VN_DRAWING)
 [[vk::binding(0, 1)]] StructuredBuffer<uint> words;
 #endif
 #endif
 
+#if defined(SK_VN_DRAWING)
+#if defined(SK_D3D12)
+StructuredBuffer<uint4> items : register(t1);
+#elif defined(SK_METAL)
+[[vk::binding(0, 0)]] StructuredBuffer<uint4> items : register(t0);
+#else
+[[vk::binding(0, 1)]] StructuredBuffer<uint4> items;
+#endif
+
+uint read_word(uint index) {
+    // The DXBC compiler fails on a dynamic index into a loaded vector.
+    uint4 row = items[index >> 2u];
+    uint2 pair = (index & 2u) != 0u ? row.zw : row.xy;
+    return (index & 1u) != 0u ? pair.y : pair.x;
+}
+#endif
+
 #if !defined(SK_SURFACE) && !defined(SK_NATIVE_VIEW)
-#if !defined(SK_STRUCTURED_INSTANCES)
+#if !defined(SK_STRUCTURED_INSTANCES) && !defined(SK_VN_DRAWING)
 uint read_word(uint index) {
     return words[index];
 }

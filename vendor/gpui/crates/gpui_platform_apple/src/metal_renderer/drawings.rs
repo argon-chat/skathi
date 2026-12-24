@@ -1,0 +1,279 @@
+//! Buffers that keep a [`gpui::VnDrawing`]'s items between frames.
+//!
+//! Changes are staged and copied on the frame's own command buffer: Metal tracks the hazards, so
+//! a frame in flight finishes reading an item before it is overwritten.
+
+use super::*;
+use gpui::{VN_DRAWING_SLOTS, VnDrawing, VnGlyphAtlas, VnKept};
+use objc2_metal::MTLIndexType;
+use std::collections::HashMap;
+
+/// Frames a drawing may be missing from before its buffers are freed.
+const IDLE_FRAMES: u32 = 60;
+const INDICES: usize = VN_DRAWING_SLOTS as usize * 6;
+
+type MetalBuffer = Retained<ProtocolObject<dyn MTLBuffer>>;
+type Blit = ProtocolObject<dyn MTLBlitCommandEncoder>;
+
+#[derive(Default)]
+struct Buffer {
+    buffer: Option<MetalBuffer>,
+    synced: u64,
+}
+
+struct Copied {
+    drawing: Weak<VnDrawing>,
+    items: Buffer,
+    parts: Buffer,
+    glyphs: Buffer,
+    chunks: Buffer,
+    idle: u32,
+}
+
+struct Atlas {
+    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    synced: u64,
+}
+
+/// What a renderer holds for the drawings it shows. Empty until one is shown.
+#[derive(Default)]
+pub(super) struct Drawings {
+    copies: HashMap<u64, Copied>,
+    atlas: Option<Atlas>,
+    /// Two triangles for each slot of an instance.
+    indices: Option<MetalBuffer>,
+    /// The frame's drawings and their views, by their place in the scene.
+    painted: Vec<(Arc<VnDrawing>, InstanceBinding)>,
+}
+
+fn sync_buffer<T: Copy + Default + PartialEq>(
+    device: &ProtocolObject<dyn MTLDevice>,
+    blit: &Blit,
+    writer: &mut InstanceBufferWriter,
+    buffer: &mut Buffer,
+    kept: &mut VnKept<T>,
+) -> Result<()> {
+    let needed = mem::size_of_val(kept.data()).max(256);
+    if (buffer.buffer.as_ref()).is_none_or(|buffer| buffer.length() < needed) {
+        let capacity = (needed + needed / 4).next_multiple_of(65536);
+        let created = device
+            .newBufferWithLength_options(capacity, MTLResourceOptions::StorageModePrivate)
+            .context("creating a drawing buffer")?;
+        *buffer = Buffer {
+            buffer: Some(created),
+            synced: 0,
+        };
+    }
+    let target = buffer.buffer.as_ref().context("drawing buffer missing")?;
+    for range in kept.take_changes(&mut buffer.synced) {
+        let records = &kept.data()[range.start as usize..range.end as usize];
+        let staged = writer.write(records)?;
+        // SAFETY: both ranges lie in their buffers, which the command buffer retains.
+        unsafe {
+            blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                &staged.buffer,
+                staged.offset,
+                target,
+                range.start as usize * mem::size_of::<T>(),
+                mem::size_of_val(records),
+            );
+        }
+    }
+    Ok(())
+}
+
+impl Drawings {
+    fn sync_atlas(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        blit: &Blit,
+        writer: &mut InstanceBufferWriter,
+        glyphs: &mut VnGlyphAtlas,
+    ) -> Result<()> {
+        let (width, height) = (VnGlyphAtlas::WIDTH as usize, glyphs.height() as usize);
+        if (self.atlas.as_ref()).is_none_or(|atlas| atlas.texture.height() != height) {
+            let descriptor = MTLTextureDescriptor::new();
+            descriptor.setPixelFormat(MTLPixelFormat::R8Unorm);
+            // SAFETY: the glyph atlas is never empty and stays within Metal's texture sizes.
+            unsafe {
+                descriptor.setWidth(width);
+                descriptor.setHeight(height);
+            }
+            descriptor.setUsage(MTLTextureUsage::ShaderRead);
+            descriptor.setStorageMode(MTLStorageMode::Private);
+            self.atlas = Some(Atlas {
+                texture: device
+                    .newTextureWithDescriptor(&descriptor)
+                    .context("creating the glyph texture of drawings")?,
+                synced: 0,
+            });
+        }
+        let atlas = self.atlas.as_mut().context("glyph texture missing")?;
+        for [x, y, w, h] in glyphs.take_changes(&mut atlas.synced) {
+            let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
+            let rows: Vec<u8> = (y..y + h)
+                .flat_map(|row| &glyphs.pixels()[row * width + x..][..w])
+                .copied()
+                .collect();
+            let staged = writer.write(&rows)?;
+            // SAFETY: the rectangle lies in the texture, and the staged rows hold all of it.
+            unsafe {
+                blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    &staged.buffer,
+                    staged.offset,
+                    w,
+                    rows.len(),
+                    MTLSize { width: w, height: h, depth: 1 },
+                    &atlas.texture,
+                    0,
+                    0,
+                    MTLOrigin { x, y, z: 0 },
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+impl MetalRenderer {
+    /// Copies what changed in the drawings of this frame, ahead of its render passes.
+    pub(super) fn sync_drawings(
+        &mut self,
+        scene: &Scene,
+        writer: &mut InstanceBufferWriter,
+        command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+    ) -> Result<()> {
+        let drawings = &mut self.drawings;
+        drawings.painted.clear();
+        drawings.copies.retain(|_, copy| {
+            copy.idle += 1;
+            copy.idle < IDLE_FRAMES && copy.drawing.strong_count() > 0
+        });
+        if scene.vn_drawings.is_empty() {
+            if drawings.copies.is_empty() {
+                drawings.atlas = None;
+            }
+            return Ok(());
+        }
+        if drawings.indices.is_none() {
+            let indices: Vec<u16> = (0..VN_DRAWING_SLOTS as u16)
+                .flat_map(|slot| [0, 1, 2, 2, 1, 3].map(|corner| slot * 4 + corner))
+                .collect();
+            // SAFETY: Metal copies the indices, whose length is given.
+            drawings.indices = unsafe {
+                self.device.newBufferWithBytes_length_options(
+                    ptr::NonNull::from(&indices[..]).cast(),
+                    mem::size_of_val(&indices[..]),
+                    MTLResourceOptions::StorageModeShared,
+                )
+            };
+        }
+        let blit = command_buffer
+            .blitCommandEncoder()
+            .context("creating the blit encoder of drawings")?;
+        let mut sync = || -> Result<()> {
+            for painted in &scene.vn_drawings {
+                let mut state = painted.drawing.lock();
+                let copy = (drawings.copies)
+                    .entry(painted.drawing.id())
+                    .or_insert_with(|| Copied {
+                        drawing: Arc::downgrade(&painted.drawing),
+                        items: Buffer::default(),
+                        parts: Buffer::default(),
+                        glyphs: Buffer::default(),
+                        chunks: Buffer::default(),
+                        idle: 0,
+                    });
+                copy.idle = 0;
+                let device = &*self.device;
+                sync_buffer(device, &blit, writer, &mut copy.items, &mut state.items)?;
+                sync_buffer(device, &blit, writer, &mut copy.parts, &mut state.parts)?;
+                sync_buffer(device, &blit, writer, &mut copy.glyphs, &mut state.table)?;
+                sync_buffer(device, &blit, writer, &mut copy.chunks, &mut state.chunks)?;
+                let views = writer.write(&state.views(painted))?;
+                drawings.painted.push((painted.drawing.clone(), views));
+                drawings.sync_atlas(device, &blit, writer, &mut painted.glyphs.lock())?;
+            }
+            Ok(())
+        };
+        let result = sync();
+        blit.endEncoding();
+        result
+    }
+
+    pub(super) fn draw_drawing(
+        &self,
+        index: usize,
+        viewport_size: Size<DevicePixels>,
+        command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    ) {
+        let drawings = &self.drawings;
+        let Some((drawing, views)) = drawings.painted.get(index) else {
+            return;
+        };
+        let (Some(pipeline), Some(copy), Some(atlas), Some(indices)) = (
+            &self.vn_drawings_pipeline_state,
+            drawings.copies.get(&drawing.id()),
+            &drawings.atlas,
+            &drawings.indices,
+        ) else {
+            return;
+        };
+        let state = drawing.lock();
+        command_encoder.setRenderPipelineState(pipeline);
+        // SAFETY: the buffers hold the records the shader reads at these slots, every chunk of a
+        // run was uploaded, and the index buffer holds `INDICES` entries. Metal retains them all.
+        unsafe {
+            for (buffer, offset, slot) in [
+                (&copy.items.buffer, 0, VnDrawingInputIndex::Items),
+                (&copy.parts.buffer, 0, VnDrawingInputIndex::Parts),
+                (&copy.glyphs.buffer, 0, VnDrawingInputIndex::Glyphs),
+                (&copy.chunks.buffer, 0, VnDrawingInputIndex::Chunks),
+                (
+                    &Some(views.buffer.clone()),
+                    views.offset,
+                    VnDrawingInputIndex::Views,
+                ),
+            ] {
+                let slot = slot as usize;
+                command_encoder.setVertexBuffer_offset_atIndex(buffer.as_deref(), offset, slot);
+                command_encoder.setFragmentBuffer_offset_atIndex(buffer.as_deref(), offset, slot);
+            }
+            command_encoder.setVertexBytes_length_atIndex(
+                ptr::NonNull::from(&viewport_size).cast(),
+                mem::size_of_val(&viewport_size),
+                VnDrawingInputIndex::ViewportSize as usize,
+            );
+            command_encoder.setFragmentTexture_atIndex(
+                Some(&atlas.texture),
+                VnDrawingInputIndex::GlyphTexture as usize,
+            );
+            for run in &state.runs {
+                let slots = [
+                    VnDrawingInputIndex::Image0,
+                    VnDrawingInputIndex::Image1,
+                    VnDrawingInputIndex::Image2,
+                    VnDrawingInputIndex::Image3,
+                ];
+                for (id, slot) in run.images.into_iter().zip(slots) {
+                    // A slot without an image is never read, so the glyphs fill it.
+                    let texture = id.and_then(|id| self.sprite_atlas.metal_texture(id));
+                    command_encoder.setFragmentTexture_atIndex(
+                        Some(texture.as_ref().unwrap_or(&atlas.texture)),
+                        slot as usize,
+                    );
+                }
+                command_encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(
+                    MTLPrimitiveType::Triangle,
+                    INDICES,
+                    MTLIndexType::UInt16,
+                    indices,
+                    0,
+                    run.chunks.len(),
+                    0,
+                    run.chunks.start as usize,
+                );
+            }
+        }
+    }
+}

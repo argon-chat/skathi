@@ -3080,17 +3080,26 @@ impl Style {
                 self.vn_border_styles
                     .map(|s| s.map_or(self.border_style, BorderStyle::from)),
             );
-            if colors.top == colors.right
-                && colors.top == colors.bottom
-                && colors.top == colors.left
-            {
+            // Without round corners a side of no width has no part in the picture.
+            let square = corner_radii == Corners::default();
+            let mut shown = [
+                (colors.top, border_widths.top),
+                (colors.right, border_widths.right),
+                (colors.bottom, border_widths.bottom),
+                (colors.left, border_widths.left),
+            ]
+            .into_iter()
+            .filter(|(_, width)| !square || *width > px(0.))
+            .map(|(color, _)| color);
+            let first = shown.next().unwrap_or_default();
+            if shown.all(|color| color == first) {
                 window.paint_quad(
                     quad(
                         bounds,
                         corner_radii,
                         Hsla::transparent_black(),
                         border_widths,
-                        colors.top,
+                        first,
                         style,
                     )
                     .corner_shapes(self.vn_corner_shapes),

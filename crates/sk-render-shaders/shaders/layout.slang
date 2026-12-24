@@ -1,3 +1,8 @@
+// Shaders that read words load gradient stops one by one instead of copying all eight per pixel.
+#if defined(SK_WGPU) || defined(SK_VN_DRAWING)
+#define SK_LAZY_STOPS
+#endif
+
 enum D3dConstant : uint { Globals = 0, Batch = 1 };
 enum D3dResource : uint {
     Texture = 0, Instances = 1, Mask = 2, EffectTextures = 3, Content = 7, History = 8,
@@ -17,12 +22,18 @@ enum VnLayerInputIndex : uint {
 };
 enum PathTileInputIndex : uint { Tiles = 0, Curves = 1, Paints = 2, ViewportSize = 3 };
 enum VnMeshInputIndex : uint { Meshes = 0, Points = 1, ViewportSize = 3 };
+enum VnDrawingInputIndex : uint {
+    Items = 0, Parts = 1, Glyphs = 2, ViewportSize = 3, Chunks = 4, Views = 5,
+    GlyphTexture = 6, Image0 = 7, Image1 = 8, Image2 = 9, Image3 = 10
+};
 enum BackdropInputIndex : uint { Globals = 0, Instances = 1, ViewportSize = 2, Segments = 3, Colors = 14 };
 enum BackdropTextureIndex : uint { Processed = 0, Original = 2, Content = 7, History = 8, Page = 13 };
 
 enum WgpuGroup : uint { Globals = 0, Instances = 1, Textures = 2, Mask = 3 };
 enum WgpuFrame : uint { Globals = 0, Gamma = 1 };
 enum WgpuInstance : uint { Data = 0, YTexture = 1, CbCrTexture = 2, Sampler = 3 };
+enum WgpuDrawing : uint { Items = 0, Parts = 1, Glyphs = 2, Chunks = 3, Views = 4 };
+enum WgpuDrawingTexture : uint { Glyphs = 0, Sampler = 1, Image0 = 2, Image1 = 3, Image2 = 4, Image3 = 5 };
 enum WgpuTexture : uint { Source = 0, Sampler = 1, Content = 7, Page = 10 };
 enum WgpuOutput : uint { Params = 0, Scene = 1 };
 
@@ -108,7 +119,7 @@ struct Background {
     uint color_space;
     Hsla solid;
     float gradient_angle_or_pattern_height;
-#if defined(SK_WGPU)
+#if defined(SK_LAZY_STOPS)
     uint stop_base;
 #else
     LinearColorStop colors[8];
@@ -341,4 +352,32 @@ struct VnUnderlay {
     uint flags;
     uint key[2];
     uint pad[2];
+};
+
+struct VnDrawPart {
+    float2 offset;
+    float opacity;
+    uint view;
+};
+
+struct VnDrawGlyph {
+    uint origin;
+    uint size;
+    uint raster;
+    uint info;
+};
+
+struct VnDrawChunk {
+    uint start;
+    uint count;
+};
+
+struct VnDrawView {
+    float4 place;
+    float4 turn;
+    float4 shift;
+    float4 clip;
+    float4 clip_radii;
+    uint4 clip_shapes;
+    uint4 flags;
 };

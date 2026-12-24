@@ -93,6 +93,9 @@ pub struct Scene {
     effect_texture_set_index: HashMap<crate::EffectTextureKey, usize>,
     pub paths: Vec<PaintedPath>,
     pub vn_meshes: Vec<crate::VnPaintedMesh>,
+    pub vn_drawings: Vec<crate::VnPaintedDrawing>,
+    /// Takes what is painted instead of the scene (`Window::vn_record`).
+    pub(crate) vn_recording: Option<Vec<crate::VnRecorded>>,
     pub underlines: Vec<Underline>,
     pub monochrome_sprites: Vec<MonochromeSprite>,
     pub subpixel_sprites: Vec<SubpixelSprite>,
@@ -496,6 +499,7 @@ pub struct VnGroupRanges {
     effect_quads: Range<usize>,
     paths: Range<usize>,
     vn_meshes: Range<usize>,
+    vn_drawings: Range<usize>,
     underlines: Range<usize>,
     monochrome_sprites: Range<usize>,
     subpixel_sprites: Range<usize>,
@@ -518,6 +522,7 @@ struct VnGroupLists {
     effect_quads: Vec<EffectQuad>,
     paths: Vec<PaintedPath>,
     vn_meshes: Vec<crate::VnPaintedMesh>,
+    vn_drawings: Vec<crate::VnPaintedDrawing>,
     underlines: Vec<Underline>,
     monochrome_sprites: Vec<MonochromeSprite>,
     subpixel_sprites: Vec<SubpixelSprite>,
@@ -540,6 +545,7 @@ impl VnGroupLists {
         self.effect_quads.clear();
         self.paths.clear();
         self.vn_meshes.clear();
+        self.vn_drawings.clear();
         self.underlines.clear();
         self.monochrome_sprites.clear();
         self.subpixel_sprites.clear();
@@ -567,6 +573,7 @@ impl VnGroupLists {
             && self.effect_quads.is_empty()
             && self.paths.is_empty()
             && self.vn_meshes.is_empty()
+            && self.vn_drawings.is_empty()
             && self.underlines.is_empty()
             && self.monochrome_sprites.is_empty()
             && self.subpixel_sprites.is_empty()
@@ -643,6 +650,14 @@ impl VnGroupLists {
                 &quad.content_mask,
             );
         }
+        for drawing in &self.vn_drawings {
+            seen(
+                &mut ink,
+                drawing.bounds,
+                Some(&drawing.transformation),
+                &drawing.content_mask,
+            );
+        }
         for underline in &self.underlines {
             seen(
                 &mut ink,
@@ -714,6 +729,7 @@ impl VnGroupLists {
         });
         self.paths.sort_by_key(|path| path.order);
         self.vn_meshes.sort_by_key(|mesh| mesh.mesh.quad.order);
+        self.vn_drawings.sort_by_key(|drawing| drawing.order);
         sort_in_place(&mut self.underlines, keys, |underline| (underline.order, 0));
         sort_in_place(&mut self.monochrome_sprites, keys, |sprite| {
             (sprite.order, sprite.tile.texture_id.index)
@@ -808,6 +824,7 @@ impl Scene {
         self.layers.clear();
         self.paths.clear();
         self.vn_meshes.clear();
+        self.vn_drawings.clear();
         self.shadows.clear();
         self.quads.clear();
         self.backdrop_blur_rects.clear();
@@ -984,6 +1001,7 @@ impl Scene {
         mem::swap(&mut self.effect_quads, &mut lists.effect_quads);
         mem::swap(&mut self.paths, &mut lists.paths);
         mem::swap(&mut self.vn_meshes, &mut lists.vn_meshes);
+        mem::swap(&mut self.vn_drawings, &mut lists.vn_drawings);
         mem::swap(&mut self.underlines, &mut lists.underlines);
         mem::swap(&mut self.monochrome_sprites, &mut lists.monochrome_sprites);
         mem::swap(&mut self.subpixel_sprites, &mut lists.subpixel_sprites);
@@ -1005,6 +1023,20 @@ impl Scene {
     /// Backdrop Root, Filter Effects 2 §3.1). The same group is where filters
     /// on an element's own painting would apply.
     pub fn vn_push_isolation(&mut self, isolation: VnIsolation) {
+        if let Some(recording) = &mut self.vn_recording {
+            recording.push(crate::VnRecorded::Unsupported(
+                if isolation.opacity.is_some() {
+                    "opacity on a box with content"
+                } else if isolation.color_filter.is_some() {
+                    "filter"
+                } else if isolation.text_paint.is_some() {
+                    "background-clip: text"
+                } else {
+                    "a mask or a clip of this shape"
+                },
+            ));
+            return;
+        }
         self.paint_operations
             .push(PaintOperation::VnStartIsolation(isolation.clone()));
         let mut saved = self.vn_spare_lists.pop().unwrap_or_default();
@@ -1036,6 +1068,10 @@ impl Scene {
     /// vue-native fork: opens the group `effect`'s draws read as their content;
     /// the matching [`Scene::vn_pop_isolation`] inserts them as one [`VnEffectLayer`].
     pub fn vn_push_effect(&mut self, effect: VnEffectPaint) {
+        if let Some(recording) = &mut self.vn_recording {
+            recording.push(crate::VnRecorded::Unsupported("filter"));
+            return;
+        }
         self.paint_operations
             .push(PaintOperation::VnStartEffect(effect.clone()));
         let mut saved = self.vn_spare_lists.pop().unwrap_or_default();
@@ -1103,6 +1139,9 @@ impl Scene {
     }
 
     fn vn_open_mask(&mut self, mode: u32) {
+        if self.vn_recording.is_some() {
+            return;
+        }
         let mut content = self.vn_spare_lists.pop().unwrap_or_default();
         self.vn_swap_lists(&mut content);
         if let Some(open) = self.vn_open.last_mut() {
@@ -1266,6 +1305,9 @@ impl Scene {
     /// vue-native fork: closes the innermost isolated layer
     /// ([`Scene::vn_push_isolation`]) and inserts its composite.
     pub fn vn_pop_isolation(&mut self) {
+        if self.vn_recording.is_some() {
+            return;
+        }
         self.paint_operations.push(PaintOperation::VnEndIsolation);
         self.vn_close_group();
     }
@@ -1679,6 +1721,7 @@ impl Scene {
             effect_quads: self.effect_quads[ranges.effect_quads.clone()].to_vec(),
             paths: self.paths[ranges.paths.clone()].to_vec(),
             vn_meshes: self.vn_meshes[ranges.vn_meshes.clone()].to_vec(),
+            vn_drawings: self.vn_drawings[ranges.vn_drawings.clone()].to_vec(),
             underlines: self.underlines[ranges.underlines.clone()].to_vec(),
             monochrome_sprites: self.monochrome_sprites[ranges.monochrome_sprites.clone()].to_vec(),
             subpixel_sprites: self.subpixel_sprites[ranges.subpixel_sprites.clone()].to_vec(),
@@ -1824,6 +1867,7 @@ impl Scene {
             effect_quads: append(&mut self.effect_quads, &mut group.effect_quads),
             paths: append(&mut self.paths, &mut group.paths),
             vn_meshes: append(&mut self.vn_meshes, &mut group.vn_meshes),
+            vn_drawings: append(&mut self.vn_drawings, &mut group.vn_drawings),
             underlines: append(&mut self.underlines, &mut group.underlines),
             monochrome_sprites: append(&mut self.monochrome_sprites, &mut group.monochrome_sprites),
             subpixel_sprites: append(&mut self.subpixel_sprites, &mut group.subpixel_sprites),
@@ -1844,6 +1888,7 @@ impl Scene {
             effect_quads: 0..self.effect_quads.len(),
             paths: 0..self.paths.len(),
             vn_meshes: 0..self.vn_meshes.len(),
+            vn_drawings: 0..self.vn_drawings.len(),
             underlines: 0..self.underlines.len(),
             monochrome_sprites: 0..self.monochrome_sprites.len(),
             subpixel_sprites: 0..self.subpixel_sprites.len(),
@@ -1950,12 +1995,18 @@ impl Scene {
     }
 
     pub fn push_layer(&mut self) {
+        if self.vn_recording.is_some() {
+            return;
+        }
         self.layer_stack.push(self.layers.len());
         self.layers.push_back(Layer::new());
         self.paint_operations.push(PaintOperation::StartLayer);
     }
 
     pub fn pop_layer(&mut self) {
+        if self.vn_recording.is_some() {
+            return;
+        }
         self.layer_stack.pop();
         if self.layer_stack.is_empty() {
             self.insert_layers();
@@ -2127,6 +2178,10 @@ impl Scene {
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+        if let Some(recording) = &mut self.vn_recording {
+            recording.push(crate::VnRecorded::Primitive(primitive.into()));
+            return;
+        }
         self.try_insert_primitive(primitive.into());
     }
 
@@ -2192,6 +2247,10 @@ impl Scene {
             Primitive::VnMesh(mut mesh) => {
                 mesh.mesh.quad.order = order;
                 self.vn_meshes.push(*mesh);
+            }
+            Primitive::VnDrawing(mut drawing) => {
+                drawing.order = order;
+                self.vn_drawings.push(*drawing);
             }
             Primitive::Underline(underline) => {
                 self.underlines.push(Underline { order, ..underline })
@@ -2489,6 +2548,7 @@ pub(crate) enum PrimitiveKind {
     EffectQuad,
     Path,
     VnMesh,
+    VnDrawing,
     Underline,
     MonochromeSprite,
     SubpixelSprite,
@@ -2556,6 +2616,7 @@ pub enum Primitive {
     EffectQuad(EffectQuad, Option<std::sync::Arc<crate::EffectTextureSet>>),
     Path(PaintedPath),
     VnMesh(Box<crate::VnPaintedMesh>),
+    VnDrawing(Box<crate::VnPaintedDrawing>),
     Underline(Underline),
     MonochromeSprite(MonochromeSprite),
     SubpixelSprite(SubpixelSprite),
@@ -2584,7 +2645,7 @@ impl Primitive {
             Primitive::SubpixelSprite(sprite) => sprite.color = sprite.color.vn_clip_light(limit),
             Primitive::PolychromeSprite(sprite) => sprite.tint = sprite.tint.vn_clip_light(limit),
             Primitive::NativeView(view) => view.background = view.background.vn_clip_light(limit),
-            Primitive::EffectQuad(..) | Primitive::Surface(_) => {}
+            Primitive::EffectQuad(..) | Primitive::Surface(_) | Primitive::VnDrawing(_) => {}
         }
     }
 
@@ -2596,6 +2657,7 @@ impl Primitive {
             Primitive::EffectQuad(..) => PrimitiveKind::EffectQuad,
             Primitive::Path(_) => PrimitiveKind::Path,
             Primitive::VnMesh(_) => PrimitiveKind::VnMesh,
+            Primitive::VnDrawing(_) => PrimitiveKind::VnDrawing,
             Primitive::Underline(_) => PrimitiveKind::Underline,
             Primitive::MonochromeSprite(_) => PrimitiveKind::MonochromeSprite,
             Primitive::SubpixelSprite(_) => PrimitiveKind::SubpixelSprite,
@@ -2613,6 +2675,7 @@ impl Primitive {
             Primitive::EffectQuad(effect_quad, _) => &effect_quad.bounds,
             Primitive::Path(path) => &path.bounds,
             Primitive::VnMesh(mesh) => &mesh.mesh.quad.bounds,
+            Primitive::VnDrawing(drawing) => &drawing.bounds,
             Primitive::Underline(underline) => &underline.bounds,
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
             Primitive::SubpixelSprite(sprite) => &sprite.bounds,
@@ -2632,6 +2695,7 @@ impl Primitive {
             Primitive::Shadow(shadow) => Some(shadow.transformation),
             Primitive::Quad(quad) => Some(quad.transformation),
             Primitive::VnMesh(mesh) => Some(mesh.mesh.quad.transformation),
+            Primitive::VnDrawing(drawing) => Some(drawing.transformation),
             Primitive::Underline(underline) => Some(underline.transformation),
             Primitive::MonochromeSprite(sprite) => Some(sprite.transformation),
             Primitive::SubpixelSprite(sprite) => Some(sprite.transformation),
@@ -2669,6 +2733,7 @@ impl Primitive {
             Primitive::EffectQuad(effect_quad, _) => &effect_quad.content_mask,
             Primitive::Path(path) => &path.paint.content_mask,
             Primitive::VnMesh(mesh) => &mesh.mesh.quad.content_mask,
+            Primitive::VnDrawing(drawing) => &drawing.content_mask,
             Primitive::Underline(underline) => &underline.content_mask,
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
             Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
@@ -2699,6 +2764,8 @@ struct BatchIterator<'a> {
     paths_iter: Peekable<slice::Iter<'a, PaintedPath>>,
     vn_meshes_start: usize,
     vn_meshes_iter: Peekable<slice::Iter<'a, crate::VnPaintedMesh>>,
+    vn_drawings_start: usize,
+    vn_drawings_iter: Peekable<slice::Iter<'a, crate::VnPaintedDrawing>>,
     underlines_start: usize,
     underlines_iter: Peekable<slice::Iter<'a, Underline>>,
     monochrome_sprites_start: usize,
@@ -2734,6 +2801,8 @@ impl<'a> BatchIterator<'a> {
             paths_iter: scene.paths[r.paths].iter().peekable(),
             vn_meshes_start: r.vn_meshes.start,
             vn_meshes_iter: scene.vn_meshes[r.vn_meshes].iter().peekable(),
+            vn_drawings_start: r.vn_drawings.start,
+            vn_drawings_iter: scene.vn_drawings[r.vn_drawings].iter().peekable(),
             underlines_start: r.underlines.start,
             underlines_iter: scene.underlines[r.underlines].iter().peekable(),
             monochrome_sprites_start: r.monochrome_sprites.start,
@@ -2771,6 +2840,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                 self.effect_quads_iter.peek().map(|e| e.order),
                 self.paths_iter.peek().map(|p| p.order),
                 self.vn_meshes_iter.peek().map(|m| m.mesh.quad.order),
+                self.vn_drawings_iter.peek().map(|d| d.order),
                 self.underlines_iter.peek().map(|u| u.order),
                 self.monochrome_sprites_iter.peek().map(|s| s.order),
                 self.subpixel_sprites_iter.peek().map(|s| s.order),
@@ -2826,6 +2896,10 @@ impl<'a> BatchIterator<'a> {
             (
                 self.vn_meshes_iter.peek().map(|m| m.mesh.quad.order),
                 PrimitiveKind::VnMesh,
+            ),
+            (
+                self.vn_drawings_iter.peek().map(|d| d.order),
+                PrimitiveKind::VnDrawing,
             ),
             (
                 self.underlines_iter.peek().map(|u| u.order),
@@ -2967,6 +3041,12 @@ impl<'a> BatchIterator<'a> {
                 self.vn_meshes_start = end;
                 Some(PrimitiveBatch::VnMeshes(start..end))
             }
+            PrimitiveKind::VnDrawing => {
+                let start = self.vn_drawings_start;
+                self.vn_drawings_iter.next();
+                self.vn_drawings_start = start + 1;
+                Some(PrimitiveBatch::VnDrawing(start))
+            }
             PrimitiveKind::Underline => {
                 let underlines_start = self.underlines_start;
                 let mut underlines_end = underlines_start + 1;
@@ -3099,6 +3179,7 @@ pub enum PrimitiveBatch {
     },
     Paths(Range<usize>),
     VnMeshes(Range<usize>),
+    VnDrawing(usize),
     Underlines(Range<usize>),
     MonochromeSprites {
         texture_id: AtlasTextureId,
@@ -3131,6 +3212,7 @@ impl PrimitiveBatch {
             }
             Self::Paths(range) => format!("paths ({})", range.len()),
             Self::VnMeshes(range) => format!("meshes ({})", range.len()),
+            Self::VnDrawing(_) => "native drawing".into(),
             Self::Underlines(range) => format!("underlines ({})", range.len()),
             Self::MonochromeSprites { texture_id, range } => {
                 format!(

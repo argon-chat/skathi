@@ -323,6 +323,7 @@ pub fn report(label: &str, mut ms: Vec<f64>) {
     );
 }
 
+pub mod drawing;
 pub mod mesh;
 pub mod scene;
 

@@ -10,7 +10,7 @@ use crate::support::collections::FxHashMap;
 
 use crate::{Point, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, TransformationMatrix};
 
-const PHASE_DENOMINATOR: u8 = 60;
+pub(crate) const PHASE_DENOMINATOR: u8 = 60;
 /// How long a transform holds still before its text is rasterized at its device size.
 pub(crate) const SETTLE: Duration = Duration::from_millis(200);
 /// A transform not painted for this long is in motion again when it comes back.
@@ -53,7 +53,7 @@ pub fn text_experiment() -> &'static TextExperiment {
 }
 
 /// Horizontal phases for a size: a step never coarser than 3 % of the em.
-fn phases_for(ppem: f32) -> u8 {
+pub(crate) fn phases_for(ppem: f32) -> u8 {
     (1.0 / (0.03 * ppem)).ceil().clamp(1.0, 5.0) as u8
 }
 

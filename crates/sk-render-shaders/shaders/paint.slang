@@ -28,6 +28,16 @@ float3 srgb_to_linear(float3 color) {
     return lerp(color / 12.92, pow((color + 0.055) / 1.055, 2.4), step(0.04045, color));
 }
 
+float4 encode_sampled_texel(float4 color, uint word) {
+    uint code = word & 0x07ffffffu;
+    uint headroom = (word & 0x80000000u) != 0u ? (code == 0u ? 0u : code + 0x3f7fffffu) : word;
+    if (headroom == 0u) return color;
+    float3 light = min(color.rgb, asfloat(headroom));
+    bool signed_hdr = (word & 0xc0000000u) == 0xc0000000u;
+    float3 encoded = signed_hdr ? sign(light) * linear_to_srgb(abs(light)) : linear_to_srgb(max(light, 0.0));
+    return float4(encoded, saturate(color.a));
+}
+
 float4 hsla_to_rgba(Hsla hsla) {
     float h = hsla.h * 6.0;
     float s = hsla.s;
@@ -271,14 +281,22 @@ float4 gradient_stop_color(uint paint_id, Background background, uint i) {
     return c;
 }
 
+#if defined(SK_VN_DRAWING)
+// Lengths of a kept paint are in the units of its world.
+static float gradient_scale = 1.0;
+#define SK_GRADIENT_SCALE gradient_scale
+#else
+#define SK_GRADIENT_SCALE 1.0
+#endif
+
 float gradient_stop_position(uint paint_id, Background background, uint i, float line_length) {
     float p = load_gradient_stop(paint_id, background, i).percentage;
     if ((background.flags & (1u << (BG_STOP_PX_SHIFT + i))) != 0u) {
-        p = (line_length > 1e-6) ? (p / line_length) : 0.0;
+        p = (line_length > 1e-6) ? (p * SK_GRADIENT_SCALE / line_length) : 0.0;
     } else if ((background.flags & (1u << (BG_STOP_CALC_SHIFT + i))) != 0u) {
         // The high half is a fraction of the line, the low half is pixels.
         uint bits = asuint(p);
-        float px = f16tof32(bits);
+        float px = f16tof32(bits) * SK_GRADIENT_SCALE;
         p = f16tof32(bits >> 16) + ((line_length > 1e-6) ? (px / line_length) : 0.0);
     }
     return p;

@@ -1,0 +1,178 @@
+use super::*;
+use crate::{
+    HUGE, VnDrawing, VnDrawingPlace, VnGlyphAtlas, VnPaintedDrawing, VnRecorded, VnRecordedGlyph,
+};
+use parking_lot::Mutex;
+
+impl Window {
+    /// vue-native fork: paints `drawing` in the element's place in the page's order, under the
+    /// current clip, transform and opacity.
+    pub fn vn_paint_drawing(&mut self, place: VnDrawingPlace, drawing: &Arc<VnDrawing>) {
+        self.invalidator.debug_assert_paint();
+        let shown: Vec<_> = drawing
+            .lock()
+            .images()
+            .map(|(image, frame, texture)| (image.clone(), frame, texture))
+            .collect();
+        for (image, frame, texture) in shown {
+            let size = image.size(frame);
+            let bytes = size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4;
+            self.next_frame.painted_images.push(RenderImageParams {
+                image_id: image.id,
+                frame_index: frame,
+            });
+            self.image_atlas_cache
+                .record_painted(&image, frame, texture, bytes);
+        }
+        let glyphs = self
+            .vn_glyph_atlas
+            .get_or_insert_with(|| Arc::new(Mutex::new(VnGlyphAtlas::default())))
+            .clone();
+        let painted = VnPaintedDrawing {
+            order: 0,
+            bounds: self.snap_bounds(place.bounds),
+            content_mask: self.snapped_content_mask(),
+            transformation: self.element_transform,
+            origin: place.origin.scale(self.scale_factor()),
+            scale: self.scale_factor(),
+            opacity: self.element_opacity(),
+            drawing: drawing.clone(),
+            glyphs,
+        };
+        self.next_frame.scene.insert_primitive(painted);
+    }
+
+    /// vue-native fork: the scale the element drawn now has on the device, with its transform.
+    pub fn vn_device_scale(&self) -> f32 {
+        let [[a, b], [c, d]] = self.element_transform.rotation_scale;
+        self.scale_factor() * (a * d - b * c).abs().sqrt()
+    }
+
+    /// Brings the drawings of the frame about to be presented up to date.
+    pub(super) fn vn_prepare_drawings(&self) {
+        let now = Instant::now();
+        for painted in &self.rendered_frame.scene.vn_drawings {
+            painted
+                .drawing
+                .lock()
+                .prepare(painted, &self.text_system, &*self.sprite_atlas, now);
+        }
+    }
+
+    /// vue-native fork: runs `paint` into a list instead of the scene, without snapping to device
+    /// pixels, clips and transforms of the page left out. It works outside a draw as well.
+    pub fn vn_record(
+        &mut self,
+        mut into: Vec<VnRecorded>,
+        paint: impl FnOnce(&mut Self),
+    ) -> Vec<VnRecorded> {
+        into.clear();
+        let transform = mem::replace(&mut self.element_transform, TransformationMatrix::unit());
+        let opacity = mem::replace(&mut self.element_opacity, 1.);
+        let masks = mem::take(&mut self.content_mask_stack);
+        self.content_mask_stack.push(ContentMask::rect(Bounds {
+            origin: point(px(-HUGE), px(-HUGE)),
+            size: size(px(HUGE * 2.), px(HUGE * 2.)),
+        }));
+        self.next_frame.scene.vn_recording = Some(into);
+        // Clips and groups are only opened in the paint phase.
+        let phase = self.invalidator.draw_phase();
+        self.invalidator.set_phase(DrawPhase::Paint);
+        paint(self);
+        self.invalidator.set_phase(phase);
+        self.content_mask_stack = masks;
+        self.element_opacity = opacity;
+        self.element_transform = transform;
+        self.next_frame
+            .scene
+            .vn_recording
+            .take()
+            .unwrap_or_default()
+    }
+
+    #[inline]
+    pub(super) fn vn_is_recording(&self) -> bool {
+        self.next_frame.scene.vn_recording.is_some()
+    }
+
+    pub(super) fn vn_record_item(&mut self, item: VnRecorded) {
+        if let Some(recording) = &mut self.next_frame.scene.vn_recording {
+            recording.push(item);
+        }
+    }
+
+    /// vue-native fork: leaves a [`VnRecorded::Mark`] in the recording under way.
+    pub fn vn_record_mark(&mut self, id: u32) {
+        let mask = self.content_mask();
+        let clip = (mask.bounds.size.width.0 < HUGE || mask.is_rounded()).then_some(mask);
+        let opacity = self.element_opacity();
+        self.vn_record_item(match self.element_transform.is_unit() {
+            true => VnRecorded::Mark { id, clip, opacity },
+            false => VnRecorded::Unsupported("transform on a box with canvas calls inside"),
+        });
+    }
+
+    pub(super) fn vn_record_glyph(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        emoji: bool,
+        blur_radius: Option<Pixels>,
+    ) {
+        if !self.element_transform.is_unit() {
+            self.vn_record_item(VnRecorded::Unsupported("transform on text"));
+            return;
+        }
+        let luminance = self
+            .text_style_stack
+            .iter()
+            .rev()
+            .find_map(|style| style.text_contrast)
+            .is_some_and(|contrast| matches!(contrast, crate::TextContrast::Luminance));
+        let mode = if blur_radius.is_some() || self.text_system().linear_glyph_coverage() {
+            1
+        } else {
+            u32::from(luminance) * 2
+        };
+        let glyph = VnRecordedGlyph {
+            origin,
+            font_id,
+            glyph_id,
+            font_size,
+            color: color.opacity(self.element_opacity()),
+            emoji,
+            shadow: blur_radius.map(|radius| radius.0 / 2.),
+            mode,
+            dilation: match emoji {
+                true => 0,
+                false => self.glyph_dilation(color),
+            },
+        };
+        let mask = self.content_mask();
+        self.vn_record_item(VnRecorded::Glyph(glyph, mask));
+    }
+
+    /// vue-native fork: changes the cursor over `hitbox` without a draw. The next draw asks its
+    /// element again.
+    pub fn vn_set_hitbox_cursor(&mut self, hitbox: HitboxId, style: CursorStyle, cx: &mut App) {
+        let styles = &mut self.rendered_frame.cursor_styles;
+        match styles.iter_mut().rfind(|s| s.hitbox_id == Some(hitbox)) {
+            Some(request) => request.style = style,
+            None => styles.push(CursorStyleRequest {
+                hitbox_id: Some(hitbox),
+                style,
+            }),
+        }
+        self.reset_cursor_style(cx);
+    }
+
+    /// How a kept picture draws text in `color` with the current text style: the mode and the
+    /// dilation of [`VnRecordedGlyph`].
+    pub fn vn_glyph_style(&self, color: Hsla) -> (u32, u8) {
+        let mode = u32::from(self.text_system().linear_glyph_coverage());
+        (mode, self.glyph_dilation(color))
+    }
+}

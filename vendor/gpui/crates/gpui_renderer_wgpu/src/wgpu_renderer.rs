@@ -1,4 +1,5 @@
 mod backdrop;
+mod drawings;
 mod final_color;
 mod hdr;
 mod output;
@@ -113,6 +114,7 @@ struct WgpuPipelines {
     shadows: wgpu::RenderPipeline,
     path_tiles: wgpu::RenderPipeline,
     vn_meshes: std::cell::OnceCell<wgpu::RenderPipeline>,
+    vn_drawings: std::cell::OnceCell<wgpu::RenderPipeline>,
     underlines: wgpu::RenderPipeline,
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
@@ -255,6 +257,7 @@ struct WgpuRendererCore {
     shaders: gpui::RenderShaders,
     alpha_mode: wgpu::CompositeAlphaMode,
     resources: WgpuResources,
+    drawings: drawings::Drawings,
     atlas: Arc<WgpuAtlas>,
     gamma_offset: u64,
     instance_data_capacity: u64,
@@ -936,6 +939,7 @@ impl WgpuRendererCore {
             shadows,
             path_tiles,
             vn_meshes: Default::default(),
+            vn_drawings: Default::default(),
             underlines,
             mono_sprites,
             subpixel_sprites,
@@ -1279,6 +1283,7 @@ impl WgpuRendererCore {
                 backdrop: backdrop::BackdropState::default(),
                 vn_layers: vn_layer::VnLayerState::default(),
             },
+            drawings: Default::default(),
             atlas,
             gamma_offset,
             instance_data_capacity,
@@ -1296,6 +1301,9 @@ impl WgpuRendererCore {
             max_texture_size,
         };
         core.warm_backdrop();
+        if gpui::vn_drawings_expected() {
+            core.vn_drawing_pipeline();
+        }
         core
     }
 
@@ -1409,6 +1417,7 @@ impl WgpuRendererCore {
         queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<Option<wgpu::SubmissionIndex>> {
         let mut instance_offset = 0;
+        self.sync_drawings(scene)?;
         let effects = self.prepare_vn_effects(scene);
         let instance_bindings = self
             .write_instances(scene, effects.effect_quads(scene), &mut instance_offset)
@@ -1602,6 +1611,7 @@ impl WgpuRendererCore {
                     | PrimitiveBatch::Shadows(_)
                     | PrimitiveBatch::Paths(_)
                     | PrimitiveBatch::VnMeshes(_)
+                    | PrimitiveBatch::VnDrawing(_)
                     | PrimitiveBatch::Underlines(_)
                     | PrimitiveBatch::MonochromeSprites { .. }
                     | PrimitiveBatch::SubpixelSprites { .. }
@@ -1653,6 +1663,7 @@ impl WgpuRendererCore {
                 }
             }
             PrimitiveBatch::VnMeshes(range) => self.draw_vn_meshes(draw, range, pass),
+            PrimitiveBatch::VnDrawing(index) => self.draw_drawing(index, pass),
             PrimitiveBatch::Underlines(range) => self.draw_instances(
                 &instance_bindings.underlines,
                 &self.resources().pipelines.underlines,
@@ -3035,6 +3046,22 @@ mod tests {
             }
         }
         times
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn wgpu_drawings_match_the_page() -> anyhow::Result<()> {
+        use gpui::PlatformHeadlessRenderer;
+        use gpui::shader_fixture::drawing::{check_strokes, frame, pairs, strokes};
+        let mut r = WgpuHeadlessRenderer::new()?;
+        for pair in pairs(r.core.atlas.as_ref())? {
+            let page = r.render_scene_to_image(&pair.page, frame())?;
+            let drawing = r.render_scene_to_image(&pair.drawing, frame())?;
+            pair.check(page.as_raw(), drawing.as_raw())?;
+        }
+        let scene = strokes(r.core.atlas.as_ref())?;
+        check_strokes(r.render_scene_to_image(&scene, frame())?.as_raw())?;
+        r.check_gpu_errors()
     }
 
     #[test]

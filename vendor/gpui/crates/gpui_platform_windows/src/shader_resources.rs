@@ -12,6 +12,7 @@ pub(crate) enum ShaderModule {
     PathTile,
     /// vue-native fork: a `mesh-gradient()`; the D3D12 renderer's only.
     VnMesh,
+    VnDrawing,
     MonochromeSprite,
     SubpixelSprite,
     PolychromeSprite,
