@@ -69,6 +69,7 @@ import {
 } from "./effects/gpu-shader";
 import { currentPlatform } from "./cli/platform";
 import { protectHapticPatterns } from "./haptic-patterns";
+import { checkElementNames, customElementTest, nativeElements } from "./native-elements";
 import { IntrinsicsLowering, readHostCpu, type HostCpu, type KernelFormat } from "./intrinsics";
 import { importsNumeric, NumericLowering } from "./numeric";
 import {
@@ -207,6 +208,9 @@ const NATIVE_SVELTE = nativeSvelteRenderer(SK_CONFIG.svelte);
 const signingGuard = signingSourceGuard(signingFiles);
 const checkSource = signingGuard?.checkSource;
 
+const ELEMENTS = nativeElements(APP_SRC_DIR);
+const isCustomElement = customElementTest(ELEMENTS);
+
 function windowConfig(): string {
   const cfg = SK_CONFIG;
   const win = { ...((cfg.window as Record<string, unknown> | undefined) ?? {}) };
@@ -221,6 +225,7 @@ function windowConfig(): string {
   if (cfg.colorPicker !== undefined && win.colorPicker === undefined) win.colorPicker = cfg.colorPicker;
   if (cfg.input !== undefined && win.input === undefined) win.input = cfg.input;
   if (cfg.effects !== undefined && win.effects === undefined) win.effects = cfg.effects;
+  if (ELEMENTS.length) win.elements = ELEMENTS;
   return JSON.stringify(win, null, 2);
 }
 
@@ -439,11 +444,12 @@ async function compileVue(absPath: string, source: string): Promise<{ contents: 
         compilerOptions: {
           // compileTemplate defaults this to true then spreads compilerOptions over it, so ours wins.
           hoistStatic: false,
-          isCustomElement: (tag: string) => tag === "lottie" || tag.startsWith("sk-"),
+          isCustomElement,
           comments: PROD_TEMPLATE_COMMENTS,
         },
       },
     });
+    checkElementNames(descriptor, compiled.bindings, ELEMENTS, id);
     chunks.push(compiled.content);
     if (compiled.map) sfcMap = { map: { ...compiled.map, version: 3 }, line: 0 };
   } else {
@@ -461,7 +467,7 @@ async function compileVue(absPath: string, source: string): Promise<{ contents: 
         compilerOptions: {
           hoistStatic: false,
           expressionPlugins: isTS ? ["typescript"] : [],
-          isCustomElement: (tag: string) => tag === "lottie" || tag.startsWith("sk-"),
+          isCustomElement,
           comments: PROD_TEMPLATE_COMMENTS,
         },
       });

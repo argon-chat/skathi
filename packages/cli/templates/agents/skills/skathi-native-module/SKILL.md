@@ -98,6 +98,8 @@ const stop = on("changed", (path) => refresh(path));
 
 - Commit `src/native-modules.d.ts`. Do not edit it by hand, and regenerate it after every change to
   a Rust signature. `Cannot find module 'native:files'` means it was not generated.
+- A program that registers elements (`Builder::element`) also gets `src/native-elements.json`, the list of its
+  tags. Commit it too: without it `<my-tag>` is taken for a Vue component.
 - An `Err` is a thrown `Error` (a rejected promise for a task) whose `message` is the text; a struct
   error arrives in `error.data`. A panic is an `Error` too, never a crash. A wrong argument is a
   `TypeError` that names the function and the argument.
