@@ -140,10 +140,11 @@ pub(crate) fn follow(ev: &ScrollEvent, window: &mut Window, cx: &App) -> Result<
 
 /// Where [`follow`] will send `ev`, when it goes on with the gesture under way.
 pub(crate) fn target(ev: &ScrollEvent, window: &Window, cx: &App) -> Option<u32> {
+    let root = tree::read_tree(|t| pointer::window_root(t, window));
     windows::here(window, |w| {
         let latch = w.wheel_latch.as_ref()?;
         latch.gesture.next(ev, Instant::now())?;
-        let gone = tree::read_tree(|t| gone(t, &latch.path, pointer::window_root(t, window)));
+        let gone = tree::read_tree(|t| gone(t, &latch.path, root));
         let path = &latch.path[gone..];
         let scrolls = |id: &u32| path.contains(id) && scroll::scrollable(*id, cx);
         (gone == 0 || latch.boxes.iter().any(scrolls))
