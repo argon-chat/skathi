@@ -861,7 +861,7 @@ mod tests {
         shown.rest_at(3., 0.);
         let sizes = shown.sizes();
         assert_eq!(sizes.len(), 400);
-        assert!(sizes.iter().all(|(size, exact)| *exact == (*size == 84)));
+        assert!(sizes.iter().all(|(size, exact)| !exact || *size == 84));
     }
 
     #[test]

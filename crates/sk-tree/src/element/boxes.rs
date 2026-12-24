@@ -492,7 +492,7 @@ mod tests {
             let (kept, looks) = painted(host);
             let got: Vec<bool> = looks
                 .iter()
-                .map(|look| kept.looks.get(*look).style.opacity == Some(0.5))
+                .map(|look| kept.looks.get(*look).unwrap().style.opacity == Some(0.5))
                 .collect();
             assert_eq!(got, wanted, "{selector}");
         }

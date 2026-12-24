@@ -10,7 +10,7 @@ Object.assign(globalThis, {
   widen: (on: boolean) => (wide.value = on),
   grow: (nodes: number) => (count.value = nodes),
   removeLater: async () => {
-    await new Promise((done) => setTimeout(done, 20));
+    await new Promise<void>((done) => setTimeout(() => done(), 20));
     shown.value = false;
   },
 });

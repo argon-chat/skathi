@@ -17,7 +17,8 @@ pub use dilated_raster::{
     dilation_level, rasterize_dilated, set_text_rendering, text_rendering,
 };
 pub(crate) use experiment::{
-    GlyphTransform, PHASE_DENOMINATOR, TextSettle, phases_for, quantize_shifted_glyph_origin,
+    FLOORS_PHASES, GlyphTransform, PHASE_DENOMINATOR, TextSettle, phases_for,
+    quantize_shifted_glyph_origin,
 };
 pub use experiment::{
     TextExperiment, quantize_glyph_origin, subpixel_variant_offset, text_experiment,

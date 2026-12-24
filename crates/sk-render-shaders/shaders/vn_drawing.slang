@@ -62,6 +62,7 @@ struct DrawViews { VnDrawView view[64]; uint4 rows; };
 
 #define VIEW_AT_REST 1u
 #define VIEW_TURNED 2u
+#define VIEW_FLOORS_PHASES 4u
 
 #define SCOPE_CLIPPED 1u
 #define SCOPE_PINNED 2u
@@ -358,7 +359,8 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
         bool exact = at_rest & (glyph.info & GLYPH_EXACT) != 0u & (glyph.info & 0xffffu) == made_for;
         if (exact) {
             float q = float((glyph.info >> 16u) & 7u);
-            float steps = ceil((pen.x - 0.001) * q - 0.5);
+            bool floors = (view.flags.x & VIEW_FLOORS_PHASES) != 0u;
+            float steps = floors ? floor((pen.x + 0.001) * q) : ceil((pen.x - 0.001) * q - 0.5);
             float whole = floor(steps / q);
             glyph = load_glyph(head.y + uint(steps - whole * q + 0.5));
             pen = float2(whole, ceil(pen.y - 0.001 - 0.5));

@@ -89,12 +89,14 @@ pub struct VnDrawView {
     pub clip: [f32; 4],
     pub clip_radii: [f32; 4],
     pub clip_shapes: [u32; 4],
-    /// [`AT_REST`] and [`TURNED`], then the scales of this world and of pinned content as half floats.
+    /// [`AT_REST`], [`TURNED`] and [`FLOORS_PHASES`], then the scales of this world and of pinned content as half floats.
     pub flags: [u32; 4],
 }
 
 const AT_REST: u32 = 1;
 const TURNED: u32 = 2;
+/// Pens are put on the phase grid as `quantize_glyph_origin` does on this platform.
+const FLOORS_PHASES: u32 = 4;
 
 /// One draw call: its instances and the image textures they read.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -591,6 +593,7 @@ impl VnDrawingState {
         // Text made for another scale is not exact here (`Glyphs`).
         let made_for = |world: &World| u32::from(crate::color::f16_bits(world.device_scale(unit)));
         let pinned = made_for(&self.worlds[0]);
+        let floors = u32::from(crate::text_system::FLOORS_PHASES) * FLOORS_PHASES;
         self.worlds
             .iter()
             .map(|world| {
@@ -627,7 +630,7 @@ impl VnDrawingState {
                         shapes.bottom_left,
                     ],
                     flags: [
-                        u32::from(at_rest) * AT_REST | u32::from(turned) * TURNED,
+                        u32::from(at_rest) * AT_REST | u32::from(turned) * TURNED | floors,
                         made_for(world),
                         pinned,
                         0,

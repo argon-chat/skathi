@@ -63,6 +63,10 @@ fn nearest_step(value: f32, q: u8) -> i64 {
     ((value - 0.001) * q as f32 - 0.5).ceil() as i64
 }
 
+/// macOS floors to the phase grid, with an epsilon so a whole pixel up to float error is that pixel;
+/// the native mask for a pen position is the one its floor selects.
+pub(crate) const FLOORS_PHASES: bool = cfg!(target_os = "macos");
+
 /// A glyph's whole-pixel origin and its subpixel variant, for an origin in device pixels.
 pub fn quantize_glyph_origin(
     origin: Point<ScaledPixels>,
@@ -107,9 +111,7 @@ pub(crate) fn quantize_shifted_glyph_origin(
         )
     };
     let q = phases_for(ppem);
-    // macOS floors to the phase grid, with an epsilon so a whole pixel up to float error is
-    // that pixel; the native mask for a pen position is the one its floor selects.
-    let x_steps = if cfg!(target_os = "macos") {
+    let x_steps = if FLOORS_PHASES {
         ((origin.x.0 + 0.001) * q as f32).floor() as i64
     } else {
         nearest_step(origin.x.0, q)
