@@ -97,6 +97,9 @@ pub struct WindowsWindowState {
     fullscreen: Cell<Option<StyleAndBounds>>,
     /// A fullscreen toggle asked for and not applied yet; a minimized window keeps it until restored.
     fullscreen_toggle_pending: Cell<bool>,
+    /// From minimizing until the restore has placed the window, which is later than `IsIconic`
+    /// clears.
+    minimized: Cell<bool>,
     initial_placement: Cell<Option<WindowOpenStatus>>,
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
@@ -231,6 +234,7 @@ impl WindowsWindowState {
             display: Cell::new(display),
             fullscreen: Cell::new(fullscreen),
             fullscreen_toggle_pending: Cell::new(false),
+            minimized: Cell::new(false),
             initial_placement: Cell::new(initial_placement),
             hwnd,
             draw_coordinator,
@@ -490,7 +494,19 @@ impl WindowsWindowInner {
         self.apply_pending_fullscreen();
     }
 
-    pub(crate) fn apply_pending_fullscreen(self: &Rc<Self>) {
+    /// Follows `WM_WINDOWPOSCHANGED`. Another thread can restore the window, and this one then runs
+    /// tasks between the messages of the restore: a rect set before its last one is overwritten.
+    /// The earlier ones neither move nor size the window.
+    pub(crate) fn follow_minimize(self: &Rc<Self>, flags: SET_WINDOW_POS_FLAGS) {
+        // SAFETY: a window's own state, read on its thread.
+        if unsafe { IsIconic(self.hwnd) }.as_bool() {
+            self.state.minimized.set(true);
+        } else if !flags.contains(SWP_NOMOVE | SWP_NOSIZE) && self.state.minimized.take() {
+            self.apply_pending_fullscreen();
+        }
+    }
+
+    fn apply_pending_fullscreen(self: &Rc<Self>) {
         if !self.state.fullscreen_toggle_pending.get() {
             return;
         }
@@ -500,6 +516,7 @@ impl WindowsWindowInner {
                 // The style and rect of a minimized window are not the ones to save or replace:
                 // written over it, they leave a window that cannot be restored.
                 if !unsafe { IsIconic(this.hwnd) }.as_bool()
+                    && !this.state.minimized.get()
                     && this.state.fullscreen_toggle_pending.take()
                 {
                     this.switch_fullscreen();
