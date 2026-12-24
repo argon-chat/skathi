@@ -222,9 +222,11 @@ impl WindowsWindowInner {
             WM_SIZING => self.handle_sizing(handle, wparam.0 as u32, lparam),
             WM_WINDOWPOSCHANGED => {
                 // SAFETY: WM_WINDOWPOSCHANGED supplies this WINDOWPOS until we return.
-                if unsafe { (*(lparam.0 as *const WINDOWPOS)).flags }.contains(SWP_SHOWWINDOW) {
+                let flags = unsafe { (*(lparam.0 as *const WINDOWPOS)).flags };
+                if flags.contains(SWP_SHOWWINDOW) {
                     self.remember_cursor(handle);
                 }
+                self.follow_minimize(flags);
                 self.sync_corners();
                 None
             }
@@ -557,7 +559,6 @@ impl WindowsWindowInner {
         }
 
         self.handle_size_change(new_size, scale_factor, should_resize_renderer);
-        self.apply_pending_fullscreen();
         Some(0)
     }
 
