@@ -1,7 +1,7 @@
 {
   "version": 1,
   "header": {
-    "sourceSha256": "b792740c7570a00e7c63df68b5ea42b36ce1f9d874a096a10fa9efc1e8860eb3",
+    "sourceSha256": "1763c1b13f2d2ae4711be2e71d7afc1acc91e023b5cbc56b2d037defd285231a",
     "wgslSha256": "aa314824ef683c5e0554d0ff14b16ebb492236e4dc113aab4fdd4beb439d0e4b",
     "naga": null,
     "bindingScheme": 1,
