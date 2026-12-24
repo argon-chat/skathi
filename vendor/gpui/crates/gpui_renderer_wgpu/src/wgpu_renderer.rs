@@ -1084,7 +1084,8 @@ impl WgpuRenderer {
                 width: DevicePixels(config.width as i32),
                 height: DevicePixels(config.height as i32),
             },
-            false,
+            // The window blends in the mode of its pipelines.
+            config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied,
             if self.transparent {
                 wgpu::Color::TRANSPARENT
             } else {

@@ -212,10 +212,13 @@ pub fn capture(host: &mut super::Host<'_>, path: &Path, backend: Backend) -> Res
         Backend::Auto => match capture_render_to_image(host, path) {
             Ok(shot) => Ok(shot),
             // The readback is one upstream release away from breaking: `auto` degrades to the compositor and says so.
-            Err(why) => capture_print_window(host, path).map(|mut shot| {
-                shot.fallback = Some(why);
-                shot
-            }),
+            Err(why) => match capture_print_window(host, path) {
+                Ok(mut shot) => {
+                    shot.fallback = Some(why);
+                    Ok(shot)
+                }
+                Err(print) => Err(format!("{why}; {print}")),
+            },
         },
     }
 }
