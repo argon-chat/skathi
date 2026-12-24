@@ -61,11 +61,23 @@ impl Window {
     /// Brings the drawings of the frame about to be presented up to date.
     pub(super) fn vn_prepare_drawings(&self) {
         let now = Instant::now();
-        for painted in &self.rendered_frame.scene.vn_drawings {
-            painted
-                .drawing
-                .lock()
-                .prepare(painted, &self.text_system, &*self.sprite_atlas, now);
+        let drawings = &self.rendered_frame.scene.vn_drawings;
+        let prepare = |painted: &VnPaintedDrawing| {
+            let mut state = painted.drawing.lock();
+            state.prepare(painted, &self.text_system, &*self.sprite_atlas, now);
+            state.is_starved()
+        };
+        for painted in drawings {
+            if !prepare(painted) {
+                continue;
+            }
+            let own = painted.drawing.id();
+            let others = drawings.iter().filter(|other| other.drawing.id() != own);
+            if others.fold(false, |freed, other| {
+                other.drawing.lock().yield_tiles(other) || freed
+            }) {
+                prepare(painted);
+            }
         }
     }
 

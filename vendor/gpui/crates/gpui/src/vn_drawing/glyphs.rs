@@ -1,4 +1,4 @@
-use super::{VnDrawGlyph, VnDrawingState, record};
+use super::{VnDrawGlyph, VnDrawingState, VnPaintedDrawing, record};
 use crate::scheduler::Instant;
 use crate::{
     DevicePixels, FontId, GlyphId, GlyphShadowParams, IsZero, RenderGlyphParams, Size,
@@ -203,6 +203,7 @@ impl VnDrawingState {
         let started = Instant::now();
         let mut sight: Option<Vec<bool>> = None;
         self.unfinished = false;
+        self.starved = false;
         for view in 0..self.worlds.len() as u32 {
             let world = &mut self.worlds[view as usize];
             let scale = world.device_scale(unit);
@@ -253,12 +254,14 @@ impl VnDrawingState {
                         continue;
                     }
                     if self.free_unseen(sight, atlas) {
+                        complete = false;
                         made = self.make_glyph(id as u32, want, text, atlas);
                     }
                 }
                 let Err(unfit) = made else { continue };
                 if unfit == Unfit::Full {
                     full = true;
+                    self.starved = true;
                     complete = false;
                 }
                 // Better a coarse picture than none.
@@ -273,9 +276,7 @@ impl VnDrawingState {
                 }
                 self.glyphs.list[id].asked = (unfit == Unfit::Large).then_some(want);
             }
-            if complete {
-                self.worlds[view as usize].zoom.served = Some(want);
-            }
+            self.worlds[view as usize].zoom.served = complete.then_some(want);
         }
     }
 
@@ -314,6 +315,18 @@ impl VnDrawingState {
             }
         }
         seen
+    }
+
+    /// Leaves the atlas to another drawing of the window, but for the glyphs in sight.
+    pub(crate) fn yield_tiles(&mut self, painted: &VnPaintedDrawing) -> bool {
+        let Some(atlas) = self.atlas.clone() else {
+            return false;
+        };
+        self.crowded = true;
+        let sight = self.glyphs_in_sight(&|state: &Self, part, bounds: &record::Extent| {
+            state.in_sight(part, bounds, painted)
+        });
+        self.free_unseen(&sight, &mut atlas.lock())
     }
 
     /// Takes the pictures of glyphs that cannot be seen away from them.
@@ -789,6 +802,18 @@ mod tests {
             }
         }
 
+        /// Shows a line of glyphs per range, what it showed before unchanged.
+        fn show(&self, lines: impl IntoIterator<Item = Range<u32>>) {
+            let mut state = self.painted.drawing.lock();
+            let mut parts = state.order.clone();
+            for ids in lines.into_iter().skip(parts.len()) {
+                let part = state.add_part(1);
+                state.store_part(part, &mut line(ids)).unwrap();
+                parts.push(part);
+            }
+            state.set_order(&parts);
+        }
+
         fn frame(&mut self) {
             let mut state = self.painted.drawing.lock();
             let in_sight = |state: &VnDrawingState, part, bounds: &record::Extent| {
@@ -816,16 +841,18 @@ mod tests {
             let state = self.painted.drawing.lock();
             let view = state.views(&self.painted)[1];
             let items = state.items.data();
-            let part = state.order[0];
-            let span = state.meta[part as usize].span;
-            (span.start..span.start + state.meta[part as usize].items)
-                .filter(|slot| {
-                    let key = &state.glyphs.list[(items[*slot as usize][1] / PHASES) as usize].key;
-                    let bounds = record::glyph_bounds(items, *slot as usize, key);
-                    state.in_sight(part, &bounds, &self.painted)
+            let slots = state.order.iter().flat_map(|part| {
+                let meta = &state.meta[*part as usize];
+                (meta.span.start..meta.span.start + meta.items).map(|slot| (*part, slot as usize))
+            });
+            slots
+                .filter(|(part, slot)| {
+                    let key = &state.glyphs.list[(items[*slot][1] / PHASES) as usize].key;
+                    let bounds = record::glyph_bounds(items, *slot, key);
+                    state.in_sight(*part, &bounds, &self.painted)
                 })
-                .map(|slot| {
-                    let entry = state.table.data()[items[slot as usize][1] as usize];
+                .map(|(_, slot)| {
+                    let entry = state.table.data()[items[slot][1] as usize];
                     let exact = entry.info & EXACT != 0 && entry.info & 0xffff == view.flags[1];
                     (entry.size & 0xffff, exact)
                 })
@@ -834,14 +861,59 @@ mod tests {
     }
 
     #[test]
+    fn text_that_gave_its_tiles_to_new_text_is_there_again() {
+        for (count, fresh) in (24..40).flat_map(|count| [(count, 1), (count, 4)]) {
+            let mut shown = Shown::new(1024);
+            shown.show([0..count]);
+            shown.rest_at(8., 0.);
+            shown.show([0..count, 1000..1000 + fresh]);
+            shown.frame();
+            shown.rest_at(8., count as f32 * SIDE * -8. + 480.);
+            let sizes = shown.sizes();
+            assert!(
+                sizes.iter().all(|(size, _)| *size > 0),
+                "{fresh} after {count}: {sizes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_is_exact_again_at_the_zoom_it_had() {
+        let mut shown = Shown::new(8192);
+        shown.show((0..400).map(|id| id..id + 1));
+        let parts = shown.painted.drawing.lock().order.clone();
+        for (at, part) in parts.into_iter().enumerate() {
+            let offset = point(at as f32 * SIDE, 0.);
+            shown.painted.drawing.lock().move_part(part, offset);
+        }
+        for zoom in [0.08, 4., 0.08] {
+            shown.rest_at(zoom, 0.);
+            assert!(shown.sizes().iter().all(|(_, exact)| *exact), "at {zoom}");
+        }
+    }
+
+    #[test]
+    fn a_drawing_gets_the_tiles_another_one_does_not_show() {
+        let mut first = Shown::new(1024);
+        first.show([0..400]);
+        first.rest_at(4., 0.);
+        first.rest_at(4., 1e5);
+        let mut second = Shown::new(1024);
+        second.painted.glyphs = first.painted.glyphs.clone();
+        second.show([1000..1400]);
+        second.rest_at(9., 0.);
+        assert!(second.painted.drawing.lock().is_starved());
+        assert!(first.painted.drawing.lock().yield_tiles(&first.painted));
+        second.frame();
+        assert!(second.sizes().iter().all(|size| *size == (252, true)));
+        first.rest_at(4., 0.);
+        assert!(first.sizes().iter().all(|size| *size == (112, true)));
+    }
+
+    #[test]
     fn text_in_sight_is_exact_at_rest_when_the_atlas_was_full() {
         let mut shown = Shown::new(1024);
-        {
-            let mut state = shown.painted.drawing.lock();
-            let part = state.add_part(1);
-            state.store_part(part, &mut line(0..400)).unwrap();
-            state.set_order(&[part]);
-        }
+        shown.show([0..400]);
         shown.rest_at(1., 0.);
         shown.rest_at(4., 0.);
         for step in 0..40 {

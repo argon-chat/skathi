@@ -174,6 +174,8 @@ pub struct VnDrawingState {
     crowded: bool,
     /// Glyphs are left to make for a zoom that is shown already.
     unfinished: bool,
+    /// Glyphs in sight found no room in the atlas.
+    starved: bool,
     version: u64,
 }
 
@@ -427,6 +429,10 @@ impl VnDrawingState {
     /// Whether the next frame would look better though nothing changed.
     pub fn is_unfinished(&self) -> bool {
         self.unfinished
+    }
+
+    pub(crate) fn is_starved(&self) -> bool {
+        self.starved
     }
 
     /// A renderer leaves this drawing for the next frame: too much has to be copied for this one.

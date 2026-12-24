@@ -911,7 +911,7 @@ impl<'a> Canvas<'a> {
     }
 
     pub(super) fn paint_op(&mut self, scope: VnScope, op: &Op, alpha: f32) {
-        let limit = self.el.light;
+        let limit = self.el.light.map(gpui::vn_srgb_encode);
         let faded = |color: &Hsla| match limit {
             Some(limit) => color.vn_clip_light(limit).opacity(alpha),
             None => color.opacity(alpha),
