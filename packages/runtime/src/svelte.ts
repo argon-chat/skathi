@@ -158,18 +158,18 @@ type SizeHints = { width?: Numberish | undefined; height?: Numberish | undefined
 declare global {
   namespace SkathiElements {
     /** The events of each element by name, with the type of their `detail`. */
-    interface Events {}
+    interface $Events {}
   }
 }
 
 /** The elements the embedding program registers, declared by the `native-modules.d.ts` that `sk types` writes. */
 type ProgramElements = {
-  [Name in keyof SkathiElements.Events]: Omit<
+  [Name in keyof SkathiElements.$Events]: Omit<
     HTMLAttributes<HTMLElement>,
-    `on${keyof SkathiElements.Events[Name] & string}`
+    `on${keyof SkathiElements.$Events[Name] & string}`
   > & {
-    [E in keyof SkathiElements.Events[Name] & string as `on${E}`]?:
-      ((event: CustomEvent<SkathiElements.Events[Name][E]>) => void) | undefined;
+    [E in keyof SkathiElements.$Events[Name] & string as `on${E}`]?:
+      ((event: CustomEvent<SkathiElements.$Events[Name][E]>) => void) | undefined;
   } & { [attribute: string]: unknown };
 };
 

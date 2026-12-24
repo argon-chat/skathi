@@ -122,6 +122,8 @@ pub(super) struct Reads {
     pub zoom: bool,
     /// The font and colour the element inherits.
     pub inherited: bool,
+    /// It shaped text.
+    pub text: bool,
     /// Something it shows is still loading.
     pub loading: bool,
 }
@@ -166,6 +168,10 @@ pub(super) struct Kept {
     pub tag: SharedString,
     pub drawing: Arc<VnDrawing>,
     pub looks: Looks,
+    /// The fonts its text was shaped with (`crate::fonts::generation`).
+    fonts: u64,
+    /// The brightest light its colours were recorded with.
+    pub light: Option<f32>,
     pub place: Place,
     pub parts: FxHashMap<PartKey, Part>,
     /// What was painted outside any part, in runs between them.
@@ -184,6 +190,8 @@ impl Kept {
             tag,
             drawing: Arc::default(),
             looks: Looks::default(),
+            fonts: crate::fonts::generation(),
+            light: None,
             place: Place::default(),
             parts: FxHashMap::default(),
             loose: Vec::new(),
@@ -290,6 +298,13 @@ impl Kept {
 
     /// Reads the page again. Returns the tokens that changed.
     pub fn follow(&mut self, tree: &Tree, now: Instant) -> Vec<SharedString> {
+        if !super::is_styled(tree, self.id) {
+            return Vec::new();
+        }
+        let fonts = crate::fonts::generation();
+        if std::mem::replace(&mut self.fonts, fonts) != fonts {
+            self.mark_read(|r| r.text);
+        }
         let mut looks = Vec::new();
         let env = crate::element::env_of(tree, self.id);
         let inherited = self

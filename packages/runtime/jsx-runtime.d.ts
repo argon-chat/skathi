@@ -116,8 +116,8 @@ type Camel<S extends string> = S extends `${infer Head}-${infer Tail}` ? `${Head
 
 /** The elements the embedding program registers, declared by the `native-modules.d.ts` that `sk types` writes. */
 type ProgramElements = {
-  [Name in keyof SkathiElements.Events]: ElementAttributes<{
-    [E in keyof SkathiElements.Events[Name] & string as Camel<E>]: CustomEvent<SkathiElements.Events[Name][E]>;
+  [Name in keyof SkathiElements.$Events]: ElementAttributes<{
+    [E in keyof SkathiElements.$Events[Name] & string as Camel<E>]: CustomEvent<SkathiElements.$Events[Name][E]>;
   }>;
 };
 type ProgramComponents = { [Name in keyof ProgramElements]: FunctionalComponent<ProgramElements[Name]> };
@@ -125,7 +125,7 @@ type ProgramComponents = { [Name in keyof ProgramElements]: FunctionalComponent<
 declare global {
   namespace SkathiElements {
     /** The events of each element by name, with the type of their `detail`. */
-    interface Events {}
+    interface $Events {}
   }
 }
 

@@ -150,6 +150,55 @@ enum Figure {
     },
 }
 
+fn is_finite_point(p: &Point<f32>) -> bool {
+    p.x.is_finite() && p.y.is_finite()
+}
+
+fn is_finite_box(b: &Bounds<Pixels>) -> bool {
+    let size = [f32::from(b.size.width), b.size.height.into()];
+    is_finite_point(&b.origin.map(f32::from)) && size.iter().all(|v| v.is_finite())
+}
+
+fn is_finite_scope(scope: &VnScope) -> bool {
+    let clip = scope.clip.as_ref();
+    clip.is_none_or(|clip| {
+        is_finite_box(&clip.bounds) && f32::from(clip.corner_radii.top_left).is_finite()
+    }) && scope.pin.as_ref().is_none_or(is_finite_point)
+        && !scope.scales.iter().any(|v| v.is_nan())
+}
+
+impl Op {
+    /// The GPU has no use for the others, and neither have the bounds of a part.
+    fn is_finite(&self) -> bool {
+        let finite = |radii: &Corners<Pixels>| {
+            let radii = [
+                radii.top_left,
+                radii.top_right,
+                radii.bottom_right,
+                radii.bottom_left,
+            ];
+            radii.iter().all(|r| f32::from(*r).is_finite())
+        };
+        match self {
+            Op::Fill(bounds, radii, _) => is_finite_box(bounds) && finite(radii),
+            Op::Outline(bounds, radius, ..) => {
+                is_finite_box(bounds) && f32::from(*radius).is_finite()
+            }
+            Op::Shadow(bounds, radii, shadow) => {
+                is_finite_box(bounds)
+                    && finite(radii)
+                    && is_finite_point(&shadow.offset.map(f32::from))
+                    && f32::from(shadow.blur_radius).is_finite()
+            }
+            Op::Line(from, to, _) => is_finite_point(from) && is_finite_point(to),
+            Op::Wire(points, _) => points.iter().all(is_finite_point),
+            Op::Text(line, origin, _) => {
+                is_finite_point(&origin.map(f32::from)) && f32::from(line.width).is_finite()
+            }
+        }
+    }
+}
+
 /// One thing to paint, in the units of its world.
 pub(super) enum Op {
     Fill(Bounds<Pixels>, Corners<Pixels>, Background),
@@ -411,7 +460,9 @@ impl<'a> Canvas<'a> {
 
     /// The opacity of what is painted from here on, item by item.
     pub fn set_alpha(&mut self, alpha: f32) {
-        self.state.alpha = alpha.clamp(0., 1.);
+        if !alpha.is_nan() {
+            self.state.alpha = alpha.clamp(0., 1.);
+        }
     }
 
     /// A colour or a gradient (`linear_gradient`). The default is the inherited text colour.
@@ -435,7 +486,7 @@ impl<'a> Canvas<'a> {
             true => dash.to_vec(),
             false => Vec::new(),
         };
-        self.state.dash_offset = offset;
+        self.state.dash_offset = if offset.is_finite() { offset } else { 0. };
     }
 
     /// The shadow of the boxes filled from here on.
@@ -449,11 +500,11 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn set_font_size(&mut self, size: Option<f32>) {
-        self.state.size = size;
+        self.state.size = size.filter(|size| size.is_finite() && *size >= 0.);
     }
 
     pub fn set_font_weight(&mut self, weight: Option<f32>) {
-        self.state.weight = weight;
+        self.state.weight = weight.filter(|weight| weight.is_finite());
     }
 
     pub fn set_font_italic(&mut self, italic: Option<bool>) {
@@ -696,13 +747,19 @@ impl<'a> Canvas<'a> {
         if self.state.dash.is_empty() {
             return self.stroke_pieces(&pieces, closed, width, color);
         }
-        let by = self.state.scale;
-        let mut dash: Vec<f32> = self.state.dash.iter().map(|v| v * by).collect();
+        let by = f64::from(self.state.scale);
+        let dash = self.state.dash.iter().map(|v| f64::from(*v) * by);
+        let mut dash: Vec<f64> = dash.collect();
         if dash.len() % 2 == 1 {
             dash.extend_from_within(..);
         }
-        for run in dashes(&pieces, &dash, self.state.dash_offset * by) {
-            self.stroke_pieces(&run, false, width, color);
+        match dashes(&pieces, &dash, f64::from(self.state.dash_offset) * by) {
+            Some(runs) => {
+                for run in runs {
+                    self.stroke_pieces(&run, false, width, color);
+                }
+            }
+            None => self.stroke_pieces(&pieces, closed, width, color),
         }
     }
 
@@ -780,11 +837,17 @@ impl<'a> Canvas<'a> {
             true => text.replace('\n', " ").into(),
             false => text,
         };
-        if state.family.is_none() {
-            let app = &*self.app;
-            tree::read_tree(|t| {
-                crate::fonts::want_for_text(t, self.el.id, &text, app.text_system())
-            });
+        self.reads.text = true;
+        let fonts = self.app.text_system();
+        match &state.family {
+            Some(family) => {
+                let family = sk_css::FontCandidate::Web(family.to_string());
+                let families = Some(std::rc::Rc::from([family]));
+                crate::fonts::want_for_font(families.as_ref(), &style.font(), &text, fonts);
+            }
+            None => tree::read_tree(|t| {
+                crate::fonts::want_for_text(t, self.el.id, &text, fonts);
+            }),
         }
         let run = style.to_run(text.len());
         let system = self.window.text_system();
@@ -823,6 +886,9 @@ impl<'a> Canvas<'a> {
 
     fn emit(&mut self, op: Op) {
         let scope = self.state.scope;
+        if !op.is_finite() || !is_finite_scope(&scope) {
+            return self.say_not_finite();
+        }
         match self.open.last() {
             Some(own) => {
                 self.boxes[*own as usize].push_op(self.ops.len() as u32);
@@ -832,28 +898,45 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    fn say_not_finite(&self) {
+        self.el.advise(
+            "not-finite",
+            "something was given a coordinate or a size that is not a finite number: it is not \
+             painted",
+        );
+    }
+
     pub(super) fn paint_op(&mut self, scope: VnScope, op: &Op, alpha: f32) {
+        let limit = self.el.light;
+        let faded = |color: &Hsla| match limit {
+            Some(limit) => color.vn_clip_light(limit).opacity(alpha),
+            None => color.opacity(alpha),
+        };
         let out = &mut self.out;
         out.set_scope(scope);
-        let faded = |stroke: &VnStroke| VnStroke {
-            color: stroke.color.opacity(alpha),
+        let stroked = |stroke: &VnStroke| VnStroke {
+            color: faded(&stroke.color),
             ..*stroke
         };
         match op {
             Op::Fill(bounds, radii, fill) => {
-                return out.fill_box(*bounds, *radii, fill.opacity(alpha));
+                let mut fill = fill.opacity(alpha);
+                if let Some(limit) = limit {
+                    fill.vn_clip_light(limit);
+                }
+                return out.fill_box(*bounds, *radii, fill);
             }
             Op::Outline(bounds, radius, width, color) => {
-                return out.stroke_box(*bounds, *radius, *width, color.opacity(alpha));
+                return out.stroke_box(*bounds, *radius, *width, faded(color));
             }
-            Op::Line(from, to, stroke) => return out.line(*from, *to, &faded(stroke)),
-            Op::Wire(points, stroke) => return out.wire(*points, &faded(stroke)),
+            Op::Line(from, to, stroke) => return out.line(*from, *to, &stroked(stroke)),
+            Op::Wire(points, stroke) => return out.wire(*points, &stroked(stroke)),
             Op::Shadow(..) | Op::Text(..) => {}
         }
         let scale = self.window.scale_factor();
         let recording = std::mem::take(&mut self.recording);
         let app = &mut *self.app;
-        self.recording = self.window.vn_record(recording, |window| match op {
+        let paint = |window: &mut Window| match op {
             Op::Shadow(bounds, radii, shadow) => {
                 window.with_element_opacity(Some(alpha), |window| {
                     window.paint_drop_shadows(*bounds, *radii, std::slice::from_ref(shadow))
@@ -869,7 +952,10 @@ impl<'a> Canvas<'a> {
                 });
             }
             _ => {}
-        });
+        };
+        self.recording = self
+            .window
+            .vn_record(recording, |window| window.vn_with_light_limit(limit, paint));
         self.out.record(&self.recording, scale, self.world);
     }
 
@@ -892,7 +978,14 @@ impl<'a> Canvas<'a> {
             );
         }
         let origin = self.state.map(point(rect.x, rect.y));
-        let bounds = Rect::new(origin.x, origin.y, rect.width, rect.height).bounds();
+        let bounds = Rect::new(origin.x, origin.y, rect.width, rect.height);
+        if ![bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return self.say_not_finite();
+        }
+        let bounds = bounds.bounds();
         let number = self.boxes.len() as u32;
         self.boxes.push(Placed::new(spec.into(), bounds));
         let parent = self.open.last().copied();
@@ -943,6 +1036,7 @@ impl<'a> Canvas<'a> {
                 std::mem::take(&mut self.recording),
             );
             self.reads.loading |= painted.loading;
+            self.reads.text |= painted.text;
             self.splice(&painted.recording, &painted.runs, &ops);
             self.recording = painted.recording;
         }
@@ -1085,19 +1179,13 @@ fn outline(rect: Rect, radii: [f32; 4]) -> (Point<f32>, Vec<Segment>) {
     (point(l + tl, t), segments)
 }
 
-/// The strokes of a dashed line, each a line of its own.
-fn dashes(pieces: &[Piece], dash: &[f32], offset: f32) -> Vec<Vec<Piece>> {
+/// Lines a dashed stroke is made of at most.
+const MAX_DASHES: f64 = 20_000.;
+
+/// The strokes of a dashed line, each a line of its own. `None` for dashes too many to be told
+/// from a solid line.
+fn dashes(pieces: &[Piece], dash: &[f64], offset: f64) -> Option<Vec<Vec<Piece>>> {
     const CURVE_STEPS: usize = 24;
-    let whole: f32 = dash.iter().sum();
-    let mut left = offset.rem_euclid(whole);
-    let mut at = 0;
-    while left >= dash[at] {
-        left -= dash[at];
-        at = (at + 1) % dash.len();
-    }
-    left = dash[at] - left;
-    let mut out = Vec::new();
-    let mut run: Vec<Piece> = Vec::new();
     let straight = pieces.iter().flat_map(|piece| {
         let steps = match piece {
             Piece::Line(..) => 1,
@@ -1108,21 +1196,40 @@ fn dashes(pieces: &[Piece], dash: &[f32], offset: f32) -> Vec<Vec<Piece>> {
             (at(i), at(i + 1))
         })
     });
-    for (mut from, to) in straight {
-        loop {
-            let rest = to - from;
-            let length = rest.x.hypot(rest.y);
-            if length <= 1e-5 {
-                break;
-            }
-            let step = left.min(length);
-            let end = from + rest.map(|v| v * step / length);
+    let length_of = |(from, to): (Point<f32>, Point<f32>)| {
+        let along = (to - from).map(f64::from);
+        along.x.hypot(along.y)
+    };
+    let length: f64 = straight.clone().map(length_of).sum();
+    let whole: f64 = dash.iter().sum();
+    let count = length / whole * dash.len() as f64;
+    // Not a number is neither.
+    if !(count <= MAX_DASHES && whole > 0.) {
+        return None;
+    }
+    // A rest this short is rounding.
+    let least = whole * 1e-6;
+    let mut left = offset.rem_euclid(whole);
+    let mut at = 0;
+    while left >= dash[at] && at + 1 < dash.len() {
+        left -= dash[at];
+        at += 1;
+    }
+    left = (dash[at] - left).max(0.);
+    let mut out = Vec::new();
+    let mut run: Vec<Piece> = Vec::new();
+    for (from, to) in straight {
+        let length = length_of((from, to));
+        let mut done = 0.;
+        while length - done > least {
+            let step = left.min(length - done);
             if at % 2 == 0 && step > 0. {
-                run.push(Piece::Line(from, end));
+                let point_at = |along: f64| from + (to - from).map(|v| v * (along / length) as f32);
+                run.push(Piece::Line(point_at(done), point_at(done + step)));
             }
             left -= step;
-            from = end;
-            while left <= 1e-5 {
+            done += step;
+            while left <= least {
                 at = (at + 1) % dash.len();
                 left = dash[at];
                 if at % 2 == 1 && !run.is_empty() {
@@ -1134,7 +1241,7 @@ fn dashes(pieces: &[Piece], dash: &[f32], offset: f32) -> Vec<Vec<Piece>> {
     if !run.is_empty() {
         out.push(run);
     }
-    out
+    Some(out)
 }
 
 impl Kept {
@@ -1183,11 +1290,32 @@ mod tests {
             Piece::Line(point(0., 0.), point(10., 0.)),
             Piece::Line(point(10., 0.), point(10., 10.)),
         ];
-        let runs = dashes(&line, &[4., 4.], 0.);
+        let runs = dashes(&line, &[4., 4.], 0.).unwrap();
         assert_eq!(lengths(&runs), [4., 4., 4.]);
         assert_eq!(runs[1].len(), 2, "one stroke, joined in the corner");
-        assert_eq!(lengths(&dashes(&line, &[4., 4.], 6.)), [4., 4., 2.]);
-        assert_eq!(lengths(&dashes(&line, &[4., 4.], -2.)), [4., 4., 2.]);
+        let from = |offset| lengths(&dashes(&line, &[4., 4.], offset).unwrap());
+        assert_eq!(from(6.), [4., 4., 2.]);
+        assert_eq!(from(-2.), [4., 4., 2.]);
+        let gaps = dashes(&line, &[0., 5.], 0.).unwrap();
+        assert!(gaps.is_empty());
+    }
+
+    #[test]
+    fn dashes_end_for_any_input() {
+        let line = |from: f32, to: f32| [Piece::Line(point(from, 0.), point(to, 0.))];
+        for (line, dash) in [
+            (line(0., f32::NAN), [4., 4.]),
+            (line(0., f32::INFINITY), [4., 4.]),
+            (line(-3e38, 3e38), [4., 4.]),
+            (line(0., 100.), [1e-6, 1e-6]),
+            (line(0., 100.), [1e-300, 1e-300]),
+            (line(0., 100.), [f64::INFINITY, 1.]),
+        ] {
+            assert!(dashes(&line, &dash, 0.).is_none_or(|runs| runs.len() <= 1));
+        }
+        // Steps smaller than the numbers there can hold.
+        let far = dashes(&line(1e9, 1e9 + 256.), &[8., 8.], 0.).unwrap();
+        assert_eq!(far.len(), 16);
     }
 
     #[test]

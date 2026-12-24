@@ -2245,6 +2245,16 @@ impl Tree {
         chain
     }
 
+    /// The query containers around what is inside `id`, itself included.
+    pub(crate) fn containers_around_children(&self, id: u32) -> sk_css::container::Chain {
+        let active = with_sheet(|engine| self.containers_active(engine));
+        let chain = self.container_chain(id, active);
+        match self.node(id).and_then(|n| n.computed.as_ref()) {
+            Some(cs) if active => sk_css::container::Container::link(id, cs, &cs.vars, &chain),
+            _ => chain,
+        }
+    }
+
     fn containers_active(&self, engine: &sk_css::Engine) -> bool {
         engine.uses_containers() || self.inline_container_units
     }

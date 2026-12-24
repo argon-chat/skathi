@@ -322,7 +322,8 @@ fn elements(elements: &[Element]) -> Result<String, String> {
         .map(|e| e.events.iter().map(|e| (e, (e.ty)(&mut raw))).collect())
         .collect();
     let mut r = Renderer::new(raw)?;
-    let mut body = String::from("  export interface Events {\n");
+    // `$` keeps the name apart from those of the program's types.
+    let mut body = String::from("  export interface $Events {\n");
     for (element, events) in elements.iter().zip(events) {
         body.push_str(&format!("    \"{}\": {{\n", element.tag));
         for (event, ty) in events {
@@ -394,6 +395,11 @@ mod tests {
         total: usize,
     }
 
+    #[derive(serde::Serialize, specta::Type)]
+    struct Events {
+        count: u32,
+    }
+
     #[test]
     fn a_module_declares_its_functions_tasks_events_and_the_types_they_reach() {
         let mut m = Module::new("notes".into());
@@ -452,18 +458,23 @@ declare module "native:empty" {
         let mut graph = Element::new("node-graph".into());
         graph.event::<Vec<Tag>>("select");
         graph.event::<Progress>("load-step");
+        graph.event::<Events>("log");
         let expected = r#"
 // Elements: node-graph, plain-box
 declare namespace SkathiElements {
+  export type Events = {
+    count: number;
+  };
   export type Progress = {
     done: number;
     total: number;
   };
   export type Tag = "work" | "home";
-  export interface Events {
+  export interface $Events {
     "node-graph": {
       "select": Tag[];
       "load-step": Progress;
+      "log": Events;
     };
     "plain-box": {
     };

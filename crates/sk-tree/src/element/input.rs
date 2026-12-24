@@ -140,12 +140,19 @@ pub(crate) fn handled() -> bool {
     HANDLED.get()
 }
 
-fn send(id: u32, event: &ElementInput, window: &mut Window, app: &mut App) {
-    if run(id, window, app, |object, cx| object.input(event, cx)) == Some(Handled::Yes) {
-        HANDLED.set(true);
-    }
+/// Sends what follows from an event or a frame. The answer changes nothing.
+fn send(id: u32, event: &ElementInput, window: &mut Window, app: &mut App) -> Option<Handled> {
+    let answer = run(id, window, app, |object, cx| object.input(event, cx));
     settle(id, window, app);
     changed_by_input(id, window);
+    answer
+}
+
+/// Sends the event the window is delivering, whose default action the element may take.
+fn deliver(id: u32, event: &ElementInput, window: &mut Window, app: &mut App) {
+    if send(id, event, window, app) == Some(Handled::Yes) {
+        HANDLED.set(true);
+    }
 }
 
 fn local(id: u32, p: Point<Pixels>, window: &Window) -> Option<Point<f32>> {
@@ -250,7 +257,7 @@ pub(crate) fn tap(input: Option<&PlatformInput>, window: &mut Window, app: &mut 
                     clicks: ev.click_count as u32,
                     pointer,
                 };
-                send(id, &event, window, app);
+                deliver(id, &event, window, app);
             }
         }
         Some(PlatformInput::MouseUp(ev)) => {
@@ -273,7 +280,7 @@ pub(crate) fn tap(input: Option<&PlatformInput>, window: &mut Window, app: &mut 
                 let pointer = pointer
                     .or_else(|| state(id, |s| s.last))
                     .unwrap_or_default();
-                send(
+                deliver(
                     id,
                     &ElementInput::PointerUp { button, pointer },
                     window,
@@ -300,7 +307,7 @@ pub(crate) fn tap(input: Option<&PlatformInput>, window: &mut Window, app: &mut 
             if let Some(pointer) = pointer_at(id, ev.position, ev.modifiers, window) {
                 let moved = state(id, |s| std::mem::replace(&mut s.last, pointer) != pointer);
                 if moved == Some(true) {
-                    send(id, &ElementInput::PointerMove(pointer), window, app);
+                    deliver(id, &ElementInput::PointerMove(pointer), window, app);
                 }
             }
         }
@@ -317,7 +324,7 @@ pub(crate) fn tap(input: Option<&PlatformInput>, window: &mut Window, app: &mut 
         }
         Some(PlatformInput::LockedMotion(ev)) => {
             if let Some(id) = locked_in(window).filter(is_here) {
-                send(
+                deliver(
                     id,
                     &ElementInput::PointerDelta { delta: ev.delta },
                     window,
@@ -342,7 +349,7 @@ pub(crate) fn tap(input: Option<&PlatformInput>, window: &mut Window, app: &mut 
                     precise: ev.delta.precise(),
                     pointer,
                 };
-                send(id, &event, window, app);
+                deliver(id, &event, window, app);
             }
         }
         Some(PlatformInput::Pinch(ev)) => {
@@ -371,7 +378,7 @@ pub(crate) fn tap(input: Option<&PlatformInput>, window: &mut Window, app: &mut 
                     phase: ev.phase,
                     modifiers: ev.modifiers,
                 };
-                send(id, &event, window, app);
+                deliver(id, &event, window, app);
             }
         }
         _ => {}
@@ -399,7 +406,7 @@ fn key(
         repeat,
         modifiers,
     };
-    send(*id, &event, window, app);
+    deliver(*id, &event, window, app);
 }
 
 /// The pointer is over `to` from now on, and over no other element.
@@ -446,7 +453,15 @@ fn cancel(id: u32, window: &mut Window, app: &mut App) {
 pub(super) fn capture(id: u32, live: &mut Live, window: &Window) {
     if live.pointer.buttons != 0 && !live.pointer.captured {
         live.pointer.captured = pointer::capture_pressed(id, window);
+        if autoscrolls(live) {
+            sk_runtime::frames::wake();
+        }
     }
+}
+
+/// Whether frames are needed to move the content with a pointer at the edge.
+pub(super) fn autoscrolls(live: &Live) -> bool {
+    live.autoscroll.is_some() && live.pointer.captured
 }
 
 /// What focus, the capture and the window's activation changed since the last event or frame.

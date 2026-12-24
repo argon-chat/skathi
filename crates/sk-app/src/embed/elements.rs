@@ -74,9 +74,13 @@ pub(super) fn register(elements: Vec<Element>) -> Result<(), String> {
     }
     element::set_event_encoder(encode);
     for own in elements {
-        let events = own.events.into_iter().map(|e| e.name).collect();
+        let events = own.events.into_iter().map(|e| element::Declared {
+            name: e.name,
+            detail: e.detail.0,
+            detail_name: e.detail.1,
+        });
         if let Some(make) = own.make {
-            element::register(&own.tag, events, make)?;
+            element::register(&own.tag, events.collect(), make)?;
         }
     }
     Ok(())

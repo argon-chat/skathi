@@ -1131,6 +1131,12 @@ thread_local! {
     static REGISTERED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     /// The composed families the text system was last given.
     static COMPOSED: RefCell<Vec<Composition>> = const { RefCell::new(Vec::new()) };
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Another number whenever a family may be drawn with other faces.
+pub(crate) fn generation() -> u64 {
+    GENERATION.get()
 }
 
 /// Devtools `mem`: (faces declared, loaded and waiting, bytes waiting, registered since boot, bytes registered).
@@ -1245,6 +1251,7 @@ fn register_finished(cx: &mut App) {
 }
 
 fn refresh_font_source(cx: &mut App) {
+    GENERATION.set(GENERATION.get() + 1);
     let text_system = cx.text_system().clone();
     let limited = range_limited();
     let composed = compositions();

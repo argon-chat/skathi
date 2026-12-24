@@ -116,6 +116,7 @@ pub(super) struct Painted {
     pub runs: Vec<Range<u32>>,
     /// An image is not there yet.
     pub loading: bool,
+    pub text: bool,
 }
 
 struct Painter<'a> {
@@ -123,6 +124,7 @@ struct Painter<'a> {
     boxes: &'a [Placed],
     runs: Vec<Range<u32>>,
     loading: bool,
+    text: bool,
 }
 
 pub(super) fn paint(
@@ -138,27 +140,30 @@ pub(super) fn paint(
         boxes,
         runs: Vec::new(),
         loading: false,
+        text: false,
     };
     let inherited = el.looks.host().map(|host| host.text.clone());
     let recording = window.vn_record(recording, |window| {
-        window.with_text_style(inherited, |window| {
-            window.with_element_opacity(Some(alpha), |window| painter.paint(0, window, app))
+        window.vn_with_light_limit(el.light, |window| {
+            window.with_text_style(inherited, |window| {
+                window.with_element_opacity(Some(alpha), |window| painter.paint(0, window, app))
+            })
         });
     });
     Painted {
         recording,
         runs: painter.runs,
         loading: painter.loading,
+        text: painter.text,
     }
 }
 
 impl Painter<'_> {
     fn paint(&mut self, at: u32, window: &mut Window, app: &mut App) {
         let own = &self.boxes[at as usize];
-        let look = self.el.looks.get(own.look);
-        if look.hidden {
+        let Some(look) = self.el.looks.get(own.look).filter(|look| !look.hidden) else {
             return;
-        }
+        };
         let style = &look.style;
         if style.vn_opacity_group(!own.content.is_empty()).is_some() {
             self.el.advise(
@@ -268,7 +273,7 @@ impl Painter<'_> {
     }
 
     fn paint_text(
-        &self,
+        &mut self,
         text: &str,
         from: &Inherited,
         inside: Bounds<Pixels>,
@@ -284,6 +289,7 @@ impl Painter<'_> {
         if text.is_empty() {
             return;
         }
+        self.text = true;
         let text = crate::render::transformed_text(text, from.case);
         let style = window.text_style();
         crate::fonts::want_for_font(

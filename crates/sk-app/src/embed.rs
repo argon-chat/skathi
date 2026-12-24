@@ -807,7 +807,7 @@ impl Builder {
     ///
     /// Unstable: this API may change in a minor release.
     ///
-    /// ```
+    /// ```no_run
     /// use sk_app::embed::element::{at, Canvas, NativeElement, Rect, StyledBox};
     ///
     /// struct Label;

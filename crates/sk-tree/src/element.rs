@@ -11,7 +11,7 @@ mod input;
 mod kept;
 mod looks;
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -129,8 +129,16 @@ pub enum Change<'a> {
 
 type Make = Box<dyn Fn(&mut ElementContext) -> Box<dyn NativeElement> + Send + Sync>;
 
+/// An event as the program declared it, with the type the page's typings give its detail.
+#[doc(hidden)]
+pub struct Declared {
+    pub name: String,
+    pub detail: TypeId,
+    pub detail_name: &'static str,
+}
+
 struct Registration {
-    events: Vec<String>,
+    events: Vec<Declared>,
     make: Make,
 }
 
@@ -157,7 +165,7 @@ pub fn tag_problem(tag: &str) -> Option<String> {
 /// Registers `tag` with the events its elements send. A tag registered before is replaced for the
 /// elements made from now on.
 #[doc(hidden)]
-pub fn register(tag: &str, events: Vec<String>, make: Make) -> Result<(), String> {
+pub fn register(tag: &str, events: Vec<Declared>, make: Make) -> Result<(), String> {
     if let Some(problem) = tag_problem(tag) {
         return Err(problem);
     }
@@ -211,7 +219,7 @@ pub fn set_event_encoder(encoder: Encoder) {
 enum Action {
     Emit(String, Detail),
     Focus,
-    Cursor(CursorStyle),
+    Cursor(Option<CursorStyle>),
 }
 
 struct Instance {
@@ -378,12 +386,22 @@ impl ElementContext<'_> {
     }
 
     /// Sends a DOM event with `detail` to the element. It does not bubble. The program declares it
-    /// with `Builder::event`.
-    pub fn emit<T: serde::Serialize + ?Sized>(&mut self, name: &str, detail: &T) {
-        if !self.live.events.events.iter().any(|known| known == name) {
+    /// with `Builder::event::<T>`, for the same `T`.
+    pub fn emit<T: serde::Serialize + 'static>(&mut self, name: &str, detail: &T) {
+        let declared = self.live.events.events.iter().find(|e| e.name == name);
+        let own = std::any::type_name::<T>();
+        let problem = match declared {
+            None => Some("is not declared".to_owned()),
+            Some(event) if event.detail != TypeId::of::<T>() => Some(format!(
+                "is declared with a detail of {}",
+                event.detail_name
+            )),
+            Some(_) => None,
+        };
+        if let Some(problem) = problem {
             let message = format!(
-                "the event {name:?} is not declared, so it was not sent: add \
-                 `.event::<T>({:?}, {name:?})` to the builder",
+                "the event {name:?} {problem}, so it was not sent with one of {own}: the builder \
+                 needs `.event::<{own}>({:?}, {name:?})`",
                 &*self.kept.tag
             );
             return self.kept.advise(name, &message);
@@ -417,10 +435,11 @@ impl ElementContext<'_> {
         }
     }
 
-    /// The cursor over the element, in place of what its CSS says.
-    pub fn cursor(&mut self, cursor: CursorStyle) {
-        if self.live.cursor != Some(cursor) {
-            self.live.cursor = Some(cursor);
+    /// The cursor over the element, in place of what its CSS says; `None` for that again.
+    pub fn cursor(&mut self, cursor: impl Into<Option<CursorStyle>>) {
+        let cursor = cursor.into();
+        if self.live.cursor != cursor {
+            self.live.cursor = cursor;
             self.live.actions.push(Action::Cursor(cursor));
         }
     }
@@ -448,6 +467,11 @@ impl ElementContext<'_> {
     pub fn time_ns(&self) -> u64 {
         self.live.time_ns
     }
+}
+
+/// A node that was freed has no style, and one that was never shown none yet.
+fn is_styled(t: &Tree, id: u32) -> bool {
+    t.node(id).is_some_and(|n| n.computed.is_some())
 }
 
 pub(crate) fn env_of(t: &Tree, id: u32) -> sk_css::Env {
@@ -603,6 +627,7 @@ fn make(
     };
     let mut kept = Kept::new(id, tag);
     kept.place = place;
+    kept.light = window.vn_light_limit();
     tree::read_tree(|t| kept.follow(t, Instant::now()));
     let mut live = Live {
         serial: SERIAL.fetch_add(1, Ordering::Relaxed),
@@ -644,7 +669,11 @@ fn follow(
     window: &mut Window,
     app: &mut App,
 ) {
+    let light = window.vn_light_limit();
     let changed = with(id, |i| {
+        if std::mem::replace(&mut i.kept.light, light) != light {
+            i.kept.mark_read(|_| true);
+        }
         let old = std::mem::replace(&mut i.kept.place, place);
         let resized = old.size != place.size || old.scale_factor != place.scale_factor;
         if resized {
@@ -718,11 +747,13 @@ fn settle(id: u32, window: &mut Window, app: &mut App) {
                     crate::render::queue_focus(id);
                     crate::render::apply_pending_focus(window, app);
                 }
-                Action::Cursor(cursor) => {
+                Action::Cursor(Some(cursor)) => {
                     if let Some(hitbox) = crate::render::pick_hitbox(window, id) {
                         window.vn_set_hitbox_cursor(hitbox.id, cursor, app);
                     }
                 }
+                // Only a draw asks the page for its own.
+                Action::Cursor(None) => window.refresh(),
             }
         }
     }
@@ -762,7 +793,8 @@ pub(crate) fn tick(window: &mut Window, app: &mut App) {
     if elsewhere && primary {
         crate::render::repaint_other_windows(app);
     }
-    let hidden = crate::live::page_hidden() || !window.is_visible();
+    // The document is hidden with its main window; another one shows its elements by itself.
+    let hidden = primary && crate::live::page_hidden() || !window.is_visible();
     input::sync(window, app);
     for id in ids_in(here) {
         tick_one(id, hidden, now, window, app);
@@ -770,6 +802,10 @@ pub(crate) fn tick(window: &mut Window, app: &mut App) {
 }
 
 fn tick_one(id: u32, hidden: bool, now: Instant, window: &mut Window, app: &mut App) {
+    // A script may have freed the node since the last draw; the instance goes with the next one.
+    if !tree::read_tree(|t| is_styled(t, id)) {
+        return;
+    }
     let here = windows::key(window);
     let seen = !hidden
         && tree::read_tree(|t| t.connected(id) && !crate::render::in_display_none(t, id))
@@ -817,7 +853,7 @@ fn tick_one(id: u32, hidden: bool, now: Instant, window: &mut Window, app: &mut 
         (
             moved || due,
             rests_at,
-            i.live.animate || i.live.autoscroll.is_some(),
+            i.live.animate || input::autoscrolls(&i.live),
         )
     }) else {
         return;

@@ -389,14 +389,16 @@ type Signature = ();
 
 pub(crate) struct Event {
     pub(crate) name: String,
+    pub(crate) detail: (std::any::TypeId, &'static str),
     #[cfg(feature = "types")]
     pub(crate) ty: fn(&mut Types) -> DataType,
 }
 
 impl Event {
-    pub(crate) fn of<T: Typed>(name: &str) -> Self {
+    pub(crate) fn of<T: Typed + 'static>(name: &str) -> Self {
         Self {
             name: name.to_owned(),
+            detail: (std::any::TypeId::of::<T>(), std::any::type_name::<T>()),
             #[cfg(feature = "types")]
             ty: event_type::<T>,
         }

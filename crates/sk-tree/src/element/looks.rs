@@ -156,6 +156,7 @@ pub(super) struct Inherited {
     pub case: Option<sk_css::TextTransform>,
     pub ws: Option<sk_css::WhiteSpaceMode>,
     pub web_font: Option<Rc<[sk_css::FontCandidate]>>,
+    containers: sk_css::container::Chain,
 }
 
 impl Inherited {
@@ -176,6 +177,7 @@ impl Inherited {
             case: cs.extras.text_transform.or(above.case),
             ws: cs.extras.white_space.or(above.ws),
             web_font: crate::fonts::waiting_families(tree, host),
+            containers: tree.containers_around_children(host),
         })
     }
 }
@@ -234,6 +236,8 @@ enum Question {
     Parent(u32),
     Beside(u32, bool),
     Values(u32),
+    /// The size of a query container on these axes.
+    Container(u32, u8),
 }
 
 #[derive(Clone, PartialEq)]
@@ -242,6 +246,7 @@ enum Answer {
     Text(Option<String>),
     Node(Option<u32>),
     Values(u32, u32),
+    Size(Option<(f32, f32)>),
 }
 
 impl Question {
@@ -281,6 +286,7 @@ impl Question {
                 };
                 Answer::Values(index, count)
             }
+            Self::Container(id, axes) => Answer::Size(crate::containers::size_on(*id, *axes)),
         }
     }
 }
@@ -552,11 +558,9 @@ impl Looks {
             .expect("a look in use is kept")
     }
 
-    pub fn get(&self, number: u32) -> Rc<Look> {
-        self.entry(number)
-            .look
-            .clone()
-            .expect("a look is computed as it is made")
+    /// `None` when the element was gone as the look was made.
+    pub fn get(&self, number: u32) -> Option<Rc<Look>> {
+        self.entry(number).look.clone()
     }
 
     /// What the element hands down, after a [`Self::refresh`].
@@ -714,10 +718,11 @@ impl Looks {
 
     fn compute(&mut self, tree: &Tree, host: u32, number: u32) -> Option<Look> {
         let env = self.sheet?.env;
+        tree.node(host)?.computed.as_ref()?;
         let entry = self.entry(number);
         let parent = match entry.identity.parent {
             NONE => None,
-            parent => Some(self.get(parent)),
+            parent => Some(self.get(parent)?),
         };
         let from = match &parent {
             Some(parent) => &parent.hands_down,
@@ -730,7 +735,7 @@ impl Looks {
             asked_has: Cell::new(false),
         };
         let mut said = Vec::new();
-        let (look, mut advice) = crate::tree::with_sheet(|engine| {
+        let cascade = |engine: &sk_css::Engine| {
             let states = engine.compute_node_with_text(
                 Item::Box(&doc, number),
                 None,
@@ -747,7 +752,13 @@ impl Looks {
                 advice.push((":has()", "is not matched against"));
             }
             (finish(states, from, number, &doc), advice)
+        };
+        let ((look, mut advice), asked) = crate::containers::asking(|| {
+            sk_css::container::with_chain(&from.containers, || crate::tree::with_sheet(cascade))
         });
+        for (id, axes) in asked {
+            doc.ask(Question::Container(id, axes));
+        }
         advice.dedup();
         let spec = entry.identity.spec.described();
         let advice: Vec<_> = advice
@@ -780,7 +791,12 @@ fn finish(
     }
     let mut text = from.text.clone();
     text.refine(&base.text);
+    // Boxes of any size share a look, so its size answers no query; its name and variables do.
+    states.extras.container_type = None;
+    let containers =
+        sk_css::container::Container::link(number, &states, &states.vars, &from.containers);
     let hands_down = Inherited {
+        containers,
         vars: states.vars.clone(),
         color: base.text.color.or(states.color),
         font_size: states.font_size,
@@ -819,6 +835,8 @@ fn finish(
 fn no_effect(states: &sk_css::ComputedStates) -> Vec<(&'static str, &'static str)> {
     const PLACED: &str = "has no effect on a box the program places,";
     const STILL: &str = "does not run on a box in a picture,";
+    const NO_CONTAINER: &str = "makes no query container of a box in a picture, so what is inside \
+                                asks the containers around the element:";
     let zero = |length: &gpui::DefiniteLength| match length {
         gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Pixels(px)) => f32::from(*px) == 0.,
         gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Rems(rems)) => rems.0 == 0.,
@@ -845,6 +863,10 @@ fn no_effect(states: &sk_css::ComputedStates) -> Vec<(&'static str, &'static str
         (sized(&base.size.height), ("height", PLACED)),
         (!states.transitions.is_empty(), ("transition", STILL)),
         (!states.animations.is_empty(), ("animation", STILL)),
+        (
+            states.extras.container_type.unwrap_or(0) != 0,
+            ("container-type", NO_CONTAINER),
+        ),
     ]
     .into_iter()
     .filter_map(|(declared, advice)| declared.then_some(advice))
