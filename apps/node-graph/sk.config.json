@@ -1,0 +1,10 @@
+{
+  "name": "node-graph",
+  "window": {
+    "title": "Skathi — a graph the program paints",
+    "width": 980,
+    "height": 640,
+    "titleBarStyle": "default",
+    "backdrop": "none"
+  }
+}
