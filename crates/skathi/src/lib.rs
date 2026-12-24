@@ -66,6 +66,16 @@
 //! The `tray` and `hotkeys` features expose the native tray and system-wide hotkeys. [`surface`] hands frames
 //! a native renderer draws (a D3D11 texture on Windows, CPU BGRA anywhere) to `<sk-surface>` elements.
 //!
+//! # Elements of your own
+//!
+//! [`Builder::element`] registers a tag: `<node-graph>` in the app is a `<div>` whose picture an
+//! [`element::NativeElement`] paints between its background and its children, with
+//! `CanvasRenderingContext2D`-like calls and boxes styled by the app's stylesheet. The picture is
+//! kept, so a pan or a zoom of thousands of boxes costs no layout and no paint. The element hears
+//! its input before the page and sends typed DOM events. `sk types` writes the tags to the app's
+//! `native-elements.json` and their events to `native-modules.d.ts`; commit both. This part of the
+//! API is unstable.
+//!
 //! # Plugin isolates
 //!
 //! Write `caller: skathi::Caller` in full so [`module`] can supply the caller. A bare `Caller`
@@ -181,6 +191,10 @@
 
 #[cfg(feature = "audio")]
 pub use sk_app::audio;
+/// The page's own elements that this program paints and hears ([`Builder::element`]).
+///
+/// Unstable: this API may change in a minor release.
+pub use sk_app::embed::element;
 /// The serde `#[skathi::data]` derives with.
 pub use sk_app::embed::serde;
 pub use sk_app::embed::DynamicRangeLimit;

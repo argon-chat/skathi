@@ -1385,6 +1385,7 @@ fn run_app() {
         sk_tree::color_picker::use_system_dialog(system_color_picker(window_json.as_deref()));
         wheel_scroll::apply(window_json.as_deref());
         effects_prewarm::apply(window_json.as_deref());
+        embed::elements::check_list(window_json.as_deref());
         let cfg = window::load_config(window_json);
 
         // Before `JsRuntime::init` so the bundle's first line sees the settled state.

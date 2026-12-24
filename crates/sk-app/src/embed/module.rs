@@ -393,6 +393,16 @@ pub(crate) struct Event {
     pub(crate) ty: fn(&mut Types) -> DataType,
 }
 
+impl Event {
+    pub(crate) fn of<T: Typed>(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            #[cfg(feature = "types")]
+            ty: event_type::<T>,
+        }
+    }
+}
+
 /// What `Builder::module` takes: a type with `#[skathi::module]`, or a closure that fills the
 /// [`Module`] (`|m: &mut Module| …`).
 pub trait IntoModule {
@@ -624,11 +634,7 @@ impl Module {
         if name.is_empty() {
             self.problem = Some(format!("{}: an event needs a name", spec(&self.name)));
         }
-        self.events.push(Event {
-            name: name.to_owned(),
-            #[cfg(feature = "types")]
-            ty: event_type::<T>,
-        });
+        self.events.push(Event::of::<T>(name));
         self
     }
 
