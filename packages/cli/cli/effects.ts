@@ -2,9 +2,8 @@
 // `sk build` puts them into the payload as `sk/effects/*`. `sk dev` points the host at dist/.sk-dev/effects.
 
 import { statSync } from "node:fs";
-import { isAbsolute, join, sep } from "node:path";
+import { join, sep } from "node:path";
 import {
-  appEffectFiles,
   appShadersDir,
   BUILTIN_EFFECTS,
   compileAppEffects,
@@ -15,6 +14,7 @@ import {
   hasAppEffects,
   writeEffectFiles,
   type AppEffects,
+  type EffectWatch,
 } from "../effects/compile";
 import { resolveCompiler, type ShaderCompiler } from "../effects/redslangc";
 import { writeAtomic } from "../atomic";
@@ -113,18 +113,16 @@ export function watchAppEffects(options: {
   const dir = appShadersDir(options.appRoot);
   const cannotWatch = (what: string) => (e: unknown) =>
     options.onError(`cannot watch ${what}: ${e instanceof Error ? e.message : String(e)}`, false);
-  let files = new Set<string>();
-  /// What the last compiles read that the `import` lines do not show.
-  const unscanned = new Set<string>();
+  const files = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
   let again = false;
-  const track = (read: string[]) => {
-    const missed = read.filter((file) => !hasPath(files, file));
-    for (const file of missed) unscanned.add(file);
-    files = appEffectFiles(options.appRoot, unscanned);
-    for (const file of files) imports.add(file);
-    return missed.length > 0;
+  const watch: EffectWatch = {
+    previous: new Map(),
+    visit(file) {
+      files.add(file);
+      imports.add(file);
+    },
   };
   const rebuild = async (): Promise<void> => {
     if (running) {
@@ -133,19 +131,16 @@ export function watchAppEffects(options: {
     }
     running = true;
     try {
-      track([]);
       const compiler = typeof options.compiler === "string" ? options.compiler : await options.compiler();
-      const effects = await compileAppEffects(options.appRoot, compiler);
-      // A file seen only now may have changed since the compiler read it.
-      if (track(effects.compiled.flatMap((c) => c.modules))) again = true;
-      else {
+      const effects = await compileAppEffects(options.appRoot, compiler, undefined, undefined, watch);
+      if (!again) {
         writeEffectFiles(options.out, effects.files);
         options.onBuilt(effects);
       }
     } catch (e) {
       const broken = e instanceof EffectsError;
-      if (broken) track(e.problems.map((p) => p.file).filter((file) => isAbsolute(file)));
-      options.onError(broken ? formatProblems(e.problems) : e instanceof Error ? e.message : String(e), broken);
+      if (!again)
+        options.onError(broken ? formatProblems(e.problems) : e instanceof Error ? e.message : String(e), broken);
     } finally {
       running = false;
     }
@@ -178,7 +173,6 @@ export function watchAppEffects(options: {
     covered: (folder) => folder === dir || folder.startsWith(dir + sep),
     onError: cannotWatch("the files the effects import"),
   });
-  track([]);
   return {
     build: rebuild,
     close() {

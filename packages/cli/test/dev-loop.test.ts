@@ -95,6 +95,46 @@ function program(name: string, source: string): string {
   return exe;
 }
 
+test("compiler servers frame concurrent requests, isolate failures and let the caller exit", () => {
+  const compiler = program(
+    "fake-compiler",
+    `
+import { writeSync } from "node:fs";
+if (process.argv[2] === "--version") {
+  console.log("redslangc 0.9.0 (Slang 2026.23.1)");
+  process.exit(0);
+}
+if (process.argv[2] !== "--serve") process.exit(2);
+let bytes = Buffer.alloc(0);
+for await (const chunk of Bun.stdin.stream()) {
+  bytes = Buffer.concat([bytes,chunk]);
+  if (bytes.length < 4 || bytes.length < 4 + bytes.readUInt32LE()) continue;
+  const request = JSON.parse(bytes.toString("utf8",4));
+  bytes = Buffer.alloc(0);
+  if (request.crash) process.exit(3);
+  const out = request.fail
+    ? {ok:false,error:{code:request.fail,message:"test failure"}}
+    : {ok:true,pid:process.pid,id:request.id,dxc:request.dxc};
+  const json = Buffer.from(JSON.stringify(out));
+  const size = Buffer.alloc(4);
+  size.writeUInt32LE(json.length);
+  writeSync(1,size.subarray(0,2));
+  if (request.truncate) process.exit(1);
+  await Bun.sleep(5);
+  writeSync(1,size.subarray(2));
+  process.stdout.write(json);
+}
+`,
+  );
+  const result = Bun.spawnSync([process.execPath, "test/compiler-client.ts", compiler], {
+    cwd: PKG_DIR,
+    timeout: 30_000,
+    windowsHide: true,
+  });
+  if (result.exitCode !== 0) throw new Error(result.stderr.toString() || "compiler client did not exit");
+  expect(result.stdout.toString().trim()).toBe("done");
+}, 60_000);
+
 /** An app in the checkout, where vue and svelte resolve. */
 function app(files: Record<string, string>) {
   const root = mkdtempSync(join(import.meta.dir, "fixtures", "dev-loop-"));
@@ -529,15 +569,16 @@ describe.skipIf(!compiler)("an edit to a module shaders import", () => {
       "redslangc",
       `import { appendFileSync, existsSync } from "node:fs";
 const args = process.argv.slice(2);
-const r = Bun.spawnSync([process.env.TEST_COMPILER!, ...args], { stdin: args[0] === "--version" ? "ignore" : "inherit" });
+const child = Bun.spawn([process.env.TEST_COMPILER!, ...args], { stdin: "inherit", stdout: "pipe", stderr: "inherit", windowsHide: true });
 const hold = process.env.TEST_HOLD!;
-if (args[0] !== "--version") {
-  appendFileSync(hold + ".log", "compiled\\n");
-  while (existsSync(hold)) await Bun.sleep(10);
+for await (const chunk of child.stdout) {
+  if (args[0] === "--serve") {
+    appendFileSync(hold + ".log", "compiled\\n");
+    while (existsSync(hold)) await Bun.sleep(10);
+  }
+  process.stdout.write(chunk);
 }
-process.stdout.write(r.stdout);
-process.stderr.write(r.stderr);
-process.exit(r.exitCode);
+process.exit(await child.exited);
 `,
     );
     const f = app({
@@ -560,7 +601,7 @@ process.exit(r.exitCode);
     await compiled(0);
     f.put("src/part.slang", constant(2));
     unlinkSync(hold);
-    await run.next(/rev 2: /);
+    await run.next(/watching /);
     expect(wgsl(f, "src/fx")).toContain("2.0f");
 
     const before = compiles();
@@ -569,10 +610,11 @@ process.exit(r.exitCode);
     await compiled(before);
     f.put("src/part.slang", constant(4));
     unlinkSync(hold);
-    await run.next(/rev 4: /);
+    await run.next(/rev \d+: /);
+    await run.next(/rev \d+: /);
     expect(wgsl(f, "src/fx")).toContain("4.0f");
     f.put("src/part.slang", constant(5));
-    await run.next(/rev 5: /);
+    await run.next(/rev \d+: /);
     expect(wgsl(f, "src/fx")).toContain("5.0f");
     await run.stop();
   }, 60_000);

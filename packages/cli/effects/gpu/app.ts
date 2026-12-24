@@ -3,12 +3,12 @@
 import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { EffectsError, formatProblems, type Problem } from "../common/problem";
-import { posix, readText, samePath, sha256 } from "../common/text";
-import { resolveCompiler, ShaderCompilerError } from "../redslangc";
+import { posix, readText, sha256 } from "../common/text";
+import { ShaderInputs } from "../inputs";
+import { compileShaders, resolveCompiler, ShaderCompilerError } from "../redslangc";
 import type { Backend } from "./backends";
 import { compileGpuShader } from "./compile";
 import { shaderModule } from "./descriptor";
-import { shaderModules } from "./library";
 import { classify } from "./scan";
 import type { CompiledShader, CompileOptions } from "./types";
 
@@ -23,16 +23,9 @@ export function shaderKey(appRoot: string, file: string): string {
   return `external/${sha256(rel).slice(0, 16)}/${basename(file).replace(/\.slang$/i, "")}`;
 }
 
-const compileFile = (
-  compiler: string,
-  appRoot: string,
-  file: string,
-  source: string,
-  options?: CompileOptions,
-  also?: Iterable<string>,
-) => {
+const compileFile = (compiler: string, appRoot: string, file: string, source: string, options?: CompileOptions) => {
   const key = shaderKey(appRoot, file);
-  return compileGpuShader(compiler, { file, source, sourceName: `${key}.slang`, key, also }, options);
+  return compileGpuShader(compiler, { file, source, sourceName: `${key}.slang`, key }, options);
 };
 
 /** A set's files on disk; `blobs` by their name relative to the sets' folder. */
@@ -84,7 +77,7 @@ export interface ShaderOptions {
   background?: readonly Backend[] | undefined;
   /** Each advisory about blobs once: why a shader runs from its WGSL on some backend. */
   advisory?: ((line: string) => void) | undefined;
-  /** Each file the shader is made of, before it is read, and each path where a new file would become one: a watcher rebuilds the importer when one changes. */
+  /** The source, its dependencies and the paths where a new file would take over an import. */
   depends?: ((file: string) => void) | undefined;
   /** Called when a shader fails because there is no compiler for it. */
   noCompiler?: (() => void) | undefined;
@@ -103,7 +96,12 @@ export const shaderImports = (o: ShaderOptions): ShaderImports => ({
 });
 
 let compilerPath: Promise<string> | null = null;
-const compiled = new Map<string, Promise<CompiledShader>>();
+interface Build {
+  id: string;
+  inputs: ShaderInputs;
+  result: Promise<CompiledShader>;
+}
+const compiled = new Map<string, Build>();
 /** The newest compile of each set: an older one that ends after it does not write over its files. */
 const newest = new Map<string, number>();
 let compiles = 0;
@@ -134,18 +132,8 @@ async function buildWaiting(): Promise<void> {
   builders--;
 }
 
-/** Per shader, the files its compiles read that the scan of its `import` lines misses: a module named by a macro. */
-const unscanned = new Map<string, Set<string>>();
 /** Advisories already given: the same backend is missing for every shader of a build. */
 const advised = new Set<string>();
-
-const holds = (file: string, text: string): boolean => {
-  try {
-    return readText(file) === text;
-  } catch {
-    return false;
-  }
-};
 
 /** Compiles an imported `.slang` file, writes its set and `.d.ts`, and returns the module the import evaluates to. */
 export async function slangImport(o: ShaderOptions, file: string, depends?: (file: string) => void): Promise<string> {
@@ -155,8 +143,6 @@ export async function slangImport(o: ShaderOptions, file: string, depends?: (fil
   };
   visit(file);
   const source = readText(file);
-  let also = unscanned.get(file) ?? new Set<string>();
-  let helpers = shaderModules(file, source, { also, visit });
   const lenient = o.lenient === true && checkedByApp(o.appRoot, file);
   let compiler: string;
   try {
@@ -174,40 +160,27 @@ export async function slangImport(o: ShaderOptions, file: string, depends?: (fil
   const blobs = [backends.join(","), background.join(","), o.asked];
   const mine = ++compiles;
   newest.set(set, mine);
-  /** The files among `files` the scan missed, remembered for the next one. */
-  const missed = (files: string[]): boolean => {
-    const seen = new Set([file, ...helpers.keys(), ...also].map(samePath));
-    const found = files.filter((f) => isAbsolute(f) && !seen.has(samePath(f)));
-    if (!found.length) return false;
-    also = new Set([...also, ...found]);
-    unscanned.set(file, also);
-    helpers = shaderModules(file, source, { also, visit });
-    return true;
-  };
+  const id = [file, compiler, process.env.REDSLANG_DXC, sha256(source), ...blobs].join("\0");
+  const previous = compiled.get(set);
+  const inputs = new ShaderInputs(previous?.inputs, o.depends || depends ? visit : undefined);
+  let build = previous;
+  if (!build || build.id !== id || !inputs.unchanged) {
+    const result = compileFile(compiler, o.appRoot, file, source, { backends, background, asked: o.asked, inputs });
+    build = { id, inputs, result };
+    compiled.set(set, build);
+  }
   let c: CompiledShader;
-  let id = "";
   try {
-    // A file the scan missed may have changed since the compiler read it, so the shader compiles once more, with
-    // that file seen first.
-    do {
-      const helperIds = [...helpers].map(([f, t]) => `${f}\0${sha256(t)}`);
-      id = [file, key, compiler, sha256(source), ...helperIds, o.outDir, ...blobs].join("\0");
-      let pending = compiled.get(id);
-      if (!pending) {
-        pending = compileFile(compiler, o.appRoot, file, source, { backends, background, asked: o.asked }, also);
-        compiled.set(id, pending);
-      }
-      c = await pending;
-      // Compiled from what the files held by then, which is not what `id` says.
-      if ([...helpers].some(([f, t]) => !holds(f, t))) compiled.delete(id);
-    } while (missed(c.modules));
+    c = await build.result;
   } catch (e) {
-    compiled.delete(id);
-    if (e instanceof EffectsError) missed(e.problems.map((p) => p.file));
+    if (compiled.get(set) === build) compiled.delete(set);
     if (!(e instanceof EffectsError) && !(e instanceof ShaderCompilerError)) throw e;
     if (lenient) return EMPTY_MODULE;
     if (e instanceof ShaderCompilerError) throw e;
     throw new Error(`the shader does not compile:\n${formatProblems(e.problems)}`);
+  } finally {
+    // Another importer may have joined an unfinished compile.
+    if (build === previous) for (const path of build.inputs.files.keys()) visit(path);
   }
   if (newest.get(set) === mine) {
     const files = writeShaderSet(o.outDir, c);
@@ -225,7 +198,7 @@ export async function slangImport(o: ShaderOptions, file: string, depends?: (fil
         if (!current()) return;
         const full = await later();
         if (!current()) return;
-        if (compiled.has(id)) compiled.set(id, Promise.resolve(full));
+        build.result = Promise.resolve(full);
         const written = writeBlobs(o.outDir, full);
         // The app may be reading the reflection now.
         const partial = `${files.json}.partial`;
@@ -300,16 +273,20 @@ export async function checkAppShaders(
     return { problems, unavailable: e, unvalidated };
   }
   let unavailable: ShaderCompilerError | null = null;
-  for (const file of shaders) {
+  const results = await compileShaders(shaders, async (file) => {
     try {
       const compiled = await compileFile(path, appRoot, file, readText(file));
       writeShaderTypes(compiled);
-      if (compiled.unvalidated !== undefined) unvalidated.push({ file, reason: compiled.unvalidated });
+      return compiled.unvalidated === undefined ? null : { file, reason: compiled.unvalidated };
     } catch (e) {
-      if (e instanceof ShaderCompilerError) unavailable ??= e;
-      else if (e instanceof EffectsError) problems.push(...e.problems.filter((p) => p.severity === "error"));
-      else throw e;
+      if (e instanceof ShaderCompilerError || e instanceof EffectsError) return e;
+      throw e;
     }
+  });
+  for (const result of results) {
+    if (result instanceof ShaderCompilerError) unavailable ??= result;
+    else if (result instanceof EffectsError) problems.push(...result.problems.filter((p) => p.severity === "error"));
+    else if (result) unvalidated.push(result);
   }
   return { problems, unavailable, unvalidated };
 }

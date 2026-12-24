@@ -15,14 +15,10 @@ test("the checked-in Rust layouts and binding slots match HLSL and Metal reflect
 });
 
 async function compile(request: Awaited<ReturnType<typeof rendererShaderRequest>>) {
-  const { ok, json, diagnostics } = await runCompiler(
-    path,
-    ["--request", "-"],
-    JSON.stringify({
-      ...request,
-      "wgsl-reflection": request.target.includes("wgsl"),
-    }),
-  );
+  const { ok, json, diagnostics } = await runCompiler(path, {
+    ...request,
+    "wgsl-reflection": request.target.includes("wgsl"),
+  });
   if (!ok) throw new Error(diagnostics || String(json.error));
   return json;
 }

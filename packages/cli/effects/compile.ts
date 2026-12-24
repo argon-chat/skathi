@@ -7,8 +7,7 @@
 // The renderer supplies the shared vertex stage for all effects.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { currentPlatform, type Platform } from "../cli/platform";
 import { EffectsError, type Problem } from "./common/problem";
@@ -27,13 +26,13 @@ import {
 import { TARGETS, type Target, type TargetName } from "./css/targets";
 import { ENTRY, PROBE_ENTRY, probeWrapper, realWrapper } from "./css/wrapper";
 import { finalColorBlobs } from "./final-color";
-import { shaderModules } from "./gpu/library";
 import type { DeclaredModule } from "./gpu/reflection";
+import { ShaderInputs } from "./inputs";
 import { type Apple, metallib } from "./metallib";
 import {
-  cachedCompiler,
   type CompilerMessage,
   compilerVersion,
+  compileShaders,
   PIN,
   runCompiler,
   ShaderCompilerError,
@@ -84,10 +83,18 @@ export function effectFormats(target: EffectTarget): readonly EffectFormat[] {
   return target === "wgpu" ? ["wgsl"] : ["metallib", "wgsl"];
 }
 
+export interface EffectWatch {
+  visit: (file: string) => void;
+  previous: Map<string, { id: string; inputs: ShaderInputs; compiled: Compiled }>;
+}
+
 interface EffectOptions {
   formats?: readonly D3DFormat[];
+  metal?: Apple | undefined;
   renderer?: boolean;
   app?: boolean;
+  watch?: EffectWatch | undefined;
+  inputs?: ShaderInputs;
 }
 
 export type Compiled = {
@@ -95,11 +102,9 @@ export type Compiled = {
   effect: EffectSchema;
   /** The generated source per target, in `TARGETS` order. */
   outputs: Array<{ target: TargetName; code: string }>;
-  bytecode?: Partial<Record<D3DFormat, Buffer>>;
+  bytecode?: Partial<Record<D3DFormat | "metallib", Buffer>>;
   reflection: unknown;
   sourceSha256: string;
-  /** The app's modules the compiler loaded, by absolute path. */
-  modules: string[];
   warnings: Problem[];
 };
 
@@ -107,11 +112,13 @@ interface RunResult {
   modules: DeclaredModule[];
   ok: boolean;
   code: Partial<Record<TargetName, string>>;
-  bytecode?: Partial<Record<D3DFormat, Buffer>>;
+  bytecode?: Partial<Record<D3DFormat | "metallib", Buffer>>;
   reflection: Reflection | null;
   messages: CompilerMessage[];
   diagnostics: string;
 }
+
+let library: Record<string, string> | undefined;
 
 async function redslangc(
   compiler: string,
@@ -120,28 +127,37 @@ async function redslangc(
   entry: string,
   targets: Target[],
   includes: string[],
-  formats: readonly D3DFormat[] = [],
+  options: EffectOptions,
 ): Promise<RunResult> {
-  const args = [
-    "-",
-    "--module",
-    stemOf(s.file).replace(/[^A-Za-z0-9_]/g, "_"),
-    "--source-name",
-    s.sourceName,
-    "--import",
-    `sk=${PRELUDE}`,
-    ...STD_MODULES.flatMap(([name, file]) => ["--import", `${name}=${file}`]),
-    ...includes.flatMap((dir) => ["-I", dir]),
-    ...targets.flatMap((t) => ["-t", t.spec]),
-    ...formats.flatMap((format) => ["-t", format]),
-    "-e",
-    entry,
-    // Pinned even though no effect takes a matrix yet: Slang 2026.14 flipped this default.
-    "--matrix-layout",
-    "row-major",
-    ...(entry === PROBE_ENTRY ? ["--declarations"] : []),
-  ];
-  const out = await runCompiler(compiler, args, source);
+  const probe = entry === PROBE_ENTRY;
+  const formats = probe ? [] : (options.formats ?? []);
+  library ??= Object.fromEntries([
+    ["sk", readText(PRELUDE)],
+    ...STD_MODULES.map(([name, file]) => [name, readText(file)]),
+  ]);
+  const request = {
+    source,
+    module: stemOf(s.file).replace(/[^A-Za-z0-9_]/g, "_"),
+    "source-name": s.sourceName,
+    import: library,
+    include: includes,
+    target: [...targets.map((t) => t.spec), ...formats],
+    entry: [entry],
+    "matrix-layout": "row-major",
+    declarations: probe,
+    "no-line-directives": options.app === true,
+  };
+  const run = (input: object) => {
+    const compile = () => runCompiler(compiler, input);
+    return options.inputs ? options.inputs.run(compile) : compile();
+  };
+  let out = await run(request);
+  // Native compilers diagnose generated code. Only pay for line directives on a failure.
+  const located = () => run({ ...request, "no-line-directives": false });
+  if (!out.ok && formats.length && options.app) {
+    const mapped = await located();
+    if (!mapped.ok) out = mapped;
+  }
   const code: Partial<Record<TargetName, string>> = {};
   for (const t of targets) {
     const text = out.json[t.name];
@@ -149,6 +165,17 @@ async function redslangc(
   }
   const modules = (out.json.declarations as { modules: DeclaredModule[] } | null)?.modules ?? [];
   const result: RunResult = { ...out, modules, code, reflection: (out.json.reflection as Reflection | null) ?? null };
+  if (!probe && out.ok && options.metal && code.metal) {
+    try {
+      result.bytecode = { metallib: metallib(options.metal, code.metal) };
+    } catch (e) {
+      if (e instanceof ShaderCompilerError && e.message.includes("shader.metal:")) {
+        const mapped = await located();
+        if (mapped.ok && typeof mapped.json.metal === "string") metallib(options.metal, mapped.json.metal);
+      }
+      throw e;
+    }
+  }
   if (out.ok && formats.length) {
     result.bytecode = {};
     for (const format of formats) {
@@ -275,11 +302,12 @@ async function compile(
     PROBE_ENTRY,
     [TARGETS[0]!],
     includes,
+    options,
   );
   if (!probe.ok) throw failure(probe, s, userLines);
   await reflectEnums(s, probe.reflection, probe.modules, STD_MODULES, async (declaration) => {
     const source = `${s.source}\n${declaration}\n${probeWrapper("sk_EnumCases")}`;
-    const values = await redslangc(compiler, s, source, PROBE_ENTRY, [TARGETS[0]!], includes);
+    const values = await redslangc(compiler, s, source, PROBE_ENTRY, [TARGETS[0]!], includes, options);
     if (!values.ok) throw failure(values, s, userLines);
     return values.reflection;
   });
@@ -293,7 +321,7 @@ async function compile(
     entry,
     TARGETS,
     includes,
-    options.formats,
+    options,
   );
   if (!real.ok) throw failure(real, s, userLines);
   const top = options.renderer || options.app ? "" : header(effect, s);
@@ -314,7 +342,6 @@ async function compile(
     ...(real.bytecode && { bytecode: real.bytecode }),
     reflection: bindings(real.reflection),
     sourceSha256: sha256(s.source),
-    modules: probe.modules.filter((m) => isAbsolute(m.file)).map((m) => resolve(m.file)),
     warnings: problemsOf(real.messages, s, userLines).filter((p) => p.severity !== "error"),
   };
 }
@@ -326,22 +353,30 @@ export async function compileEffects(
   includes: string[] = [],
   options: EffectOptions = {},
 ): Promise<Compiled[]> {
-  const results: Array<Compiled | Problem[]> = new Array(sources.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < sources.length) {
-      const i = next++;
-      const s = sources[i]!;
-      try {
-        results[i] = await compile(compiler, s, includes, options);
-      } catch (e) {
-        if (e instanceof EffectsError) results[i] = e.problems;
-        else if (e instanceof SchemaError) results[i] = [schemaProblem(s.file, s.source, e)];
-        else throw e;
-      }
-    }
+  const { watch } = options;
+  if (watch) {
+    const current = new Set(sources.map((s) => s.file));
+    for (const file of watch.previous.keys()) if (!current.has(file)) watch.previous.delete(file);
+  }
+  const build = async (s: EffectSource) => {
+    if (!watch) return compile(compiler, s, includes, options);
+    const id = JSON.stringify([compiler, process.env.REDSLANG_DXC, options.formats, options.metal, sha256(s.source)]);
+    const before = watch.previous.get(s.file);
+    const inputs = new ShaderInputs(before?.inputs, watch.visit);
+    if (before?.id === id && inputs.unchanged) return before.compiled;
+    const compiled = await compile(compiler, s, includes, { ...options, inputs });
+    watch.previous.set(s.file, { id, inputs, compiled });
+    return compiled;
   };
-  await Promise.all(Array.from({ length: Math.min(sources.length, availableParallelism()) }, worker));
+  const results = await compileShaders(sources, async (s) => {
+    try {
+      return await build(s);
+    } catch (e) {
+      if (e instanceof EffectsError) return e.problems;
+      if (e instanceof SchemaError) return [schemaProblem(s.file, s.source, e)];
+      throw e;
+    }
+  });
   const problems = results.flatMap((r) => (Array.isArray(r) ? r : []));
   if (problems.length) throw new EffectsError(problems);
   return results as Compiled[];
@@ -357,8 +392,7 @@ const codeFor = (c: Compiled, language: TargetName) => c.outputs.find((o) => o.t
 
 function nativeSourceHash(c: Compiled, target: EffectTarget): string {
   const code = codeFor(c, target === "windows" ? "hlsl" : "metal");
-  // Slang puts the build machine's absolute paths to imported modules in #line directives.
-  return sha256(code.replace(/^#line (\d+) ".*"$/gm, "#line $1"));
+  return sha256(code);
 }
 
 function generatedFiles<T extends string | Buffer>(
@@ -476,6 +510,7 @@ export async function compileEffectBlobs(
   target: EffectTarget = effectTarget(),
   prebuilt?: string,
   hook?: string,
+  watch?: EffectWatch,
 ): Promise<AppEffects> {
   const host =
     target === "wgpu"
@@ -489,13 +524,15 @@ export async function compileEffectBlobs(
         "the resulting dist/debug/.sk/effects directory to this build with --prebuilt-effects <dir>.",
     );
   }
-  const version = compiler === cachedCompiler() ? PIN : compilerVersion(compiler);
+  const version = compilerVersion(compiler);
   if (prebuilt && (version.version !== PIN.version || version.slang !== PIN.slang)) {
     throw new ShaderCompilerError(`--prebuilt-effects requires redslangc ${PIN.version} (Slang ${PIN.slang}).`);
   }
   const compiled = await compileEffects(compiler, sources, includes, {
     app: true,
+    watch,
     formats: target === "windows" && !prebuilt ? D3D_FORMATS : [],
+    metal: target !== "windows" && target !== "wgpu" && !prebuilt ? target : undefined,
   });
   const blob = (c: Compiled, format: EffectFormat): Buffer => {
     const name = outputName(c, format);
@@ -506,10 +543,7 @@ export async function compileEffectBlobs(
       }
       return code;
     }
-    let data: Buffer | undefined;
-    if (prebuilt) data = readPrebuilt(prebuilt, name);
-    else if (format !== "metallib") data = c.bytecode?.[format];
-    else if (target !== "windows" && target !== "wgpu") data = metallib(target, codeFor(c, "metal"));
+    const data = prebuilt ? readPrebuilt(prebuilt, name) : c.bytecode?.[format];
     const magic = format === "metallib" ? "MTLB" : "DXBC";
     if (!data || data.toString("utf8", 0, 4) !== magic) {
       throw new ShaderCompilerError(`Invalid or missing ${name}. Rebuild the app effects on ${host}.`);
@@ -517,7 +551,13 @@ export async function compileEffectBlobs(
     return data;
   };
   const output = hook
-    ? await finalColorBlobs(compiler, hook, target, prebuilt ? (name) => readPrebuilt(prebuilt, name) : undefined)
+    ? await finalColorBlobs(
+        compiler,
+        hook,
+        target,
+        prebuilt ? (name) => readPrebuilt(prebuilt, name) : undefined,
+        watch && new ShaderInputs(undefined, watch.visit),
+      )
     : undefined;
   const { files, manifest } = generatedFiles(
     "user",
@@ -571,33 +611,19 @@ function effectProblem(c: Compiled, message: string): Problem {
   };
 }
 
-/**
- * Every file the app's effects are made of, by their `import` lines and `also`, which their last compile read;
- * paths where a new file would become one too.
- */
-export function appEffectFiles(appRoot: string, also: Iterable<string> = []): Set<string> {
-  const dir = appShadersDir(appRoot);
-  const files = new Set<string>(also);
-  const visit = (file: string) => void files.add(file);
-  for (const { file, source } of discover(dir, (f) => f).sources) {
-    visit(file);
-    shaderModules(file, source, { also, visit, root: dir });
-  }
-  return files;
-}
-
 /** Compiles `<appRoot>/shaders/*.slang`; the app's shaders directory is an include path too, for shared helpers. */
 export async function compileAppEffects(
   appRoot: string,
   compiler: string,
   target?: EffectTarget,
   prebuilt?: string,
+  watch?: EffectWatch,
 ): Promise<AppEffects> {
   const dir = appShadersDir(appRoot);
   const sourceOf = (file: string) => posix(relative(appRoot, file));
   const { sources, problems } = discover(dir, (file) => `${sourceOf(file)}+wrapper`);
   if (problems.length) throw new EffectsError(problems);
-  const result = await compileEffectBlobs(compiler, sources, [dir], sourceOf, target, prebuilt, outputHook(dir));
+  const result = await compileEffectBlobs(compiler, sources, [dir], sourceOf, target, prebuilt, outputHook(dir), watch);
   const seen = new Map<string, string>();
   for (const c of result.compiled) {
     const name = c.effect.name;
