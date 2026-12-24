@@ -432,6 +432,7 @@ pub(crate) fn window_closed(window: WinKey) {
 pub fn navigated() {
     with_state(State::navigated);
     crate::surface::input::navigated();
+    crate::element::navigated();
     let abandoned: Vec<Settler> =
         PENDING.with(|p| p.borrow_mut().drain().map(|(_, s)| s).collect());
     if !abandoned.is_empty() {

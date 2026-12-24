@@ -43,6 +43,7 @@ pub mod snap;
 mod spring;
 mod text_box;
 pub mod timeline;
+mod token;
 mod transition;
 mod vars;
 pub mod view_transition;
@@ -123,6 +124,7 @@ pub use registered::{CustomAnimationContext, Registration};
 pub use rgb_space::{convert_rgb, from_linear, to_linear, RgbSpace};
 pub use spring::{Spring, SpringShape};
 pub use text_box::{FieldSizing, LayoutValue, TextBoxEdge, TextBoxMetrics, TextBoxTrim};
+pub use token::Token;
 pub use transition::{
     covered, parse_easing, spec_for, uses_text_transition, Delay, Easing, LayoutTransition,
     StepPosition, TransitionProperty, TransitionSpec, ANIMATABLE_COUNT,

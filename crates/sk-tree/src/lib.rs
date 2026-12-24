@@ -24,6 +24,7 @@ mod dom;
 pub mod dom_watch;
 mod editor;
 mod effect_texture;
+pub mod element;
 mod filter;
 mod font_api;
 mod fonts;
@@ -957,6 +958,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     render::apply_pending_blur(window, cx);
     render::apply_pending_focus(window, cx);
     render::ensure_root_focus(window, cx);
+    element::tick(window, cx);
     context_menu::refresh_layout(cx);
     layout_move::after_presented();
     let settled = tree::advance_animations() | text_roll::tick(std::time::Instant::now());
@@ -1026,6 +1028,7 @@ pub fn window_frame_tick(window: &mut gpui::Window, cx: &mut gpui::App) {
 
 fn window_content_tick(window: &mut gpui::Window, cx: &mut gpui::App) {
     surface::input::sync(window);
+    element::tick(window, cx);
     haptics::tick(window, cx);
     pointer::arm_hover_tick(window);
     img::evict_pending(window, cx);

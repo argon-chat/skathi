@@ -414,6 +414,36 @@ pub(crate) fn want_for_pseudo(
     ask(drawn, &pb.content, |font, s| uncovered(system, font, s));
 }
 
+/// The font families `id` inherits, while a face of the page has not been asked for yet.
+pub(crate) fn waiting_families(
+    t: &crate::tree::Tree,
+    id: u32,
+) -> Option<std::rc::Rc<[sk_css::FontCandidate]>> {
+    match WAITING.with(|w| w.borrow().is_empty()) {
+        true => None,
+        false => effective(t, id).families,
+    }
+}
+
+/// The text of a box in a picture asks as text does.
+pub(crate) fn want_for_font(
+    families: Option<&std::rc::Rc<[sk_css::FontCandidate]>>,
+    font: &gpui::Font,
+    text: &str,
+    system: &gpui::TextSystem,
+) {
+    if families.is_none() || WAITING.with(|w| w.borrow().is_empty()) {
+        return;
+    }
+    let drawn = Drawn {
+        families: families.cloned(),
+        weight: font.weight.0,
+        italic: !matches!(font.style, gpui::FontStyle::Normal),
+        language: font.language,
+    };
+    ask(drawn, text, |font, s| uncovered(system, font, s));
+}
+
 /// Element `id`'s inherited web font, weight and style (sk-css folds no inherited property, so the
 /// nearest declaration up the tree wins).
 fn effective(t: &crate::tree::Tree, id: u32) -> Drawn {

@@ -6820,6 +6820,7 @@ dependencies = [
  "dispatch2",
  "embed-resource",
  "encoding_rs",
+ "erased-serde",
  "flate2",
  "futures",
  "gif",
@@ -7263,6 +7264,7 @@ version = "0.15.0"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
+ "erased-serde",
  "futures",
  "image",
  "jiff",
@@ -7276,6 +7278,7 @@ dependencies = [
  "objc2-io-surface",
  "objc2-metal 0.3.2",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "sk-css",
  "sk-editor",

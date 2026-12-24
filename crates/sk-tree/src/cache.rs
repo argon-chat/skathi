@@ -194,7 +194,8 @@ fn node_blocks(t: &Tree, id: u32, node: &Node) -> bool {
         return true;
     }
     let tag = t.name(node.tag);
-    if (tag == "svg" && !crate::svg::can_replay(t, id))
+    if crate::element::is_native(t, node)
+        || (tag == "svg" && !crate::svg::can_replay(t, id))
         || matches!(
             tag,
             "input"
@@ -343,10 +344,10 @@ fn stats(t: &Tree, id: u32) -> Stats {
         nodes: 1,
         blocked: node_blocks(t, id, node),
         external_frames: node.kind == Kind::Element
-            && matches!(
+            && (matches!(
                 t.name(node.tag),
                 "video" | "canvas" | "iframe" | "sk-surface" | "sk-layer"
-            ),
+            ) || crate::element::is_native(t, node)),
     };
     // SVG serializes its children into one leaf; counting shape nodes would offer a cache wrapper
     // for a single native element with a large XML tree.

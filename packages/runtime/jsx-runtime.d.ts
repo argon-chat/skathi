@@ -112,6 +112,23 @@ interface SkElements {
     };
 }
 
+type Camel<S extends string> = S extends `${infer Head}-${infer Tail}` ? `${Head}${Capitalize<Camel<Tail>>}` : S;
+
+/** The elements the embedding program registers, declared by the `native-modules.d.ts` that `sk types` writes. */
+type ProgramElements = {
+  [Name in keyof SkathiElements.Events]: ElementAttributes<{
+    [E in keyof SkathiElements.Events[Name] & string as Camel<E>]: CustomEvent<SkathiElements.Events[Name][E]>;
+  }>;
+};
+type ProgramComponents = { [Name in keyof ProgramElements]: FunctionalComponent<ProgramElements[Name]> };
+
+declare global {
+  namespace SkathiElements {
+    /** The events of each element by name, with the type of their `detail`. */
+    interface Events {}
+  }
+}
+
 type Tag = keyof HTMLElementTagNameMap | keyof SVGElementTagNameMap;
 
 export declare namespace JSX {
@@ -122,7 +139,7 @@ export declare namespace JSX {
 
 // Vue's template compiler takes a tag it does not know as HTML or SVG for a component, so these are typed there too.
 declare module "@vue/runtime-core" {
-  interface GlobalComponents {
+  interface GlobalComponents extends ProgramComponents {
     lottie: FunctionalComponent<SkElements["lottie"]>;
     "sk-surface": FunctionalComponent<SkElements["sk-surface"]>;
     "sk-sticker": FunctionalComponent<SkElements["sk-sticker"]>;
