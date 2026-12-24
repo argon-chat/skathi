@@ -4,9 +4,9 @@
 // (the WGSL, a reflection file and the backend blobs redslangc translates the WGSL into, all keyed by the import),
 // the module the import evaluates to and its `.d.ts`.
 
-import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname } from "node:path";
 import { fail, type Problem, problemAt } from "../common/problem";
-import { sha256 } from "../common/text";
+import { readText, sha256 } from "../common/text";
 import { ShaderCompilerError } from "../redslangc";
 import { checkFiltering, checkStageLimits, readGroups } from "./bindings";
 import { type BlobOptions, buildBlobs } from "./blobs";
@@ -16,7 +16,7 @@ import { problemsOf } from "./diagnostics";
 import { readEntryPoints, setPass } from "./entry-points";
 import { DXIL_SHADER_MODELS, GPU_FEATURES } from "./features";
 import { layoutEntry, LAYOUT_ENTRY } from "./layout-probe";
-import { libraryModules, shaderModules, sourceHash } from "./library";
+import { libraryModules, sourceHash } from "./library";
 import { Locator } from "./locate";
 import { readPass, withPass, type Wrapper } from "./lower";
 import { type NagaCheck, nagaCheck } from "./naga";
@@ -66,8 +66,16 @@ interface Compiled {
  * Compiles the shader to WGSL, and again with the layout probe; throws Slang's problems. A pass struct is known
  * from the first compile, of the file as written; its block and stages go into a second.
  */
-async function compileWgsl(compiler: string, s: ShaderSource): Promise<Compiled> {
-  const helpers = shaderModules(s.file, s.source, { also: s.also ?? [] });
+async function compileWgsl(compiler: string, s: ShaderSource, inputs: CompileOptions["inputs"]): Promise<Compiled> {
+  const helpers = new Map<string, string>();
+  const run = async (input: object) => {
+    const compile = () => redslangc(compiler, input);
+    const result = await (inputs ? inputs.run(compile) : compile());
+    if (result.ok) {
+      for (const file of result.dependencies) if (!helpers.has(file)) helpers.set(file, readText(file));
+    }
+    return result;
+  };
   const request = {
     "source-name": s.sourceName,
     module: basename(s.file)
@@ -79,7 +87,7 @@ async function compileWgsl(compiler: string, s: ShaderSource): Promise<Compiled>
     "matrix-layout": "column-major",
     "wgsl-reflection": true,
   };
-  const written = await redslangc(compiler, {
+  const written = await run({
     ...request,
     source: s.source,
     declarations: true,
@@ -96,7 +104,7 @@ async function compileWgsl(compiler: string, s: ShaderSource): Promise<Compiled>
   let wrapper: Wrapper | null = null;
   if (pass) {
     ({ text, wrapper } = withPass(s.source, pass));
-    all = await redslangc(compiler, { ...request, source: text });
+    all = await run({ ...request, source: text });
     if (!all.ok) fail(problemsOf(all, s, wrapper, at));
   }
   const warnings = problemsOf(all, s, wrapper, at).filter((p) => p.severity !== "error");
@@ -104,9 +112,7 @@ async function compileWgsl(compiler: string, s: ShaderSource): Promise<Compiled>
   const wgsl = all.wgsl ?? "";
 
   const probe = layoutEntry(reflection.parameters ?? []);
-  const declaring = probe
-    ? await redslangc(compiler, { ...request, source: text + probe, entry: [`${LAYOUT_ENTRY}:fragment`] })
-    : null;
+  const declaring = probe ? await run({ ...request, source: text + probe, entry: [`${LAYOUT_ENTRY}:fragment`] }) : null;
   const emitted = nagaReading(all, (naga) => refusedWgsl(at, naga));
   const unlaid = (why: string) =>
     at.file(
@@ -116,8 +122,7 @@ async function compileWgsl(compiler: string, s: ShaderSource): Promise<Compiled>
   if (declaring && !declaring.ok) fail([unlaid(declaring.diagnostics.trim())]);
   const declared = declaring ? nagaReading(declaring, unlaid) : NOTHING_DECLARED;
   const c: Compilation = { s, pass, at, problems: [], reflection, wgsl, emitted, declared };
-  const modules = (written.declarations ?? []).filter((m) => isAbsolute(m.file)).map((m) => resolve(m.file));
-  return { c, warnings, text, helpers, modules };
+  return { c, warnings, text, helpers, modules: [...helpers.keys()] };
 }
 
 const NOTHING_DECLARED: WgslReflection = { structs: {}, globals: [], "entry-points": [], samples: [] };
@@ -172,7 +177,7 @@ export async function compileGpuShader(
   options: CompileOptions = {},
 ): Promise<CompiledShader> {
   checkKind(s);
-  const { c, warnings, text, helpers, modules } = await compileWgsl(compiler, s);
+  const { c, warnings, text, helpers, modules } = await compileWgsl(compiler, s, options.inputs);
 
   const entryPoints = readEntryPoints(c);
   const structs = new StructTable(c);

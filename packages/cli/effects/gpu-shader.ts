@@ -18,7 +18,7 @@ export { buildsBlobs, interfaceDisagreement, takesShaderModel, unsignedDxil } fr
 export { compileGpuShader } from "./gpu/compile";
 export { shaderModule } from "./gpu/descriptor";
 export { GPU_FEATURES } from "./gpu/features";
-export { GPU_MODULES, GPU_PRELUDE, shaderModules } from "./gpu/library";
+export { GPU_MODULES, GPU_PRELUDE } from "./gpu/library";
 export { type NagaCheck, nagaCheck, type NagaResult } from "./gpu/naga";
 export { classify } from "./gpu/scan";
 export * from "./gpu/types";

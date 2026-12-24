@@ -1,6 +1,7 @@
 // What a window.gpu shader compiles to: the shader set's reflection file, the descriptor of the module its import
 // evaluates to, and the inputs of a compile.
 
+import type { ShaderInputs } from "../inputs";
 import type { Problem } from "../common/problem";
 import type { Backend } from "./backends";
 import type { IoVar } from "./reflection";
@@ -22,11 +23,10 @@ export interface ShaderSource {
   sourceName: string;
   /** The name of its set: `<key>.wgsl` and `<key>.json`. */
   key: string;
-  /** Files its last compile read that its `import` lines do not show. */
-  also?: Iterable<string> | undefined;
 }
 
 export interface CompileOptions {
+  inputs?: ShaderInputs;
   /** The blobs to build besides the WGSL; none by default. */
   backends?: readonly Backend[] | undefined;
   /** The backends were asked for, not a platform's default: one this machine cannot build for is worth an advisory. */

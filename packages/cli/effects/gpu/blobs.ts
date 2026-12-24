@@ -3,7 +3,7 @@
 // advisory: the shader runs from its WGSL there.
 
 import { isRecord, list, sha256 } from "../common/text";
-import { ShaderCompilerError } from "../redslangc";
+import { compilerStamp, ShaderCompilerError } from "../redslangc";
 import { type Backend, BACKEND } from "./backends";
 import { keptCodegen, runCodegen } from "./codegen";
 import { CAPABILITY_SHADER_MODEL, DEFAULT_SHADER_MODEL, DXIL_SHADER_MODELS } from "./features";
@@ -38,14 +38,15 @@ export async function buildsBlobs(compiler: string, backend: Backend): Promise<b
 const takesShaderModels = new Map<string, Promise<boolean>>();
 
 /** Whether `compiler` builds DXIL at a shader model it is given; redslangc 0.3.0 and older build only 6.0. */
-export function takesShaderModel(compiler: string): Promise<boolean> {
-  let takes = takesShaderModels.get(compiler);
+export function takesShaderModel(compiler: string, idle = false): Promise<boolean> {
+  const key = JSON.stringify([compilerStamp(compiler), process.env.REDSLANG_DXC, idle]);
+  let takes = takesShaderModels.get(key);
   if (!takes) {
     const probe = { wgsl: PROBE_WGSL, backends: ["dxil"], "shader-model": "6.5", layout: EMPTY_LAYOUT };
-    takes = runCodegen(compiler, probe)
+    takes = runCodegen(compiler, probe, idle)
       .then((r) => isRecord(r.codegen) && r.codegen.ok === true)
       .catch(() => false);
-    takesShaderModels.set(compiler, takes);
+    takesShaderModels.set(key, takes);
   }
   return takes;
 }
@@ -195,7 +196,7 @@ class BlobBuild {
     const { models: wanted, run } = this.options;
     const models = !dxil
       ? []
-      : run === "kept" || (await takesShaderModel(this.compiler))
+      : run === "kept" || (await takesShaderModel(this.compiler, run === "idle"))
         ? dxilShaderModels(checked).filter((m) => !wanted || wanted.includes(m))
         : [DEFAULT_SHADER_MODEL];
     const requests: BlobRequest[] = [];

@@ -19,7 +19,7 @@ async function translate(file: string, backend: "hlsl" | "metal") {
     "no-line-directives": true,
     "warnings-as-errors": true,
   };
-  const { ok, json, diagnostics } = await runCompiler(path, ["--request", "-"], JSON.stringify(request));
+  const { ok, json, diagnostics } = await runCompiler(path, request);
   const code = json[backend];
   if (!ok || typeof code !== "string") throw new Error(`${file}.slang (${backend}): ${diagnostics || json.error}`);
   if (dump) {

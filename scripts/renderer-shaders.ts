@@ -193,7 +193,7 @@ export async function compile(
       const request = await rendererShaderRequest(compiler, primitive, "hlsl");
       for (const entry of names) {
         const stage = { ...request, target: formats, entry: [entry] };
-        const { ok, json, diagnostics } = await runCompiler(compiler, ["--request", "-"], JSON.stringify(stage));
+        const { ok, json, diagnostics } = await runCompiler(compiler, stage);
         for (const variant of formats) {
           const encoded = json[variant];
           if (!ok || typeof encoded !== "string") {

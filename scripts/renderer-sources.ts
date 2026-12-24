@@ -128,7 +128,7 @@ export async function compileRendererSource(compiler: string, primitive: Primiti
     "wgsl-reflection": target === "wgsl",
     codegen: target === "wgsl" ? validateWgsl(primitive) : undefined,
   };
-  const { json, ok, diagnostics } = await runCompiler(compiler, ["--request", "-"], JSON.stringify(request));
+  const { json, ok, diagnostics } = await runCompiler(compiler, request);
   const code = json[backend];
   if (!ok || typeof code !== "string") {
     throw new Error(`${file} failed to compile\n${diagnostics || json.error || "missing shader code"}`);
