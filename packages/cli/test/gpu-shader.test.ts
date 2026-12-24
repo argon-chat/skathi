@@ -23,13 +23,13 @@ import {
   nagaCheck,
   type SetReflection,
   shaderKey,
-  shaderModules,
   slangImport,
   takesShaderModel,
   unsignedDxil,
   vertexBufferLayout,
 } from "../effects/gpu-shader";
 import { prune } from "../effects/gpu/codegen";
+import { ShaderInputs } from "../effects/inputs";
 import { resolveCompiler, ShaderCompilerError } from "../effects/redslangc";
 import { defineShader } from "../../runtime/src/std/gpu";
 
@@ -91,15 +91,6 @@ describe("classifying an app's .slang", () => {
     expect(at(`import sk.gpu;\n${pass("A<T>")}`)).toEqual([2]);
     expect(at(`import sk.gpu;\nstruct A {};\nextension A : IFullscreenPass {}`)).toEqual([3]);
     expect(classify("a.slang", `[SkDoc("struct Z : IComputeKernel {")]\nfloat f() { return 1; }`).kind).toBe("module");
-  });
-
-  test("an imported module is found where Slang finds it: each spelling through every folder", () => {
-    const dir = join(scratch, "lookup");
-    const src = write(join(dir, "lib", "mid.slang"), "import pal_x;\n");
-    write(join(dir, "lib", "pal-x.slang"), "");
-    const root = write(join(dir, "pal_x.slang"), "");
-    const shader = write(join(dir, "s.slang"), "import lib.mid;\n");
-    expect([...shaderModules(shader, readFileSync(shader, "utf8")).keys()]).toEqual([src, root]);
   });
 
   test("the rules every file keeps, each at the line that breaks it", () => {
@@ -571,6 +562,7 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
       '[SkShader("compute")] [SkWorkgroup(64)]\nvoid f(uint3 id : SV_DispatchThreadID)\n{\n  uint before;\n' +
       "  InterlockedAdd(m.counts[0], 1, before);\n}\n";
     expect(await refusal(file)).toEqual([[8, 3]]);
+    await expect(compile(join(scratch, "refused.slang"), file)).rejects.toThrow(/Atomic<uint>.*\.add\(/s);
   });
 
   test("an acceleration structure and arrays of textures and samplers bind with the features they need", async () => {
@@ -962,7 +954,41 @@ describe.skipIf(!compiler)("compiling a window.gpu shader", () => {
   });
 });
 
+test("a first read is checked even when the importer has no watcher", async () => {
+  const part = write(join(scratch, "first-read.h"), "one");
+  const inputs = new ShaderInputs(undefined);
+  const out = await inputs.run(async () => {
+    const text = readFileSync(part, "utf8");
+    if (text === "one") write(part, "two");
+    return { text, dependencies: [part], probed: [] };
+  });
+  expect(out.text).toBe("two");
+  expect(new ShaderInputs(inputs).unchanged).toBe(true);
+  write(part, "three");
+  expect(new ShaderInputs(inputs).unchanged).toBe(false);
+});
+
 describe.skipIf(!compiler)("importing a .slang file", () => {
+  test("watches the files Slang selected and earlier missing paths", async () => {
+    const dir = join(scratch, "lookup");
+    const header = write(join(dir, "lib", "k.h"), "#define K 2.0\n");
+    const src = write(
+      join(dir, "lib", "mid.slang"),
+      '#include "k.h"\nimport pal_x;\npublic float shade(){return K * tint();}\n',
+    );
+    const root = write(join(dir, "pal_x.slang"), "public float tint(){return 1.0;}");
+    const file = write(
+      join(dir, "s.slang"),
+      'import sk.gpu;\nimport lib.mid;\n[SkShader("compute")] [SkWorkgroup(1)] void f() { float a = shade(); }\n',
+    );
+    const watched = new Set<string>();
+    await slangImport(
+      { appRoot: dir, outDir: join(dir, "out"), compiler: compiler!, depends: (p) => watched.add(p) },
+      file,
+    );
+    for (const path of [src, root, header, join(dir, "lib", "pal_x.slang")]) expect(watched.has(path)).toBe(true);
+  });
+
   test("rebuilds when a module it imports changes, and names that module to the watcher", async () => {
     const dir = join(scratch, "import");
     const helper = write(join(dir, "lib", "palette.slang"), "float4 tint() { return 1; }\n");

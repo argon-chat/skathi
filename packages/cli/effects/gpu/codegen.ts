@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { cacheRoot } from "../../cli/host";
 import { isRecord, sha256 } from "../common/text";
+import { compilerStamp } from "../redslangc";
 import { compilerId } from "./library";
 import { redslangc, type RunResult } from "./reflection";
 
@@ -16,15 +17,17 @@ const LIMIT = 256 * 1024 * 1024;
 export const codegenCacheRoot = (): string => join(dirname(cacheRoot()), "shaders");
 
 function entryPath(compiler: string, codegen: object): string {
-  const { size, mtimeMs } = statSync(compiler);
-  const id = [compilerId(compiler), size, mtimeMs, process.env.REDSLANG_DXC ?? "", JSON.stringify(codegen)];
+  const id = [compilerId(compiler), compilerStamp(compiler), process.env.REDSLANG_DXC ?? "", JSON.stringify(codegen)];
   return join(codegenCacheRoot(), `${sha256(JSON.stringify(id))}.gz`);
 }
 
 /** What `codegen` came to when it was last run, or null. */
 export function keptCodegen(compiler: string, codegen: object): Record<string, unknown> | null {
+  return readEntry(entryPath(compiler, codegen));
+}
+
+function readEntry(path: string): Record<string, unknown> | null {
   try {
-    const path = entryPath(compiler, codegen);
     const out: unknown = JSON.parse(gunzipSync(readFileSync(path)).toString());
     const now = new Date();
     utimesSync(path, now, now);
@@ -36,9 +39,8 @@ export function keptCodegen(compiler: string, codegen: object): Record<string, u
 
 let pruned = false;
 
-function keep(compiler: string, codegen: object, out: Record<string, unknown>): void {
+function keep(path: string, out: Record<string, unknown>): void {
   try {
-    const path = entryPath(compiler, codegen);
     mkdirSync(dirname(path), { recursive: true });
     if (!pruned) prune(dirname(path));
     pruned = true;
@@ -70,13 +72,14 @@ export async function runCodegen(
   codegen: object,
   idle = false,
 ): Promise<Pick<RunResult, "codegen" | "diagnostics">> {
-  const kept = keptCodegen(compiler, codegen);
+  const path = entryPath(compiler, codegen);
+  const kept = readEntry(path);
   if (kept) return { codegen: kept, diagnostics: "" };
   const result = await redslangc(compiler, { codegen }, idle);
   const out = result.codegen;
   // A backend that is unavailable now, such as DXIL without a DXC, may be there on the next run.
   if (isRecord(out) && out.ok === true && !Object.keys(isRecord(out.unavailable) ? out.unavailable : {}).length) {
-    keep(compiler, codegen, out);
+    keep(path, out);
   }
   return result;
 }

@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { resolveCompiler } from "../packages/cli/effects/redslangc";
+import { resolveCompiler, runCompiler } from "../packages/cli/effects/redslangc";
 
 const REPO = resolve(import.meta.dir, "..");
 const FRAGMENT = 2;
@@ -82,19 +82,7 @@ async function codegen(compiler: string, wgsl: string, groups: object[][]): Prom
       vertex,
     },
   };
-  const child = Bun.spawn([compiler, "--request", "-"], {
-    stdin: new TextEncoder().encode(JSON.stringify(request)),
-    stdout: "pipe",
-    stderr: "pipe",
-    windowsHide: true,
-  });
-  const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  await child.exited;
-  try {
-    return (JSON.parse(stdout) as { codegen: Codegen }).codegen;
-  } catch {
-    throw new Error(`${compiler} printed no JSON: ${stderr.trim()}`);
-  }
+  return (await runCompiler(compiler, request)).json.codegen as Codegen;
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {

@@ -3,6 +3,7 @@ import { EffectsError, problemAt } from "./common/problem";
 import { codeOf, isRecord, list, readText, sha256 } from "./common/text";
 import type { EffectTarget } from "./compile";
 import { metallib } from "./metallib";
+import type { ShaderInputs } from "./inputs";
 import { runCompiler, ShaderCompilerError } from "./redslangc";
 
 const vertex = "final_color_vertex";
@@ -31,6 +32,7 @@ export async function compileFinalColor(
   target: Language | "dxil" | "dxbc",
   entry?: string,
   file = "render.slang",
+  inputs?: ShaderInputs,
 ) {
   const at = Math.max(0, codeOf(hook).search(/\bfinalColor\b/));
   const fail = (message: string): never => {
@@ -46,7 +48,8 @@ export async function compileFinalColor(
     "warnings-as-errors": true,
     codegen: target === "wgsl" ? validation : undefined,
   };
-  const { ok, diagnostics, json, messages } = await runCompiler(compiler, ["--request", "-"], JSON.stringify(request));
+  const compile = () => runCompiler(compiler, request);
+  const { ok, diagnostics, json, messages } = await (inputs ? inputs.run(compile) : compile());
   const code = json[target];
   if (!ok || typeof code !== "string") {
     const errors = messages.filter((m) => m.severity === "error" && m.file === "render.slang");
@@ -88,10 +91,11 @@ export async function finalColorBlobs(
   file: string,
   target: EffectTarget,
   readPrebuilt?: (name: string) => Buffer,
+  inputs?: ShaderInputs,
 ) {
   const hook = readText(file);
   const compile = async (target: Parameters<typeof compileFinalColor>[2], entry?: string) =>
-    (await compileFinalColor(compiler, hook, target, entry, file)).code;
+    (await compileFinalColor(compiler, hook, target, entry, file, inputs)).code;
   const wgsl = Buffer.from(await compile("wgsl"));
   if (readPrebuilt && !readPrebuilt("render.wgsl").equals(wgsl)) {
     throw new ShaderCompilerError(

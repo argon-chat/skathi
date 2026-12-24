@@ -444,9 +444,13 @@ struct Grade : IEffect
       if (format === "wgsl") expect(data.toString()).toContain("fn effect_fragment");
       else expect(data.toString("utf8", 0, 4)).toBe(format === "metallib" ? "MTLB" : "DXBC");
     }
-    const metal = built.compiled[0]!.outputs.find((o) => o.target === "metal")!.code;
-    expect(metal).toContain('#line 4 "shaders/ripple.slang+wrapper"');
-    expect(metal).not.toContain(root.replace(/\\/g, "/"));
+    for (const { target: language, code } of built.compiled[0]!.outputs) {
+      expect(code).not.toContain("#line ");
+      expect(code).not.toContain(root.replace(/\\/g, "/"));
+      if (target !== "wgpu" && language === (target === "windows" ? "hlsl" : "metal")) {
+        expect(manifest.effects[0].nativeSourceSha256).toBe(sha256(code));
+      }
+    }
 
     const out = join(root, "out");
     mkdirSync(out);
@@ -824,6 +828,58 @@ describe.skipIf(!compiler)("sk.noise, sk.sample and sk.light", () => {
     }, 60_000);
   }
 });
+
+test.skipIf(!compiler)(
+  "CSS watches an include after failure and a higher-priority file created outside shaders",
+  async () => {
+    const root = app({
+      "ripple.slang": RIPPLE.replace("import sk;", 'import sk;\nimport "../shared/tint.slang";').replace(
+        "input.coverage",
+        "fade(input.coverage)",
+      ),
+    });
+    const dir = join(root, "shared");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "tint.slang"), '#include "amount.h"\npublic float fade(float t) { return t * AMOUNT; }');
+    let done = () => {};
+    let status = "";
+    const watch = watchAppEffects({
+      appRoot: root,
+      out: join(root, "out"),
+      compiler: compiler!,
+      debounceMs: 30,
+      onBuilt: (effects) => {
+        status = effects.files.find((f) => f.name === "ripple.wgsl")!.data.toString();
+        done();
+      },
+      onError: (message) => {
+        status = message;
+        done();
+      },
+    });
+    const change = async (path: string, value: string) => {
+      const next = new Promise<void>((resolve) => (done = resolve));
+      writeFileSync(path, "#define AMOUNT " + value + "\n");
+      await next;
+    };
+    try {
+      await watch.build();
+      expect(status).toContain("amount.h");
+      await change(join(root, "shaders", "amount.h"), "0.375");
+      expect(status).toContain("0.375");
+      const nearer = join(dir, "amount.h");
+      await change(nearer, "0.625");
+      expect(status).toContain("0.625");
+      await change(nearer, "badValue");
+      expect(status).toContain("badValue");
+      await change(nearer, "0.875");
+      expect(status).toContain("0.875");
+    } finally {
+      watch.close();
+    }
+  },
+  30_000,
+);
 
 test.skipIf(!compiler)(
   "sk dev's watcher rebuilds on a change and keeps the last good build on an error",

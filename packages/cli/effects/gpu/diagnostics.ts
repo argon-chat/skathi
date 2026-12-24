@@ -9,8 +9,6 @@ import type { ShaderSource } from "./types";
 import { SLANG_FORMATS, STORAGE_FORMATS } from "./webgpu";
 
 const CORE_MODULE = /\.meta\.slang$/;
-/** Slang's E36107: an entry point uses a core module function the target does not have. */
-const UNAVAILABLE_IN_ENTRY_POINT = 36107;
 /** Slang's E31101: `[SkFormat]` names no WGSL storage texel format. */
 const UNKNOWN_FORMAT = 31101;
 /** Slang's E56106, at the block that holds it: a read-write storage texture in a format WGSL only reads or writes. */
@@ -18,8 +16,7 @@ const READ_WRITE_REFUSED = 56106;
 
 /**
  * Slang's core module checks how its functions are called with static assertions located in the module itself; such
- * an error is said at the first call in the shader's own file that its notes trace it to. An `Interlocked*` call,
- * which WGSL has no form of, is said at the call with what to write instead.
+ * an error is said at the first call in the shader's own file that its notes trace it to.
  */
 function relocated(messages: Message[], sourceName: string): Message[] {
   const out: Message[] = [];
@@ -28,20 +25,6 @@ function relocated(messages: Message[], sourceName: string): Message[] {
     let end = i + 1;
     while (end < messages.length && messages[end]!.severity === "note") end++;
     const notes = messages.slice(i + 1, end);
-    const used = m.code === UNAVAILABLE_IN_ENTRY_POINT ? notes.find((n) => n.file === sourceName) : undefined;
-    const interlocked = used && /^see using of '(Interlocked\w+)'/.exec(used.message);
-    if (used && interlocked) {
-      out.push({
-        ...used,
-        severity: "error",
-        message:
-          `${interlocked[1]} cannot compile to WGSL, where an atomic is an atomic<T> value in storage or workgroup ` +
-          "memory: declare the buffer RWStructuredBuffer<Atomic<uint>> (or a groupshared Atomic<uint>) and call " +
-          ".add(), .load(), .store() or another Atomic<T> method on its elements",
-      });
-      i = end - 1;
-      continue;
-    }
     if (m.severity === "note" || !m.file || !CORE_MODULE.test(m.file)) {
       out.push(m);
       continue;

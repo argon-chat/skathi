@@ -1,6 +1,6 @@
 // redslangc's request form for window.gpu shaders, and the parts of Slang's reflection the build reads.
 
-import { type Attribute, type CompilerMessage, runCompiler, ShaderCompilerError } from "../redslangc";
+import { type Attribute, type CompilerMessage, type CompilerFiles, runCompiler } from "../redslangc";
 
 export interface RBinding {
   kind?: string;
@@ -140,7 +140,7 @@ export interface Message extends CompilerMessage {
   call?: true;
 }
 
-export interface RunResult {
+export interface RunResult extends CompilerFiles {
   ok: boolean;
   wgsl: string | null;
   reflection: Reflection | null;
@@ -155,21 +155,7 @@ export interface RunResult {
 
 /** Runs one redslangc request: a Slang compile, a `codegen` of WGSL into blobs, or both. */
 export async function redslangc(compiler: string, request: object, idle = false): Promise<RunResult> {
-  let out;
-  try {
-    out = await runCompiler(compiler, ["--request", "-"], JSON.stringify(request), idle);
-  } catch (e) {
-    if (
-      e instanceof ShaderCompilerError &&
-      /unknown field `(?:wgsl-reflection|declarations|interface)`/.test(e.message)
-    ) {
-      throw new ShaderCompilerError(
-        `${compiler} is too old for window.gpu shaders, which need its declarations: update @skathi-native/cli, ` +
-          "or unset SK_REDSLANGC if it points at an older redslangc",
-      );
-    }
-    throw e;
-  }
+  const out = await runCompiler(compiler, request, idle);
   return {
     ...out,
     wgsl: typeof out.json.wgsl === "string" ? out.json.wgsl : null,

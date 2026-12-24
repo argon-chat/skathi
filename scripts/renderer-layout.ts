@@ -206,7 +206,7 @@ async function probe(compiler: string, layout: string): Promise<RendererLayout> 
     "warnings-as-errors": true,
     "no-line-directives": true,
   };
-  const { ok, json, diagnostics } = await runCompiler(compiler, ["--request", "-"], JSON.stringify(request));
+  const { ok, json, diagnostics } = await runCompiler(compiler, request);
   if (!ok) throw new Error(`Reflecting renderer layout failed\n${diagnostics || json.error}`);
   const hlsl = structuredRecords(json, "hlsl");
   const metal = structuredRecords(json, "metal");

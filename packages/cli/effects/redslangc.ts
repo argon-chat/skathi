@@ -5,14 +5,15 @@
 
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { constants, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { cacheRoot } from "../cli/host";
 import type { OnBytes } from "../cli/host-fetch";
 import { currentPlatform, type Platform } from "../cli/platform";
+import { isRecord, list } from "./common/text";
+import { COMPILER_JOBS, compilerStamp, requestCompiler, ShaderCompilerError } from "./server";
 
-export class ShaderCompilerError extends Error {}
+export { compilerStamp, ShaderCompilerError };
 
 /** One message as redslangc reports it. */
 export interface CompilerMessage {
@@ -35,57 +36,45 @@ export const attr = (attrs: Attribute[] | undefined, name: string): Attribute | 
 
 /** What every redslangc run prints, the fields a caller reads besides these left in `json`. */
 export interface CompilerOutput {
+  dependencies: string[];
+  probed: string[];
   ok: boolean;
   messages: CompilerMessage[];
   diagnostics: string;
   json: Record<string, unknown>;
 }
 
-/**
- * Runs `compiler` with `args`, `stdin` on its standard input; exit 1 is a shader that does not compile. `idle` runs it
- * at a low priority.
- */
-export async function runCompiler(
-  compiler: string,
-  args: string[],
-  stdin: string,
-  idle = false,
-): Promise<CompilerOutput> {
-  const child = Bun.spawn([compiler, ...args], {
-    stdin: new TextEncoder().encode(stdin),
-    // REDSLANG_DXC as this process has it now: Bun passes the environment it started with otherwise.
-    env: process.env,
-    stdout: "pipe",
-    stderr: "pipe",
-    windowsHide: true,
-  });
-  if (idle) {
-    try {
-      setPriority(child.pid, constants.priority.PRIORITY_LOW);
-    } catch {
-      // It has ended, or the system refuses.
-    }
-  }
-  const [stdout, stderr, status] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (status !== 0 && status !== 1) {
-    throw new ShaderCompilerError(`${compiler} failed (exit ${status}): ${stderr.trim() || stdout.trim()}`);
-  }
-  let json: Record<string, unknown>;
-  try {
-    json = JSON.parse(stdout) as Record<string, unknown>;
-  } catch {
-    throw new ShaderCompilerError(`${compiler} printed no JSON (exit ${status}): ${stderr.trim()}`);
-  }
+/** The files read from disk and the missing paths that could shadow them, even on shader errors. */
+export type CompilerFiles = Pick<CompilerOutput, "dependencies" | "probed">;
+
+export async function runCompiler(compiler: string, request: object, idle = false): Promise<CompilerOutput> {
+  const json = await requestCompiler(compiler, request, idle);
   return {
+    dependencies: list(json.dependencies).flatMap((d) =>
+      isRecord(d) && typeof d.path === "string" ? [resolve(d.path)] : [],
+    ),
+    probed: list(json.probed)
+      .filter((p): p is string => typeof p === "string")
+      .map((p) => resolve(p)),
     ok: json.ok === true,
     messages: Array.isArray(json.messages) ? (json.messages as CompilerMessage[]) : [],
     diagnostics: typeof json.diagnostics === "string" ? json.diagnostics : "",
     json,
   };
+}
+
+/** Keeps at most one shader per foreground compiler in flight, returning results in source order. */
+export async function compileShaders<T, R>(sources: T[], build: (source: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(sources.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < sources.length) {
+      const i = next++;
+      results[i] = await build(sources[i]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(sources.length, COMPILER_JOBS) }, worker));
+  return results;
 }
 
 interface PinnedAsset {
@@ -123,13 +112,21 @@ function assetKey(platform: Platform = currentPlatform(), arch: string = process
   return `${platform}-${arch}`;
 }
 
+const versions = new Map<string, { stamp: string; version: string; slang: string }>();
+
 /** What `redslangc --version` says: `redslangc 0.1.0 (Slang 2026.12)`. */
 export function compilerVersion(path: string): { version: string; slang: string } {
+  if (path === cachedCompiler()) return PIN;
+  const stamp = compilerStamp(path);
+  const known = versions.get(path);
+  if (known?.stamp === stamp) return known;
   const r = spawnSync(path, ["--version"], { encoding: "utf8", timeout: 30_000, windowsHide: true });
   if (r.error) throw new ShaderCompilerError(`${path} could not be run: ${r.error.message}`);
   const m = /redslangc\s+(\S+)\s+\(Slang\s+([^)]+)\)/.exec(r.stdout ?? "");
   if (r.status !== 0 || !m) throw new ShaderCompilerError(`${path} is not redslangc (--version: ${r.stdout.trim()})`);
-  return { version: m[1]!, slang: m[2]!.trim() };
+  const version = { version: m[1]!, slang: m[2]!.trim() };
+  versions.set(path, { ...version, stamp });
+  return version;
 }
 
 const sha256 = (bytes: Uint8Array): string =>
@@ -281,6 +278,14 @@ export async function resolveCompiler(
     const explicit = resolve(named);
     if (!existsSync(explicit)) throw new ShaderCompilerError(`no redslangc at ${explicit}`);
     const { version, slang } = compilerVersion(explicit);
+    if (!Bun.semver.satisfies(version, ">=0.10.0")) {
+      throw new ShaderCompilerError(
+        `${explicit} is too old (redslangc ${version}). Shader compilation needs redslangc 0.10.0 or newer. ` +
+          (options.named
+            ? "Choose a newer compiler or remove the compiler override."
+            : "Update SK_REDSLANGC or unset it to use the pinned compiler."),
+      );
+    }
     if (slang !== PIN.slang) {
       options.log?.(
         `warning: ${explicit} is Slang ${slang}; the effects sk ships are compiled with Slang ${PIN.slang}`,
