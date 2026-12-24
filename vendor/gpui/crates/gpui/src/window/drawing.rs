@@ -26,7 +26,10 @@ impl Window {
         }
         let glyphs = self
             .vn_glyph_atlas
-            .get_or_insert_with(|| Arc::new(Mutex::new(VnGlyphAtlas::default())))
+            .get_or_insert_with(|| {
+                let most = self.sprite_atlas.vn_max_texture_size();
+                Arc::new(Mutex::new(VnGlyphAtlas::new(most)))
+            })
             .clone();
         let painted = VnPaintedDrawing {
             order: 0,
@@ -40,6 +43,12 @@ impl Window {
             glyphs,
         };
         self.next_frame.scene.insert_primitive(painted);
+    }
+
+    /// vue-native fork: the light limit in force where the page is painted now
+    /// ([`Self::vn_with_light_limit`]).
+    pub fn vn_light_limit(&self) -> Option<f32> {
+        self.vn_light_limit
     }
 
     /// vue-native fork: the scale the element drawn now has on the device, with its transform.
@@ -91,7 +100,7 @@ impl Window {
     }
 
     #[inline]
-    pub(super) fn vn_is_recording(&self) -> bool {
+    pub(crate) fn vn_is_recording(&self) -> bool {
         self.next_frame.scene.vn_recording.is_some()
     }
 
@@ -142,7 +151,11 @@ impl Window {
             font_id,
             glyph_id,
             font_size,
-            color: color.opacity(self.element_opacity()),
+            color: match self.next_frame.scene.vn_light_limit {
+                Some(limit) => color.vn_clip_light(limit),
+                None => color,
+            }
+            .opacity(self.element_opacity()),
             emoji,
             shadow: blur_radius.map(|radius| radius.0 / 2.),
             mode,

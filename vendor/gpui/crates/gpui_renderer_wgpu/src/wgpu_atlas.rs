@@ -267,6 +267,10 @@ impl WgpuAtlas {
 }
 
 impl PlatformAtlas for WgpuAtlas {
+    fn vn_max_texture_size(&self) -> u32 {
+        self.state.lock().backend.max_texture_size
+    }
+
     fn get_or_insert_with<'a>(
         &self,
         key: AtlasKey,

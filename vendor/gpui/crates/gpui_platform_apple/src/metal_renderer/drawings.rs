@@ -4,7 +4,7 @@
 //! a frame in flight finishes reading an item before it is overwritten.
 
 use super::*;
-use gpui::{VN_DRAWING_SLOTS, VnDrawing, VnGlyphAtlas, VnKept};
+use gpui::{VN_DRAWING_COPIED, VN_DRAWING_SLOTS, VnDrawing, VnDrawingState, VnGlyphAtlas, VnKept};
 use objc2_metal::MTLIndexType;
 use std::collections::HashMap;
 
@@ -19,6 +19,17 @@ type Blit = ProtocolObject<dyn MTLBlitCommandEncoder>;
 struct Buffer {
     buffer: Option<MetalBuffer>,
     synced: u64,
+}
+
+impl Buffer {
+    /// The bytes to copy before a draw.
+    fn owed<T: Copy + Default + PartialEq>(&self, kept: &VnKept<T>) -> u64 {
+        let whole = mem::size_of_val(kept.data());
+        match (self.buffer.as_ref()).is_some_and(|buffer| buffer.length() >= whole) {
+            true => kept.owed(self.synced),
+            false => whole as u64,
+        }
+    }
 }
 
 struct Copied {
@@ -42,8 +53,9 @@ pub(super) struct Drawings {
     atlas: Option<Atlas>,
     /// Two triangles for each slot of an instance.
     indices: Option<MetalBuffer>,
-    /// The frame's drawings and their views, by their place in the scene.
-    painted: Vec<(Arc<VnDrawing>, InstanceBinding)>,
+    /// The frame's drawings and their views, by their place in the scene. The ones that are not
+    /// copied yet have none.
+    painted: Vec<Option<(Arc<VnDrawing>, InstanceBinding)>>,
 }
 
 fn sync_buffer<T: Copy + Default + PartialEq>(
@@ -80,6 +92,28 @@ fn sync_buffer<T: Copy + Default + PartialEq>(
         }
     }
     Ok(())
+}
+
+impl Copied {
+    fn owed(&self, state: &VnDrawingState) -> u64 {
+        self.items.owed(&state.items)
+            + self.parts.owed(&state.parts)
+            + self.glyphs.owed(&state.table)
+            + self.chunks.owed(&state.chunks)
+    }
+
+    fn sync(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        blit: &Blit,
+        writer: &mut InstanceBufferWriter,
+        state: &mut VnDrawingState,
+    ) -> Result<()> {
+        sync_buffer(device, blit, writer, &mut self.items, &mut state.items)?;
+        sync_buffer(device, blit, writer, &mut self.parts, &mut state.parts)?;
+        sync_buffer(device, blit, writer, &mut self.glyphs, &mut state.table)?;
+        sync_buffer(device, blit, writer, &mut self.chunks, &mut state.chunks)
+    }
 }
 
 impl Drawings {
@@ -172,26 +206,38 @@ impl MetalRenderer {
             .blitCommandEncoder()
             .context("creating the blit encoder of drawings")?;
         let mut sync = || -> Result<()> {
+            let mut copied = 0;
             for painted in &scene.vn_drawings {
                 let mut state = painted.drawing.lock();
-                let copy = (drawings.copies)
-                    .entry(painted.drawing.id())
-                    .or_insert_with(|| Copied {
-                        drawing: Arc::downgrade(&painted.drawing),
-                        items: Buffer::default(),
-                        parts: Buffer::default(),
-                        glyphs: Buffer::default(),
-                        chunks: Buffer::default(),
-                        idle: 0,
-                    });
+                let id = painted.drawing.id();
+                let copy = (drawings.copies).entry(id).or_insert_with(|| Copied {
+                    drawing: Arc::downgrade(&painted.drawing),
+                    items: Buffer::default(),
+                    parts: Buffer::default(),
+                    glyphs: Buffer::default(),
+                    chunks: Buffer::default(),
+                    idle: 0,
+                });
                 copy.idle = 0;
+                let owed = copy.owed(&state);
+                if copied > 0 && copied + owed > VN_DRAWING_COPIED {
+                    state.put_off();
+                    drawings.painted.push(None);
+                    continue;
+                }
+                copied += owed;
                 let device = &*self.device;
-                sync_buffer(device, &blit, writer, &mut copy.items, &mut state.items)?;
-                sync_buffer(device, &blit, writer, &mut copy.parts, &mut state.parts)?;
-                sync_buffer(device, &blit, writer, &mut copy.glyphs, &mut state.table)?;
-                sync_buffer(device, &blit, writer, &mut copy.chunks, &mut state.chunks)?;
+                if let Err(error) = copy.sync(device, &blit, writer, &mut state) {
+                    // Without its copy it is not drawn, and the next frame starts from nothing.
+                    log::error!("a drawing was not copied to the GPU: {error:#}");
+                    drawings.copies.remove(&id);
+                    drawings.painted.push(None);
+                    continue;
+                }
                 let views = writer.write(&state.views(painted))?;
-                drawings.painted.push((painted.drawing.clone(), views));
+                drawings
+                    .painted
+                    .push(Some((painted.drawing.clone(), views)));
                 drawings.sync_atlas(device, &blit, writer, &mut painted.glyphs.lock())?;
             }
             Ok(())
@@ -208,7 +254,7 @@ impl MetalRenderer {
         command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     ) {
         let drawings = &self.drawings;
-        let Some((drawing, views)) = drawings.painted.get(index) else {
+        let Some(Some((drawing, views))) = drawings.painted.get(index) else {
             return;
         };
         let (Some(pipeline), Some(copy), Some(atlas), Some(indices)) = (

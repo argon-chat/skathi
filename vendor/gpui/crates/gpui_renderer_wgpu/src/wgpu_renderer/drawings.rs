@@ -2,8 +2,8 @@
 
 use super::*;
 use gpui::{
-    VN_DRAWING_SLOTS, VN_DRAWING_VIEWS, VnDrawView, VnDrawing, VnGlyphAtlas, VnKept,
-    VnPaintedDrawing,
+    VN_DRAWING_COPIED, VN_DRAWING_SLOTS, VN_DRAWING_VIEWS, VnDrawView, VnDrawing, VnGlyphAtlas,
+    VnKept, VnPaintedDrawing,
 };
 use std::sync::Weak;
 use wgpu::util::DeviceExt as _;
@@ -12,61 +12,62 @@ use wgpu::util::DeviceExt as _;
 const IDLE_FRAMES: u32 = 60;
 const INDICES: u32 = VN_DRAWING_SLOTS * 6;
 
-#[derive(Default)]
-struct Buffer {
-    buffer: Option<wgpu::Buffer>,
+/// The bytes of a row of the buffer, which the shader reads as `uint4`.
+const ROW: u64 = 16;
+
+/// The place of one kind of records in the buffer of a drawing, in bytes.
+#[derive(Clone, Copy, Default)]
+struct Region {
+    start: u64,
+    room: u64,
     synced: u64,
 }
 
-impl Buffer {
+impl Region {
     fn sync<T: Copy + Default + PartialEq>(
         &mut self,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
-        limit: u64,
+        buffer: &wgpu::Buffer,
         kept: &mut VnKept<T>,
-    ) -> Result<()> {
-        let needed = (size_of_val(kept.data()) as u64).max(256);
-        anyhow::ensure!(needed <= limit, "a drawing is too large for this GPU");
-        if (self.buffer.as_ref()).is_none_or(|buffer| buffer.size() < needed) {
-            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("vn_drawing"),
-                size: ((needed + needed / 4).next_multiple_of(65536)).min(limit),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-            self.synced = 0;
-        }
-        let buffer = self.buffer.as_ref().context("drawing buffer missing")?;
+    ) {
         for range in kept.take_changes(&mut self.synced) {
             let records = &kept.data()[range.start as usize..range.end as usize];
             // SAFETY: the records are `#[repr(C)]` words without padding.
             let bytes = unsafe { WgpuRendererCore::instance_bytes(records) };
-            queue.write_buffer(
-                buffer,
-                u64::from(range.start) * size_of::<T>() as u64,
-                bytes,
-            );
+            let at = u64::from(range.start) * size_of::<T>() as u64;
+            queue.write_buffer(buffer, self.start + at, bytes);
         }
-        Ok(())
-    }
-
-    fn entry(&self, binding: u32) -> Result<wgpu::BindGroupEntry<'_>> {
-        let buffer = self.buffer.as_ref().context("drawing buffer missing")?;
-        Ok(wgpu::BindGroupEntry {
-            binding,
-            resource: buffer.as_entire_binding(),
-        })
     }
 }
 
 struct Copied {
     drawing: Weak<VnDrawing>,
-    items: Buffer,
-    parts: Buffer,
-    glyphs: Buffer,
-    chunks: Buffer,
+    buffer: Option<wgpu::Buffer>,
+    /// The items, then the parts, the glyphs and the chunks.
+    regions: [Region; 4],
     idle: u32,
+}
+
+/// Regions for records of these sizes, with room to grow unless `limit` leaves none.
+fn regions(needed: [u64; 4], limit: u64) -> Result<([Region; 4], u64)> {
+    let roomy = needed.map(|bytes| (bytes + bytes / 4).max(1).next_multiple_of(16384));
+    let tight = needed.map(|bytes| bytes.max(1).next_multiple_of(ROW));
+    let rooms = match roomy.iter().sum::<u64>() <= limit {
+        true => roomy,
+        false => tight,
+    };
+    let mut end = 0;
+    let regions = rooms.map(|room| {
+        let start = end;
+        end += room;
+        Region {
+            start,
+            room,
+            synced: 0,
+        }
+    });
+    anyhow::ensure!(end <= limit, "a drawing is too large for this GPU");
+    Ok((regions, end))
 }
 
 struct Run {
@@ -98,8 +99,10 @@ pub(super) struct Drawings {
     copies: FxHashMap<u64, Copied>,
     atlas: Option<Atlas>,
     shared: Option<Shared>,
-    /// The frame's drawings, by their place in the scene.
-    painted: Vec<Painted>,
+    /// The frame's drawings, by their place in the scene; `None` for one that is not copied yet.
+    painted: Vec<Option<Painted>>,
+    /// The bytes copied for this frame so far.
+    copied: u64,
 }
 
 fn layouts(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::BindGroupLayout) {
@@ -118,9 +121,6 @@ fn layouts(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::BindGroupLayo
         label: Some("vn_drawing_layout"),
         entries: &[
             buffer(slot::DRAWING_ITEMS, storage),
-            buffer(slot::DRAWING_PARTS, storage),
-            buffer(slot::DRAWING_GLYPHS, storage),
-            buffer(slot::DRAWING_CHUNKS, storage),
             buffer(slot::DRAWING_VIEWS, wgpu::BufferBindingType::Uniform),
         ],
     });
@@ -234,9 +234,10 @@ impl Drawings {
 impl WgpuRendererCore {
     /// Copies what changed in the drawings of this frame. wgpu orders these writes after the
     /// frames already submitted.
-    pub(super) fn sync_drawings(&mut self, scene: &Scene) -> Result<()> {
+    pub(super) fn sync_drawings(&mut self, scene: &Scene) {
         let mut drawings = std::mem::take(&mut self.drawings);
         drawings.painted.clear();
+        drawings.copied = 0;
         drawings.copies.retain(|_, copy| {
             copy.idle += 1;
             copy.idle < IDLE_FRAMES && copy.drawing.strong_count() > 0
@@ -245,18 +246,30 @@ impl WgpuRendererCore {
             if !drawings.copies.is_empty() {
                 self.drawings = drawings;
             }
-            return Ok(());
+            return;
+        }
+        if self.vn_drawing_pipeline().is_none() {
+            return;
         }
         for painted in &scene.vn_drawings {
-            let ready = self.sync_drawing(&mut drawings, painted)?;
+            let ready = self
+                .sync_drawing(&mut drawings, painted)
+                .unwrap_or_else(|error| {
+                    // Without its copy it is not drawn, and the next frame starts from nothing.
+                    log::error!("a drawing was not copied to the GPU: {error:#}");
+                    drawings.copies.remove(&painted.drawing.id());
+                    None
+                });
             drawings.painted.push(ready);
         }
         self.drawings = drawings;
-        self.vn_drawing_pipeline();
-        Ok(())
     }
 
-    fn sync_drawing(&self, drawings: &mut Drawings, painted: &VnPaintedDrawing) -> Result<Painted> {
+    fn sync_drawing(
+        &self,
+        drawings: &mut Drawings,
+        painted: &VnPaintedDrawing,
+    ) -> Result<Option<Painted>> {
         let (device, queue) = (&*self.resources.device, &*self.resources.queue);
         let limits = device.limits();
         let limit = (limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
@@ -264,25 +277,60 @@ impl WgpuRendererCore {
         let mut state = painted.drawing.lock();
         let copy = drawings.copies.entry(id).or_insert_with(|| Copied {
             drawing: Arc::downgrade(&painted.drawing),
-            items: Buffer::default(),
-            parts: Buffer::default(),
-            glyphs: Buffer::default(),
-            chunks: Buffer::default(),
+            buffer: None,
+            regions: Default::default(),
             idle: 0,
         });
         copy.idle = 0;
-        copy.items.sync(device, queue, limit, &mut state.items)?;
-        copy.parts.sync(device, queue, limit, &mut state.parts)?;
-        copy.glyphs.sync(device, queue, limit, &mut state.table)?;
-        copy.chunks.sync(device, queue, limit, &mut state.chunks)?;
+        let needed = [
+            size_of_val(state.items.data()) as u64,
+            size_of_val(state.parts.data()) as u64,
+            size_of_val(state.table.data()) as u64,
+            size_of_val(state.chunks.data()) as u64,
+        ];
+        let fits = copy.buffer.is_some()
+            && (needed.iter().zip(&copy.regions)).all(|(bytes, region)| *bytes <= region.room);
+        let owed = match fits {
+            true => {
+                state.items.owed(copy.regions[0].synced)
+                    + state.parts.owed(copy.regions[1].synced)
+                    + state.table.owed(copy.regions[2].synced)
+                    + state.chunks.owed(copy.regions[3].synced)
+            }
+            false => needed.iter().sum(),
+        };
+        if drawings.copied > 0 && drawings.copied + owed > VN_DRAWING_COPIED {
+            state.put_off();
+            return Ok(None);
+        }
+        drawings.copied += owed;
+        if !fits {
+            let (regions, size) = regions(needed, limit)?;
+            copy.regions = regions;
+            copy.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("vn_drawing"),
+                size,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = copy.buffer.as_ref().context("drawing buffer missing")?;
+        let [items, parts, glyphs, chunks] = &mut copy.regions;
+        items.sync(queue, buffer, &mut state.items);
+        parts.sync(queue, buffer, &mut state.parts);
+        glyphs.sync(queue, buffer, &mut state.table);
+        chunks.sync(queue, buffer, &mut state.chunks);
 
         // The shader declares a uniform array of all of them.
         let mut records = state.views(painted);
         records.resize(VN_DRAWING_VIEWS, VnDrawView::default());
+        // SAFETY: the records are `#[repr(C)]` words without padding.
+        let mut contents = unsafe { Self::instance_bytes(&records) }.to_vec();
+        let rows = [parts.start, glyphs.start, chunks.start, 0].map(|at| (at / ROW) as u32);
+        contents.extend_from_slice(bytemuck::bytes_of(&rows));
         let views = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("vn_drawing_views"),
-            // SAFETY: the records are `#[repr(C)]` words without padding.
-            contents: unsafe { Self::instance_bytes(&records) },
+            contents: &contents,
             usage: wgpu::BufferUsages::UNIFORM,
         });
 
@@ -297,10 +345,12 @@ impl WgpuRendererCore {
             label: Some("vn_drawing_bind_group"),
             layout: &shared.data_layout,
             entries: &[
-                copy.items.entry(slot::DRAWING_ITEMS)?,
-                copy.parts.entry(slot::DRAWING_PARTS)?,
-                copy.glyphs.entry(slot::DRAWING_GLYPHS)?,
-                copy.chunks.entry(slot::DRAWING_CHUNKS)?,
+                wgpu::BindGroupEntry {
+                    binding: slot::DRAWING_ITEMS,
+                    resource: (copy.buffer.as_ref())
+                        .context("drawing buffer missing")?
+                        .as_entire_binding(),
+                },
                 wgpu::BindGroupEntry {
                     binding: slot::DRAWING_VIEWS,
                     resource: views.as_entire_binding(),
@@ -340,16 +390,18 @@ impl WgpuRendererCore {
                 }
             })
             .collect();
-        Ok(Painted { data, runs })
+        Ok(Some(Painted { data, runs }))
     }
 
     pub(super) fn draw_drawing(&self, index: usize, pass: &mut wgpu::RenderPass<'_>) {
-        let (Some(painted), Some(shared)) =
-            (self.drawings.painted.get(index), &self.drawings.shared)
-        else {
+        let (Some(Some(painted)), Some(shared), Some(pipeline)) = (
+            self.drawings.painted.get(index),
+            &self.drawings.shared,
+            self.vn_drawing_pipeline(),
+        ) else {
             return;
         };
-        pass.set_pipeline(self.vn_drawing_pipeline());
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(
             slot::GROUP_GLOBALS,
             &self.resources().globals_bind_group,
@@ -364,15 +416,19 @@ impl WgpuRendererCore {
     }
 
     /// Built with the renderer when the program has elements that draw, else by the first drawing.
-    pub(super) fn vn_drawing_pipeline(&self) -> &wgpu::RenderPipeline {
+    /// `None` on a GPU that refuses it: drawings are then left out, and the rest of the window is
+    /// drawn.
+    pub(super) fn vn_drawing_pipeline(&self) -> Option<&wgpu::RenderPipeline> {
         let resources = self.resources();
-        resources.pipelines.vn_drawings.get_or_init(|| {
+        let made = resources.pipelines.vn_drawings.get_or_init(|| {
+            let scope = (resources.device).push_error_scope(wgpu::ErrorFilter::Validation);
+            let internal = (resources.device).push_error_scope(wgpu::ErrorFilter::Internal);
             let name = "vn_drawing";
             let set = self.shaders.set().expect("wgpu renderer shader set");
             let (vertex, fragment) =
                 PipelineShader::from_set(set, name).modules(&resources.device, name);
             let (data, textures) = layouts(&resources.device);
-            Self::create_pipeline(
+            let pipeline = Self::create_pipeline(
                 &resources.device,
                 name,
                 (&format!("{name}_vertex"), &vertex),
@@ -385,7 +441,16 @@ impl WgpuRendererCore {
                     self.alpha_mode,
                 ))],
                 wgpu::PrimitiveTopology::TriangleList,
-            )
-        })
+            );
+            let (internal, validation) = (internal.pop(), scope.pop());
+            match gpui::block_on(async move { internal.await.or(validation.await) }) {
+                None => Some(pipeline),
+                Some(error) => {
+                    log::error!("this GPU cannot draw the pictures of native elements: {error}");
+                    None
+                }
+            }
+        });
+        made.as_ref()
     }
 }

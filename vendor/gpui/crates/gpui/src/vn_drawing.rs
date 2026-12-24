@@ -37,6 +37,9 @@ pub const VN_DRAWING_SLOTS: u32 = 16;
 pub const VN_DRAWING_VIEWS: usize = 64;
 /// Image textures one draw can bind.
 pub const VN_DRAWING_IMAGES: usize = 4;
+/// The bytes a frame copies for its drawings. A drawing that needs more is copied alone; the
+/// others wait for the next frame.
+pub const VN_DRAWING_COPIED: u64 = 128 << 20;
 const MAX_SLOTS: u32 = 1 << 22;
 const MAX_ITEMS: u32 = 2_000_000;
 
@@ -86,6 +89,7 @@ pub struct VnDrawView {
     pub clip: [f32; 4],
     pub clip_radii: [f32; 4],
     pub clip_shapes: [u32; 4],
+    /// [`AT_REST`] and [`TURNED`], then the scales of this world and of pinned content as half floats.
     pub flags: [u32; 4],
 }
 
@@ -118,6 +122,12 @@ impl Default for World {
             offset: [0.; 2],
             zoom: Zoom::default(),
         }
+    }
+}
+
+impl World {
+    fn device_scale(&self, unit: f32) -> f32 {
+        self.scale[0].min(self.scale[1]) * unit
     }
 }
 
@@ -157,6 +167,8 @@ pub struct VnDrawingState {
     used: u32,
     glyphs: Glyphs,
     atlas: Option<Arc<Mutex<VnGlyphAtlas>>>,
+    /// The atlas was once full: only glyphs in sight keep their pictures.
+    crowded: bool,
     /// Glyphs are left to make for a zoom that is shown already.
     unfinished: bool,
     version: u64,
@@ -279,22 +291,28 @@ impl VnDrawingState {
         let used = self.used - meta.items + items;
         let mut span = meta.span;
         if items > span.items || data > span.data {
+            // What grew once grows again: it gets room to spare.
+            let room = |now: u32, had: u32| match had {
+                0 => now,
+                _ if now > had => now + now / 8,
+                _ => now,
+            };
             let wanted = Span {
                 start: 0,
-                items: items.next_multiple_of(8),
-                data: data.next_multiple_of(4),
+                items: room(items, span.items).next_multiple_of(8),
+                data: room(data, span.data).next_multiple_of(4),
             };
-            let len = wanted.items + wanted.data;
-            let start = self.freed.take(len);
-            if used > MAX_ITEMS || (start.is_none() && self.items.len() + len > MAX_SLOTS) {
-                if let Some(start) = start {
-                    self.freed.put(start, len);
-                }
+            let had = span.items + span.data;
+            self.freed.put(span.start, had);
+            let start = match used > MAX_ITEMS {
+                true => None,
+                false => self.room(wanted.items + wanted.data),
+            };
+            let Some(start) = start else {
                 self.meta[part as usize] = meta;
+                self.empty_part(part);
                 return Err(VnDrawingFull);
-            }
-            self.freed.put(span.start, span.items + span.data);
-            let start = start.unwrap_or_else(|| self.items.grow(len));
+            };
             span = Span { start, ..wanted };
             self.order_changed = true;
         }
@@ -302,9 +320,14 @@ impl VnDrawingState {
 
         let mut held = Vec::with_capacity(meta.glyphs.len());
         let mut added = false;
+        let entries = self.table.len();
         for (slot, key) in paint.glyphs.drain(..) {
             let (id, new) = self.glyphs.hold(key);
             added |= new;
+            if new && id * PHASES < entries {
+                let nothing = [VnDrawGlyph::default(); PHASES as usize];
+                self.table.write(id * PHASES, &nothing);
+            }
             paint.items[slot as usize][1] = id * PHASES;
             held.push(id);
         }
@@ -345,16 +368,37 @@ impl VnDrawingState {
         Ok(())
     }
 
-    /// Drops a part that is in the order no more.
-    pub fn remove_part(&mut self, part: u32) {
+    fn room(&mut self, len: u32) -> Option<u32> {
+        if let Some(start) = self.freed.take(len) {
+            return Some(start);
+        }
+        let end = self.items.len();
+        let (start, had) = self.freed.take_last(end).unwrap_or((end, 0));
+        if start + len > MAX_SLOTS {
+            self.freed.put(start, had);
+            return None;
+        }
+        self.items.grow(len - had);
+        Some(start)
+    }
+
+    /// Lets go of what `part` shows; its range was given back.
+    fn empty_part(&mut self, part: u32) {
         let meta = std::mem::take(&mut self.meta[part as usize]);
         self.used -= meta.items;
         self.image_count -= meta.images.len();
         for id in &meta.glyphs {
             self.glyphs.release(*id, self.atlas.as_ref());
         }
-        self.freed
-            .put(meta.span.start, meta.span.items + meta.span.data);
+        self.order_changed = true;
+        self.version += 1;
+    }
+
+    /// Drops a part that is in the order no more.
+    pub fn remove_part(&mut self, part: u32) {
+        let span = self.meta[part as usize].span;
+        self.freed.put(span.start, span.items + span.data);
+        self.empty_part(part);
         self.free_parts.push(part);
         debug_assert!(!self.order.contains(&part));
     }
@@ -380,6 +424,11 @@ impl VnDrawingState {
     /// Whether the next frame would look better though nothing changed.
     pub fn is_unfinished(&self) -> bool {
         self.unfinished
+    }
+
+    /// A renderer leaves this drawing for the next frame: too much has to be copied for this one.
+    pub fn put_off(&mut self) {
+        self.unfinished = true;
     }
 
     /// The images shown, for the window to keep in its atlas.
@@ -480,12 +529,12 @@ impl VnDrawingState {
         self.chunks.replace(list.chunks);
     }
 
-    fn in_sight(&self, part: u32, painted: &VnPaintedDrawing) -> bool {
+    /// Whether `bounds` in `part` can be seen.
+    fn in_sight(&self, part: u32, bounds: &record::Extent, painted: &VnPaintedDrawing) -> bool {
         let record = self.parts.data()[part as usize];
         if record.opacity <= 0. {
             return false;
         }
-        let bounds = &self.meta[part as usize].bounds;
         let world = &self.worlds[record.view as usize];
         let (unit, _) = painted.unit();
         let origin = [painted.origin.x.0, painted.origin.y.0].map(|v| v * unit / painted.scale);
@@ -521,7 +570,7 @@ impl VnDrawingState {
         let (unit, _) = painted.unit();
         self.prepare_text(
             unit,
-            |state, part| state.in_sight(part, painted),
+            |state, part, bounds| state.in_sight(part, bounds, painted),
             text,
             &painted.glyphs,
             now,
@@ -539,6 +588,9 @@ impl VnDrawingState {
         let even = unit / painted.scale;
         let shift = painted.transformation.translation;
         let fold = if turned { [0.; 2] } else { shift };
+        // Text made for another scale is not exact here (`Glyphs`).
+        let made_for = |world: &World| u32::from(crate::color::f16_bits(world.device_scale(unit)));
+        let pinned = made_for(&self.worlds[0]);
         self.worlds
             .iter()
             .map(|world| {
@@ -576,8 +628,8 @@ impl VnDrawingState {
                     ],
                     flags: [
                         u32::from(at_rest) * AT_REST | u32::from(turned) * TURNED,
-                        0,
-                        0,
+                        made_for(world),
+                        pinned,
                         0,
                     ],
                 }
@@ -767,6 +819,22 @@ mod tests {
             len,
             "a freed range is used before the buffer grows"
         );
+    }
+
+    #[test]
+    fn a_part_that_grows_step_by_step_takes_room_in_proportion() {
+        let drawing = VnDrawing::default();
+        let mut state = drawing.lock();
+        let [id, other] = [state.add_part(0), state.add_part(0)];
+        state.set_order(&[id, other]);
+        for boxes in 1..1500 {
+            state.store_part(id, &mut part(boxes)).unwrap();
+            state.store_part(other, &mut part(boxes % 7)).unwrap();
+        }
+        let slots = state.meta[id as usize].span.items;
+        assert!(state.items.data().len() < 4 * slots as usize);
+        state.refresh_order();
+        assert_eq!(listed(&state).len(), 1499 + 1499 % 7);
     }
 
     #[test]

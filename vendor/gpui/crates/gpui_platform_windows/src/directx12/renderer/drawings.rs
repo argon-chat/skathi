@@ -5,7 +5,10 @@
 
 use super::*;
 use crate::directx12::device::transitions;
-use gpui::{VN_DRAWING_IMAGES, VN_DRAWING_SLOTS, VnDrawing, VnGlyphAtlas, VnKept};
+use gpui::{
+    VN_DRAWING_COPIED, VN_DRAWING_IMAGES, VN_DRAWING_SLOTS, VnDrawing, VnDrawingState,
+    VnGlyphAtlas, VnKept,
+};
 use std::sync::Weak;
 
 /// Frames a drawing may be missing from before its buffers are freed.
@@ -20,8 +23,20 @@ struct Buffer {
     synced: u64,
 }
 
+impl Buffer {
+    /// The bytes to copy before a draw.
+    fn owed<T: std::marker::Copy + Default + PartialEq>(&self, kept: &VnKept<T>) -> u64 {
+        match self.capacity < size_of_val(kept.data()) as u64 {
+            true => size_of_val(kept.data()) as u64,
+            false => kept.owed(self.synced),
+        }
+    }
+}
+
 struct Copy {
     drawing: Weak<VnDrawing>,
+    /// Whether it holds what this frame shows.
+    current: bool,
     items: Buffer,
     parts: Buffer,
     glyphs: Buffer,
@@ -67,12 +82,14 @@ impl Encoding<'_> {
     pub(super) fn sync_drawings(&mut self) -> Result<()> {
         let scene = self.scene;
         let mut written = Vec::new();
+        let mut copied = 0;
         for painted in &scene.vn_drawings {
             let mut state = painted.drawing.lock();
             let mut copy = (self.drawings.copies)
                 .remove(&painted.drawing.id())
                 .unwrap_or_else(|| Copy {
                     drawing: Arc::downgrade(&painted.drawing),
+                    current: false,
                     items: Buffer::default(),
                     parts: Buffer::default(),
                     glyphs: Buffer::default(),
@@ -80,12 +97,23 @@ impl Encoding<'_> {
                     idle: 0,
                 });
             copy.idle = 0;
-            self.sync_buffer(&mut copy.items, &mut state.items, &mut written)?;
-            self.sync_buffer(&mut copy.parts, &mut state.parts, &mut written)?;
-            self.sync_buffer(&mut copy.glyphs, &mut state.table, &mut written)?;
-            self.sync_buffer(&mut copy.chunks, &mut state.chunks, &mut written)?;
+            let owed = copy.items.owed(&state.items)
+                + copy.parts.owed(&state.parts)
+                + copy.glyphs.owed(&state.table)
+                + copy.chunks.owed(&state.chunks);
+            copy.current = copied == 0 || copied + owed <= VN_DRAWING_COPIED;
+            if copy.current {
+                copied += owed;
+                if let Err(error) = self.sync_copy(&mut copy, &mut state, &mut written) {
+                    // Without its copy it is not drawn, and the next frame starts from nothing.
+                    log::error!("a drawing was not copied to the GPU: {error:#}");
+                    continue;
+                }
+                self.sync_atlas(&mut painted.glyphs.lock(), &mut written)?;
+            } else {
+                state.put_off();
+            }
             self.drawings.copies.insert(painted.drawing.id(), copy);
-            self.sync_atlas(&mut painted.glyphs.lock(), &mut written)?;
         }
         transitions(
             self.list,
@@ -94,6 +122,18 @@ impl Encoding<'_> {
                 .map(|resource| (resource, D3D12_RESOURCE_STATE_COPY_DEST, SHADER_READ)),
         );
         Ok(())
+    }
+
+    fn sync_copy(
+        &mut self,
+        copy: &mut Copy,
+        state: &mut VnDrawingState,
+        written: &mut Vec<ID3D12Resource>,
+    ) -> Result<()> {
+        self.sync_buffer(&mut copy.items, &mut state.items, written)?;
+        self.sync_buffer(&mut copy.parts, &mut state.parts, written)?;
+        self.sync_buffer(&mut copy.glyphs, &mut state.table, written)?;
+        self.sync_buffer(&mut copy.chunks, &mut state.chunks, written)
     }
 
     fn sync_buffer<T: std::marker::Copy + Default + PartialEq>(
@@ -230,9 +270,10 @@ impl Encoding<'_> {
         if state.runs.is_empty() {
             return Ok(());
         }
-        let copy = (self.drawings.copies)
-            .get(&painted.drawing.id())
-            .context("D3D12 drawing was not uploaded")?;
+        let copy = self.drawings.copies.get(&painted.drawing.id());
+        let Some(copy) = copy.filter(|copy| copy.current) else {
+            return Ok(());
+        };
         let (items, parts, glyphs, chunks) = (
             copy.items.address,
             copy.parts.address,

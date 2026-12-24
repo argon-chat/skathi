@@ -29,11 +29,10 @@ SamplerState drawing_sampler : register(s1);
 [[vk::binding(9, 0)]] Texture2D<float4> image2 : register(t9);
 [[vk::binding(10, 0)]] Texture2D<float4> image3 : register(t10);
 #else
-struct DrawViews { VnDrawView view[64]; };
-[[vk::binding(1, 1)]] StructuredBuffer<VnDrawPart> parts;
-[[vk::binding(2, 1)]] StructuredBuffer<VnDrawGlyph> glyphs;
-[[vk::binding(3, 1)]] StructuredBuffer<VnDrawChunk> chunks;
-[[vk::binding(4, 1)]] ConstantBuffer<DrawViews> views;
+// The other records follow the items in their buffer, from these rows on: a GPU of the Vulkan
+// baseline may have no more than one storage buffer for a stage.
+struct DrawViews { VnDrawView view[64]; uint4 rows; };
+[[vk::binding(1, 1)]] ConstantBuffer<DrawViews> views;
 [[vk::binding(0, 2)]] Texture2D<float4> glyph_texture;
 [[vk::binding(1, 2)]] SamplerState drawing_sampler;
 [[vk::binding(2, 2)]] Texture2D<float4> image0;
@@ -98,6 +97,29 @@ VnDrawView load_view(uint index) {
     return views[index];
 #endif
 }
+
+#if defined(SK_WGPU)
+VnDrawPart load_part(uint index) {
+    uint4 row = items[views.rows.x + index];
+    VnDrawPart part = { asfloat(row.xy), asfloat(row.z), row.w };
+    return part;
+}
+VnDrawGlyph load_glyph(uint index) {
+    uint4 row = items[views.rows.y + index];
+    VnDrawGlyph glyph = { row.x, row.y, row.z, row.w };
+    return glyph;
+}
+VnDrawChunk load_chunk(uint index) {
+    uint4 row = items[views.rows.z + (index >> 1u)];
+    uint2 pair = (index & 1u) != 0u ? row.zw : row.xy;
+    VnDrawChunk chunk = { pair.x, pair.y };
+    return chunk;
+}
+#else
+VnDrawPart load_part(uint index) { return parts[index]; }
+VnDrawGlyph load_glyph(uint index) { return glyphs[index]; }
+VnDrawChunk load_chunk(uint index) { return chunks[index]; }
+#endif
 
 float2 unpack_pair(uint v) { return float2(f16tof32(v & 0xffffu), f16tof32(v >> 16)); }
 float4 unpack_color(uint2 v) { return float4(unpack_pair(v.x), unpack_pair(v.y)); }
@@ -280,14 +302,14 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
     // All four corners in one place outside the picture: nothing is rasterized.
     output.position = float4(-2.0, -2.0, 0.0, 1.0);
 
-    VnDrawChunk chunk = chunks[instance_index(indices)];
+    VnDrawChunk chunk = load_chunk(instance_index(indices));
     uint at = indices.vertex_id >> 2u;
     if (at >= chunk.count) return output;
     uint slot = chunk.start + at;
     uint4 head = items[slot * 2u];
     uint kind = head.x & 15u;
     if (kind == 0u | kind == ITEM_TAIL) return output;
-    VnDrawPart part = parts[head.x >> 8u];
+    VnDrawPart part = load_part(head.x >> 8u);
     if (part.opacity <= 0.0) return output;
 
     uint4 rest = items[slot * 2u + 1u];
@@ -307,6 +329,7 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
     bool turned = (view.flags.x & VIEW_TURNED) != 0u;
     float unit = view.shift.w;
     float4 place = float4(view.place.zw + part.offset * view.place.xy, view.place.xy);
+    uint made_for = view.flags.y;
     if (scope != 0u) {
         uint4 limits = items[scope * 2u + 3u];
         uint flags = items[scope * 2u + 4u].x;
@@ -314,6 +337,7 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
         if (zoom < asfloat(limits.z) | zoom > asfloat(limits.w)) return output;
         if ((flags & SCOPE_PINNED) != 0u) {
             place = float4(place.xy + asfloat(limits.xy) * place.zw, unit, unit);
+            made_for = view.flags.z;
         }
     }
     float size = min(place.z, place.w);
@@ -330,13 +354,13 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
     float2 position;
     if (kind == ITEM_GLYPH) {
         float2 pen = place.xy + rect.xy * place.zw + float2(rect.z * size, 0.0);
-        VnDrawGlyph glyph = glyphs[head.y];
-        bool exact = at_rest & (glyph.info & GLYPH_EXACT) != 0u;
+        VnDrawGlyph glyph = load_glyph(head.y);
+        bool exact = at_rest & (glyph.info & GLYPH_EXACT) != 0u & (glyph.info & 0xffffu) == made_for;
         if (exact) {
             float q = float((glyph.info >> 16u) & 7u);
             float steps = ceil((pen.x - 0.001) * q - 0.5);
             float whole = floor(steps / q);
-            glyph = glyphs[head.y + uint(steps - whole * q + 0.5)];
+            glyph = load_glyph(head.y + uint(steps - whole * q + 0.5));
             pen = float2(whole, ceil(pen.y - 0.001 - 0.5));
         }
         float2 tile = unsigned_pair(glyph.size);

@@ -1,4 +1,4 @@
-use super::{VnDrawGlyph, VnDrawingState};
+use super::{VnDrawGlyph, VnDrawingState, record};
 use crate::scheduler::Instant;
 use crate::{
     DevicePixels, FontId, GlyphId, GlyphShadowParams, IsZero, RenderGlyphParams, Size,
@@ -51,8 +51,10 @@ pub(super) struct Glyph {
     /// Parts that show it.
     uses: u32,
     tiles: [u32; PHASES as usize],
-    /// The scale asked for last, and whether that was an exact one.
+    /// The scale its pictures were asked for at, and whether that was an exact one.
     asked: Option<(f32, bool)>,
+    /// The table has something to draw it from, at whatever scale.
+    made: bool,
 }
 
 /// The glyphs of a drawing, each with [`PHASES`] entries in the table the shader reads.
@@ -73,6 +75,7 @@ impl Glyphs {
                 uses: 0,
                 tiles: [NO_TILE; PHASES as usize],
                 asked: None,
+                made: false,
             };
             match self.free.pop() {
                 Some(id) => {
@@ -115,6 +118,7 @@ impl Glyphs {
                 [NO_TILE; PHASES as usize],
             ));
             glyph.asked = None;
+            glyph.made = false;
         }
     }
 }
@@ -123,7 +127,7 @@ impl Glyphs {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Zoom {
     /// Device pixels per unit of the world, the smaller axis.
-    pub scale: f32,
+    scale: f32,
     offset: [f32; 2],
     moved_at: Option<Instant>,
     /// The scale every glyph needed so far has been asked for at.
@@ -176,10 +180,10 @@ fn serves(had: (f32, bool), want: (f32, bool), scale: f32) -> bool {
 
 impl VnDrawingState {
     /// Follows the zoom of every world and makes the glyph pictures it needs.
-    pub(crate) fn prepare_text(
+    pub(super) fn prepare_text(
         &mut self,
         unit: f32,
-        in_sight: impl Fn(&Self, u32) -> bool,
+        in_sight: impl Fn(&Self, u32, &record::Extent) -> bool,
         text: &WindowTextSystem,
         atlas: &Arc<Mutex<VnGlyphAtlas>>,
         now: Instant,
@@ -201,26 +205,19 @@ impl VnDrawingState {
         self.unfinished = false;
         for view in 0..self.worlds.len() as u32 {
             let world = &mut self.worlds[view as usize];
-            let scale = world.scale[0].min(world.scale[1]) * unit;
+            let scale = world.device_scale(unit);
             if !(scale > 0. && scale.is_finite()) {
                 continue;
             }
             let Some(want) = world.zoom.follow(scale, world.offset, now) else {
                 continue;
             };
-            let limited = self.glyphs.index.len() > SMALL_SET;
+            let mut limited = self.crowded || self.glyphs.index.len() > SMALL_SET;
             if limited && sight.is_none() {
-                let mut seen = vec![false; self.glyphs.list.len()];
-                for part in &self.order {
-                    if in_sight(self, *part) {
-                        for id in &self.meta[*part as usize].glyphs {
-                            seen[*id as usize] = true;
-                        }
-                    }
-                }
-                sight = Some(seen);
+                sight = Some(self.glyphs_in_sight(&in_sight));
             }
             let mut complete = true;
+            let mut full = false;
             for id in 0..self.glyphs.list.len() {
                 let glyph = self.glyphs.list[id];
                 if glyph.uses == 0
@@ -233,12 +230,48 @@ impl VnDrawingState {
                     complete = false;
                     continue;
                 }
-                if glyph.asked.is_some() && started.elapsed() >= FRAME_BUDGET {
-                    self.unfinished = true;
+                if glyph.made && (full || started.elapsed() >= FRAME_BUDGET) {
+                    self.unfinished |= !full;
                     complete = false;
-                    break;
+                    continue;
                 }
-                self.make_glyph(id as u32, want, text, &mut atlas.lock());
+                let mut held = atlas.lock();
+                let atlas = &mut *held;
+                let mut made = match full {
+                    true => Err(Unfit::Full),
+                    false => self.make_glyph(id as u32, want, text, atlas),
+                };
+                if made == Err(Unfit::Full) && !full {
+                    if !self.crowded {
+                        self.crowded = true;
+                        limited = true;
+                        sight = Some(self.glyphs_in_sight(&in_sight));
+                    }
+                    let sight = sight.get_or_insert_with(|| self.glyphs_in_sight(&in_sight));
+                    if !sight[id] {
+                        complete = false;
+                        continue;
+                    }
+                    if self.free_unseen(sight, atlas) {
+                        made = self.make_glyph(id as u32, want, text, atlas);
+                    }
+                }
+                let Err(unfit) = made else { continue };
+                if unfit == Unfit::Full {
+                    full = true;
+                    complete = false;
+                }
+                // Better a coarse picture than none.
+                if !glyph.made {
+                    let size = f32::from_bits(glyph.key.font_size);
+                    let halves = std::iter::successors(Some(want.0 / 2.), |scale| Some(scale / 2.));
+                    let mut halves = halves.take_while(|scale| scale * size >= MIN_PPEM);
+                    halves.any(|scale| {
+                        self.make_glyph(id as u32, (scale, false), text, atlas)
+                            .is_ok()
+                    });
+                }
+                self.glyphs.list[id].asked = (unfit == Unfit::Large).then_some(want);
             }
             if complete {
                 self.worlds[view as usize].zoom.served = Some(want);
@@ -246,16 +279,77 @@ impl VnDrawingState {
         }
     }
 
+    /// Which glyphs can be seen. In a crowded atlas each one counts for itself, else with its part.
+    fn glyphs_in_sight(
+        &self,
+        in_sight: &impl Fn(&Self, u32, &record::Extent) -> bool,
+    ) -> Vec<bool> {
+        let mut seen = vec![false; self.glyphs.list.len()];
+        for part in &self.order {
+            let meta = &self.meta[*part as usize];
+            if meta.glyphs.is_empty() || !in_sight(self, *part, &meta.bounds) {
+                continue;
+            }
+            if !self.crowded {
+                for id in &meta.glyphs {
+                    seen[*id as usize] = true;
+                }
+                continue;
+            }
+            let items = self.items.data();
+            for slot in meta.span.start..meta.span.start + meta.items {
+                let item = &items[slot as usize];
+                if item[0] & 0xf != record::GLYPH {
+                    continue;
+                }
+                let id = (item[1] / PHASES) as usize;
+                seen[id] = seen[id] || {
+                    let key = &self.glyphs.list[id].key;
+                    in_sight(
+                        self,
+                        *part,
+                        &record::glyph_bounds(items, slot as usize, key),
+                    )
+                };
+            }
+        }
+        seen
+    }
+
+    /// Takes the pictures of glyphs that cannot be seen away from them.
+    fn free_unseen(&mut self, sight: &[bool], atlas: &mut VnGlyphAtlas) -> bool {
+        let mut freed = false;
+        for (id, glyph) in self.glyphs.list.iter_mut().enumerate() {
+            if sight[id] || glyph.tiles.iter().all(|tile| *tile == NO_TILE) {
+                continue;
+            }
+            atlas.release(&std::mem::replace(
+                &mut glyph.tiles,
+                [NO_TILE; PHASES as usize],
+            ));
+            glyph.asked = None;
+            glyph.made = false;
+            let nothing = [VnDrawGlyph::default(); PHASES as usize];
+            self.table.write(id as u32 * PHASES, &nothing);
+            freed = true;
+        }
+        if freed {
+            for world in &mut self.worlds {
+                world.zoom.glyphs_changed();
+            }
+        }
+        freed
+    }
+
+    /// Makes the pictures of a glyph for `want`. Without room for them it keeps the ones it has.
     fn make_glyph(
         &mut self,
         id: u32,
         want: (f32, bool),
         text: &WindowTextSystem,
         atlas: &mut VnGlyphAtlas,
-    ) {
-        let glyph = &mut self.glyphs.list[id as usize];
-        glyph.asked = Some(want);
-        let key = glyph.key;
+    ) -> Result<(), Unfit> {
+        let key = self.glyphs.list[id as usize].key;
         let font_size = f32::from_bits(key.font_size);
         let ppem = font_size * want.0;
         let (scale, exact) = if (MIN_PPEM..=MAX_PPEM).contains(&ppem) {
@@ -293,16 +387,20 @@ impl VnDrawingState {
                     *entry = atlas.entry(tile, info);
                 }
                 Held::Blank => {}
-                Held::Full => {
+                Held::Not(unfit) => {
                     atlas.release(&tiles);
-                    return;
+                    return Err(unfit);
                 }
             }
         }
-        let old = std::mem::replace(&mut self.glyphs.list[id as usize].tiles, tiles);
+        let glyph = &mut self.glyphs.list[id as usize];
+        glyph.asked = Some(want);
+        glyph.made = true;
+        let old = std::mem::replace(&mut glyph.tiles, tiles);
         atlas.release(&old);
         self.table.write(id * PHASES, &entries);
         self.version += 1;
+        Ok(())
     }
 }
 
@@ -328,7 +426,15 @@ enum Held {
     Tile(u32),
     /// The glyph has no picture, like a space.
     Blank,
+    Not(Unfit),
+}
+
+/// Why a picture has no place in the atlas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unfit {
     Full,
+    /// It would not fit an empty one.
+    Large,
 }
 
 /// A rectangle of the atlas in texels: origin, then size.
@@ -339,6 +445,7 @@ pub type VnAtlasRect = [u32; 4];
 pub struct VnGlyphAtlas {
     allocator: BucketedAtlasAllocator,
     height: u32,
+    max_height: u32,
     pixels: Vec<u8>,
     dirty: Vec<VnAtlasRect>,
     epoch: u64,
@@ -359,17 +466,7 @@ impl std::fmt::Debug for VnGlyphAtlas {
 
 impl Default for VnGlyphAtlas {
     fn default() -> Self {
-        Self {
-            allocator: BucketedAtlasAllocator::new(size2(Self::WIDTH as i32, FIRST_HEIGHT as i32)),
-            height: FIRST_HEIGHT,
-            pixels: vec![0; (Self::WIDTH * FIRST_HEIGHT) as usize],
-            dirty: Vec::new(),
-            epoch: 1,
-            tiles: Vec::new(),
-            index: Default::default(),
-            free: Vec::new(),
-            clock: 0,
-        }
+        Self::new(MAX_HEIGHT)
     }
 }
 
@@ -380,6 +477,22 @@ const MAX_HEIGHT: u32 = 8192;
 impl VnGlyphAtlas {
     #[allow(missing_docs)]
     pub const WIDTH: u32 = 2048;
+
+    /// An atlas for a GPU with textures of up to `max_texture_size` rows.
+    pub fn new(max_texture_size: u32) -> Self {
+        Self {
+            allocator: BucketedAtlasAllocator::new(size2(Self::WIDTH as i32, FIRST_HEIGHT as i32)),
+            height: FIRST_HEIGHT,
+            max_height: max_texture_size.clamp(FIRST_HEIGHT, MAX_HEIGHT),
+            pixels: vec![0; (Self::WIDTH * FIRST_HEIGHT) as usize],
+            dirty: Vec::new(),
+            epoch: 1,
+            tiles: Vec::new(),
+            index: Default::default(),
+            free: Vec::new(),
+            clock: 0,
+        }
+    }
 
     #[allow(missing_docs)]
     pub fn height(&self) -> u32 {
@@ -448,8 +561,11 @@ impl VnGlyphAtlas {
             return Held::Blank;
         };
         let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+        if width * planes > Self::WIDTH || height > self.max_height {
+            return Held::Not(Unfit::Large);
+        }
         let Some(alloc) = self.place(width * planes, height) else {
-            return Held::Full;
+            return Held::Not(Unfit::Full);
         };
         let min = alloc.rectangle.min;
         let origin = [min.x as u32, min.y as u32];
@@ -478,16 +594,13 @@ impl VnGlyphAtlas {
     }
 
     fn place(&mut self, width: u32, height: u32) -> Option<etagere::Allocation> {
-        if width > Self::WIDTH || height > MAX_HEIGHT {
-            return None;
-        }
         let wanted = size2(width as i32, height as i32);
         loop {
             if let Some(alloc) = self.allocator.allocate(wanted) {
                 return Some(alloc);
             }
-            if self.height < MAX_HEIGHT {
-                self.height *= 2;
+            if self.height < self.max_height {
+                self.height = (self.height * 2).min(self.max_height);
                 self.allocator
                     .grow(size2(Self::WIDTH as i32, self.height as i32));
                 self.pixels.resize((Self::WIDTH * self.height) as usize, 0);
@@ -562,4 +675,211 @@ fn rasterize(key: &TileKey, text: &WindowTextSystem) -> Option<Raster> {
         }
     }
     Some((size(raster.width, raster.height), offset, 4, planes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use super::*;
+    use crate::{
+        Font, FontMetrics, FontRun, LineLayout, NoopTextSystem, PlatformTextSystem, ScaledPixels,
+        TextRenderingMode, TextSystem, hsla,
+    };
+
+    /// Every glyph is a full em square.
+    struct Squares(NoopTextSystem);
+
+    impl PlatformTextSystem for Squares {
+        fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> anyhow::Result<()> {
+            self.0.add_fonts(fonts)
+        }
+        fn all_font_names(&self) -> Vec<String> {
+            self.0.all_font_names()
+        }
+        fn font_id(&self, font: &Font) -> anyhow::Result<FontId> {
+            self.0.font_id(font)
+        }
+        fn font_metrics(&self, font: FontId) -> FontMetrics {
+            self.0.font_metrics(font)
+        }
+        fn typographic_bounds(&self, font: FontId, id: GlyphId) -> anyhow::Result<Bounds<f32>> {
+            self.0.typographic_bounds(font, id)
+        }
+        fn advance(&self, font: FontId, id: GlyphId) -> anyhow::Result<Size<f32>> {
+            self.0.advance(font, id)
+        }
+        fn glyph_for_char(&self, font: FontId, c: char) -> Option<GlyphId> {
+            self.0.glyph_for_char(font, c)
+        }
+        fn glyph_raster_bounds(
+            &self,
+            glyph: &RenderGlyphParams,
+        ) -> anyhow::Result<Bounds<DevicePixels>> {
+            let side = DevicePixels((glyph.font_size.0 * glyph.scale_factor).ceil() as i32);
+            Ok(Bounds::new(Point::default(), size(side, side)))
+        }
+        fn rasterize_glyph(
+            &self,
+            _: &RenderGlyphParams,
+            bounds: Bounds<DevicePixels>,
+        ) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
+            let texels = bounds.size.width.0 * bounds.size.height.0;
+            Ok((bounds.size, vec![255; texels as usize]))
+        }
+        fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+            self.0.layout_line(text, size, runs)
+        }
+        fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
+            self.0.recommended_rendering_mode(font, size)
+        }
+    }
+
+    const SIDE: f32 = 14.;
+
+    /// A line of glyphs, one em apart.
+    fn line(ids: Range<u32>) -> VnPartPaint {
+        let mut paint = VnPartPaint::default();
+        for (at, id) in ids.enumerate() {
+            let glyph = VnRecordedGlyph {
+                origin: point(px(at as f32 * SIDE), px(0.)),
+                font_id: FontId(1),
+                glyph_id: GlyphId(id),
+                font_size: px(SIDE),
+                color: hsla(0., 0., 0., 1.),
+                emoji: false,
+                shadow: None,
+                mode: 0,
+                dilation: 0,
+            };
+            paint.glyph(Point::default(), 1, &glyph);
+        }
+        paint
+    }
+
+    struct Shown {
+        painted: VnPaintedDrawing,
+        text: WindowTextSystem,
+        now: Instant,
+    }
+
+    impl Shown {
+        /// A window of 1000 by 400 device pixels, two to a CSS pixel.
+        fn new(rows: u32) -> Self {
+            let bounds = Bounds::new(
+                Point::default(),
+                size(ScaledPixels(1000.), ScaledPixels(400.)),
+            );
+            let drawing = Arc::new(VnDrawing::default());
+            drawing.lock().add_world();
+            Self {
+                painted: VnPaintedDrawing {
+                    order: 0,
+                    bounds,
+                    content_mask: ContentMask::rect(bounds),
+                    transformation: TransformationMatrix::unit(),
+                    origin: Point::default(),
+                    scale: 2.,
+                    opacity: 1.,
+                    drawing,
+                    glyphs: Arc::new(Mutex::new(VnGlyphAtlas::new(rows))),
+                },
+                text: WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(Squares(
+                    NoopTextSystem,
+                ))))),
+                now: Instant::now(),
+            }
+        }
+
+        fn frame(&mut self) {
+            let mut state = self.painted.drawing.lock();
+            let in_sight = |state: &VnDrawingState, part, bounds: &record::Extent| {
+                state.in_sight(part, bounds, &self.painted)
+            };
+            loop {
+                state.prepare_text(2., in_sight, &self.text, &self.painted.glyphs, self.now);
+                if !state.unfinished {
+                    break;
+                }
+            }
+        }
+
+        fn rest_at(&mut self, zoom: f32, x: f32) {
+            let mut state = self.painted.drawing.lock();
+            state.set_view(1, point(zoom, zoom), point(x, 20.));
+            drop(state);
+            self.frame();
+            self.now += REST;
+            self.frame();
+        }
+
+        /// The sizes of the glyphs in sight, as the shader decides them.
+        fn sizes(&self) -> Vec<(u32, bool)> {
+            let state = self.painted.drawing.lock();
+            let view = state.views(&self.painted)[1];
+            let items = state.items.data();
+            let part = state.order[0];
+            let span = state.meta[part as usize].span;
+            (span.start..span.start + state.meta[part as usize].items)
+                .filter(|slot| {
+                    let key = &state.glyphs.list[(items[*slot as usize][1] / PHASES) as usize].key;
+                    let bounds = record::glyph_bounds(items, *slot as usize, key);
+                    state.in_sight(part, &bounds, &self.painted)
+                })
+                .map(|slot| {
+                    let entry = state.table.data()[items[slot as usize][1] as usize];
+                    let exact = entry.info & EXACT != 0 && entry.info & 0xffff == view.flags[1];
+                    (entry.size & 0xffff, exact)
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn text_in_sight_is_exact_at_rest_when_the_atlas_was_full() {
+        let mut shown = Shown::new(1024);
+        {
+            let mut state = shown.painted.drawing.lock();
+            let part = state.add_part(1);
+            state.store_part(part, &mut line(0..400)).unwrap();
+            state.set_order(&[part]);
+        }
+        shown.rest_at(1., 0.);
+        shown.rest_at(4., 0.);
+        for step in 0..40 {
+            shown.rest_at(9., step as f32 * -1000.);
+            let sizes = shown.sizes();
+            assert!((4..9).contains(&sizes.len()));
+            assert!(
+                sizes.iter().all(|size| *size == (252, true)),
+                "step {step}: {sizes:?}"
+            );
+        }
+        // More text in sight than the atlas holds: what has no exact picture is not taken for exact.
+        shown.rest_at(1., 0.);
+        shown.painted.glyphs = Arc::new(Mutex::new(VnGlyphAtlas::new(256)));
+        shown.painted.content_mask.bounds.size.width = ScaledPixels(1e6);
+        shown.rest_at(3., 0.);
+        let sizes = shown.sizes();
+        assert_eq!(sizes.len(), 400);
+        assert!(sizes.iter().all(|(size, exact)| *exact == (*size == 84)));
+    }
+
+    #[test]
+    fn a_new_glyph_does_not_start_with_the_picture_of_a_removed_one() {
+        let mut shown = Shown::new(1024);
+        let mut state = shown.painted.drawing.lock();
+        let part = state.add_part(1);
+        state.store_part(part, &mut line(0..1)).unwrap();
+        state.set_order(&[part]);
+        drop(state);
+        shown.rest_at(1., 0.);
+        let mut state = shown.painted.drawing.lock();
+        assert_ne!(state.table.data()[0], VnDrawGlyph::default());
+        state.set_order(&[]);
+        state.remove_part(part);
+        let part = state.add_part(1);
+        state.store_part(part, &mut line(7..8)).unwrap();
+        assert_eq!(state.glyphs.len(), 1);
+        assert_eq!(state.table.data()[0], VnDrawGlyph::default());
+    }
 }

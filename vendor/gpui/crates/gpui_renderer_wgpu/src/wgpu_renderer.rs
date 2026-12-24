@@ -114,7 +114,7 @@ struct WgpuPipelines {
     shadows: wgpu::RenderPipeline,
     path_tiles: wgpu::RenderPipeline,
     vn_meshes: std::cell::OnceCell<wgpu::RenderPipeline>,
-    vn_drawings: std::cell::OnceCell<wgpu::RenderPipeline>,
+    vn_drawings: std::cell::OnceCell<Option<wgpu::RenderPipeline>>,
     underlines: wgpu::RenderPipeline,
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
@@ -1417,7 +1417,7 @@ impl WgpuRendererCore {
         queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<Option<wgpu::SubmissionIndex>> {
         let mut instance_offset = 0;
-        self.sync_drawings(scene)?;
+        self.sync_drawings(scene);
         let effects = self.prepare_vn_effects(scene);
         let instance_bindings = self
             .write_instances(scene, effects.effect_quads(scene), &mut instance_offset)
@@ -3501,6 +3501,13 @@ mod tests {
                 {
                     "words"
                 }
+                (
+                    AddressSpace::Storage { access },
+                    TypeInner::Array {
+                        size: naga::ArraySize::Dynamic,
+                        ..
+                    },
+                ) if access == naga::StorageAccess::LOAD => "records",
                 (AddressSpace::Handle, TypeInner::Sampler { comparison: false }) => "sampler",
                 (
                     AddressSpace::Handle,
@@ -3561,6 +3568,18 @@ mod tests {
                 source,
                 sampler,
                 (GROUP_GLOBALS, FRAME_GAMMA, "uniform"),
+            ],
+            "vn_drawing_vertex" => vec![
+                frame,
+                (GROUP_GLOBALS, FRAME_GAMMA, "uniform"),
+                (GROUP_INSTANCES, DRAWING_ITEMS, "records"),
+                (GROUP_INSTANCES, DRAWING_VIEWS, "uniform"),
+                (GROUP_TEXTURES, DRAWING_TEXTURE_GLYPHS, "texture"),
+                (GROUP_TEXTURES, DRAWING_TEXTURE_SAMPLER, "sampler"),
+                (GROUP_TEXTURES, DRAWING_TEXTURE_IMAGE0, "texture"),
+                (GROUP_TEXTURES, DRAWING_TEXTURE_IMAGE1, "texture"),
+                (GROUP_TEXTURES, DRAWING_TEXTURE_IMAGE2, "texture"),
+                (GROUP_TEXTURES, DRAWING_TEXTURE_IMAGE3, "texture"),
             ],
             "polychrome_sprite_vertex" | "vn_underlay_vertex" => {
                 vec![frame, instances, source, sampler]

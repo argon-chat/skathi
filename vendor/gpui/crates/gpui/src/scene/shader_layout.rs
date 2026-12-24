@@ -8,7 +8,7 @@ use crate::{
 
 /// SHA-256 of the renderer's instance records, frame uniforms and binding slots.
 pub const RENDER_SHADER_LAYOUT_HASH: &str =
-    "912abe346419941a8b80b867fe7e8fc044803ebdae91353a954d50e7dd38a199";
+    "49bffbd91b1608c9ccb7735c06d6fd4cd7a75aa8d605bfa31c91a509ebf10172";
 
 const fn check_renderer_record_layout() {
     use std::mem::{align_of, offset_of, size_of};

@@ -114,9 +114,6 @@ export function verifyBindings(slots: Slots, json: Record<string, unknown>, targ
     if (primitive === "vn_drawing") {
       global("glyph_gamma", "WgpuFrame.Gamma");
       instance("items", "WgpuDrawing.Items");
-      instance("parts", "WgpuDrawing.Parts");
-      instance("glyphs", "WgpuDrawing.Glyphs");
-      instance("chunks", "WgpuDrawing.Chunks");
       instance("views", "WgpuDrawing.Views");
       texture("glyph_texture", "WgpuDrawingTexture.Glyphs");
       texture("drawing_sampler", "WgpuDrawingTexture.Sampler");

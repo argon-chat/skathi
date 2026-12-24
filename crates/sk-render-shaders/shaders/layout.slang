@@ -32,7 +32,7 @@ enum BackdropTextureIndex : uint { Processed = 0, Original = 2, Content = 7, His
 enum WgpuGroup : uint { Globals = 0, Instances = 1, Textures = 2, Mask = 3 };
 enum WgpuFrame : uint { Globals = 0, Gamma = 1 };
 enum WgpuInstance : uint { Data = 0, YTexture = 1, CbCrTexture = 2, Sampler = 3 };
-enum WgpuDrawing : uint { Items = 0, Parts = 1, Glyphs = 2, Chunks = 3, Views = 4 };
+enum WgpuDrawing : uint { Items = 0, Views = 1 };
 enum WgpuDrawingTexture : uint { Glyphs = 0, Sampler = 1, Image0 = 2, Image1 = 3, Image2 = 4, Image3 = 5 };
 enum WgpuTexture : uint { Source = 0, Sampler = 1, Content = 7, Page = 10 };
 enum WgpuOutput : uint { Params = 0, Scene = 1 };

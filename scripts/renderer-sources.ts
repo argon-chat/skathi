@@ -98,12 +98,7 @@ function wgslLayouts(primitive: string) {
     return [{ entries: globals }, { entries: [uniform(0, 3), texture(1), texture(2), sampler(2, 3)] }];
   }
   if (primitive === "vn_drawing") {
-    const storage = (binding: number, visibility = 3) => ({
-      binding,
-      visibility,
-      buffer: { type: "read-only-storage" },
-    });
-    const items = [storage(0), storage(1, 1), storage(2, 1), storage(3, 1), uniform(4, 3)];
+    const items = [{ binding: 0, visibility: 3, buffer: { type: "read-only-storage" } }, uniform(1, 3)];
     const textures = [texture(0), sampler(), ...[2, 3, 4, 5].map((binding) => texture(binding))];
     return [{ entries: [...globals, uniform(1)] }, { entries: items }, { entries: textures }];
   }

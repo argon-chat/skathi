@@ -3080,8 +3080,9 @@ impl Style {
                 self.vn_border_styles
                     .map(|s| s.map_or(self.border_style, BorderStyle::from)),
             );
-            // Without round corners a side of no width has no part in the picture.
-            let square = corner_radii == Corners::default();
+            // In a kept picture a square box needs no clip for its sides of no width; on the page
+            // that would sharpen edges between two pixels.
+            let square = window.vn_is_recording() && corner_radii == Corners::default();
             let mut shown = [
                 (colors.top, border_widths.top),
                 (colors.right, border_widths.right),

@@ -2178,11 +2178,15 @@ impl Scene {
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+        let mut primitive = primitive.into();
         if let Some(recording) = &mut self.vn_recording {
-            recording.push(crate::VnRecorded::Primitive(primitive.into()));
+            if let Some(limit) = self.vn_light_limit {
+                primitive.vn_clip_light(limit);
+            }
+            recording.push(crate::VnRecorded::Primitive(primitive));
             return;
         }
-        self.try_insert_primitive(primitive.into());
+        self.try_insert_primitive(primitive);
     }
 
     /// Returns whether the primitive was kept, rather than clipped away.

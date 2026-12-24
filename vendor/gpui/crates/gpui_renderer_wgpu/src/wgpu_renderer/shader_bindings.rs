@@ -14,10 +14,7 @@ pub(super) const INSTANCE_CB_CR_TEXTURE: u32 = 2;
 pub(super) const INSTANCE_SAMPLER: u32 = 3;
 
 pub(super) const DRAWING_ITEMS: u32 = 0;
-pub(super) const DRAWING_PARTS: u32 = 1;
-pub(super) const DRAWING_GLYPHS: u32 = 2;
-pub(super) const DRAWING_CHUNKS: u32 = 3;
-pub(super) const DRAWING_VIEWS: u32 = 4;
+pub(super) const DRAWING_VIEWS: u32 = 1;
 
 pub(super) const DRAWING_TEXTURE_GLYPHS: u32 = 0;
 pub(super) const DRAWING_TEXTURE_SAMPLER: u32 = 1;

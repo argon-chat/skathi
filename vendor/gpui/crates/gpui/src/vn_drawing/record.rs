@@ -158,6 +158,30 @@ pub struct VnPartPaint {
     unsupported: Vec<&'static str>,
 }
 
+/// The region the stored glyph at `slot` covers.
+pub(super) fn glyph_bounds(items: &[Slot], slot: usize, key: &GlyphKey) -> Extent {
+    let item = &items[slot];
+    let mut bounds = Extent::default();
+    let scope = (item[5] & 0xff_ffff) as usize;
+    if scope != 0 && items[scope + 2][0] & SCOPE_PINNED != 0 {
+        bounds.everything();
+        return bounds;
+    }
+    let [line, y, along] = [item[2], item[3], item[4]].map(f32::from_bits);
+    let reach = glyph_reach(
+        f32::from_bits(key.font_size),
+        key.shadow.map(f32::from_bits),
+    );
+    let at = [line + along, y];
+    bounds.add(at.map(|v| v - reach), at.map(|v| v + reach));
+    bounds
+}
+
+/// How far from its pen a glyph may paint.
+fn glyph_reach(size: f32, shadow: Option<f32>) -> f32 {
+    (size + shadow.unwrap_or(0.) * 3.) * 1.5
+}
+
 /// The region items cover, in the units of their world.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Extent {
@@ -597,8 +621,7 @@ impl VnPartPaint {
             },
         ));
         let (x, y, size) = (glyph.origin.x.0, glyph.origin.y.0, glyph.font_size.0);
-        let reach = size + glyph.shadow.unwrap_or(0.) * 3.;
-        self.cover([x, y], [x, y], reach * 1.5);
+        self.cover([x, y], [x, y], glyph_reach(size, glyph.shadow));
         self.items.push([
             GLYPH,
             0,
