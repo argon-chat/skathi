@@ -739,20 +739,19 @@ mod tests {
     /// A line of glyphs, one em apart.
     fn line(ids: Range<u32>) -> VnPartPaint {
         let mut paint = VnPartPaint::default();
-        for (at, id) in ids.enumerate() {
-            let glyph = VnRecordedGlyph {
-                origin: point(px(at as f32 * SIDE), px(0.)),
-                font_id: FontId(1),
-                glyph_id: GlyphId(id),
-                font_size: px(SIDE),
-                color: hsla(0., 0., 0., 1.),
-                emoji: false,
-                shadow: None,
-                mode: 0,
-                dilation: 0,
-            };
-            paint.glyph(Point::default(), 1, &glyph);
-        }
+        let look = VnGlyphLook {
+            font_id: FontId(1),
+            font_size: px(SIDE),
+            color: hsla(0., 0., 0., 1.),
+            emoji: false,
+            shadow: None,
+            mode: 0,
+            dilation: 0,
+        };
+        let place = |at: usize| point(px(at as f32 * SIDE), px(0.));
+        let glyphs = ids.enumerate().map(|(at, id)| (GlyphId(id), place(at)));
+        let glyphs: Vec<_> = glyphs.collect();
+        paint.glyphs(&mut Point::default(), 1, &look, &glyphs);
         paint
     }
 

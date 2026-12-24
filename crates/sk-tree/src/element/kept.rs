@@ -7,6 +7,7 @@ use std::time::Instant;
 use gpui::support::collections::FxHashMap;
 use gpui::{point, Point, SharedString, VnDrawing, VnPartPaint};
 
+use super::boxes::ShapedText;
 use super::looks::Looks;
 use super::Token;
 use crate::tree::Tree;
@@ -142,6 +143,7 @@ pub(super) struct Part {
     pub revision: u64,
     pub stale: bool,
     pub reads: Reads,
+    pub texts: Vec<ShapedText>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -365,6 +367,7 @@ impl Kept {
             revision: 0,
             stale: true,
             reads: Reads::default(),
+            texts: Vec::new(),
         }
     }
 

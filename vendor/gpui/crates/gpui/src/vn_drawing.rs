@@ -11,7 +11,8 @@ mod record;
 pub use glyphs::{VnAtlasRect, VnGlyphAtlas};
 pub use kept::VnKept;
 pub(crate) use record::HUGE;
-pub use record::{VnPartPaint, VnRecorded, VnRecordedGlyph, VnScope, VnStroke, VnWidth};
+pub(crate) use record::KnownLook;
+pub use record::{VnGlyphLook, VnPartPaint, VnRecorded, VnScope, VnStroke, VnWidth};
 
 use crate::scheduler::Instant;
 use crate::{

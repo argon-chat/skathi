@@ -7180,8 +7180,10 @@ impl Window {
         self.invalidator.debug_assert_paint_or_prepaint();
         if let Some(style) = style {
             self.text_style_stack.push(style);
+            self.next_frame.scene.vn_recorded_look = None;
             let result = f(self);
             self.text_style_stack.pop();
+            self.next_frame.scene.vn_recorded_look = None;
             result
         } else {
             f(self)

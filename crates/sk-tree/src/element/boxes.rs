@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::kept::Kept;
-use super::looks::{Identity, Inherited, Look, StyledBox, NONE};
+use super::looks::{Identity, Look, StyledBox, NONE};
 use crate::tree::Tree;
 
 enum Content {
@@ -119,8 +119,76 @@ pub(super) struct Painted {
     pub text: bool,
 }
 
+/// A text as it was laid out, for the next recording of the same part.
+pub(super) struct ShapedText {
+    of: TextKey,
+    /// The source with the page's rules for white space and case applied.
+    text: SharedString,
+    lines: Vec<gpui::WrappedLine>,
+}
+
+/// What the layout of a text follows from.
+struct TextKey {
+    source: SharedString,
+    spaces: sk_css::WhiteSpaceMode,
+    case: Option<sk_css::TextTransform>,
+    width: Pixels,
+    rem: Pixels,
+    fonts: u64,
+    style: Rc<gpui::TextStyle>,
+}
+
+impl TextKey {
+    fn same_layout(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.width == other.width
+            && self.rem == other.rem
+            && self.fonts == other.fonts
+            && self.spaces == other.spaces
+            && self.case == other.case
+            && same_layout(&self.style, &other.style)
+    }
+}
+
+/// Whether text in both styles takes the same places: only its paint may differ.
+fn same_layout(one: &Rc<gpui::TextStyle>, other: &Rc<gpui::TextStyle>) -> bool {
+    Rc::ptr_eq(one, other)
+        || **one
+            == gpui::TextStyle {
+                color: one.color,
+                background_color: one.background_color,
+                underline: one.underline,
+                strikethrough: one.strikethrough,
+                text_shadow: one.text_shadow.clone(),
+                ..(**other).clone()
+            }
+}
+
+/// The texts of the part being recorded, in the order they are painted: those of its last
+/// recording not met yet, and those of this one.
+#[derive(Default)]
+pub(super) struct Texts {
+    before: std::vec::IntoIter<ShapedText>,
+    now: Vec<ShapedText>,
+}
+
+impl Texts {
+    pub fn replace(&mut self, before: Vec<ShapedText>) -> Self {
+        let next = Self {
+            now: Vec::with_capacity(before.len()),
+            before: before.into_iter(),
+        };
+        std::mem::replace(self, next)
+    }
+
+    pub fn into_shaped(self) -> Vec<ShapedText> {
+        self.now
+    }
+}
+
 struct Painter<'a> {
     el: &'a Kept,
+    texts: &'a mut Texts,
     boxes: &'a [Placed],
     runs: Vec<Range<u32>>,
     loading: bool,
@@ -134,9 +202,11 @@ pub(super) fn paint(
     window: &mut Window,
     app: &mut App,
     recording: Vec<VnRecorded>,
+    texts: &mut Texts,
 ) -> Painted {
     let mut painter = Painter {
         el,
+        texts,
         boxes,
         runs: Vec::new(),
         loading: false,
@@ -217,7 +287,7 @@ impl Painter<'_> {
         for content in &own.content {
             match content {
                 Content::Box(child) => self.paint(*child, window, app),
-                Content::Text(text) => self.paint_text(text, &look.hands_down, inside, window, app),
+                Content::Text(text) => self.paint_text(text, look, inside, window, app),
                 Content::Ops(run) => {
                     window.vn_record_mark(self.runs.len() as u32);
                     self.runs.push(run.clone());
@@ -266,7 +336,7 @@ impl Painter<'_> {
                 window.with_text_style(Some(generated.text.clone()), |window| {
                     let inside = inside_border(style, bounds, window);
                     let text = SharedString::from(&*pseudo.content);
-                    self.paint_text(&text, &generated.hands_down, inside, window, app);
+                    self.paint_text(&text, &generated, inside, window, app);
                 });
             })
         });
@@ -274,55 +344,48 @@ impl Painter<'_> {
 
     fn paint_text(
         &mut self,
-        text: &str,
-        from: &Inherited,
+        text: &SharedString,
+        look: &Look,
         inside: Bounds<Pixels>,
         window: &mut Window,
         app: &mut App,
     ) {
-        let spaces = from.ws.unwrap_or(sk_css::WhiteSpaceMode::Normal);
-        let text = crate::render::processed_text(text, spaces);
-        let text = match spaces.collapses_spaces() {
-            true => text.trim(),
-            false => &text,
+        let from = &look.hands_down;
+        let style = look.text_style(window);
+        let key = TextKey {
+            source: text.clone(),
+            spaces: from.ws.unwrap_or(sk_css::WhiteSpaceMode::Normal),
+            case: from.case,
+            width: inside.size.width,
+            rem: window.rem_size(),
+            fonts: crate::fonts::generation(),
+            style: style.clone(),
         };
-        if text.is_empty() {
+        let known = (self.texts.before.next()).filter(|known| known.of.same_layout(&key));
+        let shaped = match known {
+            Some(mut known) => {
+                if !Rc::ptr_eq(&known.of.style, &style) {
+                    known.lines.iter_mut().for_each(|l| l.vn_decorate(&style));
+                }
+                known.of = key;
+                known
+            }
+            None => shape(key, window),
+        };
+        if shaped.text.is_empty() {
+            self.texts.now.push(shaped);
             return;
         }
         self.text = true;
-        let text = crate::render::transformed_text(text, from.case);
-        let style = window.text_style();
         crate::fonts::want_for_font(
             from.web_font.as_ref(),
             &style.font(),
-            &text,
+            &shaped.text,
             app.text_system(),
         );
-        let size = style.font_size.to_pixels(window.rem_size());
         let height = style.line_height_in_pixels(window.rem_size());
-        let width = inside.size.width;
-        let wraps = style.white_space == WhiteSpace::Normal;
-        let runs = vec![style.to_run(text.len())];
-        let (text, runs) = match (&style.text_overflow, wraps) {
-            (Some(overflow), false) => {
-                truncated(text, &runs, overflow, &style, size, width, window)
-            }
-            _ => (text, Cow::Borrowed(runs.as_slice())),
-        };
-        let lines = window.text_system().shape_text_with(
-            text,
-            size,
-            &runs,
-            wraps.then_some(width),
-            style.line_clamp,
-            style.wrap(),
-        );
-        let lines = match lines {
-            Ok(lines) => lines,
-            Err(error) => return log::error!("text in a picture: {error:#}"),
-        };
         let mut origin = inside.origin;
-        for line in &lines {
+        for line in &shaped.lines {
             let align = style.text_align;
             let painted = line
                 .paint_background(origin, height, align, Some(inside), window, app)
@@ -332,7 +395,44 @@ impl Painter<'_> {
             }
             origin.y += line.size(height).height;
         }
+        self.texts.now.push(shaped);
     }
+}
+
+fn shape(of: TextKey, window: &Window) -> ShapedText {
+    let style = &of.style;
+    let text = crate::render::processed_text(&of.source, of.spaces);
+    let text = match of.spaces.collapses_spaces() {
+        true => text.trim(),
+        false => &text,
+    };
+    let text = crate::render::transformed_text(text, of.case);
+    if text.is_empty() {
+        let lines = Vec::new();
+        return ShapedText { of, text, lines };
+    }
+    let size = style.font_size.to_pixels(of.rem);
+    let wraps = style.white_space == WhiteSpace::Normal;
+    let runs = [style.to_run(text.len())];
+    let (shown, runs) = match (&style.text_overflow, wraps) {
+        (Some(overflow), false) => {
+            truncated(text.clone(), &runs, overflow, style, size, of.width, window)
+        }
+        _ => (text.clone(), Cow::Borrowed(&runs[..])),
+    };
+    let lines = window.text_system().shape_text_with(
+        shown,
+        size,
+        &runs,
+        wraps.then_some(of.width),
+        style.line_clamp,
+        style.wrap(),
+    );
+    let lines = lines.map(|lines| lines.into_vec()).unwrap_or_else(|error| {
+        log::error!("text in a picture: {error:#}");
+        Vec::new()
+    });
+    ShapedText { of, text, lines }
 }
 
 fn truncated<'a>(

@@ -1,6 +1,7 @@
 use super::*;
+use crate::vn_drawing::KnownLook;
 use crate::{
-    HUGE, VnDrawing, VnDrawingPlace, VnGlyphAtlas, VnPaintedDrawing, VnRecorded, VnRecordedGlyph,
+    HUGE, VnDrawing, VnDrawingPlace, VnGlyphAtlas, VnGlyphLook, VnPaintedDrawing, VnRecorded,
 };
 use parking_lot::Mutex;
 
@@ -84,6 +85,7 @@ impl Window {
             size: size(px(HUGE * 2.), px(HUGE * 2.)),
         }));
         self.next_frame.scene.vn_recording = Some(into);
+        self.next_frame.scene.vn_recorded_look = None;
         // Clips and groups are only opened in the paint phase.
         let phase = self.invalidator.draw_phase();
         self.invalidator.set_phase(DrawPhase::Paint);
@@ -135,37 +137,75 @@ impl Window {
             self.vn_record_item(VnRecorded::Unsupported("transform on text"));
             return;
         }
+        let plain = VnGlyphLook {
+            font_id,
+            font_size,
+            color,
+            emoji,
+            shadow: blur_radius.map(|radius| radius.0 / 2.),
+            mode: 0,
+            dilation: 0,
+        };
+        let light = self.next_frame.scene.vn_light_limit;
+        let opacity = self.element_opacity();
+        let look = match &self.next_frame.scene.vn_recorded_look {
+            Some(known)
+                if known.plain == plain && known.opacity == opacity && known.light == light =>
+            {
+                known.look
+            }
+            _ => {
+                let look = self.vn_glyph_look(plain);
+                self.next_frame.scene.vn_recorded_look = Some(KnownLook {
+                    plain,
+                    opacity,
+                    light,
+                    look,
+                });
+                look
+            }
+        };
+        let mask = self.content_mask_stack.last();
+        let Some(recording) = &mut self.next_frame.scene.vn_recording else {
+            return;
+        };
+        match (recording.last_mut(), mask) {
+            (Some(VnRecorded::Glyphs(l, m, glyphs)), Some(mask)) if *l == look && m == mask => {
+                glyphs.push((glyph_id, origin))
+            }
+            _ => {
+                let mask = self.content_mask();
+                let mut glyphs = Vec::with_capacity(16);
+                glyphs.push((glyph_id, origin));
+                self.vn_record_item(VnRecorded::Glyphs(look, mask, glyphs));
+            }
+        }
+    }
+
+    /// `plain` as the text styles in force, the opacity and the limit of light have it.
+    fn vn_glyph_look(&self, plain: VnGlyphLook) -> VnGlyphLook {
+        let color = plain.color;
         let luminance = self
             .text_style_stack
             .iter()
             .rev()
             .find_map(|style| style.text_contrast)
             .is_some_and(|contrast| matches!(contrast, crate::TextContrast::Luminance));
-        let mode = if blur_radius.is_some() || self.text_system().linear_glyph_coverage() {
-            1
-        } else {
-            u32::from(luminance) * 2
-        };
-        let glyph = VnRecordedGlyph {
-            origin,
-            font_id,
-            glyph_id,
-            font_size,
-            color: match self.next_frame.scene.vn_light_limit {
-                Some(limit) => color.vn_clip_light(limit),
-                None => color,
-            }
-            .opacity(self.element_opacity()),
-            emoji,
-            shadow: blur_radius.map(|radius| radius.0 / 2.),
-            mode,
-            dilation: match emoji {
+        let light = self.next_frame.scene.vn_light_limit;
+        VnGlyphLook {
+            color: light
+                .map_or(color, |limit| color.vn_clip_light(limit))
+                .opacity(self.element_opacity()),
+            mode: match plain.shadow.is_some() || self.text_system().linear_glyph_coverage() {
+                true => 1,
+                false => u32::from(luminance) * 2,
+            },
+            dilation: match plain.emoji {
                 true => 0,
                 false => self.glyph_dilation(color),
             },
-        };
-        let mask = self.content_mask();
-        self.vn_record_item(VnRecorded::Glyph(glyph, mask));
+            ..plain
+        }
     }
 
     /// vue-native fork: changes the cursor over `hitbox` without a draw. The next draw asks its
@@ -183,7 +223,7 @@ impl Window {
     }
 
     /// How a kept picture draws text in `color` with the current text style: the mode and the
-    /// dilation of [`VnRecordedGlyph`].
+    /// dilation of [`VnGlyphLook`].
     pub fn vn_glyph_style(&self, color: Hsla) -> (u32, u8) {
         let mode = u32::from(self.text_system().linear_glyph_coverage());
         (mode, self.glyph_dilation(color))

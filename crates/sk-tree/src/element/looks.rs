@@ -191,9 +191,35 @@ pub(super) struct Look {
     pub after: Option<Rc<sk_css::PseudoBox>>,
     base: gpui::StyleRefinement,
     pub hands_down: Inherited,
+    resolved: RefCell<Option<Resolved>>,
+}
+
+/// The whole style of a look's text, with what it was made for: the fonts and the root font size.
+struct Resolved {
+    fonts: u64,
+    rem: gpui::Pixels,
+    style: Rc<gpui::TextStyle>,
 }
 
 impl Look {
+    /// The style of its text, where the text styles of the boxes around it are in force.
+    pub fn text_style(&self, window: &gpui::Window) -> Rc<gpui::TextStyle> {
+        let (fonts, rem) = (crate::fonts::generation(), window.rem_size());
+        let mut resolved = self.resolved.borrow_mut();
+        match &*resolved {
+            Some(known) if known.fonts == fonts && known.rem == rem => known.style.clone(),
+            _ => {
+                let style = Rc::new(window.text_style());
+                *resolved = Some(Resolved {
+                    fonts,
+                    rem,
+                    style: style.clone(),
+                });
+                style
+            }
+        }
+    }
+
     /// The look of a `::before` or `::after`.
     pub fn generated(
         style: gpui::Style,
@@ -210,6 +236,7 @@ impl Look {
             after: None,
             base,
             hands_down,
+            resolved: RefCell::default(),
         }
     }
 }
@@ -828,6 +855,7 @@ fn finish(
         after: states.after.clone(),
         base,
         hands_down,
+        resolved: RefCell::default(),
     }
 }
 

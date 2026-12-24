@@ -96,6 +96,8 @@ pub struct Scene {
     pub vn_drawings: Vec<crate::VnPaintedDrawing>,
     /// Takes what is painted instead of the scene (`Window::vn_record`).
     pub(crate) vn_recording: Option<Vec<crate::VnRecorded>>,
+    /// The look of the last recorded glyph, while the text styles in force stay.
+    pub(crate) vn_recorded_look: Option<crate::vn_drawing::KnownLook>,
     pub underlines: Vec<Underline>,
     pub monochrome_sprites: Vec<MonochromeSprite>,
     pub subpixel_sprites: Vec<SubpixelSprite>,

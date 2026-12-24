@@ -101,8 +101,12 @@ pub enum VnRecorded {
         image: Arc<RenderImage>,
         frame: usize,
     },
-    #[allow(missing_docs)]
-    Glyph(VnRecordedGlyph, ContentMask<Pixels>),
+    /// Glyphs that look the same, with the starts of their baselines.
+    Glyphs(
+        VnGlyphLook,
+        ContentMask<Pixels>,
+        Vec<(GlyphId, Point<Pixels>)>,
+    ),
     /// Something a kept picture has no form for.
     Unsupported(&'static str),
     /// The place of content the caller adds itself (`Window::vn_record_mark`).
@@ -116,13 +120,11 @@ pub enum VnRecorded {
     },
 }
 
-/// A glyph with its baseline's start at `origin`.
-#[derive(Clone, Copy, Debug)]
+/// What the glyphs of a run share.
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(missing_docs)]
-pub struct VnRecordedGlyph {
-    pub origin: Point<Pixels>,
+pub struct VnGlyphLook {
     pub font_id: FontId,
-    pub glyph_id: GlyphId,
     pub font_size: Pixels,
     pub color: Hsla,
     pub emoji: bool,
@@ -131,6 +133,17 @@ pub struct VnRecordedGlyph {
     /// How the shader corrects coverage: 0 as the page does, 1 not at all, 2 by luminance.
     pub mode: u32,
     pub dilation: u8,
+}
+
+/// The look the last glyph was recorded with, and what it follows from besides the text styles in
+/// force.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KnownLook {
+    /// Before the opacity, the limit of light, the mode and the dilation.
+    pub plain: VnGlyphLook,
+    pub opacity: f32,
+    pub light: Option<f32>,
+    pub look: VnGlyphLook,
 }
 
 /// An image record in [`VnPartPaint::data`] and the item that shows it.
@@ -603,35 +616,50 @@ impl VnPartPaint {
         }
     }
 
-    /// A glyph whose text starts at `line`, the start of its baseline.
-    pub fn glyph(&mut self, line: Point<Pixels>, view: u32, glyph: &VnRecordedGlyph) {
-        let color = pack_color(glyph.color);
+    /// Glyphs with the starts of their baselines. `line` is where the text of the last one
+    /// started.
+    pub(super) fn glyphs(
+        &mut self,
+        line: &mut Point<Pixels>,
+        view: u32,
+        look: &VnGlyphLook,
+        glyphs: &[(GlyphId, Point<Pixels>)],
+    ) {
+        let color = pack_color(look.color);
         let scope = self.scope_word();
         let view = if self.scope.pin.is_some() { 0 } else { view };
-        self.glyphs.push((
-            self.items.len() as u32,
-            GlyphKey {
-                font_id: glyph.font_id,
-                glyph_id: glyph.glyph_id,
-                font_size: glyph.font_size.0.to_bits(),
-                shadow: glyph.shadow.map(f32::to_bits),
-                emoji: glyph.emoji,
-                dilation: glyph.dilation,
-                view,
-            },
-        ));
-        let (x, y, size) = (glyph.origin.x.0, glyph.origin.y.0, glyph.font_size.0);
-        self.cover([x, y], [x, y], glyph_reach(size, glyph.shadow));
-        self.items.push([
-            GLYPH,
-            0,
-            line.x.0.to_bits(),
-            y.to_bits(),
-            (x - line.x.0).to_bits(),
-            scope | glyph.mode << 30,
-            color[0],
-            color[1],
-        ]);
+        let reach = glyph_reach(look.font_size.0, look.shadow);
+        self.items.reserve(glyphs.len());
+        self.glyphs.reserve(glyphs.len());
+        for (glyph_id, origin) in glyphs {
+            if origin.y != line.y || origin.x < line.x {
+                *line = *origin;
+            }
+            self.glyphs.push((
+                self.items.len() as u32,
+                GlyphKey {
+                    font_id: look.font_id,
+                    glyph_id: *glyph_id,
+                    font_size: look.font_size.0.to_bits(),
+                    shadow: look.shadow.map(f32::to_bits),
+                    emoji: look.emoji,
+                    dilation: look.dilation,
+                    view,
+                },
+            ));
+            let (x, y) = (origin.x.0, origin.y.0);
+            self.cover([x, y], [x, y], reach);
+            self.items.push([
+                GLYPH,
+                0,
+                line.x.0.to_bits(),
+                y.to_bits(),
+                (x - line.x.0).to_bits(),
+                scope | look.mode << 30,
+                color[0],
+                color[1],
+            ]);
+        }
     }
 
     /// An image from the page's atlas.
@@ -663,12 +691,9 @@ impl VnPartPaint {
             match item {
                 VnRecorded::Mark { .. } => {}
                 VnRecorded::Unsupported(what) => self.refuse(what),
-                VnRecorded::Glyph(glyph, mask) => {
+                VnRecorded::Glyphs(look, mask, glyphs) => {
                     self.clip_within(outer, clip_of(*mask));
-                    if glyph.origin.y != line.y || glyph.origin.x < line.x {
-                        line = glyph.origin;
-                    }
-                    self.glyph(line, view, glyph);
+                    self.glyphs(&mut line, view, look, glyphs);
                 }
                 VnRecorded::Image {
                     sprite,

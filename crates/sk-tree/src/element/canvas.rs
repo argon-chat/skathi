@@ -8,7 +8,7 @@ use gpui::{
     Point, ShapedLine, SharedString, VnPartPaint, VnRecorded, VnScope, VnStroke, VnWidth, Window,
 };
 
-use super::boxes::Placed;
+use super::boxes::{Placed, Texts};
 use super::kept::{Kept, Part, PartKey, Reads, Source, Value, View};
 use super::looks::StyledBox;
 use super::{Rect, Token};
@@ -234,6 +234,7 @@ pub struct Canvas<'a> {
     pub(super) ops: Vec<(VnScope, Op)>,
     open: Vec<u32>,
     recording: Vec<VnRecorded>,
+    texts: Texts,
     font: Option<gpui::TextStyle>,
 }
 
@@ -257,6 +258,7 @@ impl<'a> Canvas<'a> {
             ops: Vec::new(),
             open: Vec::new(),
             recording: Vec::new(),
+            texts: Texts::default(),
             font: None,
         }
     }
@@ -375,7 +377,9 @@ impl<'a> Canvas<'a> {
         let outside = std::mem::take(&mut self.reads);
         self.world = part.world;
         self.in_part = true;
+        let outside_texts = self.texts.replace(std::mem::take(&mut part.texts));
         self.apart(paint);
+        part.texts = std::mem::replace(&mut self.texts, outside_texts).into_shaped();
         self.in_part = false;
         let reads = std::mem::replace(&mut self.reads, outside);
         self.el.store(part, &mut self.out, reads);
@@ -1034,6 +1038,7 @@ impl<'a> Canvas<'a> {
                 self.window,
                 self.app,
                 std::mem::take(&mut self.recording),
+                &mut self.texts,
             );
             self.reads.loading |= painted.loading;
             self.reads.text |= painted.text;
