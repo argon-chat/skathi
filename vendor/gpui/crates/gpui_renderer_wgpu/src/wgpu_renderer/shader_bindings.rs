@@ -13,6 +13,16 @@ pub(super) const INSTANCE_Y_TEXTURE: u32 = 1;
 pub(super) const INSTANCE_CB_CR_TEXTURE: u32 = 2;
 pub(super) const INSTANCE_SAMPLER: u32 = 3;
 
+pub(super) const DRAWING_ITEMS: u32 = 0;
+pub(super) const DRAWING_VIEWS: u32 = 1;
+
+pub(super) const DRAWING_TEXTURE_GLYPHS: u32 = 0;
+pub(super) const DRAWING_TEXTURE_SAMPLER: u32 = 1;
+pub(super) const DRAWING_TEXTURE_IMAGE0: u32 = 2;
+pub(super) const DRAWING_TEXTURE_IMAGE1: u32 = 3;
+pub(super) const DRAWING_TEXTURE_IMAGE2: u32 = 4;
+pub(super) const DRAWING_TEXTURE_IMAGE3: u32 = 5;
+
 pub(super) const TEXTURE_SOURCE: u32 = 0;
 pub(super) const TEXTURE_SAMPLER: u32 = 1;
 pub(super) const TEXTURE_CONTENT: u32 = 7;

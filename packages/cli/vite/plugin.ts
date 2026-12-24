@@ -19,6 +19,7 @@ import { bundlePart, type BundlePart } from "../check/graph";
 import { rewriteMap, type Edit } from "../sourcemap";
 import type { AssetURLOptions, AssetURLTagConfig } from "vue/compiler-sfc";
 import { protectHapticPatterns } from "../haptic-patterns";
+import { checkElementNames, customElementTest, nativeElements } from "../native-elements";
 import type { SigningSourceGuard } from "../cli/signing-files";
 import {
   appVue,
@@ -158,17 +159,24 @@ function templateAssets(options: boolean | AssetURLTagConfig | AssetURLOptions |
   return { includeAbsolute: false, ...settings, tags: { ...TEMPLATE_ASSET_URLS.tags, ...tags } };
 }
 
-function configureVue(plugin: Plugin, appRoot: string): void {
+function configureVue(plugin: Plugin, { appRoot, elementsDir }: NativeVitePluginOptions): void {
   const api = plugin.api as VuePluginApi | undefined;
   if (!api?.options)
     throw new Error("The configured Vue plugin must expose compiler options. Install @vitejs/plugin-vue 6.");
   const options = api.options;
   const compiler = options.compiler || sfcCompiler(appRoot);
   const original = options.template?.compilerOptions;
+  const elements = nativeElements(elementsDir ?? join(appRoot, "src"));
+  const isElement = customElementTest(elements);
   api.options = {
     ...options,
     compiler: {
       ...compiler,
+      compileScript(descriptor, script) {
+        const compiled = compiler.compileScript(descriptor, script);
+        checkElementNames(descriptor, compiled, elements, normalizePath(relative(appRoot, descriptor.filename)));
+        return compiled;
+      },
       async compileStyleAsync(input) {
         const protectedStyle = protectHapticPatterns(input.source);
         const result = await compiler.compileStyleAsync({ ...input, source: protectedStyle.css });
@@ -183,7 +191,7 @@ function configureVue(plugin: Plugin, appRoot: string): void {
         comments: false,
         ...original,
         hoistStatic: false,
-        isCustomElement: (tag) => tag.startsWith("sk-") || tag === "lottie" || !!original?.isCustomElement?.(tag),
+        isCustomElement: (tag) => isElement(tag) || !!original?.isCustomElement?.(tag),
       },
     },
   };
@@ -486,7 +494,7 @@ function nativeModules(
           alias: [...config.resolve.alias],
         };
         if (installedVue) {
-          for (const plugin of config.plugins) if (plugin.name === "vite:vue") configureVue(plugin, options.appRoot);
+          for (const plugin of config.plugins) if (plugin.name === "vite:vue") configureVue(plugin, options);
         }
       },
     },

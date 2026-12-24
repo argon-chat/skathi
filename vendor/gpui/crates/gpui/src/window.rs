@@ -1,3 +1,4 @@
+mod drawing;
 mod present_overlay;
 mod replay;
 #[cfg(feature = "profiler")]
@@ -298,6 +299,10 @@ impl WindowInvalidator {
 
     fn dispatching_focus(&self) -> bool {
         self.inner.borrow().draw_phase == DrawPhase::Focus
+    }
+
+    fn draw_phase(&self) -> DrawPhase {
+        self.inner.borrow().draw_phase
     }
 
     /// vue-native fork: whether the window is in its paint phase.
@@ -2399,6 +2404,8 @@ pub struct Window {
     long_press_capture: Option<EntityId>,
     vn_text_settle: crate::text_system::TextSettle,
     vn_text_settle_timer: Option<Task<()>>,
+    /// Glyph pictures of the drawings shown here, from the first one on.
+    vn_glyph_atlas: Option<Arc<parking_lot::Mutex<crate::VnGlyphAtlas>>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
@@ -3886,6 +3893,7 @@ impl Window {
             long_press_capture: None,
             vn_text_settle: Default::default(),
             vn_text_settle_timer: None,
+            vn_glyph_atlas: None,
             refreshing: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
@@ -5807,7 +5815,11 @@ impl Window {
             thickness
         };
         Bounds {
-            origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
+            origin: if self.vn_is_recording() {
+                origin.scale(scale_factor)
+            } else {
+                origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor)))
+            },
             size: size(self.snap_stroke(width), height),
         }
     }
@@ -5891,6 +5903,9 @@ impl Window {
     #[inline]
     fn snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
+        if self.vn_is_recording() {
+            return bounds.scale(scale_factor);
+        }
         let left = round_to_device_pixel(bounds.left().0, scale_factor);
         let top = round_to_device_pixel(bounds.top().0, scale_factor);
         let right = round_to_device_pixel(bounds.right().0, scale_factor).max(left);
@@ -5904,6 +5919,9 @@ impl Window {
     /// Rounds half-to-zero but clamps any non-zero input up to 1 dp so thin strokes do not disappear.
     #[inline]
     fn snap_stroke(&self, value: Pixels) -> ScaledPixels {
+        if self.vn_is_recording() {
+            return value.scale(self.scale_factor());
+        }
         ScaledPixels(round_stroke_to_device_pixel(value.0, self.scale_factor()))
     }
 
@@ -5916,6 +5934,9 @@ impl Window {
     #[inline]
     fn cover_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
+        if self.vn_is_recording() {
+            return bounds.scale(scale_factor);
+        }
         let left = floor_to_device_pixel(bounds.left().0, scale_factor);
         let top = floor_to_device_pixel(bounds.top().0, scale_factor);
         // Rounding outward would turn an empty region into a 1px strip at
@@ -6332,6 +6353,9 @@ impl Window {
     }
 
     fn vn_submit(&mut self) {
+        if !self.rendered_frame.scene.vn_drawings.is_empty() {
+            self.vn_prepare_drawings();
+        }
         let scene = &self.rendered_frame.scene;
         if self.vn_on_frame_submitted.is_some() {
             scene.vn_begin_underlay_frame();
@@ -7156,8 +7180,10 @@ impl Window {
         self.invalidator.debug_assert_paint_or_prepaint();
         if let Some(style) = style {
             self.text_style_stack.push(style);
+            self.next_frame.scene.vn_recorded_look = None;
             let result = f(self);
             self.text_style_stack.pop();
+            self.next_frame.scene.vn_recorded_look = None;
             result
         } else {
             f(self)
@@ -8003,7 +8029,8 @@ impl Window {
         result
     }
 
-    pub(crate) fn with_element_opacity<R>(
+    /// Paints what `f` paints at `opacity` times the current one, item by item.
+    pub fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
         f: impl FnOnce(&mut Self) -> R,
@@ -9004,6 +9031,7 @@ impl Window {
         if !quad.transformation.is_unit()
             || quad.content_mask.is_rounded()
             || !quad.corner_shapes.is_round()
+            || self.vn_is_recording()
         {
             self.next_frame.scene.insert_primitive(quad);
             return;
@@ -9698,6 +9726,10 @@ impl Window {
         color: Hsla,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
+        if self.vn_is_recording() {
+            self.vn_record_glyph(origin, font_id, glyph_id, font_size, color, false, None);
+            return Ok(());
+        }
 
         let element_opacity = self.element_opacity();
         let (glyph_origin, shift, transformation, scale_factor) = self.text_glyph_placement(origin);
@@ -9879,6 +9911,18 @@ impl Window {
         if blur_radius <= px(0.) && !is_emoji {
             return self.paint_glyph(origin, font_id, glyph_id, font_size, color);
         }
+        if self.vn_is_recording() {
+            self.vn_record_glyph(
+                origin,
+                font_id,
+                glyph_id,
+                font_size,
+                color,
+                is_emoji,
+                Some(blur_radius),
+            );
+            return Ok(());
+        }
 
         let (glyph_origin, shift, transformation, scale_factor) = self.text_glyph_placement(origin);
         let (integer_origin, subpixel_variant) = if is_emoji {
@@ -10025,6 +10069,11 @@ impl Window {
         font_size: Pixels,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
+        if self.vn_is_recording() {
+            let color = Hsla::white();
+            self.vn_record_glyph(origin, font_id, glyph_id, font_size, color, true, None);
+            return Ok(());
+        }
 
         let scale_factor = self.scale_factor();
         let (glyph_origin, shift, transformation) = self.glyph_placement(origin);
@@ -10348,7 +10397,7 @@ impl Window {
         let (headroom, signed) = self.element_image_headroom;
         let headroom =
             (sub_tile.texture_id.kind == AtlasTextureKind::PolychromeHdr).then_some(headroom);
-        self.next_frame.scene.insert_primitive(PolychromeSprite {
+        let sprite = PolychromeSprite {
             order: 0,
             pad: PolychromeSprite::sampling_word(headroom, sampling_mode, signed),
             grayscale: grayscale.into(),
@@ -10360,7 +10409,17 @@ impl Window {
             transformation: self.element_transform,
             tint: self.element_image_tint,
             corner_shapes: CornerShapes::default(),
-        });
+        };
+        if self.vn_is_recording() {
+            self.vn_record_item(crate::VnRecorded::Image {
+                sprite,
+                tile: tile.bounds,
+                image: data,
+                frame: frame_index,
+            });
+        } else {
+            self.next_frame.scene.insert_primitive(sprite);
+        }
         Ok(())
     }
 
@@ -11661,7 +11720,12 @@ impl Window {
     /// Get the entity ID for the currently rendering view
     pub fn current_view(&self) -> EntityId {
         self.invalidator.debug_assert_paint_or_prepaint();
-        self.rendered_entity_stack.last().copied().unwrap()
+        // Nothing is being rendered while a kept picture is recorded between two draws.
+        self.rendered_entity_stack
+            .last()
+            .copied()
+            .or_else(|| self.root.as_ref().map(|root| root.entity_id()))
+            .unwrap()
     }
 
     #[inline]

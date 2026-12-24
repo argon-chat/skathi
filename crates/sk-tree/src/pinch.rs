@@ -69,6 +69,7 @@ pub(crate) fn handle(event: &PinchEvent, window: &mut Window, cx: &mut App) {
                 },
             )
         };
+        let handled = crate::element::handled();
         let mut start_allowed = true;
         if started {
             start_allowed = send(gesture.target, tree::EV_GESTURESTART, 1.0, 0.0, 0.0, mods);
@@ -100,7 +101,7 @@ pub(crate) fn handle(event: &PinchEvent, window: &mut Window, cx: &mut App) {
                 render::mods_bits(&wheel_mods),
             );
         }
-        start_allowed && proceed
+        start_allowed && proceed && !handled
     });
     if let Some(resize) = gesture.resize.as_mut() {
         resize(gesture.scale, event.phase, window, cx);

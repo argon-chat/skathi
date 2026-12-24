@@ -17,7 +17,15 @@ import { notifyMutation } from "./mutation-observer";
 import { RUNTIME_FIRED_EVENTS } from "./forms";
 import { adviseJsSourced } from "./labels";
 import { isColorInput, syncFileInput } from "./file-input";
-import { JS_SOURCED_EVENTS, dndRearm, dndState, ensureBuckets, passiveOf, syncListenerFlag } from "./listeners";
+import {
+  JS_SOURCED_EVENTS,
+  dndRearm,
+  dndState,
+  ensureBuckets,
+  passiveOf,
+  programTag,
+  syncListenerFlag,
+} from "./listeners";
 import { REFLECTED } from "./reflected";
 import type { Reflected } from "./reflected";
 import { noteWrite } from "./perf-advice";
@@ -82,7 +90,7 @@ export function patchProp(el: MirrorElement, key: string, prev: unknown, next: u
     } else if (!code && JS_SOURCED_EVENTS.has(name)) {
       // `change` / `cancel`: the runtime fires them on a file input (they bubble), so the handler is kept.
       if (next) adviseJsSourced(el, name, `@${name}`);
-    } else if (!code) {
+    } else if (!code && !programTag(el.tag)) {
       // A listener the host will never deliver must not vanish silently. A `:` inside the name
       // marks a component-emit prop that leaked onto an element; that stays silent.
       if (namespaced || !rest.includes(":")) {

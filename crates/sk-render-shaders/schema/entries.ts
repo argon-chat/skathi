@@ -51,6 +51,7 @@ export const programs: readonly Program[] = [
   primitive("underline"),
   primitive("path_tile"),
   primitive("vn_mesh"),
+  primitive("vn_drawing"),
   primitive("monochrome_sprite", "mono_sprite"),
   primitive("polychrome_sprite", "poly_sprite"),
   {

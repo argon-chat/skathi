@@ -322,6 +322,9 @@ export function interceptGlobalTarget(target: object | undefined): void {
 // them; a name with a dot or a capital (`"select.select"`) is a component's own event.
 const looksNative = (name: string): boolean => /^[a-z]+$/.test(name);
 
+/** Can the embedding program have registered this element? Then it declares its own events. */
+export const programTag = (tag: string): boolean => tag.includes("-") && !tag.startsWith("sk-");
+
 /** Platform events the runtime fires itself (a file input's `change`/`cancel`, pointer capture): listeners are kept, no advisory. */
 export const JS_SOURCED_EVENTS = new Set<string>([
   "change",
@@ -370,7 +373,7 @@ export function addExtraListener(
   if (!code && RUNTIME_FIRED_EVENTS.has(name)) {
   } else if (!code && JS_SOURCED_EVENTS.has(name)) {
     adviseJsSourced(node, name, `addEventListener("${rawName}")`);
-  } else if (!code && looksNative(name)) {
+  } else if (!code && looksNative(name) && !programTag(node.tag)) {
     warnCompat(
       `event:${name}`,
       `addEventListener("${rawName}") — this event type is not delivered by the native host yet; ` +

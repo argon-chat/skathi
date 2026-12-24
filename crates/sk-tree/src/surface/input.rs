@@ -245,10 +245,10 @@ enum KeyId {
     Name(String),
 }
 
-struct HeldKey {
+pub(crate) struct HeldKey {
     id: KeyId,
-    code: KeyCode,
-    key: SharedString,
+    pub(crate) code: KeyCode,
+    pub(crate) key: SharedString,
 }
 
 /// What the callbacks were told about one element.
@@ -623,7 +623,8 @@ pub(crate) fn tap(input: Option<&PlatformInput>, window: &mut Window, cx: &mut A
 pub(crate) fn sync(window: &Window) {
     if !registered() {
         STATE.with_borrow_mut(|s| s.elements.clear());
-        window.vn_want_locked_motion(false);
+        let motion = locked_in(window).is_some_and(crate::element::wants_motion);
+        window.vn_want_locked_motion(motion);
         return;
     }
     let mut batch = Batch::at(monotonic_ns());
@@ -681,7 +682,8 @@ fn follow(window: &Window, key: bool, batch: &mut Batch) {
             e.told.gain(focused, locked, scope, &mut out);
             batch.add(e.window, &e.surface, out);
         }
-        let motion = lock.is_some_and(|id| s.elements.contains_key(&id));
+        let motion =
+            lock.is_some_and(|id| s.elements.contains_key(&id) || crate::element::wants_motion(id));
         window.vn_want_locked_motion(motion);
     });
 }
@@ -709,7 +711,7 @@ fn stands(t: &Tree, id: u32, name: &str, window: WinKey) -> bool {
         && windows::window_of_node_in(t, id) == window
 }
 
-fn locked_in(window: &Window) -> Option<u32> {
+pub(crate) fn locked_in(window: &Window) -> Option<u32> {
     pointer_lock::target_in(window).filter(|_| window.vn_pointer_locked())
 }
 
@@ -812,7 +814,7 @@ fn key_up(ev: &KeyUpEvent, window: &Window, batch: &mut Batch) {
     });
 }
 
-fn held(stroke: &gpui::Keystroke, native: Option<&NativeKey>) -> (HeldKey, Modifiers) {
+pub(crate) fn held(stroke: &gpui::Keystroke, native: Option<&NativeKey>) -> (HeldKey, Modifiers) {
     let position = native.and_then(keyboard::position);
     let id = match native {
         Some(n) if position.is_some() => KeyId::Position(n.code),
@@ -839,7 +841,7 @@ fn button_up(ev: &MouseUpEvent, window: &Window, batch: &mut Batch) {
     });
 }
 
-fn dom_button(button: MouseButton) -> u8 {
+pub(crate) fn dom_button(button: MouseButton) -> u8 {
     match button {
         MouseButton::Left => 0,
         MouseButton::Middle => 1,
@@ -850,7 +852,7 @@ fn dom_button(button: MouseButton) -> u8 {
 }
 
 /// The element a mouse event at `p` is for.
-fn pointed(window: &Window, p: Point<Pixels>, press: bool) -> Option<u32> {
+pub(crate) fn pointed(window: &Window, p: Point<Pixels>, press: bool) -> Option<u32> {
     pointer::routed_target(window).or_else(|| {
         // A press outside an open picker closes it and does nothing else.
         let taken = press && pointer::picker_open(window);
@@ -867,7 +869,7 @@ fn local(id: u32, p: Point<Pixels>, window: &Window) -> Option<Point<f32>> {
 }
 
 /// The window's `p` from an untransformed `origin`, physical pixels; `None` under `scale(0)`.
-fn in_box(
+pub(crate) fn in_box(
     p: Point<Pixels>,
     origin: Point<Pixels>,
     transform: TransformationMatrix,
@@ -882,7 +884,7 @@ fn in_box(
     Some((p - origin.map(|v| v * scale)).map(f32::from))
 }
 
-fn event_time(input: Option<&PlatformInput>, window: &Window) -> u64 {
+pub(crate) fn event_time(input: Option<&PlatformInput>, window: &Window) -> u64 {
     let pointer = matches!(
         input,
         Some(PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_) | PlatformInput::MouseMove(_))

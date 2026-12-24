@@ -203,6 +203,7 @@ sha2 = "0.11.2"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
+erased-serde = "0.4"
 # `float_roundtrip`: `idb-edit` finds a record by the exact number its key is.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 zmij = "1"

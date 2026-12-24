@@ -2325,6 +2325,11 @@ pub trait PlatformAtlas {
     ) -> Result<Option<AtlasTile>>;
     fn remove(&self, key: &AtlasKey);
 
+    /// vue-native fork: the rows and columns a texture of this GPU may have.
+    fn vn_max_texture_size(&self) -> u32 {
+        8192
+    }
+
     /// Fill the tile for `key` from a texture that is ALREADY in the renderer's
     /// own GPU memory, with no CPU round trip — the tile is allocated on the
     /// first call and overwritten in place on every call after it.

@@ -1,6 +1,8 @@
 mod corners;
+mod drawings;
 mod live_resize;
 use corners::WindowCorners;
+use drawings::Drawings;
 use live_resize::{ResizeHeaps, Scratch};
 
 use super::{
@@ -623,6 +625,7 @@ struct Renderer {
     /// vue-native: the snapshots captures keep (`Scene::vn_captures`), by id.
     /// They outlive a resize; a device loss drops them with the renderer.
     vn_snapshots: HashMap<u64, VnSnapshot>,
+    drawings: Drawings,
     /// vue-native: the swap chain's format, and the scene targets'.
     format: DXGI_FORMAT,
     /// vue-native: the HDR output drawn now, and the one `Window::set_hdr_output`
@@ -808,6 +811,7 @@ impl Renderer {
             histories: VnEffectHistories::default(),
             effect_textures: EffectTextureCache::default(),
             vn_snapshots: HashMap::new(),
+            drawings: Drawings::default(),
             format: FORMAT,
             hdr: None,
             hdr_wanted: None,
@@ -1460,8 +1464,15 @@ impl Renderer {
                         .iter()
                         .filter(|underlay| needs_backdrop && underlay.has_picture())
                         .map(|underlay| underlay.tile.texture_id),
-                ),
+                )
+                .chain(scene.vn_drawings.iter().flat_map(|painted| {
+                    let state = painted.drawing.lock();
+                    (state.runs.iter())
+                        .flat_map(|run| run.images.into_iter().flatten())
+                        .collect::<Vec<_>>()
+                })),
         )?;
+        self.drawings.begin_frame();
         let atlas_time = atlas_started
             .map(|started| started.elapsed())
             .unwrap_or_default();
@@ -1507,7 +1518,9 @@ impl Renderer {
                 reads_backdrop: needs_backdrop,
                 effects: &effects,
                 vn_snapshots: &mut self.vn_snapshots,
+                drawings: &mut self.drawings,
             };
+            encoding.sync_drawings()?;
             encoding.captures()?;
             encoding.bind_target(root)?;
             let clear = if appearance == WindowBackgroundAppearance::Opaque {
@@ -1549,6 +1562,10 @@ impl Renderer {
             .map(|started| started.elapsed())
             .unwrap_or_default();
         self.histories.finish_frame();
+        if result.is_err() {
+            // The copies of this frame's changes did not run.
+            self.drawings = Drawings::default();
+        }
         if result.is_ok() {
             changes.commit();
             if let Some(timings) = self.timings.as_mut() {
@@ -1596,6 +1613,7 @@ impl Renderer {
             ),
             (!scene.paths.is_empty(), ShaderModule::PathTile, 1),
             (!scene.vn_meshes.is_empty(), ShaderModule::VnMesh, 1),
+            (!scene.vn_drawings.is_empty(), ShaderModule::VnDrawing, 1),
             (!scene.vn_layers.is_empty(), ShaderModule::VnLayer, 1),
             (!scene.vn_underlays.is_empty(), ShaderModule::VnUnderlay, 1),
             (
@@ -2336,6 +2354,7 @@ struct Encoding<'a> {
     reads_backdrop: bool,
     effects: &'a VnEffectFrame,
     vn_snapshots: &'a mut HashMap<u64, VnSnapshot>,
+    drawings: &'a mut Drawings,
     /// The scene targets' format.
     format: DXGI_FORMAT,
 }
@@ -3043,6 +3062,7 @@ impl Encoding<'_> {
                 )
             }
             PrimitiveBatch::VnMeshes(range) => self.meshes(range),
+            PrimitiveBatch::VnDrawing(index) => self.drawing(index),
             PrimitiveBatch::Underlines(range) => {
                 let buffer = self.data.underlines;
                 self.draw(
@@ -4209,6 +4229,7 @@ mod tests {
             histories: VnEffectHistories::default(),
             effect_textures: EffectTextureCache::default(),
             vn_snapshots: HashMap::new(),
+            drawings: Drawings::default(),
             format: FORMAT,
             hdr: None,
             hdr_wanted: None,
@@ -5346,6 +5367,26 @@ mod tests {
             renderer.render_to_image(&scene, WindowBackgroundAppearance::Transparent)
         };
         assert_eq!(render(true)?, render(false)?);
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires a D3D12 adapter and the renderer shader artifacts"]
+    fn native_drawings_match_the_page_and_outlive_their_device() -> Result<()> {
+        use gpui::shader_fixture::drawing::{check_strokes, frame, pairs, strokes};
+        let appearance = WindowBackgroundAppearance::Transparent;
+        let (width, height) = (frame().width.0 as u32, frame().height.0 as u32);
+        let mut renderer = offscreen(width, height)?;
+        for pair in pairs(renderer.atlas.as_ref())? {
+            let page = renderer.render_to_image(&pair.page, appearance)?;
+            let drawing = renderer.render_to_image(&pair.drawing, appearance)?;
+            pair.check(page.as_raw(), drawing.as_raw())?;
+        }
+        let scene = strokes(renderer.atlas.as_ref())?;
+        let first = renderer.render_to_image(&scene, appearance)?;
+        check_strokes(first.as_raw())?;
+        let mut again = offscreen(width, height)?;
+        assert_eq!(again.render_to_image(&scene, appearance)?, first);
         Ok(())
     }
 

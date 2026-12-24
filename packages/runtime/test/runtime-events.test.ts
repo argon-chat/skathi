@@ -23,6 +23,14 @@ describe("patchProp: on* props", () => {
     expect(rt.host.listeners).toEqual([]);
   });
 
+  test("an element of the embedding program declares its own events", () => {
+    const rt = createRuntime();
+    const chart = Object.assign(stub(rt), { tag: "chart-view" });
+    rt.patchProp(chart, "onRange", null, () => {});
+    rt.patchProp(Object.assign(stub(rt, 2), { tag: "sk-surface" }), "onRange", null, () => {});
+    expect(rt.advisories().length).toBe(1);
+  });
+
   test("the advisory is one per event name per session, not one per patch", () => {
     const rt = createRuntime();
     for (let i = 0; i < 5; i++) rt.patchProp(stub(rt, i), "onPointerrawupdate", null, () => {});

@@ -389,8 +389,20 @@ type Signature = ();
 
 pub(crate) struct Event {
     pub(crate) name: String,
+    pub(crate) detail: (std::any::TypeId, &'static str),
     #[cfg(feature = "types")]
     pub(crate) ty: fn(&mut Types) -> DataType,
+}
+
+impl Event {
+    pub(crate) fn of<T: Typed + 'static>(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            detail: (std::any::TypeId::of::<T>(), std::any::type_name::<T>()),
+            #[cfg(feature = "types")]
+            ty: event_type::<T>,
+        }
+    }
 }
 
 /// What `Builder::module` takes: a type with `#[skathi::module]`, or a closure that fills the
@@ -624,11 +636,7 @@ impl Module {
         if name.is_empty() {
             self.problem = Some(format!("{}: an event needs a name", spec(&self.name)));
         }
-        self.events.push(Event {
-            name: name.to_owned(),
-            #[cfg(feature = "types")]
-            ty: event_type::<T>,
-        });
+        self.events.push(Event::of::<T>(name));
         self
     }
 

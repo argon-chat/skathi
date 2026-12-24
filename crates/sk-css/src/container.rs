@@ -38,6 +38,19 @@ pub struct Container {
     pub parent: Chain,
 }
 
+impl PartialEq for Container {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.axes == other.axes
+            && self.names == other.names
+            && self.vars == other.vars
+            && self.font_size == other.font_size
+            && self.lines.basis == other.lines.basis
+            && self.lines.font == other.lines.font
+            && self.parent == other.parent
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct QueryLines {
     basis: crate::LineBasis,

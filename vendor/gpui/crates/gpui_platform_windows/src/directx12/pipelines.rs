@@ -96,6 +96,7 @@ fn module_name(module: ShaderModule) -> &'static str {
         ShaderModule::Underline => "underline",
         ShaderModule::PathTile => "path_tile",
         ShaderModule::VnMesh => "vn_mesh",
+        ShaderModule::VnDrawing => "vn_drawing",
         ShaderModule::MonochromeSprite => "monochrome_sprite",
         ShaderModule::SubpixelSprite => "subpixel_sprite",
         ShaderModule::PolychromeSprite => "polychrome_sprite",
@@ -402,7 +403,8 @@ impl Pipelines {
         let spawned = std::thread::Builder::new()
             .name("dx12-pso-warmup".into())
             .spawn(move || {
-                for (module, samples) in WARM_MODULES {
+                let drawing = gpui::vn_drawings_expected().then_some((ShaderModule::VnDrawing, 1));
+                for (module, samples) in WARM_MODULES.into_iter().chain(drawing) {
                     // Stop once this device generation is gone.
                     let Some(warmed) = warmed.upgrade() else {
                         return;

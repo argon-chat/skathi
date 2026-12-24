@@ -1,0 +1,13 @@
+{
+  "$comment": "What a program paints beside the same thing made of page elements, and a listed tag no program registers.",
+
+  "name": "sk-test-elements",
+
+  "window": {
+    "title": "Skathi — elements (fixture)",
+    "width": 860,
+    "height": 480,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

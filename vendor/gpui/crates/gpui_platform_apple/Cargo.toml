@@ -69,6 +69,7 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "MTLRenderPipeline",
     "MTLResource",
     "MTLSampler",
+    "MTLStageInputOutputDescriptor",
     "MTLTexture",
     "MTLTypes",
     "objc2-core-foundation",

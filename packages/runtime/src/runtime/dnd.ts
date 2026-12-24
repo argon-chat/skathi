@@ -335,6 +335,11 @@ const dispatchHostEvent: SkDispatcher = (nodeId, evCode, a, b, c, d, key, data, 
     if (key === "dragend") dndFinish(true);
     return propagate(g.source, key, ev);
   }
+  // An event of an element the program registered: `key` is its name, `data` its detail.
+  if (evCode === 74 && typeof key === "string") {
+    const target = nodeById(nodeId) as MirrorElement | undefined;
+    return !target || target.dispatchEvent(new CustomEvent(key, { detail: data }));
+  }
   // Protocol-only event; the DOM listener table uses its 64 bits for actual host event types.
   if (evCode === 64 && typeof key === "string" && data) {
     const target = nodeById(nodeId) as MirrorElement | undefined;

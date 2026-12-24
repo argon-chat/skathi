@@ -33,7 +33,7 @@ pub(crate) fn layer_element(
             let rem = window.rem_size();
             let outer = bounds.extend(geometry.border_widths.to_pixels(rem));
             let boxes = geometry.vn_mask_boxes(outer, rem);
-            paint_stack(id, &stack, boxes, &geometry.vn_background_clips, window, cx)
+            paint_stack(id, &stack, boxes, &geometry.vn_background_clips, window, cx);
         },
     );
     let style = c.style();
@@ -77,18 +77,20 @@ pub(crate) fn paint_gradient(
     )));
 }
 
-fn paint_stack(
+/// `true` while an image of the stack is loading.
+pub(crate) fn paint_stack(
     id: u32,
     stack: &[PaintLayer],
     boxes: gpui::VnMaskBoxes,
     clips: &[gpui::VnClipBox],
     window: &mut Window,
     cx: &mut App,
-) {
+) -> bool {
     let (area, _) = boxes[1];
     if area.size.width <= px(0.) || area.size.height <= px(0.) {
-        return;
+        return false;
     }
+    let mut loading = false;
     for (i, layer) in stack.iter().enumerate() {
         let (clip, radii) = match clips.get(i + 1) {
             Some(gpui::VnClipBox::Content) => boxes[2],
@@ -116,7 +118,10 @@ fn paint_stack(
                     continue; // the resolver has said why
                 };
                 let image = match load(&source, window, cx) {
-                    Load::Pending => continue,
+                    Load::Pending => {
+                        loading = true;
+                        continue;
+                    }
                     Load::Failed => {
                         crate::render::warn_compat(
                             &format!("bg-image-failed:{}", head(url)),
@@ -177,6 +182,7 @@ fn paint_stack(
             }
         }
     }
+    loading
 }
 
 pub(crate) enum Load<T = Arc<RenderImage>> {

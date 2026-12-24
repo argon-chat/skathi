@@ -1011,7 +1011,7 @@ export function createRuntime(
     ...exports,
     host,
     global: fakeGlobal as RealmGlobal,
-    el: (id = 1) => ({ __skId: id, value: "", attrs: Object.create(null), className: "" }),
+    el: (id = 1) => ({ __skId: id, tag: "div", value: "", attrs: Object.create(null), className: "" }),
     advisories: () => host.logs.filter((l) => l.startsWith("[skathi compat]")),
     flagsFor: (code: number) => host.listeners.filter((l) => l.code === code),
   };

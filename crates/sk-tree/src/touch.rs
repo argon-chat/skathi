@@ -183,6 +183,10 @@ impl TouchState {
         self.mouse.map(|(id, _)| id)
     }
 
+    pub(crate) fn mouse_sample(&self) -> Option<PenSample> {
+        self.mouse.as_ref().map(|(_, sample)| sample.clone())
+    }
+
     pub(crate) fn take_release(&mut self) -> Option<Release> {
         self.release.take()
     }

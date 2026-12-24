@@ -1,4 +1,5 @@
 mod backdrop;
+mod drawings;
 mod edr;
 mod final_color;
 mod presented;
@@ -327,6 +328,8 @@ pub struct MetalRenderer {
     native_views_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     /// vue-native fork: built by the first frame with a `mesh-gradient()`.
     vn_meshes_pipeline_state: Option<Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
+    vn_drawings_pipeline_state: Option<Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
+    drawings: drawings::Drawings,
     backdrop: backdrop::BackdropState,
     final_color: Option<Box<final_color::State>>,
     vn_layers: vn_layer::VnLayerState,
@@ -599,6 +602,8 @@ impl MetalRenderer {
             surfaces_pipeline_state,
             native_views_pipeline_state,
             vn_meshes_pipeline_state: None,
+            vn_drawings_pipeline_state: None,
+            drawings: Default::default(),
             shaders,
             backdrop: backdrop::BackdropState::default(),
             final_color: None,
@@ -630,6 +635,9 @@ impl MetalRenderer {
             light_limit_pipeline: None,
         };
         renderer.warm_backdrop();
+        if gpui::vn_drawings_expected() {
+            renderer.build_drawings_pipeline()?;
+        }
         Ok(renderer)
     }
 
@@ -752,8 +760,25 @@ impl MetalRenderer {
         Ok(())
     }
 
+    fn build_drawings_pipeline(&mut self) -> Result<()> {
+        if self.vn_drawings_pipeline_state.is_none() {
+            let library = self.shaders.library(&self.device, "vn_drawing_vertex")?;
+            self.vn_drawings_pipeline_state = Some(build_pipeline_state(
+                &self.device,
+                &library,
+                "vn_drawings",
+                "vn_drawing_vertex",
+                "vn_drawing_fragment",
+                self.target_format,
+                true,
+            )?);
+        }
+        Ok(())
+    }
+
     fn swap_pipelines(&mut self, pipelines: FramePipelines) -> FramePipelines {
         self.vn_meshes_pipeline_state = None;
+        self.vn_drawings_pipeline_state = None;
         FramePipelines {
             path_tiles_pipeline_state: mem::replace(
                 &mut self.path_tiles_pipeline_state,
@@ -993,6 +1018,7 @@ impl MetalRenderer {
             }
             self.backdrop = Default::default();
             self.vn_layers = Default::default();
+            self.drawings = Default::default();
             self.warm_backdrop();
             log::info!("Metal command queue resumed");
         }
@@ -1246,6 +1272,9 @@ impl MetalRenderer {
                 true,
             )?);
         }
+        if !scene.vn_drawings.is_empty() {
+            self.build_drawings_pipeline()?;
+        }
         self.frame_effects.clear();
         let mut writer = InstanceBufferWriter::new(
             &self.device,
@@ -1267,15 +1296,18 @@ impl MetalRenderer {
             )
         })?;
         let mut surface_textures = Vec::new();
-        let command_buffer = self.draw_primitives_to_texture(
-            scene,
-            &instance_bindings,
-            &effects,
-            &mut writer,
-            texture,
-            viewport_size,
-            &mut surface_textures,
-        )?;
+        let command_buffer = self
+            .draw_primitives_to_texture(
+                scene,
+                &instance_bindings,
+                &effects,
+                &mut writer,
+                texture,
+                viewport_size,
+                &mut surface_textures,
+            )
+            // The copies of this frame's changes will not run.
+            .inspect_err(|_| self.drawings = Default::default())?;
 
         let instance_buffer_pool = self.instance_buffer_pool.clone();
         let atlas_frame = self.sprite_atlas.begin_frame();
@@ -1504,6 +1536,7 @@ impl MetalRenderer {
         let command_buffer = command_queue
             .commandBuffer()
             .context("creating command buffer")?;
+        self.sync_drawings(scene, writer, &command_buffer)?;
         let alpha = if self.opaque { 1. } else { 0. };
         let output = self.prepare_final_color(scene, texture);
         let target = output.as_ref().map_or(texture, |pass| &*pass.input);
@@ -1695,6 +1728,7 @@ impl MetalRenderer {
                 | PrimitiveBatch::Quads(_)
                 | PrimitiveBatch::Paths(_)
                 | PrimitiveBatch::VnMeshes(_)
+                | PrimitiveBatch::VnDrawing(_)
                 | PrimitiveBatch::Underlines(_)
                 | PrimitiveBatch::MonochromeSprites { .. }
                 | PrimitiveBatch::PolychromeSprites { .. } => {
@@ -1732,6 +1766,9 @@ impl MetalRenderer {
             ),
             PrimitiveBatch::VnMeshes(range) => {
                 self.draw_vn_meshes(range, instance_bindings, viewport_size, command_encoder)
+            }
+            PrimitiveBatch::VnDrawing(index) => {
+                self.draw_drawing(index, viewport_size, command_encoder)
             }
             PrimitiveBatch::Underlines(range) => {
                 self.draw_underlines(range, instance_bindings, viewport_size, command_encoder)
@@ -3003,6 +3040,21 @@ enum VnMeshInputIndex {
     ViewportSize = 3,
 }
 
+#[repr(C)]
+enum VnDrawingInputIndex {
+    Items = 0,
+    Parts = 1,
+    Glyphs = 2,
+    ViewportSize = 3,
+    Chunks = 4,
+    Views = 5,
+    GlyphTexture = 6,
+    Image0 = 7,
+    Image1 = 8,
+    Image2 = 9,
+    Image3 = 10,
+}
+
 /// Buffer slots of the backdrop and effect pipelines. `Globals` and
 /// `Instances` are the generated effect fragment stages' `[[buffer(0)]]` and
 /// `[[buffer(1)]]`.
@@ -3074,6 +3126,32 @@ mod tests {
         CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
         CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
     };
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "installs the process-wide Metal shader set, run on its own"]
+    fn metal_drawings_match_the_page() -> Result<()> {
+        use gpui::shader_fixture::drawing::{check_strokes, frame, pairs, strokes};
+        let bytes = std::fs::read(gpui::shader_fixture::generated("macos.skrs"))
+            .context("reading macos.skrs")?;
+        gpui::set_render_shaders(gpui::RenderShaderSet::for_host(bytes)?)?;
+        let device = match MetalRenderer::create_device() {
+            Ok(device) => device,
+            Err(error) if std::env::var_os("CI").is_some() => {
+                eprintln!("Metal drawings skipped, GPU unavailable: {error:#}");
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut renderer = MetalRenderer::new_internal(device, None, true, Default::default())?;
+        for pair in pairs(renderer.sprite_atlas.as_ref())? {
+            let page = renderer.render_scene_to_image(&pair.page, frame())?;
+            let drawing = renderer.render_scene_to_image(&pair.drawing, frame())?;
+            pair.check(page.as_raw(), drawing.as_raw())?;
+        }
+        let scene = strokes(renderer.sprite_atlas.as_ref())?;
+        check_strokes(renderer.render_scene_to_image(&scene, frame())?.as_raw())
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

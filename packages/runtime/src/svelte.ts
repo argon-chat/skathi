@@ -155,6 +155,24 @@ type EditorChangeEvent = Event & { readonly changes: { from: number; to: number;
 type Numberish = number | `${number}`;
 type SizeHints = { width?: Numberish | undefined; height?: Numberish | undefined };
 
+declare global {
+  namespace SkathiElements {
+    /** The events of each element by name, with the type of their `detail`. */
+    interface $Events {}
+  }
+}
+
+/** The elements the embedding program registers, declared by the `native-modules.d.ts` that `sk types` writes. */
+type ProgramElements = {
+  [Name in keyof SkathiElements.$Events]: Omit<
+    HTMLAttributes<HTMLElement>,
+    `on${keyof SkathiElements.$Events[Name] & string}`
+  > & {
+    [E in keyof SkathiElements.$Events[Name] & string as `on${E}`]?:
+      ((event: CustomEvent<SkathiElements.$Events[Name][E]>) => void) | undefined;
+  } & { [attribute: string]: unknown };
+};
+
 declare module "svelte/elements" {
   interface DOMAttributes<T extends EventTarget> {
     onmenukeydown?: KeyboardEventHandler<T> | undefined | null;
@@ -169,7 +187,7 @@ declare module "svelte/elements" {
     /** Before `type="color"` shows its picker; `preventDefault()` keeps it closed. */
     onshowpicker?: ((event: Event) => void) | undefined | null;
   }
-  interface SvelteHTMLElements {
+  interface SvelteHTMLElements extends ProgramElements {
     /** Shows the frames native code presents to the surface `name` (Rust: `skathi::surface(name)`). */
     "sk-surface": HTMLAttributes<HTMLElement> &
       SizeHints & {

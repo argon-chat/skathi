@@ -317,6 +317,12 @@ impl WgpuContext {
             .using_resolution(adapter_limits.clone())
             .using_alignment(adapter_limits.clone())
             .or_worse_values_from(&adapter_limits);
+        // The least a GPU of the Vulkan baseline may leave to a stage.
+        #[cfg(test)]
+        let required_limits = wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 1,
+            ..required_limits
+        };
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {

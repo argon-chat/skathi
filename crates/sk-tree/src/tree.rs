@@ -113,6 +113,8 @@ pub const EV_TRANSITIONRUN: u32 = 70;
 pub const EV_TRANSITIONSTART: u32 = 71;
 pub const EV_TRANSITIONCANCEL: u32 = 72;
 pub const EV_SHOWPICKER: u32 = 73;
+/// Protocol-only as well: an event of a registered element (`crate::element`), named by `key`.
+pub const ELEMENT_EVENT: u32 = 74;
 
 /// A node's listener bits, one per event code.
 pub type Listeners = u128;
@@ -2243,6 +2245,16 @@ impl Tree {
         chain
     }
 
+    /// The query containers around what is inside `id`, itself included.
+    pub(crate) fn containers_around_children(&self, id: u32) -> sk_css::container::Chain {
+        let active = with_sheet(|engine| self.containers_active(engine));
+        let chain = self.container_chain(id, active);
+        match self.node(id).and_then(|n| n.computed.as_ref()) {
+            Some(cs) if active => sk_css::container::Container::link(id, cs, &cs.vars, &chain),
+            _ => chain,
+        }
+    }
+
     fn containers_active(&self, engine: &sk_css::Engine) -> bool {
         engine.uses_containers() || self.inline_container_units
     }
@@ -2997,6 +3009,7 @@ pub(crate) fn rebase_for_resize(before: &sk_css::Env, after: &sk_css::Env) -> bo
             .is_some_and(|engine| engine.rebase_for_resize(before, after))
     });
     if rebased {
+        ENGINE_VERSION.set(ENGINE_VERSION.get() + 1);
         with_tree(|t| {
             t.invalidate_viewport_inline();
             crate::containers::restyle_viewport_readers(t);
@@ -3927,7 +3940,17 @@ pub fn effects_changed() {
     });
 }
 
+thread_local! {
+    static ENGINE_VERSION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Another number whenever the stylesheet may answer differently.
+pub(crate) fn engine_version() -> u64 {
+    ENGINE_VERSION.get()
+}
+
 pub(crate) fn set_engine(engine: sk_css::Engine) {
+    ENGINE_VERSION.set(ENGINE_VERSION.get() + 1);
     // A font load, late component style or rem recompile must not erase a running
     // animation/transition.
     REBIND_ANIMATIONS.with(|pending| pending.set(true));

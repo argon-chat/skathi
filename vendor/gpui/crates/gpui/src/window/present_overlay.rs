@@ -204,6 +204,14 @@ fn vn_ink(
             &record.quad.content_mask,
         );
     }
+    for drawing in &scene.vn_drawings {
+        let state = drawing.drawing.lock();
+        push(
+            hash(12, &state.views(drawing), state.version()),
+            drawing.transformation.transform_bounds(drawing.bounds),
+            &drawing.content_mask,
+        );
+    }
     each!(4, &scene.subpixel_sprites, |s| s
         .transformation
         .transform_bounds(s.bounds));

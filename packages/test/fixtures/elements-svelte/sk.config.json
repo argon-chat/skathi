@@ -1,0 +1,4 @@
+{
+  "name": "sk-test-elements-svelte",
+  "svelte": { "renderer": "native" }
+}

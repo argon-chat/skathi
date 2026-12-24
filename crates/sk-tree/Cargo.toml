@@ -41,6 +41,9 @@ svgtypes = "0.16.1"
 lightningcss = { version = "1.0.0-alpha.72", default-features = false }
 futures = "0.3"
 log = "0.4"
+serde = "1"
+# The details of a registered element's events, on their way to the program that encodes them.
+erased-serde = "0.4"
 # `<sk-surface>` reads the display a window is on.
 raw-window-handle = "0.6"
 

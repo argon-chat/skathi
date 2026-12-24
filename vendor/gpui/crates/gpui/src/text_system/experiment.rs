@@ -10,7 +10,7 @@ use crate::support::collections::FxHashMap;
 
 use crate::{Point, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, TransformationMatrix};
 
-const PHASE_DENOMINATOR: u8 = 60;
+pub(crate) const PHASE_DENOMINATOR: u8 = 60;
 /// How long a transform holds still before its text is rasterized at its device size.
 pub(crate) const SETTLE: Duration = Duration::from_millis(200);
 /// A transform not painted for this long is in motion again when it comes back.
@@ -53,7 +53,7 @@ pub fn text_experiment() -> &'static TextExperiment {
 }
 
 /// Horizontal phases for a size: a step never coarser than 3 % of the em.
-fn phases_for(ppem: f32) -> u8 {
+pub(crate) fn phases_for(ppem: f32) -> u8 {
     (1.0 / (0.03 * ppem)).ceil().clamp(1.0, 5.0) as u8
 }
 
@@ -62,6 +62,10 @@ fn phases_for(ppem: f32) -> u8 {
 fn nearest_step(value: f32, q: u8) -> i64 {
     ((value - 0.001) * q as f32 - 0.5).ceil() as i64
 }
+
+/// macOS floors to the phase grid, with an epsilon so a whole pixel up to float error is that pixel;
+/// the native mask for a pen position is the one its floor selects.
+pub(crate) const FLOORS_PHASES: bool = cfg!(target_os = "macos");
 
 /// A glyph's whole-pixel origin and its subpixel variant, for an origin in device pixels.
 pub fn quantize_glyph_origin(
@@ -107,9 +111,7 @@ pub(crate) fn quantize_shifted_glyph_origin(
         )
     };
     let q = phases_for(ppem);
-    // macOS floors to the phase grid, with an epsilon so a whole pixel up to float error is
-    // that pixel; the native mask for a pen position is the one its floor selects.
-    let x_steps = if cfg!(target_os = "macos") {
+    let x_steps = if FLOORS_PHASES {
         ((origin.x.0 + 0.001) * q as f32).floor() as i64
     } else {
         nearest_step(origin.x.0, q)

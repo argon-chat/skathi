@@ -90,6 +90,7 @@ import {
 import { collectAssets } from "./cli/assets";
 import { currentPlatform } from "./cli/platform";
 import { runtimeStamp } from "./cli/protocol";
+import { checkElementNames, customElementTest, NATIVE_ELEMENTS_FILE, nativeElements } from "./native-elements";
 import { protectHapticPatterns } from "./haptic-patterns";
 import { writeAtomic } from "./atomic";
 import { SHADERS_DIR, shaderBackends, shaderImports } from "./effects/gpu-shader";
@@ -199,10 +200,23 @@ function foldEffects(
   return { ...(win ?? {}), effects: cfg.effects };
 }
 
+/** The program's own tags, as this build compiles templates with them. */
+let elements: { text: string; tags: string[] } | undefined;
+
+/** Reads the list again: `true` when it is another than the last one. */
+function refreshElements(): boolean {
+  const path = join(APP_SRC_DIR, NATIVE_ELEMENTS_FILE);
+  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+  if (elements?.text === text) return false;
+  elements = { text, tags: nativeElements(APP_SRC_DIR) };
+  return true;
+}
+
 function readWindowConfig(): Record<string, unknown> | undefined {
   const cfg = readSkConfig();
   const win = cfg && typeof cfg.window === "object" && cfg.window ? (cfg.window as Record<string, unknown>) : undefined;
-  return foldEffects(cfg, foldInput(cfg, foldColorPicker(cfg, foldHttpCache(cfg, foldDevtoolsFlag(cfg, win)))));
+  const folded = foldEffects(cfg, foldInput(cfg, foldColorPicker(cfg, foldHttpCache(cfg, foldDevtoolsFlag(cfg, win)))));
+  return elements?.tags.length ? { ...folded, elements: elements.tags } : folded;
 }
 
 function readAppName(): string | undefined {
@@ -551,6 +565,7 @@ async function compileVue(
       fs: SFC_FS, // imported-type resolution — see SFC_FS above
     });
     bindings = compiled.bindings;
+    checkElementNames(descriptor, compiled, elements?.tags ?? [], id);
     mapNext(compiled.map);
     chunks.push(compiled.content);
   } else {
@@ -570,9 +585,8 @@ async function compileVue(
         hoistStatic: false, // compileTemplate force-sets true; our spread wins (F7)
         ...(bindings && { bindingMetadata: bindings }),
         expressionPlugins: isTS ? ["typescript"] : [],
-        // Skathi host elements missing from the HTML tag list: otherwise the SFC compiler warns
-        // on every render. Keep in lockstep with prod.ts and crates/sk-tree/src/render.rs.
-        isCustomElement: (tag: string) => tag === "lottie" || tag.startsWith("sk-"),
+        // Otherwise the SFC compiler warns on every render.
+        isCustomElement: customElementTest(elements?.tags ?? []),
       },
     });
     if (t.errors.length) {
@@ -1764,10 +1778,12 @@ function changeOf(abs: string, next: Blocks): Kind | null {
 }
 
 async function fullBuild(reason: string) {
+  const retagged = refreshElements();
   // The app keeps running unless vendor.js changed, so it still has to hear of what changed since the last revision.
   if (started) {
     for (const abs of scanSources(APP_SRC_DIR)) {
-      const kind = changeOf(abs, blocksOf(abs, readFileSync(abs, "utf8")));
+      const kind =
+        retagged && abs.endsWith(".vue") ? "restart" : changeOf(abs, blocksOf(abs, readFileSync(abs, "utf8")));
       if (kind) markChanged(toId(abs), kind);
     }
     for (const id of npmShaders.keys()) if (moved(npmShaders, id)) markChanged(id, "reload");
@@ -1841,6 +1857,11 @@ const failureText = (e: unknown): string =>
   e instanceof AggregateError ? [e, ...(e.errors as unknown[])].map(String).join("\n") : String(e);
 
 async function incrementalBuild() {
+  // Every template is compiled with the list.
+  if (refreshElements()) {
+    elements = undefined;
+    return fullBuild(`${NATIVE_ELEMENTS_FILE} changed`);
+  }
   ensureDirs();
   const files = scanSources(APP_SRC_DIR);
   const ids = new Set(files.map(toId));

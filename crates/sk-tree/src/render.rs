@@ -563,6 +563,7 @@ pub(crate) fn gc_node_state() {
     });
     crate::video::gc(live);
     crate::surface::input::gc(live);
+    crate::element::gc(live);
     crate::surface::node::gc(live);
     crate::iframe::gc(live);
     crate::layer::gc(live);
@@ -1213,6 +1214,26 @@ pub(crate) fn js_wave_app(window: &mut Window, cx: &mut App, wave: impl FnOnce()
     proceed
 }
 
+/// Sends the DOM event `name` of a registered element.
+pub(crate) fn js_emit(
+    id: u32,
+    name: &str,
+    detail: crate::element::Detail,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    js_wave_app(window, cx, || {
+        let Some(detail) = sk_runtime::JsRuntime::with(|rt| detail(rt.ctx())) else {
+            return true;
+        };
+        let payload = EventPayload {
+            key: Some(name),
+            ..Default::default()
+        };
+        crate::dispatch_event_with(id, tree::ELEMENT_EVENT, &payload, Some(detail))
+    });
+}
+
 fn flush_wave(window: &mut Window, cx: &mut App) {
     if crate::flush_changes() {
         // Not `window.refresh()`: it makes the next draw ignore every `Entity::cached` span; the
@@ -1266,7 +1287,7 @@ pub(crate) fn request_repaint(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn repaint_other_windows(cx: &mut App) -> bool {
+pub(crate) fn repaint_other_windows(cx: &mut App) -> bool {
     match REPAINT_ALL.with(|c| c.get()) {
         Some(f) => {
             f(cx);
@@ -1717,12 +1738,15 @@ pub(crate) fn dispatch_wheel(id: u32, ev: &ScrollEvent, window: &mut Window, cx:
         }
         passive
     });
-    let Some(passive) = passive else { return true };
+    let handled = crate::element::handled();
+    let Some(passive) = passive else {
+        return !handled;
+    };
     if !passive {
         while let Some((id, event)) = windows::here(window, |w| w.passive_wheels.pop_front()) {
             fire_wheel(id, &event, window, cx);
         }
-        return fire_wheel(target, ev, window, cx);
+        return fire_wheel(target, ev, window, cx) && !handled;
     }
     let first = windows::here(window, |w| {
         w.passive_wheels.push_back((target, ev.clone()));
@@ -1744,7 +1768,7 @@ pub(crate) fn dispatch_wheel(id: u32, ev: &ScrollEvent, window: &mut Window, cx:
                 .detach();
         });
     }
-    true
+    !handled
 }
 
 fn fire_wheel(target: u32, ev: &ScrollEvent, window: &mut Window, cx: &mut App) -> bool {
@@ -2234,7 +2258,7 @@ fn document_text() -> gpui::TextStyleRefinement {
     }
 }
 
-fn ancestor_text(
+pub(crate) fn ancestor_text(
     t: &Tree,
     id: u32,
     now: std::time::Instant,
@@ -2891,6 +2915,14 @@ fn build_node<V: 'static>(
                 } else {
                     pointer_mask(node)
                 };
+                let native = crate::element::is_native(t, node);
+                let mask = match native {
+                    true => mask | crate::element::listens(node),
+                    false => mask,
+                };
+                if let Some(cursor) = native.then(|| crate::element::cursor(id)).flatten() {
+                    d = d.cursor(cursor);
+                }
                 let bit = move |ev: u32| mask & (1u128 << ev) != 0;
                 // `<input>` and `<textarea>` are the same native widget (only
                 // `TextInputOptions::multiline` differs, see `build_input`). `<input type=file>` is
@@ -3152,6 +3184,13 @@ fn build_node<V: 'static>(
                     // (`crate::bgimage`).
                     if let Some(stack) = bg_stack {
                         let layer = crate::bgimage::layer_element(id, stack, d.style());
+                        kids.push(match inline_box {
+                            true => gpui::inline_out_of_flow(layer, false).into_any_element(),
+                            false => layer,
+                        });
+                    }
+                    if native {
+                        let layer = crate::element::layer(id, node, d.style());
                         kids.push(match inline_box {
                             true => gpui::inline_out_of_flow(layer, false).into_any_element(),
                             false => layer,
@@ -3426,7 +3465,11 @@ pub(crate) fn warn_missing_font(family: &str, used: Option<&str>) {
     );
 }
 
-fn apply_background_clip_text(style: &mut gpui::StyleRefinement, extras: &sk_css::Extras, id: u64) {
+pub(crate) fn apply_background_clip_text(
+    style: &mut gpui::StyleRefinement,
+    extras: &sk_css::Extras,
+    id: u64,
+) {
     if let Some(sk_css::TextFill::Color(fill)) = extras.text_fill_color {
         // `currentColor` in `text-shadow` is `color`, not the fill that replaces it in gpui.
         if let (Some(color), Some(shadows)) = (style.text.color, style.text.text_shadow.as_mut()) {
@@ -3459,7 +3502,7 @@ fn apply_background_clip_text(style: &mut gpui::StyleRefinement, extras: &sk_css
 /// bottom layer first. Runs after the cascade because Tailwind puts each in its own class.
 /// `painted_by_child`: the stack holds a `url()` image and `crate::bgimage` paints all of it, so
 /// gpui paints none.
-fn apply_background_layers(
+pub(crate) fn apply_background_layers(
     style: &mut gpui::StyleRefinement,
     extras: &sk_css::Extras,
     painted_by_child: bool,
@@ -4745,7 +4788,8 @@ where
                 let button = button_code(ev.button);
                 let target = crate::pointer::target_or(window, id);
                 let payload = mouse_payload_n(ev.position, button, &ev.modifiers, ev.click_count);
-                if !js_dispatch(target, tree::EV_MOUSEDOWN, &payload, window, cx) {
+                let proceed = js_dispatch(target, tree::EV_MOUSEDOWN, &payload, window, cx);
+                if !proceed || crate::element::handled() {
                     cancel_press_focus(window);
                     crate::selection::note_press_prevented();
                 }
@@ -4827,7 +4871,8 @@ where
             }
             let target = focused_node(window, cx).unwrap_or(id);
             let key = crate::keyboard::Keyboard::new(&ev.keystroke, ev.native.as_ref(), ev.is_held);
-            if !key.dispatch(target, tree::EV_KEYDOWN, window, cx) {
+            let handled = crate::element::handled();
+            if !key.dispatch(target, tree::EV_KEYDOWN, window, cx) || handled {
                 // A cancelled Ctrl+C has no `copy` event: the root's clipboard listener, reached
                 // last, reads this.
                 windows::here(window, |w| w.key_prevented = true);

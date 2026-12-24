@@ -111,6 +111,15 @@ export function verifyBindings(slots: Slots, json: Record<string, unknown>, targ
       instance("surface_sampler", "WgpuInstance.Sampler");
       return;
     }
+    if (primitive === "vn_drawing") {
+      global("glyph_gamma", "WgpuFrame.Gamma");
+      instance("items", "WgpuDrawing.Items");
+      instance("views", "WgpuDrawing.Views");
+      texture("glyph_texture", "WgpuDrawingTexture.Glyphs");
+      texture("drawing_sampler", "WgpuDrawingTexture.Sampler");
+      for (let i = 0; i < 4; ++i) texture(`image${i}`, `WgpuDrawingTexture.Image${i}`);
+      return;
+    }
     instance("words", "WgpuInstance.Data");
     if (sprite) global("glyph_gamma", "WgpuFrame.Gamma");
     if (sprite || primitive === "vn_underlay") {
@@ -142,7 +151,19 @@ export function verifyBindings(slots: Slots, json: Record<string, unknown>, targ
       check("globals", "D3dConstant.Globals", "constantBuffer");
       check("BatchParams", "D3dConstant.Batch", "constantBuffer");
     }
-    if (primitive !== "blur") {
+    if (primitive === "vn_drawing") {
+      const slot = (own: string, shared: string) => (metal ? `VnDrawingInputIndex.${own}` : `D3dResource.${shared}`);
+      buffer("items", slot("Items", "Instances"));
+      buffer("parts", slot("Parts", "PathPaints"), "VnDrawPart");
+      buffer("glyphs", slot("Glyphs", "TextBackgrounds"), "VnDrawGlyph");
+      buffer("chunks", slot("Chunks", "PathCurves"), "VnDrawChunk");
+      buffer("views", slot("Views", "Segments"), "VnDrawView");
+      texture("glyph_texture", slot("GlyphTexture", "Texture"));
+      const images = ["Mask", "Content", "History", "Page"];
+      for (const [i, shared] of images.entries()) texture(`image${i}`, slot(`Image${i}`, shared));
+      if (metal) buffer("Viewport", "VnDrawingInputIndex.ViewportSize");
+      else check("drawing_sampler", "NativeSampler.Clamp", "samplerState");
+    } else if (primitive !== "blur") {
       const instance = instances[primitive];
       if (!instance) throw new Error(`${prefix}: missing instance layout`);
       const [name, record, slot] = instance;

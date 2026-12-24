@@ -17,6 +17,7 @@ export const primitives = [
   "underline",
   "path_tile",
   "vn_mesh",
+  "vn_drawing",
   "monochrome_sprite",
   "polychrome_sprite",
   "subpixel_sprite",
@@ -64,6 +65,9 @@ export async function rendererShaderRequest(compiler: string, primitive: Primiti
     "atlas.slang",
     "backdrop.slang",
     "filter.slang",
+    "glyph.slang",
+    "shadow_shape.slang",
+    "underline_shape.slang",
   ];
   if (primitive === "blur" && backend === "metal") includes.push("hdr_output.slang");
   const file = Object.fromEntries(includes.map((name) => [name, source(name)]));
@@ -92,6 +96,11 @@ function wgslLayouts(primitive: string) {
   const globals = [uniform(0, 3)];
   if (primitive === "surface") {
     return [{ entries: globals }, { entries: [uniform(0, 3), texture(1), texture(2), sampler(2, 3)] }];
+  }
+  if (primitive === "vn_drawing") {
+    const items = [{ binding: 0, visibility: 3, buffer: { type: "read-only-storage" } }, uniform(1, 3)];
+    const textures = [texture(0), sampler(), ...[2, 3, 4, 5].map((binding) => texture(binding))];
+    return [{ entries: [...globals, uniform(1)] }, { entries: items }, { entries: textures }];
   }
   const instances = { binding: 0, visibility: 3, buffer: { type: "read-only-storage" } };
   const groups = [{ entries: globals }, { entries: [instances] }];
@@ -147,7 +156,8 @@ export async function compileRendererSource(compiler: string, primitive: Primiti
       throw new Error(`${file} must pass the clip distances to the fragment stage.`);
     }
   } else if (
-    (["quad", "shadow", "underline", "vn_mesh", "surface"].includes(primitive) || primitive.endsWith("_sprite")) &&
+    (["quad", "shadow", "underline", "vn_mesh", "vn_drawing", "surface"].includes(primitive) ||
+      primitive.endsWith("_sprite")) &&
     !code.includes(backend === "metal" ? "[[clip_distance]]" : "SV_ClipDistance")
   ) {
     throw new Error(`${file} is missing the clip planes. Rebuild redslangc with clip distance support.`);

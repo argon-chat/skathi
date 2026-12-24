@@ -55,10 +55,29 @@ thread_local! {
     static PASSES: Cell<u64> = const { Cell::new(0) };
     static RESTYLED: Cell<u64> = const { Cell::new(0) };
     static WARNED: Cell<bool> = const { Cell::new(false) };
+    static ASKED: RefCell<Option<Vec<(u32, u8)>>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn install() {
     sk_css::container::set_size_source(answer);
+}
+
+/// Runs a cascade that is not the page's, and returns the containers it asked with the axes.
+/// It sees the sizes of now; what the page was answered stays, or the page would miss a change.
+pub(crate) fn asking<R>(f: impl FnOnce() -> R) -> (R, Vec<(u32, u8)>) {
+    let outer = ASKED.replace(Some(Vec::new()));
+    let out = f();
+    (out, ASKED.replace(outer).unwrap_or_default())
+}
+
+/// The content box of a container on `axes`, 0 on the others.
+pub(crate) fn size_on(id: u32, axes: u8) -> Option<(f32, f32)> {
+    content_box(id).map(|(width, height)| {
+        (
+            if axes & INLINE != 0 { width } else { 0. },
+            if axes & BLOCK != 0 { height } else { 0. },
+        )
+    })
 }
 
 fn answer(id: u32, axes: u8) -> Option<(f32, f32)> {
@@ -72,6 +91,8 @@ fn answer(id: u32, axes: u8) -> Option<(f32, f32)> {
         });
     }
     let size = content_box(id);
+    let aside =
+        ASKED.with_borrow_mut(|asked| asked.as_mut().map(|asked| asked.push((id, axes))).is_some());
     WATCHED.with(|w| {
         let mut w = w.borrow_mut();
         let watch = w.entry(id).or_insert(Watch {
@@ -79,7 +100,9 @@ fn answer(id: u32, axes: u8) -> Option<(f32, f32)> {
             answered: size,
         });
         watch.axes |= axes;
-        watch.answered = size;
+        if !aside {
+            watch.answered = size;
+        }
     });
     size
 }

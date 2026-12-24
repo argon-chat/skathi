@@ -527,6 +527,17 @@ impl WrappedLine {
         Ok(())
     }
 
+    /// vue-native fork: gives the whole line the colours and decorations of `style`.
+    pub fn vn_decorate(&mut self, style: &crate::TextStyle) {
+        for run in &mut self.decoration_runs {
+            run.color = style.color;
+            run.background_color = style.background_color;
+            run.underline = style.underline;
+            run.strikethrough = style.strikethrough;
+            run.text_shadow.clone_from(&style.text_shadow);
+        }
+    }
+
     /// vue-native fork: [`Self::paint`] with the glyphs of `motion` away from their places.
     pub(crate) fn vn_paint_moved(
         &self,

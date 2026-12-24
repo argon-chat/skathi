@@ -50,7 +50,10 @@ pub(crate) fn arm(window: &mut Window) {
         window.set_vn_touch_handler(Some(std::rc::Rc::new(crate::touch::handle)));
     }
     if !window.has_vn_input_tap() {
-        window.set_vn_input_tap(Some(std::rc::Rc::new(crate::surface::input::tap)));
+        window.set_vn_input_tap(Some(std::rc::Rc::new(|input, window, cx| {
+            crate::surface::input::tap(input, window, cx);
+            crate::element::tap(input, window, cx);
+        })));
     }
 }
 
@@ -125,8 +128,15 @@ fn resolve(t: &Tree, tags: Vec<u32>, root: u32) -> Resolved {
     }
 }
 
+/// The boxes at `p`, topmost first, without the registered elements that say they are not there.
+fn tags_at(window: &Window, p: Point<Pixels>) -> Vec<u32> {
+    let mut tags = window.vn_tags_at(p);
+    tags.retain(|&tag| !crate::element::passes(tag, p, window));
+    tags
+}
+
 pub(crate) fn topmost(window: &Window, p: Point<Pixels>) -> Option<u32> {
-    let tags = window.vn_tags_at(p);
+    let tags = tags_at(window, p);
     tree::read_tree(|t| {
         let root = window_root(t, window);
         tags.into_iter()
@@ -135,7 +145,7 @@ pub(crate) fn topmost(window: &Window, p: Point<Pixels>) -> Option<u32> {
 }
 
 pub(crate) fn target_at(window: &Window, p: Point<Pixels>) -> u32 {
-    let tags = window.vn_tags_at(p);
+    let tags = tags_at(window, p);
     tree::read_tree(|t| {
         let root = window_root(t, window);
         resolve(t, tags, root).target
@@ -335,7 +345,7 @@ fn refine(
             }
         }
     }
-    let tags = window.vn_tags_at(p);
+    let tags = tags_at(window, p);
     let resolved = tree::read_tree(|t| {
         let root = window_root(t, window);
         let mut r = resolve(t, tags, root);
@@ -436,7 +446,7 @@ pub(crate) fn common_ancestor(t: &Tree, a: u32, b: u32) -> Option<u32> {
 }
 
 fn hit_ids(window: &Window, p: Point<Pixels>, all: bool) -> Vec<u32> {
-    let tags = window.vn_tags_at(p);
+    let tags = tags_at(window, p);
     tree::read_tree(|t| {
         let root = window_root(t, window);
         let inside = windows::peek(windows::key(window), |w| w.bounds.get(&root).copied())
@@ -580,6 +590,24 @@ pub(crate) fn capture_mouse(id: u32, pointer: u32, capture: bool) -> bool {
     valid
 }
 
+/// Captures the press under way to `id`, an element of `window` that heard it.
+pub(crate) fn capture_pressed(id: u32, window: &Window) -> bool {
+    let k = windows::key(window);
+    if !capturable_in(k, id) {
+        return false;
+    }
+    windows::each(|_, w| {
+        if w.pointer_capture.take().is_some_and(|old| old != id) {
+            w.effect_presses.lost_primary();
+        }
+    });
+    windows::of(k, |w| {
+        w.pointer_capture = Some(id);
+        w.effect_presses.capture_primary(primary_id(window, w));
+    });
+    true
+}
+
 /// Can `id` hold a capture in window `k`: an element painted there.
 pub(crate) fn capturable_in(k: windows::WinKey, id: u32) -> bool {
     tree::read_tree(|t| {
@@ -717,7 +745,7 @@ pub(crate) fn resolve_hover(window: &mut Window, cx: &mut App) {
 
 /// The target at `p` and its ancestors up to the window's root, target first.
 pub(crate) fn path_at(window: &Window, p: Point<Pixels>) -> Vec<u32> {
-    let tags = window.vn_tags_at(p);
+    let tags = tags_at(window, p);
     tree::read_tree(|t| match window_root(t, window) {
         0 => Vec::new(),
         root => resolve(t, tags, root).path,

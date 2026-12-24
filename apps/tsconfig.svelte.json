@@ -16,6 +16,7 @@
     "../packages/runtime/src/std.d.ts",
     "../packages/runtime/env.d.ts",
     "../packages/runtime/src/svelte/*.svelte",
+    "../packages/test/fixtures/elements-svelte/src/native-modules.d.ts",
     "../packages/test/fixtures/*/src/**/*.svelte",
     "../packages/cli/templates/*/src/**/*.svelte"
   ]

@@ -31,6 +31,7 @@ use sk_runtime::redjs::api::Value;
 use sk_runtime::{host_fn, JsRuntime};
 
 pub mod bytes;
+pub(crate) mod elements;
 mod host_context;
 mod host_file;
 mod marshal;
@@ -45,6 +46,7 @@ mod wgpu_surface;
 pub use crate::gpu_setup::{gpu_capture, gpu_debug_layer, GpuCaptureTool, GpuDebug, GpuToolError};
 pub use crate::permissions::{HidRule, ProcessArg, ProcessArgs, SerialUsb, UsbClass, UsbRule};
 pub use bytes::Bytes;
+use elements::Element;
 pub use host_context::{HostContext, HostCookie, IsolateCookies, SameSite};
 pub use host_file::HostFile;
 pub(crate) use module::pool_run;
@@ -95,6 +97,7 @@ pub use gpui::gpu_adapter::{ActiveGpuAdapter, GpuAdapter, GpuAdapterKind, GpuPre
 pub use gpui::{Modifiers, Point, SharedString};
 /// [`SurfaceInfo::dynamic_range_limit`]'s type.
 pub use sk_css::DynamicRangeLimit;
+pub use sk_tree::element;
 pub use sk_tree::layer::{Composition, Layer, LayerFrame, LayerHost, Placement as LayerPlacement};
 pub use sk_tree::surface::{
     monotonic_ns, surface, D3D11Device, D3D12Device, D3D12Fence, FocusScope, FrameDropReason,
@@ -172,16 +175,16 @@ pub fn with_host_context<R>(callback: impl FnOnce(&HostContext<'_>) -> R) -> R {
 pub(crate) const HOST_TYPES_FLAG: &str = "--sk-host-types";
 
 #[cfg(feature = "types")]
-fn host_types(modules: &[Module]) -> Result<String, String> {
-    types::declarations(modules)
+fn host_types(modules: &[Module], elements: &[Element]) -> Result<String, String> {
+    types::declarations(modules, elements)
 }
 
 #[cfg(not(feature = "types"))]
-fn host_types(modules: &[Module]) -> Result<String, String> {
-    if modules.is_empty() {
+fn host_types(modules: &[Module], elements: &[Element]) -> Result<String, String> {
+    if modules.is_empty() && elements.is_empty() {
         return Ok(String::new());
     }
-    Err("this program was built without skathi's types feature: turn it on to type its native modules".into())
+    Err("this program was built without skathi's types feature: turn it on to type its native modules and elements".into())
 }
 
 /// A host function: called with the [`Call`] on the Skathi thread.
@@ -561,6 +564,7 @@ pub struct Builder {
     args: Vec<String>,
     functions: HashMap<String, Handler>,
     modules: Vec<Module>,
+    elements: Vec<Element>,
     executor: Option<module::Executor>,
     activate: bool,
     inspector_exe: Option<PathBuf>,
@@ -659,6 +663,7 @@ impl Builder {
             args: Vec::new(),
             functions: HashMap::new(),
             modules: Vec::new(),
+            elements: Vec::new(),
             executor: None,
             activate: true,
             inspector_exe: None,
@@ -794,6 +799,60 @@ impl Builder {
     /// A module the app imports as `skathi:<name>`, made as for [`Self::module`]; a name Skathi's own library uses is refused.
     pub fn std_module(self, name: impl Into<String>, exports: impl IntoModule) -> Self {
         self.module(format!("skathi:{}", name.into()), exports)
+    }
+
+    /// Registers the element `tag`: in the page `<node-graph>` is a `<div>` whose picture and input
+    /// come from the [`element::NativeElement`] that `make` returns for it. The name needs a hyphen
+    /// and may not start with `sk-`. `sk types` tells the app's build about it.
+    ///
+    /// Unstable: this API may change in a minor release.
+    ///
+    /// ```no_run
+    /// use sk_app::embed::element::{at, Canvas, NativeElement, Rect, StyledBox};
+    ///
+    /// struct Label;
+    ///
+    /// impl NativeElement for Label {
+    ///     fn paint(&mut self, canvas: &mut Canvas) {
+    ///         let size = canvas.size();
+    ///         canvas.element("label", Rect::new(0., 0., size.width, 24.), |c| c.text("Hello"));
+    ///     }
+    /// }
+    ///
+    /// let builder = sk_app::embed::Builder::new()
+    ///     .element("big-label", |_| Box::new(Label))
+    ///     .event::<u32>("big-label", "press");
+    /// # let _ = (at(0., 0.), StyledBox::new(""), builder);
+    /// ```
+    pub fn element<F>(mut self, tag: impl Into<String>, make: F) -> Self
+    where
+        F: Fn(&mut element::ElementContext) -> Box<dyn element::NativeElement>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.element_entry(tag.into()).make(make);
+        self
+    }
+
+    /// Declares the DOM event `name` of the element `tag`, whose `detail` is a `T`:
+    /// [`element::ElementContext::emit`] sends it.
+    pub fn event<T: serde::Serialize + Typed + 'static>(
+        mut self,
+        tag: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
+        self.element_entry(tag.into()).event::<T>(&name.into());
+        self
+    }
+
+    fn element_entry(&mut self, tag: String) -> &mut Element {
+        let known = self.elements.iter().position(|e| e.tag == tag);
+        let at = known.unwrap_or_else(|| {
+            self.elements.push(Element::new(tag));
+            self.elements.len() - 1
+        });
+        &mut self.elements[at]
     }
 
     /// The edition `--sk-host-info` and `runtime.edition` of `skathi:runtime` report (default `"desktop"`);
@@ -1139,10 +1198,13 @@ impl Builder {
         let types_query = std::env::args_os()
             .nth(1)
             .is_some_and(|a| a == HOST_TYPES_FLAG);
-        if types_query && !self.modules.is_empty() && !crate::payload::embedded_present() {
-            print!("{}", host_types(&self.modules).map_err(Error::Module)?);
+        let declares = !self.modules.is_empty() || !self.elements.is_empty();
+        if types_query && declares && !crate::payload::embedded_present() {
+            let types = host_types(&self.modules, &self.elements).map_err(Error::Module)?;
+            print!("{types}");
             return Ok(());
         }
+        elements::register(std::mem::take(&mut self.elements)).map_err(Error::Module)?;
         let _ = EXE_MODULES.set((std::mem::take(&mut self.modules), self.executor.take()));
         crate::run_standalone_exe();
         Ok(())
@@ -1189,7 +1251,7 @@ impl Builder {
         }
         let result = self
             .module_problem()
-            .map_or_else(|| host_types(&self.modules), Err);
+            .map_or_else(|| host_types(&self.modules, &self.elements), Err);
         match result {
             Ok(text) => {
                 print!("{text}");
@@ -1224,7 +1286,7 @@ impl Builder {
                 return Some(format!("{} is registered twice", module::spec(&m.name)));
             }
         }
-        None
+        self.elements.iter().find_map(Element::problem)
     }
 
     fn prepare(mut self) -> Result<Handle, Error> {
@@ -1310,6 +1372,7 @@ impl Builder {
                 gpui::metal_frame_source::MetalFrameSource::NextDrawable
             }
         });
+        elements::register(std::mem::take(&mut self.elements)).map_err(Error::Module)?;
         gpui::present_feedback::set_feedback_after_composition(self.exact_frame_feedback);
         crate::gpu_setup::turn_on(&self.gpu_debug);
         match self.display_change.take() {

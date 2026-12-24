@@ -414,6 +414,36 @@ pub(crate) fn want_for_pseudo(
     ask(drawn, &pb.content, |font, s| uncovered(system, font, s));
 }
 
+/// The font families `id` inherits, while a face of the page has not been asked for yet.
+pub(crate) fn waiting_families(
+    t: &crate::tree::Tree,
+    id: u32,
+) -> Option<std::rc::Rc<[sk_css::FontCandidate]>> {
+    match WAITING.with(|w| w.borrow().is_empty()) {
+        true => None,
+        false => effective(t, id).families,
+    }
+}
+
+/// The text of a box in a picture asks as text does.
+pub(crate) fn want_for_font(
+    families: Option<&std::rc::Rc<[sk_css::FontCandidate]>>,
+    font: &gpui::Font,
+    text: &str,
+    system: &gpui::TextSystem,
+) {
+    if families.is_none() || WAITING.with(|w| w.borrow().is_empty()) {
+        return;
+    }
+    let drawn = Drawn {
+        families: families.cloned(),
+        weight: font.weight.0,
+        italic: !matches!(font.style, gpui::FontStyle::Normal),
+        language: font.language,
+    };
+    ask(drawn, text, |font, s| uncovered(system, font, s));
+}
+
 /// Element `id`'s inherited web font, weight and style (sk-css folds no inherited property, so the
 /// nearest declaration up the tree wins).
 fn effective(t: &crate::tree::Tree, id: u32) -> Drawn {
@@ -1101,6 +1131,12 @@ thread_local! {
     static REGISTERED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     /// The composed families the text system was last given.
     static COMPOSED: RefCell<Vec<Composition>> = const { RefCell::new(Vec::new()) };
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Another number whenever a family may be drawn with other faces.
+pub(crate) fn generation() -> u64 {
+    GENERATION.get()
 }
 
 /// Devtools `mem`: (faces declared, loaded and waiting, bytes waiting, registered since boot, bytes registered).
@@ -1215,6 +1251,7 @@ fn register_finished(cx: &mut App) {
 }
 
 fn refresh_font_source(cx: &mut App) {
+    GENERATION.set(GENERATION.get() + 1);
     let text_system = cx.text_system().clone();
     let limited = range_limited();
     let composed = compositions();

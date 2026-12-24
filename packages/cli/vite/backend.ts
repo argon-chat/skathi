@@ -228,7 +228,12 @@ async function buildStaged(options: NativeViteBuildOptions, staging: string): Pr
   const scripts: ViteBuiltScript[] = [];
   const shaderSets = new Map<string, SetFiles>();
   const plugins = await nativeVitePlugins(
-    { appRoot, aliases: options.aliases, nativeSvelte: nativeSvelteRenderer(options.skConfig.svelte) },
+    {
+      appRoot,
+      aliases: options.aliases,
+      nativeSvelte: nativeSvelteRenderer(options.skConfig.svelte),
+      elementsDir: dirname(options.entry),
+    },
     configured,
     options.signingGuard,
     options.hostStdModules,
