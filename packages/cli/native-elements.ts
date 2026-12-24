@@ -2,7 +2,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { BindingMetadata, SFCDescriptor } from "vue/compiler-sfc";
+import type { SFCDescriptor, SFCScriptBlock } from "vue/compiler-sfc";
 
 export const NATIVE_ELEMENTS_FILE = "native-elements.json";
 
@@ -29,19 +29,71 @@ export const customElementTest =
 
 const pascal = (tag: string) => tag.replace(/(?:^|-)(\w)/g, (_, c: string) => c.toUpperCase());
 
-/** A template may not use the tag of an element where a component it imports answers to the same name. */
+type Statement = NonNullable<SFCScriptBlock["scriptAst"]>[number];
+type Expression = Extract<Statement, { type: "ExpressionStatement" }>["expression"];
+
+const bare = (value: Expression): Expression =>
+  value.type === "TSAsExpression" || value.type === "TSSatisfiesExpression" ? bare(value.expression) : value;
+
+/** The names in the `components` option, where the script writes them out. */
+function registeredComponents(script: readonly Statement[]): string[] {
+  const values = new Map<string, Expression>();
+  const options: Expression[] = [];
+  for (const statement of script) {
+    if (statement.type === "VariableDeclaration") {
+      for (const { id, init } of statement.declarations)
+        if (id.type === "Identifier" && init) values.set(id.name, init);
+    } else if (statement.type === "ExportDefaultDeclaration") {
+      const value = statement.declaration;
+      if (
+        value.type !== "FunctionDeclaration" &&
+        value.type !== "ClassDeclaration" &&
+        value.type !== "TSDeclareFunction"
+      )
+        options.push(value);
+    } else if (statement.type === "ExpressionStatement") {
+      const call = statement.expression;
+      if (call.type === "CallExpression" && call.callee.type === "Identifier" && call.callee.name === "defineOptions")
+        options.push(call);
+    }
+  }
+  const objectOf = (written: Expression) => {
+    let value = bare(written);
+    if (value.type === "Identifier") value = bare(values.get(value.name) ?? value);
+    // defineComponent({ … }) and the like.
+    const last = value.type === "CallExpression" ? value.arguments.at(-1) : undefined;
+    if (last && last.type !== "SpreadElement" && last.type !== "ArgumentPlaceholder") value = bare(last);
+    return value.type === "ObjectExpression" ? value.properties : [];
+  };
+  const nameOf = (property: ReturnType<typeof objectOf>[number]) => {
+    if (property.type === "SpreadElement" || property.computed) return undefined;
+    if (property.key.type === "Identifier") return property.key.name;
+    return property.key.type === "StringLiteral" ? property.key.value : undefined;
+  };
+  return options.flatMap(objectOf).flatMap((option) => {
+    if (option.type !== "ObjectProperty" || nameOf(option) !== "components") return [];
+    return objectOf(option.value as Expression).flatMap((component) => nameOf(component) ?? []);
+  });
+}
+
+/** A template may not use the tag of an element where a component it can see answers to the same name. */
 export function checkElementNames(
   descriptor: SFCDescriptor,
-  bindings: BindingMetadata | undefined,
+  compiled: Pick<SFCScriptBlock, "imports" | "scriptAst" | "scriptSetupAst">,
   elements: readonly string[],
   file: string,
 ): void {
   const root = descriptor.template?.ast;
-  if (!elements.length || !bindings || !root) return;
+  if (!elements.length || !root) return;
+  const imports = Object.entries(compiled.imports ?? {});
+  const components = new Set([
+    ...imports.filter(([, own]) => !own.isType).map(([name]) => name),
+    ...registeredComponents([...(compiled.scriptAst ?? []), ...(compiled.scriptSetupAst ?? [])]),
+  ]);
   const clashes = new Map<string, string>();
   for (const tag of elements) {
     const name = pascal(tag);
-    const own = [name, name.charAt(0).toLowerCase() + name.slice(1)].find((n) => bindings[n]?.startsWith("setup-"));
+    const own = [tag, name, name.charAt(0).toLowerCase() + name.slice(1)].find((n) => components.has(n));
     if (own) clashes.set(tag, own);
   }
   if (!clashes.size) return;
@@ -53,7 +105,7 @@ export function checkElementNames(
       const { line, column } = node.loc.start;
       throw new Error(
         `${file}:${line}:${column}: <${node.tag}> is an element of the program, and ${own} is a component here. ` +
-          `Write <${pascal(node.tag!)}> for the component, or import it under another name`,
+          `Write <${pascal(node.tag!)}> for the component, or give it another name`,
       );
     }
     if (Array.isArray(node.children)) open.push(...(node.children as Node[]));

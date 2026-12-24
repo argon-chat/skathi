@@ -565,7 +565,7 @@ async function compileVue(
       fs: SFC_FS, // imported-type resolution — see SFC_FS above
     });
     bindings = compiled.bindings;
-    checkElementNames(descriptor, bindings, elements?.tags ?? [], id);
+    checkElementNames(descriptor, compiled, elements?.tags ?? [], id);
     mapNext(compiled.map);
     chunks.push(compiled.content);
   } else {

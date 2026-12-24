@@ -69,6 +69,25 @@ import ChartView from "./ChartView.vue";
     expect(said).toContain("App.vue:5:8");
     expect(build(view.replace("<chart-view />", "<ChartView />"), vite).code).toBe(0);
   }, 120_000);
+
+  test(`${by}: a component in the \`components\` option counts, a variable of the script does not`, () => {
+    const options = `<script lang="ts">
+import { defineComponent } from "vue";
+import Chart from "./ChartView.vue";
+export default defineComponent({ components: { ChartView: Chart } });
+</script>
+<template><chart-view /></template>`;
+    const refused = build(options, vite);
+    expect(refused.code).not.toBe(0);
+    expect(refused.said).toContain("App.vue:6:11");
+    const variable = `<script setup lang="ts">
+import { ref } from "vue";
+const chartView = ref<HTMLElement | null>(null);
+</script>
+<template><chart-view ref="chartView" /></template>`;
+    const { code, said } = build(variable, vite);
+    expect(code, said).toBe(0);
+  }, 120_000);
 }
 
 test("a list that is no list fails the build", () => {

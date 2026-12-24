@@ -174,12 +174,7 @@ function configureVue(plugin: Plugin, { appRoot, elementsDir }: NativeVitePlugin
       ...compiler,
       compileScript(descriptor, script) {
         const compiled = compiler.compileScript(descriptor, script);
-        checkElementNames(
-          descriptor,
-          compiled.bindings,
-          elements,
-          normalizePath(relative(appRoot, descriptor.filename)),
-        );
+        checkElementNames(descriptor, compiled, elements, normalizePath(relative(appRoot, descriptor.filename)));
         return compiled;
       },
       async compileStyleAsync(input) {

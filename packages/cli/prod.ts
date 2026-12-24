@@ -449,7 +449,7 @@ async function compileVue(absPath: string, source: string): Promise<{ contents: 
         },
       },
     });
-    checkElementNames(descriptor, compiled.bindings, ELEMENTS, id);
+    checkElementNames(descriptor, compiled, ELEMENTS, id);
     chunks.push(compiled.content);
     if (compiled.map) sfcMap = { map: { ...compiled.map, version: 3 }, line: 0 };
   } else {
