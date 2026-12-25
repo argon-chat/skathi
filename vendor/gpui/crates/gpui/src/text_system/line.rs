@@ -206,6 +206,7 @@ impl ShapedLine {
             align_width,
             &self.decoration_runs,
             &[],
+            px(0.),
             window,
         )?;
 
@@ -461,6 +462,7 @@ impl LineLayout {
             align_width,
             decoration_runs,
             &[],
+            px(0.),
             window,
         )
     }
@@ -662,10 +664,35 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            px(0.),
             window,
         )?;
 
         Ok(())
+    }
+
+    /// vue-native fork: the background of a single line that fills `row`, while its glyphs move.
+    pub(crate) fn vn_paint_moved_background(
+        &self,
+        row: Bounds<Pixels>,
+        motion: &VnTextMotion,
+        window: &mut Window,
+    ) -> Result<()> {
+        if !has_background(&self.decoration_runs) {
+            return Ok(());
+        }
+        paint_line_background(
+            row.origin,
+            &self.layout.unwrapped_layout,
+            row.size.height,
+            LineLeading::Split,
+            TextAlign::Left,
+            None,
+            &self.decoration_runs,
+            &[],
+            motion.edges[1],
+            window,
+        )
     }
 }
 
@@ -1287,6 +1314,7 @@ fn paint_line_background(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    past_end: Pixels,
     window: &mut Window,
 ) -> Result<()> {
     let lines = layout.visual_lines(wrap_boundaries, line_height, leading);
@@ -1405,7 +1433,7 @@ fn paint_line_background(
             }
         }
 
-        let mut last_line_end_x = origin.x + layout.width;
+        let mut last_line_end_x = origin.x + layout.width + past_end;
         if let Some(boundary) = wrap_boundaries.last() {
             let run = &layout.runs[boundary.run_ix];
             let glyph = &run.glyphs[boundary.glyph_ix];

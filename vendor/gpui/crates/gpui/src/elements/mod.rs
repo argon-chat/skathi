@@ -6,6 +6,7 @@ mod deferred;
 mod div;
 mod image_cache;
 mod img;
+mod line_moves;
 mod list;
 mod paragraph;
 mod surface;
@@ -21,6 +22,7 @@ pub use deferred::*;
 pub use div::*;
 pub use image_cache::*;
 pub use img::*;
+pub use line_moves::{VnLineMove, VnLineMover};
 pub use list::*;
 pub(crate) use paragraph::{
     InlineBuilder, InlineNode, ParagraphInput, ParagraphMeasure, node_bounds,

@@ -403,6 +403,16 @@ impl gpui::Element for BoundsProbe {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<gpui::TransformationMatrix> {
+        // A box with a `layout-transition` moves by that one, from its place in layout.
+        let mut back = gpui::Point::default();
+        let displaced = window.vn_displacement(*layout);
+        if displaced != gpui::Pixels::ZERO {
+            match self.moves {
+                Some(_) => back.x = -displaced,
+                None => crate::text_roll::note_displaced(self.id, displaced),
+            }
+        }
+        let bounds = bounds + back;
         let moved = self
             .moves
             .as_ref()
@@ -450,13 +460,15 @@ impl gpui::Element for BoundsProbe {
             .then(|| sk_runtime::redjs::profiling::span("paint", "Prepaint native tree"));
         let span = self.root.then(crate::perf::Span::start);
         let inner = &mut self.inner;
-        let (_, own) = window.with_hitbox_tag(self.id, |window| match &moved {
-            Some(moved) => window.with_element_transform(moved.matrix, |window| {
-                window.vn_with_drawn_size(*layout, moved.bounds.size, |window| {
-                    inner.prepaint(window, cx)
-                })
-            }),
-            None => inner.prepaint(window, cx),
+        let (_, own) = window.with_element_offset(back, |window| {
+            window.with_hitbox_tag(self.id, |window| match &moved {
+                Some(moved) => window.with_element_transform(moved.matrix, |window| {
+                    window.vn_with_drawn_size(*layout, moved.bounds.size, |window| {
+                        inner.prepaint(window, cx)
+                    })
+                }),
+                None => inner.prepaint(window, cx),
+            })
         });
         if let Some(span) = span {
             crate::perf::note_prepaint(span.ms());

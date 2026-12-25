@@ -9,7 +9,7 @@ use crate::support::collections::{FxHashMap, FxHashSet};
 use crate::text_system::inline_layout::AtomSize;
 use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Display, Edges, GridTemplate, Length, PathHash,
-    Pixels, Point, Size, Style, Window, size,
+    Pixels, Point, Size, Style, Window, point, size,
     util::{
         ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
         round_to_device_pixel,
@@ -222,6 +222,8 @@ pub struct TaffyLayoutEngine {
     absolute_outer_origins: LayoutIdMap<(Point<f32>, Point<f32>)>,
     /// vue-native fork: the unrounded device-pixel origin a detached layout root is placed at.
     vn_root_origins: FxHashMap<LayoutId, Point<f32>>,
+    /// vue-native fork: how far right of their places in layout nodes are this frame.
+    displaced: Vec<(LayoutId, Pixels)>,
     retention: retained::Retention,
     computed_layouts: FxHashSet<LayoutId>,
     layout_bounds_scratch_space: Vec<LayoutId>,
@@ -306,6 +308,7 @@ impl TaffyLayoutEngine {
             absolute_layout_bounds: LayoutIdMap::default(),
             absolute_outer_origins: LayoutIdMap::default(),
             vn_root_origins: FxHashMap::default(),
+            displaced: Vec::new(),
             retention: retained::Retention::default(),
             computed_layouts: FxHashSet::default(),
             layout_bounds_scratch_space: Vec::new(),
@@ -406,6 +409,7 @@ impl TaffyLayoutEngine {
         self.cache = LayoutCache::default();
         self.absolute_layout_bounds.clear();
         self.absolute_outer_origins.clear();
+        self.displaced.clear();
         self.computed_layouts.clear();
     }
 
@@ -438,6 +442,7 @@ impl TaffyLayoutEngine {
         }
         self.absolute_layout_bounds.clear();
         self.absolute_outer_origins.clear();
+        self.displaced.clear();
         self.vn_root_origins.clear();
         self.computed_layouts.clear();
         self.orders.clear();
@@ -1415,8 +1420,16 @@ impl TaffyLayoutEngine {
         self.vn_root_origins.insert(root, origin);
     }
 
-    pub(crate) fn vn_set_layout_bounds(&mut self, id: LayoutId, bounds: Bounds<Pixels>) {
+    pub(crate) fn vn_set_layout_bounds(
+        &mut self,
+        id: LayoutId,
+        bounds: Bounds<Pixels>,
+        displaced: Pixels,
+    ) {
         self.absolute_layout_bounds.insert(id, bounds);
+        if displaced != Pixels::ZERO {
+            self.displaced.push((id, displaced));
+        }
     }
 
     pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
@@ -1461,6 +1474,36 @@ impl TaffyLayoutEngine {
         let bounds = (snapped_bounds / scale_factor).map(Pixels);
         self.absolute_layout_bounds.insert(id, bounds);
         bounds
+    }
+
+    /// How far right of its place in layout a node is.
+    pub(crate) fn displacement(&self, id: LayoutId) -> Pixels {
+        let own = self.displaced.iter().find(|(node, _)| *node == id);
+        own.map_or(Pixels::ZERO, |(_, by)| *by)
+    }
+
+    /// vue-native fork: moves the left and the right edge of a node for this frame, and what is in it
+    /// along with the left one. Nothing in it may have been asked for its bounds yet.
+    pub(crate) fn displace(&mut self, id: LayoutId, [left, right]: [Pixels; 2], scale_factor: f32) {
+        self.displaced.push((id, left));
+        self.layout_bounds(id, scale_factor);
+        let size = self.taffy.layout(id.into()).expect(EXPECT_MESSAGE).size;
+        let Some(&(mut origin, root)) = self.absolute_outer_origins.get(&id) else {
+            return;
+        };
+        origin.x += left.0 * scale_factor;
+        self.absolute_outer_origins.insert(id, (origin, root));
+        let far = origin
+            + point(
+                (size.width + (right - left).0 * scale_factor).max(0.),
+                size.height,
+            );
+        let snapped = Bounds::from_corners(
+            origin.map(round_half_toward_zero) - root,
+            far.map(round_half_toward_zero) - root,
+        );
+        self.absolute_layout_bounds
+            .insert(id, (snapped / scale_factor).map(Pixels));
     }
 }
 

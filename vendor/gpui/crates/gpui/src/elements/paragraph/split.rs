@@ -231,7 +231,9 @@ impl LinesFrame {
             carried: lines.content.carried,
             boxes: lines.boxes,
             open,
+            movers: None,
             ellipsis: None,
+            ellipsis_shifts: SmallVec::new(),
             origin: Point::default(),
         };
         (None, frame)
@@ -314,17 +316,18 @@ impl SplitFrame {
 
     pub(super) fn prepaint(&mut self, lines: &mut LinesFrame, window: &mut Window) {
         let container = window.layout_bounds(self.first);
-        lines.prepaint(container.origin);
+        lines.prepaint(container.origin, window);
         for (row, node, lines) in &mut self.below {
             let bottom = row.prepaint(container, window);
             let origin = match node {
                 Some(node) => window.layout_bounds(*node).origin,
                 None => point(container.left(), bottom),
             };
-            lines.prepaint(origin);
+            lines.prepaint(origin, window);
         }
         for (node, fragments) in &self.boxes {
-            window.vn_set_layout_bounds(*node, fragments.around());
+            let (bounds, displaced) = fragments.around();
+            window.vn_set_layout_bounds(*node, bounds, displaced);
         }
     }
 
