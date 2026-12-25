@@ -1573,7 +1573,10 @@ fn autoscroll(k: WinKey, last: Point<Pixels>) -> bool {
         let mut cur = node;
         for _ in 0..4096 {
             let n = t.node(cur)?;
-            if n.kind == Kind::Element && crate::render::scroll_handle_of(cur).is_some() {
+            if n.kind == Kind::Element
+                && crate::render::scroll_handle_of(cur).is_some()
+                && crate::scroll::user_axes(t, cur).contains(&true)
+            {
                 return Some(cur);
             }
             if n.parent == 0 {

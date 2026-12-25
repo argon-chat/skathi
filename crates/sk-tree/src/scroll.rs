@@ -599,11 +599,23 @@ pub(crate) fn glide_target(id: u32) -> Option<Point<Pixels>> {
     GLIDES.with(|g| g.borrow().get(&id).map(|glide| glide.to))
 }
 
+/// The axes the user can scroll `id` on: a `hidden` one is for scripts alone.
+pub(crate) fn user_axes(t: &tree::Tree, id: u32) -> [bool; 2] {
+    match t.node(id).and_then(|n| n.computed.as_ref()) {
+        Some(cs) => cs
+            .extras
+            .overflow_names(&cs.base)
+            .map(|name| name != "hidden"),
+        None => [true; 2],
+    }
+}
+
 /// Whether `id` is a scroll box with more content than room.
 pub(crate) fn scrollable(id: u32, cx: &App) -> bool {
     ScrollBox::of(id).is_some_and(|b| {
         let (_, max) = b.range(cx);
-        max.x > px(0.) || max.y > px(0.)
+        let [x, y] = tree::read_tree(|t| user_axes(t, id));
+        x && max.x > px(0.) || y && max.y > px(0.)
     })
 }
 
@@ -1082,6 +1094,8 @@ fn key_scroll(id: u32, step: KeyStep) -> bool {
             false
         }
     };
+    let [x, y] = tree::read_tree(|t| user_axes(t, id));
+    to = (if x { to.0 } else { at.0 }, if y { to.1 } else { at.1 });
     let clamped = (to.0.clamp(0.0, max.0), to.1.clamp(0.0, max.1));
     if (clamped.0 - at.0).abs() < 0.5 && (clamped.1 - at.1).abs() < 0.5 {
         return false;

@@ -12,6 +12,7 @@ use super::{
     initial, install, keyframe_pair, lerp, size_pair, slot_of, Animatable, Animator, Slot,
 };
 use crate::keyframes::{Direction, FillMode, Keyframe, Keyframes};
+use crate::timeline::RangeOffset;
 use crate::transition::{Easing, TransitionProperty};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -196,6 +197,8 @@ impl ScriptClock {
 
 pub(super) struct ScriptAnim {
     pub(super) id: u32,
+    pub(super) declared: Rc<Keyframes>,
+    /// `declared` with the keyframes attached to a range in their place, as far as it is known.
     pub(super) frames: Rc<Keyframes>,
     pub(super) timing: ScriptTiming,
     pub(super) clock: ScriptClock,
@@ -243,13 +246,21 @@ impl Animator {
             if let Some(list) = self.scripts.get_mut(&old) {
                 if let Some(a) = list.iter_mut().find(|a| a.id == id) {
                     if old == node {
-                        a.frames = frames;
+                        a.frames = frames.clone();
+                        a.declared = frames;
                         a.timing = timing;
+                        if let Some(scroll) = &mut a.scroll {
+                            scroll.placed = None;
+                        }
                         a.follow();
+                        self.note_scroll_runs(node);
                         return;
                     }
                     clock = a.clock;
                     scroll = a.scroll.take();
+                    if let Some(scroll) = &mut scroll {
+                        scroll.placed = None;
+                    }
                 }
                 list.retain(|a| a.id != id);
                 if list.is_empty() {
@@ -266,6 +277,7 @@ impl Animator {
         let at = list.iter().position(|a| a.id > id).unwrap_or(list.len());
         let mut animation = ScriptAnim {
             id,
+            declared: frames.clone(),
             frames,
             timing,
             clock,
@@ -397,19 +409,20 @@ fn apply_script_keyframes(
         for k in frames
             .steps
             .iter()
-            .filter(|k| super::declares_keyframe(k, &property))
+            .filter(|k| k.range.is_none() && super::declares_keyframe(k, &property))
         {
             list.push((k.offset, Some(k)));
         }
         let (Some(&(first, _)), Some(&(last, _))) = (list.first(), list.last()) else {
             continue;
         };
-        if first != 0.0 {
+        if first > 0.0 {
             list.insert(0, (0.0, None));
         }
-        if last != 1.0 {
+        if last < 1.0 {
             list.push((1.0, None));
         }
+        let end = last.max(1.0);
         let implicit = || match slot_of(base, &property) {
             Slot::Missing => initial(&property).map_or(Slot::Missing, Slot::Value),
             slot => slot,
@@ -432,15 +445,10 @@ fn apply_script_keyframes(
             }
             continue;
         }
-        let start = if p < 0.0 {
-            0
-        } else if p >= 1.0 {
-            list.len() - 2
-        } else {
-            list.iter()
-                .rposition(|(o, _)| *o <= p && *o < 1.0)
-                .unwrap_or(0)
-        };
+        let start = list
+            .iter()
+            .rposition(|(o, _)| *o <= p && *o < end)
+            .unwrap_or(0);
         let ((o0, k0), (o1, k1)) = (list[start], list[start + 1]);
         let distance = if o1 > o0 { (p - o0) / (o1 - o0) } else { 0.0 };
         let eased = k0
@@ -513,6 +521,8 @@ fn css_color(c: Hsla) -> String {
 
 pub struct ScriptFrame {
     pub offset: f32,
+    /// Attached to a named range, which then sets the offset.
+    pub range: Option<RangeOffset>,
     pub easing: Option<Easing>,
     pub decls: Vec<(String, String)>,
 }
@@ -563,7 +573,7 @@ pub fn script_keyframes(
             filter_url: extras.filter_url().is_some(),
             offset: frame.offset,
             order: steps.len(),
-            range: None,
+            range: frame.range,
             easing: frame.easing,
             style: Rc::new(style),
             dynamic: None,
@@ -598,6 +608,7 @@ mod tests {
             .iter()
             .map(|(offset, body)| ScriptFrame {
                 offset: *offset,
+                range: None,
                 easing: None,
                 decls: body
                     .split(';')
@@ -1047,16 +1058,19 @@ mod tests {
         let f = vec![
             ScriptFrame {
                 offset: 0.0,
+                range: None,
                 easing: Some(Easing::Steps(2, StepPosition::JumpEnd)),
                 decls: vec![("opacity".into(), "0".into())],
             },
             ScriptFrame {
                 offset: 0.5,
+                range: None,
                 easing: None,
                 decls: vec![("opacity".into(), "1".into())],
             },
             ScriptFrame {
                 offset: 1.0,
+                range: None,
                 easing: None,
                 decls: vec![("opacity".into(), "0".into())],
             },
@@ -1074,6 +1088,7 @@ mod tests {
     fn unanimatable_properties_are_reported_not_painted() {
         let f = vec![ScriptFrame {
             offset: 1.0,
+            range: None,
             easing: None,
             decls: vec![
                 ("float".into(), "left".into()),
@@ -1102,6 +1117,7 @@ mod tests {
         );
         let f = vec![ScriptFrame {
             offset: 1.0,
+            range: None,
             easing: None,
             decls: vec![("opacity".into(), "var(--to)".into())],
         }];

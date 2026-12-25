@@ -1,11 +1,13 @@
 //! Script animations on a `ScrollTimeline` or a `ViewTimeline`. Their times are percentages of the
 //! timeline, and the timing of the effect is stretched over the animation's range.
 
+use std::rc::Rc;
+
 use super::script::{ScriptAnim, ScriptClock, ScriptSample, ScriptTiming};
 use super::scroll::{paints_only, Moved};
 use super::Animator;
 use crate::keyframes::Keyframes;
-use crate::timeline::{AnimationRange, ScriptTimeline, TimelineSample};
+use crate::timeline::{AnimationRange, ScriptTimeline, TimelineGeometry, TimelineSample};
 use crate::transition::{Easing, TransitionProperty};
 
 pub(super) struct ScriptScroll {
@@ -15,6 +17,8 @@ pub(super) struct ScriptScroll {
     /// The start follows the edge of the range.
     align: bool,
     pub(super) sample: Option<TimelineSample>,
+    /// What the keyframes were last placed for.
+    pub(super) placed: Option<(TimelineGeometry, [f64; 2])>,
     /// The range's length in percent, as last known.
     length: f64,
     /// `None` while the timeline is inactive, then whether the animation is past its end.
@@ -86,6 +90,7 @@ impl ScriptScroll {
             range,
             align: false,
             sample: None,
+            placed: None,
             length: 100.0,
             finished: None,
             progress: None,
@@ -146,9 +151,19 @@ impl ScriptAnim {
         };
         let before = scroll.progress;
         let heard = scroll.follow(&self.timing, &self.clock);
-        let moved = if scroll.progress == before {
+        let mut replaced = false;
+        if let Some(sample) = &scroll.sample {
+            let range = sample.geometry.attach(&scroll.range);
+            if scroll.placed != Some((sample.geometry, range)) {
+                scroll.placed = Some((sample.geometry, range));
+                let frames = self.declared.placed(&sample.geometry, range);
+                replaced = scroll.progress.is_some() && !Rc::ptr_eq(&frames, &self.frames);
+                self.frames = frames;
+            }
+        }
+        let moved = if scroll.progress == before && !replaced {
             Moved::No
-        } else if paints(&self.frames) {
+        } else if paints(&self.declared) {
             Moved::Paint
         } else {
             Moved::Layout
@@ -170,6 +185,7 @@ impl Animator {
             .get_mut(&node)?
             .iter_mut()
             .find(|a| a.id == id)?;
+        animation.frames = animation.declared.clone();
         animation.scroll = to.map(|(timeline, range)| {
             let old = animation.scroll.take();
             let mut scroll = Box::new(ScriptScroll::new(timeline, range));
@@ -208,7 +224,7 @@ impl Animator {
 mod tests {
     use super::*;
     use crate::keyframes::FillMode;
-    use crate::timeline::{parse_range_edge, HeldNode, TimelineAxis, TimelineGeometry};
+    use crate::timeline::{parse_range_edge, HeldNode, RangeOffset, TimelineAxis, ViewGeometry};
     use crate::{script_keyframes, ScriptFrame};
     use gpui::StyleRefinement;
     use std::time::Instant;
@@ -224,6 +240,7 @@ mod tests {
         fn new(timing: ScriptTiming, range: [&str; 2]) -> Self {
             let frames = [(0.0, "0"), (1.0, "1")].map(|(offset, value)| ScriptFrame {
                 offset,
+                range: None,
                 easing: None,
                 decls: vec![("opacity".into(), value.into())],
             });
@@ -330,6 +347,45 @@ mod tests {
         p.clock(None, Some(30.0), 1.0, false);
         assert_eq!(p.to(900.0), Some(0.3));
         assert_eq!(p.sample(None), Some(0.3));
+    }
+
+    #[test]
+    fn keyframes_attached_to_a_range_follow_the_timeline() {
+        let mut p = Page::new(lasting(1000.0), ["normal", "normal"]);
+        let frames = [("entry 0%", "0.2"), ("entry 100%", "1"), ("exit 100%", "0")];
+        let frames = frames.map(|(at, value)| ScriptFrame {
+            offset: 0.0,
+            range: RangeOffset::from_css(at),
+            easing: None,
+            decls: vec![("opacity".into(), value.into())],
+        });
+        let frames = script_keyframes(&frames, &Default::default(), &Default::default()).0;
+        p.0.script_set(1, 7, frames, lasting(1000.0));
+        let view = |start: f64, scroll: f64| TimelineSample {
+            scroll,
+            geometry: TimelineGeometry {
+                max_scroll: 2000.0,
+                view: Some(
+                    ViewGeometry {
+                        start,
+                        size: 100.0,
+                        port: 300.0,
+                        ..Default::default()
+                    }
+                    .ranges(),
+                ),
+            },
+        };
+        for (start, scroll, opacity) in [
+            (500.0, 250.0, 0.6),
+            (500.0, 300.0, 1.0),
+            (500.0, 450.0, 0.5),
+            (1000.0, 950.0, 0.5),
+        ] {
+            let got = p.sample(Some(view(start, scroll))).unwrap();
+            assert!((got - opacity).abs() < 1e-5, "{start} {scroll}: {got}");
+        }
+        assert_eq!(p.to(500.0), None, "a scroll timeline has no `entry`");
     }
 
     #[test]

@@ -153,6 +153,58 @@ describe("the frame that scrolls draws the new value", () => {
   );
 });
 
+test(
+  "a hidden box follows a script, and neither the wheel nor the keyboard",
+  async () => {
+    const got: number[] = await run(`const box = document.createElement("div"), seen = document.createElement("div");
+      const rest = document.createElement("div");
+      box.id = "hidden"; box.tabIndex = 0;
+      box.style.cssText = "left: 440px; top: 400px; width: 200px; height: 200px; overflow: hidden";
+      seen.id = "seen"; seen.style.cssText = "height: 100px; margin-top: 300px; animation: fade linear both; animation-timeline: view()";
+      rest.style.cssText = "height: 600px";
+      box.append(seen, rest); $("#root").append(box);
+      await frame(); await frame();
+      const out = [];
+      // In view from 100, gone at 400.
+      for (const top of [100, 250, 175]) out.push(await after(() => { box.scrollTop = top }, () => opacity("#seen")));
+      out.push(seen.getBoundingClientRect().y - box.getBoundingClientRect().y);
+      return out;`);
+    try {
+      [0, 0.5, 0.25, 125].forEach((want, i) => expect(got[i]).toBeCloseTo(want, 2));
+      await app.send("wheel", { selector: "#hidden", dy: 100 });
+      await app.locator("#hidden").focus();
+      await app.press("End");
+      await run(`for (let n = 0; n < 5; n++) await frame()`);
+      expect(await app.eval(`$("#hidden").scrollTop`)).toBe(175);
+      expect(await app.eval(`opacity("#seen")`)).toBeCloseTo(0.25, 2);
+    } finally {
+      await run(`$("#hidden").remove()`);
+    }
+  },
+  T,
+);
+
+test(
+  "running animations come back when the preference for less motion goes",
+  async () => {
+    await run(`const box = document.createElement("div"); box.id = "clocked";
+      box.style.cssText = "width: 10px; height: 10px; animation: nudge 1000s linear infinite"; $("#root").append(box);
+      $("#port").scrollTop = 750; await frame(); await frame();`);
+    const read = () => run<number[]>(`await frame(); await frame(); return [shift("#clocked"), opacity("#card4")]`);
+    try {
+      expect(await read()).toEqual([expect.closeTo(10, 0), expect.closeTo(0.5, 2)]);
+      await app.send("media", { feature: "prefers-reduced-motion", value: "reduce" });
+      expect(await read()).toEqual([0, 1]);
+      await app.send("media", { feature: "prefers-reduced-motion", value: "no-preference" });
+      expect(await read()).toEqual([expect.closeTo(10, 0), expect.closeTo(0.5, 2)]);
+    } finally {
+      await app.send("media", { feature: "prefers-reduced-motion", value: "system" });
+      await run(`$("#clocked").remove()`);
+    }
+  },
+  T,
+);
+
 describe("el.animate() on a ScrollTimeline or ViewTimeline", () => {
   /** Runs `body` with `probe`, a new box, and removes the box. */
   const withProbe = <R>(body: string): Promise<R> =>
@@ -178,6 +230,34 @@ describe("el.animate() on a ScrollTimeline or ViewTimeline", () => {
       for (const [x, bar] of got) expect(x).toBeCloseTo(bar, 1);
       // Card 4 enters from 500 to 700, 50 later with a taller card above it.
       [0, 0.25, 1, 0.5, 0.25].forEach((want, i) => expect(got[i]![2]).toBeCloseTo(want, 2));
+    },
+    T,
+  );
+
+  test(
+    "places the keyframes that name a range",
+    async () => {
+      const got = await withProbe<unknown>(`
+        const a = probe.animate([
+          { offset: "entry 0%", opacity: 0 },
+          { offset: { rangeName: "entry", offset: CSS.percent(100) }, opacity: 1 },
+          { offset: "exit 0%", opacity: 1 },
+          { offset: "exit 100%", opacity: 0 },
+        ], { timeline: new ViewTimeline({ subject: $("#card4") }), fill: "both" });
+        await a.ready;
+        const out = [];
+        for (const top of [500, 600, 750, 900, 1000]) { await to(top); out.push(opacity("#probe")); }
+        const [first, second] = a.effect.getKeyframes();
+        return { out, first: [first.offset.rangeName, String(first.offset.offset), first.computedOffset],
+          second: second.computedOffset, thrown: (() => { try {
+            probe.animate([{ offset: "nowhere 0%", opacity: 0 }], 1);
+          } catch (e) { return e.name } })() };`);
+      expect(got).toEqual({
+        out: [0, 0.5, 1, 0.5, 0].map((v) => expect.closeTo(v, 2)),
+        first: ["entry", "0%", 0],
+        second: expect.closeTo(0.4, 4),
+        thrown: "TypeError",
+      });
     },
     T,
   );

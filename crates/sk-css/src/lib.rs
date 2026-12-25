@@ -61,8 +61,8 @@ use parcel_selectors::parser::Component;
 
 pub use animator::{
     script_keyframes, strip_transitioned, AnimEvent, AnimEventKind, Animator, Attachment,
-    BoxMotion, Moved, ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
-    ScrollKey, Tween,
+    BoxMotion, Moved, Sampled, ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample,
+    ScriptTiming, ScrollKey, Tween,
 };
 pub use corner_shape::to_css as corner_shape_css;
 pub use dynamic_range::{DynamicRangeLimit, CONSTRAINED_HEADROOM};

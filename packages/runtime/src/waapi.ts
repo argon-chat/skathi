@@ -83,6 +83,8 @@ const DEFAULT_TIMING: Timing = {
 };
 interface Frame {
   offset: number | null;
+  /** The range the keyframe is attached to instead, as `entry 0%`. */
+  range?: string;
   computed: number;
   easing: string;
   composite: Composite;
@@ -125,6 +127,8 @@ export interface WaapiCore {
   /** `[time, start, end]` of a range in percent, `null` while the timeline is inactive, `undefined`
    *  when the object is no scroll or view timeline. */
   read(timeline: object, rangeStart: string, rangeEnd: string): [number, number, number] | null | undefined;
+  /** Where a keyframe attached to a range falls in the animation's own range, `null` while unknown. */
+  keyframeOffset(timeline: object | null, rangeStart: string, rangeEnd: string, range: string): number | null;
   percent(value: number): object;
   /** The number in a percentage, `undefined` for anything else. */
   fromPercent(value: unknown): number | undefined;
@@ -392,8 +396,8 @@ export function installWaapi(d: WaapiDeps): { Animation: unknown; KeyframeEffect
     getKeyframes(): Record<string, unknown>[] {
       return this.#frames.map((f) => {
         const out: Record<string, unknown> = {
-          offset: f.offset,
-          computedOffset: f.computed,
+          offset: f.range === undefined ? f.offset : core.rangeValue(f.range, false),
+          computedOffset: f.range === undefined ? f.computed : (this._animation?._place(f.range) ?? null),
           easing: f.easing,
           composite: f.composite,
         };
@@ -1097,6 +1101,9 @@ export function installWaapi(d: WaapiDeps): { Animation: unknown; KeyframeEffect
     }
     /** @internal */ _range(): { length: number; boundary: boolean } | null {
       return this.#scrolled ? { length: this.#end(), boundary: this.#boundary } : null;
+    }
+    /** @internal */ _place(range: string): number | null {
+      return core.keyframeOffset(this.#timeline, this.#rangeStart, this.#rangeEnd, range);
     }
     /** @internal */ _scrolled(gone: boolean): void {
       if (gone) this.#native = false;

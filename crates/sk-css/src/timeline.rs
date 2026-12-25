@@ -148,13 +148,40 @@ pub struct RangeOffset {
 }
 
 impl RangeOffset {
-    pub(crate) fn from_css(text: &str) -> Option<Self> {
+    pub fn from_css(text: &str) -> Option<Self> {
         let (name, percentage) = text.trim().split_once(|c: char| c.is_ascii_whitespace())?;
         let percentage: f32 = percentage.trim().strip_suffix('%')?.parse().ok()?;
         Some(Self {
             name: RangeName::from_css(name)?,
             fraction: percentage / 100.0,
         })
+    }
+
+    pub fn to_css(&self) -> String {
+        format!("{} {}%", self.name.as_css(), percentage(self.fraction))
+    }
+}
+
+/// A keyframe selector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeyframeOffset {
+    At(f64),
+    Range(RangeOffset),
+}
+
+impl KeyframeOffset {
+    pub fn from_css(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.eq_ignore_ascii_case("from") {
+            return Some(Self::At(0.0));
+        }
+        if text.eq_ignore_ascii_case("to") {
+            return Some(Self::At(1.0));
+        }
+        match text.strip_suffix('%').map(str::parse::<f64>) {
+            Some(Ok(percentage)) => Some(Self::At(percentage / 100.0)),
+            _ => RangeOffset::from_css(text).map(Self::Range),
+        }
     }
 }
 
@@ -915,6 +942,21 @@ impl TimelineGeometry {
             }
         };
         [at(&range[0], ends[0]), at(&range[1], ends[1])]
+    }
+
+    /// The scroll positions on the side of `at` that neither `range` nor the timeline reaches; `None`
+    /// when one of them reaches `at`.
+    pub fn outside(&self, range: [f64; 2], at: f64) -> Option<[f64; 2]> {
+        let [start, end] = self.ends();
+        let first = range[0].min(range[1]).min(start) - NEAR;
+        let last = range[0].max(range[1]).max(end) + NEAR;
+        if at < first {
+            Some([f64::NEG_INFINITY, first])
+        } else if at > last {
+            Some([last, f64::INFINITY])
+        } else {
+            None
+        }
     }
 
     /// Where a keyframe attached to a named range falls in the animation's own range; `None` when

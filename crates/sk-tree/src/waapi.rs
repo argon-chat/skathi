@@ -1,4 +1,5 @@
 //! Stateless Web Animations conversion and timing on the VM thread.
+use sk_css::timeline::{KeyframeOffset, RangeOffset};
 use sk_runtime::{
     host_fn,
     redjs::{
@@ -252,15 +253,41 @@ impl<'a> Scope<'a> {
         }
         Ok(string)
     }
-    fn offset(&self, value: Value, where_: &str) -> Result<Option<f64>> {
+    fn offset(&self, value: Value, where_: &str) -> Result<Option<KeyframeOffset>> {
         if value.is_null() || value.is_undefined() {
             return Ok(None);
         }
+        if let Some(offset) = self.selector(value)? {
+            return Ok(Some(offset));
+        }
         let number = self.number(value)?;
         if !number.is_finite() {
-            return self.fail(where_, "Non-finite offset.");
+            return self.fail(
+                where_,
+                "Offsets must be null, a number, a percentage, or a range name with a percentage \
+                 such as 'entry 25%'.",
+            );
         }
-        Ok(Some(number))
+        Ok(Some(KeyframeOffset::At(number)))
+    }
+    /// An offset given as text, a percentage or `{ rangeName, offset }`.
+    fn selector(&self, value: Value) -> Result<Option<KeyframeOffset>> {
+        let text = |value| self.text(self.string(value)?);
+        let selector = if self.object(value) {
+            let (name, offset) = (self.get(value, "rangeName")?, self.get(value, "offset")?);
+            if offset.is_undefined() {
+                text(value)?
+            } else if name.is_null() || name.is_undefined() {
+                text(offset)?
+            } else {
+                format!("{} {}", text(name)?, text(offset)?)
+            }
+        } else if self.ctx.kind(value) == 5 {
+            text(value)?
+        } else {
+            return Ok(None);
+        };
+        Ok(KeyframeOffset::from_css(&selector))
     }
     /// Array iteration keeps holes and observes each coercion before reading the next element, so
     /// getters can change later indexed values.
@@ -332,7 +359,7 @@ impl Drop for Scope<'_> {
 }
 
 struct Frame {
-    offset: Option<f64>,
+    offset: Option<KeyframeOffset>,
     computed: f64,
     easing: Value,
     composite: Value,
@@ -343,7 +370,11 @@ fn reserved(name: &str) -> bool {
 }
 fn check_offsets(scope: &Scope<'_>, frames: &[Frame], where_: &str) -> Result<()> {
     let mut previous = f64::NEG_INFINITY;
-    for offset in frames.iter().filter_map(|frame| frame.offset) {
+    let offsets = frames.iter().filter_map(|frame| match frame.offset? {
+        KeyframeOffset::At(offset) => Some(offset),
+        KeyframeOffset::Range(_) => None,
+    });
+    for offset in offsets {
         if !(0.0..=1.0).contains(&offset) {
             return scope.fail(where_, "Offsets must be null or in the range [0,1].");
         }
@@ -354,12 +385,20 @@ fn check_offsets(scope: &Scope<'_>, frames: &[Frame], where_: &str) -> Result<()
     }
     Ok(())
 }
+/// The offsets of the keyframes without one, between those that have a number.
 fn compute_offsets(frames: &mut [Frame]) {
+    let mut frames: Vec<&mut Frame> = frames
+        .iter_mut()
+        .filter(|frame| !matches!(frame.offset, Some(KeyframeOffset::Range(_))))
+        .collect();
     if frames.is_empty() {
         return;
     }
     for frame in frames.iter_mut() {
-        frame.computed = frame.offset.unwrap_or(f64::NAN);
+        frame.computed = match frame.offset {
+            Some(KeyframeOffset::At(offset)) => offset,
+            _ => f64::NAN,
+        };
     }
     if frames.len() > 1 && frames[0].offset.is_none() {
         frames[0].computed = 0.0;
@@ -526,7 +565,7 @@ fn keyframes(scope: &Scope<'_>, input: Value, where_: &str) -> Result<Value> {
             }
             check_offsets(scope, &frames, where_)?;
             for frame in &mut frames {
-                if let Some(offset) = frame.offset {
+                if let Some(KeyframeOffset::At(offset)) = frame.offset {
                     frame.computed = offset;
                 }
             }
@@ -535,11 +574,15 @@ fn keyframes(scope: &Scope<'_>, input: Value, where_: &str) -> Result<Value> {
     let output = scope.new_array(frames.len())?;
     for (index, frame) in frames.into_iter().enumerate() {
         let value = scope.new_object();
-        scope.put(
-            value,
-            "offset",
-            frame.offset.map(Value::number).unwrap_or(Value::null()),
-        )?;
+        let offset = match frame.offset {
+            Some(KeyframeOffset::At(offset)) => Value::number(offset),
+            Some(KeyframeOffset::Range(range)) => {
+                scope.put(value, "range", scope.literal(&range.to_css()))?;
+                Value::null()
+            }
+            None => Value::null(),
+        };
+        scope.put(value, "offset", offset)?;
         scope.put(value, "computed", Value::number(frame.computed))?;
         scope.put(value, "easing", frame.easing)?;
         scope.put(value, "composite", frame.composite)?;
@@ -844,6 +887,12 @@ fn set_effect(
                 &hyphenated,
             );
         }
+        let range = scope.get(frame, "range")?;
+        let range = if range.is_undefined() {
+            None
+        } else {
+            RangeOffset::from_css(&scope.text(range)?)
+        };
         let easing = scope.text(scope.string(scope.get(frame, "easing")?)?)?;
         let easing = match easing.trim() {
             "" | "linear" => None,
@@ -880,6 +929,7 @@ fn set_effect(
         }
         parsed.push(sk_css::ScriptFrame {
             offset: offset as f32,
+            range,
             easing,
             decls,
         });

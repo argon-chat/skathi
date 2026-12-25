@@ -364,7 +364,7 @@ const open = ref(false);
     edgeCases: [
       "With a `border` and `border-radius`, the content is clipped to the inner rounded edge, inside the border.",
       "`contain: paint` makes a `visible` axis compute to `clip`.",
-      "An element that does not scroll reports `scrollTop` as `0` and ignores writes to it.",
+      "An element that does not scroll reports `scrollTop` as `0` and ignores writes to it. An `overflow: hidden` one scrolls by script while a scroll-driven animation follows it.",
     ],
   },
   "overflow-x": {

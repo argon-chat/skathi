@@ -19,7 +19,8 @@ use sk_css::timeline::{
 use sk_css::{Attachment, Moved, ScrollKey};
 
 use crate::tree::{self, Tree};
-use crate::{render, scroll, sticky, windows};
+use crate::windows::{self, WinKey};
+use crate::{render, scroll, sticky};
 
 /// Frames in a row that may each move a timeline's range for the next one. A layout that depends on
 /// what the animation does to it then keeps the range it was drawn with, until the page changes or
@@ -38,9 +39,15 @@ struct Source {
 struct Binding {
     key: ScrollKey,
     source: Option<Source>,
+    /// The place in [`Bindings::ports`] of what `source` scrolls.
+    port: usize,
     geometry: Option<TimelineGeometry>,
-    /// Where the scroller was at the last sample.
-    position: Option<f64>,
+    /// What `geometry` was measured from, when nothing but the scroll moves the subject.
+    laid: Option<Laid>,
+    /// Whether the animation has yet to hear of `geometry`.
+    stale: bool,
+    /// The scroll positions the animation need not hear of.
+    still: Option<[f64; 2]>,
     /// Frames in a row that left the range elsewhere than they drew it, [`MAX_CHASE`] to hold it.
     chased: u32,
 }
@@ -51,9 +58,54 @@ impl Binding {
     }
 }
 
+/// One axis of a scroller, which many timelines may share.
+struct Port {
+    scroller: u32,
+    horizontal: bool,
+    /// Where the scroller was at the last sample.
+    position: Option<f64>,
+}
+
+/// A scroller as laid out, in window px along one axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Scrollport {
+    win: WinKey,
+    horizontal: bool,
+    start: f32,
+    size: f32,
+    /// How far it was scrolled when it was drawn, and how far it can be.
+    scrolled: f64,
+    max: f64,
+    padding: [f32; 2],
+    zoom: f64,
+}
+
+/// A subject in its scroller, along one axis.
+#[derive(Clone, Copy, Debug)]
+struct Laid {
+    /// From the start of the scrolled content.
+    start: f64,
+    size: f32,
+    port: Scrollport,
+}
+
+impl Laid {
+    /// Whether every range of the subject is within `slack` of where it was.
+    fn near(&self, was: &Laid, slack: f64) -> bool {
+        let port = Scrollport {
+            start: was.port.start,
+            scrolled: was.port.scrolled,
+            ..self.port
+        };
+        let off = (self.start - was.start).abs() + f64::from((self.size - was.size).abs());
+        port == was.port && off <= slack
+    }
+}
+
 #[derive(Default)]
 struct Bindings {
     list: Vec<Binding>,
+    ports: Vec<Port>,
     /// The animator's and the tree's revisions `list` was resolved at.
     at: Option<(u64, u64)>,
 }
@@ -66,6 +118,10 @@ thread_local! {
     static MOVED: RefCell<HashSet<u32>> = RefCell::default();
     /// Nodes laid out differently since the last frame on screen.
     static REFLOWED: RefCell<HashSet<u32>> = RefCell::default();
+    /// Boxes with `overflow: hidden` that a timeline has followed: the only ones a script can scroll.
+    static HIDDEN: RefCell<HashSet<u32>> = RefCell::default();
+    /// Whether a window other than the one being built has something to draw again.
+    static ELSEWHERE: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) fn active() -> bool {
@@ -75,6 +131,19 @@ pub(crate) fn active() -> bool {
 /// Whether a layout has gone by unmeasured.
 pub(crate) fn unmeasured() -> bool {
     active() && MEASURED_AT.get() != render::layout_count()
+}
+
+/// Whether the box `id`, which the user cannot scroll, needs a scroll position.
+pub(crate) fn scrolls_hidden(id: u32, node: &tree::Node) -> bool {
+    HIDDEN.with_borrow(|set| set.contains(&id))
+        && node
+            .computed
+            .as_ref()
+            .is_some_and(|cs| cs.extras.overflow_names(&cs.base).contains(&"hidden"))
+}
+
+pub(crate) fn gc(live: &impl Fn(u32) -> bool) {
+    HIDDEN.with_borrow_mut(|set| set.retain(|&id| live(id)));
 }
 
 pub(crate) fn take_moved() -> HashSet<u32> {
@@ -179,7 +248,9 @@ pub(crate) fn scroller_of(timeline: &ScriptTimeline) -> Option<u32> {
 /// A script's timeline where it is now, after the last layout.
 pub(crate) fn read(timeline: &ScriptTimeline) -> Option<TimelineSample> {
     let source = tree::read_tree(|t| source_of(t, timeline))?;
-    Some(sample_at(position(&source)?, measure(&source)?))
+    let port = scrollport(source.scroller, source.horizontal)?;
+    let at = position(source.scroller, source.horizontal)?;
+    Some(sample_at(at, measure(&source, &port)?))
 }
 
 fn sample_at(position: f64, geometry: TimelineGeometry) -> TimelineSample {
@@ -255,16 +326,15 @@ fn below(t: &Tree, scope: u32, name: &str) -> Option<(u32, Declared)> {
         .map(|(_, id, timeline)| (id, timeline))
 }
 
-/// Whether `id` can be scrolled on the axis at all; `overflow: hidden` clips and never scrolls.
+/// Whether `id` can be scrolled on the axis at all, by the user or a script.
 fn scrolls(t: &Tree, id: u32, horizontal: bool) -> bool {
     let Some(cs) = t.node(id).and_then(|n| n.computed.as_ref()) else {
         return id == t.root;
     };
-    let overflow = &cs.base.overflow;
-    let own = if horizontal { overflow.x } else { overflow.y };
-    match own {
-        None => id == root_of(t, id),
-        Some(overflow) => overflow == gpui::Overflow::Scroll,
+    let [x, y] = cs.extras.overflow_names(&cs.base);
+    match if horizontal { x } else { y } {
+        "visible" => id == root_of(t, id),
+        name => name != "clip",
     }
 }
 
@@ -292,43 +362,20 @@ fn followed(id: u32, scroller: u32, horizontal: bool) -> f64 {
     })
 }
 
-fn measure(source: &Source) -> Option<TimelineGeometry> {
-    let Source {
-        scroller,
-        horizontal,
-        subject,
-    } = *source;
+fn scrollport(scroller: u32, horizontal: bool) -> Option<Scrollport> {
     if !tree::read_tree(|t| scrolls(t, scroller, horizontal)) {
         return None;
     }
-    let handle = render::scroll_handle_of(scroller)?;
+    let max = along(render::scroll_handle_of(scroller)?.max_offset(), horizontal);
     let port = scroll::scrollport(scroller)?;
-    // CSS pixels: what insets and ranges are written in.
-    let zoom = f64::from(crate::zoom::factor(scroller));
-    let max = along(handle.max_offset(), horizontal);
     if max <= 0.0 {
         return None;
     }
-    let geometry = |view| TimelineGeometry {
-        max_scroll: max / zoom,
-        view,
-    };
-    let Some((subject, inset)) = subject else {
-        return Some(geometry(None));
-    };
-    let rect = render::bounds_of(subject)?;
-    let (start, size, port_start, port_size) = if horizontal {
-        (rect.0, rect.2, port.0, port.2)
+    let (start, size) = if horizontal {
+        (port.0, port.2)
     } else {
-        (rect.1, rect.3, port.1, port.3)
+        (port.1, port.3)
     };
-    let scrolled = f64::from(scroll::drawn_at(scroller, horizontal)).clamp(0.0, max);
-    let (held, mut travels) = sticky::travels(subject, scroller, horizontal, scrolled);
-    let held = held + followed(subject, scroller, horizontal);
-    for travel in &mut travels {
-        travel.from /= zoom;
-        travel.length /= zoom;
-    }
     let padding = tree::read_tree(|t| {
         let cs = t.node(scroller)?.computed.as_ref()?;
         let [top, right, bottom, left] = cs.extras.snap.padding_px(port.2, port.3);
@@ -337,16 +384,66 @@ fn measure(source: &Source) -> Option<TimelineGeometry> {
         } else {
             [top, bottom]
         })
+    });
+    Some(Scrollport {
+        win: windows::window_of_node(scroller),
+        horizontal,
+        start,
+        size,
+        scrolled: f64::from(scroll::drawn_at(scroller, horizontal)).clamp(0.0, max),
+        max,
+        padding: padding.unwrap_or_default(),
+        zoom: f64::from(crate::zoom::factor(scroller)),
     })
-    .unwrap_or_default();
+}
+
+fn laid_out(subject: u32, port: &Scrollport) -> Option<Laid> {
+    let rect = windows::peek(port.win, |w| w.rect(subject))
+        .flatten()
+        .or_else(|| render::bounds_of(subject))?;
+    let (start, size) = if port.horizontal {
+        (rect.0, rect.2)
+    } else {
+        (rect.1, rect.3)
+    };
+    Some(Laid {
+        start: f64::from(start - port.start) + port.scrolled,
+        size,
+        port: *port,
+    })
+}
+
+/// The timeline of `source` in the scroller `port`, in CSS pixels: what insets and ranges are
+/// written in.
+fn measure(source: &Source, port: &Scrollport) -> Option<TimelineGeometry> {
+    let zoom = port.zoom;
+    let geometry = |view| TimelineGeometry {
+        max_scroll: port.max / zoom,
+        view,
+    };
+    let Some((subject, inset)) = source.subject else {
+        return Some(geometry(None));
+    };
+    let laid = laid_out(subject, port)?;
+    let Source {
+        scroller,
+        horizontal,
+        ..
+    } = *source;
+    let (held, mut travels) = sticky::travels(subject, scroller, horizontal, port.scrolled);
+    let held = held + followed(subject, scroller, horizontal);
+    for travel in &mut travels {
+        travel.from /= zoom;
+        travel.length /= zoom;
+    }
     let inset = [0, 1].map(|i| match inset[i] {
-        sk_css::snap::ScrollInset::Auto => f64::from(padding[i]),
-        edge => f64::from(edge.resolve(port_size / zoom as f32)),
+        sk_css::snap::ScrollInset::Auto => f64::from(port.padding[i]),
+        edge => f64::from(edge.resolve(port.size / zoom as f32)),
     });
     let ranges = ViewGeometry {
-        start: (f64::from(start - port_start) + scrolled - held) / zoom,
-        size: f64::from(size) / zoom,
-        port: f64::from(port_size) / zoom,
+        start: (laid.start - held) / zoom,
+        size: f64::from(laid.size) / zoom,
+        port: f64::from(port.size) / zoom,
         inset,
         travels,
     }
@@ -385,6 +482,24 @@ fn bind(bindings: &mut Bindings) {
         known.entry(binding.key.node).or_default().push(binding);
     }
     let runs = tree::scroll_runs();
+    let old_ports = std::mem::take(&mut bindings.ports);
+    let mut ports = std::collections::HashMap::new();
+    let mut port_of = |source: &Option<Source>| {
+        let Some(source) = source else {
+            return usize::MAX;
+        };
+        let axis = (source.scroller, source.horizontal);
+        *ports.entry(axis).or_insert_with(|| {
+            let (scroller, horizontal) = axis;
+            let known = |p: &&Port| (p.scroller, p.horizontal) == axis;
+            bindings.ports.push(Port {
+                scroller,
+                horizontal,
+                position: old_ports.iter().find(known).and_then(|p| p.position),
+            });
+            bindings.ports.len() - 1
+        })
+    };
     bindings.list = tree::read_tree(|t| {
         runs.into_iter()
             .map(|(key, timeline)| {
@@ -401,9 +516,12 @@ fn bind(bindings: &mut Bindings) {
                     .find(|b| b.source == source);
                 let mut binding = Binding {
                     key,
+                    port: port_of(&source),
                     source,
                     geometry: known.and_then(|b| b.geometry),
-                    position: known.and_then(|b| b.position),
+                    laid: None,
+                    stale: true,
+                    still: None,
                     chased: known.map_or(0, |b| b.chased),
                 };
                 binding.release();
@@ -411,6 +529,20 @@ fn bind(bindings: &mut Bindings) {
             })
             .collect()
     });
+    let hidden: Vec<u32> = tree::read_tree(|t| {
+        let scrollers = bindings.ports.iter().map(|port| port.scroller);
+        scrollers
+            .filter(|&id| {
+                let cs = t.node(id).and_then(|n| n.computed.as_ref());
+                cs.is_some_and(|cs| cs.extras.overflow_names(&cs.base).contains(&"hidden"))
+            })
+            .collect()
+    });
+    for id in hidden {
+        if HIDDEN.with_borrow_mut(|set| set.insert(id)) {
+            tree::with_tree(|t| t.touch_subtree(id, false));
+        }
+    }
     // A new timeline is measured at the next layout, or now if there is nothing to lay out.
     MEASURED_AT.set(u64::MAX);
 }
@@ -419,18 +551,44 @@ fn bind(bindings: &mut Bindings) {
 /// whether the frame draws that layout, so that a move is for the next one.
 fn measure_all(bindings: &mut Bindings, last: bool) -> bool {
     let slack = 1.0 / f64::from(tree::env().scale_factor.max(0.1)) + 1e-3;
+    let ports: Vec<Option<Scrollport>> = bindings
+        .ports
+        .iter()
+        .map(|port| scrollport(port.scroller, port.horizontal))
+        .collect();
+    let free = !sticky::any() && !crate::anchor::any_placed();
     let mut moved = false;
     for binding in &mut bindings.list {
         if binding.chased == MAX_CHASE {
             continue;
         }
-        let next = binding.source.as_ref().and_then(measure);
+        let port = ports.get(binding.port).copied().flatten();
+        let laid = binding
+            .source
+            .as_ref()
+            .and_then(|source| source.subject)
+            .filter(|_| free)
+            .zip(port.as_ref())
+            .and_then(|((subject, _), port)| laid_out(subject, port));
+        if laid
+            .as_ref()
+            .zip(binding.laid.as_ref())
+            .is_some_and(|(now, was)| now.near(was, slack))
+        {
+            continue;
+        }
+        binding.laid = None;
+        let source = binding.source.as_ref().zip(port.as_ref());
+        let next = source.and_then(|(source, port)| measure(source, port));
         let same = match (&binding.geometry, &next) {
             (Some(a), Some(b)) => same_place(a, b, slack),
             (None, None) => true,
             _ => false,
         };
         if same {
+            if laid.is_some() {
+                (binding.geometry, binding.laid) = (next, laid);
+            }
             continue;
         }
         if last {
@@ -440,15 +598,17 @@ fn measure_all(bindings: &mut Bindings, last: bool) -> bool {
             }
         }
         binding.geometry = next;
+        binding.laid = laid;
+        binding.stale = true;
         moved = true;
     }
     moved
 }
 
-fn position(source: &Source) -> Option<f64> {
-    let handle = render::scroll_handle_of(source.scroller)?;
-    let zoom = f64::from(crate::zoom::factor(source.scroller));
-    Some(-along(handle.offset(), source.horizontal) / zoom)
+fn position(scroller: u32, horizontal: bool) -> Option<f64> {
+    let handle = render::scroll_handle_of(scroller)?;
+    let zoom = f64::from(crate::zoom::factor(scroller));
+    Some(-along(handle.offset(), horizontal) / zoom)
 }
 
 /// Moves every scroll-driven animation to where its scroller is now. `true` when that changes what
@@ -462,21 +622,41 @@ pub(crate) fn sample() -> bool {
     }
     let moved: Vec<(u32, Moved)> = BINDINGS.with_borrow_mut(|bindings| {
         bind(bindings);
+        let scrolled: Vec<bool> = bindings
+            .ports
+            .iter_mut()
+            .map(|port| {
+                let at = position(port.scroller, port.horizontal);
+                std::mem::replace(&mut port.position, at) != at
+            })
+            .collect();
+        let ports = &bindings.ports;
         bindings
             .list
             .iter_mut()
             .filter_map(|binding| {
-                let at = binding.source.as_ref().and_then(position);
-                if binding.position != at {
-                    binding.position = at;
+                let scrolled = scrolled.get(binding.port).copied().unwrap_or(false);
+                if scrolled {
                     binding.release();
                 }
+                if !scrolled && !binding.stale {
+                    return None;
+                }
+                let at = ports.get(binding.port).and_then(|port| port.position);
                 let sample = binding
                     .geometry
                     .zip(at)
                     .map(|(geometry, at)| sample_at(at, geometry));
-                let moved = tree::sample_scroll(binding.key, sample);
-                (moved != Moved::No).then_some((binding.key.node, moved))
+                let passed = |[from, to]: [f64; 2]| {
+                    sample.is_some_and(|sample| from < sample.scroll && sample.scroll < to)
+                };
+                if !binding.stale && binding.still.is_some_and(passed) {
+                    return None;
+                }
+                binding.stale = false;
+                let sampled = tree::sample_scroll(binding.key, sample);
+                binding.still = sampled.still;
+                (sampled.moved != Moved::No).then_some((binding.key.node, sampled.moved))
             })
             .collect()
     });
@@ -506,10 +686,27 @@ pub(crate) fn sample() -> bool {
         .filter(|&&(node, _)| windows::window_of_node(node) == primary)
         .count();
     if here < moved.len() {
-        crate::SHELL_REDRAW_PENDING.set(true);
-        sk_runtime::frames::wake();
+        redraw_elsewhere();
     }
     here > 0
+}
+
+fn redraw_elsewhere() {
+    ELSEWHERE.set(true);
+    sk_runtime::frames::wake();
+}
+
+/// Whether the other windows have yet to draw what a scroll or a layout moved in them.
+pub(crate) fn take_elsewhere() -> bool {
+    ELSEWHERE.replace(false)
+}
+
+/// Before the build of a pop-out, whose layout the primary window's next frame measures.
+pub(crate) fn before_secondary_build() {
+    if active() && sample() {
+        redraw_elsewhere();
+    }
+    before_build(false);
 }
 
 /// Before a build reads the animator. `settled` is whether [`after_layout`] follows it; when not,

@@ -725,7 +725,6 @@ const domAndEvents = section("DOM and events", [
       "Pass it as the `timeline` of `element.animate()`, with `rangeStart` and `rangeEnd` for a part of the scroll.",
       "Each frame draws the values of the scroll position it draws, without running a script.",
     ],
-    limitations: ["A box with `overflow: hidden` does not scroll, so its timeline is inactive."],
     aliases: ["animation timeline", "rangeStart", "rangeEnd", "CSS.percent", "CSSUnitValue"],
     related: ["view-timeline", "web-animations"],
   }),
@@ -734,8 +733,8 @@ const domAndEvents = section("DOM and events", [
     notes: [
       "Takes a `subject`, an `axis`, and an `inset` as CSS text or an array of `CSS.px()` and `CSS.percent()`.",
       "`rangeStart` and `rangeEnd` of `element.animate()` take the names `cover`, `contain`, `entry`, `exit`, `entry-crossing`, `exit-crossing` and `scroll`.",
+      'The `offset` of a keyframe takes them too: `"entry 0%"` or `{ rangeName: "entry", offset: CSS.percent(0) }`.',
     ],
-    limitations: ["The `offset` of a keyframe takes a number, not a range name such as `entry 0%`."],
     aliases: ["rangeStart", "rangeEnd", "startOffset", "endOffset", "scroll-driven animations"],
     related: ["scroll-timeline", "web-animations", "intersection-observer"],
   }),

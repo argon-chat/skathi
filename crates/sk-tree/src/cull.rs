@@ -67,9 +67,11 @@ thread_local! {
     /// The focused and pointer-capturing nodes and their ancestors.
     static PINNED: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
     static BLOCKED: RefCell<IdMap<(u64, bool)>> = RefCell::new(IdMap::default());
-    /// How far a scroll-driven transform puts a node from its layout, at the size and the style it had.
+    /// What a scroll-driven transform does to a node, at the size and the style it had.
     static DISPLACED: RefCell<IdMap<Displaced>> = RefCell::new(IdMap::default());
-    /// The same for a node and everything in it: how far outside its box it may paint.
+    /// The nodes of this frame a scroll-driven transform moves, and how.
+    static DRIVEN: RefCell<IdMap<Displacement>> = RefCell::new(IdMap::default());
+    /// How far outside its box a node and everything in it may paint.
     static REACH: RefCell<IdMap<f32>> = RefCell::new(IdMap::default());
 }
 
@@ -112,8 +114,7 @@ pub(crate) fn begin_frame(window: &Window, now: std::time::Instant) {
             moving.clear();
             crate::tree::moving_paths(now, &mut hot);
             crate::tree::moving_nodes(now, &mut moving);
-            measure_reach(window, now, k);
-            crate::tree::scroll_displaced(&mut moving);
+            measure_reach(&crate::tree::scroll_displaced(), window, now, k);
         })
     });
     let held =
@@ -140,39 +141,100 @@ pub(crate) fn forget_displacement(id: u32) {
 struct Displaced {
     size: (f32, f32),
     base: Rc<gpui::StyleRefinement>,
-    distance: f32,
+    by: Displacement,
 }
 
-fn measure_reach(window: &Window, now: std::time::Instant, k: WinKey) {
+/// What a transform does to a box and to what is in it.
+#[derive(Clone, Copy, Debug)]
+struct Displacement {
+    /// How far an edge of the box ends up from its layout.
+    distance: f32,
+    /// How much longer a distance inside the box can get along an axis.
+    stretch: f32,
+}
+
+impl Displacement {
+    const UNKNOWN: Self = Self {
+        distance: f32::INFINITY,
+        stretch: 1.0,
+    };
+
+    /// How far outside the box something may be that is `inner` outside a box in it.
+    fn reach(self, inner: f32) -> f32 {
+        if inner == 0.0 || self.stretch == 0.0 {
+            self.distance
+        } else {
+            self.distance + self.stretch * inner
+        }
+    }
+}
+
+fn is_moving(id: u32) -> bool {
+    MOVING.with(|m| m.borrow().contains(&id)) || DRIVEN.with(|m| m.borrow().contains_key(&id))
+}
+
+fn measure_reach(nodes: &[u32], window: &Window, now: std::time::Instant, k: WinKey) {
     REACH.with(|m| m.borrow_mut().clear());
-    let mut nodes = HashSet::new();
-    crate::tree::scroll_displaced(&mut nodes);
+    DRIVEN.with(|m| m.borrow_mut().clear());
     if nodes.is_empty() {
         DISPLACED.with(|m| m.borrow_mut().clear());
         return;
     }
     crate::tree::read_tree(|t| {
-        let distances: IdMap<f32> = nodes
-            .into_iter()
-            .map(|id| {
-                let distance = displacement(t, id, window, now, k);
-                (id, distance.unwrap_or(f32::INFINITY))
+        let mut moved = known_displacements(t, nodes, k);
+        for &id in nodes {
+            moved.entry(id).or_insert_with(|| {
+                displacement(t, id, window, now, k).unwrap_or(Displacement::UNKNOWN)
+            });
+        }
+        let resting = RefCell::new(IdMap::default());
+        let by = |id: u32| {
+            moved.get(&id).copied().unwrap_or_else(|| {
+                *(resting.borrow_mut().entry(id)).or_insert_with(|| Displacement {
+                    distance: 0.0,
+                    stretch: resting_stretch(t, id, window, k),
+                })
             })
-            .collect();
+        };
         REACH.with(|m| {
-            spread(&distances, &mut m.borrow_mut(), |id| {
+            spread(nodes, &mut m.borrow_mut(), by, |id| {
                 t.node(id).map_or(0, |n| n.parent)
             });
         });
+        DRIVEN.with(|m| m.replace(moved));
     });
 }
 
-/// Each ancestor reaches as far as the displacements on the way down to a node add up to.
-fn spread(distances: &IdMap<f32>, reach: &mut IdMap<f32>, parent: impl Fn(u32) -> u32) {
-    for &id in distances.keys() {
+/// The displacements worked out before, of the nodes that still have the size and the style.
+fn known_displacements(t: &Tree, nodes: &[u32], k: WinKey) -> IdMap<Displacement> {
+    let known = |w: &windows::WindowState| {
+        DISPLACED.with(|m| {
+            let m = m.borrow();
+            let same = |&id: &u32| {
+                let known = m.get(&id)?;
+                let (_, _, w, h) = w.prev_rect(id)?;
+                let cs = t.node(id)?.computed.as_ref()?;
+                (known.size == (w, h) && Rc::ptr_eq(&known.base, &cs.base))
+                    .then_some((id, known.by))
+            };
+            nodes.iter().filter_map(same).collect()
+        })
+    };
+    windows::peek(k, known).unwrap_or_default()
+}
+
+/// Takes the displacements on the way down to each node up to its ancestors, through the
+/// transforms around it.
+fn spread(
+    nodes: &[u32],
+    reach: &mut IdMap<f32>,
+    by: impl Fn(u32) -> Displacement,
+    parent: impl Fn(u32) -> u32,
+) {
+    for &id in nodes {
         let (mut cur, mut sum) = (id, 0.0);
         while cur != 0 {
-            sum += distances.get(&cur).copied().unwrap_or(0.0);
+            sum = by(cur).reach(sum);
             let known = reach.entry(cur).or_insert(-1.0);
             if *known >= sum {
                 break;
@@ -183,38 +245,68 @@ fn spread(distances: &IdMap<f32>, reach: &mut IdMap<f32>, parent: impl Fn(u32) -
     }
 }
 
+fn transform_of(
+    style: &gpui::StyleRefinement,
+    (x, y, w, h): Rect,
+    window: &Window,
+) -> (gpui::TransformationMatrix, Bounds<Pixels>) {
+    use gpui::Refineable as _;
+    let mut whole = gpui::Style::default();
+    whole.refine(style);
+    let bounds = Bounds {
+        origin: gpui::point(gpui::px(x), gpui::px(y)),
+        size: gpui::size(gpui::px(w), gpui::px(h)),
+    };
+    (
+        whole.transform_matrix(bounds, window.scale_factor()),
+        bounds,
+    )
+}
+
+fn stretch(matrix: &gpui::TransformationMatrix) -> f32 {
+    let [across, down] = matrix.rotation_scale.map(|[x, y]| x.abs() + y.abs());
+    across.max(down)
+}
+
+/// The stretch of a box no scroll transforms.
+fn resting_stretch(t: &Tree, id: u32, window: &Window, k: WinKey) -> f32 {
+    let Some(cs) = t.node(id).and_then(|n| n.computed.as_ref()) else {
+        return 1.0;
+    };
+    let base = &cs.base;
+    if base.vn_transform.is_none() && base.vn_rotate.is_none() && base.vn_scale.flatten().is_none()
+    {
+        return 1.0;
+    }
+    let rect = windows::peek(k, |w| w.prev_rect(id)).flatten();
+    stretch(&transform_of(base, rect.unwrap_or_default(), window).0)
+}
+
 fn displacement(
     t: &Tree,
     id: u32,
     window: &Window,
     now: std::time::Instant,
     k: WinKey,
-) -> Option<f32> {
+) -> Option<Displacement> {
     use gpui::Refineable as _;
-    let (x, y, w, h) = windows::peek(k, |w| w.prev_rect(id)).flatten()?;
+    let rect = windows::peek(k, |w| w.prev_rect(id)).flatten()?;
+    let (x, y, w, h) = rect;
     let cs = t.node(id)?.computed.as_ref()?;
-    let known = DISPLACED.with(|m| {
-        let m = m.borrow();
-        let known = m.get(&id)?;
-        (known.size == (w, h) && Rc::ptr_eq(&known.base, &cs.base)).then_some(known.distance)
-    });
-    if known.is_some() {
-        return known;
-    }
     let overlay = crate::tree::animation_overlay(id, &cs.base, now)?;
-    let mut style = gpui::Style::default();
-    style.refine(&cs.base);
+    let mut style = (*cs.base).clone();
     style.refine(&overlay);
-    let bounds = Bounds {
-        origin: gpui::point(gpui::px(x), gpui::px(y)),
-        size: gpui::size(gpui::px(w), gpui::px(h)),
-    };
-    let matrix = style.transform_matrix(bounds, window.scale_factor());
+    crate::zoom::apply(&mut style, cs);
+    let (matrix, bounds) = transform_of(&style, rect, window);
     let (x1, y1, w1, h1) = crate::render::rect_of(window.transformed_bounds(matrix, bounds));
     let distance = [x1 - x, y1 - y, x1 + w1 - x - w, y1 + h1 - y - h]
         .into_iter()
         .map(f32::abs)
         .fold(0.0, f32::max);
+    let by = Displacement {
+        distance,
+        stretch: stretch(&matrix),
+    };
     DISPLACED.with(|m| {
         let base = cs.base.clone();
         m.borrow_mut().insert(
@@ -222,11 +314,11 @@ fn displacement(
             Displaced {
                 size: (w, h),
                 base,
-                distance,
+                by,
             },
         )
     });
-    Some(distance)
+    Some(by)
 }
 
 fn reach(id: u32) -> f32 {
@@ -337,7 +429,7 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
             let mut clip = outer.clip;
             let cs = node.computed.as_ref();
             // A sticky box does not move with the scroll the shift below predicts.
-            if MOVING.with(|m| m.borrow().contains(&parent))
+            if is_moving(parent)
                 || cs.is_some_and(|cs| {
                     cs.base.vn_transform.is_some()
                         || cs.base.vn_translate.is_some()
@@ -390,7 +482,7 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
                         || matches!(item.size.width, Some(gpui::Length::VnCalcSize(_)))
                         || matches!(item.margin.left, Some(gpui::Length::Auto))
                         || matches!(item.margin.right, Some(gpui::Length::Auto))
-                        || MOVING.with(|m| m.borrow().contains(&parent))
+                        || is_moving(parent)
                     {
                         return false;
                     }
@@ -1054,14 +1146,46 @@ impl Element for Placeholder {
 mod tests {
     use super::*;
 
-    #[test]
-    fn displacements_add_up_along_a_path_and_not_across_siblings() {
+    fn reaches(moved: &[(u32, f32, f32)]) -> [f32; 5] {
         // 1 > 2 > 3 > 4, 1 > 5
         let parent = |id| [0, 0, 1, 2, 3, 1][id as usize];
-        let distances = [(2, 10.0), (4, 5.0), (5, 12.0)].into_iter().collect();
+        let by = |id| {
+            let of = moved.iter().find(|m| m.0 == id);
+            let &(_, distance, stretch) = of.unwrap_or(&(id, 0.0, 1.0));
+            Displacement { distance, stretch }
+        };
         let mut reach = IdMap::default();
-        spread(&distances, &mut reach, parent);
-        let got = [1, 2, 3, 4, 5].map(|id| reach[&id]);
+        let nodes: Vec<u32> = moved.iter().map(|m| m.0).collect();
+        spread(&nodes, &mut reach, by, parent);
+        [1, 2, 3, 4, 5].map(|id| reach.get(&id).copied().unwrap_or_default())
+    }
+
+    #[test]
+    fn displacements_add_up_along_a_path_and_not_across_siblings() {
+        let got = reaches(&[(2, 10.0, 1.0), (4, 5.0, 1.0), (5, 12.0, 1.0)]);
         assert_eq!(got, [15.0, 15.0, 5.0, 5.0, 12.0]);
+    }
+
+    #[test]
+    fn a_displacement_grows_with_the_transforms_around_it_only() {
+        let got = reaches(&[(2, 10.0, 3.0), (4, 5.0, 2.0)]);
+        assert_eq!(got, [25.0, 25.0, 5.0, 5.0, 0.0]);
+        let got = reaches(&[(2, 10.0, 0.0), (4, f32::INFINITY, 1.0)]);
+        assert_eq!(
+            got[..2],
+            [10.0, 10.0],
+            "nothing in a box scaled to 0 is seen"
+        );
+    }
+
+    #[test]
+    fn a_rotation_stretches_across_the_diagonal() {
+        let matrix = |rotation_scale| gpui::TransformationMatrix {
+            rotation_scale,
+            translation: [0.0; 2],
+        };
+        assert_eq!(stretch(&matrix([[0.0, -1.0], [1.0, 0.0]])), 1.0);
+        assert_eq!(stretch(&matrix([[0.6, -0.8], [0.8, 0.6]])), 1.4000001);
+        assert_eq!(stretch(&matrix([[-2.0, 0.0], [0.0, 1.0]])), 2.0);
     }
 }
