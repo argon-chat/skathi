@@ -4,10 +4,11 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use super::report::{Cause, Module, Text};
-use super::{report, state, FAULT_LIMIT};
+use super::slot::Slot;
+use super::{report, state, FAULT_LIMIT, PREPARING};
 
 #[cfg(target_os = "linux")]
 #[path = "elf.rs"]
@@ -209,13 +210,36 @@ static PROCESS: AtomicI32 = AtomicI32::new(0);
 static REPORTER: AtomicU64 = AtomicU64::new(0);
 /// The thread whose fault is reported: the first one, as the process ends with it.
 static FAULTED: AtomicU64 = AtomicU64::new(0);
-static FAULT: AtomicPtr<Fault> = AtomicPtr::new(null_mut());
+static FAULT: Slot<Fault> = Slot::new();
 
 struct Fault {
     signal: c_int,
     info: *const libc::siginfo_t,
     context: *const c_void,
     thread: u64,
+}
+
+/// What a report needs of a [`Fault`], whose thread goes on once it has waited long enough.
+struct Taken {
+    signal: c_int,
+    /// Of the two signals that have one.
+    address: Option<usize>,
+    registers: Registers,
+    thread: u64,
+}
+
+impl Fault {
+    fn copy(&self) -> Taken {
+        let has_address = matches!(self.signal, libc::SIGSEGV | libc::SIGBUS);
+        Taken {
+            signal: self.signal,
+            // SAFETY: the record of a signal whose thread waits; `si_addr` is set for these two.
+            address: has_address.then(|| unsafe { (*self.info).si_addr() } as usize),
+            // SAFETY: the context of a signal whose thread waits.
+            registers: unsafe { binary_registers(self.context) },
+            thread: self.thread,
+        }
+    }
 }
 
 fn pipe() -> Option<(c_int, c_int)> {
@@ -253,15 +277,14 @@ pub fn install() {
                     if unsafe { libc::read(wait, (&raw mut byte).cast(), 1) } != 1 {
                         continue;
                     }
-                    // SAFETY: null, or a fault whose thread waits for the answer.
-                    match unsafe { FAULT.swap(null_mut(), Ordering::AcqRel).as_ref() } {
+                    match FAULT.take(Fault::copy) {
                         Some(fault) => {
-                            report_fault(fault);
+                            report_fault(&fault);
                             #[cfg(target_os = "linux")]
                             core_dump::leave_out_unused_memory();
                             write_all(done, &[1]);
                         }
-                        None => super::prepare(),
+                        None => super::prepare_as_reporter(),
                     }
                 }
             });
@@ -293,7 +316,7 @@ pub fn wake_to_prepare() -> bool {
     true
 }
 
-fn report_fault(fault: &Fault) {
+fn report_fault(fault: &Taken) {
     let Some(state) = state() else {
         return;
     };
@@ -307,18 +330,14 @@ fn report_fault(fault: &Fault) {
         .find(|(s, _)| *s == fault.signal)
         .map_or("signal", |(_, name)| name);
     let _ = text.write_str(name);
-    if matches!(fault.signal, libc::SIGSEGV | libc::SIGBUS) {
-        // SAFETY: the record of a signal whose thread waits; `si_addr` is set for these two.
-        let address = unsafe { (*fault.info).si_addr() } as usize;
+    if let Some(address) = fault.address {
         let _ = write!(text, " at 0x{address:x}");
     }
     let length = text.len;
-    // SAFETY: the context of a signal whose thread waits.
-    let registers = unsafe { binary_registers(fault.context) };
     report::write(
         state,
         &Cause::Fault(std::str::from_utf8(&line[..length]).unwrap_or("")),
-        &registers,
+        &fault.registers,
         (fault.thread, ""),
     );
 }
@@ -424,6 +443,10 @@ fn hand_over(fault: &Fault) {
             return;
         }
         if me == REPORTER.load(Ordering::Acquire) {
+            if PREPARING.load(Ordering::Acquire) {
+                return;
+            }
+            FAULT.clear();
             // The report itself faulted: what is written stays, and the first fault goes on.
             write_all(DONE.load(Ordering::Acquire), &[1]);
             loop {
@@ -437,13 +460,16 @@ fn hand_over(fault: &Fault) {
             }
             return;
         }
-        FAULT.store(std::ptr::from_ref(fault).cast_mut(), Ordering::Release);
+        FAULT.put(fault);
         write_all(WAKE.load(Ordering::Acquire), &[0]);
         wait(&mut [libc::pollfd {
             fd: ANSWER.load(Ordering::Acquire),
             events: libc::POLLIN,
             revents: 0,
         }]);
+        FAULT.take_back(fault, || {
+            libc::poll(null_mut(), 0, 1);
+        });
     }
 }
 
