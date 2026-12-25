@@ -106,7 +106,7 @@ pub const CATALOG: &[Entry] = &[
     e("background-clip", Supported, &["text", "border-box", "padding-box", "content-box"], &[], ""),
     e("background-color", Supported, &["red", "transparent"], &[], ""),
     e("background-image", Supported, &["none", "url(a.png)", "mesh-gradient(2 2, red, blue, lime 0% 90%, white)"], &[], ""),
-    e("background-origin", Ignored, &["border-box", "content-box"], &[], ""),
+    e("background-origin", Supported, &["border-box", "padding-box", "content-box"], &[], ""),
     e("background-position", Supported, &["center", "10px 20%"], &[], ""),
     e("background-position-x", Supported, &["center", "10px"], &[], ""),
     e("background-position-y", Supported, &["center", "10px"], &[], ""),

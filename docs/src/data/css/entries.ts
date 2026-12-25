@@ -1824,9 +1824,10 @@ const backgrounds = section("Backgrounds and borders", [
       related: ["webkit-text-fill-color", "background-origin"],
     },
   ),
-  prop("background-origin", NO, "Sets which box background images are positioned from.", {
-    limitations: ["The background fills the padding box."],
-    related: ["background-clip"],
+  nativeProp("background-origin", "Sets which box background images are sized and positioned from.", {
+    values: [v("border-box", OK), v("padding-box", OK), v("content-box", OK)],
+    aliases: ["gradient border"],
+    related: ["background-clip", "background-size", "background-position"],
   }),
   prop(
     "background-attachment",

@@ -321,10 +321,7 @@ fn part_style(t: &Tree, id: u32, thumb: bool, window: &Window) -> Option<StyleRe
         focus,
     );
     let mut style = style.clone();
-    let meshes = style.vn_background_meshes.clone().unwrap_or_default();
-    if extras.background_images.is_some() || !meshes.is_empty() {
-        style.background_layers = Some(extras.resolve_background_layers(&meshes));
-    }
+    crate::render::apply_background_layers(&mut style, extras, false);
     Some(style)
 }
 fn pixels(length: Option<Length>, fallback: f32, base: f32, window: &Window) -> f32 {
