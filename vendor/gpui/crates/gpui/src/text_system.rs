@@ -93,8 +93,13 @@ impl<'a> ClampedRow<'a> {
                 line_start += line.text.len() + 1;
                 continue;
             }
-            let blank = |line: &WrappedLine| line.text.trim().is_empty();
-            if rows == rows_left && lines[ix + 1..].iter().all(blank) {
+            let more = match &lines[ix + 1..] {
+                [] => false,
+                // A line break at the end of a text starts no line.
+                [last] => !last.text.is_empty(),
+                _ => true,
+            };
+            if rows == rows_left && !more {
                 return None;
             }
             let layout = &*line.layout.unwrapped_layout;
@@ -1445,8 +1450,12 @@ impl WindowTextSystem {
                 rules,
             )
         };
-        let lines = shape(text.clone(), runs, max_lines.saturating_add(1))?;
+        let mut lines = shape(text.clone(), runs, max_lines.saturating_add(1))?;
         let Some(row) = ClampedRow::last_of(&lines, max_lines) else {
+            let rows = |line: &WrappedLine| line.wrap_boundaries().len() + 1;
+            if lines.iter().map(rows).sum::<usize>() > max_lines {
+                lines.pop();
+            }
             return Ok(lines);
         };
         let start = row.line_start + row.range.start;

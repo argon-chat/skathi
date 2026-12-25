@@ -3,8 +3,9 @@
 // The selection lives in the host (drags, double click, Shift+click and Ctrl+A change it without a JS round trip);
 // `Selection` reads it on every access through `__sk_selection_get` and writes through `__sk_selection_set`. A boundary
 // in an element's own text (no Text child in the mirror) is handed out as a real Text node by `materialize`.
-// `Range` is a plain JS object over mirror nodes but STATIC (DOM mutations do not move it). `selectstart` and `selectionchange` are host events dispatched by runtime.ts. This module
-// reads no ambient names: everything comes in through `env`, and without `env.host` nothing installs.
+// `Range` is a plain JS object over mirror nodes but STATIC (DOM mutations do not move it). `selectstart` and
+// `selectionchange` are host events dispatched by runtime.ts. This module reads no ambient names: everything comes in
+// through `env`, and without `env.host` nothing installs.
 
 export interface SelectionHost {
   get(): string;

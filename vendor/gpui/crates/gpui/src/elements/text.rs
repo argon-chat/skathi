@@ -2090,6 +2090,9 @@ mod tests {
                 ("aaaa\nbbbb", 1, "aaaa\u{2026}", 1),
                 ("aaaa bbbb cccc\ndddd", 2, "aaaa bbbb cccc\u{2026}", 2),
                 ("aaaa\n\nbbbb", 1, "aaaa\u{2026}", 1),
+                ("aaaa\n", 1, "aaaa", 1),
+                ("aaaa\n\n", 1, "aaaa\u{2026}", 1),
+                ("aaaa\n\n\n", 2, "aaaa|\u{2026}", 2),
             ] {
                 assert_eq!(shown(text, max_lines, window, cx), (want.to_string(), rows));
             }
