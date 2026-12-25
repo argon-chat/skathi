@@ -493,6 +493,11 @@ impl gpui::Render for CachedSubtree {
     }
 }
 
+/// The node is built in a way its boundary has not recorded.
+pub(crate) fn skip(id: u32) {
+    with_entry(id, |e| e.offered = false);
+}
+
 pub(crate) fn boundary<V: 'static>(
     t: &Tree,
     id: u32,

@@ -1291,8 +1291,8 @@ const typography = section("Typography and text", [
   nativeProp("text-box-trim", "Trims above the first line and below the last line using font metrics.", {
     since: "0.7.0",
     values: [v("none", OK), v("trim-start", OK), v("trim-end", OK), v("trim-both", OK)],
-    limitations: [
-      "Trims the block's own lines, with the inline elements and generated content in them. Where a block element comes first or last inside it, that side is not trimmed; a browser trims the nested line.",
+    notes: [
+      "Where a block comes first or last inside the element, its line is trimmed, to its own `text-box-edge`. Padding or a border on that side of the nested block, or an empty block before it, leaves the line whole, as in a browser.",
     ],
     related: ["text-box", "text-box-edge", "line-height"],
   }),

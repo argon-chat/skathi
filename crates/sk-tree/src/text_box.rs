@@ -24,12 +24,55 @@ pub(crate) struct Trim {
 }
 
 impl Trim {
-    pub(crate) fn for_node(tree: &Tree, id: u32) -> Option<Self> {
+    /// The trim of a block container; `outer` is what the containers around it trim of its lines.
+    pub(crate) fn for_node(tree: &Tree, id: u32, outer: TextBoxTrim) -> Option<Self> {
         let trim = crate::inherit::layout_value(tree, id, false, |style| style.text_box_trim);
+        let trim = trim.and(outer);
         (trim != TextBoxTrim::None).then(|| Self {
             trim,
             edge: crate::inherit::layout_value(tree, id, true, |style| style.text_box_edge),
         })
+    }
+
+    pub(crate) fn sides(trim: Option<Self>) -> TextBoxTrim {
+        trim.map_or(TextBoxTrim::None, |trim| trim.trim)
+    }
+
+    /// What is left of `outer`, the trim of a container, in a box that holds its first or last line:
+    /// padding and a border end it, and so do the edges an inline box has in that line.
+    pub(crate) fn inside(
+        outer: TextBoxTrim,
+        style: &gpui::StyleRefinement,
+        inline: bool,
+    ) -> TextBoxTrim {
+        use gpui::IsZero as _;
+        if outer == TextBoxTrim::None {
+            return outer;
+        }
+        let (padding, border, margin) = (&style.padding, &style.border_widths, &style.margin);
+        let flat = |padding: &Option<gpui::DefiniteLength>,
+                    border: &Option<gpui::AbsoluteLength>| {
+            padding.as_ref().is_none_or(|p| p.is_zero())
+                && border.as_ref().is_none_or(|b| b.is_zero())
+        };
+        if inline {
+            let close = |margin: &Option<gpui::Length>| match margin {
+                Some(gpui::Length::Definite(margin)) => margin.is_zero(),
+                _ => true,
+            };
+            let flat = flat(&padding.left, &border.left)
+                && flat(&padding.right, &border.right)
+                && close(&margin.left)
+                && close(&margin.right);
+            return outer.only(flat, flat);
+        }
+        if !matches!(style.display, None | Some(Display::Block)) {
+            return TextBoxTrim::None;
+        }
+        outer.only(
+            flat(&padding.top, &border.top),
+            flat(&padding.bottom, &border.bottom),
+        )
     }
 
     /// What is left of it where only these sides can be trimmed.

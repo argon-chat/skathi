@@ -557,6 +557,35 @@ pub(crate) fn trim_own_edges<'a>(
     trimmed(text, mode, start, end)
 }
 
+/// The children of a box that hold its first and its last line; `None` where that line is of generated
+/// content, of the box itself or of a box that keeps its lines to itself.
+pub(crate) fn outermost(t: &Tree, id: u32, node: &Node) -> (Option<u32>, Option<u32>) {
+    let in_flow =
+        |level: Level| level != Level::Hidden && !matches!(level, Level::OutOfFlow { .. });
+    let at = |side: Side| {
+        let [_, pseudo] = pseudos(node, side);
+        if pseudo.is_some_and(|pseudo| in_flow(pseudo_level(t, id, node, pseudo))) {
+            return None;
+        }
+        let shows = |c: &&u32| {
+            level(t, **c).is_some_and(in_flow)
+                && t.node(**c)
+                    .is_some_and(|n| n.kind != Kind::Text || text_makes_a_box(t, **c, n))
+        };
+        let child = match side {
+            Side::Before => node.children.iter().find(shows),
+            Side::After => node.children.iter().rev().find(shows),
+        };
+        let shares_lines = |c: &u32| {
+            matches!(level(t, *c), Some(Level::Inline | Level::Block))
+                && t.node(*c)
+                    .is_some_and(|n| !REPLACED_TAGS.contains(&t.name(n.tag)))
+        };
+        child.copied().filter(shares_lines)
+    };
+    (at(Side::Before), at(Side::After))
+}
+
 /// A child of a box, built, and where it goes.
 pub(crate) struct Built {
     pub element: AnyElement,

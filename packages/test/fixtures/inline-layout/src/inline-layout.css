@@ -65,3 +65,8 @@
 #root sup {
   font-size: 5px;
 }
+#root aside::before,
+#root aside::after {
+  display: block;
+  content: "new";
+}

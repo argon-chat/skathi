@@ -725,6 +725,15 @@ describe("a paragraph that changes", () => {
     ["the edges of a split box", "block-edges", `p.querySelector("b").style.padding = "0 20px"`],
     ["the offset of a split box", "block-relative", `p.querySelector("b").style.left = "30px"`],
     ["the text before the only block of a box", "block-alone", `p.querySelector("b").prepend("now ")`],
+    [
+      "a block put before one whose line is trimmed",
+      "trim-nested",
+      `const d = document.createElement("div"); d.append("new"); p.prepend(d)`,
+    ],
+    ["the block whose line is trimmed taken out", "trim-nested", `p.firstChild.remove()`],
+    ["the trim of the block around", "trim-nested", `p.style.textBoxTrim = "trim-end"`],
+    ["the padding of a block whose line is trimmed", "trim-nested", `p.firstChild.style.paddingTop = "3px"`],
+    ["the text of a block whose line is trimmed", "trim-nested-deep", `p.querySelector("b").firstChild.data = "x"`],
   ];
   for (const [what, name, change] of CHANGES)
     test(

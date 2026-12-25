@@ -59,14 +59,26 @@ impl TextBoxTrim {
         matches!(self, Self::End | Self::Both)
     }
 
-    /// What is left of it where only these sides can be trimmed.
-    pub fn only(self, start: bool, end: bool) -> Self {
-        match (self.trims_start() && start, self.trims_end() && end) {
+    fn of(start: bool, end: bool) -> Self {
+        match (start, end) {
             (true, true) => Self::Both,
             (true, false) => Self::Start,
             (false, true) => Self::End,
             (false, false) => Self::None,
         }
+    }
+
+    /// What is left of it where only these sides can be trimmed.
+    pub fn only(self, start: bool, end: bool) -> Self {
+        Self::of(self.trims_start() && start, self.trims_end() && end)
+    }
+
+    /// The sides that either trims.
+    pub fn and(self, other: Self) -> Self {
+        Self::of(
+            self.trims_start() || other.trims_start(),
+            self.trims_end() || other.trims_end(),
+        )
     }
 
     pub fn insets(self, edge: TextBoxEdge, metrics: TextBoxMetrics) -> (f32, f32) {
