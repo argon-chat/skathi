@@ -1,7 +1,7 @@
 // Where a background image is sized and positioned from, and what lies under the border, at whole and
 // fractional display scales (CSS Backgrounds 3 §3.6 and §3.7, CSS Images 4 §3.2).
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { launch, readPng, SCREENSHOTS, type SkApp } from "../src/index";
+import { launch, readPng, SCREENSHOTS, type SkApp, WINDOWS } from "../src/index";
 
 setDefaultTimeout(30_000);
 
@@ -208,7 +208,8 @@ const CASES: { name: string; css: string; probes: Probe[]; text?: boolean }[] = 
 const WIDTH = 540;
 const place = (i: number) => ({ x: 10 + (i % 4) * 130, y: 10 + Math.floor(i / 4) * 50 });
 
-for (const scale of [1, 1.5]) {
+// Only Windows takes a scale other than the display's.
+for (const scale of WINDOWS ? [1, 1.5] : [1]) {
   describe.skipIf(!SCREENSHOTS)(`at a display scale of ${scale}`, () => {
     let app: SkApp;
     let shot: ReturnType<typeof readPng>;
@@ -249,8 +250,9 @@ for (const scale of [1, 1.5]) {
       test(name, async () => {
         await (ready ??= prepare());
         const { x, y } = place(i);
+        const k = shot.width / WIDTH;
         for (const [dx, dy, color] of probes) {
-          const pixel = shot.at(Math.floor((x + dx + 0.5) * scale), Math.floor((y + dy + 0.5) * scale));
+          const pixel = shot.at(Math.floor((x + dx + 0.5) * k), Math.floor((y + dy + 0.5) * k));
           const off = Math.max(...pixel.map((v, c) => Math.abs(v - color[c]!)));
           expect(off, `${dx},${dy} is ${pixel}, not ${color}`).toBeLessThanOrEqual(12);
         }
