@@ -41,6 +41,8 @@ indexeddb = ["sk-app/indexeddb"]
 webgpu = ["sk-app/webgpu"]
 battery = ["sk-app/battery"]
 no-devtools = ["sk-app/no-devtools"]
+# Windows and macOS: the JavaScript debugger, once `Builder::allow_debugger` lets it stop the app.
+debugger = ["sk-app/debugger"]
 runtime-shaders = ["sk-app/runtime-shaders"]
 # `<lottie>` and `<sk-sticker>` (ThorVG, C++).
 lottie = ["sk-app/lottie"]

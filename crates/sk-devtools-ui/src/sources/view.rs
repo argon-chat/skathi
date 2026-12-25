@@ -347,9 +347,10 @@ impl Inspector {
         self.reveal();
         let why = self.why_no_debugger();
         let debugs = why.is_none();
+        let refusal = self.sources.refusal.as_deref().map(sentence);
         fill()
             .child(self.sources_toolbar(cx))
-            .when_some(why, |c, why| {
+            .when_some(why.or(refusal), |c, why| {
                 c.child(
                     row()
                         .min_h(px(32.))

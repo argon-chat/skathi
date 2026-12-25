@@ -19,7 +19,7 @@ export class Client {
   #socket: Socket;
   #waiting = new Map<number, (reply: Reply) => void>();
   #last = 0;
-  constructor(target: SkApp) {
+  constructor(target: Pick<SkApp, "slotDir">) {
     const { port, token } = readHandshake(target.slotDir);
     this.token = token;
     this.#socket = connect({ host: "127.0.0.1", port });

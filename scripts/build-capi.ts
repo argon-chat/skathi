@@ -80,7 +80,7 @@ export function buildEngine(out: string, release: boolean) {
   console.log(`Skathi production and dev engines and C headers in ${out}`);
 }
 
-export function buildCaller(kit: string, name: "host" | "modules" | "render"): string {
+export function buildCaller(kit: string, name: "host" | "modules" | "render" | "debugger"): string {
   const exe = join(kit, name + (windows ? ".exe" : ""));
   const link = windows
     ? [
