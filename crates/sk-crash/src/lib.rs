@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 mod redact;
 mod report;
+#[cfg(any(windows, unix))]
+mod slot;
 
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -92,6 +94,17 @@ pub fn configure(details: impl FnOnce() -> Option<Details> + Send + 'static) {
     if !platform::wake_to_prepare() {
         prepare();
     }
+}
+
+static PREPARING: AtomicBool = AtomicBool::new(false);
+
+/// [`prepare`] on the reporting thread, where a fault in it is not one of a report.
+#[cfg(any(windows, unix))]
+fn prepare_as_reporter() {
+    PREPARING.store(true, Ordering::Release);
+    // A panic must not end the thread that later faults wait for.
+    let _ = std::panic::catch_unwind(prepare);
+    PREPARING.store(false, Ordering::Release);
 }
 
 /// Runs what [`configure`] left. Before it has run a report has nowhere to go.
