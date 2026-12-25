@@ -281,3 +281,28 @@ describe("#10 (b) the hidden attribute", () => {
     T,
   );
 });
+
+describe("a grid item whose picture is replayed", () => {
+  test(
+    "keeps its place, and so do the items after it",
+    async () => {
+      const grid = await app.locator("#placed").boundingBox();
+      // A box is replayed only after frames that leave it as it was.
+      await app.eval(`(async () => {
+        for (let i = 0; i < 8; i++) {
+          document.getElementById("m-name").style.color = i % 2 ? "red" : "blue";
+          await new Promise((done) => requestAnimationFrame(done));
+        }
+      })()`);
+      const at = async (id: string) => {
+        const b = await app.locator(id).boundingBox();
+        return [b.x - grid.x, b.y - grid.y, b.w, b.h];
+      };
+      bunExpect(await at("#placed-bar")).toEqual([0, 0, 240, 20]);
+      bunExpect(await at("#placed-main")).toEqual([0, 20, 160, 20]);
+      bunExpect(await at("#placed-side")).toEqual([160, 20, 80, 20]);
+      bunExpect(await at("#placed-end")).toEqual([100, 40, 60, 20]);
+    },
+    T,
+  );
+});
