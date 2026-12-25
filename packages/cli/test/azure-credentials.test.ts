@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { resolveAzureCredentials } from "../cli/azure-credentials";
 
+const shell = Bun.which("pwsh") ?? (process.platform === "win32" && Bun.which("powershell.exe"));
 const direct = { kvu: "url", kvc: "certificate", kvi: "client", kvs: "  test-secret  ", kvt: "tenant" };
 
 test("direct signing preserves the exact secret and reports only the missing field", () => {
@@ -28,7 +29,7 @@ process.exitCode = c.kvi === "override" && c.kvs === "  test-secret  " ? 0 : 1;`
   expect(child.status).toBe(0);
 });
 
-test.skipIf(!Bun.which("pwsh") && !(process.platform === "win32" && Bun.which("powershell.exe")))(
+test.skipIf(!shell)(
   "one PowerShell session reads the five vault entries and keeps secrets out of both terminal streams",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "sk-sign-vault-"));
@@ -46,6 +47,13 @@ function Get-Secret($Name, [switch]$AsPlainText) {
 }
 `,
       );
+      // PowerShell puts the user's own folder first unless the variable already has it.
+      const known = spawnSync(
+        shell || "pwsh",
+        ["-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $env:PSModulePath"],
+        { encoding: "utf8" },
+      );
+      const modules = [dir, known.stdout.trim()].join(delimiter);
       const run = (missing: string) =>
         spawnSync(
           process.execPath,
@@ -66,7 +74,7 @@ try {
             encoding: "utf8",
             env: {
               ...process.env,
-              PSModulePath: [dir, process.env.PSModulePath].filter(Boolean).join(delimiter),
+              PSModulePath: modules,
               SK_TEST_MISSING: missing,
             },
           },
