@@ -14,6 +14,7 @@ pub mod edit;
 
 use gpui::{App, Window};
 
+use crate::css_namespace::escape;
 use crate::tree::{self, Kind, NodeRef, Tree};
 use crate::EventPayload;
 
@@ -97,6 +98,77 @@ pub fn query(selector: &str) -> Result<(Vec<u32>, Vec<String>), String> {
             result.warnings,
         ))
     })
+}
+
+/// A selector that matches the element and nothing else, by what its next version will have too: an
+/// id, its tag and classes, and only then its place among its siblings.
+pub fn selector_of(id: u32) -> Option<String> {
+    let alone = |selector: &str| query(selector).is_ok_and(|(ids, _)| ids == [id]);
+    if id == root_id() {
+        return Some(":root".into());
+    }
+    let (mut at, mut below) = (id, String::new());
+    loop {
+        let (own, place, parent) = tree::read_tree(|t| step(t, at))?;
+        let named = format!("{own}{below}");
+        if alone(&named) {
+            return Some(named);
+        }
+        let placed = format!("{own}:nth-child({place}){below}");
+        if alone(&placed) {
+            return Some(placed);
+        }
+        if parent == 0 || parent == root_id() {
+            return None;
+        }
+        // The place counts where the name does not tell the element from its siblings.
+        let siblings = tree::read_tree(|t| {
+            let names = elements_in(t, parent).into_iter();
+            names
+                .filter(|&other| step(t, other).is_some_and(|(name, ..)| name == own))
+                .count()
+        });
+        below = format!(" > {}", if siblings > 1 { placed } else { named });
+        at = parent;
+    }
+}
+
+/// The child elements a selector sees, which are also those in the anchors that only group.
+fn elements_in(t: &Tree, parent: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    for &child in t.node(parent).map_or(&[][..], |node| &node.children) {
+        match t.node(child).map(|node| node.kind) {
+            Some(Kind::Element) => out.push(child),
+            Some(Kind::Anchor) => out.extend(elements_in(t, child)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// An element by its id or tag and classes, its place among its siblings, and the element around it.
+fn step(t: &Tree, id: u32) -> Option<(String, usize, u32)> {
+    let node = t.node(id)?;
+    let mut parent = node.parent;
+    while let Some(anchor) = t.node(parent).filter(|node| node.kind == Kind::Anchor) {
+        parent = anchor.parent;
+    }
+    let place = elements_in(t, parent).iter().position(|&at| at == id)? + 1;
+    let own = match t.prop(id, "id").filter(|id| !id.is_empty()) {
+        Some(id) => format!("#{}", escape(id)),
+        None => {
+            let classes = node
+                .classes
+                .iter()
+                .map(|class| format!(".{}", escape(class)));
+            format!(
+                "{}{}",
+                escape(t.name(node.tag)),
+                classes.collect::<String>()
+            )
+        }
+    };
+    Some((own, place, parent))
 }
 
 /// True while the document has no content: no root yet, or a root with no children and no text.

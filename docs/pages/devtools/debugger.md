@@ -69,7 +69,8 @@ paused (1, breakpoint 1) in show at src/cart.ts:31:15
 
 - The app stops before the change, so the page is still as it was.
 - The selected call is the nearest one of your own code, and steps start there. Vue and Svelte update the page after your code has run: then the calls are those of the framework, and a breakpoint at the line that sets the state tells more.
-- An element that is gone does not come back: `v-if` makes a new one. The breakpoint then says so, and stops no more.
+- An element that is gone does not come back: `v-if` makes a new one. The breakpoint then says so, and stops no more. After `location.reload()` it looks for its element again, by a selector it made for it.
+- A write that leaves the value as it was is no change.
 - Changes from the inspector do not stop.
 
 ### Which place a line is
@@ -90,7 +91,9 @@ A package has none. There, lines are those of **the code the app runs**, after t
 
 ### A packaged app
 
-`sk build` and `sk publish` write the source map of the app to `.sk/symbols` in the output folder and never into the app. Started from that folder, the app finds it, and you debug in your own files. `sk publish` shortens names, so variables have the short ones.
+`sk build` and `sk publish` write the source maps of the app and its workers to `.sk/symbols` in the output folder and never into the app. Started from that folder, the app finds them, and you debug in your own files.
+
+`sk publish` shortens names. Scopes, `eval` and `set` have those of your source where the map tells them; a variable the map says nothing certain about keeps its short name. Conditions, logpoints and the names of functions in the stack are in the short ones. The minifier also removes variables: one that is used once may not be there.
 
 A copy elsewhere on your disk, such as an installed one, needs the folder of the same build:
 
@@ -98,7 +101,7 @@ A copy elsewhere on your disk, such as an installed one, needs the folder of the
 bunx sk ctl debug symbols dist/release/.sk/symbols
 ```
 
-The debug ID in the folder has to be that of the app; the map of another build is refused. Without a map, all the modules are in the script `sk://app.prod.js`, in the lines of the code the app runs.
+In the inspector, Sources asks for the folder when an app has no map. The debug ID in the folder has to be that of the app; the map of another build is refused. Without a map, all the modules are in the script `sk://app.prod.js`, in the lines of the code the app runs.
 
 ## Look around and go on
 
@@ -181,7 +184,7 @@ The [devtools protocol](/devtools/scripting/#follow-updates-over-tcp) has one co
 | `status`, `enable`, `detach`, `pause` | `statements: false` with `enable`: ignore `debugger` statements | the state: `paused`, `breakpoints`, `exceptions`               |
 | `wait`                                | `timeoutMs`, at most 5000                                       | the state, at the pause or after that time                     |
 | `break`                               | `url` or `script`, `line`, `column`, `condition`, `log`         | the breakpoint, with its `places`, or a `note` why it has none |
-| `break` at an element                 | `node` or `selector`, `on`                                      | the breakpoint, with its `node` and `label`                    |
+| `break` at an element                 | `node` or `selector`, `on`, `wait`                              | the breakpoint, with its `node`, `label` and `selector`        |
 | `unbreak`, `exceptions`               | `breakpoint`; `mode`                                            | the state                                                      |
 | `resume`, `step`                      | `kind`: `over`, `into`, `out`, or `to` with a place             | the state                                                      |
 | `stack`, `select`                     | `offset`, `limit`; `frame`                                      | `frames`, `selected`, `awaiting`                               |
@@ -193,6 +196,7 @@ The [devtools protocol](/devtools/scripting/#follow-updates-over-tcp) has one co
 
 - Lines and columns count from 1. A place with a `file`, an absolute path, is in that source file, and `generated` has the line and column in the code the app runs. Without `file` the place is in that code, and `unmapped` says why if it is the app's. `outdated` marks a file that was edited since.
 - `refused` in the state says that the program around an [embedded app](/embedding/dev-loop/#the-debugger) refused the last pause, and where. A `wait` ends with that as its error.
+- `"wait": true` with a `selector` that finds nothing sets the breakpoint anyway, with `waits`: it takes the first element the selector finds.
 - `domBreakpoints` in the state has the breakpoints at elements. A pause at one has the `reason` `dom`, what is about to change in `dom`, and the name of an attribute in `attribute`.
 - `noDebugger` in the reply to `ping` says why an app without the feature `debug` cannot be debugged.
 - `"generated": true` with `break`, `source` and `step` makes `line` one of the code the app runs.

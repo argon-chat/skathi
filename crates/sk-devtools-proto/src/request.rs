@@ -413,6 +413,7 @@ commands! {
         log: String => "log", "for op=break: print these expressions, separated by commas, to the console and never stop", false;
         node: f64 => "node", "for op=break: stop before script changes this element; an id from query, tree or pick", false;
         selector: String => "selector", "for op=break: the element, by a CSS selector that matches one", false;
+        wait: bool => "wait", "for op=break with `selector`: if no element matches, wait for one", false;
         on: String => "on", "for op=break at an element: \"children\" (its child nodes and their text), \"attributes\" or \"removal\"", false;
         folder: String => "folder", "for op=symbols: the absolute path of the .sk/symbols folder that `sk build` or `sk publish` wrote with this very build. An app that still is beside it finds it by itself", false;
         breakpoint: f64 => "breakpoint", "for op=unbreak: its number; without one, every breakpoint of the session", false;

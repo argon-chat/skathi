@@ -247,6 +247,7 @@ export const COMMANDS: CommandSpec[] = [
       log: { type: "string", description: "for op=break: print these expressions, separated by commas, to the console and never stop" },
       node: { type: "number", description: "for op=break: stop before script changes this element; an id from query, tree or pick" },
       selector: { type: "string", description: "for op=break: the element, by a CSS selector that matches one" },
+      wait: { type: "boolean", description: "for op=break with `selector`: if no element matches, wait for one" },
       on: { type: "string", description: "for op=break at an element: \"children\" (its child nodes and their text), \"attributes\" or \"removal\"" },
       folder: { type: "string", description: "for op=symbols: the absolute path of the .sk/symbols folder that `sk build` or `sk publish` wrote with this very build. An app that still is beside it finds it by itself" },
       breakpoint: { type: "number", description: "for op=unbreak: its number; without one, every breakpoint of the session" },

@@ -179,6 +179,9 @@ export interface InspectorState {
       outdated: boolean;
       shown: boolean;
     } | null;
+    /** The open file is compiled code whose symbols folder a person can name. */
+    lacksSymbols: boolean;
+    error: string | null;
     /** What the rest is about: `main`, a worker or an isolate. */
     context: string;
     contexts: { context: string; name: string; paused: boolean; unavailable: string | null }[];
@@ -196,7 +199,15 @@ export interface InspectorState {
       problem: string | null;
     }[];
     /** Breakpoints at elements. */
-    elements: { node: number; on: string; label: string; active: boolean; set: boolean; problem: string | null }[];
+    elements: {
+      node: number;
+      selector: string | null;
+      on: string;
+      label: string;
+      active: boolean;
+      set: boolean;
+      problem: string | null;
+    }[];
     /** Why the app cannot be debugged. */
     unavailable: string | null;
     /** Why the last pause did not begin. */

@@ -12,14 +12,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { readPayload } from "../cli/payload";
 import { KIND, NAMES } from "../cli/skpk";
+import type { SymbolsManifest } from "../cli/symbols";
 import type { CheckReport } from "../check/schema";
 import cliPackage from "../package.json";
 import { resolveCompiler } from "../effects/redslangc";
 import { packageDir } from "../runtime-path";
+import type { RawSourceMap } from "../sourcemap";
 
 const scratch = mkdtempSync(join(tmpdir(), "sk-vite-backend-"));
 const shaderCompiler = (await resolveCompiler().catch(() => null))?.path ?? null;
@@ -873,6 +875,21 @@ test("workers are built into scripts, module workers with module semantics, nest
   expect(module.posted).toEqual([{ sum: 16, url: started[1]!.url, inner, self: undefined }]);
   expect(text(inner)).toContain("inner");
   expect((await runWorker(started[2]!.url, "i")).posted).toEqual(["i"]);
+
+  const symbols = join(out, ".sk", "symbols");
+  const { files } = JSON.parse(readFileSync(join(symbols, "manifest.json"), "utf8")) as SymbolsManifest;
+  const sources = files.slice(1).map((file) => {
+    expect(readFileSync(join(symbols, file.path), "utf8")).toBe(text(file.url.slice("app://redjs".length)));
+    const map = JSON.parse(readFileSync(join(symbols, file.sourceMap!), "utf8")) as RawSourceMap & { debugId: string };
+    expect(map.debugId).toBe(file.debugId);
+    return map.sources.map((source) => basename(source!)).sort();
+  });
+  expect(sources.sort()).toEqual([
+    ["classic.worker.ts", "math.ts"],
+    ["imported.worker.ts"],
+    ["inner.worker.ts"],
+    ["math.ts", "module.worker.ts"],
+  ]);
 }, 120_000);
 
 test.each([

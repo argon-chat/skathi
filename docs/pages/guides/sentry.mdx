@@ -85,7 +85,7 @@ Report errors from an error boundary with `reportBoundaryError`:
 
 ## Readable stacks
 
-`sk publish` writes a `symbols` folder into the release folder's `.sk` folder of build files: `dist/release/.sk/symbols`. It holds `app.prod.js`, its source map and `manifest.json`. None of it ships. The source map carries a debug ID, and the running app reports the same ID, so Sentry finds the map for each event without a release name or a file path to match.
+`sk publish` writes a `symbols` folder into the release folder's `.sk` folder of build files: `dist/release/.sk/symbols`. It holds `app.prod.js`, the scripts of the app's workers in `app.workers`, their source maps and `manifest.json`. None of it ships. The source map carries a debug ID, and the running app reports the same ID, so Sentry finds the map for each event without a release name or a file path to match.
 
 Upload the folder after each `sk publish`. Put the Sentry project in sk.config.json:
 
@@ -104,7 +104,7 @@ sk publish
 SENTRY_AUTH_TOKEN=<token> bunx skathi-sentry upload
 ```
 
-`skathi-sentry upload` creates the release (the app's version), uploads `app.prod.js` and its map by debug ID, and finalizes the release. It reads `dist/release/.sk/symbols` beside sk.config.json; pass another folder as an argument, for example `<out>/.sk/symbols` when `sk publish --out <out>` wrote the release elsewhere. The distribution is the build the app reports, as `init()` sets `dist`. `--release` and `--dist` change the release and distribution it uploads to. `SENTRY_ORG`, `SENTRY_PROJECT` and `SENTRY_URL` override the config.
+`skathi-sentry upload` creates the release (the app's version), uploads the scripts and their maps by debug ID, and finalizes the release. It reads `dist/release/.sk/symbols` beside sk.config.json; pass another folder as an argument, for example `<out>/.sk/symbols` when `sk publish --out <out>` wrote the release elsewhere. The distribution is the build the app reports, as `init()` sets `dist`. `--release` and `--dist` change the release and distribution it uploads to. `SENTRY_ORG`, `SENTRY_PROJECT` and `SENTRY_URL` override the config.
 
 Frames point at your `.vue`, `.svelte` and `.ts` files. In an app compiled ahead of time, frames are moved back to the bundle's lines before they are sent, so the same map serves both. Their columns can be a few characters off there, which can point a frame at a neighbouring call on the same line.
 

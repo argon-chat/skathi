@@ -16,7 +16,7 @@ import {
   type UserConfig,
 } from "vite";
 import { bundlePart, type BundlePart } from "../check/graph";
-import { rewriteMap, type Edit } from "../sourcemap";
+import { rewriteMap, type Edit, type RawSourceMap } from "../sourcemap";
 import type { AssetURLOptions, AssetURLTagConfig } from "vue/compiler-sfc";
 import { protectHapticPatterns } from "../haptic-patterns";
 import { checkElementNames, customElementTest, nativeElements } from "../native-elements";
@@ -97,6 +97,8 @@ export interface ViteBuiltScript {
   file: string;
   inputs: string[];
   bundle?: BundlePart;
+  /** Of a worker: its script, and the bundler's code in it with the map of that. */
+  mapped?: { script: string; code: string; map: RawSourceMap };
 }
 
 export function viteBundlePart(chunk: Rolldown.OutputChunk, outDir: string, inputs: Iterable<string>): BundlePart {
@@ -302,7 +304,7 @@ function nativeModules(
       },
     };
   };
-  type Script = Pick<ViteBuiltScript, "inputs" | "bundle"> & { code: string };
+  type Script = Pick<ViteBuiltScript, "inputs" | "bundle" | "mapped"> & { code: string };
   const jobs = new Map<string, { file: string; kind: ScriptKind; job: Promise<Script> }>();
   let scriptBuild: Pick<UserConfig, "define"> & { minify: BuildOptions["minify"]; alias: Alias[]; sourcemap: boolean } =
     {
@@ -374,7 +376,14 @@ function nativeModules(
       const source = sourceFile(id);
       return source ? [source] : [];
     });
-    return { code, inputs, ...(built && { bundle: viteBundlePart(chunk, outDir, inputs) }) };
+    const map =
+      worker && chunk.map ? { script: code, code: chunk.code, map: { ...chunk.map, version: 3 as const } } : null;
+    return {
+      code,
+      inputs,
+      ...(built && { bundle: viteBundlePart(chunk, outDir, inputs) }),
+      ...(built && map && { mapped: map }),
+    };
   };
   /** The URL of a script's bundle; the bundle is built in the background and emitted with the app's. */
   const scriptUrl = (file: string, kind: ScriptKind): string => {

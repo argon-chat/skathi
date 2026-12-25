@@ -164,7 +164,8 @@ export async function symbolicate(text: string, options: SymbolicateOptions = {}
   };
 
   const app = sources.app;
-  const map = app && sameBuildOf(app, report) ? scriptMap(app.dir, app.manifest) : null;
+  const maps = app && sameBuildOf(app, report) ? scriptMaps(app.dir, app.manifest) : new Map<string, Mapper>();
+  const map = maps.get(SCRIPT_URL) ?? null;
   const sameBuild = app !== null && sameBuildOf(app, report);
   if (app && !sameBuild) {
     notes.push(
@@ -228,7 +229,7 @@ export async function symbolicate(text: string, options: SymbolicateOptions = {}
           "sk publish wrote with this build, for the lines of the app's own files",
       );
     }
-    for (const line of report.javascript) out.push(`  ${javascriptFrame(line, report.scriptStart, map)}`);
+    for (const line of report.javascript) out.push(`  ${javascriptFrame(line, report.scriptStart, maps)}`);
   }
   if (notes.length) out.push("", ...notes.map((n) => `note: ${n}`));
   return `${out.join("\n")}\n`;
@@ -311,22 +312,30 @@ async function releaseSymbols(
   return found;
 }
 
-function scriptMap(dir: string, manifest: SymbolsManifest): Mapper | null {
-  const name = manifest.files.find((f) => f.url === SCRIPT_URL)?.sourceMap;
-  if (!name || !existsSync(join(dir, name))) return null;
-  const map = JSON.parse(readFileSync(join(dir, name), "utf8")) as RawSourceMap;
-  return mapperOf(map, (source, index) => source?.replace(/^(?:\.\.\/)+/, "") ?? `source ${index}`);
+/** Of the app's script and its workers, by URL. */
+function scriptMaps(dir: string, manifest: SymbolsManifest): Map<string, Mapper> {
+  const maps = new Map<string, Mapper>();
+  for (const { url, sourceMap } of manifest.files) {
+    if (!sourceMap || !existsSync(join(dir, sourceMap))) continue;
+    const map = JSON.parse(readFileSync(join(dir, sourceMap), "utf8")) as RawSourceMap;
+    maps.set(
+      url,
+      mapperOf(map, (source, index) => source?.replace(/^(?:\.\.\/)+/, "") ?? `source ${index}`),
+    );
+  }
+  return maps;
 }
 
 /** One `name@url:line:column` of JavaScriptCore's stack. */
-export function javascriptFrame(line: string, scriptStart: number, map: Mapper | null): string {
+export function javascriptFrame(line: string, scriptStart: number, maps: ReadonlyMap<string, Mapper>): string {
   const match = /^(.*?)@(.+?):(\d+):(\d+)$/.exec(line);
   if (!match) return line;
   const [, name, url, row, column] = match;
   const inImage = url === AOT_INPUT && scriptStart > 0 && Number(row) > scriptStart;
-  if (url !== SCRIPT_URL && !inImage) return line;
+  const script = inImage ? SCRIPT_URL : url!;
+  if (script !== SCRIPT_URL && !maps.has(script)) return line;
   const real = Number(row) - (inImage ? scriptStart : 0);
-  const origin = map?.(real - 1, Number(column) - 1);
-  const at = origin ? `${origin.source}:${origin.line + 1}:${origin.column + 1}` : `${SCRIPT_URL}:${real}:${column}`;
+  const origin = maps.get(script)?.(real - 1, Number(column) - 1);
+  const at = origin ? `${origin.source}:${origin.line + 1}:${origin.column + 1}` : `${script}:${real}:${column}`;
   return `${name || "(anonymous)"} at ${at}`;
 }

@@ -8,6 +8,7 @@
 
 mod agents;
 mod dom;
+mod names;
 
 pub(super) use agents::route;
 pub(crate) use agents::{ended, isolate_ended, isolate_started, realm_opened, started};
@@ -17,6 +18,7 @@ use super::lines::{self, Code};
 use super::maps::{self, internal, module_of, Map};
 use super::{err, eval, wire, Caller, Command, Job, Reply};
 use crate::js::{Context, Error as JsError, Value as JsValue};
+use crate::stdlib::diagnostics::debug_id;
 use agents::{here, in_context, Agent, MAIN_AGENT};
 use gpui_platform::pause::{self, PauseEnd, PauseWaker};
 use redjs::debugger::{self as engine, Debugger, Exceptions, Reason, Resume, ScopeKind, Scripts};
@@ -26,7 +28,7 @@ use sk_runtime::JsRuntime;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -249,7 +251,10 @@ thread_local! {
     static RUN_TO: RefCell<Option<(Owner, Vec<engine::BreakpointId>)>> = const { RefCell::new(None) };
     static WALK: RefCell<Option<Walk>> = const { RefCell::new(None) };
     static MAPS: RefCell<HashMap<String, KnownMap>> = RefCell::default();
+    /// The [`NAMED_SYMBOLS`] that this thread's maps are of.
+    static SEEN_SYMBOLS: Cell<u32> = const { Cell::new(0) };
     static CODES: RefCell<HashMap<engine::ScriptId, Rc<Code>>> = RefCell::default();
+    static DEBUG_IDS: RefCell<HashMap<engine::ScriptId, String>> = RefCell::default();
     static QUIET: Cell<Quiet> = const { Cell::new(Quiet::No) };
     static HUSHED: Cell<u32> = const { Cell::new(0) };
     /// The command the app is working on.
@@ -637,6 +642,9 @@ pub(super) fn sweep() {
     if !ended.is_empty() {
         settle_others();
     }
+    if agent.is_main() {
+        dom::look();
+    }
 }
 
 fn remove_all(debugger: &Debugger, ids: &[engine::BreakpointId]) {
@@ -683,6 +691,12 @@ fn settle() {
         None if wanted => attach().ok(),
         None => None,
     };
+    let named = NAMED_SYMBOLS.load(Ordering::SeqCst);
+    if SEEN_SYMBOLS.replace(named) != named {
+        MAPS.take();
+        // Those with no script to be in may have one by its map.
+        BOUND.with_borrow_mut(|bound| bound.retain(|_, at| at.newest.is_some()));
+    }
     if let Some(debugger) = &debugger {
         if wanted || PAUSING.get() {
             debugger.set_pause_on_exceptions(exceptions);
@@ -744,6 +758,7 @@ fn detach() {
     WALK.take();
     MAPS.take();
     CODES.take();
+    DEBUG_IDS.take();
     REFUSED.take();
     if let Some(known) = shared().known(&agent) {
         known.attached = false;
@@ -864,6 +879,7 @@ pub(crate) fn reload_requested() {
 
 /// The old page is gone and the app starts again.
 pub(crate) fn reloading() {
+    dom::page_ends();
     if QUIET.get() == Quiet::Reload {
         QUIET.set(Quiet::No);
         apply_quiet();
@@ -1292,6 +1308,7 @@ fn evaluate_in_frame(args: Eval) -> String {
     let frame = engine::FrameId::from_parts(pause.number(), SELECTED.get());
     let result = in_context(|context| {
         eval::with_selected(context, args.node, |_| {
+            let code = names::in_frame(&pause, frame, &code);
             let evaluated = pause.evaluate(frame, &code).map_err(|e| match e {
                 engine::Error::Threw(value) => JsError::Exception(value),
                 other => {
@@ -1655,13 +1672,22 @@ pub(super) fn command(args: Debug, caller: &Caller, reply: &Destination) -> Resu
                 })
                 .collect();
             scripts.sort_by_key(|script| script.script);
-            proto::Reply::Scripts(proto::Scripts { scripts })
+            let worker_files = match here().is_main() {
+                true => maps::worker_files(),
+                false => Vec::new(),
+            };
+            proto::Reply::Scripts(proto::Scripts {
+                scripts,
+                worker_files,
+            })
         }
         "source" => proto::Reply::Source(source(&args)?),
         "symbols" => {
             let folder = args.folder.as_deref();
             maps::use_symbols(folder.ok_or("symbols needs a `folder`")?)?;
-            MAPS.take();
+            NAMED_SYMBOLS.fetch_add(1, Ordering::SeqCst);
+            settle();
+            settle_others();
             state()
         }
         other => return Err(format!("debug has no op `{other}`")),
@@ -1729,16 +1755,18 @@ fn on() -> Result<Debugger, String> {
 
 // -- places ----------------------------------------------------------------------------------------------
 
+/// How often a person named the folder of the maps.
+static NAMED_SYMBOLS: AtomicU32 = AtomicU32::new(0);
+
 /// A source map and when it was written: the builder writes it again when the file changed and the
 /// code made from it did not.
 type KnownMap = (Option<SystemTime>, Result<Rc<Map>, &'static str>);
 
 /// The map of a script, or why it has none.
 fn map_of(script: &engine::Script) -> Result<Rc<Map>, &'static str> {
-    let packaged = script.url == maps::PACKAGED;
     let name = map_name(script);
-    let path = if packaged {
-        maps::symbols().ok_or(
+    let path = if is_packaged(script) {
+        packaged_map(script).ok_or(
             "its source map is not beside the app: `sk ctl debug symbols <folder>` takes the \
              .sk/symbols folder of its build",
         )?
@@ -1769,22 +1797,34 @@ fn map_of(script: &engine::Script) -> Result<Rc<Map>, &'static str> {
 
 /// What the map of a script is known by.
 fn map_name(script: &engine::Script) -> &str {
-    if script.url == maps::PACKAGED {
-        maps::PACKAGED
+    if is_packaged(script) {
+        &script.url
     } else {
         &script.source_map_url
     }
 }
 
+/// A script of a packaged app or of one of its workers: both ship without the name of their map.
+fn is_packaged(script: &engine::Script) -> bool {
+    script.url == maps::PACKAGED
+        || (script.source_map_url.is_empty() && maps::of_worker(&script.url))
+}
+
+fn packaged_map(script: &engine::Script) -> Option<std::path::PathBuf> {
+    maps::packaged_map(&script.url, || {
+        let known = DEBUG_IDS.with_borrow(|known| known.get(&script.id).cloned());
+        known.or_else(|| {
+            let id = debug_id(debugger()?.source(script.id).ok()?.as_bytes());
+            DEBUG_IDS.with_borrow_mut(|known| known.insert(script.id, id.clone()));
+            Some(id)
+        })
+    })
+}
+
 /// The app's own files in a packaged script.
 fn packaged_files(script: &engine::Script) -> Vec<String> {
-    let map = (script.url == maps::PACKAGED).then(|| map_of(script).ok());
-    let map = map.flatten();
-    let files = map.iter().flat_map(|map| &map.sources);
-    let own = files
-        .map(|source| &source.file)
-        .filter(|file| std::path::Path::new(file).is_absolute() && !maps::of_package(file));
-    own.cloned().collect()
+    let map = is_packaged(script).then(|| map_of(script).ok());
+    map.flatten().map_or_else(Vec::new, |map| map.own_files())
 }
 
 fn code_of(debugger: &Debugger, script: engine::ScriptId) -> Option<Rc<Code>> {
@@ -1810,10 +1850,10 @@ fn own_source(map: &Map, id: &str) -> u32 {
 
 /// One script made of many files: a worker's in a dev build, and that of a packaged app.
 fn is_bundle(script: &engine::Script) -> bool {
-    if script.url == maps::PACKAGED {
-        return maps::symbols().is_some();
+    if is_packaged(script) {
+        return packaged_map(script).is_some();
     }
-    script.url.contains("/_vn/fs/") && !script.source_map_url.is_empty()
+    maps::of_worker(&script.url)
 }
 
 /// The source of a bundle that is the module `name`, or that the end of its path `wanted` names.
@@ -2441,7 +2481,7 @@ fn source(args: &Debug) -> Result<proto::Source, String> {
     {
         wanted.url = file;
     }
-    let map = (is_module || is_bundle(&script)) && !wanted.generated;
+    let map = (is_module || is_packaged(&script) || is_bundle(&script)) && !wanted.generated;
     let map = map.then(|| map_of(&script));
     let unmapped = match &map {
         Some(Err(why)) if !library(&script) => Some((*why).to_owned()),
@@ -2680,6 +2720,9 @@ fn scopes(pause: &engine::Pause, args: &Debug) -> Result<proto::Scopes, String> 
                     .map_err(|e| e.to_string())?,
             ),
         };
+        let written = names::Names::of(pause, frame, &scope).zip(page.as_ref());
+        let written = written.map(|(names, page)| names.written(&page.list));
+        let mut written = written.unwrap_or_default();
         list.push(proto::Scope {
             scope: index,
             kind: match scope.kind {
@@ -2701,7 +2744,7 @@ fn scopes(pause: &engine::Pause, args: &Debug) -> Result<proto::Scopes, String> 
                 .unwrap_or_default()
                 .into_iter()
                 .map(|variable| proto::Variable {
-                    name: variable.name,
+                    name: written.remove(&variable.name).unwrap_or(variable.name),
                     value: variable.value.map(value),
                     read_only: variable.is_read_only,
                 })
@@ -2768,7 +2811,8 @@ fn evaluated(
     frame: engine::FrameId,
     code: &str,
 ) -> Result<proto::Evaluated, String> {
-    let result = pause.evaluate(frame, code).map_err(|e| e.to_string())?;
+    let code = names::in_frame(pause, frame, code);
+    let result = pause.evaluate(frame, &code).map_err(|e| e.to_string())?;
     Ok(proto::Evaluated {
         pause: pause.number(),
         frame: frame.to_parts().1,
@@ -2784,11 +2828,20 @@ fn set_variable(pause: &engine::Pause, args: &Debug) -> Result<proto::Evaluated,
         .as_deref()
         .ok_or("set needs an `expression` for the new value")?;
     let frame = frame(pause, args)?;
-    let scope = match args.scope {
-        Some(scope) => scope as u32,
-        None => scope_of(pause, frame, name)?,
+    let scopes = pause.scopes(frame).map_err(|e| e.to_string())?;
+    let mut asked = scopes.iter().enumerate();
+    let written = asked.find_map(|(index, scope)| {
+        let asked = args.scope.is_none_or(|asked| asked as usize == index);
+        let word = asked.then(|| names::in_scope(pause, frame, scope, name))??;
+        Some((index as u32, word))
+    });
+    let (scope, name) = match (&written, args.scope) {
+        (Some((scope, word)), _) => (*scope, &**word),
+        (None, Some(scope)) => (scope as u32, name),
+        (None, None) => (scope_of(pause, frame, name)?, name),
     };
-    let new = pause.evaluate(frame, code).map_err(|e| e.to_string())?;
+    let code = names::in_frame(pause, frame, code);
+    let new = pause.evaluate(frame, &code).map_err(|e| e.to_string())?;
     let reply = proto::Evaluated {
         pause: pause.number(),
         frame: frame.to_parts().1,

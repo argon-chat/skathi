@@ -247,6 +247,11 @@ impl Tree {
         out
     }
 
+    /// Whether the declarations are those of `text` already.
+    pub fn style_holds(&self, id: u32, text: &str) -> bool {
+        self.style_entries(id) == parse_declarations(text, |_, _, _| {})
+    }
+
     fn style_touched(&mut self, id: u32) {
         if let Some(n) = self.node_mut(id) {
             n.style_present = true;

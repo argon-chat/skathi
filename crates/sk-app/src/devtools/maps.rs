@@ -5,8 +5,9 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 const DIRECTIVE: &str = "\n//# sourceMappingURL=";
@@ -94,7 +95,8 @@ pub(super) fn read_source(path: &str) -> Option<String> {
 
 /// Script of the runtime, not of the app.
 pub(super) fn internal(url: &str) -> bool {
-    module_of(url).is_none() && url.starts_with("sk://") && url != PACKAGED
+    let engine = url.starts_with("redjs/");
+    engine || (module_of(url).is_none() && url.starts_with("sk://") && url != PACKAGED)
 }
 
 /// Whether a source file is one of a package, not of the app.
@@ -102,18 +104,25 @@ pub(super) fn of_package(file: &str) -> bool {
     file.contains("/node_modules/")
 }
 
-/// The map of the packaged script, which `sk build` leaves beside the app and does not ship.
+/// The maps of a packaged app's scripts, which `sk build` leaves beside the app and does not ship.
 #[derive(Clone, Default)]
 enum Symbols {
     #[default]
     Unsearched,
-    Found(PathBuf),
+    Found(Arc<Vec<Mapped>>),
     Missing,
 }
 static SYMBOLS: Mutex<Symbols> = Mutex::new(Symbols::Unsearched);
 
-/// The path of the map, if this is the folder of the build that has this debug ID.
-fn map_in(folder: &Path, debug_id: &str) -> Option<PathBuf> {
+/// A script of the package and its map.
+struct Mapped {
+    url: String,
+    debug_id: String,
+    map: PathBuf,
+}
+
+/// The maps in the folder, if it is that of the build whose app has this debug ID.
+fn maps_in(folder: &Path, debug_id: &str) -> Option<Arc<Vec<Mapped>>> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct File {
@@ -127,14 +136,49 @@ fn map_in(folder: &Path, debug_id: &str) -> Option<PathBuf> {
     }
     let text = std::fs::read_to_string(folder.join("manifest.json")).ok()?;
     let manifest: Manifest = serde_json::from_str(&text).ok()?;
-    let mut files = manifest.files.into_iter();
-    let ours = files.find(|file| file.url == PACKAGED && file.debug_id == debug_id)?;
-    let path = folder.join(ours.source_map?);
-    path.is_file().then_some(path)
+    let files = manifest.files.into_iter().filter_map(|file| {
+        let map = folder.join(file.source_map?);
+        map.is_file().then_some(Mapped {
+            url: file.url,
+            debug_id: file.debug_id,
+            map,
+        })
+    });
+    let files: Vec<Mapped> = files.collect();
+    let ours = |file: &Mapped| file.url == PACKAGED && file.debug_id == debug_id;
+    files.iter().any(ours).then(|| Arc::new(files))
 }
 
-/// Where the map of the packaged script is on this disk.
-pub(super) fn symbols() -> Option<PathBuf> {
+/// The bundle of a worker. In a dev build it names its map.
+pub(super) fn of_worker(url: &str) -> bool {
+    url.contains("/_vn/fs/")
+}
+
+/// Where the map of a packaged script is on this disk. `debug_id` is that of its text.
+pub(super) fn packaged_map(
+    url: &str,
+    debug_id: impl FnOnce() -> Option<String>,
+) -> Option<PathBuf> {
+    let symbols = symbols()?;
+    let mapped = symbols.iter().find(|file| file.url == url)?;
+    // The app can be that of the folder while a worker is of another build.
+    (url == PACKAGED || debug_id()? == mapped.debug_id).then(|| mapped.map.clone())
+}
+
+/// The app's own files in the bundles of its workers, which other contexts run.
+pub(super) fn worker_files() -> Vec<String> {
+    let symbols = symbols();
+    let workers = symbols.iter().flat_map(|all| all.iter());
+    let maps = workers.filter(|file| file.url != PACKAGED);
+    let maps = maps.filter_map(|file| Map::read(&file.map));
+    let mut files: Vec<String> = maps.flat_map(|map| map.own_files()).collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// The maps of the package's scripts on this disk.
+fn symbols() -> Option<Arc<Vec<Mapped>>> {
     let mut known = SYMBOLS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Symbols::Unsearched = *known {
         // The executable of a macOS bundle is three folders down in it.
@@ -142,28 +186,28 @@ pub(super) fn symbols() -> Option<PathBuf> {
             let id = crate::stdlib::diagnostics::app_debug_id()?;
             let exe = std::env::current_exe().ok()?;
             let mut folders = exe.ancestors().skip(1).take(4);
-            folders.find_map(|folder| map_in(&folder.join(".sk").join("symbols"), id))
+            folders.find_map(|folder| maps_in(&folder.join(".sk").join("symbols"), id))
         };
         *known = find().map_or(Symbols::Missing, Symbols::Found);
     }
     match &*known {
-        Symbols::Found(path) => Some(path.clone()),
+        Symbols::Found(maps) => Some(maps.clone()),
         _ => None,
     }
 }
 
-/// Takes the map from a folder a person names.
+/// Takes the maps from a folder a person names.
 pub(super) fn use_symbols(folder: &str) -> Result<(), String> {
     let id = crate::stdlib::diagnostics::app_debug_id().ok_or(
         "the app does not run from a package, and finds the maps of its modules by itself",
     )?;
-    let path = map_in(Path::new(folder), id).ok_or_else(|| {
+    let maps = maps_in(Path::new(folder), id).ok_or_else(|| {
         format!(
             "{folder} has no source map of this build, whose debug ID is {id}: name the \
              .sk/symbols folder that was written with it"
         )
     })?;
-    *SYMBOLS.lock().unwrap_or_else(PoisonError::into_inner) = Symbols::Found(path);
+    *SYMBOLS.lock().unwrap_or_else(PoisonError::into_inner) = Symbols::Found(maps);
     Ok(())
 }
 
@@ -239,6 +283,9 @@ pub(super) struct Map {
     pub sources: Vec<Source>,
     /// By generated line.
     pub lines: Vec<Vec<Segment>>,
+    /// In order: where the code has another name than the source, and which of `named` that is.
+    pub names: Vec<((u32, u32), u32)>,
+    named: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -246,12 +293,20 @@ struct Raw {
     sources: Vec<Option<String>>,
     #[serde(default, rename = "sourcesContent")]
     texts: Vec<Option<String>>,
+    #[serde(default)]
+    names: Vec<String>,
     mappings: String,
 }
 
-fn decode(mappings: &str) -> Option<Vec<Vec<Segment>>> {
-    let (mut source, mut line, mut column) = (0i64, 0i64, 0i64);
+struct Decoded {
+    lines: Vec<Vec<Segment>>,
+    names: Vec<((u32, u32), u32)>,
+}
+
+fn decode(mappings: &str) -> Option<Decoded> {
+    let (mut source, mut line, mut column, mut name) = (0i64, 0i64, 0i64, 0i64);
     let mut out = Vec::new();
+    let mut names = Vec::new();
     for text in mappings.split(';') {
         let mut at = 0i64;
         let mut segments = Vec::new();
@@ -291,13 +346,24 @@ fn decode(mappings: &str) -> Option<Vec<Vec<Segment>>> {
                     column.try_into().ok()?,
                 ]);
             }
+            if let [_, _, _, _, n] = fields[..] {
+                name += n;
+                let place = (out.len() as u32, at.try_into().ok()?);
+                names.push((place, name.try_into().ok()?));
+            }
         }
         out.push(segments);
     }
-    Some(out)
+    Some(Decoded { lines: out, names })
 }
 
 impl Map {
+    /// Those of the app, not of its packages.
+    pub fn own_files(&self) -> Vec<String> {
+        let files = self.sources.iter().map(|source| &source.file);
+        let own = files.filter(|file| Path::new(file).is_absolute() && !of_package(file));
+        own.cloned().collect()
+    }
     pub fn path(name: &str) -> Option<PathBuf> {
         let plain = name.ends_with(".map") && !name.contains(['/', '\\', ':']);
         plain.then(|| crate::slot::path("modules").join(name))
@@ -316,7 +382,10 @@ impl Map {
     pub fn parse(text: &str) -> Option<Self> {
         let raw: Raw = serde_json::from_str(text).ok()?;
         let mut texts = raw.texts.into_iter();
+        let Decoded { lines, names } = decode(&raw.mappings)?;
         Some(Self {
+            names,
+            named: raw.names,
             sources: raw
                 .sources
                 .into_iter()
@@ -329,8 +398,15 @@ impl Map {
                     compared: Cell::new(None),
                 })
                 .collect(),
-            lines: decode(&raw.mappings)?,
+            lines,
         })
+    }
+    /// Where the code in `range` has another name than the source, with that of the source.
+    pub fn names_in(&self, range: &Range<(u32, u32)>) -> impl Iterator<Item = ((u32, u32), &str)> {
+        let from = self.names.partition_point(|(at, _)| *at < range.start);
+        let to = self.names.partition_point(|(at, _)| *at < range.end);
+        let names = self.names.get(from..to).unwrap_or_default().iter();
+        names.filter_map(|(at, name)| Some((*at, &**self.named.get(*name as usize)?)))
     }
     pub fn segments(&self, line: u32) -> &[Segment] {
         self.lines.get(line as usize).map_or(&[], Vec::as_slice)
@@ -395,11 +471,13 @@ mod tests {
         let manifest =
             serde_json::json!({ "files": [file("sk://x.js", "b"), file(PACKAGED, "a")] });
         std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
-        assert!(map_in(&folder, "a").is_none());
+        assert!(maps_in(&folder, "a").is_none());
         let map = r#"{"sources":["../../../src/a.ts","bun:wrap"],"mappings":""}"#;
         std::fs::write(folder.join("app.prod.js.map"), map).unwrap();
-        assert!(map_in(&folder, "b").is_none());
-        let map = Map::read(&map_in(&folder, "a").unwrap()).unwrap();
+        assert!(maps_in(&folder, "b").is_none());
+        let maps = maps_in(&folder, "a").unwrap();
+        let map = maps.iter().find(|file| file.url == PACKAGED).unwrap();
+        let map = Map::read(&map.map).unwrap();
         let root = dir.path().to_string_lossy().replace('\\', "/");
         assert_eq!(map.sources[0].file, format!("{root}/src/a.ts"));
         assert_eq!(map.sources[1].file, "bun:wrap");

@@ -58,6 +58,7 @@ import { SVELTE_SOURCE, compileSvelte, SvelteRendererError } from "./svelte";
 import { packageMaps } from "./package-maps";
 import { nativeSvelteRenderer, viteConfigFile } from "./cli/config";
 import { signingSourceGuard } from "./cli/signing-files";
+import { workerSymbols } from "./cli/symbols";
 import {
   type BlobBackends,
   platformBackends,
@@ -623,6 +624,19 @@ const SHADER_BLOBS: BlobBackends =
   graphOut === undefined
     ? shaderBackends(platformBackends(shaderPlatform), shaderBackendsFlag ?? process.env.SK_SHADER_BLOBS)
     : { backends: [], asked: false };
+const noteTransformed = (maps: Map<string, Mapper>, file: string, source: string, transformed: string) => {
+  if (transformed === source) return;
+  const back = moduleAlignment(file, source, transformed);
+  maps.set(resolve(file), (line, column) => {
+    const at = back(line, column);
+    return at && { source: resolve(file), ...at };
+  });
+};
+
+/** The files of the workers' bundles, whose text can differ from what the app's bundle has of them. */
+const WORKER_LOADED = new Set<string>();
+const WORKER_MAPS = new Map<string, Mapper>();
+
 const SHAPES = {
   intrinsics: !graphOut && (hostCpu || kernelPlans) ? new IntrinsicsLowering(hostCpu, kernelPlans) : undefined,
   lowered: (file: string, before: string, after: string, edits: Edit[]) => {
@@ -644,13 +658,7 @@ const SHAPES = {
       ? (file: string, source: string, transformed: string) => {
           GRAPH_LOADED.add(file);
           AOT_INPUTS?.source(file, source, transformed);
-          if (sourceMapOut && transformed !== source) {
-            const back = moduleAlignment(file, source, transformed);
-            MODULE_MAPS.set(resolve(file), (line, column) => {
-              const at = back(line, column);
-              return at && { source: resolve(file), ...at };
-            });
-          }
+          if (sourceMapOut) noteTransformed(MODULE_MAPS, file, source, transformed);
         }
       : undefined,
   conditions: PROD_CONDITIONS,
@@ -666,6 +674,25 @@ const SHAPES = {
     checkBundle: !!graphOut || !aotCheck,
     define: DEFINES,
     alias: (spec: string) => APP_ALIASES.get(spec),
+    ...(sourceMapOut && {
+      mapped: (key: string, script: string, { code, map }: { code: string; map: RawSourceMap }) => {
+        writeBundleMap({
+          map,
+          code,
+          prefix: script.indexOf(code),
+          steps: [],
+          output: script,
+          out: join(dirname(sourceMapOut!), `${workerSymbols(key)}.map`),
+          loaded: WORKER_LOADED,
+          modules: WORKER_MAPS,
+        });
+        return script;
+      },
+      sourceLoaded: (file: string, source: string, transformed: string) => {
+        WORKER_LOADED.add(file);
+        noteTransformed(WORKER_MAPS, file, source, transformed);
+      },
+    }),
     pending: new Map<string, { file: string; kind: ScriptKind }>(),
   },
 };
@@ -872,9 +899,18 @@ function loadedPathsOf(loaded: Iterable<string>): (key: string) => { key: string
 }
 
 /** The bundle's source map, through every rewrite after Bun, with the debug ID of the script it describes. */
-function writeBundleMap(o: { map: RawSourceMap; code: string; prefix: number; steps: Edit[][]; output: string }) {
-  const out = sourceMapOut!;
-  const loadedPaths = loadedPathsOf(GRAPH_LOADED);
+function writeBundleMap(o: {
+  map: RawSourceMap;
+  code: string;
+  prefix: number;
+  steps: Edit[][];
+  output: string;
+  out: string;
+  loaded: Iterable<string>;
+  modules: Map<string, Mapper>;
+}) {
+  const { out, loaded, modules, ...bundle } = o;
+  const loadedPaths = loadedPathsOf(loaded);
   const sourcePath = (key: string): string | null => {
     const [loaded, ...others] = loadedPaths(key);
     if (loaded && !others.length) return loaded.path;
@@ -884,10 +920,10 @@ function writeBundleMap(o: { map: RawSourceMap; code: string; prefix: number; st
     return existsSync(near) ? near : null;
   };
   const map = composeBundleMap({
-    ...o,
-    file: basename(OUT_FILE),
+    ...bundle,
+    file: basename(out, ".map"),
     sourcePath,
-    modules: MODULE_MAPS,
+    modules,
     sourceName: (path) => relative(dirname(out), path).split(sep).join("/"),
     readSource: (path) => (existsSync(path) ? readFileSync(path, "utf8").replace(/^\uFEFF/, "") : null),
   });
@@ -1131,6 +1167,9 @@ async function build() {
       prefix,
       steps: [tagged.map((e) => ({ ...e, start: e.start + prefix, end: e.end + prefix })), ...steps],
       output: out,
+      out: sourceMapOut!,
+      loaded: GRAPH_LOADED,
+      modules: MODULE_MAPS,
     });
   }
   writeAtomic(WINDOW_JSON, windowConfig() + "\n");

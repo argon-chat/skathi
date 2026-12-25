@@ -57,7 +57,7 @@ JavaScript stack:
 ```
 
 - The symbols of the workload come from the Skathi release the report names. They are downloaded once and cached with the [workloads](/guides/packaging/); `sk prune` removes them.
-- `--symbols` takes the `symbols` folder `sk publish` writes into the release's `.sk` folder. It holds the source map of the app's script and, with [`--aot`](/guides/aot/), the functions of the native image. Keep it for every version you ship: it has to be from the same build as the report.
+- `--symbols` takes the `symbols` folder `sk publish` writes into the release's `.sk` folder. It holds the source maps of the app's script and its workers and, with [`--aot`](/guides/aot/), the functions of the native image. Keep it for every version you ship: it has to be from the same build as the report.
 - For an executable of your own, an [embedder](/embedding/overview/) or a host built from a checkout, make a symbol file with Mozilla's [`dump_syms`](https://github.com/mozilla/dump_syms) from the PDB, the dSYM or the unstripped executable, and pass it with `--symbols host.sym`.
 
 Signing, packaging, `"publishSingleFile"` and [`"trim"`](/sk-config/#trim) do not change which symbols belong to an executable. Skathi releases without symbols are named as such, and their offsets stay in the output.

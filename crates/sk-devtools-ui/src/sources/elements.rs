@@ -1,5 +1,5 @@
-//! Breakpoints at elements: the app stops before script changes one. They are not saved, since an
-//! element has another number in the next run.
+//! Breakpoints at elements: the app stops before script changes one. They are saved by a selector,
+//! since an element has another number in the next run.
 
 use super::*;
 use crate::editing::MenuItem;
@@ -14,10 +14,14 @@ pub const PARTS: [(&str, &str); 3] = [
 #[derive(Clone, Debug)]
 pub struct ElementStop {
     pub id: u64,
+    /// 0 until the app has found it by the selector.
     pub node: u32,
+    pub selector: Option<String>,
     pub on: &'static str,
     pub label: String,
     pub active: bool,
+    /// Off only because its element went, so that the next run starts with it on.
+    pub gone: bool,
     pub set: Option<u32>,
     pub problem: Option<String>,
 }
@@ -26,6 +30,47 @@ impl ElementStop {
         let found = PARTS.iter().find(|(on, _)| *on == self.on);
         found.map_or("", |(_, name)| name)
     }
+    fn found(&mut self, now: &proto::DomBreakpoint) {
+        self.node = now.node;
+        self.problem = now.note.as_deref().map(sentence);
+        if !now.waits {
+            self.label.clone_from(&now.label)
+        }
+    }
+    /// It is no longer in the app, or the app is another one.
+    pub fn unset(&mut self) {
+        (self.set, self.problem, self.node) = (None, None, 0);
+        self.active |= std::mem::take(&mut self.gone);
+    }
+}
+
+pub fn to_json(stops: &[ElementStop]) -> Value {
+    let stops = stops.iter().filter(|stop| stop.selector.is_some());
+    let one = |stop: &ElementStop| {
+        json!({
+            "selector": stop.selector, "on": stop.on, "label": stop.label,
+            "active": stop.active || stop.gone,
+        })
+    };
+    stops.map(one).collect()
+}
+pub fn from_json(saved: &Value) -> Vec<ElementStop> {
+    let one = |v: &Value| {
+        let on = PARTS.iter().find(|(on, _)| v["on"] == *on)?.0;
+        let selector = v["selector"].as_str()?;
+        Some(ElementStop {
+            id: 0,
+            node: 0,
+            on,
+            label: v["label"].as_str().unwrap_or(selector).into(),
+            selector: Some(selector.into()),
+            active: v["active"] != false,
+            gone: false,
+            set: None,
+            problem: None,
+        })
+    };
+    array(saved).iter().filter_map(one).collect()
 }
 
 /// What a pause before such a change says.
@@ -86,9 +131,11 @@ impl Inspector {
         v.elements.push(ElementStop {
             id: v.last_id,
             node,
+            selector: None,
             on,
             label,
             active: true,
+            gone: false,
             set: None,
             problem: None,
         });
@@ -100,12 +147,18 @@ impl Inspector {
     }
     pub(super) fn set_element(&self, i: usize) {
         let stop = &self.sources.elements[i];
-        if stop.active {
-            self.debug(
-                "break",
-                json!({"node": stop.node, "on": stop.on, "local": stop.id}),
-            )
+        if !stop.active {
+            return;
         }
+        let mut req = json!({"on": stop.on, "local": stop.id});
+        match &stop.selector {
+            Some(selector) if stop.node == 0 => {
+                req["selector"] = (**selector).into();
+                req["wait"] = true.into();
+            }
+            _ => req["node"] = stop.node.into(),
+        }
+        self.debug("break", req)
     }
     pub(super) fn unset_element(&self, stop: &ElementStop) {
         if let Some(number) = stop.set {
@@ -117,7 +170,8 @@ impl Inspector {
         if let Some(i) = all.iter().position(|stop| stop.id == id) {
             let old = all.remove(i);
             self.unset_element(&old);
-            self.settle()
+            self.settle();
+            self.save_app()
         }
     }
     pub(super) fn turn_element(&mut self, id: u64, on: bool, cx: &mut Context<Self>) {
@@ -129,13 +183,17 @@ impl Inspector {
         self.unset_element(&old);
         self.sources.last_id += 1;
         let stop = &mut self.sources.elements[i];
+        if stop.gone {
+            stop.unset()
+        }
         (stop.id, stop.active, stop.set, stop.problem) = (self.sources.last_id, on, None, None);
         if on && !self.sources.on {
             self.need_debugger(cx)
         } else {
             self.set_element(i)
         }
-        self.settle()
+        self.settle();
+        self.save_app()
     }
     /// The answer to one that was set.
     pub(super) fn element_reply(&mut self, req: &Value, result: Result<Value, Failure>) {
@@ -144,8 +202,13 @@ impl Inspector {
         let set = result.map(serde_json::from_value::<proto::DomBreakpoint>);
         match (stop, set) {
             (Some(stop), Ok(Ok(set))) => {
-                stop.label = set.label;
                 stop.set = Some(set.breakpoint);
+                stop.found(&set);
+                let named = stop.selector != set.selector;
+                stop.selector = set.selector;
+                if named {
+                    self.save_app()
+                }
             }
             (None, Ok(Ok(set))) => self.debug("unbreak", json!({"breakpoint": set.breakpoint})),
             (Some(stop), Err(e)) => {
@@ -156,18 +219,16 @@ impl Inspector {
             _ => {}
         }
     }
-    /// Turns those off whose element is gone.
+    /// Turns those off whose element is gone, and tells of those that wait for one.
     pub(super) fn elements_changed(&mut self, now: &[proto::DomBreakpoint]) {
         let mut gone = false;
         for stop in &mut self.sources.elements {
-            let note = now
-                .iter()
-                .find(|at| stop.set == Some(at.breakpoint))
-                .and_then(|at| at.note.as_ref());
-            if let Some(note) = note {
-                stop.problem = Some(sentence(note));
-                stop.active = false;
-                stop.set = None;
+            let Some(now) = now.iter().find(|at| stop.set == Some(at.breakpoint)) else {
+                continue;
+            };
+            stop.found(now);
+            if now.note.is_some() && !now.waits {
+                (stop.active, stop.gone, stop.set) = (false, true, None);
                 gone = true;
             }
         }
