@@ -1455,10 +1455,11 @@ fn aligned_origin_x(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prelude::FluentBuilder as _;
     use crate::{
-        AppContext as _, Context, FontId, GlyphId, IntoElement, Render, ShapedGlyph, ShapedGlyphs,
-        ShapedRun, Styled, TestAppContext, TextRun, Underline, canvas, font, hsla,
-        underline_y_offset,
+        AppContext as _, Context, FontId, GlyphId, InteractiveElement as _, IntoElement,
+        ParentElement as _, Render, ShapedGlyph, ShapedGlyphs, ShapedRun, Styled, TestAppContext,
+        TextRun, Underline, canvas, div, font, hsla, underline_y_offset,
     };
     use std::rc::Rc;
 
@@ -3075,5 +3076,65 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    struct ClippedParagraph {
+        top: f32,
+        underlined: bool,
+    }
+
+    impl Render for ClippedParagraph {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let span = |text: &'static str, size: f32| {
+                let mut span = div().text_size(px(size)).child(text);
+                span.interactivity().vn_inline_box = Some(Box::default());
+                span.into_any_element()
+            };
+            div().h(px(50.)).w(px(120.)).overflow_hidden().child(
+                div()
+                    .mt(px(self.top))
+                    .line_height(px(20.))
+                    .text_color(black())
+                    .when(self.underlined, |d| {
+                        d.text_decoration_color(crate::transparent_black())
+                    })
+                    .child(crate::paragraph([
+                        span("aaaa bbbb ", 16.),
+                        span("cccc dddd eeee ", 24.),
+                        span("ffff gggg hhhh iiii jjjj", 16.),
+                    ])),
+            )
+        }
+    }
+
+    #[test]
+    fn a_clipped_paragraph_paints_every_glyph_that_shows() {
+        let mut context = TestAppContext::build_with_text_system(
+            crate::TestDispatcher::new(0),
+            None,
+            Arc::new(ColorGlyphTextSystem),
+        );
+        // An underline nobody sees has every line painted glyph by glyph.
+        let mut glyphs = |top: f32, underlined: bool| {
+            let window = context.add_window(|_, _| ClippedParagraph { top, underlined });
+            context
+                .update_window(window.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let sprites = &window.rendered_frame.scene.monochrome_sprites;
+                    let mut places: Vec<_> = sprites
+                        .iter()
+                        .map(|sprite| (sprite.bounds.origin.y.0, sprite.bounds.origin.x.0))
+                        .collect();
+                    places.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                    places
+                })
+                .unwrap()
+        };
+        for step in -30..=12 {
+            let top = step as f32 * 5.;
+            assert_eq!(glyphs(top, false), glyphs(top, true), "moved by {top}");
+        }
+        assert!(!glyphs(-40., false).is_empty());
+        assert!(glyphs(-400., false).is_empty());
     }
 }

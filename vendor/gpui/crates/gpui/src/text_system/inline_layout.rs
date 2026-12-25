@@ -7,11 +7,11 @@ use super::line_layout::{
 };
 use super::{FontId, WindowTextSystem};
 use crate::{
-    Bounds, Edges, LineBoxRules, Pixels, Point, SharedString, Size, TextWrap, VnBaselineShift,
-    VnBaselineSource, point, px, size,
+    Bounds, Edges, LineBoxRules, LineLeading, Pixels, Point, SharedString, Size, TextWrap,
+    VnBaselineShift, VnBaselineSource, point, px, size,
 };
 use smallvec::SmallVec;
-use std::{ops::Range, sync::Arc};
+use std::{cell::OnceCell, ops::Range, rc::Rc, sync::Arc};
 
 /// Where an inline box or an atomic box goes in its line, CSS `vertical-align`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -244,15 +244,31 @@ pub(crate) struct TextFragment {
     pub range: Range<usize>,
     /// Where [`crate::WrappedLine::paint`] starts, from the paragraph's corner.
     pub origin: Point<Pixels>,
-    pub layout: Arc<WrappedLineLayout>,
+    glyphs: FragmentGlyphs,
+    /// [`InlineLayout::line`], once something asked for it.
+    line: OnceCell<Arc<WrappedLineLayout>>,
     /// Its font's box.
     pub bounds: Bounds<Pixels>,
     /// As wide as `bounds` and as tall as the line.
     pub row: Bounds<Pixels>,
 }
 
+/// Which of the paragraph's glyphs a fragment shows.
+#[derive(Clone, Debug, Default)]
+struct FragmentGlyphs {
+    segment: u32,
+    cells: Range<usize>,
+    /// The bytes of the paragraph's text they stand for.
+    bytes: Range<usize>,
+    width: Pixels,
+    /// How far justification moved each cell, once it moved one.
+    shifts: SmallVec<[Pixels; 0]>,
+    leading: LineLeading,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InlineLayout {
+    shaped: Option<Rc<ShapedInline>>,
     pub size: Size<Pixels>,
     /// The width of the widest line, which may be past `size`.
     pub content_width: Pixels,
@@ -270,6 +286,33 @@ pub(crate) struct InlineLayout {
     pub breaks: Vec<Bounds<Pixels>>,
     pub out_of_flow: Vec<Point<Pixels>>,
     pub ellipses: SmallVec<[(Point<Pixels>, Arc<WrappedLineLayout>); 1]>,
+}
+
+impl InlineLayout {
+    /// What fragment `ix` of a text is painted from. Cut out of the paragraph's glyphs when it is
+    /// first asked for: most of a long page is laid out and never painted.
+    pub(crate) fn line(&self, text: usize, ix: usize) -> Arc<WrappedLineLayout> {
+        let fragment = &self.texts[text][ix];
+        let cut = || match &self.shaped {
+            Some(shaped) => fragment.glyphs.cut(shaped),
+            None => Arc::default(),
+        };
+        fragment.line.get_or_init(cut).clone()
+    }
+
+    /// Runs with every font and size of what [`Self::line`] would cut out.
+    pub(crate) fn runs(&self, text: usize, ix: usize) -> &[ShapedRun] {
+        let fragment = &self.texts[text][ix];
+        match (fragment.line.get(), &self.shaped) {
+            (Some(line), _) => &line.unwrapped_layout.runs,
+            (None, Some(shaped)) => {
+                &shaped.segments[fragment.glyphs.segment as usize]
+                    .layout
+                    .runs
+            }
+            (None, None) => &[],
+        }
+    }
 }
 
 /// An inline box's edges at one width of the paragraph.
@@ -963,7 +1006,7 @@ impl InlineContent {
     /// Lays the paragraph out in `space`. Without `detail` only its size and lines are filled in.
     pub(crate) fn layout(
         &self,
-        shaped: &ShapedInline,
+        shaped: &Rc<ShapedInline>,
         atoms: &[AtomSize],
         space: InlineSpace,
         known_width: Option<Pixels>,
@@ -1037,6 +1080,7 @@ impl InlineContent {
             _ => content_width.ceil(),
         };
         let mut out = InlineLayout {
+            shaped: Some(shaped.clone()),
             content_width,
             size: size(known_width.unwrap_or(own_width), px(0.)),
             ..Default::default()
@@ -1051,7 +1095,7 @@ impl InlineContent {
             detail,
             open: SmallVec::new(),
             atom: 0,
-            text_ix: self.text_ix(),
+            text_ix: if detail { self.text_ix() } else { Vec::new() },
             trim_above: self.trim.above,
             out: &mut out,
         }
@@ -1610,48 +1654,77 @@ impl Placer<'_> {
             self.out.boxes[b].push(frame(b, left, right));
         }
         let hyphen_after = line.hyphen.then_some(last_content).flatten();
-        let mut placed: SmallVec<[(usize, TextFragment); 4]> = SmallVec::new();
-        for fragment in &fragments {
+        for fragment in fragments {
             let InlineItemStyle::Text(text) = &content.items[fragment.item as usize] else {
                 continue;
             };
             let strut = &content.boxes[text.parent].strut;
             let baseline = baseline_of(text.parent);
             let offset = self.edges[text.parent].offset;
-            let (layout, range) = fragment.cut(self.shaped, text);
-            let place = |layout: Arc<LineLayout>, x: Pixels, width: Pixels, range: Range<usize>| {
-                let own_baseline = layout
-                    .visual_lines(&[], strut.line_height, strut.rules.leading)
-                    .get(0)
-                    .baseline;
+            let place = |own_baseline: Pixels,
+                         x: Pixels,
+                         width: Pixels,
+                         range: Range<usize>,
+                         glyphs: FragmentGlyphs,
+                         line: OnceCell<Arc<WrappedLineLayout>>| {
                 TextFragment {
                     range,
                     origin: point(x, baseline - own_baseline) + offset,
+                    glyphs,
+                    line,
                     bounds: Bounds::new(
                         point(x, baseline - strut.ascent) + offset,
                         size(width, strut.ascent + strut.descent),
                     ),
                     row: Bounds::new(point(x, top) + offset, size(width, height)),
-                    layout: Arc::new(WrappedLineLayout {
-                        unwrapped_layout: layout,
-                        leading: strut.rules.leading,
-                        ..Default::default()
-                    }),
                 }
             };
+            let own_baseline = |layout: &LineLayout| {
+                layout
+                    .visual_lines(&[], strut.line_height, strut.rules.leading)
+                    .get(0)
+                    .baseline
+            };
+            let bytes = fragment.bytes(self.shaped, text);
+            let range = bytes.start - text.range.start..bytes.end - text.range.start;
             let end = range.end;
             let ix = self.text_ix[fragment.item as usize] as usize;
-            let after = fragment.x + fragment.width;
-            placed.push((ix, place(layout, fragment.x, fragment.width, range)));
-            if hyphen_after.is_some_and(|at| fragment.cells.contains(&at))
-                && let Some(hyphen) = content.hyphen_of(self.shaped, &cells[fragment.cells.start])
-            {
-                let width = hyphen.width;
-                placed.push((ix, place(hyphen.clone(), after, width, end..end)));
+            let hyphen = hyphen_after
+                .filter(|at| fragment.cells.contains(at))
+                .and_then(|_| content.hyphen_of(self.shaped, &cells[fragment.cells.start]));
+            let (x, width) = (fragment.x, fragment.width);
+            let glyphs = FragmentGlyphs {
+                segment: fragment.segment,
+                cells: fragment.cells,
+                bytes,
+                width,
+                shifts: fragment.shifts,
+                leading: strut.rules.leading,
+            };
+            let segment = &self.shaped.segments[fragment.segment as usize].layout;
+            // With runs of several sizes, those it has decide where its baseline is.
+            let (own, line) = if segment.has_mixed_runs() {
+                let line = glyphs.cut(self.shaped);
+                (own_baseline(&line.unwrapped_layout), OnceCell::from(line))
+            } else {
+                (own_baseline(segment), OnceCell::new())
+            };
+            self.out.texts[ix].push(place(own, x, width, range, glyphs, line));
+            if let Some(hyphen) = hyphen {
+                let line = Arc::new(WrappedLineLayout {
+                    unwrapped_layout: hyphen.clone(),
+                    leading: strut.rules.leading,
+                    ..Default::default()
+                });
+                self.out.texts[ix].push(place(
+                    own_baseline(hyphen),
+                    x + width,
+                    hyphen.width,
+                    end..end,
+                    FragmentGlyphs::default(),
+                    OnceCell::from(line),
+                ));
             }
-        }
-        for (ix, fragment) in placed {
-            self.out.texts[ix].push(fragment);
         }
         if line.cut.is_some()
             && let Some(mark) = &self.shaped.ellipsis
@@ -1683,31 +1756,24 @@ struct OpenFragment {
     width: Pixels,
     shift: Pixels,
     moved: bool,
-    /// How far justification moved each cell, once it moved one.
+    /// See [`FragmentGlyphs::shifts`].
     shifts: SmallVec<[Pixels; 0]>,
 }
 
 impl OpenFragment {
-    /// The fragment's own glyphs, from x 0 and the first of its bytes, and those bytes in its text.
-    fn cut(
-        &self,
-        shaped: &ShapedInline,
-        text: &InlineTextStyle,
-    ) -> (Arc<LineLayout>, Range<usize>) {
+    /// The bytes of the paragraph's text the fragment shows.
+    fn bytes(&self, shaped: &ShapedInline, text: &InlineTextStyle) -> Range<usize> {
         let segment = &shaped.segments[self.segment as usize];
-        let layout = &segment.layout;
         let cells = &shaped.cells[self.cells.clone()];
-        let limit = text.range.end.min(segment.start + layout.len);
-        let first = cells
-            .iter()
-            .map(|cell| cell.index as usize)
-            .min()
-            .unwrap_or(segment.start);
-        let last = cells
-            .iter()
-            .map(|cell| cell.index as usize)
-            .max()
-            .unwrap_or(first);
+        let limit = text.range.end.min(segment.start + segment.layout.len);
+        let index = |cell: &Cell| cell.index as usize;
+        let (first, last) = if segment.ordered {
+            (cells.first().map(index), cells.last().map(index))
+        } else {
+            (cells.iter().map(index).min(), cells.iter().map(index).max())
+        };
+        let first = first.unwrap_or(segment.start);
+        let last = last.unwrap_or(first);
         // The bytes run to the next cluster of the segment, wherever it is drawn.
         let in_segment = |cell: &&Cell| matches!(cell.kind, CellKind::Glyphs { segment, .. } if segment == self.segment);
         let after = |cell: &Cell| Some(cell.index as usize).filter(|index| *index > last);
@@ -1726,10 +1792,27 @@ impl OpenFragment {
                 .filter_map(after);
             later.chain(before).min()
         };
-        let end = next.unwrap_or(limit).min(limit);
-        let range = first - text.range.start..end - text.range.start;
+        first..next.unwrap_or(limit).min(limit)
+    }
+}
+
+impl FragmentGlyphs {
+    /// The glyphs by themselves, from x 0 and the first of their bytes.
+    fn cut(&self, shaped: &ShapedInline) -> Arc<WrappedLineLayout> {
+        Arc::new(WrappedLineLayout {
+            unwrapped_layout: self.cut_line(shaped),
+            leading: self.leading,
+            ..Default::default()
+        })
+    }
+
+    fn cut_line(&self, shaped: &ShapedInline) -> Arc<LineLayout> {
+        let segment = &shaped.segments[self.segment as usize];
+        let layout = &segment.layout;
+        let cells = &shaped.cells[self.cells.clone()];
+        let Range { start: first, end } = self.bytes;
         if first == segment.start && end == segment.start + layout.len && self.shifts.is_empty() {
-            return (layout.clone(), range);
+            return layout.clone();
         }
         let mut runs: Vec<ShapedRun> = Vec::new();
         let mut origin = None;
@@ -1760,15 +1843,14 @@ impl OpenFragment {
         if let Some((at, glyphs)) = current {
             runs.push(layout.runs[at as usize].with_glyphs(glyphs));
         }
-        let layout = LineLayout {
+        Arc::new(LineLayout {
             font_size: layout.font_size,
             width: self.width,
             ascent: layout.ascent,
             descent: layout.descent,
             runs,
             len: end - first,
-        };
-        (Arc::new(layout), range)
+        })
     }
 }
 

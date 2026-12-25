@@ -745,12 +745,11 @@ impl Element for Paragraph {
         frame.origin = bounds.origin;
         let layout = frame.state.layout.borrow().clone().unwrap_or_default();
         for (ix, slot) in frame.texts.drain(..).enumerate() {
-            let fragments = layout.texts.get(ix).map_or(&[][..], |list| list.as_slice());
             slot.layout.place_in_paragraph(
-                fragments,
+                (&layout, ix),
                 bounds.origin,
-                &slot.text,
-                &slot.runs,
+                slot.text,
+                slot.runs,
                 slot.line_height,
             );
         }
