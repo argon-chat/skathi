@@ -219,16 +219,24 @@ pub(super) struct FrameTarget {
     pub(super) backdrop: bool,
     /// vue-native fork: the window's own target, whose snapshots composite `<sk-layer>` pictures.
     pub(super) root: bool,
+    /// What an isolated group's target is composited over, and whether that is the root.
+    under: Option<(wgpu::Texture, bool)>,
 }
 
 impl FrameTarget {
-    pub(super) fn layer(texture: wgpu::Texture, view: wgpu::TextureView, backdrop: bool) -> Self {
+    /// The target of an isolated group composited over `frame`.
+    pub(super) fn layer(
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+        frame: &FrameTarget,
+    ) -> Self {
         Self {
             texture,
             view,
             copy_to: None,
-            backdrop,
+            backdrop: frame.backdrop,
             root: false,
+            under: Some((frame.texture.clone(), frame.root)),
         }
     }
 }
@@ -259,6 +267,7 @@ impl WgpuRendererCore {
             copy_to: None,
             backdrop,
             root: true,
+            under: None,
         };
         let effect_quads = || {
             scene
@@ -580,7 +589,7 @@ impl WgpuRendererCore {
         Ok(())
     }
 
-    /// Copies what the frame holds so far and blurs it as `request` asks.
+    /// Copies what the frame, or the one under it, holds so far and blurs it as `request` asks.
     /// Returns group 2 for the composite: the processed backdrop, the clamping
     /// sampler, the untouched snapshot, `layer` (an effect layer's content and
     /// history), the effect's `images` and the page alone.
@@ -598,7 +607,14 @@ impl WgpuRendererCore {
         layer: [Option<&wgpu::TextureView>; 2],
         images: Option<usize>,
     ) -> Result<wgpu::BindGroup> {
-        let request = request.on_root(frame.root);
+        // A group drawn inline has no target of its own, so its backdrop is in `frame` itself.
+        let own_target = self.resources.vn_layers.inline == 0;
+        let under = (frame.under.as_ref()).filter(|_| request.behind_group && own_target);
+        let (read, root) = match under {
+            Some((texture, root)) => (texture, *root),
+            None => (&frame.texture, frame.root),
+        };
+        let request = request.on_root(root);
         let pictures = request.underlays(draw.scene);
         let underlays = draw
             .instances
@@ -655,7 +671,7 @@ impl WgpuRendererCore {
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 origin,
-                ..frame.texture.as_image_copy()
+                ..read.as_image_copy()
             },
             wgpu::TexelCopyTextureInfo {
                 origin,
@@ -832,9 +848,10 @@ impl WgpuRendererCore {
             &levels[0].view
         };
 
+        let page = under.is_none().then_some(&targets.snapshot.view);
         Ok(state.effect_textures(
             &resources.device,
-            [Some(blurred), Some(&raw.view), Some(&targets.snapshot.view)],
+            [Some(blurred), Some(&raw.view), page],
             layer,
             images,
         ))
@@ -3020,6 +3037,7 @@ pub(super) mod tests {
                     copy_to: Some(readback_view),
                     backdrop: true,
                     root: true,
+                    under: None,
                 },
             );
             renderer

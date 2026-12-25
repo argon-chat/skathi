@@ -95,7 +95,47 @@ impl Page {
         self.scene.vn_pop_isolation();
     }
 
-    /// Pairs of rows of `color` and black behind a `backdrop-filter` of `list` at `opacity`.
+    /// `color` behind a `backdrop-filter: brightness(2)` in the layer of a matrix that turns red
+    /// into blue and halves alpha.
+    fn backdrop_in_matrix(&mut self, name: &'static str, color: [f32; 3]) {
+        let [r, g, b] =
+            reference(&[Brightness(2.)], color, self.light).map(|channel| channel.min(1.));
+        let mut shows = [b, g, r];
+        for (channel, below) in shows.iter_mut().zip(color) {
+            *channel = (*channel + below) * 0.5;
+        }
+        let bounds = self.cell(name, shows);
+        self.quad(bounds, color, 1.);
+        let matrix = VnColorMatrix {
+            group_id: 0,
+            values: [
+                0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 0., 0.5, 0.,
+            ],
+            linear_rgb: false,
+        };
+        self.scene.vn_push_isolation(VnIsolation {
+            geometry: std::sync::Arc::new(VnClipGeometry::rect(bounds)),
+            color_filter: Some(std::sync::Arc::new(matrix.into())),
+            text_paint: None,
+            content_mask: ContentMask::rect(bounds),
+            capture: None,
+            opacity: None,
+        });
+        let filter = VnBackdropFilter {
+            behind_group: true,
+            ..VnBackdropFilter::new(&[Brightness(2.)], &[])
+        };
+        let mut rect = BackdropBlurRect {
+            bounds,
+            content_mask: ContentMask::rect(bounds),
+            ..Default::default()
+        };
+        self.scene.vn_set_backdrop_filter(&mut rect, &filter);
+        self.scene.insert_primitive(rect);
+        self.scene.vn_pop_isolation();
+    }
+
+    /// Rows of `color` and black, a pixel each, behind a `backdrop-filter` of `list` at `opacity`.
     fn backdrop(
         &mut self,
         name: &'static str,
@@ -107,13 +147,9 @@ impl Page {
         let blur = list.iter().position(|function| matches!(function, Blur(_)));
         let mut shows = match blur {
             Some(at) => {
-                // The blur's first pass reads the means of two by two texels, half of its weight
-                // within a pair of rows and half across two.
-                let [full, half, none] = [1., 0.5, 0.]
-                    .map(|share| reference(&list[..at], color.map(|c| c * share), light));
-                let mean = std::array::from_fn(|channel| {
-                    full[channel] * 0.25 + half[channel] * 0.5 + none[channel] * 0.25
-                });
+                let [full, none] =
+                    [1., 0.].map(|share| reference(&list[..at], color.map(|c| c * share), light));
+                let mean = std::array::from_fn(|channel| (full[channel] + none[channel]) * 0.5);
                 reference(&list[at + 1..], mean, light)
             }
             None => reference(list, color, light),
@@ -124,10 +160,10 @@ impl Page {
         let bounds = self.cell(name, shows);
         self.quad(bounds, color, 1.);
         if blur.is_some() {
-            for row in 0..CELL as usize / 4 {
+            for row in 0..CELL as usize / 2 {
                 let mut line = bounds;
-                line.origin.y.0 = row as f32 * 4. + 2.;
-                line.size.height.0 = 2.;
+                line.origin.y.0 = row as f32 * 2. + 1.;
+                line.size.height.0 = 1.;
                 self.quad(line, [0.; 3], 1.);
             }
         }
@@ -287,7 +323,8 @@ pub fn page(atlas: &dyn PlatformAtlas, hdr: bool) -> Result<Page> {
     });
     page.scene.vn_pop_isolation();
 
-    // Two passes down, after which the rows are one colour.
+    page.backdrop_in_matrix("backdrop: inside a color matrix", warm);
+
     let blur = Blur(px(8.));
     page.backdrop(
         "backdrop: brightness then grayscale",

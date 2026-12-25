@@ -122,8 +122,64 @@ BackdropFilterVarying backdrop_filter_vertex(VertexIndices indices) {
     return output;
 }
 
-// `blur_downsample_fragment`, with each tap going through the functions written before `blur()`.
-// A tap is the mean of two by two texels, the only mixing ahead of a function that clips.
+// Whether a stage of `input` may clip some of the four texels a tap is the `mean` of and not the
+// others: then what it gives for the mean is not the mean of what it gives for each. `share` is
+// the least weight of a texel, which bounds how far one may lie from the mean.
+bool clips_unevenly(float4 mean, float share, BackdropFilterVarying input, bool extended) {
+    static const float ROUNDING = 1.0 / 1024.0;
+    float reach = 1.0 / share;
+    float alpha_high = min(mean.a * reach, 1.0);
+    float alpha_low = max(1.0 - (1.0 - mean.a) * reach, 0.0);
+    float bound_high = extended ? 65504.0 : alpha_high;
+    float bound_low = extended ? 65504.0 : alpha_low;
+    float3 high = min(mean.rgb * reach, bound_high);
+    float3 low = max(bound_high - (bound_high - mean.rgb) * reach, 0.0);
+    float3x3 stage = float3x3(input.stage_red, input.stage_green, input.stage_blue);
+    for (uint i = 0u; i < input.stages.y; ++i) {
+        if (i != 0u)
+            stage = color_stage_matrix(input.stages.x, i);
+        float3 middle = mul(stage, 0.5 * (low + high));
+        float3 spread = mul(abs(stage), 0.5 * (high - low));
+        low = middle - spread;
+        high = middle + spread;
+        bool3 at_black = low < -ROUNDING && high > ROUNDING;
+        bool3 at_white = high > bound_low + ROUNDING && low < bound_high - ROUNDING;
+        if (any(at_black) || any(at_white))
+            return true;
+        low = clamp(low, 0.0, bound_low);
+        high = clamp(high, 0.0, bound_high);
+    }
+    return false;
+}
+
+// The taps of `filter_downsample` texel by texel: four by four of them, the middle ones in two taps.
+float4 filter_texels(BackdropFilterVarying input, int2 first, float2 fraction, int2 last, bool extended) {
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    float4 across = float4(1.0 - fraction.x, fraction.x, 1.0 - fraction.x, fraction.x);
+    float4 down = float4(1.0 - fraction.y, fraction.y, 1.0 - fraction.y, fraction.y);
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            int2 at = clamp(first + int2(x, y), int2(0, 0), last);
+            float4 texel = processed.Load(int3(at, 0));
+            float3x3 stage = float3x3(input.stage_red, input.stage_green, input.stage_blue);
+            for (uint i = 0u; i < input.stages.y; ++i) {
+                if (i != 0u)
+                    stage = color_stage_matrix(input.stages.x, i);
+                texel = filter_backdrop(texel, stage, extended);
+            }
+            float weight = across[x] * down[y] * 0.125;
+            if (x == 1 || x == 2) {
+                if (y == 1 || y == 2)
+                    weight += across[3 - x] * down[3 - y] * 0.5;
+            }
+            sum += texel * weight;
+        }
+    }
+    return sum;
+}
+
+// `blur_downsample_fragment` over what the functions written before `blur()` give for each texel.
+// Five taps filter their means instead wherever that is the same.
 float4 filter_downsample(BackdropFilterVarying input, bool extended) {
     uint width, height;
     processed.GetDimensions(width, height);
@@ -133,6 +189,16 @@ float4 filter_downsample(BackdropFilterVarying input, bool extended) {
     float4 b = sample_backdrop(processed, input.uv + float2(texel.x, -texel.y));
     float4 c = sample_backdrop(processed, input.uv + float2(-texel.x, texel.y));
     float4 d = sample_backdrop(processed, input.uv + texel);
+    float2 position = input.uv * float2(width, height) - 0.5;
+    float2 fraction = position - floor(position);
+    float2 least = min(fraction, 1.0 - fraction);
+    float share = max(least.x * least.y, 1e-4);
+    if (clips_unevenly(center, share, input, extended) || clips_unevenly(a, share, input, extended)
+        || clips_unevenly(b, share, input, extended) || clips_unevenly(c, share, input, extended)
+        || clips_unevenly(d, share, input, extended)) {
+        int2 first = int2(floor(position)) - 1;
+        return filter_texels(input, first, fraction, int2(width, height) - 1, extended);
+    }
     float3x3 stage = float3x3(input.stage_red, input.stage_green, input.stage_blue);
     for (uint i = 0u; i < input.stages.y; ++i) {
         if (i != 0u)

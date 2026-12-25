@@ -2188,6 +2188,9 @@ pub(crate) enum VnGroupOpacity {
     },
 }
 
+/// What [`Window::vn_push_color_filter`] opened: the clip stack around it.
+pub(crate) struct VnOpenColorFilter(Option<Arc<crate::VnClipNode>>);
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -7304,7 +7307,18 @@ impl Window {
         filter: Option<Arc<crate::VnColorFilter>>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let Some(filter) = filter else { return f(self) };
+        let opened = self.vn_push_color_filter(filter);
+        let result = f(self);
+        self.vn_pop_color_filter(opened);
+        result
+    }
+
+    /// vue-native fork: [`Self::vn_with_color_filter`] until [`Self::vn_pop_color_filter`].
+    pub(crate) fn vn_push_color_filter(
+        &mut self,
+        filter: Option<Arc<crate::VnColorFilter>>,
+    ) -> Option<VnOpenColorFilter> {
+        let filter = filter?;
         let geometry = if filter.keeps_alpha {
             self.vn_unclipped_geometry(filter.group_id)
         } else {
@@ -7320,9 +7334,19 @@ impl Window {
             opacity: None,
         });
         let previous = self.vn_clip_stack.replace(node.clone());
-        let result = self.vn_with_clip_layer(&node, f);
+        self.vn_open_clip_layer(&node);
+        Some(VnOpenColorFilter(previous))
+    }
+
+    /// vue-native fork: closes [`Self::vn_push_color_filter`].
+    pub(crate) fn vn_pop_color_filter(&mut self, opened: Option<VnOpenColorFilter>) {
+        let Some(VnOpenColorFilter(previous)) = opened else {
+            return;
+        };
+        if self.invalidator.is_painting() {
+            self.next_frame.scene.vn_pop_isolation();
+        }
         self.vn_clip_stack = previous;
-        result
     }
 
     /// Resolve a text brush once at its owner, before descendant overflow masks.
@@ -7602,21 +7626,29 @@ impl Window {
         node: &Arc<crate::VnClipNode>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        if !self.invalidator.is_painting() {
+        if !self.vn_open_clip_layer(node) {
             return f(self);
         }
-        let content_mask = self.vn_layer_mask(node);
-        self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
-            geometry: node.geometry.clone(),
-            color_filter: node.color_filter.clone(),
-            text_paint: None,
-            content_mask,
-            capture: node.capture,
-            opacity: node.opacity,
-        });
         let result = f(self);
         self.next_frame.scene.vn_pop_isolation();
         result
+    }
+
+    /// Opens an isolated layer for `node`'s shape when painting, and says whether it did.
+    fn vn_open_clip_layer(&mut self, node: &crate::VnClipNode) -> bool {
+        let painting = self.invalidator.is_painting();
+        if painting {
+            let content_mask = self.vn_layer_mask(node);
+            self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
+                geometry: node.geometry.clone(),
+                color_filter: node.color_filter.clone(),
+                text_paint: None,
+                content_mask,
+                capture: node.capture,
+                opacity: node.opacity,
+            });
+        }
+        painting
     }
 
     /// vue-native fork: `f` with the clip stack set to `clip`, as a deferred

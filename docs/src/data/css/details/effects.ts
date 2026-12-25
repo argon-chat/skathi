@@ -196,6 +196,7 @@ defineProps<{ src: string; online: boolean }>();
     edgeCases: [
       "`saturate(0)` gives greyscale. `saturate(1)` preserves the original colors. `saturate(1.4)` and `saturate(140%)` both increase saturation by 40%.",
       "Functions apply in the order they are written. `brightness(2) blur(8px)` cuts to white before it blurs, so small highlights spread less than with `blur(8px) brightness(2)`.",
+      "The element's own `filter` covers the filtered backdrop too, `url(#id)` included.",
       "Use the color functions without `blur()` for a sharp backdrop.",
       "Transitions, keyframes and `el.animate()` interpolate two lists function by function when the shorter one names the same functions in the same order as the start of the longer one; `none` goes with any list. Other pairs switch without interpolating.",
       "The filtered area follows the element's `border-radius` and position under a `transform`.",

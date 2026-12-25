@@ -293,6 +293,7 @@ struct BackdropBlurRect {
     CornerShapes corner_shapes;
     uint filter_before;
     uint filter_after;
+    uint behind_group;
 };
 
 struct EffectQuad {

@@ -47,7 +47,7 @@ pub(super) struct VnLayerState {
     shared_depth_used: usize,
     /// How many groups are being drawn inline into their parent's target,
     /// at their parent's depth, whose shared targets are still to be read.
-    inline: usize,
+    pub(super) inline: usize,
     idle_frames: u32,
     /// What captures keep (`Scene::vn_captures`), by id; they outlive a resize.
     snapshots: HashMap<u64, Snapshot>,
@@ -385,7 +385,8 @@ impl MetalRenderer {
     }
 
     /// The target for `depth`, the frame's size; a backdrop drawn inside the
-    /// group copies from it, so the group is its Backdrop Root.
+    /// group copies from it, so the group is its Backdrop Root, but for the
+    /// group's own backdrop, which copies from `frame`.
     pub(super) fn vn_layer_target(
         &mut self,
         depth: usize,
@@ -415,7 +416,7 @@ impl MetalRenderer {
             .targets
             .get(depth)
             .context("isolated layer target missing")?;
-        Ok(FrameTarget::layer(target.clone(), frame.backdrop))
+        Ok(FrameTarget::layer(target.clone(), frame))
     }
 
     /// The shared target for `depth`, made only for the depths that use one.

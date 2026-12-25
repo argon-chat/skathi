@@ -8,7 +8,7 @@ use crate::{
 
 /// SHA-256 of the renderer's instance records, frame uniforms and binding slots.
 pub const RENDER_SHADER_LAYOUT_HASH: &str =
-    "49bffbd91b1608c9ccb7735c06d6fd4cd7a75aa8d605bfa31c91a509ebf10172";
+    "9026b623ce1b1421b4ff7d2e7103e6e4dd39f6d164efd4ce25a4c4aa2f9d920c";
 
 const fn check_renderer_record_layout() {
     use std::mem::{align_of, offset_of, size_of};
@@ -227,7 +227,7 @@ const fn check_renderer_record_layout() {
     assert!(offset_of!(VnMesh, origin) == 420);
     assert!(offset_of!(VnMesh, size) == 428);
 
-    assert!(size_of::<BackdropBlurRect>() == 136);
+    assert!(size_of::<BackdropBlurRect>() == 140);
     assert!(align_of::<BackdropBlurRect>() == 4);
     assert!(offset_of!(BackdropBlurRect, order) == 0);
     assert!(offset_of!(BackdropBlurRect, filter_start) == 4);
@@ -240,6 +240,7 @@ const fn check_renderer_record_layout() {
     assert!(offset_of!(BackdropBlurRect, corner_shapes) == 112);
     assert!(offset_of!(BackdropBlurRect, filter_before) == 128);
     assert!(offset_of!(BackdropBlurRect, filter_after) == 132);
+    assert!(offset_of!(BackdropBlurRect, behind_group) == 136);
 
     assert!(size_of::<EffectQuad>() == 264);
     assert!(align_of::<EffectQuad>() == 4);
