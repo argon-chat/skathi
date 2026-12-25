@@ -71,15 +71,15 @@ test.each(["culled", "replayed from the cache"])(
       const items = (n) => Array.from({ length: n }, (_, i) => el("div", "padding:" + (i % 3) * 6 + "px 9px", "item " + i));
       const line = (...content) => el("p", "", "one ", ...content, " two");
       globalThis.read = el("p", "", "read me");
-      globalThis.list = el("div", "display:flex;flex-direction:column;height:80px;width:200px;overflow-y:scroll", ...items(600));
+      globalThis.list = el("div", "display:flex;flex-direction:column;align-items:baseline;height:80px;width:200px;overflow-y:scroll", ...items(600));
       document.getElementById("root").replaceChildren(
         read,
+        el("div", "display:flex;align-items:baseline", el("div", "", "list"), list),
         el("div", "display:flex;flex-wrap:wrap;align-items:baseline", ...items(90)),
         line(el("span", "display:inline-flex;gap:5px", el("b", "", "a"), el("i", "", "b"))),
         line(el("span", "display:inline-grid", el("b", "", "a"), el("i", "", "b"))),
         line(el("span", "display:inline-block", el("div", "display:flex", el("div", "padding:6px", "a"), "b"))),
         line(el("span", "display:inline-flex", el("img", "width:9px;height:9px"), el("div", "display:grid", el("b", "", "a")))),
-        el("div", "display:flex;align-items:baseline", el("div", "", "list"), list),
       );
     })()`);
       await Bun.sleep(400);

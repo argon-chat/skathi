@@ -54,13 +54,22 @@ pub(crate) fn sources(t: &Tree, id: u32) -> Option<[u32; 2]> {
 /// Does the box's position in its parent follow its baseline (a baseline-aligned flex or grid
 /// item, or an item of a line)?
 fn places(t: &Tree, id: u32, node: &Node) -> bool {
-    let own = node.computed.as_ref().and_then(|cs| cs.base.align_self);
-    if own == Some(gpui::AlignSelf::Baseline) || crate::inline::in_a_line(t, id, node) {
+    if crate::inline::in_a_line(t, id, node) {
         return true;
     }
     let parent = t.node(node.parent).and_then(|n| n.computed.as_ref());
-    own.is_none()
-        && parent.is_some_and(|cs| cs.base.align_items == Some(gpui::AlignItems::Baseline))
+    // Across a column `baseline` is `start`.
+    if parent.is_some_and(|cs| {
+        cs.base.display == Some(gpui::Display::Flex)
+            && matches!(
+                cs.base.flex_direction,
+                Some(gpui::FlexDirection::Column | gpui::FlexDirection::ColumnReverse)
+            )
+    }) {
+        return false;
+    }
+    let own = node.computed.as_ref().and_then(|cs| cs.base.align_self);
+    own.or(parent.and_then(|cs| cs.base.align_items)) == Some(gpui::AlignItems::Baseline)
 }
 
 /// Is there text in the box's own flow?
