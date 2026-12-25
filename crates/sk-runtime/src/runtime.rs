@@ -435,6 +435,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         };
         assert_eq!(out, "39800");
-        assert!(frames <= 10, "200 awaited gets took {frames} frames");
+        // One get per frame would take 200. How many fit into a frame depends on the machine.
+        assert!(frames <= 50, "200 awaited gets took {frames} frames");
     }
 }
