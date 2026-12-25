@@ -674,7 +674,7 @@ const domAndEvents = section("DOM and events", [
   iface("Range", PART, "A fragment of the document between two boundary points.", {
     limitations: [
       "A `Range` is static: DOM changes after it was set do not move its boundaries.",
-      "`getClientRects()` and `getBoundingClientRect()` return element boxes, not the boxes of the selected glyphs.",
+      "`getClientRects()` and `getBoundingClientRect()` leave out text a line clamp or an ellipsis hides. The first read of a text lays the page out again; inside a `mousedown`, `wheel` or `keydown` handler, where that cannot be done, it answers with the box of the text's element.",
     ],
     related: ["selection"],
   }),

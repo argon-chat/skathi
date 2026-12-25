@@ -51,6 +51,24 @@ impl TextBoxTrim {
         }
     }
 
+    pub fn trims_start(self) -> bool {
+        matches!(self, Self::Start | Self::Both)
+    }
+
+    pub fn trims_end(self) -> bool {
+        matches!(self, Self::End | Self::Both)
+    }
+
+    /// What is left of it where only these sides can be trimmed.
+    pub fn only(self, start: bool, end: bool) -> Self {
+        match (self.trims_start() && start, self.trims_end() && end) {
+            (true, true) => Self::Both,
+            (true, false) => Self::Start,
+            (false, true) => Self::End,
+            (false, false) => Self::None,
+        }
+    }
+
     pub fn insets(self, edge: TextBoxEdge, metrics: TextBoxMetrics) -> (f32, f32) {
         let total = metrics.line_height - metrics.ascent - metrics.descent;
         let above = metrics.leading_above.unwrap_or(total / 2.0);
@@ -65,18 +83,13 @@ impl TextBoxTrim {
         } else {
             metrics.ascent
         };
-        let start = if matches!(self, Self::Start | Self::Both) {
+        let start = if self.trims_start() {
             (above + metrics.ascent - glyph_height).max(0.0)
         } else {
             0.0
         };
-        let end = if matches!(self, Self::End | Self::Both) {
-            let edge = if matches!(
-                edge,
-                TextBoxEdge::TextAlphabetic
-                    | TextBoxEdge::CapAlphabetic
-                    | TextBoxEdge::ExAlphabetic
-            ) {
+        let end = if self.trims_end() {
+            let edge = if edge.ends_at_baseline() {
                 metrics.descent
             } else {
                 0.0
@@ -113,6 +126,13 @@ impl TextBoxEdge {
             ["ex", "alphabetic"] => Self::ExAlphabetic,
             _ => return None,
         })
+    }
+
+    pub fn ends_at_baseline(self) -> bool {
+        matches!(
+            self,
+            Self::TextAlphabetic | Self::CapAlphabetic | Self::ExAlphabetic
+        )
     }
 
     pub fn as_str(self) -> &'static str {

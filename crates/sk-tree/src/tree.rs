@@ -3344,6 +3344,21 @@ fn transitions_state(cs: &sk_css::ComputedStates) -> bool {
     !cs.transitions.is_empty() && cs.rungs(0).next().is_some()
 }
 
+/// The buckets of the states in `held`, in the order they apply.
+fn held_rungs<'a>(
+    id: u32,
+    cs: &'a sk_css::ComputedStates,
+    held: &'a HeldStates,
+) -> impl Iterator<Item = &'a gpui::StyleRefinement> {
+    let inert = cs.extras.pointer_events_none == Some(true);
+    cs.rungs(id.into())
+        .filter(move |(key, state, _)| {
+            // The renderer gives an inert element no `:active` rung.
+            !(*state == sk_css::Interaction::Active && inert) && held.holds(*key as u32, *state)
+        })
+        .map(|(_, _, rung)| &**rung)
+}
+
 /// The style with the bucket of every state in `held` folded in, or `None` when there is none.
 fn state_target(
     id: u32,
@@ -3351,18 +3366,21 @@ fn state_target(
     held: &HeldStates,
 ) -> Option<gpui::StyleRefinement> {
     use gpui::Refineable as _;
-    let inert = cs.extras.pointer_events_none == Some(true);
     let mut target = None;
-    for (key, state, rung) in cs.rungs(id.into()) {
-        // The renderer gives an inert element no `:active` rung.
-        if (state == sk_css::Interaction::Active && inert) || !held.holds(key as u32, state) {
-            continue;
-        }
+    for rung in held_rungs(id, cs, held) {
         target
             .get_or_insert_with(|| (*cs.base).clone())
             .refine(rung);
     }
     target
+}
+
+fn hides_under(id: u32, cs: &sk_css::ComputedStates, held: &HeldStates) -> bool {
+    let display = held_rungs(id, cs, held)
+        .filter_map(|rung| rung.display)
+        .last()
+        .or(cs.base.display);
+    display == Some(gpui::Display::None)
 }
 
 /// A state bucket as it goes over the animated style: without the properties `cs` transitions,
@@ -3374,13 +3392,24 @@ pub(crate) fn painted_rung(
     sk_css::strip_transitioned(rung, &cs.transitions).map_or_else(|| rung.clone(), std::rc::Rc::new)
 }
 
-/// Neither `id` nor a box above it is `display: none`, or its own transition still shows it.
-fn is_rendered(t: &Tree, animator: &sk_css::Animator, id: u32, now: std::time::Instant) -> bool {
+/// Whether `id` had a box in the states of `before` and still has one in those of `held`, if only
+/// until a transition of `display` ends.
+fn stays_rendered(
+    t: &Tree,
+    animator: &sk_css::Animator,
+    id: u32,
+    now: std::time::Instant,
+    before: &HeldStates,
+    held: &HeldStates,
+) -> bool {
     std::iter::successors(Some(id), |&at| t.node(at).map(|n| n.parent))
         .map_while(|at| Some((at, t.node(at)?.computed.as_ref())))
         .all(|(at, computed)| {
-            computed.is_none_or(|cs| cs.base.display != Some(gpui::Display::None))
-                || animator.display_at(at, now).is_some()
+            computed.is_none_or(|cs| {
+                animator.display_at(at, now).is_some()
+                    || !hides_under(at, cs, before)
+                        && (!hides_under(at, cs, held) || animator.transitions_display(cs))
+            })
         })
 }
 
@@ -3435,7 +3464,7 @@ pub(crate) fn settle_states(restyled: bool) -> bool {
                     return false;
                 }
                 let target = state_target(id, cs, &held);
-                if is_rendered(t, &animator, id, now) {
+                if stays_rendered(t, &animator, id, now, &before, &held) {
                     animator.on_state(id, cs, target.as_ref(), now)
                 } else {
                     animator.apply_state(id, cs, target.as_ref());

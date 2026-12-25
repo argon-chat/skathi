@@ -1283,14 +1283,14 @@ const typography = section("Typography and text", [
   nativeSh("text-box", "Sets the trimmed sides and the font metrics used for trimming.", {
     since: "0.7.0",
     notes: ["`normal` resets both longhands. Supplying only an edge sets `text-box-trim: trim-both`."],
-    limitations: ["Uses the block text layout and font metrics supported by the longhands."],
+    limitations: ["Trims the lines and uses the font metrics supported by the longhands."],
     related: ["text-box-trim", "text-box-edge", "line-height"],
   }),
   nativeProp("text-box-trim", "Trims above the first line and below the last line using font metrics.", {
     since: "0.7.0",
     values: [v("none", OK), v("trim-start", OK), v("trim-end", OK), v("trim-both", OK)],
     limitations: [
-      "Applies to direct, plain block text, including plain button labels and badges. Mixed inline children, generated content, and trimming across nested boxes are outside this layout model.",
+      "Trims the block's own lines, with the inline elements and generated content in them. Where a block element comes first or last inside it, that side is not trimmed; a browser trims the nested line.",
     ],
     related: ["text-box", "text-box-edge", "line-height"],
   }),
@@ -1454,11 +1454,8 @@ const typography = section("Typography and text", [
     values: [v("ellipsis", OK), v("clip", OK, "Removes an earlier ellipsis."), v("a custom string", NO)],
     related: ["line-clamp", "white-space", "overflow"],
   }),
-  nativeSh("line-clamp", "Limits a block's content to a number of lines.", {
-    limitations: [
-      "No ellipsis is drawn unless `text-overflow: ellipsis` is set too.",
-      "Use `none` or `unset` to remove a clamp. A zero line count is invalid.",
-    ],
+  nativeSh("line-clamp", "Limits a block's content to a number of lines and ends the last one with an ellipsis.", {
+    limitations: ["Use `none` or `unset` to remove a clamp. A zero line count is invalid."],
     related: ["text-overflow"],
   }),
   nativeProp("vertical-align", "Moves an inline box up or down in its line of text.", {

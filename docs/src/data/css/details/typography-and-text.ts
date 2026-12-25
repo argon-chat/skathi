@@ -952,7 +952,7 @@ const label = "Benachrichtigungs\\u00ADeinstellungen";
     edgeCases: [
       "On a single line, spaces and ASCII punctuation just before the cut are dropped, so the line ends in `draft…`, not `draft,…`.",
       "`text-shadow` shadows the ellipsis too.",
-      "With `line-clamp`, the ellipsis ends the last allowed line.",
+      "With `line-clamp`, the ellipsis ends the last allowed line, with or without `text-overflow: ellipsis`.",
     ],
   },
   "line-clamp": {
@@ -977,7 +977,6 @@ const expanded = ref(false);
 .clamped {
   line-clamp: 3;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 </style>`,
         note: "You can also override the clamp with `line-clamp: none`.",

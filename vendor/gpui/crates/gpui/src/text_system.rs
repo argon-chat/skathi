@@ -64,6 +64,78 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+use unicode_segmentation::UnicodeSegmentation as _;
+
+/// What a line clamp ends its last line with, whatever `text-overflow` is.
+pub(crate) const CLAMP_MARK: &str = "…";
+
+/// The last row a line clamp leaves of a text.
+struct ClampedRow<'a> {
+    layout: &'a LineLayout,
+    /// Where the row's hard line starts in the text.
+    line_start: usize,
+    /// The row's bytes in that line.
+    range: Range<usize>,
+    /// The break it starts at; the line's own start for `None`.
+    first: Option<WrapBoundary>,
+}
+
+impl<'a> ClampedRow<'a> {
+    /// `None` when `lines` hold nothing past the clamp.
+    fn last_of(lines: &'a [WrappedLine], max_lines: usize) -> Option<Self> {
+        let mut rows_left = max_lines;
+        let mut line_start = 0;
+        for (ix, line) in lines.iter().enumerate() {
+            let breaks = line.wrap_boundaries();
+            let rows = breaks.len() + 1;
+            if rows < rows_left {
+                rows_left -= rows;
+                line_start += line.text.len() + 1;
+                continue;
+            }
+            let blank = |line: &WrappedLine| line.text.trim().is_empty();
+            if rows == rows_left && lines[ix + 1..].iter().all(blank) {
+                return None;
+            }
+            let layout = &*line.layout.unwrapped_layout;
+            let byte = |at: &WrapBoundary| layout.runs[at.run_ix].glyphs[at.glyph_ix].index;
+            let first = rows_left.checked_sub(2).map(|before| breaks[before]);
+            let start = first.as_ref().map_or(0, byte);
+            let end = breaks.get(rows_left - 1).map_or(line.text.len(), byte);
+            return (start <= end).then(|| Self {
+                layout,
+                line_start,
+                range: start..end,
+                first,
+            });
+        }
+        None
+    }
+
+    /// The byte of the line up to which the row is no wider than `width`.
+    fn fitting(&self, width: Pixels) -> usize {
+        let (run_ix, glyph_ix) = self.first.map_or((0, 0), |at| (at.run_ix, at.glyph_ix));
+        let mut glyphs = (self.layout.runs.iter().enumerate().skip(run_ix))
+            .flat_map(|(ix, run)| {
+                run.glyphs
+                    .iter()
+                    .skip(if ix == run_ix { glyph_ix } else { 0 })
+            })
+            .peekable();
+        // The first glyph of a text stands past its indent, which takes room too.
+        let start = (glyphs.peek().filter(|_| self.first.is_some()))
+            .map_or(px(0.), |glyph| glyph.position.x);
+        while let Some(glyph) = glyphs.next() {
+            let end = glyphs
+                .peek()
+                .map_or(self.layout.width, |next| next.position.x);
+            if end - start > width || glyph.index >= self.range.end {
+                return glyph.index.min(self.range.end);
+            }
+        }
+        self.range.end
+    }
+}
 
 /// An opaque identifier for a specific font.
 #[derive(Hash, PartialEq, Eq, Clone, Copy, Debug, Default)]
@@ -1350,6 +1422,56 @@ impl WindowTextSystem {
         self.layout_spans_buffer.set(spans);
 
         Ok(lines)
+    }
+
+    /// vue-native fork: [`Self::shape_text_with`] for text clamped to `max_lines` lines of
+    /// `wrap_width`. An ellipsis ends the last of them when there is more text.
+    pub fn shape_clamped_text(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Pixels,
+        max_lines: usize,
+        rules: TextWrap,
+    ) -> Result<SmallVec<[WrappedLine; 1]>> {
+        let shape = |text, runs: &[TextRun], max_lines| {
+            self.shape_text_with(
+                text,
+                font_size,
+                runs,
+                Some(wrap_width),
+                Some(max_lines),
+                rules,
+            )
+        };
+        let lines = shape(text.clone(), runs, max_lines.saturating_add(1))?;
+        let Some(row) = ClampedRow::last_of(&lines, max_lines) else {
+            return Ok(lines);
+        };
+        let start = row.line_start + row.range.start;
+        let mut run_end = 0;
+        let Some(mark_run) = runs.iter().find(|run| {
+            run_end += run.len;
+            run_end > start
+        }) else {
+            return Ok(lines);
+        };
+        let mark_run = TextRun {
+            len: CLAMP_MARK.len(),
+            ..mark_run.clone()
+        };
+        let mark = self.layout_line(CLAMP_MARK, font_size, &[mark_run], None);
+        let fits = row.line_start + row.fitting(wrap_width - mark.width);
+        let end = text[start..row.line_start + row.range.end]
+            .grapheme_indices(true)
+            .map(|(ix, grapheme)| start + ix + grapheme.len())
+            .take_while(|end| *end <= fits)
+            .last()
+            .unwrap_or(start);
+        let clamped = SharedString::from(format!("{}{CLAMP_MARK}", &text[..end]));
+        let runs = truncate_runs(runs, end..text.len(), CLAMP_MARK, TruncateFrom::End);
+        shape(clamped, &runs, max_lines)
     }
 
     pub(crate) fn finish_frame(&self) {

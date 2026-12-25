@@ -33,7 +33,6 @@ import { isMirrorEl } from "./controls";
 import { frameStampers } from "./unload";
 import { defineGlobal } from "./globals";
 import { installSelection } from "../selection";
-import { asDomRect } from "./computed-style";
 import { appRoot, ensureDocumentRoot } from "./root";
 
 const doc = globalThis.document;
@@ -216,7 +215,13 @@ if (typeof __sk_waapi_core === "object" && __sk_waapi_core !== null) {
 installSelection({
   host:
     typeof __sk_selection_get === "function"
-      ? { get: __sk_selection_get, set: __sk_selection_set, text: __sk_selection_text }
+      ? {
+          get: __sk_selection_get,
+          set: __sk_selection_set,
+          text: __sk_selection_text,
+          rects: (start, startOffset, end, endOffset) => __sk_range_rects(start, startOffset, end, endOffset, false),
+          box: (start, startOffset, end, endOffset) => __sk_range_rects(start, startOffset, end, endOffset, true),
+        }
       : null,
   nodeById: (id) => nodeById(id),
   isNode: (x): x is MirrorNode => isMirrorNode(x),
@@ -225,8 +230,6 @@ installSelection({
     materializeOwnText(el as MirrorElement);
     return el.childNodes[0] ?? null;
   },
-  rects: (el) => (el as MirrorElement).getClientRects(),
-  makeRect: (x, y, w, h) => asDomRect({ x, y, width: w, height: h, top: y, left: x, right: x + w, bottom: y + h }),
   createText: (data) => looseCreated(nodeOps.createText(data)),
   createFragment: () => new (globalThis as unknown as { DocumentFragment: new () => MirrorElement }).DocumentFragment(),
   warn: warnCompat,

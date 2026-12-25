@@ -314,6 +314,51 @@ test.skipIf(!SCREENSHOTS)(
 );
 
 test.skipIf(!SCREENSHOTS)(
+  "an image behind a wrapped inline is sliced by its lines, or drawn on each",
+  async () => {
+    // Red on the left half, blue on the right.
+    const image =
+      "data:image/svg+xml," +
+      encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="10" preserveAspectRatio="none" viewBox="0 0 100 10"><rect width="50" height="10" fill="#f00"/><rect x="50" width="50" height="10" fill="#00f"/></svg>`,
+      );
+    await app.eval(`(() => {
+      const pad=document.createElement("div");
+      pad.id="broken-image";
+      pad.style.cssText="position:fixed;left:300px;top:200px;width:280px;height:120px;z-index:200;background:white";
+      ["clone","slice"].forEach((mode,i)=>{
+        const col=document.createElement("div");
+        col.style.cssText="position:absolute;left:"+i*140+"px;top:0;width:120px";
+        const text=document.createElement("span");
+        text.style.cssText="box-decoration-break:"+mode+";line-height:32px;font-size:16px;font-family:monospace;padding:0 6px;color:transparent;background:url(\\"${image}\\") 0 0 / 100% 100% no-repeat";
+        text.append("xxxxxxxx xxxx");
+        col.append(text);
+        pad.append(col);
+      });
+      document.body.appendChild(pad);
+      return 0;
+    })()`);
+    try {
+      const pad = await box("#broken-image");
+      const read = async () => {
+        const image = await shoot();
+        return (x: number, y: number) => {
+          const at = image.at(pad.x + x, pad.y + y);
+          return red(at) ? "red" : blue(at) ? "blue" : white(at) ? "white" : String(at);
+        };
+      };
+      const at = await until(read, (at) => at(20, 16) === "red");
+      const row = (x: number) => [at(x + 20, 16), at(x + 70, 16), at(x + 10, 48), at(x + 38, 48), at(x + 90, 48)];
+      bunExpect(row(0)).toEqual(["red", "blue", "red", "blue", "white"]);
+      bunExpect(row(140)).toEqual(["red", "blue", "blue", "blue", "white"]);
+    } finally {
+      await app.eval('document.getElementById("broken-image").remove(),0');
+    }
+  },
+  T,
+);
+
+test.skipIf(!SCREENSHOTS)(
   "negative outline offset pulls the ring inside the border edge",
   async () => {
     await app.eval(`(() => {

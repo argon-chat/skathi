@@ -5,6 +5,7 @@ use gpui::{AnyElement, Display, IntoElement as _, Position, VnInlineAlign, VnOut
 use sk_css::{Interaction, WhiteSpaceMode};
 
 use crate::render::{popped_out, white_space_at};
+use crate::text_box::Trim;
 use crate::tree::{Kind, Node, Tree};
 use crate::{live_state, tree};
 
@@ -610,16 +611,20 @@ pub(crate) fn extend_lines(kids: &mut Vec<AnyElement>, built: Vec<Built>) {
 }
 
 /// Adds the content of a block container: a paragraph for each run of inline-level children between
-/// block-level ones. Text alone needs none.
-pub(crate) fn extend_flow(kids: &mut Vec<AnyElement>, built: Vec<Built>) {
+/// block-level ones. Text alone needs none. `trim` is the container's `text-box-trim`.
+pub(crate) fn extend_flow(kids: &mut Vec<AnyElement>, built: Vec<Built>, trim: Option<Trim>) {
+    let alone = |b: Built, trim: Option<Trim>| match b.level {
+        Level::Text => Trim::wrap(trim, b.element),
+        _ => b.element,
+    };
     if let [only] = built.as_slice()
         && matches!(only.level, Level::Text | Level::Block | Level::Hidden)
     {
-        kids.extend(built.into_iter().map(|b| b.element));
+        kids.extend(built.into_iter().map(|b| alone(b, trim)));
         return;
     }
     let mut run: Vec<Built> = Vec::new();
-    let flush = |kids: &mut Vec<AnyElement>, run: &mut Vec<Built>| {
+    let flush = |kids: &mut Vec<AnyElement>, run: &mut Vec<Built>, trim: Option<Trim>| {
         let inline = |b: &&Built| b.level.is_inline_level();
         let lines = match run.iter().filter(inline).count() {
             0 => false,
@@ -630,18 +635,25 @@ pub(crate) fn extend_flow(kids: &mut Vec<AnyElement>, built: Vec<Built>) {
         };
         if lines {
             let run = run.drain(..).map(Built::in_line);
-            kids.push(gpui::paragraph(run).into_any_element());
+            let lines = gpui::paragraph(run).trim(Trim::of_lines(trim));
+            kids.push(lines.into_any_element());
         } else {
-            kids.extend(run.drain(..).map(|b| b.element));
+            kids.extend(run.drain(..).map(|b| alone(b, trim)));
         }
     };
+    let mut first = true;
     for b in built {
         if b.level == Level::Block {
-            flush(kids, &mut run);
+            flush(
+                kids,
+                &mut run,
+                trim.and_then(|trim| trim.only(first, false)),
+            );
+            first = false;
             kids.push(b.element);
         } else {
             run.push(b);
         }
     }
-    flush(kids, &mut run);
+    flush(kids, &mut run, trim.and_then(|trim| trim.only(first, true)));
 }

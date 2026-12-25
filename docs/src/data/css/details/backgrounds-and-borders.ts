@@ -842,7 +842,7 @@ button.danger:focus-visible {
   "box-decoration-break": {
     edgeCases: [
       "`clone` takes room for the padding and border at both ends of every line, so the text may wrap earlier.",
-      "Neither value repeats a `url()` background image for each line: the image covers the whole element.",
+      "A `url()` background image follows the value too: `slice` cuts one image at each line break, `clone` draws it on every line.",
     ],
     examples: [
       {

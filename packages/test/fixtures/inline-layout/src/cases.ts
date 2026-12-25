@@ -6,6 +6,8 @@ export const PIXEL =
 
 const IMG = "width:16px;height:16px";
 const IB = "display:inline-block";
+const CLAMP = "display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden";
+const TRIM = "text-box-trim:trim-both;text-box-edge:cap alphabetic";
 
 /** One block of inline content each. Every glyph is a 10px square on a 20px line, 24 to a full line. */
 export const cases: Record<string, Item> = {
@@ -157,6 +159,24 @@ export const cases: Record<string, Item> = {
     ["span", IB, "three"],
     " four",
   ],
+  "clamp-atoms": [
+    "p",
+    `${CLAMP};-webkit-line-clamp:1`,
+    "one two three four ",
+    ["button", "", "five"],
+    " six ",
+    ["span", IB, "seven eight"],
+    " nine",
+  ],
+  "clamp-atom-middle": ["p", `${CLAMP};-webkit-line-clamp:1;width:120px`, "one two ", ["button", "", "Delete"], " and"],
+  "trim-span": ["p", TRIM, "one ", ["b", "", "two"], " three"],
+  "trim-lines": ["p", TRIM, "one two three four five ", ["b", "", "six seven eight"], " three"],
+  "trim-tall-line": ["p", TRIM, "one ", ["b", "line-height:40px", "two"], " three"],
+  "trim-large-text": ["p", TRIM, "one ", ["b", "font-size:20px", "two"], " three"],
+  "trim-atom": ["p", TRIM, "one ", ["span", `${IB};width:10px;height:50px`], " three"],
+  "trim-start": ["p", "text-box-trim:trim-start;text-box-edge:cap alphabetic", "one ", ["b", "", "two"], " three"],
+  "trim-around-block": ["div", `width:240px;${TRIM}`, "one ", ["b", "", "two"], ["div", "", "x"], ["i", "", "y"], " z"],
+  "trim-texts-around-block": ["div", `width:240px;${TRIM}`, "one", ["div", "", "x"], "z"],
   "narrower-than-a-letter": ["p", "width:8px;overflow-wrap:anywhere", "one ", ["b", "", "two"]],
   "clamp-none": ["p", "-webkit-line-clamp:none", "one two three ", ["b", "", "four five six seven"], " eight"],
   "shrink-to-fit": ["div", "display:flex", ["p", "width:auto;flex:none", "one ", ["b", "", "two"], " three"]],

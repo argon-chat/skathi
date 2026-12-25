@@ -957,7 +957,7 @@ impl HitboxId {
 /// superset for a rotation — see the caller in
 /// [`Window::with_content_mask`].
 #[inline]
-fn transform_bounds(
+pub fn transform_bounds(
     matrix: TransformationMatrix,
     bounds: Bounds<Pixels>,
     scale_factor: f32,
