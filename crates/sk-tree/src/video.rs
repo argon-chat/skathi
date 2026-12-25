@@ -57,6 +57,8 @@ struct Entry {
     props: Props,
     seek_write: Option<u32>,
     frame_box: (u32, u32),
+    /// The video's own size its box was last built with.
+    built_size: Option<(u32, u32)>,
     recent: Vec<&'static str>,
     warned_error: bool,
     resume: Option<(String, f64, bool)>,
@@ -291,6 +293,7 @@ pub(crate) fn sync(
                     props: Props::default(),
                     seek_write: None,
                     frame_box: (0, 0),
+                    built_size: None,
                     recent: Vec::new(),
                     warned_error: false,
                     resume,
@@ -383,7 +386,8 @@ pub(crate) fn sync(
             state.set_playing(playing);
         }
 
-        Ok(state.native_size())
+        entry.built_size = state.native_size();
+        Ok(entry.built_size)
     })
 }
 
@@ -532,6 +536,7 @@ pub fn tick(window: &mut Window, cx: &mut App) -> bool {
     let mut uploads: Vec<(u32, Arc<RenderImage>, sk_video::GpuFrame, bool)> = Vec::new();
     let mut elsewhere: Vec<(crate::windows::WinKey, crate::windows::PendingUpload)> = Vec::new();
     let here = crate::windows::key(window);
+    let mut resized: Vec<u32> = Vec::new();
     let ticks: Vec<(u32, Vec<MediaEvent>)> = VIDEO_STATES.with(|m| {
         let mut map = m.borrow_mut();
         let mut out = Vec::new();
@@ -568,6 +573,11 @@ pub fn tick(window: &mut Window, cx: &mut App) -> bool {
             };
             let advance = state.advance(now, &FrameRequest { max_size });
             let show = advance.new_frame && on_screen(id, entry.window);
+            let size = state.native_size();
+            if size != entry.built_size {
+                entry.built_size = size;
+                resized.push(id);
+            }
             match state.take_gpu_upload() {
                 Some((image, gpu)) if entry.window == here => uploads.push((id, image, gpu, show)),
                 Some((image, gpu)) => {
@@ -603,6 +613,11 @@ pub fn tick(window: &mut Window, cx: &mut App) -> bool {
         }
         out
     });
+
+    if !resized.is_empty() {
+        tree::with_tree(|t| resized.iter().for_each(|&id| t.touch_repaint(id)));
+        moved = true;
+    }
 
     for (win, upload) in elsewhere {
         // At most one frame per element per tick; a queue that survived a draw is stale (the texture

@@ -359,9 +359,7 @@ mod tests {
 
     #[test]
     fn a_refused_address_starts_the_next_at_once() {
-        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-        let refused = closed.local_addr().unwrap();
-        drop(closed);
+        let refused: SocketAddr = "10.0.0.1:9".parse().unwrap();
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let live = server.local_addr().unwrap();
         let started = Instant::now();
@@ -369,9 +367,8 @@ mod tests {
             if addr == refused {
                 return Err(Error::new(Code::Refused, "refused"));
             }
-            TcpStream::connect(addr)
-                .await
-                .map_err(|e| Error::io(&e, "connecting"))
+            // The race answers its first error, which would hide this one.
+            Ok(TcpStream::connect(addr).await.expect("connecting"))
         }));
         assert_eq!(got.unwrap().peer_addr().unwrap(), live);
         assert!(started.elapsed() < STAGGER);

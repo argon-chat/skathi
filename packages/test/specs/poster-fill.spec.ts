@@ -133,7 +133,7 @@ test(
         const video = document.createElement("video");
         video.id = id;
         video.setAttribute("style", "display:inline;" + style);
-        if (poster) video.setAttribute("poster", poster);
+        if (poster) video.poster = poster;
         line.appendChild(video);
       }
       document.getElementById("root").appendChild(line);
@@ -145,6 +145,31 @@ test(
       [160, 90],
       [300, 20],
       [300, 20],
+    ]);
+  },
+  T,
+);
+
+requires(missingVideo)(
+  "a video without a size takes its own once that is known",
+  async () => {
+    await app.eval(`(() => {
+      for (const [id, display, top] of [["m-inline", "inline", 300], ["m-block", "block", 400]]) {
+        const line = document.createElement("div");
+        line.setAttribute("style", "position:absolute;left:10px;width:280px;top:" + top + "px");
+        const video = document.createElement("video");
+        video.id = id;
+        video.muted = true;
+        video.setAttribute("style", "display:" + display);
+        video.src = "/src/clip-tiny.mp4";
+        line.appendChild(video);
+        document.getElementById("root").appendChild(line);
+      }
+    })()`);
+    const sizes = async () => (await Promise.all(["m-inline", "m-block"].map(rect))).map((r) => r.slice(2));
+    expect(await until(sizes, (all) => all.every(([w]) => w === 160))).toEqual([
+      [160, 90],
+      [160, 90],
     ]);
   },
   T,

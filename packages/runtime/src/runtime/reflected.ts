@@ -36,6 +36,7 @@ reflect("string", "placeholder", "input textarea sk-editor");
 reflect("string", "name", "button details fieldset form iframe input map meta object output select slot textarea");
 reflect("string", "alt", "area img input");
 reflect("string", "allow srcdoc", "iframe");
+reflect("string", "poster", "video");
 reflect("string", "referrerPolicy loading", "iframe img");
 reflect("string", "accept min max step pattern", "input");
 reflect("string", "colorSpace=colorspace", "input"); // its getter is limited to known values (reflect.ts)
