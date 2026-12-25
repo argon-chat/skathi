@@ -127,13 +127,15 @@ fn fragments(id: Option<u32>, drawn: Option<Rect>) -> Vec<Rect> {
     let Some((x, y, w, h)) = drawn else {
         return Vec::new();
     };
-    let lines = id.and_then(crate::render::line_rects_of);
     let one: [Rect; 1] = [(0.0, 0.0, w, h)];
+    let lines = match id.and_then(crate::render::line_rects_of) {
+        None if w == 0.0 && h == 0.0 => return Vec::new(),
+        lines => lines,
+    };
     lines
         .as_deref()
         .unwrap_or(&one)
         .iter()
-        .filter(|line| line.2 != 0.0 || line.3 != 0.0)
         .map(|line| (x + line.0, y + line.1, line.2, line.3))
         .collect()
 }

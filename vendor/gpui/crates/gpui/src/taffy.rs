@@ -127,16 +127,22 @@ impl Measure for ParagraphMeasure {
         Some(self)
     }
 
-    /// Only a paragraph without content is measured as a leaf.
+    /// Only a paragraph without children is measured as a leaf: at most the ends of inline boxes that
+    /// a block split.
     fn measure(
         &mut self,
-        _: Size<Option<Pixels>>,
-        _: Size<AvailableSpace>,
-        _: bool,
-        _: &mut Window,
+        known: Size<Option<Pixels>>,
+        available: Size<AvailableSpace>,
+        final_layout: bool,
+        window: &mut Window,
         _: &mut App,
     ) -> Size<Pixels> {
-        Size::default()
+        let input = ParagraphInput {
+            known_width: known.width,
+            available_width: available.width,
+            final_layout,
+        };
+        self.lay_out(&[], input, window).size
     }
 }
 
@@ -1407,6 +1413,10 @@ impl TaffyLayoutEngine {
     /// snap to the same device pixels as they would there.
     pub(crate) fn vn_set_root_origin(&mut self, root: LayoutId, origin: Point<f32>) {
         self.vn_root_origins.insert(root, origin);
+    }
+
+    pub(crate) fn vn_set_layout_bounds(&mut self, id: LayoutId, bounds: Bounds<Pixels>) {
+        self.absolute_layout_bounds.insert(id, bounds);
     }
 
     pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {

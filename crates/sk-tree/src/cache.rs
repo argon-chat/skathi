@@ -288,8 +288,9 @@ fn margin_leaks(t: &Tree, node: &Node) -> bool {
 fn edge_leaks(t: &Tree, node: &Node, bottom: bool) -> bool {
     use gpui::IsZero;
     let mut at = node;
+    let mut inline = false;
     for _ in 0..32 {
-        if !at.computed.as_ref().is_some_and(|cs| edge_open(cs, bottom)) {
+        if !inline && !at.computed.as_ref().is_some_and(|cs| edge_open(cs, bottom)) {
             return false;
         }
         let in_flow = |&&c: &&u32| {
@@ -308,11 +309,18 @@ fn edge_leaks(t: &Tree, node: &Node, bottom: bool) -> bool {
         } else {
             at.children.iter().find(in_flow)
         };
-        let Some(child) = child.and_then(|&c| t.node(c)) else {
+        let Some((id, child)) = child.and_then(|&c| Some((c, t.node(c)?))) else {
             return false;
         };
         if child.kind != Kind::Element {
             return false;
+        }
+        // Neither the edges nor the margins of an inline box are between a block in it and the
+        // block container around it.
+        inline = crate::inline::is_inline_box(t, id, child);
+        if inline {
+            at = child;
+            continue;
         }
         let Some(cs) = &child.computed else {
             return false;

@@ -78,7 +78,7 @@ const REPLACED_TAGS: &[&str] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Level {
     Text,
-    /// An inline box: its content is in the same lines as what is around it.
+    /// An inline box: its content is in the same lines as what is around it. A block in it splits it.
     Inline,
     /// An inline-level box that stands in a line as a whole.
     Atom,
@@ -217,27 +217,7 @@ pub(crate) fn element_level(t: &Tree, id: u32, node: &Node) -> Level {
     if lays_out_items(t, node.parent, parent) || t.name(parent.tag) == crate::editor::TAG {
         return Level::Block;
     }
-    // A block box in an inline one interrupts its lines, so the inline box is laid out as a block
-    // around lines and blocks.
-    if level == Level::Inline && holds_a_block(t, id, node) {
-        return Level::Block;
-    }
     level
-}
-
-fn holds_a_block(t: &Tree, id: u32, node: &Node) -> bool {
-    pseudos(node, Side::After)
-        .into_iter()
-        .flatten()
-        .any(|pseudo| pseudo_level(t, id, node, pseudo) == Level::Block)
-        || node.children.iter().any(|&c| {
-            !popped_out(c)
-                && t.node(c).is_some_and(|kid| {
-                    kid.kind == Kind::Element
-                        && !kid.menu_popup
-                        && element_level(t, c, kid) == Level::Block
-                })
-        })
 }
 
 /// The level of a node among its siblings; `None` when it makes no box.
@@ -597,9 +577,8 @@ impl Built {
     fn in_line(self) -> AnyElement {
         match self.level {
             Level::Text | Level::Inline => self.element,
-            Level::Atom | Level::Block => {
-                gpui::inline_atom(self.element, self.align).into_any_element()
-            }
+            Level::Atom => gpui::inline_atom(self.element, self.align).into_any_element(),
+            Level::Block => gpui::inline_block(self.element).into_any_element(),
             Level::OutOfFlow { block_level } => {
                 gpui::inline_out_of_flow(self.element, block_level).into_any_element()
             }

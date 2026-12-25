@@ -2219,6 +2219,9 @@ pub struct Window {
     layout_engine: Option<TaffyLayoutEngine>,
     /// vue-native fork: the paragraph whose children are requesting their layout.
     pub(crate) inline_builder: Option<Box<crate::elements::InlineBuilder>>,
+    /// vue-native fork: the nodes of paragraphs that blocks split, by the one their element
+    /// returned, until the element around takes them ([`Window::take_split_paragraphs`]).
+    pub(crate) split_paragraphs: Vec<(LayoutId, SmallVec<[LayoutId; 4]>)>,
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: ElementIdStack,
     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
@@ -3797,6 +3800,7 @@ impl Window {
             viewport_size: content_size,
             layout_engine: Some(TaffyLayoutEngine::new()),
             inline_builder: None,
+            split_paragraphs: Vec::new(),
             root: None,
             element_id_stack: ElementIdStack::default(),
             text_style_stack: Vec::new(),
@@ -11134,6 +11138,17 @@ impl Window {
             .element_offset()
             .map(|v| vn_snap_offset(v, scale_factor));
         bounds
+    }
+
+    /// vue-native fork: gives a node other bounds than layout did, for the rest of the frame.
+    pub(crate) fn vn_set_layout_bounds(&mut self, layout_id: LayoutId, mut bounds: Bounds<Pixels>) {
+        let scale_factor = self.scale_factor();
+        bounds.origin -= self
+            .element_offset()
+            .map(|v| vn_snap_offset(v, scale_factor));
+        if let Some(engine) = &mut self.layout_engine {
+            engine.vn_set_layout_bounds(layout_id, bounds);
+        }
     }
 
     /// vue-native fork: the element laid out as `layout_id` prepaints and paints inside `f` as if

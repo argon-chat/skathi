@@ -1829,6 +1829,10 @@ pub fn vn_for_fragments(
         .fold(px(0.), |sum, fragment| sum + fragment.size.width);
     let mut offset = px(0.);
     for (i, slice) in rows.iter().enumerate() {
+        // What is left of a box before or after a block, where the block is all there is.
+        if slice.size == Size::default() {
+            continue;
+        }
         let mut fragment = *slice;
         let clip = if clone {
             None

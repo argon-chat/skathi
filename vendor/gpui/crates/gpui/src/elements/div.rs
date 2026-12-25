@@ -2147,6 +2147,9 @@ impl Element for Div {
                             .iter_mut()
                             .map(|child| child.request_layout(window, cx))
                             .collect::<SmallVec<_>>();
+                        if !window.split_paragraphs.is_empty() {
+                            window.take_split_paragraphs(&mut child_layout_ids);
+                        }
                         window.request_layout(style, child_layout_ids.iter().copied(), cx)
                     })
                 },
@@ -2589,7 +2592,7 @@ impl Interactivity {
         let fragments = self
             .vn_inline_box
             .as_ref()
-            .map(|inline| inline.fragments.get())
+            .map(|inline| inline.fragments.with_blocks())
             .unwrap_or_default();
 
         #[cfg(any(feature = "inspector", debug_assertions))]

@@ -604,7 +604,7 @@ const layout = section("Layout", [
         PART,
         "Lays out as `block`, so a child's margins still collapse through it; add `padding` or `overflow: hidden`.",
       ),
-      v("inline", PART, "An inline element with a block inside it is laid out as a block."),
+      v("inline", OK),
       v("inline-block", OK),
       v("inline-flex", OK),
       v("inline-grid", OK),
@@ -614,6 +614,7 @@ const layout = section("Layout", [
     ],
     notes: [
       "Text and inline-level boxes between two blocks share lines: they wrap together at every break opportunity, whichever elements the words are in. The background, border and padding of an inline element continue from line to line, see `box-decoration-break`.",
+      "A block inside an inline element stands on its own between the lines above and under it, as wide as the container. The inline element's background, border and padding are painted around those lines, not behind the block.",
       "`<img>`, `<svg>`, `<canvas>`, `<video>` and `<iframe>` are inline until `display` says otherwise, as in a browser. In a block, they stand on the baseline of a line, beside what is around them, which leaves a gap of a few pixels below one, for the descenders of its line; `display: block` removes it. A flex or grid item and an absolutely positioned box is a block, without the gap.",
       "`<lottie>`, `<sk-layer>` and `<sk-surface>` are blocks. Give one `display: inline-block` to set it in a line of text.",
     ],

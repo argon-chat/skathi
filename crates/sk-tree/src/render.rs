@@ -331,7 +331,7 @@ impl BoundsProbe {
         window: &Window,
     ) {
         let Some(lines) = &self.lines else { return };
-        let lines = Some(lines.get())
+        let lines = Some(lines.with_blocks())
             .filter(|lines| lines.len() != 1)
             .map(|lines| {
                 let painted = |b| rect_of(window.transformed_bounds(matrix, b));
