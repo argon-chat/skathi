@@ -113,7 +113,7 @@ const folders = ["inbox", "drafts", "archive"];
     edgeCases: [
       "A relative `url()` resolves the way an `<img src>` does, against the app root, not against the stylesheet's location.",
       "An image that fails to load is not painted, and an advisory names the URL.",
-      "The image paints in the padding box and scrolls with the content inside a scroll container.",
+      "The image starts in the padding box unless `background-origin` names another, repeats under the border, and scrolls with the content inside a scroll container.",
       "A layer that would need more than 4096 tiles to cover the box is not painted, with an advisory; give it a larger `background-size` or `no-repeat`.",
     ],
   },
@@ -510,8 +510,23 @@ defineProps<{ percent: number }>();
     ],
   },
   "background-origin": {
+    examples: [
+      {
+        title: "Draw a gradient border around a card",
+        lang: "css",
+        code: `.card {
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background:
+    linear-gradient(#18181b, #18181b) padding-box,
+    linear-gradient(90deg, #7c3aed, #db2777) border-box;
+}`,
+        note: "One box in the `background` shorthand sets both `background-origin` and `background-clip`.",
+      },
+    ],
     edgeCases: [
-      'Accepted without an advisory and without effect, so `CSS.supports("background-origin", "content-box")` returns `true`.',
+      "The default is `padding-box`: an image starts inside the border and repeats under it. With `no-repeat`, nothing is drawn under the border.",
+      "List one origin per layer. The background color has no origin.",
     ],
   },
   "background-attachment": {

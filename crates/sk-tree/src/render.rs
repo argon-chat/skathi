@@ -3511,6 +3511,9 @@ pub(crate) fn apply_background_layers(
     if extras.background_clips.is_some() {
         style.vn_background_clips = Some(extras.resolve_background_clips(&meshes));
     }
+    if extras.background_origins.is_some() {
+        style.vn_background_origins = Some(extras.resolve_background_origins(&meshes));
+    }
     if extras.background_images.is_none() && meshes.is_empty() {
         return;
     }

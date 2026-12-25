@@ -745,6 +745,8 @@ pub struct Style {
     pub background_layers: Vec<Background>,
     /// Color clip followed by the image clips in paint order. Empty uses the border box.
     pub vn_background_clips: Vec<VnClipBox>,
+    /// The `background-origin` of each of `background_layers`. Empty uses the padding box.
+    pub vn_background_origins: Vec<VnClipBox>,
     /// vue-native fork: the points of the `mesh-gradient()`s among `background_layers`.
     pub vn_background_meshes: crate::VnMeshLayers,
     /// vue-native fork: the points of the `mesh-gradient()`s of the CSS `mask`.
@@ -1837,9 +1839,32 @@ impl Style {
     ) -> Option<TextStyleRefinement> {
         let mut text = self.text.clone();
         if let Some(fill) = &self.vn_text_fill {
-            text.vn_text_paint = Some(window.vn_text_paint(fill.clone(), bounds));
+            let mut fill = fill.clone();
+            self.vn_place_text_fill(&mut fill, bounds, window);
+            text.vn_text_paint = Some(window.vn_text_paint(fill, bounds));
         }
         text.is_some().then_some(text)
+    }
+
+    /// Positions the images of `fill`, which come after its color, in their `background-origin`.
+    fn vn_place_text_fill(&self, fill: &mut VnTextFill, bounds: Bounds<Pixels>, window: &Window) {
+        let count = fill.backgrounds.len();
+        let first = count.saturating_sub(self.vn_background_origins.len());
+        for (i, background) in fill.backgrounds.iter_mut().enumerate() {
+            let area = self.vn_background_area(i.saturating_sub(first), bounds, window);
+            if area == bounds || background.as_solid().is_some() {
+                continue;
+            }
+            let offset = area.origin - bounds.origin;
+            *background = if area.is_empty() {
+                Hsla::transparent_black().into()
+            } else {
+                background.positioned_in(
+                    [offset.x.0, offset.y.0],
+                    [area.size.width.0, area.size.height.0],
+                )
+            };
+        }
     }
 
     /// vue-native fork: the corner radii this style paints on a box of `size`,
@@ -2202,18 +2227,52 @@ impl Style {
         &self,
         index: usize,
         bounds: Bounds<Pixels>,
-        rem: Pixels,
+        window: &Window,
     ) -> Option<ContentMask<Pixels>> {
         let clip = *self.vn_background_clips.get(index)?;
         if clip == VnClipBox::Border {
             return None;
         }
-        let (bounds, corner_radii) = self.vn_clip_box(clip, bounds, rem);
+        let (inner, corner_radii) = self.vn_clip_box(clip, bounds, window.rem_size());
         Some(ContentMask {
-            bounds,
+            bounds: window.vn_mask_on_pixels(self.vn_snap_box(clip, bounds, inner, window)),
             corner_radii,
             corner_shapes: CornerShapes::new(&self.vn_corner_shapes),
         })
+    }
+
+    /// The `background-origin` box of image layer `index`, which sizes and positions it.
+    pub fn vn_background_area(
+        &self,
+        index: usize,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) -> Bounds<Pixels> {
+        let origin = self.vn_background_origins.get(index).copied();
+        let origin = origin.unwrap_or(VnClipBox::Padding);
+        let borders = &self.border_widths;
+        let bare = [borders.top, borders.right, borders.bottom, borders.left]
+            .iter()
+            .all(|width| *width == AbsoluteLength::default());
+        if origin == VnClipBox::Border || (origin == VnClipBox::Padding && bare) {
+            return bounds;
+        }
+        let (inner, _) = self.vn_clip_box(origin, bounds, window.rem_size());
+        self.vn_snap_box(origin, bounds, inner, window)
+    }
+
+    /// `inner`, the `reference` box inside `bounds`, on whole device pixels: the padding box is
+    /// what the painted border leaves.
+    fn vn_snap_box(
+        &self,
+        reference: VnClipBox,
+        bounds: Bounds<Pixels>,
+        inner: Bounds<Pixels>,
+        window: &Window,
+    ) -> Bounds<Pixels> {
+        let borders = (reference == VnClipBox::Padding)
+            .then(|| self.border_widths.to_pixels(window.rem_size()));
+        window.vn_snap_inside(bounds, inner, borders)
     }
 
     /// Border, padding and content rectangles with their inner corner radii.
@@ -3014,7 +3073,7 @@ impl Style {
             let mut border_color = representative_color(&color);
             border_color.a = 0.;
             let (color, widths) = fill(color);
-            window.with_content_mask(self.background_clip(0, bounds, rem_size), |window| {
+            window.with_content_mask(self.background_clip(0, bounds, window), |window| {
                 window.paint_quad(
                     quad(
                         bounds,
@@ -3038,11 +3097,15 @@ impl Style {
             if layer.is_transparent() {
                 continue;
             }
+            let area = self.vn_background_area(i, bounds, window);
+            if area != bounds && area.is_empty() {
+                continue;
+            }
             let mut border_color = representative_color(layer);
             border_color.a = 0.;
             let mesh = self.vn_background_meshes.of(layer);
             let (layer, widths) = fill(*layer);
-            window.with_content_mask(self.background_clip(i + 1, bounds, rem_size), |window| {
+            window.with_content_mask(self.background_clip(i + 1, bounds, window), |window| {
                 let quad = quad(
                     bounds,
                     corner_radii,
@@ -3053,8 +3116,8 @@ impl Style {
                 )
                 .corner_shapes(self.vn_corner_shapes);
                 match mesh {
-                    Some(mesh) => window.vn_paint_mesh(quad, bounds, mesh),
-                    None => window.paint_quad(quad),
+                    Some(mesh) => window.vn_paint_mesh(quad, area, mesh),
+                    None => window.vn_paint_quad_in(quad, area),
                 }
             });
         }
@@ -3323,6 +3386,7 @@ impl Default for Style {
             background: None,
             background_layers: Vec::new(),
             vn_background_clips: Vec::new(),
+            vn_background_origins: Vec::new(),
             vn_background_meshes: Default::default(),
             vn_mask_meshes: Default::default(),
             vn_outer_display: Default::default(),
@@ -4388,8 +4452,8 @@ mod vn_mask_ring_tests {
 #[cfg(test)]
 mod vn_gradient_scale_tests {
     use crate::{
-        Background, Context, Hsla, TestAppContext, Window, conic_gradient, div, linear_color_stop,
-        linear_gradient_stops, prelude::*, px, radial_gradient,
+        Background, Context, Hsla, TestAppContext, VnClipBox, Window, conic_gradient, div,
+        linear_color_stop, linear_gradient_stops, prelude::*, px, radial_gradient,
     };
 
     /// Gradients with every length in pixels times `k`.
@@ -4413,12 +4477,12 @@ mod vn_gradient_scale_tests {
             in_pixels(linear_gradient_stops(90., &stops(0., 10. * k))).repeating(true),
             ramp.stop_at_calc(1, 1., -20. * k),
             radial_gradient(&stops(0.25, 0.75))
-                .at((10. * k, 12. * k), true)
+                .at((10. * k, 12. * k), (true, true))
                 .with_radii((8. * k, 6. * k), true),
             radial_gradient(&stops(0.25, 0.75))
-                .at((0.25, 0.5), false)
+                .at((0.25, 0.5), (false, false))
                 .with_radii((0.5, 0.25), false),
-            conic_gradient(45., &stops(0.25, 0.75)).at((10. * k, 12. * k), true),
+            conic_gradient(45., &stops(0.25, 0.75)).at((10. * k, 12. * k), (true, true)),
             ramp.tiled(
                 (20. * k, 0.5),
                 (false, true),
@@ -4458,6 +4522,43 @@ mod vn_gradient_scale_tests {
             let mut painted: Vec<_> = quads.iter().map(|q| q.background).collect();
             painted.dedup();
             assert_eq!(painted, layers(scale), "scale {scale}");
+        }
+    }
+
+    struct Bordered(Vec<VnClipBox>);
+
+    impl Render for Bordered {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let mut d = div().w(px(120.)).h(px(40.)).border_1().border_l_4().pt_2();
+            d.style().background_layers = Some(vec![radial_gradient(&[
+                linear_color_stop(Hsla::black(), 0.),
+                linear_color_stop(Hsla::white(), 1.),
+            ])]);
+            d.style().vn_background_origins = Some(self.0.clone());
+            d
+        }
+    }
+
+    #[gpui::test]
+    fn a_gradient_fills_its_origin_box_inside_the_painted_border(cx: &mut TestAppContext) {
+        // Borders of 1.5px round down to one device pixel.
+        for (origins, scale, tile) in [
+            (vec![], 1., [115., 38., 4., 1.]),
+            (vec![], 1.5, [173., 58., 6., 1.]),
+            (vec![VnClipBox::Content], 1., [115., 30., 4., 9.]),
+            (vec![VnClipBox::Border], 1.5, [0.; 4]),
+        ] {
+            let window = cx.add_window(|_, _| Bordered(origins.clone()));
+            cx.simulate_window_scale_factor_change(window.into(), scale);
+            cx.run_until_parked();
+            let quads = window
+                .update(cx, |_, window, _| window.painted_quads())
+                .unwrap();
+            let gradient = quads
+                .iter()
+                .find(|quad| quad.background.as_solid().is_none());
+            let background = gradient.expect("the gradient").background;
+            assert_eq!(background.tile, tile, "{origins:?} at {scale}");
         }
     }
 }

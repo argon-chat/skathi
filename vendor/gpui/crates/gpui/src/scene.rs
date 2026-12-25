@@ -1175,7 +1175,8 @@ impl Scene {
         self.vn_clip_segments
             .resize(start + 2 * layers.len(), [0.; 4]);
         for (i, l) in layers.iter().enumerate() {
-            let mut background = l.background;
+            let size = l.bounds.size;
+            let mut background = (l.background).resolve_center([size.width.0, size.height.0]);
             let op = if l.composite == 4 { 256 } else { l.composite };
             let mut flags = op | ((l.luminance as u32) << 2) | ((l.more as u32) << 3);
             if let Some((rect, r)) = l.clip {
@@ -1442,7 +1443,7 @@ impl Scene {
                         .backgrounds
                         .iter()
                         .map(|background| VnTextBackground {
-                            background: *background,
+                            background: background.resolve_center([text.bounds[2], text.bounds[3]]),
                             bounds: Bounds::new(
                                 point(ScaledPixels(text.bounds[0]), ScaledPixels(text.bounds[1])),
                                 crate::size(

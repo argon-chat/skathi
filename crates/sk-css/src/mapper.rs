@@ -165,6 +165,7 @@ pub struct Extras {
     pub content_none: bool,
     pub background_clip_text: Option<bool>,
     pub background_clips: Option<Rc<Vec<gpui::VnClipBox>>>,
+    pub background_origins: Option<Rc<Vec<gpui::VnClipBox>>>,
     pub background_last: u16,
     /// `-webkit-text-fill-color` overrides foreground `color`, independently of the background
     /// clipped behind the text.
@@ -886,6 +887,9 @@ impl Extras {
             self.background_clip_text = other.background_clip_text;
             self.background_clips = other.background_clips.clone();
         }
+        if other.background_origins.is_some() {
+            self.background_origins = other.background_origins.clone();
+        }
         if other.text_fill_color.is_some() {
             self.text_fill_color = other.text_fill_color;
         }
@@ -1038,6 +1042,27 @@ impl Extras {
             return Vec::new();
         };
         let clip = |index: u16| clips[index as usize % clips.len()];
+        std::iter::once(clip(self.background_last))
+            .chain(self.painted_images(meshes).into_iter().map(clip))
+            .collect()
+    }
+
+    /// The `background-origin` of each painted quad or URL, bottom first; empty when all of them
+    /// are the padding box.
+    pub fn resolve_background_origins(&self, meshes: &gpui::VnMeshLayers) -> Vec<gpui::VnClipBox> {
+        let origins = self.background_origins.as_deref().map_or(&[][..], |o| o);
+        if origins.iter().all(|o| *o == gpui::VnClipBox::Padding) {
+            return Vec::new();
+        }
+        let origin = |index: u16| origins[index as usize % origins.len()];
+        self.painted_images(meshes)
+            .into_iter()
+            .map(origin)
+            .collect()
+    }
+
+    /// The image index of each painted quad or URL, bottom first.
+    fn painted_images(&self, meshes: &gpui::VnMeshLayers) -> Vec<u16> {
         let images = self
             .background_images
             .iter()
@@ -1049,10 +1074,8 @@ impl Extras {
             .iter()
             .flat_map(|layers| layers.iter().map(|l| l.index));
         let mut order: Vec<_> = images.chain(urls).collect();
-        order.sort_unstable();
-        std::iter::once(clip(self.background_last))
-            .chain(order.into_iter().rev().map(clip))
-            .collect()
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        order
     }
 
     /// The gradients, bottom first. Each of `meshes`, the style's `mesh-gradient()`s, is a
@@ -1935,6 +1958,7 @@ pub(crate) fn apply_dynamic(
         if name == "background" {
             x.background_clip_text = Some(false);
             x.background_clips = None;
+            x.background_origins = Some(Rc::new(vec![gpui::VnClipBox::Padding]));
             x.background_size = None;
             x.background_repeat = None;
             x.background_position = None;
@@ -4014,28 +4038,32 @@ struct Tiles<'a> {
 }
 
 impl Tiles<'_> {
-    /// A layer with no explicit two-axis size is not tiled: a gradient has no intrinsic size, so
-    /// `auto`, `cover` and `contain` all resolve to the box itself.
+    /// A gradient has no intrinsic size, so `auto`, `cover` and `contain` all resolve to the box
+    /// itself. It is a tile then only where a length moves it: a percentage has no free space.
     fn gradient(&self, layer: &BackgroundLayer) -> gpui::Background {
         let index = layer.index as usize;
-        let mut background = layer.background;
-        if let Some(BackgroundSize::Explicit(w, h)) = cycled(self.size, index)
-            && (w.is_some() || h.is_some())
-        {
-            let w = w.unwrap_or(TileLength::Fraction(1.));
-            let h = h.unwrap_or(TileLength::Fraction(1.));
-            let position = cycled(self.position, index)
-                .unwrap_or((TileLength::Fraction(0.0), TileLength::Fraction(0.0)));
-            let repeat = cycled(self.repeat, index).unwrap_or((true, true));
-            background = background.tiled(
-                (w.value(), h.value()),
-                (w.is_fraction(), h.is_fraction()),
-                (position.0.value(), position.1.value()),
-                (position.0.is_fraction(), position.1.is_fraction()),
-                repeat,
-            );
+        let full = TileLength::Fraction(1.);
+        let sized = match cycled(self.size, index) {
+            Some(BackgroundSize::Explicit(w, h)) if w.is_some() || h.is_some() => {
+                Some((w.unwrap_or(full), h.unwrap_or(full)))
+            }
+            _ => None,
+        };
+        let position = cycled(self.position, index)
+            .unwrap_or((TileLength::Fraction(0.0), TileLength::Fraction(0.0)));
+        let repeat = cycled(self.repeat, index).unwrap_or((true, true));
+        let moved = |p: TileLength| !p.is_fraction() && p.value() != 0.;
+        if sized.is_none() && !moved(position.0) && !moved(position.1) {
+            return layer.background.repeated(repeat);
         }
-        background
+        let (w, h) = sized.unwrap_or((full, full));
+        layer.background.tiled(
+            (w.value(), h.value()),
+            (w.is_fraction(), h.is_fraction()),
+            (position.0.value(), position.1.value()),
+            (position.0.is_fraction(), position.1.is_fraction()),
+            repeat,
+        )
     }
 
     fn mesh(&self, meshes: &gpui::VnMeshLayers, slot: usize) -> PaintLayer {
@@ -4339,7 +4367,9 @@ fn collect_stops<P: Clone>(
     Some(stops)
 }
 
-fn gradient_center(position: &lightningcss::values::position::Position) -> ((f32, f32), bool) {
+fn gradient_center(
+    position: &lightningcss::values::position::Position,
+) -> ((f32, f32), (bool, bool)) {
     use lightningcss::values::position::{
         HorizontalPositionKeyword as H, PositionComponent as P, VerticalPositionKeyword as V,
     };
@@ -4374,12 +4404,7 @@ fn gradient_center(position: &lightningcss::values::position::Position) -> ((f32
 
     let (x, x_px) = component(&position.x, |s| matches!(s, H::Left));
     let (y, y_px) = component(&position.y, |s| matches!(s, V::Top));
-    match (x_px, y_px) {
-        (true, true) => ((x, y), true),
-        (true, false) => ((0.0, y), false),
-        (false, true) => ((x, 0.0), false),
-        (false, false) => ((x, y), false),
-    }
+    ((x, y), (x_px, y_px))
 }
 
 fn with_resolved_stops(background: gpui::Background, stops: &[Stop]) -> gpui::Background {
@@ -4631,6 +4656,21 @@ fn background_clips<'a>(
         .iter()
         .any(|b| *b != C::Border)
         .then(|| Rc::new(boxes));
+}
+
+fn background_origins<'a>(
+    origins: impl Iterator<Item = &'a lightningcss::properties::background::BackgroundOrigin>,
+) -> Rc<Vec<gpui::VnClipBox>> {
+    use lightningcss::properties::background::BackgroundOrigin as B;
+    Rc::new(
+        origins
+            .map(|origin| match origin {
+                B::BorderBox => gpui::VnClipBox::Border,
+                B::PaddingBox => gpui::VnClipBox::Padding,
+                B::ContentBox => gpui::VnClipBox::Content,
+            })
+            .collect(),
+    )
 }
 
 fn collect_background_images<'a>(
@@ -6788,6 +6828,7 @@ fn apply_with_interpolation(
         },
         Background(list) => {
             background_clips(list.iter().map(|l| &l.clip), x, diagnostics);
+            x.background_origins = Some(background_origins(list.iter().map(|l| &l.origin)));
             if let Some(last) = list.last() {
                 if last.color == CssColor::CurrentColor {
                     x.current_color.0 |= CurrentColorTargets::BACKGROUND;
@@ -6860,7 +6901,8 @@ fn apply_with_interpolation(
         BackgroundRepeat(list) => {
             x.background_repeat = Some(Rc::new(list.iter().map(background_repeat).collect()));
         }
-        BackgroundAttachment(_) | BackgroundOrigin(_) => {}
+        BackgroundAttachment(_) => {}
+        BackgroundOrigin(list) => x.background_origins = Some(background_origins(list.iter())),
         BoxDecorationBreak(value, _) => {
             x.clone_decoration = Some(matches!(
                 value,
@@ -11712,6 +11754,32 @@ mod tests {
             x.resolve_background_clips(&Default::default()),
             vec![Border, Content]
         );
+    }
+
+    #[test]
+    fn background_origins_follow_image_indices_and_default_to_the_padding_box() {
+        use gpui::VnClipBox::{Border, Content, Padding};
+        let origins = |css: &str| {
+            extras(css)
+                .0
+                .resolve_background_origins(&Default::default())
+        };
+        let images = "background-image: linear-gradient(red, red), none, url(icon.png)";
+        assert_eq!(
+            origins(&format!(
+                "{images}; background-origin: content-box, padding-box, border-box"
+            )),
+            vec![Border, Content]
+        );
+        assert_eq!(
+            origins("background: linear-gradient(red, red) padding-box, linear-gradient(red, blue) border-box"),
+            vec![Border, Padding]
+        );
+        assert!(origins("background: linear-gradient(red, blue)").is_empty());
+        let (mut x, _) = extras(&format!("{images}; background-origin: border-box"));
+        let (later, _) = extras("background: linear-gradient(red, blue)");
+        x.refine(&later);
+        assert!(x.resolve_background_origins(&Default::default()).is_empty());
     }
 
     #[test]
