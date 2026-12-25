@@ -1473,12 +1473,12 @@ fn parse_fallbacks(text: &str, initial: bool) -> Option<Rc<[Fallback]>> {
         .collect()
 }
 
-/// Whether [`apply_value`] is the one to read this value.
 /// Whether a property has values an anchor sets.
 pub(crate) fn could_take(name: &str) -> bool {
     Field::named(name).is_some() || align_axes(name).is_some()
 }
 
+/// Whether [`apply_value`] is the one to read this value.
 pub(crate) fn takes(name: &str, text: &str) -> bool {
     (Field::named(name).is_some() && mentions(text))
         || (align_axes(name).is_some() && text.to_ascii_lowercase().contains("anchor-center"))
