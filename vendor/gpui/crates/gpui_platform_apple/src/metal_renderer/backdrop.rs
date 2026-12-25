@@ -160,7 +160,7 @@ pub(super) struct MetalBackdrop {
     /// `[[sampler(2)]]`, for an effect's images.
     repeat_sampler: Retained<ProtocolObject<dyn MTLSamplerState>>,
     /// Bound for an effect that does not read the backdrop, or misses an
-    /// image: its shader still declares the textures.
+    /// image: its shader still declares the textures. One transparent texel.
     placeholder: Texture,
     pub(super) histories: gpui::VnEffectHistories<Texture>,
     effect_textures: gpui::EffectTextureCache<Texture>,
@@ -207,15 +207,19 @@ pub(super) struct FrameTarget {
     pub(super) backdrop: bool,
     /// vue-native fork: the window's own target, whose snapshots composite `<sk-layer>` pictures.
     pub(super) root: bool,
+    /// What an isolated group's target is composited over, and whether that is the root.
+    under: Option<(Texture, bool)>,
 }
 
 impl FrameTarget {
-    pub(super) fn layer(texture: Texture, backdrop: bool) -> Self {
+    /// The target of an isolated group composited over `frame`.
+    pub(super) fn layer(texture: Texture, frame: &FrameTarget) -> Self {
         Self {
             texture,
             copy_to: None,
-            backdrop,
+            backdrop: frame.backdrop,
             root: false,
+            under: Some((frame.texture.clone(), frame.root)),
         }
     }
 }
@@ -252,6 +256,7 @@ impl MetalRenderer {
             copy_to: None,
             backdrop,
             root: true,
+            under: None,
         };
         let effect_quads = || {
             scene
@@ -591,7 +596,7 @@ impl MetalRenderer {
         self.snapshot_backdrop(draw, command_buffer, frame, request)
     }
 
-    /// Copies what the frame holds so far and blurs it as `request` asks.
+    /// Copies what the frame, or the one under it, holds so far and blurs it as `request` asks.
     /// Called between encoders: it opens and ends its own.
     ///
     /// vue-native fork: on the root target the `<sk-layer>` pictures the region
@@ -605,7 +610,14 @@ impl MetalRenderer {
         frame: &FrameTarget,
         request: BackdropRequest,
     ) -> Result<BackdropTextures> {
-        let request = request.on_root(frame.root);
+        // A group drawn inline has no target of its own, so its backdrop is in `frame` itself.
+        let own_target = self.vn_layers.inline == 0;
+        let under = (frame.under.as_ref()).filter(|_| request.behind_group && own_target);
+        let (read, root) = match under {
+            Some((texture, root)) => (texture, *root),
+            None => (&frame.texture, frame.root),
+        };
+        let request = request.on_root(root);
         let pictures = request.underlays(draw.scene);
         let underlays = draw
             .instances
@@ -679,7 +691,7 @@ impl MetalRenderer {
         // frame's size, and the region lies within them.
         unsafe {
             blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                &frame.texture,
+                read,
                 0,
                 0,
                 origin,
@@ -691,7 +703,7 @@ impl MetalRenderer {
             );
             if let Some(underlaid) = underlaid {
                 blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                    &frame.texture,
+                    read,
                     0,
                     0,
                     origin,
@@ -884,7 +896,10 @@ impl MetalRenderer {
         Ok(BackdropTextures {
             processed: processed.clone(),
             original: raw.clone(),
-            page: targets.snapshot.clone(),
+            page: match under {
+                Some(_) => state.placeholder.clone(),
+                None => targets.snapshot.clone(),
+            },
         })
     }
 }
@@ -1149,14 +1164,7 @@ impl MetalBackdrop {
         let clamp_sampler = device
             .newSamplerStateWithDescriptor(&sampler_descriptor)
             .context("creating the backdrop sampler")?;
-        let placeholder = create_target_texture(
-            device,
-            "backdrop_placeholder",
-            1,
-            1,
-            MTLTextureUsage::ShaderRead,
-            format,
-        )?;
+        let placeholder = upload_effect_texture(device, 1, 1, &[0; 4])?;
 
         sampler_descriptor.setSAddressMode(MTLSamplerAddressMode::Repeat);
         sampler_descriptor.setTAddressMode(MTLSamplerAddressMode::Repeat);

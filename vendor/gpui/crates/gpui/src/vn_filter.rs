@@ -241,6 +241,9 @@ pub struct VnBackdropFilter {
     pub before: Vec<VnColorStage>,
     /// The colour matrices after the blur.
     pub after: Vec<VnColorStage>,
+    /// Whether it goes into the isolated layer being painted, under all of its content, and shows
+    /// what is behind that layer. The layer's own filter then covers it.
+    pub behind_group: bool,
 }
 
 impl VnBackdropFilter {
@@ -268,6 +271,7 @@ impl VnBackdropFilter {
                     blur,
                     before,
                     after: color_stages(&list[index + 1..]).0,
+                    behind_group: false,
                 };
             }
         }
@@ -275,6 +279,7 @@ impl VnBackdropFilter {
             blur: blur.map_or(px(0.), |(_, blur)| blur),
             before: Vec::new(),
             after: color_stages(list).0,
+            behind_group: false,
         }
     }
 }

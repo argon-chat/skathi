@@ -1503,6 +1503,7 @@ impl Renderer {
                 uploads,
                 target: root.clone(),
                 root: root.clone(),
+                under: None,
                 format: self.format,
                 width: self.width,
                 height: self.height,
@@ -2338,6 +2339,9 @@ struct Encoding<'a> {
     target: Arc<Target>,
     /// The window's own target, the one backdrop snapshots composite underlays under.
     root: Arc<Target>,
+    /// What the isolated group being drawn is composited over; `None` outside a group and in one
+    /// drawn without a target of its own.
+    under: Option<Arc<Target>>,
     width: u32,
     height: u32,
     layers: &'a mut Vec<Arc<Target>>,
@@ -2781,7 +2785,10 @@ impl Encoding<'_> {
             if layer.group == 0 {
                 return Ok(());
             }
-            return self.inline_group(layer.group as usize, depth);
+            let under = self.under.take();
+            let drawn = self.inline_group(layer.group as usize, depth);
+            self.under = under;
+            return drawn;
         }
         if let Some(effect) = self.scene.vn_effect_layer(index) {
             return self.effect_layer(layer.group as usize, effect, depth);
@@ -2900,8 +2907,9 @@ impl Encoding<'_> {
     /// Renders `group` (an element's subtree) into the window-sized target
     /// of `depth`, cleared to transparent within `clip` (window pixels) and
     /// drawn only there, and returns it ready to sample; what draws inside
-    /// sees that target as its Backdrop Root. The current target is bound
-    /// again afterwards.
+    /// sees that target as its Backdrop Root, but for the group's own backdrop
+    /// ([`BackdropRequest::behind_group`]). The current target is bound again
+    /// afterwards.
     fn draw_group_offscreen(
         &mut self,
         group: usize,
@@ -2926,6 +2934,7 @@ impl Encoding<'_> {
             .clone();
         let parent = self.target.clone();
         let parent_clip = self.clip;
+        let under = self.under.replace(parent.clone());
         self.target = target.clone();
         self.clip = clip;
         self.bind_target(&target)?;
@@ -2936,6 +2945,7 @@ impl Encoding<'_> {
         let drawn = self.group(group, depth + 1);
         self.clip = parent_clip;
         self.target = parent.clone();
+        self.under = under;
         drawn?;
         self.bind_target(&parent)?;
         target.to(self.list, SHADER_READ, self.changes);
@@ -3027,7 +3037,7 @@ impl Encoding<'_> {
                     snapshot.as_ref().map(|s| &s.raw),
                     content.as_ref(),
                     history_texture.as_ref(),
-                    snapshot.as_ref().map(|s| &s.page),
+                    snapshot.as_ref().and_then(|s| s.page.as_ref()),
                 ],
             )?;
         }
@@ -3252,11 +3262,15 @@ impl Encoding<'_> {
         }
         Ok(())
     }
-    /// Snapshots the current target and blurs it as `request` asks, within the
-    /// pixels that can still reach the screen. On the window's own target the
-    /// underlay sources go under a second copy, which the pyramid is built from.
+    /// Snapshots the current target, or the one under it, and blurs it as `request`
+    /// asks, within the pixels that can still reach the screen. On the window's own
+    /// target the underlay sources go under a second copy, which the pyramid is built
+    /// from.
     fn backdrop(&mut self, request: BackdropRequest) -> Result<Backdrop> {
-        let request = request.on_root(Arc::ptr_eq(&self.target, &self.root));
+        let under = self.under.clone().filter(|_| request.behind_group);
+        let behind_group = under.is_some();
+        let read = under.unwrap_or_else(|| self.target.clone());
+        let request = request.on_root(Arc::ptr_eq(&read, &self.root));
         let underlays = request.underlays(self.scene);
         let region = request
             .region()
@@ -3276,19 +3290,15 @@ impl Encoding<'_> {
         let region = region.map_or(full, |region| intersect(region, full));
         #[cfg(test)]
         tests::SNAPSHOT_REGIONS.with_borrow_mut(|regions| regions.push(region));
-        self.target
-            .to(self.list, D3D12_RESOURCE_STATE_COPY_SOURCE, self.changes);
+        read.to(self.list, D3D12_RESOURCE_STATE_COPY_SOURCE, self.changes);
         snapshot.to(self.list, D3D12_RESOURCE_STATE_COPY_DEST, self.changes);
         retain(&self.retained, snapshot.clone());
-        if region == full
-            && (self.target.width, self.target.height) == (snapshot.width, snapshot.height)
-        {
+        if region == full && (read.width, read.height) == (snapshot.width, snapshot.height) {
             unsafe {
-                self.list
-                    .CopyResource(&snapshot.resource, &self.target.resource);
+                self.list.CopyResource(&snapshot.resource, &read.resource);
             }
         } else {
-            let source = TextureLocation::subresource(&self.target.resource, 0);
+            let source = TextureLocation::subresource(&read.resource, 0);
             let destination = TextureLocation::subresource(&snapshot.resource, 0);
             let region_box = D3D12_BOX {
                 left: region.left as u32,
@@ -3316,6 +3326,7 @@ impl Encoding<'_> {
         } else {
             self.underlay(&snapshot, region, &underlays)?
         };
+        let page = (!behind_group).then_some(page);
         let target = self.target.clone();
         self.bind_target(&target)?;
         let (mut source, chain, format) = if request.linear_blur() {
@@ -3613,7 +3624,8 @@ impl Encoding<'_> {
 struct Backdrop {
     blurred: AtlasTexture,
     raw: AtlasTexture,
-    page: AtlasTexture,
+    /// `None` for a group's own backdrop: a null view reads as transparent, as the group is there.
+    page: Option<AtlasTexture>,
 }
 
 impl Backdrop {
@@ -3623,7 +3635,7 @@ impl Backdrop {
             Some(&self.raw),
             None,
             None,
-            Some(&self.page),
+            self.page.as_ref(),
         ]
     }
 }
@@ -5646,6 +5658,76 @@ mod tests {
                 gpu_ms.iter().sum::<f64>() / gpu_ms.len() as f64,
                 cpu_ms
             );
+        }
+        Ok(())
+    }
+
+    /// The GPU time per frame of 24 cards with a `backdrop-filter`, over bars of middle tones and
+    /// over flat color, and the CPU time recording it.
+    /// `cargo test --release -p skathi-gpui-windows --lib glass_cards -- --ignored --nocapture`
+    #[::core::prelude::v1::test]
+    #[ignore = "a benchmark; requires a native D3D12 hardware adapter"]
+    fn native_glass_cards_frame_cost() -> Result<()> {
+        use gpui::VnFilterFunction::{self, *};
+        let (width, height) = (1920u32, 1200u32);
+        let whole = mask(width as f32, height as f32);
+        let scene = |list: &[VnFilterFunction], bars: bool| {
+            let mut scene = Scene::default();
+            scene.insert_primitive(quad(
+                bounds(0., 0., width as f32, height as f32),
+                rgb(0x406080),
+                whole,
+            ));
+            for bar in 0..if bars { 480 } else { 0 } {
+                let color = rgb([0xd0a060, 0x204060, 0x90c0a0][bar % 3]);
+                scene.insert_primitive(quad(
+                    bounds(bar as f32 * 4., 0., 3., height as f32),
+                    color,
+                    whole,
+                ));
+            }
+            let filter = gpui::VnBackdropFilter::new(list, &[]);
+            for index in 0..24 {
+                let (column, row) = ((index % 6) as f32, (index / 6) as f32);
+                let mut card = BackdropBlurRect {
+                    bounds: bounds(column * 316. + 12., row * 296. + 12., 300., 280.),
+                    content_mask: whole,
+                    blur_radius: ScaledPixels(f32::from(filter.blur)),
+                    ..Default::default()
+                };
+                scene.vn_set_backdrop_filter(&mut card, &filter);
+                scene.insert_primitive(card);
+            }
+            scene.finish();
+            scene
+        };
+        let blur = Blur(gpui::px(8.));
+        let lists: [(&str, &[VnFilterFunction]); 5] = [
+            ("blur", &[blur]),
+            ("blur saturate", &[blur, Saturate(1.4)]),
+            ("brightness(0.8) blur", &[Brightness(0.8), blur]),
+            ("brightness(1.2) blur", &[Brightness(1.2), blur]),
+            ("brightness(2) blur", &[Brightness(2.), blur]),
+        ];
+        let mut renderer = offscreen(width, height)?;
+        for bars in [true, false] {
+            let mut frames = lists.map(|_| (Vec::new(), Vec::new()));
+            for _ in 0..3 {
+                for ((_, list), (gpu, cpu)) in lists.iter().zip(&mut frames) {
+                    let (gpu_ms, cpu_ms) = measure_frame(&mut renderer, &scene(list, bars), 100)?;
+                    gpu.extend(gpu_ms);
+                    cpu.push(cpu_ms);
+                }
+            }
+            for ((name, _), (mut gpu, mut cpu)) in lists.iter().zip(frames) {
+                gpu.sort_by(f64::total_cmp);
+                cpu.sort_by(f64::total_cmp);
+                println!(
+                    "{name}, bars {bars}: GPU {:.3} ms, CPU record {:.3} ms (medians)",
+                    gpu[gpu.len() / 2],
+                    cpu[cpu.len() / 2],
+                );
+            }
         }
         Ok(())
     }

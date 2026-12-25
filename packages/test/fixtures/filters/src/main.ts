@@ -43,6 +43,33 @@ const cells: Record<string, (props: Record<string, unknown>) => VNode> = {
       },
       [h("rect", { width: "30", height: "30", fill: "blue" })],
     ),
+  "svg-box-shadow": (at) =>
+    h(
+      "svg",
+      {
+        ...at,
+        width: "30",
+        height: "30",
+        viewBox: "0 0 30 30",
+        style:
+          `${at.style};box-sizing:border-box;width:35px;height:30px;background:#336699;border-right:5px solid #ff9900;` +
+          "filter:grayscale(1) drop-shadow(30px 30px 0 red)",
+      },
+      [h("rect", { width: "15", height: "30", fill: "blue" })],
+    ),
+  "url-backdrop": (at) => glass(at, "blue", { style: "backdrop-filter:brightness(1.5);filter:url(#swap)" }),
+  "url-both": (at) =>
+    glass(at, "blue", { style: "backdrop-filter:brightness(1.5) blur(4px);filter:url(#half)" }, [
+      h("div", { class: "red", style: "width:30px;height:60px" }),
+    ]),
+  // A white row of pixels, then a black one.
+  "backdrop-clip": (at) =>
+    h("div", at, [
+      ...Array.from({ length: 30 }, (_, i) =>
+        h("div", { style: `position:absolute;top:${i * 2 + 1}px;width:60px;height:1px;background:black` }),
+      ),
+      h("div", { class: "fill", style: "backdrop-filter:brightness(2) blur(8px)" }),
+    ]),
   "backdrop-bright-gray": (at) => glass(at, "red", { style: "backdrop-filter:brightness(2) grayscale(1)" }),
   "backdrop-gray-bright": (at) => glass(at, "red", { style: "backdrop-filter:grayscale(1) brightness(2)" }),
   "backdrop-blur": (at) => glass(at, "blue", { style: "backdrop-filter:brightness(1.5) blur(4px)" }),
@@ -72,13 +99,18 @@ function glass(at: Record<string, unknown>, behind: string, props: Record<string
   return h("div", { ...at, class: `cell ${behind}` }, [h("div", { class: "fill", ...props }, children)]);
 }
 
+const matrix = (id: string, values: string) =>
+  h("filter", { id, "color-interpolation-filters": "sRGB" }, [h("feColorMatrix", { type: "matrix", values })]);
+
 createApp({
   render: () =>
-    h(
-      "main",
-      {},
-      Object.entries(cells).map(([id, cell], i) =>
+    h("main", {}, [
+      h("svg", { width: "0", height: "0" }, [
+        matrix("swap", "0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0"),
+        matrix("half", "0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 0.5 0"),
+      ]),
+      ...Object.entries(cells).map(([id, cell], i) =>
         cell({ id, class: "cell", style: `left:${10 + (i % 7) * 80}px;top:${10 + Math.floor(i / 7) * 80}px` }),
       ),
-    ),
+    ]),
 }).mount("#app");
