@@ -442,7 +442,7 @@ impl LineBoxes {
     }
 
     /// The visual line that `y` falls in, counting lines past the last as uniform ones would.
-    fn line_at(&self, y: Pixels) -> usize {
+    pub(crate) fn line_at(&self, y: Pixels) -> usize {
         match self {
             Self::Uniform { height, .. } => (y / *height) as usize,
             Self::Mixed(boxes) => boxes
@@ -1292,6 +1292,9 @@ pub struct WrappedLineLayout {
 
     /// vue-native fork: CSS `line-leading` of the text.
     pub(crate) leading: LineLeading,
+
+    /// vue-native fork: [`TextWrap::break_spaces`] of the text.
+    pub(crate) break_spaces: bool,
 }
 
 /// A boundary at which a line was wrapped
@@ -1863,6 +1866,7 @@ impl LineLayoutCache {
                 hyphen_breaks: wrapping.hyphens,
                 overflow_width: wrapping.overflow,
                 leading: rules.line_box.leading,
+                break_spaces: rules.break_spaces,
             });
             let key = Arc::new(CacheKey {
                 text,

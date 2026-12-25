@@ -1045,6 +1045,9 @@ impl InlineContent {
                 CellKind::OutOfFlow => {}
                 CellKind::Glyphs { .. } if cell.ch == ' ' => {
                     x += cell.width;
+                    if self.rules_of(cell).1.break_spaces {
+                        content = x;
+                    }
                     hanging = true;
                     previous = ' ';
                 }
