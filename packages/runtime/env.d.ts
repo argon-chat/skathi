@@ -948,6 +948,7 @@ declare global {
     readonly videoWidth: number;
     readonly videoHeight: number;
     playsInline: boolean;
+    poster: string;
   }
   interface HTMLAudioElement extends HTMLMediaElement {}
 

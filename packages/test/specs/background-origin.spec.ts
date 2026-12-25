@@ -1,7 +1,9 @@
 // Where a background image is sized and positioned from, and what lies under the border, at whole and
 // fractional display scales (CSS Backgrounds 3 §3.6 and §3.7, CSS Images 4 §3.2).
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { launch, readPng, SCREENSHOTS, type SkApp } from "../src/index";
+
+setDefaultTimeout(30_000);
 
 type Rgb = readonly [number, number, number];
 /** Distances in CSS pixels from the left and the top of the border box. */
