@@ -15,7 +15,8 @@ use sk_windows::raw::{
 };
 
 use super::report::{Cause, Module, Text};
-use super::{report, state, FAULT_LIMIT};
+use super::slot::Slot;
+use super::{report, state, FAULT_LIMIT, PREPARING};
 
 const CREATE_NEW: u32 = 1;
 const FILE_APPEND_DATA: u32 = 4;
@@ -399,7 +400,9 @@ static DONE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static REPORTER: AtomicU32 = AtomicU32::new(0);
 /// The thread whose fault is reported: the first one, as the process ends with it.
 static FAULTED: AtomicU32 = AtomicU32::new(0);
-static FAULT: AtomicPtr<Fault> = AtomicPtr::new(null_mut());
+static FAULT: Slot<Fault> = Slot::new();
+/// The answer to an early fault that the system finds a handler for.
+static DECLINED: AtomicBool = AtomicBool::new(false);
 static PREVIOUS: OnceLock<LPTOP_LEVEL_EXCEPTION_FILTER> = OnceLock::new();
 static PREVIOUS_ABORT: AtomicUsize = AtomicUsize::new(0);
 
@@ -412,7 +415,14 @@ struct Fault {
     record: *const EXCEPTION_RECORD,
     /// Before the system looks for a handler: reported only if it will not get to `on_exception`.
     early: bool,
-    declined: AtomicBool,
+}
+
+/// What a report needs of a [`Fault`], whose thread goes on once it has waited long enough.
+struct Taken {
+    registers: Registers,
+    thread: u32,
+    record: Option<EXCEPTION_RECORD>,
+    early: bool,
 }
 
 impl Fault {
@@ -427,15 +437,20 @@ impl Fault {
             thread: thread_id() as u32,
             record,
             early,
-            declined: AtomicBool::new(false),
         }
     }
 
-    fn registers(&self) -> Registers {
-        Registers {
-            // SAFETY: the context of a thread that waits meanwhile.
-            context: Aligned(unsafe { self.context.read_unaligned() }),
-            stack: self.stack,
+    fn copy(&self) -> Taken {
+        // SAFETY: the context and the record of a thread that waits meanwhile.
+        let (context, record) = unsafe { (self.context.read_unaligned(), self.record.as_ref()) };
+        Taken {
+            registers: Registers {
+                context: Aligned(context),
+                stack: self.stack,
+            },
+            thread: self.thread,
+            record: record.copied(),
+            early: self.early,
         }
     }
 }
@@ -456,18 +471,17 @@ pub fn install() {
                 loop {
                     // SAFETY: an event that is never closed.
                     unsafe { WaitForSingleObject(WAKE.load(Ordering::Acquire), u32::MAX) };
-                    // SAFETY: null, or a fault whose thread waits for `DONE`.
-                    match unsafe { FAULT.swap(null_mut(), Ordering::AcqRel).as_ref() } {
+                    match FAULT.take(Fault::copy) {
                         Some(fault) => {
-                            if fault.early && !search_is_cut_off(&fault.registers()) {
-                                fault.declined.store(true, Ordering::Release);
-                            } else {
-                                report_fault(fault);
+                            let declined = fault.early && !search_is_cut_off(&fault.registers);
+                            if !declined {
+                                report_fault(&fault);
                             }
+                            DECLINED.store(declined, Ordering::Release);
                             // SAFETY: as above.
                             unsafe { SetEvent(DONE.load(Ordering::Acquire)) };
                         }
-                        None => super::prepare(),
+                        None => super::prepare_as_reporter(),
                     }
                 }
             });
@@ -497,7 +511,7 @@ pub fn wake_to_prepare() -> bool {
     !wake.is_null() && unsafe { SetEvent(wake) } != 0
 }
 
-fn report_fault(fault: &Fault) {
+fn report_fault(fault: &Taken) {
     let Some(state) = state() else {
         return;
     };
@@ -506,17 +520,17 @@ fn report_fault(fault: &Fault) {
         to: &mut line,
         len: 0,
     };
-    if fault.record.is_null() {
-        let _ = text.write_str("abort() in native code");
-    } else {
-        // SAFETY: the record of a fault whose thread waits.
-        describe(&mut text, unsafe { &*fault.record });
+    match &fault.record {
+        Some(record) => describe(&mut text, record),
+        None => {
+            let _ = text.write_str("abort() in native code");
+        }
     }
     let length = text.len;
     report::write(
         state,
         &Cause::Fault(std::str::from_utf8(&line[..length]).unwrap_or("")),
-        &fault.registers(),
+        &fault.registers,
         (u64::from(fault.thread), ""),
     );
 }
@@ -552,6 +566,10 @@ fn describe(text: &mut Text<'_>, record: &EXCEPTION_RECORD) {
 fn hand_over(fault: &Fault) {
     let me = fault.thread;
     if me == REPORTER.load(Ordering::Acquire) {
+        if PREPARING.load(Ordering::Acquire) {
+            return;
+        }
+        FAULT.clear();
         // The report itself faulted: what is written stays, and the first fault goes on.
         // SAFETY: an event that is never closed.
         unsafe {
@@ -571,13 +589,16 @@ fn hand_over(fault: &Fault) {
         }
         unsafe { Sleep(1) };
     }
-    FAULT.store(std::ptr::from_ref(fault).cast_mut(), Ordering::Release);
-    // SAFETY: events that are never closed.
-    unsafe {
+    // SAFETY: events that are never closed, and a fault that is taken back below.
+    let answered = unsafe {
+        FAULT.put(fault);
         SetEvent(WAKE.load(Ordering::Acquire));
-        WaitForSingleObject(DONE.load(Ordering::Acquire), FAULT_LIMIT.as_millis() as u32);
-    }
-    if fault.declined.load(Ordering::Acquire) {
+        WaitForSingleObject(DONE.load(Ordering::Acquire), FAULT_LIMIT.as_millis() as u32) == 0
+    };
+    // SAFETY: always callable.
+    let unread = FAULT.take_back(fault, || unsafe { Sleep(1) });
+    // The system may still find a handler for this one; the next fault gets a report then.
+    if (answered && DECLINED.load(Ordering::Acquire)) || (unread && fault.early) {
         FAULTED.store(0, Ordering::Release);
     }
 }
@@ -614,7 +635,6 @@ unsafe extern "C" fn on_abort(code: i32) {
         thread: thread_id() as u32,
         record: null(),
         early: false,
-        declined: AtomicBool::new(false),
     });
     let previous = PREVIOUS_ABORT.load(Ordering::Acquire);
     // 0 and 1 are the default and "ignore"; `abort` ends the process after either.

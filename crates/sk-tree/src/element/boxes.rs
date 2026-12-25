@@ -272,10 +272,8 @@ impl Painter<'_> {
         app: &mut App,
     ) {
         if let Some(stack) = &look.stack {
-            let boxes = look.style.vn_mask_boxes(bounds, window.rem_size());
-            let clips = &look.style.vn_background_clips;
             self.loading |=
-                crate::bgimage::paint_stack(self.el.id, stack, boxes, clips, window, app);
+                crate::bgimage::paint_stack(self.el.id, stack, &look.style, bounds, window, app);
         }
     }
 

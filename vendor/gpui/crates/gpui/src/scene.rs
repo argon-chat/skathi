@@ -942,7 +942,8 @@ impl Scene {
     }
 
     /// Marks each underlay that some backdrop reader drawn on the window's own
-    /// target samples. Readers inside an isolated group see that group only.
+    /// target samples. Readers inside an isolated group see that group only, but for
+    /// the backdrop of the group itself.
     fn vn_note_underlay_reads(&mut self) {
         if self.vn_underlays.is_empty() {
             return;
@@ -960,7 +961,14 @@ impl Scene {
             ),
         };
         let mut regions: Vec<Option<Bounds<crate::DevicePixels>>> = Vec::new();
-        for rect in &self.backdrop_blur_rects[rects] {
+        let behind_groups = (layers.clone())
+            .filter_map(|index| {
+                self.vn_group_ranges
+                    .get(self.vn_layers[index].group as usize)
+            })
+            .flat_map(|group| &self.backdrop_blur_rects[group.backdrop_blur_rects.clone()])
+            .filter(|rect| rect.behind_group != 0);
+        for rect in self.backdrop_blur_rects[rects].iter().chain(behind_groups) {
             regions
                 .push(crate::BackdropRequest::blur_rects(std::slice::from_ref(rect), 0).region());
         }
@@ -1175,7 +1183,8 @@ impl Scene {
         self.vn_clip_segments
             .resize(start + 2 * layers.len(), [0.; 4]);
         for (i, l) in layers.iter().enumerate() {
-            let mut background = l.background;
+            let size = l.bounds.size;
+            let mut background = (l.background).resolve_center([size.width.0, size.height.0]);
             let op = if l.composite == 4 { 256 } else { l.composite };
             let mut flags = op | ((l.luminance as u32) << 2) | ((l.more as u32) << 3);
             if let Some((rect, r)) = l.clip {
@@ -1271,6 +1280,7 @@ impl Scene {
     ) {
         rect.filter_before = filter.before.len() as u32;
         rect.filter_after = filter.after.len() as u32;
+        rect.behind_group = filter.behind_group.into();
         if rect.filters_color() {
             rect.filter_start = self.vn_push_color_stages(&filter.before, &filter.after);
         }
@@ -1442,7 +1452,7 @@ impl Scene {
                         .backgrounds
                         .iter()
                         .map(|background| VnTextBackground {
-                            background: *background,
+                            background: background.resolve_center([text.bounds[2], text.bounds[3]]),
                             bounds: Bounds::new(
                                 point(ScaledPixels(text.bounds[0]), ScaledPixels(text.bounds[1])),
                                 crate::size(
@@ -3310,6 +3320,8 @@ pub struct BackdropBlurRect {
     /// The stages ahead of the blur, then those after it.
     pub filter_before: u32,
     pub filter_after: u32,
+    /// Not 0 for [`crate::VnBackdropFilter::behind_group`].
+    pub behind_group: u32,
 }
 
 impl Default for BackdropBlurRect {
@@ -3326,6 +3338,7 @@ impl Default for BackdropBlurRect {
             corner_shapes: Default::default(),
             filter_before: 0,
             filter_after: 0,
+            behind_group: 0,
         }
     }
 }
@@ -3343,9 +3356,9 @@ impl BackdropBlurRect {
         start..start + stages * VN_COLOR_STAGE_RECORDS
     }
 
-    /// Rects share a blurred snapshot when their kernels are of one depth and
-    /// the same colour functions precede the blur.
-    pub fn vn_blur_key(&self) -> (usize, u32, u32) {
+    /// Rects share a blurred snapshot when they read one target, their kernels are
+    /// of one depth and the same colour functions precede the blur.
+    pub fn vn_blur_key(&self) -> (usize, u32, u32, u32) {
         let start = if self.filter_before > 0 {
             self.filter_start
         } else {
@@ -3355,6 +3368,7 @@ impl BackdropBlurRect {
             self.effective_kernel_levels() as usize,
             start,
             self.filter_before,
+            self.behind_group,
         )
     }
 

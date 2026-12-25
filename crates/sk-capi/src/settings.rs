@@ -22,6 +22,7 @@ const ALLOW_SERIAL_USB: u32 = 17;
 const ALLOW_HID: u32 = 18;
 const ALLOW_USB: u32 = 19;
 const MANAGED_MODULES: u32 = 20;
+const DEBUGGER: u32 = 21;
 
 #[repr(C)]
 pub(super) struct Setting {
@@ -40,6 +41,35 @@ struct ProcessArg {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+struct Debugger {
+    pause: Option<unsafe extern "C" fn(*mut c_void, Slice) -> i32>,
+    resume: Option<unsafe extern "C" fn(*mut c_void, Slice)>,
+    user: *mut c_void,
+}
+
+// SAFETY: the header requires callbacks and a user that work on every thread.
+unsafe impl Send for Debugger {}
+// SAFETY: as above.
+unsafe impl Sync for Debugger {}
+
+impl Debugger {
+    fn may_pause(&self, context: &str) -> bool {
+        self.pause.is_some_and(|pause| {
+            // SAFETY: the callback and its user outlive the app, the text is borrowed for the call.
+            unsafe { pause(self.user, Slice::borrowed(context.as_bytes())) == 0 }
+        })
+    }
+
+    fn resumed(&self, context: &str) {
+        if let Some(resume) = self.resume {
+            // SAFETY: as in `may_pause`.
+            unsafe { resume(self.user, Slice::borrowed(context.as_bytes())) }
+        }
+    }
+}
+
+#[repr(C)]
 struct Device {
     vendor_id: u16,
     product_id: u16,
@@ -52,8 +82,13 @@ struct Device {
     interfaces: Slice,
 }
 
+const HAS_DEBUGGER: bool = cfg!(all(
+    feature = "c_api_dev",
+    any(windows, target_os = "macos")
+));
+
 fn available(name: &str) -> bool {
-    embed::FEATURES.contains(&(name, true))
+    embed::FEATURES.contains(&(name, true)) || (name == "debugger" && HAS_DEBUGGER)
 }
 
 #[unsafe(no_mangle)]
@@ -139,6 +174,21 @@ impl Setting {
                 "use only supported filters for the device type",
             )),
         }
+    }
+
+    unsafe fn debugger(&self, builder: Builder) -> Result<Builder, Report> {
+        if self.count != 1 {
+            return Err(Report::invalid("supply one skathi_debugger in extra"));
+        }
+        // SAFETY: the descriptor is borrowed until startup returns and copied here.
+        let hooks = unsafe { input(self.extra.cast::<Debugger>(), 1)?[0] };
+        if hooks.pause.is_none() {
+            return Err(Report::invalid("supply the pause callback of the debugger"));
+        }
+        Ok(builder.allow_debugger(
+            move |context| hooks.may_pause(context),
+            move |context| hooks.resumed(context),
+        ))
     }
 
     unsafe fn process(&self) -> Result<embed::ProcessArgs, Report> {
@@ -253,6 +303,8 @@ pub(super) unsafe fn apply(
             // SAFETY: the device descriptor is borrowed through startup.
             ALLOW_SERIAL_USB | ALLOW_HID | ALLOW_USB => unsafe { setting.device(builder)? },
             MANAGED_MODULES => builder.page_loader(super::js::loader)?,
+            // SAFETY: the descriptor is borrowed through startup.
+            DEBUGGER => unsafe { setting.debugger(builder)? },
             _ => {
                 return Err(Report::invalid(
                     "use a known Skathi setting and a valid permission rule",

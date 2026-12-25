@@ -60,6 +60,7 @@ interface State {
   contexts?: Context[];
   attached: boolean;
   requested?: boolean;
+  refused?: string;
   paused: {
     pause: number;
     reason: string;
@@ -240,6 +241,7 @@ function state(s: State): string {
     if (exception) lines.push(`exception: ${value(exception)}`);
   } else if (s.requested) lines.push(`${who}running; it pauses at the next statement that runs`);
   else lines.push(who + (s.attached ? "running" : "running, the debugger is off"));
+  if (s.refused) lines.push(s.refused);
   for (const other of s.contexts?.filter((c) => c.context !== s.context) ?? []) {
     const { paused, unavailable } = other;
     lines.push(`also ${titled(other)}: ${unavailable ?? (paused ? `paused (${paused})` : "running")}`);

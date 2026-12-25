@@ -745,6 +745,8 @@ pub struct Style {
     pub background_layers: Vec<Background>,
     /// Color clip followed by the image clips in paint order. Empty uses the border box.
     pub vn_background_clips: Vec<VnClipBox>,
+    /// The `background-origin` of each of `background_layers`. Empty uses the padding box.
+    pub vn_background_origins: Vec<VnClipBox>,
     /// vue-native fork: the points of the `mesh-gradient()`s among `background_layers`.
     pub vn_background_meshes: crate::VnMeshLayers,
     /// vue-native fork: the points of the `mesh-gradient()`s of the CSS `mask`.
@@ -971,6 +973,11 @@ pub struct Style {
     /// replaces `vn_color_matrix` when it has functions. The embedder draws `blur()`. A
     /// `drop-shadow()` is cast by the border box, and only when its background is opaque.
     pub vn_filter: Vec<crate::VnFilterFunction>,
+
+    /// vue-native fork: the colour functions of a `filter` over the element's own box (its
+    /// shadows, background, border and outline) and its backdrop, ahead of `vn_filter`. An element
+    /// that draws its content through them itself leaves the box to these.
+    pub vn_box_filter: Vec<crate::VnFilterFunction>,
 
     /// vue-native fork: the brightest the element and its subtree may paint a colour, in units of
     /// SDR white ([`Window::vn_with_light_limit`]); `None` keeps the limit around it.
@@ -1871,9 +1878,32 @@ impl Style {
     ) -> Option<TextStyleRefinement> {
         let mut text = self.text.clone();
         if let Some(fill) = &self.vn_text_fill {
-            text.vn_text_paint = Some(window.vn_text_paint(fill.clone(), bounds));
+            let mut fill = fill.clone();
+            self.vn_place_text_fill(&mut fill, bounds, window);
+            text.vn_text_paint = Some(window.vn_text_paint(fill, bounds));
         }
         text.is_some().then_some(text)
+    }
+
+    /// Positions the images of `fill`, which come after its color, in their `background-origin`.
+    fn vn_place_text_fill(&self, fill: &mut VnTextFill, bounds: Bounds<Pixels>, window: &Window) {
+        let count = fill.backgrounds.len();
+        let first = count.saturating_sub(self.vn_background_origins.len());
+        for (i, background) in fill.backgrounds.iter_mut().enumerate() {
+            let area = self.vn_background_area(i.saturating_sub(first), bounds, window);
+            if area == bounds || background.as_solid().is_some() {
+                continue;
+            }
+            let offset = area.origin - bounds.origin;
+            *background = if area.is_empty() {
+                Hsla::transparent_black().into()
+            } else {
+                background.positioned_in(
+                    [offset.x.0, offset.y.0],
+                    [area.size.width.0, area.size.height.0],
+                )
+            };
+        }
     }
 
     /// vue-native fork: the corner radii this style paints on a box of `size`,
@@ -2236,18 +2266,52 @@ impl Style {
         &self,
         index: usize,
         bounds: Bounds<Pixels>,
-        rem: Pixels,
+        window: &Window,
     ) -> Option<ContentMask<Pixels>> {
         let clip = *self.vn_background_clips.get(index)?;
         if clip == VnClipBox::Border {
             return None;
         }
-        let (bounds, corner_radii) = self.vn_clip_box(clip, bounds, rem);
+        let (inner, corner_radii) = self.vn_clip_box(clip, bounds, window.rem_size());
         Some(ContentMask {
-            bounds,
+            bounds: window.vn_mask_on_pixels(self.vn_snap_box(clip, bounds, inner, window)),
             corner_radii,
             corner_shapes: CornerShapes::new(&self.vn_corner_shapes),
         })
+    }
+
+    /// The `background-origin` box of image layer `index`, which sizes and positions it.
+    pub fn vn_background_area(
+        &self,
+        index: usize,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) -> Bounds<Pixels> {
+        let origin = self.vn_background_origins.get(index).copied();
+        let origin = origin.unwrap_or(VnClipBox::Padding);
+        let borders = &self.border_widths;
+        let bare = [borders.top, borders.right, borders.bottom, borders.left]
+            .iter()
+            .all(|width| *width == AbsoluteLength::default());
+        if origin == VnClipBox::Border || (origin == VnClipBox::Padding && bare) {
+            return bounds;
+        }
+        let (inner, _) = self.vn_clip_box(origin, bounds, window.rem_size());
+        self.vn_snap_box(origin, bounds, inner, window)
+    }
+
+    /// `inner`, the `reference` box inside `bounds`, on whole device pixels: the padding box is
+    /// what the painted border leaves.
+    fn vn_snap_box(
+        &self,
+        reference: VnClipBox,
+        bounds: Bounds<Pixels>,
+        inner: Bounds<Pixels>,
+        window: &Window,
+    ) -> Bounds<Pixels> {
+        let borders = (reference == VnClipBox::Padding)
+            .then(|| self.border_widths.to_pixels(window.rem_size()));
+        window.vn_snap_inside(bounds, inner, borders)
     }
 
     /// Border, padding and content rectangles with their inner corner radii.
@@ -2487,6 +2551,9 @@ impl Style {
                             .map(|opacity| window.vn_push_group_opacity(opacity, element));
                         let group = group.filter(|_| shadow.is_none());
                         window.vn_with_color_filter(outer, |window| {
+                            if self.vn_filter.is_empty() {
+                                self.paint_backdrop_in_matrix(bounds, group, &rows, window);
+                            }
                             if let Some(shadow) = shadow {
                                 self.paint_filter_shadow(bounds, &rows, shadow, window);
                             }
@@ -2585,7 +2652,8 @@ impl Style {
     }
 
     /// The element's backdrop is the page's, which a filter around the element would hide from
-    /// it, so it paints under the filter's layers.
+    /// it, so it paints under the filter's layers. The functions of `vn_filter` join those of the
+    /// backdrop; what a colour matrix covers goes inside it ([`Self::paint_backdrop_in_matrix`]).
     fn paint_outside_filters(
         &self,
         bounds: Bounds<Pixels>,
@@ -2602,7 +2670,30 @@ impl Style {
         window.with_element_opacity(group, |window| {
             self.for_boxes(bounds, rows, window, |bounds, window| {
                 let radii = self.corner_radii_for(bounds.size, window.rem_size());
-                self.paint_backdrop(bounds, radii, window, cx, &effects, element);
+                if !self.vn_filter.is_empty() {
+                    self.paint_backdrop_filter(bounds, radii, false, window);
+                }
+                self.paint_effects(bounds, radii, window, cx, &effects, element, true);
+            });
+        });
+    }
+
+    /// The backdrop in the layer of `vn_color_matrix`, under all else there: a matrix may change
+    /// alpha and add constants, so it applies to the element and its backdrop as one picture.
+    fn paint_backdrop_in_matrix(
+        &self,
+        bounds: Bounds<Pixels>,
+        group: Option<f32>,
+        rows: &Option<(Vec<Bounds<Pixels>>, bool)>,
+        window: &mut Window,
+    ) {
+        if !self.has_backdrop_filter() {
+            return;
+        }
+        window.with_element_opacity(group, |window| {
+            self.for_boxes(bounds, rows, window, |bounds, window| {
+                let radii = self.corner_radii_for(bounds.size, window.rem_size());
+                self.paint_backdrop_filter(bounds, radii, true, window);
             });
         });
     }
@@ -2660,6 +2751,7 @@ impl Style {
             || self
                 .vn_filter
                 .iter()
+                .chain(&self.vn_box_filter)
                 .any(|function| !function.is_identity())
             || !self.background_layers.is_empty()
             || !self.box_shadow.is_empty()
@@ -2820,6 +2912,14 @@ impl Style {
         })
     }
 
+    /// The layer of `vn_box_filter`, one of its own for each part of the box.
+    fn vn_box_filter_layer(&self, window: &Window) -> Option<Arc<crate::VnColorFilter>> {
+        if self.vn_box_filter.is_empty() {
+            return None;
+        }
+        crate::VnFilterLayers::new(&self.vn_box_filter, 0, false, window.vn_filter_light())?.outer
+    }
+
     /// Whether a `drop-shadow()` is painted. Gpui casts the shadow of the border box, which is the
     /// element's only when the box is opaque and whole.
     fn vn_casts_filter_shadow(&self) -> bool {
@@ -2892,16 +2992,37 @@ impl Style {
         effects: &[Option<(EffectSpec, f32)>; 2],
         element: u64,
     ) {
-        if self.has_backdrop_filter() && !self.vn_mask_ring {
-            window.vn_paint_backdrop_filter(
-                bounds,
-                corner_radii,
-                self.vn_corner_shapes,
-                &crate::VnBackdropFilter::new(&self.vn_backdrop_filter, &self.vn_filter),
-                Hsla::transparent_black(),
-            );
-        }
+        self.paint_backdrop_filter(bounds, corner_radii, false, window);
         self.paint_effects(bounds, corner_radii, window, cx, effects, element, true);
+    }
+
+    fn paint_backdrop_filter(
+        &self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        behind_group: bool,
+        window: &mut Window,
+    ) {
+        if !self.has_backdrop_filter() || self.vn_mask_ring {
+            return;
+        }
+        let joined;
+        let own = if self.vn_box_filter.is_empty() {
+            &self.vn_filter
+        } else {
+            joined = [self.vn_box_filter.as_slice(), &self.vn_filter].concat();
+            &joined
+        };
+        window.vn_paint_backdrop_filter(
+            bounds,
+            corner_radii,
+            self.vn_corner_shapes,
+            &crate::VnBackdropFilter {
+                behind_group,
+                ..crate::VnBackdropFilter::new(&self.vn_backdrop_filter, own)
+            },
+            Hsla::transparent_black(),
+        );
     }
 
     /// The effects of one kind that do not read the element's content: the
@@ -2984,8 +3105,10 @@ impl Style {
         let mut opened = group
             .filter(|_| !backdrop)
             .map(|opacity| window.vn_push_group_opacity(opacity, element));
+        let box_filter = self.vn_box_filter_layer(window);
         window.with_element_opacity(group.filter(|_| backdrop), |window| {
             if !ring {
+                let filtered = window.vn_push_color_filter(box_filter.clone());
                 window.vn_paint_drop_shadows(
                     bounds,
                     corner_radii,
@@ -2994,6 +3117,7 @@ impl Style {
                     self.text.color,
                     self.vn_shadow_under_box,
                 );
+                window.vn_pop_color_filter(filtered);
             }
 
             if !backdrop_painted {
@@ -3003,6 +3127,7 @@ impl Style {
         if backdrop && let Some(opacity) = group {
             opened = Some(window.vn_push_group_opacity(opacity, element));
         }
+        let filtered = window.vn_push_color_filter(box_filter.clone());
         // The background quads: the whole box, or only the ring.
         let fill = |background: Background| match ring_widths {
             Some(widths) => (background.ring(), widths),
@@ -3015,7 +3140,7 @@ impl Style {
             let mut border_color = representative_color(&color);
             border_color.a = 0.;
             let (color, widths) = fill(color);
-            window.with_content_mask(self.background_clip(0, bounds, rem_size), |window| {
+            window.with_content_mask(self.background_clip(0, bounds, window), |window| {
                 window.paint_quad(
                     quad(
                         bounds,
@@ -3039,11 +3164,15 @@ impl Style {
             if layer.is_transparent() {
                 continue;
             }
+            let area = self.vn_background_area(i, bounds, window);
+            if area != bounds && area.is_empty() {
+                continue;
+            }
             let mut border_color = representative_color(layer);
             border_color.a = 0.;
             let mesh = self.vn_background_meshes.of(layer);
             let (layer, widths) = fill(*layer);
-            window.with_content_mask(self.background_clip(i + 1, bounds, rem_size), |window| {
+            window.with_content_mask(self.background_clip(i + 1, bounds, window), |window| {
                 let quad = quad(
                     bounds,
                     corner_radii,
@@ -3054,8 +3183,8 @@ impl Style {
                 )
                 .corner_shapes(self.vn_corner_shapes);
                 match mesh {
-                    Some(mesh) => window.vn_paint_mesh(quad, bounds, mesh),
-                    None => window.paint_quad(quad),
+                    Some(mesh) => window.vn_paint_mesh(quad, area, mesh),
+                    None => window.vn_paint_quad_in(quad, area),
                 }
             });
         }
@@ -3071,9 +3200,11 @@ impl Style {
         }
 
         self.paint_effects(bounds, corner_radii, window, cx, effects, element, false);
+        window.vn_pop_color_filter(filtered);
 
         continuation(window, cx);
 
+        let filtered = window.vn_push_color_filter(box_filter);
         if self.is_border_visible() {
             let border_widths = self.border_widths.to_pixels(rem_size);
             let colors = self.vn_resolved_border_colors();
@@ -3156,6 +3287,7 @@ impl Style {
         if !ring {
             self.paint_outline(bounds, corner_radii, window);
         }
+        window.vn_pop_color_filter(filtered);
 
         if let Some(opened) = opened {
             window.vn_pop_group_opacity(opened);
@@ -3324,6 +3456,7 @@ impl Default for Style {
             background: None,
             background_layers: Vec::new(),
             vn_background_clips: Vec::new(),
+            vn_background_origins: Vec::new(),
             vn_background_meshes: Default::default(),
             vn_mask_meshes: Default::default(),
             vn_outer_display: Default::default(),
@@ -3370,6 +3503,7 @@ impl Default for Style {
             vn_clip_path: VnClipPath::None,
             vn_color_matrix: None,
             vn_filter: Vec::new(),
+            vn_box_filter: Vec::new(),
             vn_light_limit: None,
             vn_capture: None,
             vn_isolate: false,
@@ -4389,8 +4523,8 @@ mod vn_mask_ring_tests {
 #[cfg(test)]
 mod vn_gradient_scale_tests {
     use crate::{
-        Background, Context, Hsla, TestAppContext, Window, conic_gradient, div, linear_color_stop,
-        linear_gradient_stops, prelude::*, px, radial_gradient,
+        Background, Context, Hsla, TestAppContext, VnClipBox, Window, conic_gradient, div,
+        linear_color_stop, linear_gradient_stops, prelude::*, px, radial_gradient,
     };
 
     /// Gradients with every length in pixels times `k`.
@@ -4414,12 +4548,12 @@ mod vn_gradient_scale_tests {
             in_pixels(linear_gradient_stops(90., &stops(0., 10. * k))).repeating(true),
             ramp.stop_at_calc(1, 1., -20. * k),
             radial_gradient(&stops(0.25, 0.75))
-                .at((10. * k, 12. * k), true)
+                .at((10. * k, 12. * k), (true, true))
                 .with_radii((8. * k, 6. * k), true),
             radial_gradient(&stops(0.25, 0.75))
-                .at((0.25, 0.5), false)
+                .at((0.25, 0.5), (false, false))
                 .with_radii((0.5, 0.25), false),
-            conic_gradient(45., &stops(0.25, 0.75)).at((10. * k, 12. * k), true),
+            conic_gradient(45., &stops(0.25, 0.75)).at((10. * k, 12. * k), (true, true)),
             ramp.tiled(
                 (20. * k, 0.5),
                 (false, true),
@@ -4459,6 +4593,43 @@ mod vn_gradient_scale_tests {
             let mut painted: Vec<_> = quads.iter().map(|q| q.background).collect();
             painted.dedup();
             assert_eq!(painted, layers(scale), "scale {scale}");
+        }
+    }
+
+    struct Bordered(Vec<VnClipBox>);
+
+    impl Render for Bordered {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let mut d = div().w(px(120.)).h(px(40.)).border_1().border_l_4().pt_2();
+            d.style().background_layers = Some(vec![radial_gradient(&[
+                linear_color_stop(Hsla::black(), 0.),
+                linear_color_stop(Hsla::white(), 1.),
+            ])]);
+            d.style().vn_background_origins = Some(self.0.clone());
+            d
+        }
+    }
+
+    #[gpui::test]
+    fn a_gradient_fills_its_origin_box_inside_the_painted_border(cx: &mut TestAppContext) {
+        // Borders of 1.5px round down to one device pixel.
+        for (origins, scale, tile) in [
+            (vec![], 1., [115., 38., 4., 1.]),
+            (vec![], 1.5, [173., 58., 6., 1.]),
+            (vec![VnClipBox::Content], 1., [115., 30., 4., 9.]),
+            (vec![VnClipBox::Border], 1.5, [0.; 4]),
+        ] {
+            let window = cx.add_window(|_, _| Bordered(origins.clone()));
+            cx.simulate_window_scale_factor_change(window.into(), scale);
+            cx.run_until_parked();
+            let quads = window
+                .update(cx, |_, window, _| window.painted_quads())
+                .unwrap();
+            let gradient = quads
+                .iter()
+                .find(|quad| quad.background.as_solid().is_none());
+            let background = gradient.expect("the gradient").background;
+            assert_eq!(background.tile, tile, "{origins:?} at {scale}");
         }
     }
 }

@@ -147,8 +147,8 @@ pub struct Context {
     pub unavailable: Option<String>,
 }
 
-/// Sessions, breakpoints and what to stop for are the app's; `attached`, `requested`, `paused` and
-/// `finished` are those of one context.
+/// Sessions, breakpoints and what to stop for are the app's; `attached`, `requested`, `paused`,
+/// `refused` and `finished` are those of one context.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
     pub context: String,
@@ -158,6 +158,9 @@ pub struct State {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requested: bool,
     pub paused: Option<Paused>,
+    /// The program that the app is embedded in refused the last pause: which one, as a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
     /// `none`, `uncaught` or `all`: the strictest any session asked for.
     pub exceptions: String,
     pub breakpoints: Vec<Breakpoint>,

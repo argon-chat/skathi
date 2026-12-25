@@ -117,6 +117,17 @@ const maskRing = () =>
     h("span", { class: "ring-text" }, "ANNUAL"),
   ]);
 
+/** Each spanning or aligned item is large enough for its frames to be replayed. */
+const placed = () => {
+  const cells = () => range(3).map((i) => h("i", { key: i }, "a"));
+  return h("div", { id: "placed", class: "placed" }, [
+    h("header", { id: "placed-bar", class: "placed-bar" }, cells()),
+    h("section", { id: "placed-main" }, "stage"),
+    h("aside", { id: "placed-side" }, "side"),
+    h("div", { id: "placed-end", class: "placed-end" }, cells()),
+  ]);
+};
+
 createApp({
   render: () =>
     h("div", { id: "root" }, [
@@ -129,5 +140,6 @@ createApp({
       radio(),
       hiddens(),
       maskRing(),
+      placed(),
     ]),
 }).mount();

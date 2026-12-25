@@ -162,7 +162,7 @@ End a session when you are done. While the debugger is attached, `await` takes a
 ## Where it does not work
 
 - On Linux.
-- In an app [embedded in your own executable](/embedding/dev-loop/), `sk dev --exe` included: a pause would stop the rest of your program. Run the app with plain `sk dev` to debug it; that host does not have the native modules of your exe.
+- In an app [embedded in your own executable](/embedding/dev-loop/#the-debugger), `sk dev --exe` included, unless that program allows it. It can also refuse a single pause; then the app runs on, and `debug` says so.
 - In an app that runs from its [native image](/guides/aot/#debugging): machine code has no places to stop at. Start the app with the environment variable `SK_APP_ENGINE=jit`, and it runs its JavaScript instead. Without a JIT (`"publishJit": false`) use `sk dev`, or publish without that setting.
 - In isolates with `IsolateLevel.Max`, which run in a process of their own, and in audio worklets.
 
@@ -192,6 +192,7 @@ The [devtools protocol](/devtools/scripting/#follow-updates-over-tcp) has one co
 | `stop`                                |                                                                 | `stopped`                                                      |
 
 - Lines and columns count from 1. A place with a `file`, an absolute path, is in that source file, and `generated` has the line and column in the code the app runs. Without `file` the place is in that code, and `unmapped` says why if it is the app's. `outdated` marks a file that was edited since.
+- `refused` in the state says that the program around an [embedded app](/embedding/dev-loop/#the-debugger) refused the last pause, and where. A `wait` ends with that as its error.
 - `domBreakpoints` in the state has the breakpoints at elements. A pause at one has the `reason` `dom`, what is about to change in `dom`, and the name of an attribute in `attribute`.
 - `noDebugger` in the reply to `ping` says why an app without the feature `debug` cannot be debugged.
 - `"generated": true` with `break`, `source` and `step` makes `line` one of the code the app runs.

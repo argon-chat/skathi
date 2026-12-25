@@ -166,7 +166,14 @@ fn child(kind: &str, dir: PathBuf) {
     let hook_was_strict = kind != "thread";
     sk_crash::hook_panics();
     sk_crash::install();
+    let while_preparing = kind.to_string();
     sk_crash::configure(move || {
+        match while_preparing.as_str() {
+            "prepare" => drop(black_box(outer("null"))),
+            "prepare panics" => panic!("no details"),
+            "late" => std::thread::sleep(Duration::from_millis(5600)),
+            _ => {}
+        }
         Some(sk_crash::Details {
             dir,
             lines: vec!["App: Tested 1.2.3".into()],
@@ -198,6 +205,17 @@ fn child(kind: &str, dir: PathBuf) {
                 .join()
                 .is_err());
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        "late" => {
+            // Nobody takes this fault in time; the next one still gets its report.
+            black_box(outer("handled"));
+            std::thread::sleep(Duration::from_secs(1));
+            FORBIDDEN.store(true, Ordering::Relaxed);
+            black_box(outer("trap"));
+        }
+        // The reporting thread has ended the process by now.
+        "prepare" => {}
+        "prepare panics" => drop(black_box(outer("null"))),
         _ => {
             FORBIDDEN.store(hook_was_strict, Ordering::Relaxed);
             black_box(outer(kind));
@@ -335,6 +353,11 @@ fn main() {
     }
     let root = std::env::temp_dir().join(format!("sk-crash-test-{}", std::process::id()));
     let mut failed = false;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let late = {
+        let dir = root.join("late");
+        std::thread::spawn(move || crash("late", &dir))
+    };
     let cases: &[(&str, &str, &[&str])] = &[
         (
             "panic",
@@ -384,8 +407,23 @@ fn main() {
         failed |= ran.is_err();
     }
 
+    // Without details there is no report, and the process ends as it would have without a reporter.
+    for kind in ["prepare", "prepare panics"] {
+        let outcome = crash(kind, &root.join(kind));
+        let ok = outcome.code != Some(0)
+            && outcome.reports.is_empty()
+            && outcome.took < Duration::from_secs(4);
+        println!("{kind}: {}", if ok { "ok" } else { "FAILED" });
+        failed |= !ok;
+    }
+
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
+        let outcome = late.join().unwrap();
+        let ok = outcome.code != Some(0) && outcome.reports.len() == 1;
+        println!("late: {}", if ok { "ok" } else { "FAILED" });
+        failed |= !ok;
+
         let outcome = crash("handled", &root.join("handled"));
         let ok = outcome.code == Some(0) && outcome.reports.is_empty();
         println!("handled: {}", if ok { "ok" } else { "FAILED" });

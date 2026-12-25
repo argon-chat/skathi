@@ -43,6 +43,10 @@ pub struct BackdropRequest {
     /// The blur rect in the scene whose [`BackdropBlurRect::filter_before`] stages
     /// the snapshot goes through on its way into the first pyramid level.
     pub prefilter: Option<u32>,
+    /// Whether the snapshot is of the target the current isolated group is composited over, and
+    /// nothing but the group's own transparency is written back
+    /// ([`crate::VnBackdropFilter::behind_group`]).
+    pub behind_group: bool,
 }
 
 impl BackdropRequest {
@@ -54,6 +58,7 @@ impl BackdropRequest {
             underlays: false,
             encoding: quad.backdrop_encoding(),
             prefilter: None,
+            behind_group: false,
         }
     }
 
@@ -80,6 +85,7 @@ impl BackdropRequest {
                 .first()
                 .filter(|rect| rect.filter_before > 0)
                 .map(|_| first as u32),
+            behind_group: rects.first().is_some_and(|rect| rect.behind_group != 0),
         }
     }
 
@@ -100,10 +106,11 @@ impl BackdropRequest {
                 .first()
                 .map_or(BackdropEncoding::Frame, EffectQuad::backdrop_encoding),
             prefilter: None,
+            behind_group: false,
         }
     }
 
-    /// The same request, on the window's own target (`root`) or not.
+    /// The same request, reading the window's own target (`root`) or not.
     pub fn on_root(self, root: bool) -> Self {
         Self {
             underlays: root,
@@ -283,6 +290,41 @@ mod tests {
         plain.vn_insert_underlay(underlay(0., 1, true));
         plain.finish();
         assert_eq!(plain.vn_underlays_read().count(), 0, "nothing reads");
+    }
+
+    #[test]
+    fn a_group_reads_the_root_only_for_its_own_backdrop() {
+        let area = Bounds::new(
+            point(ScaledPixels(0.), ScaledPixels(0.)),
+            size(ScaledPixels(40.), ScaledPixels(40.)),
+        );
+        for (behind_group, read) in [(true, &[1u64][..]), (false, &[])] {
+            let mut scene = Scene::default();
+            scene.vn_insert_underlay(underlay(0., 1, true));
+            scene.vn_push_isolation(crate::VnIsolation {
+                geometry: std::sync::Arc::new(crate::VnClipGeometry::rect(area)),
+                color_filter: None,
+                text_paint: None,
+                content_mask: crate::ContentMask::rect(area),
+                capture: None,
+                opacity: None,
+            });
+            let mut rect = BackdropBlurRect {
+                bounds: area,
+                content_mask: crate::ContentMask::rect(area),
+                blur_radius: ScaledPixels(8.),
+                ..Default::default()
+            };
+            let filter = crate::VnBackdropFilter {
+                behind_group,
+                ..Default::default()
+            };
+            scene.vn_set_backdrop_filter(&mut rect, &filter);
+            scene.insert_primitive(rect);
+            scene.vn_pop_isolation();
+            scene.finish();
+            assert_eq!(scene.vn_underlays_read().collect::<Vec<_>>(), read);
+        }
     }
 
     #[test]

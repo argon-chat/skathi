@@ -3,9 +3,9 @@
 //!
 //! gpui has no image fill, so an element with a `url()` layer gets one extra absolutely positioned
 //! child, first, that paints the whole stack bottom layer first; it takes no part in layout and no
-//! hitbox. The positioning area is the padding box. A relative URL resolves against the
-//! app root (not the stylesheet), the image scrolls with content in a scroll container, `space` and
-//! `round` repeat plainly, and an animated GIF shows its first frame.
+//! hitbox. A relative URL resolves against the app root (not the stylesheet), the image scrolls with
+//! content in a scroll container, `space` and `round` repeat plainly, and an animated GIF shows its
+//! first frame.
 
 use std::sync::Arc;
 
@@ -36,14 +36,15 @@ pub(crate) fn layer_element(
     let mut c = canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
-            let rem = window.rem_size();
             let mut paint = |outer, window: &mut Window| {
-                let boxes = geometry.vn_mask_boxes(outer, rem);
-                paint_stack(id, &stack, boxes, &geometry.vn_background_clips, window, cx);
+                paint_stack(id, &stack, &geometry, outer, window, cx);
             };
             match &lines {
                 Some((lines, clone)) => gpui::vn_for_fragments(&lines.get(), *clone, window, paint),
-                None => paint(bounds.extend(geometry.border_widths.to_pixels(rem)), window),
+                None => {
+                    let borders = geometry.border_widths.to_pixels(window.rem_size());
+                    paint(bounds.extend(borders), window)
+                }
             }
         },
     );
@@ -60,67 +61,45 @@ pub(crate) fn layer_element(
     c.into_any_element()
 }
 
-/// Fills the box `painted` with a gradient whose positioning area is `area`.
+/// Fills `quad`, which has the background of the gradient `layer`, from the positioning area `area`.
 pub(crate) fn paint_gradient(
     layer: &PaintLayer,
-    background: gpui::Background,
-    painted: (Bounds<Pixels>, Corners<Pixels>),
+    quad: gpui::PaintQuad,
     area: Bounds<Pixels>,
     window: &mut Window,
 ) {
-    let quad = |background| {
-        gpui::quad(
-            painted.0,
-            painted.1,
-            background,
-            gpui::Edges::default(),
-            gpui::transparent_black(),
-            gpui::BorderStyle::default(),
-        )
-    };
-    if let PaintLayer::Mesh(_, mesh) = layer {
-        return window.vn_paint_mesh(quad(background), area, mesh);
+    match layer {
+        PaintLayer::Mesh(_, mesh) => window.vn_paint_mesh(quad, area, mesh),
+        _ => window.vn_paint_quad_in(quad, area),
     }
-    if area == painted.0 && !background.is_tiled() {
-        return window.paint_quad(quad(background));
-    }
-    let offset = area.origin - painted.0.origin;
-    window.paint_quad(quad(background.positioned_in(
-        [offset.x.into(), offset.y.into()],
-        [area.size.width.into(), area.size.height.into()],
-    )));
 }
 
-/// `true` while an image of the stack is loading.
+/// Paints `stack` on the box `outer` of `style`. `true` while an image of the stack is loading.
 pub(crate) fn paint_stack(
     id: u32,
     stack: &[PaintLayer],
-    boxes: gpui::VnMaskBoxes,
-    clips: &[gpui::VnClipBox],
+    style: &gpui::Style,
+    outer: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    let (area, _) = boxes[1];
-    if area.size.width <= px(0.) || area.size.height <= px(0.) {
-        return false;
-    }
+    let outer_radii = style.corner_radii_for(outer.size, window.rem_size());
     let mut loading = false;
     for (i, layer) in stack.iter().enumerate() {
-        let (clip, radii) = match clips.get(i + 1) {
-            Some(gpui::VnClipBox::Content) => boxes[2],
-            Some(gpui::VnClipBox::Padding) => boxes[1],
-            _ => boxes[0],
-        };
-        if clip.size.width <= px(0.) || clip.size.height <= px(0.) {
+        let area = style.vn_background_area(i, outer, window);
+        let mask = style.background_clip(i + 1, outer, window);
+        let (clip, radii) = (mask.as_ref()).map_or((outer, outer_radii), |mask| {
+            (mask.bounds, mask.corner_radii)
+        });
+        if area.is_empty() || clip.is_empty() {
             continue;
         }
         match layer {
             PaintLayer::Gradient(background) | PaintLayer::Mesh(background, _) => {
-                let mut mask = gpui::ContentMask::rect(clip);
-                mask.corner_radii = radii;
-                window.with_content_mask(Some(mask), |window| {
-                    paint_gradient(layer, *background, boxes[0], area, window)
-                });
+                let quad = gpui::fill(outer, *background)
+                    .corner_radii(outer_radii)
+                    .corner_shapes(style.vn_corner_shapes);
+                window.with_content_mask(mask, |window| paint_gradient(layer, quad, area, window));
             }
             PaintLayer::Image {
                 url,

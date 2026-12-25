@@ -249,8 +249,8 @@ fn paint_group(
         for layer in layers {
             match layer {
                 PaintLayer::Gradient(background) | PaintLayer::Mesh(background, _) => {
-                    let painted = (painted, Corners::default());
-                    crate::bgimage::paint_gradient(layer, *background, painted, area, window)
+                    let quad = gpui::fill(painted, *background);
+                    crate::bgimage::paint_gradient(layer, quad, area, window)
                 }
                 PaintLayer::Image {
                     url,

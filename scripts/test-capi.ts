@@ -6,6 +6,8 @@ import { currentPlatform, hostsFor } from "../packages/cli/cli/platform";
 import { buildCaller, buildEngine } from "./build-capi";
 import { testDotnetDev } from "./test-dotnet-dev";
 import { testDotnetPackage } from "./test-dotnet-package";
+import { launch } from "../packages/test/src/index";
+import { Client } from "../packages/test/specs/_debug-client";
 
 const root = resolve(import.meta.dir, "..");
 const fixture = "packages/test/fixtures/capi";
@@ -50,9 +52,34 @@ function run(exe: string, args: string[], code: number, marker: string) {
   console.log(`${name} ${args[0] === "--sk-host-info" ? args[1] : args[0]} passed`);
 }
 
+/** The debugger is in the dev engine only. The host refuses the first pause and closes the app in the second. */
+async function testDebugger() {
+  const exe = join(kit, "dev", basename(buildCaller(kit, "debugger")));
+  copyFileSync(join(kit, basename(exe)), exe);
+  const app = await launch({ app: `${fixture}/src/main.ts`, exe, label: "capi-debugger", env: { SK_DEVTOOLS: "" } });
+  const client = new Client(app);
+  try {
+    await client.debug("enable");
+    await client.ask("eval", { js: "debugger" });
+    if (!(await client.debug("status")).refused) throw new Error("The refused pause was not reported");
+    // The answer may be lost with the app.
+    void client.ask("eval", { js: "void setTimeout(() => { debugger; })" });
+    const end = Date.now() + 30_000;
+    while (app.child.exitCode === null && Date.now() < end) await Bun.sleep(25);
+    const log = readFileSync(app.hostLog, "utf8");
+    if (app.child.exitCode !== 0 || !log.includes("C debugger host returned"))
+      throw new Error(`The debugged host exited with ${app.child.exitCode}\n${log}`);
+    console.log("debugger passed");
+  } finally {
+    client.close();
+    await app.close();
+  }
+}
+
 try {
   checkDefaultFeatures();
   buildEngine(kit, false);
+  if (process.platform !== "linux") await testDebugger();
   build("bun", "packages/cli/cli/sk.ts", "build", fixture + "-modules", "--payload-only");
   const modules = buildCaller(kit, "modules");
   run(

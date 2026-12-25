@@ -243,8 +243,32 @@ enum {
     SKATHI_EXACT_FEEDBACK, SKATHI_APP_MENU, SKATHI_METAL_SOURCE, SKATHI_REQUIRE_FEATURE,
     SKATHI_ALLOW_READ, SKATHI_ALLOW_WRITE, SKATHI_ALLOW_TCP, SKATHI_ALLOW_SERIAL,
     SKATHI_ALLOW_FFI, SKATHI_ALLOW_FFI_ADDRESS, SKATHI_ALLOW_PROCESS, SKATHI_ALLOW_MEDIA,
-    SKATHI_ALLOW_SERIAL_USB, SKATHI_ALLOW_HID, SKATHI_ALLOW_USB, SKATHI_MANAGED_MODULES
+    SKATHI_ALLOW_SERIAL_USB, SKATHI_ALLOW_HID, SKATHI_ALLOW_USB, SKATHI_MANAGED_MODULES,
+    SKATHI_DEBUGGER
 };
+
+/* SKATHI_DEBUGGER lets the JavaScript debugger of the devtools pause the app,
+   which it never does without this. It needs the dev engine, whose features
+   include "debugger". pause is asked before every pause, those that end a step
+   included. Return zero to allow it, nonzero to let the app run on. resume is
+   optional and follows each allowed pause when it is over, the end of the app
+   included. context is "main", the thread of the app's windows, or
+   "worker:<id>" or "isolate:<id>".
+   Both run on the paused thread, inside its JS. On macOS that of "main" is the
+   process main thread. skathi_close, skathi_show, skathi_emit_to,
+   skathi_dispatch and the replies to tasks work there and from any thread
+   during a pause. What they send arrives after it. Never wait there for the app
+   or for a thread that does, and never call its JS. Keep callbacks and user
+   alive until clean shutdown, or for the process lifetime after an unclean
+   exit. */
+typedef int32_t (SKATHI_CALL *skathi_debug_pause_fn)(void *user, skathi_slice context);
+typedef void (SKATHI_CALL *skathi_debug_resume_fn)(void *user, skathi_slice context);
+typedef struct skathi_debugger {
+    skathi_debug_pause_fn pause;
+    skathi_debug_resume_fn resume;
+    void *user;
+} skathi_debugger;
+
 typedef struct skathi_process_arg {
     skathi_slice value;
     uint32_t pattern; /* 0 literal, 1 whole-argument regular expression. */
@@ -270,7 +294,8 @@ enum {
    Text rendering accepts "skathi-mode" or "optimized". Boolean flags use 0/1.
    Metal source flags select auto (0), display link (1) or next drawable (2).
    Process extra holds count argument rules, or use flags=1 for unrestricted args.
-   Device rules use one skathi_device in extra. Zero-initialize unused fields. */
+   Device rules use one skathi_device in extra, the debugger one skathi_debugger.
+   Zero-initialize unused fields. */
 typedef struct skathi_setting {
     uint32_t kind, flags;
     skathi_slice name, value;

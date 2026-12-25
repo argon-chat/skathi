@@ -386,6 +386,10 @@ pub(crate) fn wrapper_style(node: &Node, size: (f32, f32)) -> gpui::StyleRefinem
         // Margin belongs only here; normalize_inner_root removes the inner duplicate.
         st.margin = cs.base.margin.clone();
         st.align_self = cs.base.align_self;
+        st.vn_align_self_auto = cs.base.vn_align_self_auto;
+        st.vn_justify_self = cs.base.vn_justify_self;
+        st.vn_justify_self_auto = cs.base.vn_justify_self_auto;
+        st.grid_location.clone_from(&cs.base.grid_location);
         st.vn_order = cs.base.vn_order;
     }
     st
@@ -1203,6 +1207,33 @@ mod tests {
         });
         forget_shapes();
         assert_eq!(shape(row), (5, false), "the row plus its four cells");
+    }
+
+    #[test]
+    fn the_wrapper_of_a_grid_item_is_placed_as_the_item() {
+        set_stylesheet(
+            ".bar { grid-column: 1 / 3; grid-row: 2; order: 1; justify-self: end; align-self: center }"
+                .into(),
+        );
+        let bar = with_tree(|t| {
+            let root = t.create_root();
+            let div = t.intern("div");
+            let bar = t.create_element(div);
+            t.set_class(bar, "bar");
+            t.insert(bar, root, 0);
+            bar
+        });
+        restyle_all();
+        read_tree(|t| {
+            let node = t.node(bar).unwrap();
+            let item = &node.computed.as_ref().unwrap().base;
+            let outer = wrapper_style(node, (240., 20.));
+            assert!(item.grid_location.is_some());
+            assert_eq!(outer.grid_location, item.grid_location);
+            assert_eq!(outer.vn_order, item.vn_order);
+            assert_eq!(outer.vn_justify_self, Some(gpui::AlignSelf::FlexEnd));
+            assert_eq!(outer.align_self, Some(gpui::AlignSelf::Center));
+        });
     }
 
     #[test]

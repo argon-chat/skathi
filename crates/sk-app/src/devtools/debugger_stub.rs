@@ -6,7 +6,7 @@ use sk_devtools_proto::debug as proto;
 use std::sync::Weak;
 
 const UNAVAILABLE: &str = if cfg!(any(windows, target_os = "macos")) {
-    "this host was built without the JavaScript debugger, the `debugger` feature of `sk-app`"
+    "this host was built without the JavaScript debugger, the cargo feature `debugger`"
 } else {
     "the JavaScript debugger works on Windows and macOS only"
 };

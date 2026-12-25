@@ -44,7 +44,7 @@ pub(super) struct VnLayerState {
     shared_depth_used: usize,
     /// How many groups are being drawn inline into their parent's target,
     /// at their parent's depth, whose shared targets are still to be read.
-    inline: usize,
+    pub(super) inline: usize,
     idle_frames: u32,
     /// The captures' pixels by id (`Scene::vn_captures`); they outlive a
     /// resize and go with the device.
@@ -419,7 +419,8 @@ impl WgpuRendererCore {
     }
 
     /// The target for `depth`, the frame's size; a backdrop drawn inside the
-    /// group copies from it, so the group is its Backdrop Root.
+    /// group copies from it, so the group is its Backdrop Root, but for the
+    /// group's own backdrop, which copies from `frame`.
     pub(super) fn vn_layer_target(&mut self, depth: usize, frame: &FrameTarget) -> FrameTarget {
         let (width, height) = (frame.texture.width(), frame.texture.height());
         let state = &mut self.resources.vn_layers;
@@ -442,7 +443,7 @@ impl WgpuRendererCore {
         }
         state.depth_used = state.depth_used.max(depth + 1);
         let target = &state.targets[depth];
-        FrameTarget::layer(target.texture.clone(), target.view.clone(), frame.backdrop)
+        FrameTarget::layer(target.texture.clone(), target.view.clone(), frame)
     }
 
     /// The shared target for `depth`, made only for the depths that use one.

@@ -72,6 +72,28 @@ test.skipIf(!SCREENSHOTS)("a drop shadow keeps its color after the functions bef
   }
 });
 
+test.skipIf(!SCREENSHOTS)("the functions before an svg's drop shadow cover its box, not the shadow", async () => {
+  const at = await capture();
+  // The shape, the background beside it and the border, by their luma.
+  await shows(at, "svg-box-shadow", gray(18), 5, 15);
+  await shows(at, "svg-box-shadow", gray(95), 20, 15);
+  await shows(at, "svg-box-shadow", gray(164), 32, 15);
+  await shows(at, "svg-box-shadow", [255, 0, 0], 40, 45);
+});
+
+test.skipIf(!SCREENSHOTS)("a color matrix covers the element's filtered backdrop", async () => {
+  const at = await capture();
+  await shows(at, "url-backdrop", [230, 153, 77]);
+  // Half of the picture over the page: red became blue, and the backdrop is the page's.
+  await shows(at, "url-both", [26, 51, 204], 15, 30);
+  await shows(at, "url-both", [140, 128, 115], 45, 30);
+});
+
+test.skipIf(!SCREENSHOTS)("a backdrop function clips each pixel, not their mean", async () => {
+  const at = await capture();
+  await shows(at, "backdrop-clip", gray(128));
+});
+
 test.skipIf(!SCREENSHOTS)("a backdrop filter applies its functions in order", async () => {
   const at = await capture();
   await shows(at, "backdrop-bright-gray", gray(54));

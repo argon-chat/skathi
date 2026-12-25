@@ -86,6 +86,7 @@ impl File {
 #[derive(Clone, Debug, Default)]
 struct Elsewhere {
     requested: bool,
+    refusal: Option<String>,
     paused: Option<proto::Paused>,
 }
 
@@ -135,6 +136,8 @@ pub struct SourcesView {
     context: String,
     elsewhere: HashMap<String, Elsewhere>,
     requested: bool,
+    /// The program around the app refused the last pause.
+    refusal: Option<String>,
     paused: Option<proto::Paused>,
     /// How many pauses there were. The app numbers its own from 1 again when the debugger is turned on.
     pauses: u64,
@@ -439,6 +442,7 @@ impl Inspector {
         v.elements.clear();
         v.watches.asked.clear();
         v.requested = false;
+        v.refusal = None;
         v.refused = false;
         for b in &mut v.breakpoints {
             (b.set, b.failed) = (None, None);
@@ -767,6 +771,7 @@ impl Inspector {
                 } else if !self.sources.requested {
                     self.need_debugger(cx);
                     self.sources.requested = true;
+                    self.sources.refusal = None;
                     self.debug_here("pause", json!({}))
                 }
             }
@@ -854,9 +859,11 @@ impl Inspector {
         let v = &mut self.sources;
         if state.context == v.context {
             v.requested = state.requested;
+            v.refusal = state.refused;
         } else {
             let other = v.elsewhere.entry(state.context).or_default();
             other.requested = state.requested;
+            other.refusal = state.refused;
         }
         self.contexts_changed(state.contexts, cx)
     }
@@ -910,6 +917,7 @@ impl Inspector {
         let ended = v.ended;
         let before = Elsewhere {
             requested: std::mem::replace(&mut v.requested, now.requested),
+            refusal: std::mem::replace(&mut v.refusal, now.refusal),
             paused: v.paused.take().filter(|_| !ended),
         };
         let left = std::mem::replace(&mut v.context, context);
@@ -946,6 +954,7 @@ impl Inspector {
         v.stepping = false;
         v.ended = false;
         v.requested = false;
+        v.refusal = None;
         v.unfolded.clear();
         self.debug_pause("stack", json!({}));
         self.show_frame(cx)
@@ -1614,7 +1623,7 @@ impl Inspector {
                 "node": stop.node, "on": stop.on, "label": stop.label, "active": stop.active,
                 "set": stop.set.is_some(), "problem": stop.problem,
             })).collect::<Vec<_>>(),
-            "unavailable": self.why_no_debugger(),
+            "unavailable": self.why_no_debugger(), "refusal": v.refusal,
             "paused": v.paused.as_ref().map(|p| json!({
                 "pause": p.pause, "reason": p.reason, "function": p.function, "at": at(&p.place),
             })),

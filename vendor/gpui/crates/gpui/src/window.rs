@@ -2188,6 +2188,9 @@ pub(crate) enum VnGroupOpacity {
     },
 }
 
+/// What [`Window::vn_push_color_filter`] opened: the clip stack around it.
+pub(crate) struct VnOpenColorFilter(Option<Arc<crate::VnClipNode>>);
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -4158,14 +4161,14 @@ fn vn_background_placement(
     scale: f32,
 ) -> Background {
     let background = background.scale_lengths(scale);
+    let size = [area.size.width.0, area.size.height.0];
     if !background.is_tiled() && bounds == area {
-        return background;
+        return background.resolve_center(size);
     }
     let offset = area.origin - bounds.origin;
-    background.positioned_in(
-        [offset.x.0, offset.y.0],
-        [area.size.width.0, area.size.height.0],
-    )
+    background
+        .positioned_in([offset.x.0, offset.y.0], size)
+        .resolve_center(size)
 }
 
 impl Window {
@@ -5973,6 +5976,39 @@ impl Window {
         }
     }
 
+    /// vue-native fork: `inner`, a box inside `outer`, on whole device pixels. With `borders` it is
+    /// what they leave of `outer` once painted.
+    pub(crate) fn vn_snap_inside(
+        &self,
+        outer: Bounds<Pixels>,
+        inner: Bounds<Pixels>,
+        borders: Option<Edges<Pixels>>,
+    ) -> Bounds<Pixels> {
+        if self.vn_is_recording() {
+            return inner;
+        }
+        let snapped = match borders {
+            None => self.snap_bounds(inner),
+            Some(borders) => {
+                let outer = self.snap_bounds(outer);
+                let widths = self.snap_border_widths(borders);
+                let start = outer.origin + point(widths.left, widths.top);
+                let end = outer.bottom_right() - point(widths.right, widths.bottom);
+                Bounds::from_corners(start, point(end.x.max(start.x), end.y.max(start.y)))
+            }
+        };
+        snapped.map(|v| Pixels(v.0 / self.scale_factor()))
+    }
+
+    /// vue-native fork: a mask at `bounds`, which lie on whole device pixels, a hair smaller:
+    /// `cover_bounds` would round the float noise of a fractional scale out to another pixel.
+    pub(crate) fn vn_mask_on_pixels(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        if self.vn_is_recording() {
+            return bounds;
+        }
+        bounds.extend(Edges::all(Pixels(-1. / 64. / self.scale_factor())))
+    }
+
     /// Call to prevent the default action of an event. Currently only used to prevent
     /// parent elements from becoming focused on mouse down.
     pub fn prevent_default(&mut self) {
@@ -7304,7 +7340,18 @@ impl Window {
         filter: Option<Arc<crate::VnColorFilter>>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let Some(filter) = filter else { return f(self) };
+        let opened = self.vn_push_color_filter(filter);
+        let result = f(self);
+        self.vn_pop_color_filter(opened);
+        result
+    }
+
+    /// vue-native fork: [`Self::vn_with_color_filter`] until [`Self::vn_pop_color_filter`].
+    pub(crate) fn vn_push_color_filter(
+        &mut self,
+        filter: Option<Arc<crate::VnColorFilter>>,
+    ) -> Option<VnOpenColorFilter> {
+        let filter = filter?;
         let geometry = if filter.keeps_alpha {
             self.vn_unclipped_geometry(filter.group_id)
         } else {
@@ -7320,9 +7367,19 @@ impl Window {
             opacity: None,
         });
         let previous = self.vn_clip_stack.replace(node.clone());
-        let result = self.vn_with_clip_layer(&node, f);
+        self.vn_open_clip_layer(&node);
+        Some(VnOpenColorFilter(previous))
+    }
+
+    /// vue-native fork: closes [`Self::vn_push_color_filter`].
+    pub(crate) fn vn_pop_color_filter(&mut self, opened: Option<VnOpenColorFilter>) {
+        let Some(VnOpenColorFilter(previous)) = opened else {
+            return;
+        };
+        if self.invalidator.is_painting() {
+            self.next_frame.scene.vn_pop_isolation();
+        }
         self.vn_clip_stack = previous;
-        result
     }
 
     /// Resolve a text brush once at its owner, before descendant overflow masks.
@@ -7602,21 +7659,29 @@ impl Window {
         node: &Arc<crate::VnClipNode>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        if !self.invalidator.is_painting() {
+        if !self.vn_open_clip_layer(node) {
             return f(self);
         }
-        let content_mask = self.vn_layer_mask(node);
-        self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
-            geometry: node.geometry.clone(),
-            color_filter: node.color_filter.clone(),
-            text_paint: None,
-            content_mask,
-            capture: node.capture,
-            opacity: node.opacity,
-        });
         let result = f(self);
         self.next_frame.scene.vn_pop_isolation();
         result
+    }
+
+    /// Opens an isolated layer for `node`'s shape when painting, and says whether it did.
+    fn vn_open_clip_layer(&mut self, node: &crate::VnClipNode) -> bool {
+        let painting = self.invalidator.is_painting();
+        if painting {
+            let content_mask = self.vn_layer_mask(node);
+            self.next_frame.scene.vn_push_isolation(crate::VnIsolation {
+                geometry: node.geometry.clone(),
+                color_filter: node.color_filter.clone(),
+                text_paint: None,
+                content_mask,
+                capture: node.capture,
+                opacity: node.opacity,
+            });
+        }
+        painting
     }
 
     /// vue-native fork: `f` with the clip stack set to `clip`, as a deferred
@@ -8951,19 +9016,31 @@ impl Window {
     /// where the circular arcs meet. This will not display well when combined with dashed borders.
     /// Use `Corners::clamp_radii_for_quad_size` if the radii should fit within the bounds.
     pub fn paint_quad(&mut self, quad: PaintQuad) {
+        let area = quad.bounds;
+        self.vn_paint_quad_in(quad, area)
+    }
+
+    /// vue-native fork: `quad` with its gradient sized and positioned in `area`, as a CSS
+    /// background is in its `background-origin` box.
+    pub fn vn_paint_quad_in(&mut self, quad: PaintQuad, area: Bounds<Pixels>) {
         self.invalidator.debug_assert_paint();
 
         let opacity = self.element_opacity();
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
+        let scale = self.scale_factor();
+        let background = quad.background.opacity(opacity);
+        let background = if area == quad.bounds {
+            let size = snapped_bounds.size;
+            (background.scale_lengths(scale)).resolve_center([size.width.0, size.height.0])
+        } else {
+            vn_background_placement(&background, snapped_bounds, self.snap_bounds(area), scale)
+        };
         let quad = Quad {
             order: 0,
             bounds: snapped_bounds,
             content_mask: self.snapped_content_mask(),
-            background: quad
-                .background
-                .opacity(opacity)
-                .scale_lengths(self.scale_factor()),
+            background,
             border_color: quad.border_color.opacity(opacity),
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,

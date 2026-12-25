@@ -4,7 +4,7 @@
 // The tool is Mozilla's dump_syms (`cargo install --locked dump_syms@2.3.9`), on PATH or named by SK_DUMP_SYMS.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { readModule, trimSymbols } from "../packages/cli/cli/breakpad";
 import type { Platform } from "../packages/cli/cli/platform";
@@ -54,6 +54,54 @@ function debugFile(exe: string, platform: Platform): string {
   return path;
 }
 
+/** The id crash reports and symbol files know a host by, from the host: its PDB's GUID, ELF build id or Mach-O UUID. */
+export function binaryId(exe: Uint8Array): string | null {
+  const view = new DataView(exe.buffer, exe.byteOffset, exe.byteLength);
+  const u16 = (at: number) => view.getUint16(at, true);
+  const u32 = (at: number) => view.getUint32(at, true);
+  const u64 = (at: number) => Number(view.getBigUint64(at, true));
+  const id = (at: number, age: number) =>
+    Buffer.from(exe.subarray(at, at + 16))
+      .toString("hex")
+      .toUpperCase() + age.toString(16).toUpperCase();
+  // The first three fields of a GUID are little-endian, and Breakpad reads a build id as one.
+  const guid = (at: number, age: number) =>
+    id(at, age).replace(/^(..)(..)(..)(..)(..)(..)(..)(..)/, "$4$3$2$1$6$5$8$7");
+
+  if (u16(0) === 0x5a4d) {
+    const pe = u32(0x3c);
+    const [debug, size] = [u32(pe + 184), u32(pe + 188)];
+    const sections = pe + 24 + u16(pe + 20);
+    for (let s = sections; s < sections + u16(pe + 6) * 40; s += 40) {
+      const start = u32(s + 12);
+      if (debug < start || debug >= start + u32(s + 16)) continue;
+      const table = debug - start + u32(s + 20);
+      for (let entry = table; entry < table + size; entry += 28) {
+        const record = u32(entry + 24);
+        if (u32(entry + 12) === 2 && u32(record) === 0x53445352) return guid(record + 4, u32(record + 20));
+      }
+    }
+  } else if (u32(0) === 0x464c457f) {
+    for (let i = 0; i < u16(56); i++) {
+      const header = u64(32) + i * u16(54);
+      if (u32(header) !== 4) continue;
+      const alignment = u64(header + 48) === 8 ? 8 : 4;
+      const align = (n: number) => Math.ceil(n / alignment) * alignment;
+      const end = u64(header + 8) + u64(header + 32);
+      for (let note = u64(header + 8); note < end;) {
+        const content = note + align(12 + u32(note));
+        if (u32(note + 8) === 3 && u32(note + 12) === 0x554e47) return guid(content, 0);
+        note = content + align(u32(note + 4));
+      }
+    }
+  } else if (u32(0) === 0xfeedfacf) {
+    for (let i = 0, command = 32; i < u32(16); i++, command += u32(command + 4)) {
+      if (u32(command) === 0x1b) return id(command + 8, 0);
+    }
+  }
+  return null;
+}
+
 /** Reads the symbols of a {@link symbolBuild} host, then removes them from it. */
 export function takeSymbols(
   tool: string,
@@ -69,5 +117,10 @@ export function takeSymbols(
   if (!module || !/^[0-9A-F]{33,}$/.test(module.id)) throw new Error(`${exe} has no build id in its symbols`);
   // The symbol table of a dev host stays: its own backtraces read it.
   if (platform !== "windows") run("strip", [...(keepNames ? ["-S"] : []), exe]);
+  const shipped = binaryId(new Uint8Array(readFileSync(exe)));
+  if (shipped !== module.id)
+    throw new Error(
+      `${exe} has the id ${shipped ?? "(none)"} and its symbols ${module.id}: no crash report would find them`,
+    );
   return { file, debugId: module.id };
 }

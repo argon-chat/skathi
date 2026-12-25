@@ -789,29 +789,33 @@ pub(crate) struct ShadowSpec {
 }
 
 impl ShadowSpec {
-    /// `None` without a `drop-shadow()`. The picture is all the element paints unless it
-    /// `paints_box`; the functions before the shadow then stay with the whole element.
-    pub(crate) fn new(
-        filter: &Option<Vec<gpui::VnFilterFunction>>,
-        paints_box: bool,
-    ) -> Option<Self> {
+    /// `None` without a `drop-shadow()`.
+    pub(crate) fn new(filter: &Option<Vec<gpui::VnFilterFunction>>) -> Option<Self> {
         let (at, shadow) = crate::filter::drop_shadow(filter)?;
-        let before = &filter.as_ref()?[..if paints_box { 0 } else { at }];
         Some(Self {
             shadow,
-            before: gpui::vn_color_stages(before),
+            before: gpui::vn_color_stages(&filter.as_ref()?[..at]),
         })
     }
 }
 
-/// Leaves in `filter` what the raster does not draw: it has the `drop-shadow()` and, when
-/// `before`, the functions ahead of it.
-pub(crate) fn outside_raster(filter: &mut Vec<gpui::VnFilterFunction>, before: bool) {
+/// Leaves in `style` what the raster of a `filter` with a `drop-shadow()` does not draw: the
+/// functions after the shadow, and those ahead of it for the element's own box alone, which casts
+/// no shadow.
+pub(crate) fn outside_raster(
+    style: &mut gpui::StyleRefinement,
+    filter: &Option<Vec<gpui::VnFilterFunction>>,
+) {
+    if let Some((at, _)) = crate::filter::drop_shadow(filter) {
+        style.vn_box_filter = filter.as_ref().map(|filter| filter[..at].to_vec());
+    }
     let shadow = |function: &gpui::VnFilterFunction| {
         matches!(function, gpui::VnFilterFunction::DropShadow(_))
     };
-    if let Some(at) = filter.iter().position(shadow) {
-        filter.drain(if before { 0 } else { at }..=at);
+    if let Some(drawn) = &mut style.vn_filter
+        && let Some(at) = drawn.iter().position(shadow)
+    {
+        drawn.drain(if style.vn_box_filter.is_some() { 0 } else { at }..=at);
     }
 }
 

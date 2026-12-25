@@ -918,9 +918,10 @@ pub(crate) const BG_CORNER: u32 = 1 << 2;
 pub(crate) const BG_NO_REPEAT_X: u32 = 1 << 3;
 /// `Background::flags` — as [`BG_NO_REPEAT_X`], along y.
 pub(crate) const BG_NO_REPEAT_Y: u32 = 1 << 4;
-/// `Background::flags` — `params[0..2]` is an offset in PIXELS from the box's
-/// top left corner rather than a fraction of the box.
-pub(crate) const BG_CENTER_PX: u32 = 1 << 5;
+/// `Background::flags` — `params[0]` is an offset in PIXELS from the box's left
+/// edge rather than a fraction of the box. The shader reads this bit for both
+/// axes; [`Background::resolve_center`] makes them agree.
+pub(crate) const BG_CENTER_X_PX: u32 = 1 << 5;
 /// `Background::flags` — `params[2..4]` is a pair of radii in PIXELS rather
 /// than fractions of the box.
 pub(crate) const BG_RADIUS_PX: u32 = 1 << 6;
@@ -948,6 +949,8 @@ pub(crate) const BG_TILE_Y_FRACTION: u32 = 1 << 10;
 pub(crate) const BG_RING: u32 = 1 << 11;
 const BG_HUE_SHIFT: u32 = 12;
 const BG_HINTS: u32 = 1 << 14;
+/// `Background::flags` — as [`BG_CENTER_X_PX`], for `params[1]` and the top edge.
+pub(crate) const BG_CENTER_Y_PX: u32 = 1 << 15;
 /// `Background::flags` — bit `BG_STOP_PX_SHIFT + i` marks stop `i`'s
 /// `percentage` as an ABSOLUTE length in pixels along the gradient line rather
 /// than a fraction of it. `linear-gradient(white 1px, transparent 1px)` — the
@@ -1455,10 +1458,10 @@ impl Background {
                 }
             }
         }
-        let (center, radii) = self.params.split_at_mut(2);
-        for (lengths, in_pixels) in [(center, BG_CENTER_PX), (radii, BG_RADIUS_PX)] {
+        let units = [BG_CENTER_X_PX, BG_CENTER_Y_PX, BG_RADIUS_PX, BG_RADIUS_PX];
+        for (length, in_pixels) in self.params.iter_mut().zip(units) {
             if self.flags & in_pixels != 0 {
-                lengths.iter_mut().for_each(|length| *length *= scale);
+                *length *= scale;
             }
         }
         let live = (self.stop_count as usize).min(GRADIENT_STOPS);
@@ -1474,15 +1477,34 @@ impl Background {
         self
     }
 
+    /// A centre with one axis in pixels and the other a fraction, both in pixels. `size` is the
+    /// painted box, in the unit of the lengths.
+    pub(crate) fn resolve_center(mut self, size: [f32; 2]) -> Self {
+        let fraction = [BG_CENTER_X_PX, BG_CENTER_Y_PX].map(|unit| self.flags & unit == 0);
+        if fraction[0] == fraction[1] {
+            return self;
+        }
+        let axis = usize::from(fraction[1]);
+        let of_box = [BG_TILE_W_FRACTION, BG_TILE_H_FRACTION][axis];
+        self.params[axis] *= match self.is_tiled() {
+            true if self.flags & of_box == 0 => self.tile[axis],
+            true => self.tile[axis] * size[axis],
+            false => size[axis],
+        };
+        self.flags |= BG_CENTER_X_PX | BG_CENTER_Y_PX;
+        self
+    }
+
     /// Resolve tiles against a positioning area inside a larger painted quad, all in one unit.
     pub fn positioned_in(mut self, origin: [f32; 2], size: [f32; 2]) -> Self {
         if !self.is_tiled() {
+            let repeat = [BG_NO_REPEAT_X, BG_NO_REPEAT_Y].map(|flag| self.flags & flag == 0);
             return self.tiled(
                 (size[0], size[1]),
                 (false, false),
                 (origin[0], origin[1]),
                 (false, false),
-                (true, true),
+                repeat.into(),
             );
         }
         for axis in 0..2 {
@@ -1497,6 +1519,14 @@ impl Background {
             self.tile[axis + 2] += origin[axis];
             self.flags &= !(dimension | position);
         }
+        self
+    }
+
+    /// `background-repeat` of a gradient as large as its positioning area, which shows only where
+    /// the painted box is larger ([`Self::positioned_in`]).
+    pub fn repeated(mut self, repeat: (bool, bool)) -> Self {
+        set_flag(&mut self.flags, BG_NO_REPEAT_X, !repeat.0);
+        set_flag(&mut self.flags, BG_NO_REPEAT_Y, !repeat.1);
         self
     }
 
@@ -1534,13 +1564,14 @@ impl Background {
         self
     }
 
-    /// Moves a radial or conic gradient's centre — `at <position>`. The pair is
+    /// Moves a radial or conic gradient's centre — `at <position>`. Each axis is
     /// a fraction of the box unless `in_pixels`, when it is an offset from the
     /// box's top left corner.
-    pub fn at(mut self, center: (f32, f32), in_pixels: bool) -> Self {
+    pub fn at(mut self, center: (f32, f32), in_pixels: (bool, bool)) -> Self {
         self.params[0] = center.0;
         self.params[1] = center.1;
-        set_flag(&mut self.flags, BG_CENTER_PX, in_pixels);
+        set_flag(&mut self.flags, BG_CENTER_X_PX, in_pixels.0);
+        set_flag(&mut self.flags, BG_CENTER_Y_PX, in_pixels.1);
         self
     }
 
@@ -1624,6 +1655,35 @@ mod tests {
         for (value, bits) in cases {
             assert_eq!(f16_bits(value), bits, "{value}");
             assert_eq!(f16_bits(f16_value(bits)), bits, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_mixed_centre_reaches_the_shader_in_pixels() {
+        let stops = [linear_color_stop(red(), 0.), linear_color_stop(blue(), 1.)];
+        let center = |x, y, units| {
+            let background = radial_gradient(&stops).at((x, y), units).scale_lengths(2.);
+            background.resolve_center([200., 80.])
+        };
+        let pixels = |x, y| radial_gradient(&stops).at((x, y), (true, true));
+        assert_eq!(center(6., 0.5, (true, false)), pixels(12., 40.));
+        assert_eq!(center(0.5, 6., (false, true)), pixels(100., 12.));
+        assert_eq!(center(6., 5., (true, true)), pixels(12., 10.));
+        let fractions = radial_gradient(&stops).at((0.5, 0.25), (false, false));
+        assert_eq!(center(0.5, 0.25, (false, false)), fractions);
+
+        let tile = |background: Background| {
+            let repeat = (true, true);
+            background.tiled((40., 0.5), (false, true), (0., 0.), (false, false), repeat)
+        };
+        for (at, units, expected) in [
+            ((0.5, 6.), (false, true), (20., 6.)),
+            ((6., 0.5), (true, false), (6., 20.)),
+        ] {
+            assert_eq!(
+                tile(radial_gradient(&stops).at(at, units)).resolve_center([200., 80.]),
+                tile(pixels(expected.0, expected.1))
+            );
         }
     }
 

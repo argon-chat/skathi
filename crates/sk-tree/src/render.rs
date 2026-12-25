@@ -3507,6 +3507,9 @@ pub(crate) fn apply_background_layers(
     if extras.background_clips.is_some() {
         style.vn_background_clips = Some(extras.resolve_background_clips(&meshes));
     }
+    if extras.background_origins.is_some() {
+        style.vn_background_origins = Some(extras.resolve_background_origins(&meshes));
+    }
     if extras.background_images.is_none() && meshes.is_empty() {
         return;
     }
@@ -5611,7 +5614,7 @@ fn build_svg<V: 'static>(
     let shadow = node
         .computed
         .as_ref()
-        .and_then(|cs| crate::svg::ShadowSpec::new(&cs.base.vn_filter, paints_own_box(node)));
+        .and_then(|cs| crate::svg::ShadowSpec::new(&cs.base.vn_filter));
     if shadow.is_some() && paints_own_box(node) {
         warn_compat_at(
             "filter-drop-shadow-svg-box",
@@ -5688,10 +5691,7 @@ where
     if let Some(cs) = &node.computed {
         e = apply_computed_style(e, cs, id, now);
         inherit = e.style().text.color.is_none();
-        let rastered = crate::filter::drop_shadow(&cs.base.vn_filter).is_some();
-        if let Some(filter) = &mut e.style().vn_filter {
-            crate::svg::outside_raster(filter, rastered && !paints_own_box(node));
-        }
+        crate::svg::outside_raster(e.style(), &cs.base.vn_filter);
     }
     let auto_ratio = crate::svg::intrinsic_size(t, id, e.style());
 

@@ -232,7 +232,8 @@ test(
       expect(await until(([, display]) => display !== "none")).toEqual([true, "inline-block", 40]);
       await app.send("mouse", { x: 100, y: 500, kind: "move" });
       expect(await until(([hovered]) => !hovered)).toEqual([false, "inline-block", 40]);
-      expect(await until(([, display]) => display === "none")).toEqual([false, "none", 0]);
+      // The style is read at this moment, the width from the last frame.
+      expect(await until(([, display, width]) => display === "none" && width === 0)).toEqual([false, "none", 0]);
     } finally {
       await app.eval(`document.querySelector(".row").remove()`);
     }
