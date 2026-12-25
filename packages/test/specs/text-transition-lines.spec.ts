@@ -20,16 +20,24 @@ const NAMES: string[] = await app.eval(
 
 async function transition(selector: string, value: "none" | "") {
   await app.eval(`(document.querySelectorAll("${selector}").forEach((e) => (e.style.textTransition = "${value}")), 0)`);
-  await Bun.sleep(60);
+  await drawn();
 }
 
 const change = (a: string, b: string) => app.eval(`(values.value = ${JSON.stringify({ a, b })}, 0)`);
+
+/** Waits until the last change is drawn. */
+const drawn = () =>
+  app.eval(`new Promise((done) => {
+    let left = 3;
+    const step = () => (left-- > 0 ? requestAnimationFrame(step) : done(0));
+    step();
+  })`);
 
 /** Shows two numbers without a roll. */
 async function reset(a: string, b: string) {
   await transition(".n", "none");
   await change(a, b);
-  await Bun.sleep(60);
+  await drawn();
   await transition(".n", "");
 }
 
@@ -79,7 +87,8 @@ async function capture() {
   };
 }
 
-const differing = (a: number[], b: number[]) => a.filter((v, i) => v !== b[i]).length;
+/** How many values differ. The same glyph elsewhere in the window may come out a level off, in still text too. */
+const differing = (a: number[], b: number[]) => a.filter((v, i) => Math.abs(v - b[i]!) > 2).length;
 const ink = (pixels: number[]) => pixels.reduce((sum, v) => sum + 255 - v, 0);
 
 /** The top and the height of each paragraph. */
@@ -127,12 +136,13 @@ test("what is beside the number is half-way when the roll is", async () => {
     const before = new Map<string, Box[]>();
     for (const name of NAMES) before.set(name, await boxes(name, "plain"));
     await change(to, "7");
-    await Bun.sleep(150);
+    await drawn();
     for (const name of ["left", "center", "right", "nested", "beside", "two", "atoms", "badge", "shadow"]) {
       const after = await boxes(name, "plain");
       const half = await boxes(name, "holds");
       for (const [i, box] of half.entries()) {
         const [was, is] = [before.get(name)![i]!, after[i]!];
+        expect(is[1], `${name} ${i} stays on its line in this font`).toBe(was[1]);
         // Boxes stand on whole pixels, so an odd distance has its middle half a pixel off.
         for (const side of [0, 2] as const)
           expect(
@@ -160,7 +170,7 @@ test("a number in a box that a block splits moves its own line only", async () =
     await reset("9", "120");
     const before = await rects(name, "plain");
     await change("10,204", "120");
-    await Bun.sleep(150);
+    await drawn();
     const [after, half] = [await rects(name, "plain"), await rects(name, "holds")];
     expect(half.length).toBe(6);
     const moved = (ix: number) => before[ix]!.some((v, side) => Math.abs(v - after[ix]![side]!) > 10);
@@ -193,14 +203,14 @@ test("a box that goes to another line does not cross the page", async () => {
   await reset("9", "120");
   const [, short] = await boxes("wraps", "plain");
   await change("1,000,000", "120");
-  await Bun.sleep(150);
+  await drawn();
   const [, long] = await boxes("wraps", "plain");
   expect(long![1]).toBeGreaterThan(short![1]);
   expect((await boxes("wraps", "holds"))[1]).toEqual(long!);
 
   await reset("1,000,000", "120");
   await change("9", "120");
-  await Bun.sleep(150);
+  await drawn();
   expect((await boxes("wraps", "plain"))[1]).toEqual(short!);
   if (!SCREENSHOTS) return;
   // A word that came back to the line stays in the paragraph.
@@ -216,7 +226,7 @@ test.skipIf(!SCREENSHOTS)("a line of elements rolls like the same line in one te
   ] as const) {
     await reset(from, "120");
     await change(to, "120");
-    await Bun.sleep(150);
+    await drawn();
     const at = await capture();
     for (const x of [0, 240, 480]) {
       const one = at(x, 560, 220, 30);
@@ -229,9 +239,9 @@ test.skipIf(!SCREENSHOTS)("a line of elements rolls like the same line in one te
 test.skipIf(!SCREENSHOTS)("a selected number is marked where it is painted", async () => {
   await reset("9", "120");
   await change("10,204", "120");
-  await Bun.sleep(100);
+  await drawn();
   await app.eval(`(getSelection().selectAllChildren(document.querySelector("#right-holds .n")), 0)`);
-  await Bun.sleep(150);
+  await drawn();
   const { left, right, top } = await app.eval(
     `(({ left, right, top }) => ({ left, right, top }))(document.querySelector("#right-holds .n").getBoundingClientRect())`,
   );
@@ -249,7 +259,7 @@ test.skipIf(!SCREENSHOTS)("a selected number is marked where it is painted", asy
 test.skipIf(!SCREENSHOTS)("the ellipsis stays in the paragraph", async () => {
   await reset("10,204", "120");
   await change("9", "120");
-  await Bun.sleep(150);
+  await drawn();
   const at = await capture();
   for (const name of ["clamp", "ellipsis"]) {
     const [top] = places[name]!;
@@ -261,9 +271,9 @@ test.skipIf(!SCREENSHOTS)("the ellipsis stays in the paragraph", async () => {
 test("reduced motion changes the number at once", async () => {
   await reset("9", "120");
   await app.send("emulate", { feature: "prefers-reduced-motion", value: "reduce" });
-  await Bun.sleep(100);
+  await drawn();
   await change("10,204", "7");
-  await Bun.sleep(150);
+  await drawn();
   for (const name of NAMES) expect(await boxes(name, "holds"), name).toEqual(await boxes(name, "plain"));
   await app.send("emulate", { feature: "prefers-reduced-motion", value: "no-preference" });
 });
@@ -279,7 +289,7 @@ test("a roll draws without styling or building more than the changed paragraph",
   await app.eval(`(document.getElementById("cell-0").animate([{ opacity: 1 }, { opacity: 0.5 }], 600), 0)`);
   await Bun.sleep(650);
   await still();
-  const frames = await trace(() => app.eval(`(document.getElementById("cell-7").textContent = "8", 0)`), 300);
+  const frames = await trace(() => app.eval(`(document.getElementById("cell-7").textContent = "8", 0)`), 600);
   expect(frames.length).toBeGreaterThan(4);
   expect(frames.filter((frame) => frame.restyle?.nodes).length).toBeLessThanOrEqual(1);
   // Of 1200 nodes in 300 paragraphs, those near the changed one.

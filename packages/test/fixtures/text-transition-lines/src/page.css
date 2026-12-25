@@ -35,7 +35,8 @@ p {
   height: 30px;
   margin: 0;
   padding: 0 10px;
-  font-size: 14px;
+  /* Without Arial the font may be a wider one, and a line must stay one line. */
+  font-size: 12px;
   line-height: 20px;
 }
 .center {
@@ -68,6 +69,11 @@ b.glow {
 .above,
 .below {
   height: 60px;
+}
+.wraps,
+.clamp,
+.ellipsis {
+  font-size: 14px;
 }
 .clamp {
   display: -webkit-box;
@@ -113,6 +119,10 @@ b.glow {
   width: 700px;
   height: 100px;
   overflow: hidden;
+}
+/* Long enough for several frames on a slow machine. */
+#many .n {
+  text-transition: numeric 400ms ease-out;
 }
 #many p {
   height: 6px;
