@@ -1899,7 +1899,11 @@ function toggle() {
     <video src="assets/intro.mp4" controls />
     <button class="fs" @click="toggle">Fullscreen</button>
   </div>
-</template>`,
+</template>
+
+<style scoped>
+video { display: block; }
+</style>`,
       },
     ],
     edgeCases: [
@@ -4532,7 +4536,11 @@ const colors = ["charcoal", "rust", "moss", "slate"];
   <SkWindow v-if="showPalette" title="Palette" :bounds="{ width: 240, height: 320 }" always-on-top @close="showPalette = false">
     <button v-for="c in colors" :key="c" :class="{ on: brush === c }" @click="brush = c">{{ c }}</button>
   </SkWindow>
-</template>`,
+</template>
+
+<style scoped>
+.sheet { display: block; }
+</style>`,
       },
     ],
     edgeCases: [
@@ -4750,7 +4758,11 @@ const pinned = ref(true);
     <video src="assets/episode.mp4" autoplay />
     <button @click="pinned = !pinned">{{ pinned ? "Unpin" : "Pin" }}</button>
   </SkWindow>
-</template>`,
+</template>
+
+<style scoped>
+video { display: block; }
+</style>`,
       },
     ],
     limitations: ["On Linux under Wayland, it does nothing."],
@@ -5707,7 +5719,11 @@ watchEffect(() => {
 
 <template>
   <SkWindow ref="win" title="Scope"><canvas ref="canvas" class="scope" /></SkWindow>
-</template>`,
+</template>
+
+<style scoped>
+.scope { display: block; }
+</style>`,
       },
     ],
     related: ["sk-window-event-resize", "scale-factor"],

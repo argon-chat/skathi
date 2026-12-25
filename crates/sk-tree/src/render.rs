@@ -5892,6 +5892,20 @@ pub(crate) mod sticker;
 #[path = "absent/sticker.rs"]
 pub(crate) mod sticker;
 
+/// CSS 2 §10.3.2, for a video in a line before its own size is known.
+const UNLOADED_VIDEO_WIDTH: gpui::Pixels = gpui::px(300.0);
+
+/// Does a line give the box only the width of its content? A block gives it the container's.
+fn hugs_content(
+    t: &Tree,
+    id: u32,
+    node: &crate::tree::Node,
+    style: &gpui::StyleRefinement,
+) -> bool {
+    matches!(style.size.width, None | Some(gpui::Length::Auto))
+        && crate::inline::element_level(t, id, node).is_inline_level()
+}
+
 /// An element whose engine this build left out (`crate::absent`): its CSS box, no content.
 fn build_absent<V: 'static>(
     t: &Tree,
@@ -5909,6 +5923,9 @@ fn build_absent<V: 'static>(
         d = apply_computed_style(d, cs, id, now);
     }
     presentational_size(t, id, d.style());
+    if t.name(node.tag) == "video" && hugs_content(t, id, node, d.style()) {
+        d.style().size.width = Some(UNLOADED_VIDEO_WIDTH.into());
+    }
     let mask = pointer_mask(node);
     bind_events(d, id, mask, None, false, true, cx).into_any_element()
 }
@@ -6343,6 +6360,12 @@ fn build_video<V: 'static>(
         .unwrap_or(sk_video::VideoFit::Contain);
 
     let (iw, ih) = intrinsic.unwrap_or((0, 0));
+    let has_frame = crate::video::with_state(id, |s| s.frame().is_some()).unwrap_or(false);
+    let poster = t
+        .prop(id, "poster")
+        .filter(|p| !has_frame && !p.trim().is_empty())
+        .and_then(|p| img_src::source_for(id, p.trim()));
+    let mut poster_sizes_box = false;
     let mut painted_box = prev_size_of(id);
     if iw > 0 && ih > 0 {
         let (iw, ih) = (iw.max(1) as f32, ih.max(1) as f32);
@@ -6373,6 +6396,11 @@ fn build_video<V: 'static>(
             known_w.or(fill_w).unwrap_or(iw),
             known_h.or(fill_h).unwrap_or(ih),
         )));
+    } else if hugs_content(t, id, node, d.style()) {
+        if poster.is_none() {
+            d.style().size.width = Some(UNLOADED_VIDEO_WIDTH.into());
+        }
+        poster_sizes_box = !is_sized(d.style().size.height);
     }
 
     let options = sk_video::VideoOptions {
@@ -6383,7 +6411,6 @@ fn build_video<V: 'static>(
     };
     crate::video::note_frame_box(id, &options);
 
-    let has_frame = crate::video::with_state(id, |s| s.frame().is_some()).unwrap_or(false);
     if has_frame {
         if let Some(child) =
             crate::video::with_state(id, |s| sk_video::video(s, &options, window, &mut **cx))
@@ -6391,21 +6418,22 @@ fn build_video<V: 'static>(
             let child = clip_replaced(child, d.style(), window.rem_size());
             d = d.child(child);
         }
-    } else if let Some(poster) = t.prop(id, "poster").filter(|p| !p.trim().is_empty()) {
-        if let Some(source) = img_src::source_for(id, poster.trim()) {
-            let mut poster = gpui::img(source)
-                .object_fit(gpui_object_fit(
-                    node.computed
-                        .as_ref()
-                        .and_then(|cs| cs.extras.object_fit)
-                        .unwrap_or(sk_css::ObjectFit::Contain),
-                ))
-                .size_full();
-            poster.style().vn_object_position = Some(object_position_of(d.style()));
-            let poster = poster.into_any_element();
-            let poster = clip_replaced(poster, d.style(), window.rem_size());
-            d = d.child(poster);
+    } else if let Some(source) = poster {
+        let mut poster = gpui::img(source)
+            .object_fit(gpui_object_fit(
+                node.computed
+                    .as_ref()
+                    .and_then(|cs| cs.extras.object_fit)
+                    .unwrap_or(sk_css::ObjectFit::Contain),
+            ))
+            .size_full();
+        if poster_sizes_box {
+            poster = poster.w_auto().h_auto().max_w_full();
         }
+        poster.style().vn_object_position = Some(object_position_of(d.style()));
+        let poster = poster.into_any_element();
+        let poster = clip_replaced(poster, d.style(), window.rem_size());
+        d = d.child(poster);
     }
 
     let mask = pointer_mask(node);

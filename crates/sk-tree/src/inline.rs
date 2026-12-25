@@ -19,12 +19,14 @@ pub(crate) fn inline_level_tag(tag: &str) -> bool {
             | "bdo"
             | "br"
             | "button"
+            | "canvas"
             | "cite"
             | "code"
             | "data"
             | "dfn"
             | "em"
             | "i"
+            | "iframe"
             | "img"
             | "input"
             | "kbd"
@@ -49,6 +51,7 @@ pub(crate) fn inline_level_tag(tag: &str) -> bool {
             | "time"
             | "u"
             | "var"
+            | "video"
             | "wbr"
     )
 }

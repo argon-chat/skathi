@@ -116,3 +116,36 @@ describe("a picture at width/height 100% fills its box", () => {
     T,
   );
 });
+
+test(
+  "in a line, a video without a size takes its poster's, or 300px of width",
+  async () => {
+    await app.eval(`(() => {
+      const line = document.createElement("div");
+      line.setAttribute("style", "position:absolute;left:300px;top:300px;width:400px");
+      const wide = document.getElementById("p-wide").getAttribute("src");
+      for (const [id, style, poster] of [
+        ["l-poster", "", wide],
+        ["l-round", "border-radius:8px", wide],
+        ["l-bare", "height:20px", ""],
+        ["l-broken", "height:20px", "data:nothing"],
+      ]) {
+        const video = document.createElement("video");
+        video.id = id;
+        video.setAttribute("style", "display:inline;" + style);
+        if (poster) video.setAttribute("poster", poster);
+        line.appendChild(video);
+      }
+      document.getElementById("root").appendChild(line);
+    })()`);
+    const sizes = async () =>
+      (await Promise.all(["l-poster", "l-round", "l-bare", "l-broken"].map(rect))).map((r) => r.slice(2));
+    expect(await until(sizes, ([poster]) => poster?.[0] === 160)).toEqual([
+      [160, 90],
+      [160, 90],
+      [300, 20],
+      [300, 20],
+    ]);
+  },
+  T,
+);
