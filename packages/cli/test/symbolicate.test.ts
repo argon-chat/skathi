@@ -259,6 +259,7 @@ describe("sk symbolicate", () => {
     expect(requests).toEqual([]);
   });
 
+  const JOBS_URL = "app://redjs/_vn/fs/1/jobs.js";
   const appSymbols = (build: string) => {
     const folder = join(dir, "symbols");
     mkdirSync(folder, { recursive: true });
@@ -274,6 +275,9 @@ describe("sk symbolicate", () => {
       ]),
     };
     writeFileSync(join(folder, "app.prod.js.map"), JSON.stringify(map));
+    const jobs = { version: 3, sources: ["src/jobs.ts"], mappings: encodeMappings([[[0, 0, 2, 0]]]) };
+    mkdirSync(join(folder, "app.workers", "1"), { recursive: true });
+    writeFileSync(join(folder, "app.workers", "1", "jobs.js.map"), JSON.stringify(jobs));
     writeFileSync(
       join(folder, "app.image.symbols"),
       "F\t4096\t64\t39\t1\tsave\nC\t4116\t38\t11\tinner\nC\t4116\t39\t1\tsave\nF\t4160\t16\t2\t1\tprelude\n",
@@ -284,7 +288,10 @@ describe("sk symbolicate", () => {
         schema: "skathi.symbols",
         version: 1,
         app: { name: "Hello", version: "1.0.0", build },
-        files: [{ path: "app.prod.js", url: "sk://app.prod.js", sourceMap: "app.prod.js.map" }],
+        files: [
+          { path: "app.prod.js", url: "sk://app.prod.js", sourceMap: "app.prod.js.map" },
+          { path: "app.workers/1/jobs.js", url: JOBS_URL, sourceMap: "app.workers/1/jobs.js.map" },
+        ],
         image: { path: "app.image.symbols", module: "app.image.dll", address: 0x1000, lineOffset: 37 },
       }),
     );
@@ -294,7 +301,7 @@ describe("sk symbolicate", () => {
   test("the app's own lines, in its script and in its native image", async () => {
     const text = await symbolicate(
       report({
-        js: "  (the app's script starts after line 37)\n  save@./native-input.js:38:11\n  @sk://app.prod.js:2:1\n  forEach@[native code]\n  boot@./native-input.js:12:3",
+        js: "  (the app's script starts after line 37)\n  save@./native-input.js:38:11\n  @sk://app.prod.js:2:1\n  forEach@[native code]\n  boot@./native-input.js:12:3\n  weigh@app://redjs/_vn/fs/1/jobs.js:1:4",
         stack: "  0 Hello.exe+0x1010\n  1 app.image.dll+0x2014\n  2 app.image.dll+0x2042",
       }),
       { symbols: [appSymbols("b1")] },
@@ -308,6 +315,7 @@ describe("sk symbolicate", () => {
   (anonymous) at src/App.vue:21:1
   forEach@[native code]
   boot@./native-input.js:12:3
+  weigh at src/jobs.ts:3:1
 `);
   });
 

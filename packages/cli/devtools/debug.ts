@@ -52,6 +52,7 @@ interface DomBreakpoint {
   node: number;
   label: string;
   on: string;
+  waits?: boolean;
   note?: string;
 }
 
@@ -224,8 +225,9 @@ function breakpoint(b: Breakpoint): string {
   ].join("\n");
 }
 
-function domBreakpoint({ breakpoint, node, label, on, note }: DomBreakpoint): string {
-  return `breakpoint ${breakpoint}  ${on} of ${label} (node ${node})${note ? `, ${note}` : ""}`;
+function domBreakpoint({ breakpoint, node, label, on, note, waits }: DomBreakpoint): string {
+  const at = waits ? label : `${label} (node ${node})`;
+  return `breakpoint ${breakpoint}  ${on} of ${at}${note ? `, ${note}` : ""}`;
 }
 
 function state(s: State): string {

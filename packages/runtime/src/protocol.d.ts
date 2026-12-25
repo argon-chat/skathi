@@ -30,8 +30,12 @@ declare function __sk_set_element_text(id: SkNodeId, text: string): void;
 
 /** Inserts `child` into `parent` before `anchor` (`0` = append). Also a move: `child` is detached first. */
 declare function __sk_insert(child: SkNodeId, parent: SkNodeId, anchor: SkNodeId): void;
-/** Destroys `id` AND ITS WHOLE SUBTREE. The ids are recycled afterwards. */
-declare function __sk_remove(id: SkNodeId): void;
+/** Destroys `id` AND ITS WHOLE SUBTREE. The ids are recycled afterwards. `told`: after `__sk_dom_removing`. */
+declare function __sk_remove(id: SkNodeId, told?: boolean): void;
+/** Hands the host an object whose `on` says whether the debugger watches the tree. */
+declare function __sk_dom_watch(state: { on: boolean }): void;
+/** While it does: `id` is about to be removed and the mirror still has it. */
+declare function __sk_dom_removing(id: SkNodeId): void;
 /** Selects a connected fullscreen element in its owner window; zero restores the document. */
 declare function __sk_fullscreen_element(id: SkNodeId): boolean;
 /** Queries the owner OS window; an optional boolean queues its fullscreen state. `ownerRoot` is 0 for the primary window or a SkWindow root id. */

@@ -248,7 +248,9 @@ host_fn!(fn sk_insert(g, args) {
 host_fn!(fn sk_remove(_g, args) {
     let id = arg_id(args.arg(0));
     perf::note_dom(perf::DomOp::Remove);
-    dom_watch::before(Change::Remove(id));
+    if !args.arg(1).as_bool().unwrap_or(false) {
+        dom_watch::before(Change::Remove(id));
+    }
     tree::with_tree(|t| t.remove(id));
     iframe::note_structure();
     UNDEF
@@ -259,7 +261,7 @@ host_fn!(fn sk_set_style(g, args) {
     let key = arg_id(args.arg(1));
     let value = unsafe { read_string(g, args.arg(2).0) }.unwrap_or_default();
     perf::note_dom(perf::DomOp::Style);
-    dom_watch::before(Change::Style(id));
+    dom_watch::before(Change::Declaration(id, key, &value));
     tree::with_tree(|t| t.set_style(id, key, value));
     UNDEF
 });
@@ -613,7 +615,7 @@ pub fn install(rt: &JsRuntime) {
         ("__sk_set_text", 2, sk_set_text as *const _),
         ("__sk_set_element_text", 2, sk_set_element_text as *const _),
         ("__sk_insert", 3, sk_insert as *const _),
-        ("__sk_remove", 1, sk_remove as *const _),
+        ("__sk_remove", 2, sk_remove as *const _),
         ("__sk_set_style", 3, sk_set_style as *const _),
         ("__sk_style_accepts", 2, sk_style_accepts as *const _),
         ("__sk_set_class", 2, sk_set_class as *const _),
@@ -671,6 +673,7 @@ pub fn install(rt: &JsRuntime) {
     selection::install(rt);
     pointer::install(rt);
     native_dom::install(rt);
+    dom_watch::install(rt);
     timeline_js::install(rt);
     geometry_js::install(rt);
     details::install(rt);

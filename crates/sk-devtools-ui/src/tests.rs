@@ -1061,6 +1061,23 @@ fn a_breakpoint_at_an_element_ends_with_it_and_a_late_answer_revives_none() {
 }
 
 #[test]
+fn a_list_of_breakpoints_that_almost_fits_is_shown_whole() {
+    shell(|ui| {
+        debugged(ui);
+        pauses(ui, 1);
+        let hidden = |ui: &mut Shell, count: u32| {
+            for node in 0..count {
+                ui.act(Action::Debug(sources::SourceOp::Element(node, "removal")));
+            }
+            ui.cx.run_until_parked();
+            ui.update(|v, _, _| v.scrolls.get("breakpoints").max_offset().y)
+        };
+        assert_eq!(hidden(ui, 4), px(0.));
+        assert!(hidden(ui, 10) > px(48.));
+    });
+}
+
+#[test]
 fn a_key_of_the_element_menu_is_not_taken_from_a_field_or_selected_text() {
     shell(|ui| {
         let root = json!({"id":1,"kind":"element","tag":"root","children":[

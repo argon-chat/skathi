@@ -11,6 +11,10 @@ const MARKS: f32 = 20.;
 const DEEPEST: usize = 24;
 /// About the height of the box at a line. Less room than this below the line puts it above.
 const BOX: f32 = 132.;
+/// The list of breakpoints gets this much more than its share if that shows all of it: a last row that
+/// is cut says too little of what is below.
+const LARGEST_ROW: Pixels = px(48.);
+
 pub const SECTIONS: [&str; 4] = ["breakpoints", "watches", "stack", "scopes"];
 const LOCAL: &str = "Local";
 
@@ -542,6 +546,8 @@ impl Inspector {
         let url = &open.file.url;
         let note = if open.outdated && self.paused().is_some() {
             Some("Edited since. The paused app runs this version.")
+        } else if self.lacks_symbols() {
+            Some("Its source map is not beside the app.")
         } else if open.unmapped.is_some() {
             Some("Compiled code: this file has no source map.")
         } else if open.cut {
@@ -561,14 +567,21 @@ impl Inspector {
             .border_color(t.border)
             .child(
                 div()
-                    .min_w_0()
+                    .min_w(px(80.))
                     .truncate()
                     .child(self.selectable(url.clone())),
             )
             .when_some(note, |r, note| {
-                r.child(div().flex_none().text_color(t.warn).child(note))
+                r.child(div().min_w_0().truncate().text_color(t.warn).child(note))
             })
             .child(div().flex_1())
+            .when(self.lacks_symbols(), |r| {
+                let choose = Action::Debug(SourceOp::Symbols);
+                r.child(self.tip(
+                    self.button("Choose its symbols…", choose, cx),
+                    "Name the .sk/symbols folder that `sk build` or `sk publish` wrote with this build",
+                ))
+            })
             .when_some(open.path.clone(), |r, file| {
                 let place = sk_devtools_proto::console::Place {
                     file,
@@ -852,7 +865,24 @@ impl Inspector {
                     })
             });
         let most = if paused { 0.3 } else { 0.6 };
+        let whole = self.sources.whole_list;
+        let view = cx.weak_entity();
+        let measure = gpui::canvas(
+            move |area, _, cx| {
+                let _ = view.update(cx, |v, cx| {
+                    let rows = v.scrolls.get("breakpoints").bounds_for_item(0);
+                    let rows = rows.map_or(px(0.), |rows| rows.size.height);
+                    let fits = rows <= area.size.height * most + LARGEST_ROW;
+                    if v.sources.whole_list != fits {
+                        v.sources.whole_list = fits;
+                        cx.notify()
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        );
         fill()
+            .relative()
             .child(self.breakpoints_heading(cx))
             .when(open("breakpoints"), |c| {
                 let handle = self.scrolls.get("breakpoints");
@@ -861,7 +891,7 @@ impl Inspector {
                     column()
                         .relative()
                         .flex_none()
-                        .max_h(relative(most))
+                        .when(!whole, |c| c.max_h(relative(most)))
                         .child(
                             div()
                                 .id("breakpoints")
@@ -874,6 +904,7 @@ impl Inspector {
                 )
             })
             .child(self.scroll("debugger", list))
+            .child(measure.absolute().size_full())
     }
     /// A heading that opens and closes what is below it.
     fn folding(

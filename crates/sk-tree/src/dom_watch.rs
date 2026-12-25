@@ -1,7 +1,13 @@
 //! Tells the debugger before script changes a node it watches, while the tree is still as it was.
 
 use crate::tree::{self, Kind, Tree};
+use sk_runtime::host_fn;
+use sk_runtime::redjs::ffi::{redjs_protect, redjs_unprotect};
+use sk_runtime::redjs::glue;
+use sk_runtime::redjs::webapi::util::*;
+use sk_runtime::JsRuntime;
 use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
 
 /// What of a node is watched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,29 +33,87 @@ pub struct Callbacks {
     pub reached: fn(number: u32, attribute: Option<&str>),
     /// The node is being freed and its id may name another one next. The tree is borrowed.
     pub freed: fn(number: u32),
+    /// Script is about to change something, for the first time since [`changed`] was asked.
+    pub changes: fn(),
 }
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
+    static LOOKOUT: Cell<bool> = const { Cell::new(false) };
+    static CHANGED: Cell<bool> = const { Cell::new(false) };
     static WATCHES: RefCell<Vec<Watch>> = const { RefCell::new(Vec::new()) };
     static CALLBACKS: Cell<Option<Callbacks>> = const { Cell::new(None) };
+    /// `(context, object)` of `__sk_dom_watch`.
+    static STATE: Cell<(usize, u64)> = const { Cell::new((0, UNDEF)) };
 }
 
-/// Replaces what is watched.
-pub fn set(watches: Vec<Watch>, callbacks: Callbacks) {
-    ON.set(!watches.is_empty());
+/// Whether the tree has changed since the last call, as far as `set` was told to look out for that.
+pub fn changed() -> bool {
+    CHANGED.take()
+}
+
+/// Replaces what is watched. `lookout`: any change is told.
+pub fn set(watches: Vec<Watch>, lookout: bool, callbacks: Callbacks) {
+    ON.set(!watches.is_empty() || lookout);
+    LOOKOUT.set(lookout);
     CALLBACKS.set(Some(callbacks));
     WATCHES.set(watches);
+    JsRuntime::try_with(|rt| tell_runtime(rt.raw()));
+}
+
+/// Script reads whether anything is watched as `on` of this object, which costs it no call.
+fn tell_runtime(g: *mut c_void) {
+    if let (ctx, state) = STATE.get()
+        && ctx == g as usize
+        && is_cell(state)
+    {
+        // SAFETY: the object is protected, and of the context that runs on this thread.
+        unsafe {
+            let on = atom(g, "on");
+            glue::rjs_set(g, state, on, enc_bool(ON.get()));
+            glue::rjs_atom_free(g, on);
+        }
+    }
+}
+
+host_fn!(fn dom_watch(g, args) {
+    let state = args.arg(0).0;
+    let (ctx, old) = STATE.replace((g as usize, state));
+    unsafe {
+        if is_cell(state) {
+            redjs_protect(g, state);
+        }
+        if is_cell(old) && ctx == g as usize {
+            redjs_unprotect(g, old);
+        }
+    }
+    tell_runtime(g);
+    UNDEF
+});
+
+host_fn!(fn dom_removing(_g, args) {
+    before(Change::Remove(crate::arg_id(args.arg(0))));
+    UNDEF
+});
+
+pub(crate) fn install(rt: &JsRuntime) {
+    rt.register("__sk_dom_watch", 1, dom_watch as *const c_void);
+    rt.register("__sk_dom_removing", 1, dom_removing as *const c_void);
 }
 
 pub(crate) enum Change<'a> {
-    Insert { child: u32, parent: u32 },
+    Insert {
+        child: u32,
+        parent: u32,
+    },
     Remove(u32),
     Text(u32, &'a str),
     ElementText(u32, &'a str),
     Attribute(u32, &'a str, Option<&'a str>),
     Property(u32, u32, Option<&'a str>),
+    /// Inline style that gets another value.
     Style(u32),
+    Declaration(u32, u32, &'a str),
 }
 
 #[inline]
@@ -73,6 +137,11 @@ pub(crate) fn freed(id: u32) {
 
 #[cold]
 fn announce(change: Change) {
+    if LOOKOUT.get() && !CHANGED.replace(true) {
+        if let Some(callbacks) = CALLBACKS.get() {
+            (callbacks.changes)();
+        }
+    }
     let found = tree::read_tree(|t| {
         let attribute = attribute(t, &change);
         let hit = WATCHES.with_borrow(|all| {
@@ -107,6 +176,11 @@ fn attribute(t: &Tree, change: &Change) -> Option<String> {
         Change::Attribute(id, name, value) => (*id, *name, *value),
         Change::Property(id, key, value) => (*id, t.name(*key), *value),
         Change::Style(_) => return Some("style".into()),
+        Change::Declaration(id, key, value) => {
+            let mut all = t.node(*id)?.style.iter();
+            let now = all.find(|(name, _)| name == key).map(|(_, now)| &**now);
+            return (now.unwrap_or_default() != *value).then(|| "style".into());
+        }
         _ => return None,
     };
     // The runtime keeps state of its own under names no attribute can have.
@@ -153,7 +227,10 @@ fn hits(t: &Tree, watch: &Watch, change: &Change, attribute: bool) -> bool {
     match (watch.part, change) {
         (
             Part::Attributes,
-            Change::Attribute(id, ..) | Change::Property(id, ..) | Change::Style(id),
+            Change::Attribute(id, ..)
+            | Change::Property(id, ..)
+            | Change::Style(id)
+            | Change::Declaration(id, ..),
         ) => attribute && *id == node,
         (Part::Children, Change::Insert { child, parent }) => {
             let from = parent_of(t, *child);
@@ -203,13 +280,14 @@ mod tests {
                 SEEN.with_borrow_mut(|seen| seen.push((number, attribute.map(str::to_owned))));
             },
             freed: |number| GONE.with_borrow_mut(|gone| gone.push(number)),
+            changes: || {},
         };
         let watch = Watch {
             number: 7,
             node,
             part,
         };
-        set(vec![watch], callbacks);
+        set(vec![watch], false, callbacks);
     }
     fn seen(change: Change) -> bool {
         before(change);

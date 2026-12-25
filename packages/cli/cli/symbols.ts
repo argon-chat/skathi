@@ -3,16 +3,25 @@
 
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { debugIdOf } from "../debug-id";
 
 export const SYMBOLS_SCHEMA = "skathi.symbols";
 
+/** The bundles of the app's workers and their maps, in the folder. */
+const WORKERS = "app.workers";
+
 /** What a build writes into the folder; the folder itself may hold the user's own files. */
-export const SYMBOL_FILES = ["app.prod.js", "app.prod.js.map", "app.image.symbols", "manifest.json"] as const;
+export const SYMBOL_FILES = ["app.prod.js", "app.prod.js.map", "app.image.symbols", "manifest.json", WORKERS] as const;
+
+/** The bundle of a worker with this asset key, from the folder; its map is beside it. */
+export const workerSymbols = (key: string): string => [WORKERS, ...key.split("/").slice(2)].join("/");
 
 /** The URL the host evaluates the bundle under, as it appears in stack frames. */
 export const SCRIPT_URL = "sk://app.prod.js";
+
+/** The URL a packaged worker runs under. */
+const assetUrl = (key: string): string => `app://redjs/${key.split("/").map(encodeURIComponent).join("/")}`;
 
 export interface SymbolsManifest {
   schema: typeof SYMBOLS_SCHEMA;
@@ -37,7 +46,7 @@ export interface ImageSymbols {
 }
 
 /**
- * Writes `dir`/app.prod.js (the shipped bytes), and manifest.json; `dir`/app.prod.js.map is prod.ts's own output.
+ * Writes `dir`/app.prod.js (the shipped bytes), the workers' bundles, and manifest.json; the maps are prod.ts's own output.
  * Returns the manifest's path.
  */
 export function writeSymbols(
@@ -45,21 +54,27 @@ export function writeSymbols(
   script: Uint8Array,
   about: Omit<SymbolsManifest, "schema" | "version" | "files" | "image">,
   image: ImageSymbols | null = null,
+  workers: readonly { key: string; script: Uint8Array }[] = [],
 ): string {
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "app.prod.js"), script);
+  const file = (path: string, url: string, script: Uint8Array) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), script);
+    return {
+      path,
+      url,
+      debugId: debugIdOf(script),
+      sha256: createHash("sha256").update(script).digest("hex"),
+      sourceMap: existsSync(join(dir, `${path}.map`)) ? `${path}.map` : null,
+    };
+  };
   const manifest: SymbolsManifest = {
     schema: SYMBOLS_SCHEMA,
     version: 1,
     ...about,
     files: [
-      {
-        path: "app.prod.js",
-        url: SCRIPT_URL,
-        debugId: debugIdOf(script),
-        sha256: createHash("sha256").update(script).digest("hex"),
-        sourceMap: existsSync(join(dir, "app.prod.js.map")) ? "app.prod.js.map" : null,
-      },
+      file("app.prod.js", SCRIPT_URL, script),
+      ...workers.map(({ key, script }) => file(workerSymbols(key), assetUrl(key), script)),
     ],
   };
   if (image) {

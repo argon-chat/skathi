@@ -22,7 +22,7 @@ pub(crate) fn set_gpu(gpu: Gpu) {
 
 /// The UUID `sk publish` writes into `symbols/` for a script: the first 16 bytes of its SHA-256 as a
 /// version 4 UUID.
-pub(super) fn debug_id(script: &[u8]) -> String {
+pub(crate) fn debug_id(script: &[u8]) -> String {
     let digest = Sha256::digest(script);
     let mut b = [0u8; 16];
     b.copy_from_slice(&digest[..16]);

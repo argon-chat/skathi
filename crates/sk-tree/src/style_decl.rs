@@ -146,9 +146,15 @@ fn inline_read(id: Option<u32>, css: &str) -> (String, bool) {
         .unwrap_or_default()
 }
 
+/// Tells the debugger of a write to come, if it `changes` something.
+fn announce(id: u32, changes: impl FnOnce(&tree::Tree) -> bool) {
+    if dom_watch::watching() && tree::read_tree(changes) {
+        dom_watch::before(dom_watch::Change::Style(id));
+    }
+}
+
 /// Runs an inline change and tells the runtime when the attribute appeared, went, or is observed.
 unsafe fn mutate(g: *mut c_void, id: u32, change: impl FnOnce(&mut tree::Tree) -> bool) -> bool {
-    dom_watch::before(dom_watch::Change::Style(id));
     unsafe {
         let observing = OBSERVING.get();
         let (before, was) = tree::read_tree(|t| {
@@ -198,10 +204,10 @@ unsafe fn assign(g: *mut c_void, id: u32, key: &str, v: u64) {
             string_of(g, v)
         };
         if value.is_empty() {
-            mutate(g, id, |t| t.style_remove(id, &name).is_some());
+            write(g, id, &[(name, Op::Remove)]);
         } else if custom || strip_important(&value).is_none() {
-            let stored = stored_value(&value, custom);
-            mutate(g, id, |t| t.style_write(id, &name, &stored, false));
+            let op = Op::Write(stored_value(&value, custom), false);
+            write(g, id, &[(name, op)]);
         }
     }
 }
@@ -355,7 +361,7 @@ host_fn!(fn set_property(g, args) {
     let value = if v == NULL || v == UNDEF { String::new() } else { unsafe { string_of(g, v) } };
     let Some(id) = (unsafe { node_id(g, this, false) }) else { return UNDEF };
     if value.is_empty() {
-        unsafe { mutate(g, id, |t| t.style_remove(id, &name).is_some()) };
+        unsafe { write(g, id, &[(name, Op::Remove)]) };
         return UNDEF;
     }
     let p = args.arg(2).0;
@@ -366,8 +372,8 @@ host_fn!(fn set_property(g, args) {
     if !custom && strip_important(&value).is_some() {
         return UNDEF;
     }
-    let stored = stored_value(&value, custom);
-    unsafe { mutate(g, id, |t| t.style_write(id, &name, &stored, !priority.is_empty())) };
+    let op = Op::Write(stored_value(&value, custom), !priority.is_empty());
+    unsafe { write(g, id, &[(name, op)]) };
     UNDEF
 });
 
@@ -379,15 +385,8 @@ host_fn!(fn remove_property(g, args) {
     }
     let mut prev = String::new();
     if let Some(id) = unsafe { node_id(g, this, false) } {
-        unsafe {
-            mutate(g, id, |t| match t.style_remove(id, &name) {
-                Some(v) => {
-                    prev = v;
-                    true
-                }
-                None => false,
-            })
-        };
+        prev = inline_read(Some(id), &name).0;
+        unsafe { write(g, id, &[(name, Op::Remove)]) };
     }
     unsafe { js_string(g, &prev) }
 });
@@ -424,6 +423,7 @@ host_fn!(fn css_text_set(g, args) {
     let v = args.arg(0).0;
     let text = if v == NULL || v == UNDEF { String::new() } else { unsafe { string_of(g, v) } };
     if let Some(id) = unsafe { node_id(g, this, false) } {
+        announce(id, |t| !t.style_holds(id, &text));
         unsafe { mutate(g, id, |t| { t.style_replace(id, &text, false); true }) };
     }
     UNDEF
@@ -511,18 +511,22 @@ fn apply(t: &mut tree::Tree, id: u32, name: &str, op: &Op) -> bool {
     }
 }
 
-/// Whether [`apply`] would find nothing to do, for the debugger. Else that is up to `apply`.
-fn unwatched_or_changes(id: u32, ops: &[(String, Op)]) -> bool {
-    !dom_watch::watching()
-        || tree::read_tree(|t| {
-            ops.iter()
-                .any(|(name, op)| match (op, t.style_value(id, name)) {
-                    (Op::Write(value, important), now) if !value.is_empty() => {
-                        now != Some((&**value, *important))
-                    }
-                    (_, now) => now.is_some(),
-                })
-        })
+/// Runs the writes as one change.
+unsafe fn write(g: *mut c_void, id: u32, ops: &[(String, Op)]) {
+    announce(id, |t| {
+        ops.iter()
+            .any(|(name, op)| match (op, t.style_value(id, name)) {
+                (Op::Write(value, important), now) if !value.is_empty() => {
+                    now != Some((&**value, *important))
+                }
+                (_, now) => now.is_some(),
+            })
+    });
+    let change = |t: &mut tree::Tree| {
+        let apply = |changed, (name, op): &(String, Op)| apply(t, id, name, op) | changed;
+        ops.iter().fold(false, apply)
+    };
+    unsafe { mutate(g, id, change) };
 }
 
 host_fn!(fn style_assign(g, args) {
@@ -531,11 +535,7 @@ host_fn!(fn style_assign(g, args) {
     let v = args.arg(2).0;
     let value = if v == NULL || v == UNDEF { String::new() } else { unsafe { string_of(g, v) } };
     let op = style_op(&name, &value);
-    let ops = [(name, op)];
-    if unwatched_or_changes(id, &ops) {
-        let [(name, op)] = &ops;
-        unsafe { mutate(g, id, |t| apply(t, id, name, op)) };
-    }
+    unsafe { write(g, id, &[(name, op)]) };
     UNDEF
 });
 
@@ -584,12 +584,8 @@ host_fn!(fn style_patch(g, args) {
             ops.push((name, op));
         }
     }
-    if !ops.is_empty() && unwatched_or_changes(id, &ops) {
-        unsafe {
-            mutate(g, id, |t| {
-                ops.iter().fold(false, |changed, (name, op)| apply(t, id, name, op) | changed)
-            })
-        };
+    if !ops.is_empty() {
+        unsafe { write(g, id, &ops) };
     }
     UNDEF
 });
@@ -604,12 +600,17 @@ host_fn!(fn style_replace(g, args) {
     let id = arg_id(args.arg(0).0);
     let text = unsafe { string_of(g, args.arg(1).0) };
     let as_attribute = args.arg(2).as_bool().unwrap_or(false);
+    announce(id, |t| match as_attribute {
+        true => t.style_attr(id).as_ref() != Some(&text),
+        false => !t.style_holds(id, &text),
+    });
     unsafe { mutate(g, id, |t| { t.style_replace(id, &text, as_attribute); true }) };
     UNDEF
 });
 
 host_fn!(fn style_clear(g, args) {
     let id = arg_id(args.arg(0).0);
+    announce(id, |t| t.style_attr(id).is_some());
     unsafe { mutate(g, id, |t| t.style_clear(id)) };
     UNDEF
 });

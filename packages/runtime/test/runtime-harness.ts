@@ -724,6 +724,8 @@ export function createRuntime(
     "__sk_hit_at",
     "__sk_pointer_capture",
     "__sk_set_node_lookup",
+    "__sk_dom_watch",
+    "__sk_dom_removing",
     "installWaapi",
     "__sk_waapi_core",
     "Teleport",
@@ -903,6 +905,8 @@ export function createRuntime(
       host.pointerCaptureCalls.push({ id, pointerId, capture });
       return true;
     },
+    () => {},
+    () => {},
     () => {},
     loadInstallWaapi(),
     options.anim === false

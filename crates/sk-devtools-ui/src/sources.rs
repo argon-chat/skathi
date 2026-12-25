@@ -7,6 +7,7 @@ mod view;
 mod watch;
 
 use super::*;
+use elements::ElementStop;
 use gpui::Task;
 use sk_devtools_client::Failure;
 use sk_devtools_proto::debug::{self as proto, FEATURE};
@@ -119,6 +120,8 @@ pub struct SourcesView {
     modules: Vec<String>,
     manifest: Option<SystemTime>,
     scripts: Vec<proto::Script>,
+    /// The source files of a packaged app's workers.
+    worker_files: Vec<String>,
     closed: HashSet<String>,
     open: Option<Open>,
     /// The debugger is to be on. `kept`: a person asked for that, and not only a breakpoint.
@@ -126,7 +129,7 @@ pub struct SourcesView {
     kept: bool,
     exceptions: Exceptions,
     breakpoints: Vec<Breakpoint>,
-    elements: Vec<elements::ElementStop>,
+    elements: Vec<ElementStop>,
     last_id: u64,
     watches: watch::Watches,
     /// Closed sections beside the code.
@@ -160,6 +163,8 @@ pub struct SourcesView {
     /// A pause waits for the box at a line to close before it shows another line.
     held: bool,
     hover: Option<u32>,
+    /// The list of breakpoints is shown without a limit to its height.
+    whole_list: bool,
     pub narrow: bool,
     watching: bool,
 }
@@ -211,6 +216,9 @@ pub enum SourceOp {
     Debugger(bool),
     Exceptions(Exceptions),
     Context(String),
+    /// Asks for the symbols folder of a packaged app.
+    Symbols,
+    UseSymbols(PathBuf),
     Go,
     Step(&'static str),
     Frame(u32),
@@ -413,8 +421,13 @@ impl Inspector {
             for (i, b) in v.breakpoints.iter_mut().enumerate() {
                 b.id = i as u64 + 1;
             }
-            v.last_id = v.breakpoints.len() as u64;
-            v.on = saved["on"] != false && v.breakpoints.iter().any(|b| b.on);
+            v.elements = elements::from_json(&saved["elements"]);
+            for (i, stop) in v.elements.iter_mut().enumerate() {
+                stop.id = (v.breakpoints.len() + i) as u64 + 1;
+            }
+            v.last_id = (v.breakpoints.len() + v.elements.len()) as u64;
+            let any = v.breakpoints.iter().any(|b| b.on) || v.elements.iter().any(|e| e.active);
+            v.on = saved["on"] != false && any;
             v.watches.load(&saved["watches"]);
             let folded = array(&saved["folded"]).iter().filter_map(Value::as_str);
             v.folded = folded.map(str::to_owned).collect();
@@ -436,10 +449,12 @@ impl Inspector {
     fn engine_gone(&mut self) {
         let v = &mut self.sources;
         v.scripts.clear();
+        v.worker_files.clear();
         v.interrupted.clear();
         v.contexts.clear();
         v.elsewhere.clear();
-        v.elements.clear();
+        v.elements.retain(|stop| stop.selector.is_some());
+        v.elements.iter_mut().for_each(ElementStop::unset);
         v.watches.asked.clear();
         v.requested = false;
         v.refusal = None;
@@ -462,11 +477,16 @@ impl Inspector {
             all = json!({});
         }
         // Another inspector may have written for its app.
-        if v.breakpoints.is_empty() && v.watches.list.is_empty() && v.folded.is_empty() {
+        let elements = elements::to_json(&v.elements);
+        if v.breakpoints.is_empty()
+            && array(&elements).is_empty()
+            && v.watches.list.is_empty()
+            && v.folded.is_empty()
+        {
             all.as_object_mut().map(|all| all.remove(&v.app));
         } else {
             all[&v.app] = json!({
-                "on": v.on, "breakpoints": to_json(&v.breakpoints),
+                "on": v.on, "breakpoints": to_json(&v.breakpoints), "elements": elements,
                 "watches": v.watches.saved(), "folded": v.folded,
             });
         }
@@ -484,6 +504,7 @@ impl Inspector {
             self.sources.kept = false;
             self.sources.exceptions = Exceptions::None;
             self.sources.scripts.clear();
+            self.sources.worker_files.clear();
             for b in &mut self.sources.breakpoints {
                 (b.set, b.failed) = (None, None);
             }
@@ -763,6 +784,13 @@ impl Inspector {
                     Some(None) => self.show_context(name, cx),
                     None => {}
                 }
+            }
+            SourceOp::Symbols => self.ask_symbols(w, cx),
+            SourceOp::UseSymbols(folder) => {
+                // The folder of a release holds the one that is asked for.
+                let inner = folder.join(".sk").join("symbols");
+                let folder = if inner.is_dir() { inner } else { folder };
+                self.debug("symbols", json!({"folder": folder}))
             }
             SourceOp::Go => {
                 if self.sources.paused.is_some() {
@@ -1051,7 +1079,7 @@ impl Inspector {
         if op == "eval" {
             return self.watch_reply(req, result);
         }
-        if op == "break" && req["node"].is_number() {
+        if op == "break" && req["on"].is_string() {
             return self.element_reply(req, result);
         }
         let of_pause = ["stack", "select", "scopes", "properties"].contains(&op);
@@ -1125,9 +1153,11 @@ impl Inspector {
                 }
             }
             "scripts" => {
-                if let Some(proto::Scripts { scripts }) = read(data) {
-                    self.sources.scripts = scripts;
-                    self.sources.scripts.retain(|s| !s.internal)
+                if let Some(found) = read::<proto::Scripts>(data) {
+                    self.sources.scripts = found.scripts;
+                    self.sources.worker_files = found.worker_files;
+                    self.sources.scripts.retain(|s| !s.internal);
+                    self.open_main(cx);
                 }
             }
             "source" => {
@@ -1143,6 +1173,14 @@ impl Inspector {
                 }
             }
             "stop" => {}
+            "symbols" => {
+                self.errors[SOURCES] = None;
+                self.sources.open = None;
+                self.debug("scripts", json!({}));
+                if self.sources.paused.is_some() {
+                    self.debug_pause("stack", json!({}))
+                }
+            }
             _ => {
                 if let Some(state) = read(data) {
                     self.debug_state(state, cx)
@@ -1171,7 +1209,8 @@ impl Inspector {
     /// What the file list shows: the app's modules, or its scripts if there is no builder to tell them.
     fn files(&self) -> Vec<File> {
         let v = &self.sources;
-        let mut files: Vec<File> = v.modules.iter().map(|id| File::module(id)).collect();
+        let known = v.modules.iter().chain(&v.worker_files);
+        let mut files: Vec<File> = known.map(|id| File::module(id)).collect();
         for script in &v.scripts {
             match &script.module {
                 Some(id) if v.modules.contains(id) => {}
@@ -1211,18 +1250,55 @@ impl Inspector {
         if self.sources.on && self.debugs() {
             self.debug("scripts", json!({}))
         }
-        if self.sources.open.is_none() && self.paused().is_none() {
-            // The root component tells more than the first file by name.
-            let files = self.files();
-            let main = |f: &&File| {
-                let name = f.url.rsplit('/').next().unwrap_or_default();
-                name.starts_with("App.")
-            };
-            if let Some(file) = files.iter().find(main).or(files.first()) {
-                return self.open_file(file.clone(), None, cx);
-            }
+        if !self.open_main(cx) {
+            self.load_open(cx)
         }
-        self.load_open(cx)
+    }
+    /// Opens the file that tells the most, if none is open.
+    fn open_main(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.panel != SOURCES || self.sources.open.is_some() || self.paused().is_some() {
+            return false;
+        }
+        // The root component tells more than the first file by name.
+        let files = self.files();
+        let main = |f: &&File| {
+            let name = f.url.rsplit('/').next().unwrap_or_default();
+            name.starts_with("App.")
+        };
+        let Some(file) = files.iter().find(main).or(files.first()) else {
+            return false;
+        };
+        self.open_file(file.clone(), None, cx);
+        true
+    }
+    /// The open file is code of a packaged app whose source map the app did not find.
+    fn lacks_symbols(&self) -> bool {
+        let v = &self.sources;
+        let unmapped = v.open.as_ref().is_some_and(|open| open.unmapped.is_some());
+        unmapped && v.modules.is_empty() && self.debugs()
+    }
+    fn ask_symbols(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use this folder".into()),
+        });
+        cx.spawn_in(w, async move |view, cx| {
+            let Ok(answer) = asked.await else { return };
+            let _ = view.update_in(cx, |v, w, cx| match answer {
+                Ok(paths) => {
+                    if let Some(path) = paths.and_then(|p| p.into_iter().next()) {
+                        v.act(Action::Debug(SourceOp::UseSymbols(path)), w, cx)
+                    }
+                }
+                Err(e) => {
+                    v.errors[SOURCES] = Some(sentence(&e.to_string()));
+                    cx.notify()
+                }
+            });
+        })
+        .detach()
     }
     fn open_file(&mut self, file: File, line: Option<u32>, cx: &mut Context<Self>) {
         let v = &mut self.sources;
@@ -1564,6 +1640,7 @@ impl Inspector {
             }
             "debugger" => SourceOp::Debugger(req["on"] == true),
             "context" => SourceOp::Context(named("name")?.into()),
+            "symbols" => SourceOp::UseSymbols(named("folder")?.into()),
             "section" => {
                 let mut all = view::SECTIONS.into_iter();
                 let name = named("name")?;
@@ -1597,6 +1674,7 @@ impl Inspector {
                 "file": o.file.url, "path": o.path, "lines": o.lines, "running": o.running,
                 "outdated": o.outdated, "shown": matches!(o.loaded, Some(Ok(()))),
             })),
+            "lacksSymbols": self.lacks_symbols(), "error": self.errors[SOURCES],
             "context": v.context,
             "contexts": v.contexts.iter().map(|c| json!({
                 "context": c.context, "name": self.context_name(&c.context),
@@ -1621,6 +1699,7 @@ impl Inspector {
             }).collect::<Vec<_>>(),
             "elements": v.elements.iter().map(|stop| json!({
                 "node": stop.node, "on": stop.on, "label": stop.label, "active": stop.active,
+                "selector": stop.selector,
                 "set": stop.set.is_some(), "problem": stop.problem,
             })).collect::<Vec<_>>(),
             "unavailable": self.why_no_debugger(), "refusal": v.refusal,

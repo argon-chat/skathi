@@ -780,7 +780,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   rmSync(kernelPlans, { force: true });
   rmSync(shadersJson, { force: true });
   rmSync(join(work, SHADERS_DIR), { recursive: true, force: true });
-  for (const file of SYMBOL_FILES) rmSync(join(symbolsDir, file), { force: true });
+  for (const file of SYMBOL_FILES) rmSync(join(symbolsDir, file), { recursive: true, force: true });
   const tb = performance.now();
   const defineArgs = (options.defines ?? []).map((d) => `--define=${d}`);
   const signingFiles = signingKeyPaths(config, signingOptions);
@@ -1123,7 +1123,11 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     arch: process.arch,
     engine: native ? ("aot" as const) : ("jit" as const),
   };
-  const symbols = writeSymbols(symbolsDir, script, about, image);
+  const workers = readBuilderScripts(scriptsJson).flatMap(({ kind, key }) => {
+    const asset = kind === "worklet" ? undefined : known.get(key);
+    return asset ? [{ key, script: new Uint8Array(readFileSync(asset.path)) }] : [];
+  });
+  const symbols = writeSymbols(symbolsDir, script, about, image, workers);
   const msStamp = performance.now() - ts;
   progress.detail(mib(workPayload.length));
   if (packaged?.bundle) progress.detail(mib(packaged.bundle.bytes));

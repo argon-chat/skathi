@@ -29,7 +29,8 @@ import {
   needsTailwindPass,
   tailwindProblem,
 } from "../tailwind";
-import { composeBundleMap, withDebugId, type Edit } from "../sourcemap";
+import { composeBundleMap, withDebugId, type BundleMapOptions, type Edit } from "../sourcemap";
+import { workerSymbols } from "../cli/symbols";
 import { htmlPreludeModule, liftIndexHtml, readPackageJson, scriptRecords, type CssPiece } from "../vitecompat";
 import {
   collectPlugins,
@@ -448,19 +449,38 @@ async function buildStaged(options: NativeViteBuildOptions, staging: string): Pr
   const code = options.finishScript(head + chunk.code, steps);
   if (options.sourceMapOut && steps) {
     if (!chunk.map) throw new Error("Vite wrote no source map for the application script");
-    const mapDir = dirname(options.sourceMapOut);
-    const map = composeBundleMap({
+    const writeMap = (
+      out: string,
+      from: string,
+      bundle: Pick<BundleMapOptions, "map" | "code" | "prefix" | "steps" | "output">,
+    ) => {
+      const map = composeBundleMap({
+        ...bundle,
+        file: basename(out, ".map"),
+        sourcePath: (id) => sourceFile(resolve(from, id)) ?? null,
+        sourceName: (path) => normalizePath(relative(dirname(out), path)),
+        readSource: (path) => (existsSync(path) ? readFileSync(path, "utf8").replace(/^\uFEFF/, "") : null),
+      });
+      atomicWrite(out, JSON.stringify(withDebugId(map, bundle.output)));
+    };
+    writeMap(options.sourceMapOut, resolve(staging, dirname(chunk.fileName)), {
       map: { ...chunk.map, version: 3 },
       code: chunk.code,
       prefix: head.length,
       steps,
       output: code,
-      file: basename(outFile),
-      sourcePath: (id) => sourceFile(resolve(staging, dirname(chunk.fileName), id)) ?? null,
-      sourceName: (path) => normalizePath(relative(mapDir, path)),
-      readSource: (path) => (existsSync(path) ? readFileSync(path, "utf8").replace(/^\uFEFF/, "") : null),
     });
-    atomicWrite(options.sourceMapOut, JSON.stringify(withDebugId(map, code)));
+    for (const { key, mapped } of scripts) {
+      if (!mapped) continue;
+      const { script, ...bundle } = mapped;
+      const out = join(dirname(options.sourceMapOut), `${workerSymbols(key)}.map`);
+      writeMap(out, join(appRoot, "dist"), {
+        ...bundle,
+        prefix: script.indexOf(bundle.code),
+        steps: [],
+        output: script,
+      });
+    }
   }
   const packed = new Map<string, string>();
   if (publicDir) {

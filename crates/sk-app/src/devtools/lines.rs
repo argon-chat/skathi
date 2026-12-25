@@ -3,6 +3,7 @@
 
 use super::maps::{Map, Origin};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 /// A place in the code the app runs.
 pub(super) type Generated = (u32, u32);
@@ -100,6 +101,80 @@ impl Code {
     fn offset(&self, (line, column): Generated) -> usize {
         let start = self.starts.get(line as usize).copied();
         start.map_or(self.text.len(), |start| start + column as usize)
+    }
+
+    fn place(&self, offset: usize) -> Generated {
+        let line = self.starts.partition_point(|start| *start <= offset) - 1;
+        (line as u32, (offset - self.starts[line]) as u32)
+    }
+
+    /// The name that begins there.
+    pub fn word(&self, at: Generated) -> Option<String> {
+        let rest = self.text.get(self.offset(at)..)?;
+        let end = rest.iter().position(|c| !in_word(*c));
+        let word = &rest[..end.unwrap_or(rest.len())];
+        (!word.is_empty()).then(|| String::from_utf16_lossy(word))
+    }
+
+    /// The parts of the code outside of every bracket, in order.
+    pub fn outermost(&self) -> Vec<Range<Generated>> {
+        let (mut parts, mut depth, mut from) = (Vec::new(), 0u32, 0);
+        for (i, c) in outside_strings(&self.text) {
+            match c {
+                b'(' | b'[' | b'{' => {
+                    if depth == 0 {
+                        parts.push(self.place(from)..self.place(i));
+                    }
+                    depth += 1;
+                }
+                b')' | b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    from = i;
+                }
+                _ => {}
+            }
+        }
+        if depth == 0 {
+            parts.push(self.place(from)..(u32::MAX, 0));
+        }
+        parts
+    }
+
+    /// Where the function ends whose head or body begins at `from`.
+    pub fn end_of_function(&self, from: Generated) -> Generated {
+        let from = self.offset(from).min(self.text.len());
+        let (mut depth, mut body, mut arrow) = (0u32, false, false);
+        let mut last = b'>';
+        for (i, c) in outside_strings(&self.text[from..]) {
+            if c.is_ascii_whitespace() {
+                continue;
+            }
+            let before = std::mem::replace(&mut last, c);
+            let end = match c {
+                b'(' | b'[' | b'{' => {
+                    body |= c == b'{' && depth == 0 && matches!(before, b')' | b'>');
+                    depth += 1;
+                    false
+                }
+                b')' | b']' | b'}' => {
+                    depth = match depth.checked_sub(1) {
+                        Some(depth) => depth,
+                        None => return self.place(from + i),
+                    };
+                    depth == 0 && body
+                }
+                b',' | b';' => depth == 0 && arrow,
+                b'>' => {
+                    arrow |= depth == 0 && before == b'=';
+                    false
+                }
+                _ => false,
+            };
+            if end {
+                return self.place(from + i);
+            }
+        }
+        (u32::MAX, 0)
     }
 
     /// Reads the brackets of the code once, up to the last of `places`.
@@ -302,6 +377,65 @@ fn at_column(all: &[(Origin, Generated)], column: u32) -> Vec<Generated> {
         .filter(|(at, _)| Some(at.column) == wanted)
         .map(|(_, at)| *at)
         .collect()
+}
+
+fn in_word(c: u16) -> bool {
+    u8::try_from(c).map_or(true, |c| {
+        c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$')
+    })
+}
+
+/// A name in an expression.
+pub(super) struct Word {
+    /// In UTF-16.
+    pub at: Range<usize>,
+    pub text: String,
+    /// It names a property and no variable: `a.name` or `{ name: 1 }`.
+    pub property: bool,
+    /// `{ name }`, which names both.
+    pub shorthand: bool,
+}
+
+pub(super) fn words(code: &str) -> impl Iterator<Item = Word> {
+    let text: Vec<u16> = code.encode_utf16().collect();
+    let seen: Vec<(usize, u8)> = outside_strings(&text).collect();
+    let mut brackets = Vec::new();
+    let mut words = Vec::new();
+    let mut before = [b' '; 2];
+    let mut n = 0;
+    while let Some(&(from, c)) = seen.get(n) {
+        if !in_word(c.into()) {
+            match c {
+                b'(' | b'[' | b'{' => brackets.push(c),
+                b')' | b']' | b'}' => drop(brackets.pop()),
+                _ => {}
+            }
+            if !c.is_ascii_whitespace() {
+                before = [before[1], c];
+            }
+            n += 1;
+            continue;
+        }
+        let mut end = from;
+        while seen
+            .get(n)
+            .is_some_and(|&(i, c)| i == end && in_word(c.into()))
+        {
+            (end, n) = (end + 1, n + 1);
+        }
+        let next = seen[n..].iter().find(|(_, c)| !c.is_ascii_whitespace());
+        let next = next.map_or(b'}', |(_, c)| *c);
+        let member = before[1] == b'.' && before[0] != b'.';
+        let first = brackets.last() == Some(&b'{') && matches!(before[1], b'{' | b',');
+        words.push(Word {
+            at: from..end,
+            text: String::from_utf16_lossy(&text[from..end]),
+            property: member || (first && next == b':'),
+            shorthand: first && matches!(next, b',' | b'}'),
+        });
+        before = [before[1], b'_'];
+    }
+    words.into_iter()
 }
 
 /// The characters of `code` outside of strings, regular expressions and comments. What a template
@@ -604,6 +738,39 @@ mod tests {
     fn stop_at(code: &str, line: u32, text: &str) -> Generated {
         let of = code.lines().nth(line as usize).unwrap();
         (line, of.find(text).unwrap() as u32)
+    }
+
+    #[test]
+    fn what_is_outside_of_every_bracket_is_found() {
+        let text = "var a=1,b=f(a)+`${a}`;function c(a){return[a]}c";
+        let parts = Code::new(text, vec![]).outermost();
+        let parts = parts.iter().map(|part| {
+            let end = (part.end.1 as usize).min(text.len());
+            let end = if part.end.0 > 0 { text.len() } else { end };
+            &text[part.start.1 as usize..end]
+        });
+        let parts: Vec<&str> = parts.collect();
+        assert_eq!(parts, ["var a=1,b=f", ")+`$", "}`;function c", ")", "}c"]);
+    }
+
+    #[test]
+    fn a_function_ends_with_its_body_or_its_expression() {
+        let end = |text: &str, from: &str| {
+            let (_, column) =
+                Code::new(text, vec![]).end_of_function((0, text.find(from).unwrap() as u32));
+            text[text.find(from).unwrap()..column as usize].to_owned()
+        };
+        assert_eq!(
+            end("function f(a={}){if(a){b}}g()", "f("),
+            "f(a={}){if(a){b}"
+        );
+        assert_eq!(
+            end("x({f(a){return`}${a}`}},1)", "{return"),
+            "{return`}${a}`"
+        );
+        assert_eq!(end("k(a=>({a}),1)", "a=>"), "a=>({a})");
+        assert_eq!(end("k((a,b)=>a?{b}:b)", "(a,b)"), "(a,b)=>a?{b}:b");
+        assert_eq!(end("k((a)=>{let b=/}/;b});c", "(a)=>"), "(a)=>{let b=/}/;b");
     }
 
     #[test]

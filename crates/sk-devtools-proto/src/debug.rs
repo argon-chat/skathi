@@ -79,7 +79,13 @@ pub struct DomBreakpoint {
     pub label: String,
     /// `children`, `attributes` or `removal`.
     pub on: String,
-    /// Why it stops no more.
+    /// Finds the element again, also in the next run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    /// No element matches `selector` yet, and `node` is 0.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
+    /// Why it does not stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -294,6 +300,9 @@ pub struct Script {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scripts {
     pub scripts: Vec<Script>,
+    /// The app's source files that a packaged app's workers were made of, if their maps were found.
+    #[serde(default, rename = "workerFiles", skip_serializing_if = "Vec::is_empty")]
+    pub worker_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

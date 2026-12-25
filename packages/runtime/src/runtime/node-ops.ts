@@ -71,8 +71,11 @@ export interface NodeOps {
   setScopeId(el: MirrorElement, id: string): void;
 }
 
+const domWatch = { on: false };
+__sk_dom_watch(domWatch);
+
 // The host hears of a change to the tree before the mirror has it: the debugger may stop there, and shows the page as
-// it was. Only `remove` has to unlink the mirror first, for the events that a removal fires.
+// it was. Only `remove` has to unlink the mirror first, for the events that a removal fires, and tells of it apart.
 export const nodeOps: NodeOps = {
   createElement: (type, namespace, _is, props) => {
     const el = mk(__sk_create_element(I(type)), 1, type);
@@ -124,6 +127,8 @@ export const nodeOps: NodeOps = {
   },
   remove: (child) => {
     const p = child.parentNode;
+    const told = domWatch.on && p !== null;
+    if (told) __sk_dom_removing(child.__skId);
     if (__DEV__) noteChildren(p);
     if (p) {
       const i = p.childNodes.indexOf(child);
@@ -137,7 +142,7 @@ export const nodeOps: NodeOps = {
     const id = child.__skId;
     const box = dropLooseRoot(child);
     forgetDeep(child);
-    __sk_remove(box || id);
+    __sk_remove(box || id, told);
   },
   parentNode: (node) => node.parentNode,
   nextSibling: (node) => {

@@ -24,6 +24,8 @@ use super::support::*;
 
 mod context;
 pub(crate) use context::app_debug_id;
+#[cfg(sk_debugger)]
+pub(crate) use context::debug_id;
 mod outbox;
 mod sender;
 mod session;

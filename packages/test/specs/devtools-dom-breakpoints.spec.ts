@@ -22,13 +22,21 @@ createApp(App).mount();
   return String(after);
 }
 
+export function tint(color: string): void {
+  const { style } = document.querySelector<HTMLElement>(".box")!;
+  style.color = color;
+  style.setProperty("color", color);
+  style.cssText = "color: " + color;
+  style.removeProperty("width");
+}
+
 export function clear(): void {
   document.querySelector(".box")!.remove();
 }
 `,
   "App.vue": `<script setup lang="ts">
 import { ref } from "vue";
-import { clear, label } from "./direct";
+import { clear, label, tint } from "./direct";
 
 const n = ref(1);
 const open = ref(true);
@@ -44,6 +52,7 @@ const said = ref("");
     <button class="hide" @click="open = false">Hide</button>
     <button class="show" @click="open = true">Show</button>
     <button class="label" @click="said = label('one')">Label</button>
+    <button class="tint" @click="tint('red')">Tint</button>
     <button class="clear" @click="clear()">Clear</button>
     <p class="count" :data-n="n">{{ n }}</p>
     <ul class="list"><li v-for="item in items" :key="item">{{ item }}</li></ul>
@@ -135,6 +144,21 @@ describe.skipIf(LINUX)("a breakpoint at an element", () => {
   );
 
   test(
+    "a write through `el.style` stops when it changes the value",
+    async () => {
+      const c = connect();
+      await c.debug("break", { selector: ".box", on: "attributes" });
+      app.click(".tint");
+      const line = app.line("direct.ts", "style.color = color");
+      expect(await c.pause()).toMatchObject({ attribute: "style", function: "tint", place: { line } });
+      await c.debug("resume");
+      expect((await c.debug("wait", { timeoutMs: 400 })).paused).toBeNull();
+      expect(await app.app.eval(`document.querySelector(".box").style.cssText`)).toBe("color: red;");
+    },
+    T,
+  );
+
+  test(
     "the removal of an element is that of what it is in, and none is a move",
     async () => {
       const c = connect();
@@ -142,8 +166,13 @@ describe.skipIf(LINUX)("a breakpoint at an element", () => {
       app.click(".turn");
       expect((await c.debug("wait", { timeoutMs: 400 })).paused).toBeNull();
       const deep = await c.debug("break", { selector: ".deep", on: "removal" });
+      const panel = await node(".panel");
       app.click(".hide");
       expect(await c.pause()).toMatchObject({ breakpoint: deep.breakpoint });
+      const there = await c.debug("eval", {
+        expression: `document.querySelector(".panel").__skId + " " + document.querySelector(".deep").isConnected`,
+      });
+      expect(there.result.text).toBe(`${panel} true`);
       await c.debug("resume");
       // Its number may be that of another element next.
       const state = await app.until("the note", async () => {
@@ -179,6 +208,33 @@ describe.skipIf(LINUX)("a breakpoint at an element", () => {
   );
 
   test(
+    "one waits for an element that matches, also in the next page",
+    async () => {
+      const c = connect();
+      expect(await c.ask("debug", { op: "break", selector: ".late", on: "children" })).toMatchObject({ ok: false });
+      const set = await c.debug("break", { selector: ".late", on: "children", wait: true });
+      expect(set).toMatchObject({ node: 0, waits: true, selector: ".late" });
+      await c.debug("unbreak");
+      const count = await c.debug("break", { node: await node(".count"), on: "children" });
+      expect(count.selector).toBe("p.count");
+      const item = await c.debug("break", { selector: ".list li:last-child", on: "removal" });
+      await app.app.eval("location.reload()");
+      const found = await app.until("the new page", async () => {
+        const { domBreakpoints } = await c.debug("status");
+        return domBreakpoints.every((b: { node: number }) => b.node > 0) && domBreakpoints;
+      });
+      expect(found).toMatchObject([
+        { breakpoint: count.breakpoint, node: await node(".count"), label: "p.count" },
+        { breakpoint: item.breakpoint, node: await node(".list li:last-child") },
+      ]);
+      app.click(".more");
+      expect(await c.pause()).toMatchObject({ breakpoint: count.breakpoint });
+      await c.debug("resume");
+    },
+    T,
+  );
+
+  test(
     "the menu of an element in the inspector sets one, and Sources lists it",
     async () => {
       connect();
@@ -197,6 +253,19 @@ describe.skipIf(LINUX)("a breakpoint at an element", () => {
         await ui.wait((s) => s.sources.paused?.reason === "dom");
         await ui.key("f8");
         await ui.wait((s) => !s.sources.paused);
+        const settings = join(inspector.slotDir, "devtools-settings.json");
+        const again = await launch({
+          app: "devtools",
+          inspector: app.app,
+          label: "dt-dom-again",
+          env: { SK_DEVTOOLS_SETTINGS: settings },
+        });
+        try {
+          const back = await controls(again).wait((s) => s.sources.elements.some((e) => e.set && e.node > 0));
+          expect(back.sources.elements).toMatchObject([{ node: id, on: "attributes", selector: "p.count" }]);
+        } finally {
+          await again.close();
+        }
         await ui.action("context", { item: "Do not break on attribute changes" });
         // Nothing is left that needs the debugger.
         await ui.wait((s) => !s.sources.elements.length && !s.sources.on);
