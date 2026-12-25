@@ -3654,22 +3654,6 @@ pub(crate) fn clip_replaced(
     clip.into_any_element()
 }
 
-/// Does the box's position in its parent follow its baseline (a baseline-aligned flex or grid
-/// item, or an item of a line)?
-pub(crate) fn placed_by_baseline(t: &Tree, id: u32, node: &crate::tree::Node) -> bool {
-    let own = node.computed.as_ref().and_then(|cs| cs.base.align_self);
-    if own == Some(gpui::AlignSelf::Baseline) || crate::inline::in_a_line(t, id, node) {
-        return true;
-    }
-    let Some(parent) = t.node(node.parent) else {
-        return false;
-    };
-    let Some(pcs) = parent.computed.as_ref() else {
-        return false;
-    };
-    own.is_none() && pcs.base.align_items == Some(gpui::AlignItems::Baseline)
-}
-
 pub(crate) fn white_space_at(t: &Tree, mut id: u32) -> sk_css::WhiteSpaceMode {
     while let Some(n) = t.node(id) {
         if let Some(ws) = n.computed.as_ref().and_then(|cs| cs.extras.white_space) {
