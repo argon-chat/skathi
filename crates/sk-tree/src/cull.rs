@@ -871,7 +871,10 @@ pub(crate) fn column(
     }
     let view = view_of(t, id, root, win);
     let clip = view.clip?;
-    if view.ancestor_state_geometry || !view.stable_width {
+    if view.ancestor_state_geometry
+        || !view.stable_width
+        || crate::baseline::sources(t, id).is_some()
+    {
         return None;
     }
     let (column, top) = windows::of(win, |w| {
@@ -963,7 +966,7 @@ pub(crate) fn placeholder(
                 )
             });
     if !independent
-        || crate::inline::in_a_line(t, id, node)
+        || crate::baseline::is_used(t, id, node)
         || HOT.with(|h| h.borrow().contains(&id))
         || PINNED.with(|p| p.borrow().contains(&id))
         || cs.extras.sticky == Some(true)

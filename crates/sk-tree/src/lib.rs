@@ -9,6 +9,7 @@
 mod absent;
 mod anchor;
 mod aria;
+mod baseline;
 mod bgimage;
 mod cache;
 mod clipboard;

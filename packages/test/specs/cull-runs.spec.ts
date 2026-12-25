@@ -50,3 +50,72 @@ test("offscreen runs retain their geometry and stay culled through a root color 
     await Promise.all(apps.map((app) => app.close()));
   }
 }, 60000);
+
+test.each(["culled", "replayed from the cache"])(
+  "a box on the baseline of one that is %s stays",
+  async (how) => {
+    const app = await launch({
+      app: "packages/test/fixtures/inline-layout/src/main.ts",
+      window: [480, 600],
+      label: "cull-baseline",
+      env: { [how === "culled" ? "SK_NO_CACHE" : "SK_NO_CULL"]: "1" },
+    });
+    try {
+      await app.eval(`(() => {
+      const el = (tag, css, ...content) => {
+        const e = document.createElement(tag);
+        e.style.cssText = css;
+        e.append(...content);
+        return e;
+      };
+      const items = (n) => Array.from({ length: n }, (_, i) => el("div", "padding:" + (i % 3) * 6 + "px 9px", "item " + i));
+      const line = (...content) => el("p", "", "one ", ...content, " two");
+      globalThis.read = el("p", "", "read me");
+      globalThis.list = el("div", "display:flex;flex-direction:column;height:80px;width:200px;overflow-y:scroll", ...items(600));
+      document.getElementById("root").replaceChildren(
+        read,
+        el("div", "display:flex;flex-wrap:wrap;align-items:baseline", ...items(90)),
+        line(el("span", "display:inline-flex;gap:5px", el("b", "", "a"), el("i", "", "b"))),
+        line(el("span", "display:inline-grid", el("b", "", "a"), el("i", "", "b"))),
+        line(el("span", "display:inline-block", el("div", "display:flex", el("div", "padding:6px", "a"), "b"))),
+        line(el("span", "display:inline-flex", el("img", "width:9px;height:9px"), el("div", "display:grid", el("b", "", "a")))),
+        el("div", "display:flex;align-items:baseline", el("div", "", "list"), list),
+      );
+    })()`);
+      await Bun.sleep(400);
+      const boxes = (): Promise<string[]> =>
+        app.eval(`[...document.querySelectorAll("#root *")].map((e) => {
+        const { x, y, width, height } = e.getBoundingClientRect();
+        return [e.textContent.slice(0, 12), x, y, width, height].join(" ");
+      })`);
+      // The first frame of a page has nothing to put in place of a box.
+      const before = await boxes();
+      for (const change of [
+        `(() => { const r = document.createRange(); r.selectNodeContents(read); return r.getClientRects().length; })()`,
+        `(getSelection().selectAllChildren(read), 0)`,
+        `(read.style.color = "red", 0)`,
+      ]) {
+        await app.eval(change);
+        await Bun.sleep(150);
+        expect(await boxes(), change).toEqual(before);
+      }
+
+      if (how !== "culled") return;
+      // The rows of a list still are, though the line it is in stands on the first one.
+      await app.send("trace", { op: "start" });
+      await app.eval(`(document.documentElement.style.color = "blue", 0)`);
+      await Bun.sleep(300);
+      const { frames }: { frames: { build?: { elements: number }; restyle?: { nodes: number } }[] } = await app.send(
+        "trace",
+        { op: "stop", frames: true },
+      );
+      const built = frames.find((frame) => (frame.restyle?.nodes ?? 0) > 500)?.build?.elements;
+      expect(built).toBeDefined();
+      expect(built!).toBeLessThan(700);
+      await app.expectNoErrors();
+    } finally {
+      await app.close();
+    }
+  },
+  60000,
+);

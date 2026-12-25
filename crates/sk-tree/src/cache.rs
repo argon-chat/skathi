@@ -514,11 +514,10 @@ pub(crate) fn boundary<V: 'static>(
         return None;
     }
     let shape = stats(t, id);
-    // The wrapper is a leaf without a baseline: one placed by its baseline would move.
     if shape.blocked
         || shape.nodes < min_nodes()
         || margin_leaks(t, node)
-        || render::placed_by_baseline(t, id, node)
+        || crate::baseline::is_used(t, id, node)
     {
         return None;
     }
