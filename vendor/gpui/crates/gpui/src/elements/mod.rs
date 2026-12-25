@@ -27,7 +27,7 @@ pub(crate) use paragraph::{
 };
 pub use paragraph::{
     InlineChild, Paragraph, VnInlineBox, VnInlineFragments, VnTextEdge, VnTextTrim, inline_atom,
-    inline_out_of_flow, paragraph,
+    inline_block, inline_out_of_flow, paragraph,
 };
 pub use surface::*;
 pub use svg::*;

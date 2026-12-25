@@ -48,6 +48,15 @@
 .row.on .text {
   display: inline;
 }
+.row:hover .split,
+.row.on .split {
+  display: block;
+}
+.row.on .generated::before,
+.row:hover .generated::before {
+  display: block;
+  content: "new";
+}
 .row:hover .out,
 .row.on .out {
   position: absolute;
@@ -55,4 +64,9 @@
 #root sub,
 #root sup {
   font-size: 5px;
+}
+#root aside::before,
+#root aside::after {
+  display: block;
+  content: "new";
 }

@@ -78,7 +78,7 @@ const REPLACED_TAGS: &[&str] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Level {
     Text,
-    /// An inline box: its content is in the same lines as what is around it.
+    /// An inline box: its content is in the same lines as what is around it. A block in it splits it.
     Inline,
     /// An inline-level box that stands in a line as a whole.
     Atom,
@@ -217,27 +217,7 @@ pub(crate) fn element_level(t: &Tree, id: u32, node: &Node) -> Level {
     if lays_out_items(t, node.parent, parent) || t.name(parent.tag) == crate::editor::TAG {
         return Level::Block;
     }
-    // A block box in an inline one interrupts its lines, so the inline box is laid out as a block
-    // around lines and blocks.
-    if level == Level::Inline && holds_a_block(t, id, node) {
-        return Level::Block;
-    }
     level
-}
-
-fn holds_a_block(t: &Tree, id: u32, node: &Node) -> bool {
-    pseudos(node, Side::After)
-        .into_iter()
-        .flatten()
-        .any(|pseudo| pseudo_level(t, id, node, pseudo) == Level::Block)
-        || node.children.iter().any(|&c| {
-            !popped_out(c)
-                && t.node(c).is_some_and(|kid| {
-                    kid.kind == Kind::Element
-                        && !kid.menu_popup
-                        && element_level(t, c, kid) == Level::Block
-                })
-        })
 }
 
 /// The level of a node among its siblings; `None` when it makes no box.
@@ -577,6 +557,35 @@ pub(crate) fn trim_own_edges<'a>(
     trimmed(text, mode, start, end)
 }
 
+/// The children of a box that hold its first and its last line; `None` where that line is of generated
+/// content, of the box itself or of a box that keeps its lines to itself.
+pub(crate) fn outermost(t: &Tree, id: u32, node: &Node) -> (Option<u32>, Option<u32>) {
+    let in_flow =
+        |level: Level| level != Level::Hidden && !matches!(level, Level::OutOfFlow { .. });
+    let at = |side: Side| {
+        let [_, pseudo] = pseudos(node, side);
+        if pseudo.is_some_and(|pseudo| in_flow(pseudo_level(t, id, node, pseudo))) {
+            return None;
+        }
+        let shows = |c: &&u32| {
+            level(t, **c).is_some_and(in_flow)
+                && t.node(**c)
+                    .is_some_and(|n| n.kind != Kind::Text || text_makes_a_box(t, **c, n))
+        };
+        let child = match side {
+            Side::Before => node.children.iter().find(shows),
+            Side::After => node.children.iter().rev().find(shows),
+        };
+        let shares_lines = |c: &u32| {
+            matches!(level(t, *c), Some(Level::Inline | Level::Block))
+                && t.node(*c)
+                    .is_some_and(|n| !REPLACED_TAGS.contains(&t.name(n.tag)))
+        };
+        child.copied().filter(shares_lines)
+    };
+    (at(Side::Before), at(Side::After))
+}
+
 /// A child of a box, built, and where it goes.
 pub(crate) struct Built {
     pub element: AnyElement,
@@ -597,9 +606,8 @@ impl Built {
     fn in_line(self) -> AnyElement {
         match self.level {
             Level::Text | Level::Inline => self.element,
-            Level::Atom | Level::Block => {
-                gpui::inline_atom(self.element, self.align).into_any_element()
-            }
+            Level::Atom => gpui::inline_atom(self.element, self.align).into_any_element(),
+            Level::Block => gpui::inline_block(self.element).into_any_element(),
             Level::OutOfFlow { block_level } => {
                 gpui::inline_out_of_flow(self.element, block_level).into_any_element()
             }

@@ -1,6 +1,7 @@
 //! vue-native fork: an inline formatting context. [`Paragraph`] lays its children out as one text:
 //! text elements and the boxes marked with [`VnInlineBox`] join its lines, and what [`inline_atom`]
-//! wraps stands in them as a whole.
+//! wraps stands in them as a whole. What [`inline_block`] wraps splits the lines and the inline boxes
+//! around it.
 
 use crate::support::ResultExt as _;
 use crate::{
@@ -15,7 +16,10 @@ use crate::{
     text_system::{CLAMP_MARK, decoration_runs},
 };
 use smallvec::SmallVec;
+use split::{BlockRow, SplitFrame};
 use std::{cell::RefCell, rc::Rc};
+
+mod split;
 
 /// Makes a [`crate::Div`] an inline box of the [`Paragraph`] around it, if there is one: its text and
 /// children join the paragraph's lines, and it is painted as one fragment per line.
@@ -36,12 +40,41 @@ pub struct VnInlineBox {
 /// The border boxes of an inline box's fragments, one per line, in window coordinates. Filled in when
 /// the paragraph is prepainted.
 #[derive(Clone, Debug, Default)]
-pub struct VnInlineFragments(Rc<RefCell<SmallVec<[Bounds<Pixels>; 1]>>>);
+pub struct VnInlineFragments(Rc<RefCell<Fragments>>);
+
+#[derive(Debug, Default)]
+struct Fragments {
+    lines: SmallVec<[Bounds<Pixels>; 1]>,
+    /// The rows of the blocks that split the box, each with the number of fragments above it.
+    rows: Vec<(usize, Bounds<Pixels>)>,
+}
 
 impl VnInlineFragments {
-    /// The fragments, top to bottom.
+    /// The fragments, top to bottom: what the box paints.
     pub fn get(&self) -> SmallVec<[Bounds<Pixels>; 1]> {
-        self.0.borrow().clone()
+        self.0.borrow().lines.clone()
+    }
+
+    /// The fragments, and between them the rows of the blocks that split the box: what
+    /// `getClientRects()` answers and the pointer finds.
+    pub fn with_blocks(&self) -> SmallVec<[Bounds<Pixels>; 1]> {
+        let fragments = self.0.borrow();
+        let mut out = fragments.lines.clone();
+        for (ix, (above, row)) in fragments.rows.iter().enumerate() {
+            out.insert(above + ix, *row);
+        }
+        out
+    }
+
+    /// The box around those that have an area.
+    fn around(&self) -> Bounds<Pixels> {
+        let all = self.with_blocks();
+        all.iter()
+            .filter(|fragment| !fragment.is_empty())
+            .copied()
+            .reduce(|all, next| all.union(&next))
+            .or(all.first().copied())
+            .unwrap_or_default()
     }
 }
 
@@ -190,8 +223,9 @@ struct TextSlot {
     line_height: Pixels,
 }
 
-/// Collects a paragraph's content while its children request their layout.
-pub(crate) struct InlineBuilder {
+/// Lines laid out together: all of a paragraph's, or those between two blocks in it.
+#[derive(Default)]
+struct Lines {
     state: Rc<ParagraphState>,
     content: InlineContent,
     nodes: Vec<InlineNode>,
@@ -199,6 +233,13 @@ pub(crate) struct InlineBuilder {
     fonts: SmallVec<[Font; 2]>,
     texts: Vec<TextSlot>,
     boxes: Vec<VnInlineFragments>,
+}
+
+/// Collects a paragraph's content while its children request their layout.
+pub(crate) struct InlineBuilder {
+    lines: Lines,
+    /// The lines that blocks ended, each with those blocks.
+    above: Vec<(Lines, BlockRow)>,
     open: SmallVec<[usize; 8]>,
     atoms: usize,
     breaks: usize,
@@ -290,28 +331,28 @@ impl InlineBuilder {
         rules.line_box = strut.rules;
         rules.font_size_adjust = style.font_size_adjust.aspect();
         Self {
-            state: Rc::default(),
-            content: InlineContent {
-                boxes: vec![InlineBoxStyle {
-                    strut,
-                    nowrap: style.white_space == WhiteSpace::Nowrap,
+            lines: Lines {
+                content: InlineContent {
+                    boxes: vec![InlineBoxStyle {
+                        strut,
+                        nowrap: style.white_space == WhiteSpace::Nowrap,
+                        ..Default::default()
+                    }],
+                    rules,
+                    indent: style.vn_text_indent,
+                    align: style.text_align,
+                    max_lines,
+                    cuts_overflow: overflow_mark.is_some(),
+                    ellipsis: overflow_mark.or_else(|| max_lines.map(|_| CLAMP_MARK.into())),
+                    trim: trim.resolve(&strut, window),
+                    rem_size: window.rem_size(),
                     ..Default::default()
-                }],
-                rules,
-                indent: style.vn_text_indent,
-                align: style.text_align,
-                max_lines,
-                cuts_overflow: overflow_mark.is_some(),
-                ellipsis: overflow_mark.or_else(|| max_lines.map(|_| CLAMP_MARK.into())),
-                trim: trim.resolve(&strut, window),
-                rem_size: window.rem_size(),
+                },
+                fonts: SmallVec::from_iter([style.font()]),
+                boxes: vec![VnInlineFragments::default()],
                 ..Default::default()
             },
-            nodes: Vec::new(),
-            ids: Vec::new(),
-            fonts: SmallVec::from_iter([style.font()]),
-            texts: Vec::new(),
-            boxes: vec![VnInlineFragments::default()],
+            above: Vec::new(),
             open: SmallVec::from_iter([0]),
             atoms: 0,
             breaks: 0,
@@ -320,8 +361,8 @@ impl InlineBuilder {
     }
 
     fn note_font(&mut self, font: &Font) {
-        if self.fonts.last() != Some(font) && !self.fonts.contains(font) {
-            self.fonts.push(font.clone());
+        if self.lines.fonts.last() != Some(font) && !self.lines.fonts.contains(font) {
+            self.lines.fonts.push(font.clone());
         }
     }
 
@@ -330,8 +371,8 @@ impl InlineBuilder {
     }
 
     fn push_node(&mut self, node: InlineNode, id: LayoutId) {
-        self.nodes.push(node);
-        self.ids.push(id);
+        self.lines.nodes.push(node);
+        self.lines.ids.push(id);
     }
 
     pub(crate) fn push_text(
@@ -343,10 +384,10 @@ impl InlineBuilder {
         style: &TextStyle,
         text_system: &WindowTextSystem,
     ) {
-        let start = self.content.text.len();
-        self.content.text.push_str(&text);
+        let start = self.lines.content.text.len();
+        self.lines.content.text.push_str(&text);
         let parent = self.parent();
-        let strut = self.content.boxes[parent].strut;
+        let strut = self.lines.content.boxes[parent].strut;
         let mut rules = style.wrap();
         rules.line_box = strut.rules;
         rules.font_size_adjust = style.font_size_adjust.aspect();
@@ -368,16 +409,17 @@ impl InlineBuilder {
                 _ => font_runs.push(run),
             }
         }
-        self.content
+        self.lines
+            .content
             .items
             .push(InlineItemStyle::Text(InlineTextStyle {
                 parent,
-                range: start..self.content.text.len(),
+                range: start..self.lines.content.text.len(),
                 runs: font_runs,
                 rules,
             }));
-        let ix = self.texts.len();
-        self.texts.push(TextSlot {
+        let ix = self.lines.texts.len();
+        self.lines.texts.push(TextSlot {
             layout,
             text,
             runs,
@@ -387,17 +429,21 @@ impl InlineBuilder {
     }
 
     fn push_break(&mut self, id: LayoutId) {
-        self.content.text.push('\n');
+        self.lines.content.text.push('\n');
         let parent = self.parent();
-        self.content.items.push(InlineItemStyle::Break { parent });
+        self.lines
+            .content
+            .items
+            .push(InlineItemStyle::Break { parent });
         self.push_node(InlineNode::Break(self.breaks), id);
         self.breaks += 1;
     }
 
     fn push_atom(&mut self, id: LayoutId, align: VnInlineAlign) -> usize {
-        self.content.text.push('\u{fffc}');
+        self.lines.content.text.push('\u{fffc}');
         let parent = self.parent();
-        self.content
+        self.lines
+            .content
             .items
             .push(InlineItemStyle::Atom { parent, align });
         self.push_node(InlineNode::Atom(self.atoms), id);
@@ -408,13 +454,13 @@ impl InlineBuilder {
     /// Whether the box is placed in the block around the paragraph.
     fn push_out_of_flow(&mut self, id: LayoutId, block_level: bool) -> bool {
         let parent = self.parent();
-        self.content.items.push(InlineItemStyle::OutOfFlow {
+        self.lines.content.items.push(InlineItemStyle::OutOfFlow {
             parent,
             block_level,
         });
         self.push_node(InlineNode::OutOfFlow(self.out_of_flow), id);
         self.out_of_flow += 1;
-        self.content.positioned_box(parent).is_none()
+        self.lines.content.positioned_box(parent).is_none()
     }
 
     fn open_box(&mut self, id: LayoutId, style: &Style, inline: &VnInlineBox, window: &Window) {
@@ -430,8 +476,8 @@ impl InlineBuilder {
                     / scale,
             )
         };
-        let ix = self.content.boxes.len();
-        self.content.boxes.push(InlineBoxStyle {
+        let ix = self.lines.content.boxes.len();
+        self.lines.content.boxes.push(InlineBoxStyle {
             parent: self.parent(),
             strut,
             align: inline.align,
@@ -447,15 +493,15 @@ impl InlineBuilder {
                 Edges::<Length>::auto()
             },
         });
-        self.boxes.push(inline.fragments.clone());
-        self.content.items.push(InlineItemStyle::Open(ix));
+        self.lines.boxes.push(inline.fragments.clone());
+        self.lines.content.items.push(InlineItemStyle::Open(ix));
         self.open.push(ix);
         self.push_node(InlineNode::Box(ix), id);
     }
 
     fn close_box(&mut self) {
         if let Some(ix) = self.open.pop() {
-            self.content.items.push(InlineItemStyle::Close(ix));
+            self.lines.content.items.push(InlineItemStyle::Close(ix));
         }
     }
 }
@@ -548,6 +594,7 @@ impl InlineChild {
 
 enum InlineChildKind {
     Atom(VnInlineAlign),
+    Block,
     OutOfFlow { block_level: bool },
 }
 
@@ -556,6 +603,15 @@ pub fn inline_atom(child: impl IntoElement, align: VnInlineAlign) -> InlineChild
     InlineChild {
         child: child.into_any_element(),
         kind: InlineChildKind::Atom(align),
+        place: None,
+    }
+}
+
+/// A block-level child of an inline box, which splits the box and the lines it is in.
+pub fn inline_block(child: impl IntoElement) -> InlineChild {
+    InlineChild {
+        child: child.into_any_element(),
+        kind: InlineChildKind::Block,
         place: None,
     }
 }
@@ -596,8 +652,9 @@ impl Element for InlineChild {
             match self.kind {
                 InlineChildKind::Atom(align) => {
                     let atom = builder.push_atom(id, align);
-                    self.place = Some((builder.state.clone(), atom));
+                    self.place = Some((builder.lines.state.clone(), atom));
                 }
+                InlineChildKind::Block => builder.push_block(id),
                 InlineChildKind::OutOfFlow { block_level } => {
                     if builder.push_out_of_flow(id, block_level) {
                         window.note_paragraph_escape(id);
@@ -662,11 +719,114 @@ pub fn paragraph(children: impl IntoIterator<Item = AnyElement>) -> Paragraph {
 
 #[doc(hidden)]
 pub struct ParagraphFrame {
+    lines: LinesFrame,
+    split: Option<Box<SplitFrame>>,
+}
+
+struct LinesFrame {
     state: Rc<ParagraphState>,
     texts: Vec<TextSlot>,
     boxes: Vec<VnInlineFragments>,
+    /// How many of the boxes go on from the lines above.
+    carried: usize,
+    /// The boxes that go on in the lines below.
+    open: SmallVec<[usize; 2]>,
     ellipsis: Option<(TextRun, Pixels)>,
     origin: Point<Pixels>,
+}
+
+impl LinesFrame {
+    fn request(lines: Lines, open: SmallVec<[usize; 2]>, window: &mut Window) -> (LayoutId, Self) {
+        let Lines {
+            state,
+            content,
+            nodes,
+            ids,
+            fonts,
+            texts,
+            boxes,
+        } = lines;
+        let ellipsis = content.ellipsis.as_ref().map(|mark| {
+            (
+                window.text_style().to_run(mark.len()),
+                content.boxes[0].strut.line_height,
+            )
+        });
+        let carried = content.carried;
+        let id = window.request_paragraph(
+            &ids,
+            ParagraphMeasure {
+                content,
+                nodes,
+                fonts,
+                font_generation: window.text_system().font_generation(),
+                scale_factor: window.scale_factor(),
+                state: state.clone(),
+            },
+        );
+        let frame = Self {
+            state,
+            texts,
+            boxes,
+            carried,
+            open,
+            ellipsis,
+            origin: Point::default(),
+        };
+        (id, frame)
+    }
+
+    fn prepaint(&mut self, origin: Point<Pixels>) {
+        self.origin = origin;
+        let layout = self.state.layout.borrow().clone().unwrap_or_default();
+        for (ix, slot) in self.texts.drain(..).enumerate() {
+            slot.layout.place_in_paragraph(
+                (&layout, ix),
+                origin,
+                slot.text,
+                slot.runs,
+                slot.line_height,
+            );
+        }
+        for (ix, handle) in self.boxes.iter().enumerate().skip(1) {
+            let carried = ix <= self.carried;
+            let mut handle = handle.0.borrow_mut();
+            if !carried {
+                handle.lines.clear();
+                handle.rows.clear();
+            }
+            let fragments = layout.boxes.get(ix).map_or(&[][..], |list| list.as_slice());
+            handle
+                .lines
+                .extend(fragments.iter().map(|fragment| *fragment + origin));
+            if layout.lines.is_empty() && (carried || self.open.contains(&ix)) {
+                handle.lines.push(Bounds::new(origin, Size::default()));
+            }
+        }
+    }
+
+    fn paint_ellipses(&self, window: &mut Window, cx: &mut App) {
+        let Some((run, line_height)) = &self.ellipsis else {
+            return;
+        };
+        let layout = self.state.layout.borrow().clone().unwrap_or_default();
+        for (origin, mark) in &layout.ellipses {
+            let line = WrappedLine {
+                layout: mark.clone(),
+                text: SharedString::default(),
+                decoration_runs: decoration_runs(std::slice::from_ref(run), 0..run.len),
+            };
+            line.paint(
+                *origin + self.origin,
+                *line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
+            .log_err();
+        }
+    }
 }
 
 impl Element for Paragraph {
@@ -696,41 +856,12 @@ impl Element for Paragraph {
         }
         let builder = std::mem::replace(&mut window.inline_builder, outer);
         let builder = builder.unwrap_or_else(|| Box::new(InlineBuilder::new(self.trim, window)));
-        let InlineBuilder {
-            state,
-            content,
-            nodes,
-            ids,
-            fonts,
-            texts,
-            boxes,
-            ..
-        } = *builder;
-        let ellipsis = content.ellipsis.as_ref().map(|mark| {
-            (
-                window.text_style().to_run(mark.len()),
-                content.boxes[0].strut.line_height,
-            )
-        });
-        let id = window.request_paragraph(
-            &ids,
-            ParagraphMeasure {
-                content,
-                nodes,
-                fonts,
-                font_generation: window.text_system().font_generation(),
-                scale_factor: window.scale_factor(),
-                state: state.clone(),
-            },
-        );
-        let frame = ParagraphFrame {
-            state,
-            texts,
-            boxes,
-            ellipsis,
-            origin: Point::default(),
-        };
-        (id, frame)
+        let InlineBuilder { lines, above, .. } = *builder;
+        if !above.is_empty() {
+            return SplitFrame::request(above, lines, window, cx);
+        }
+        let (id, lines) = LinesFrame::request(lines, SmallVec::new(), window);
+        (id, ParagraphFrame { lines, split: None })
     }
 
     fn prepaint(
@@ -742,23 +873,9 @@ impl Element for Paragraph {
         window: &mut Window,
         cx: &mut App,
     ) {
-        frame.origin = bounds.origin;
-        let layout = frame.state.layout.borrow().clone().unwrap_or_default();
-        for (ix, slot) in frame.texts.drain(..).enumerate() {
-            slot.layout.place_in_paragraph(
-                (&layout, ix),
-                bounds.origin,
-                slot.text,
-                slot.runs,
-                slot.line_height,
-            );
-        }
-        for (ix, handle) in frame.boxes.iter().enumerate().skip(1) {
-            let fragments = layout.boxes.get(ix).map_or(&[][..], |list| list.as_slice());
-            *handle.0.borrow_mut() = fragments
-                .iter()
-                .map(|fragment| *fragment + bounds.origin)
-                .collect();
+        match &mut frame.split {
+            None => frame.lines.prepaint(bounds.origin),
+            Some(split) => split.prepaint(&mut frame.lines, window),
         }
         for child in &mut self.children {
             child.prepaint(window, cx);
@@ -778,24 +895,9 @@ impl Element for Paragraph {
         for child in &mut self.children {
             child.paint(window, cx);
         }
-        if let Some((run, line_height)) = &frame.ellipsis {
-            let layout = frame.state.layout.borrow().clone().unwrap_or_default();
-            for (origin, mark) in &layout.ellipses {
-                let line = WrappedLine {
-                    layout: mark.clone(),
-                    text: SharedString::default(),
-                    decoration_runs: decoration_runs(std::slice::from_ref(run), 0..run.len),
-                };
-                line.paint(
-                    *origin + frame.origin,
-                    *line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .log_err();
-            }
+        frame.lines.paint_ellipses(window, cx);
+        if let Some(split) = &frame.split {
+            split.paint_ellipses(window, cx);
         }
     }
 }

@@ -604,7 +604,7 @@ const layout = section("Layout", [
         PART,
         "Lays out as `block`, so a child's margins still collapse through it; add `padding` or `overflow: hidden`.",
       ),
-      v("inline", PART, "An inline element with a block inside it is laid out as a block."),
+      v("inline", OK),
       v("inline-block", OK),
       v("inline-flex", OK),
       v("inline-grid", OK),
@@ -614,6 +614,7 @@ const layout = section("Layout", [
     ],
     notes: [
       "Text and inline-level boxes between two blocks share lines: they wrap together at every break opportunity, whichever elements the words are in. The background, border and padding of an inline element continue from line to line, see `box-decoration-break`.",
+      "A block inside an inline element stands on its own between the lines above and under it, as wide as the container. The inline element's background, border and padding are painted around those lines, not behind the block.",
       "`<img>`, `<svg>`, `<canvas>`, `<video>` and `<iframe>` are inline until `display` says otherwise, as in a browser. In a block, they stand on the baseline of a line, beside what is around them, which leaves a gap of a few pixels below one, for the descenders of its line; `display: block` removes it. A flex or grid item and an absolutely positioned box is a block, without the gap.",
       "`<lottie>`, `<sk-layer>` and `<sk-surface>` are blocks. Give one `display: inline-block` to set it in a line of text.",
     ],
@@ -1290,8 +1291,8 @@ const typography = section("Typography and text", [
   nativeProp("text-box-trim", "Trims above the first line and below the last line using font metrics.", {
     since: "0.7.0",
     values: [v("none", OK), v("trim-start", OK), v("trim-end", OK), v("trim-both", OK)],
-    limitations: [
-      "Trims the block's own lines, with the inline elements and generated content in them. Where a block element comes first or last inside it, that side is not trimmed; a browser trims the nested line.",
+    notes: [
+      "Where a block comes first or last inside the element, its line is trimmed, to its own `text-box-edge`. Padding or a border on that side of the nested block, or an empty block before it, leaves the line whole, as in a browser.",
     ],
     related: ["text-box", "text-box-edge", "line-height"],
   }),

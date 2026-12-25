@@ -128,6 +128,8 @@ pub(crate) struct InlineContent {
     pub text: String,
     pub items: Vec<InlineItemStyle>,
     pub boxes: Vec<InlineBoxStyle>,
+    /// How many boxes after the root, each in the one before, go on from lines above a block.
+    pub carried: usize,
     pub rules: TextWrap,
     pub indent: crate::DefiniteLength,
     pub align: crate::TextAlign,
@@ -734,7 +736,7 @@ impl InlineContent {
             crate::Length::Definite(length) => length.to_pixels(basis.into(), rem),
             _ => px(0.),
         };
-        let inset = |start: crate::Length, end: crate::Length| match (start, end) {
+        let inset = |start: crate::Length, end: crate::Length, basis: Pixels| match (start, end) {
             (crate::Length::Definite(start), _) => start.to_pixels(basis.into(), rem),
             (_, crate::Length::Definite(end)) => -end.to_pixels(basis.into(), rem),
             _ => px(0.),
@@ -751,8 +753,9 @@ impl InlineContent {
                 let parent = out[b.parent];
                 edges.offset = parent.offset
                     + point(
-                        inset(b.inset.left, b.inset.right),
-                        inset(b.inset.top, b.inset.bottom),
+                        inset(b.inset.left, b.inset.right, basis),
+                        // A percentage of a height that follows from the lines is nothing.
+                        inset(b.inset.top, b.inset.bottom, px(0.)),
                     );
                 match b.align {
                     VnInlineAlign::Baseline(shift) => {
@@ -976,7 +979,7 @@ impl InlineContent {
         indent: Pixels,
     ) -> SmallVec<[Line; 2]> {
         let mut lines: SmallVec<[Line; 2]> = SmallVec::new();
-        let mut open = SmallVec::new();
+        let mut open = (1..=self.carried).collect();
         let mut atom = 0;
         let mut start = 0;
         while start < shaped.cells.len() {
@@ -1093,7 +1096,7 @@ impl InlineContent {
             width: known_width.unwrap_or(own_width),
             indent,
             detail,
-            open: SmallVec::new(),
+            open: (1..=self.carried).collect(),
             atom: 0,
             text_ix: if detail { self.text_ix() } else { Vec::new() },
             trim_above: self.trim.above,

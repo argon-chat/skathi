@@ -14,6 +14,7 @@ use sk_css::{WindowControl, WindowDrag};
 
 use crate::img as img_src;
 use crate::inline::{Built, Level};
+use crate::text_box::Trim;
 use crate::tree::{self, Kind, Tree};
 use crate::windows::{self, PendingMouseMove, Rect, WinKey};
 use crate::EventPayload;
@@ -331,7 +332,7 @@ impl BoundsProbe {
         window: &Window,
     ) {
         let Some(lines) = &self.lines else { return };
-        let lines = Some(lines.get())
+        let lines = Some(lines.with_blocks())
             .filter(|lines| lines.len() != 1)
             .map(|lines| {
                 let painted = |b| rect_of(window.transformed_bounds(matrix, b));
@@ -2178,6 +2179,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
                     None,
                     None,
                     Stacking::default(),
+                    sk_css::TextBoxTrim::None,
                 )
             }
         }
@@ -2341,6 +2343,7 @@ fn build_fullscreen<V: 'static>(
             inherited.ws,
             inherited.align,
             Stacking::default(),
+            sk_css::TextBoxTrim::None,
         ))
         .into_any_element();
     let element = if id == document_root {
@@ -2373,6 +2376,7 @@ fn build_detached_subtree<V: 'static>(
         inherited.ws,
         inherited.align,
         Stacking::default(),
+        sk_css::TextBoxTrim::None,
     );
     DocumentText(child, text.clone(), Some(inherited_light(t, id))).into_any()
 }
@@ -2474,7 +2478,18 @@ pub(crate) fn build_cached<V: 'static>(
     let open = OPEN_CONTEXTS.with(|c| std::mem::take(&mut *c.borrow_mut()));
     let (el, ids) = tree::read_tree(|t| {
         let el = build_node(
-            t, id, root, window, cx, now, ctx.drag, ctx.case, ctx.ws, ctx.align, ctx.stack,
+            t,
+            id,
+            root,
+            window,
+            cx,
+            now,
+            ctx.drag,
+            ctx.case,
+            ctx.ws,
+            ctx.align,
+            ctx.stack,
+            sk_css::TextBoxTrim::None,
         );
         // The whole subtree: when this boundary replays nothing else carries a nested boundary's
         // rectangles (`cache::Entry::ids`).
@@ -2504,14 +2519,17 @@ fn build_node<V: 'static>(
     parent_ws: Option<sk_css::WhiteSpaceMode>,
     parent_align: Option<gpui::TextAlign>,
     parent_stack: Stacking,
+    // What the block containers around trim of the lines in it.
+    parent_trim: sk_css::TextBoxTrim,
 ) -> AnyElement {
     let Some(node) = t.node(id) else {
         return Empty.into_any_element();
     };
     let win = windows::key(window);
+    let trimmed = parent_trim != sk_css::TextBoxTrim::None;
     // A subtree outside every clip paints nothing: it is lowered as a box of its last size, ahead
     // of the cache (`crate::cull`).
-    if !crate::fullscreen::is_active(id) {
+    if !trimmed && !crate::fullscreen::is_active(id) {
         let inherited = || Inherited {
             drag: parent_drag,
             case: parent_case,
@@ -2525,7 +2543,9 @@ fn build_node<V: 'static>(
     }
     // A cache boundary returns the entire node (probe, stacking wrapper and all): its recording
     // already contains them (`crate::cache`).
-    if crate::cache::active() && !crate::fullscreen::is_active(id) {
+    if trimmed {
+        crate::cache::skip(id);
+    } else if crate::cache::active() && !crate::fullscreen::is_active(id) {
         let inherited = Inherited {
             drag: parent_drag,
             case: parent_case,
@@ -3090,6 +3110,7 @@ fn build_node<V: 'static>(
                                     ws,
                                     align,
                                     stacking.clone(),
+                                    sk_css::TextBoxTrim::None,
                                 );
                                 (atom, element, atom_align)
                             })
@@ -3181,9 +3202,19 @@ fn build_node<V: 'static>(
                         None => (None, None),
                     };
                     let align_text = align;
-                    let text_trim = matches!(d.style().display, None | Some(gpui::Display::Block))
-                        .then(|| crate::text_box::Trim::for_node(t, id))
-                        .flatten();
+                    let outer_trim = Trim::inside(parent_trim, d.style(), inline_box);
+                    let text_trim = (!inline_box
+                        && matches!(d.style().display, None | Some(gpui::Display::Block)))
+                    .then(|| Trim::for_node(t, id, outer_trim))
+                    .flatten();
+                    let trim = match inline_box {
+                        true => outer_trim,
+                        false => Trim::sides(text_trim),
+                    };
+                    let (first, last) = match trim {
+                        sk_css::TextBoxTrim::None => (None, None),
+                        _ => crate::inline::outermost(t, id, node),
+                    };
                     let mut kids: Vec<AnyElement> = Vec::new();
                     if opens {
                         open_context();
@@ -3231,6 +3262,7 @@ fn build_node<V: 'static>(
                                 ws,
                                 align_text,
                                 stacking.clone(),
+                                trim.only(first == Some(c), last == Some(c)),
                             );
                             Built {
                                 element,
@@ -3248,6 +3280,7 @@ fn build_node<V: 'static>(
                                 &pb,
                                 case,
                                 &stacking,
+                                text_trim.and_then(|trim| trim.only(true, false)),
                                 window,
                             ));
                         }
@@ -3383,6 +3416,7 @@ fn build_node<V: 'static>(
                                 &pb,
                                 case,
                                 &stacking,
+                                text_trim.and_then(|trim| trim.only(false, true)),
                                 window,
                             ));
                         }
@@ -3791,9 +3825,14 @@ fn pseudo_element(
     pb: &sk_css::PseudoBox,
     parent_case: Option<sk_css::TextTransform>,
     stacking: &Stacking,
+    trim: Option<Trim>,
     window: &Window,
 ) -> Built {
     let level = crate::inline::pseudo_level(t, owner, node, pb);
+    let trim = trim.filter(|_| level == Level::Block).and_then(|trim| {
+        let sides = Trim::inside(Trim::sides(Some(trim)), &pb.style, false);
+        trim.only(sides.trims_start(), sides.trims_end())
+    });
     let align = crate::vertical_align::pseudo_in_line(t, owner, pb, level, window);
     let mut d = div();
     *d.style() = (*pb.style).clone();
@@ -3814,8 +3853,8 @@ fn pseudo_element(
     let e = if pb.content.is_empty() {
         d.into_any_element()
     } else {
-        d.child(transformed_text(&pb.content, case))
-            .into_any_element()
+        let text = transformed_text(&pb.content, case).into_any_element();
+        d.child(Trim::wrap(trim, text)).into_any_element()
     };
     let effect = effect_context(&pb.extras, &pb.style);
     let parent_display = node.computed.as_ref().and_then(|cs| cs.base.display);
