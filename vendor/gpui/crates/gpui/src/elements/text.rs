@@ -902,6 +902,7 @@ struct TextLayoutInner {
     wrap_width: Option<Pixels>,
     truncate_width: Option<Pixels>,
     indent: Pixels,
+    align: crate::TextAlign,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
     /// vue-native fork: for the frame it was set in.
@@ -1156,6 +1157,7 @@ impl TextMeasure {
                 wrap_width,
                 truncate_width,
                 indent: rules.indent,
+                align: text_style.text_align,
                 size: Some(size),
                 bounds: None,
                 motion: None,
@@ -1183,6 +1185,7 @@ impl TextLayoutInner {
             wrap_width: self.wrap_width,
             truncate_width: self.truncate_width,
             indent: self.indent,
+            align: self.align,
             size: self.size,
             bounds: None,
             motion: None,
@@ -1308,6 +1311,7 @@ impl TextLayout {
             wrap_width: None,
             truncate_width: None,
             indent: px(0.),
+            align: crate::TextAlign::Left,
             size: None,
             bounds: None,
             motion: None,
@@ -1347,8 +1351,8 @@ impl TextLayout {
                 let end = layout.wrap_boundaries.get(i).map_or(source.width, |b| {
                     source.runs[b.run_ix].glyphs[b.glyph_ix].position.x
                 });
-                let width = end - start;
-                let x = align_row(align, bounds, width);
+                let x = bounds.left() + line.vn_row_start(i, align, bounds.size.width);
+                let width = end - start - line.vn_hanging(i).1;
                 boxes.push(Bounds::new(
                     crate::point(x, y + row.top),
                     crate::size(width, row.height),
@@ -1405,12 +1409,8 @@ impl TextLayout {
                         let baseline = top + row.line_box.top + row.line_box.baseline;
                         let layout = &line.layout.unwrapped_layout;
                         let origin = align_row(align, bounds, row.width);
-                        let shown = match row.last {
-                            true => row.range.clone(),
-                            false => shown_range(&line.text, row.range.clone(), |_| true),
-                        };
                         pieces.push(RangePiece {
-                            range: start + shown.start..start + shown.end,
+                            range: start + row.range.start..start + row.range.end,
                             first: start,
                             text: &line.text,
                             layout,
@@ -1699,7 +1699,13 @@ impl TextLayout {
                 line_origin.y = line_bottom;
                 line_start_ix += line.len() + 1;
             } else {
-                let position_within_line = position - line_origin;
+                let mut position_within_line = position - line_origin;
+                position_within_line.x -= line.vn_start_at(
+                    position_within_line.y,
+                    line_height,
+                    element_state.align,
+                    bounds.size.width,
+                );
                 match line.index_for_position(position_within_line, line_height) {
                     Ok(index_within_line) => return Ok(line_start_ix + index_within_line),
                     Err(index_within_line) => return Err(line_start_ix + index_within_line),
@@ -1748,7 +1754,15 @@ impl TextLayout {
                 continue;
             } else {
                 let ix_within_line = index - line_start_ix;
-                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
+                let mut position = line.position_for_index(ix_within_line, line_height)?;
+                // Half a pixel in, where rounding cannot put it on the line above.
+                position.x += line.vn_start_at(
+                    position.y + px(0.5),
+                    line_height,
+                    element_state.align,
+                    bounds.size.width,
+                );
+                return Some(line_origin + position);
             }
         }
 

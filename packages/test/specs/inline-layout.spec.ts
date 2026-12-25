@@ -1,10 +1,11 @@
 // Paragraphs of text and inline boxes, laid out as Chromium lays them out: `chromium.json` holds the bounding
-// boxes the fixture's `MEASURE` reads there, and those of the lines of an element that is on several. Then paragraphs that change, against ones built anew.
+// boxes the fixture's `MEASURE` reads there, and those of the lines of an element that is on several, or of the
+// words of a text that wraps and is not on the left. Then paragraphs that change, against ones built anew.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { launch, readPng } from "../src/index";
+import { launch, readPng, SCREENSHOTS } from "../src/index";
 import { cases, type Item } from "../fixtures/inline-layout/src/cases";
-import { MEASURE, type Boxes } from "../fixtures/inline-layout/src/measure";
+import { MEASURE, WORDS, type Boxes } from "../fixtures/inline-layout/src/measure";
 import chromium from "../fixtures/inline-layout/chromium.json";
 
 const app = await launch({
@@ -32,6 +33,7 @@ test(
     const wrong: string[] = [];
     for (const name of Object.keys(cases)) {
       for (const [key, want] of Object.entries(expected[name] ?? { missing: [] })) {
+        if (key.endsWith(" words")) continue;
         const [box, ...lines] = got[name]?.[key] ?? [];
         const boxes = box ? [box, ...(want.length > 1 ? lines : [])] : [];
         // A fragment that nothing is in, at a block, only has to be there.
@@ -93,6 +95,116 @@ describe("the lines of nested boxes", () => {
       expect(await drag([41, 10], [88, 30])).toBe("two three four five six seven");
       expect(await drag([41, 30], [88, 30])).toBe("seven");
       expect(await drag([88, 38], [121, 2])).toBe("e four five six seven");
+    },
+    T,
+  );
+});
+
+test(
+  "the words of an aligned text that wraps are where Chromium puts them",
+  async () => {
+    const got: Boxes = JSON.parse(String(await app.eval(WORDS)));
+    const wrong: string[] = [];
+    for (const [name, boxes] of Object.entries(expected))
+      for (const [key, want] of Object.entries(boxes)) {
+        if (!key.endsWith(" words")) continue;
+        const words = got[name]?.[key] ?? [];
+        const near = want.every((w, n) => w.every((v, i) => Math.abs(v - (words[n]?.[i] ?? NaN)) <= SNAP));
+        if (!near || words.length !== want.length)
+          wrong.push(`${name} ${key}: ${JSON.stringify(want)} in Chromium, ${JSON.stringify(words)} here`);
+      }
+    expect(wrong).toEqual([]);
+  },
+  T,
+);
+
+describe.each([
+  ["center", "normal", [10, 20]],
+  ["right", "normal", [20, 40]],
+  ["right", "pre-wrap", [20, 40]],
+  ["center", "break-spaces", [5, 20]],
+] as const)("a text that wraps with text-align: %s and white-space: %s", (align, space, lefts) => {
+  // "one two three four five" over "six seven eight nine", underlined; "fi" is one glyph.
+  const show = async () => {
+    await app.eval(`(() => {
+      const p = document.createElement("p");
+      p.id = "aligned";
+      p.style.cssText = "text-align:${align};white-space:${space};text-decoration:underline #f00;background:#fff";
+      p.append("one two three four five six seven eight nine");
+      document.getElementById("root").prepend(p);
+      getSelection().removeAllRanges();
+    })()`);
+    await Bun.sleep(150);
+  };
+  const hide = () => app.eval(`(document.getElementById("aligned").remove(), getSelection().removeAllRanges(), 0)`);
+
+  test(
+    "a drag selects the words it is over",
+    async () => {
+      await show();
+      try {
+        const [first, second] = lefts;
+        const drag = async (from: [number, number], to: [number, number]) => {
+          const mouse = (kind: string, [x, y]: [number, number], extra = {}) =>
+            app.send("mouse", { x, y, kind, ...extra });
+          await mouse("down", from);
+          await mouse("move", [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2], { held: true });
+          await Bun.sleep(30);
+          await mouse("move", to, { held: true });
+          await Bun.sleep(30);
+          await mouse("up", to);
+          await Bun.sleep(120);
+          return app.eval("String(getSelection())");
+        };
+        expect(await drag([first + 41, 10], [first + 69, 10])).toBe("two");
+        expect(await drag([second + 41, 30], [second + 89, 30])).toBe("seven");
+        expect(await drag([first + 191, 10], [second + 29, 30])).toBe("five six");
+      } finally {
+        await hide();
+      }
+    },
+    T,
+  );
+
+  test.skipIf(!SCREENSHOTS)(
+    "the underline and the selection are under the glyphs",
+    async () => {
+      await show();
+      try {
+        const ends = async (line: number, painted: (r: number, g: number, b: number) => boolean) => {
+          const shot = readPng(await app.screenshot());
+          const scale = shot.width / 480;
+          const columns = Array.from({ length: Math.round(240 * scale) }, (_, x) => x).filter((x) =>
+            Array.from({ length: Math.round(18 * scale) }, (_, y) =>
+              shot.at(x, Math.round((line * 20 + 1) * scale) + y),
+            ).some(([r, g, b]) => painted(r, g, b)),
+          );
+          return [columns[0]! / scale, (columns.at(-1)! + 1) / scale];
+        };
+        const near = (got: number[], want: number[]) =>
+          expect(Math.max(...got.map((v, i) => Math.abs(v - want[i]!))), `${got} and ${want}`).toBeLessThanOrEqual(1);
+        const red = (r: number, g: number, b: number) => r > 200 && g < 90 && b < 90;
+        // The spaces that count in the width of a line are underlined too.
+        const wide = space === "break-spaces" ? 230 : 220;
+        near(await ends(0, red), [lefts[0], lefts[0] + wide]);
+        near(await ends(1, red), [lefts[1], lefts[1] + 200]);
+        await app.eval(`(() => {
+          const text = document.getElementById("aligned").firstChild;
+          const range = document.createRange();
+          range.setStart(text, 4);
+          range.setEnd(text, 27);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          text.parentElement.style.textDecoration = "none";
+          text.parentElement.style.color = "transparent";
+        })()`);
+        await Bun.sleep(200);
+        const marked = (r: number, g: number, b: number) => Math.min(r, g, b) < 250;
+        near([(await ends(0, marked))[0]!], [lefts[0] + 40]);
+        near(await ends(1, marked), [lefts[1], lefts[1] + 30]);
+      } finally {
+        await hide();
+      }
     },
     T,
   );

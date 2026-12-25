@@ -1421,7 +1421,13 @@ const typography = section("Typography and text", [
       "All values are supported.",
       "On an `<sk-editor>`, `pre` and `nowrap` turn off soft wrapping and lines scroll sideways; the other values wrap. Spaces are always kept there, and an ancestor's value does not reach it.",
     ],
-    values: [v("break-spaces", PART, "Behaves as `pre-wrap`.")],
+    values: [
+      v(
+        "break-spaces",
+        PART,
+        "As `pre-wrap`, but the spaces at the end of a line count in its width. A line does not break between spaces.",
+      ),
+    ],
     related: ["white-space-collapse", "text-wrap", "tab-size"],
   }),
   prop("white-space-collapse", NO, "Sets how white space in text is collapsed.", {
