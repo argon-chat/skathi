@@ -27,6 +27,13 @@
 .act {
   display: none;
 }
+.lingers {
+  display: none;
+  transition: display 1.5s allow-discrete;
+}
+.row:hover .lingers {
+  display: inline-block;
+}
 .row:hover .flex,
 .row:active .press,
 .row.on .flex,

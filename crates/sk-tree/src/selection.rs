@@ -137,7 +137,7 @@ fn path(t: &Tree, id: u32) -> Option<Vec<u32>> {
     None
 }
 
-fn key(t: &Tree, p: Pos) -> Option<Vec<u32>> {
+pub(crate) fn key(t: &Tree, p: Pos) -> Option<Vec<u32>> {
     let mut k = path(t, p.node)?;
     if p.own {
         k.push(0);
@@ -155,7 +155,7 @@ fn length(t: &Tree, id: u32, own: bool) -> u32 {
     }
 }
 
-fn utf16_len(s: &str) -> u32 {
+pub(crate) fn utf16_len(s: &str) -> u32 {
     s.chars().map(|c| c.len_utf16() as u32).sum()
 }
 
@@ -383,6 +383,10 @@ impl TextMap {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.display.is_empty()
+    }
+
     pub(crate) fn to_dom(&self, byte: usize) -> u32 {
         let i = self.starts.partition_point(|&s| (s as usize) < byte);
         self.dom.get(i).copied().unwrap_or(self.dom_end)
@@ -400,7 +404,7 @@ impl TextMap {
     }
 }
 
-fn map_of(
+pub(crate) fn map_of(
     t: &Tree,
     holder: u32,
     ws: Option<WhiteSpaceMode>,
@@ -710,9 +714,10 @@ pub(crate) fn text_element(
     } else {
         None
     };
-    let record = RECORDING.with(|c| c.get());
+    let selecting = RECORDING.with(|c| c.get());
+    let measured = crate::glyph_boxes::wanted(holder);
     let rolls = crate::text_roll::applies(t, holder);
-    if range.is_none() && !record && !rolls {
+    if range.is_none() && !selecting && !measured && !rolls {
         return display.into_any_element();
     }
     let mut styled = StyledText::new(display.clone());
@@ -724,9 +729,11 @@ pub(crate) fn text_element(
         }
     }
     let layout = rolls.then(|| styled.layout().clone());
-    let element = if record {
+    let element = if selecting || measured {
         Recorder {
             holder,
+            selecting,
+            measured,
             ws,
             case,
             lead,
@@ -784,6 +791,9 @@ fn highlight(t: &Tree, holder: u32) -> HighlightStyle {
 
 struct Recorder {
     holder: u32,
+    selecting: bool,
+    /// [`crate::glyph_boxes`] asked for it.
+    measured: bool,
     ws: Option<WhiteSpaceMode>,
     case: Option<TextTransform>,
     lead: usize,
@@ -825,6 +835,12 @@ impl Element for Recorder {
         self.inner
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
         let layout = self.inner.layout().clone();
+        if self.measured {
+            crate::glyph_boxes::note(self.holder, layout.clone(), self.ws, self.case, window);
+        }
+        if !self.selecting {
+            return;
+        }
         let mask = window.content_mask().bounds;
         let rows = layout.paragraph_rows();
         let visible = if rows.is_empty() {
@@ -1639,6 +1655,16 @@ host_fn!(fn sk_selection_text(_g, _args) {
     ret_string(&selected_text())
 });
 
+host_fn!(fn sk_range_rects(g, args) {
+    let rects = crate::glyph_boxes::between(pos_args(&args, 0), pos_args(&args, 2));
+    unsafe {
+        match args.arg(4).as_bool() {
+            Some(true) => crate::geometry_js::dom_rect(g, crate::glyph_boxes::around(&rects)),
+            _ => crate::geometry_js::rect_list(g, rects),
+        }
+    }
+});
+
 host_fn!(fn sk_selection_rebase(_g, args) {
     rebase(num(args.arg(0)), num(args.arg(1)));
     UNDEF
@@ -1650,6 +1676,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         ("__sk_selection_set", 4, sk_selection_set as *const _),
         ("__sk_selection_text", 0, sk_selection_text as *const _),
         ("__sk_selection_rebase", 2, sk_selection_rebase as *const _),
+        ("__sk_range_rects", 5, sk_range_rects as *const _),
     ];
     for (name, arity, f) in fns {
         rt.register(name, *arity, *f);

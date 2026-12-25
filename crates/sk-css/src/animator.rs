@@ -1891,11 +1891,14 @@ impl Animator {
         let shown = self
             .display_at(node, now)
             .or_else(|| old.and_then(|old| old.base.display));
-        old.is_some()
-            && shown != Some(gpui::Display::None)
-            && !self.reduce_motion
-            && covered(&new.transitions).contains(&TransitionProperty::Display)
-            && spec_for(&new.transitions, &TransitionProperty::Display)
+        old.is_some() && shown != Some(gpui::Display::None) && self.transitions_display(new)
+    }
+
+    /// Whether an element that changes to `display: none` is shown until a transition ends.
+    pub fn transitions_display(&self, computed: &ComputedStates) -> bool {
+        !self.reduce_motion
+            && covered(&computed.transitions).contains(&TransitionProperty::Display)
+            && spec_for(&computed.transitions, &TransitionProperty::Display)
                 .is_some_and(|spec| !spec.is_instant())
     }
 

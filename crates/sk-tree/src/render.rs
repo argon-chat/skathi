@@ -554,6 +554,7 @@ pub(crate) fn gc_node_state() {
     crate::scroll::gc(&live);
     crate::sticky::gc(&live);
     crate::text_roll::gc(&live);
+    crate::glyph_boxes::gc(&live);
     crate::anchor::gc(&live);
     crate::layout_move::gc(&live);
     img_src::gc(live);
@@ -2820,13 +2821,15 @@ fn build_node<V: 'static>(
                     && !paints_children(t, node);
                 crate::mask::apply(d.style(), id, &extras, leaf);
                 align_control_content(d.style(), t, node);
+                let clone = extras.clone_decoration == Some(true);
+                let bg_lines = fragments.clone().map(|lines| (lines, clone));
                 if let Some(fragments) = fragments {
                     d.style().overflow = Default::default();
                     gpui::InteractiveElement::interactivity(&mut d).vn_inline_box =
                         Some(Box::new(gpui::VnInlineBox {
                             align: crate::vertical_align::in_line(t, id, node, window),
-                            clone: extras.clone_decoration == Some(true),
-                            positioned: extras.positioned == Some(true) || bg_stack.is_some(),
+                            clone,
+                            positioned: extras.positioned == Some(true),
                             line_break: t.name(node.tag) == "br",
                             fragments,
                         }));
@@ -3172,10 +3175,9 @@ fn build_node<V: 'static>(
                         None => (None, None),
                     };
                     let align_text = align;
-                    let text_trim = (!pseudo
-                        && matches!(d.style().display, None | Some(gpui::Display::Block)))
-                    .then(|| crate::text_box::Trim::for_node(t, id))
-                    .flatten();
+                    let text_trim = matches!(d.style().display, None | Some(gpui::Display::Block))
+                        .then(|| crate::text_box::Trim::for_node(t, id))
+                        .flatten();
                     let mut kids: Vec<AnyElement> = Vec::new();
                     if opens {
                         open_context();
@@ -3183,7 +3185,7 @@ fn build_node<V: 'static>(
                     // The `bgimage` painter child goes first, so it paints under every real child
                     // (`crate::bgimage`).
                     if let Some(stack) = bg_stack {
-                        let layer = crate::bgimage::layer_element(id, stack, d.style());
+                        let layer = crate::bgimage::layer_element(id, stack, d.style(), bg_lines);
                         kids.push(match inline_box {
                             true => gpui::inline_out_of_flow(layer, false).into_any_element(),
                             false => layer,
@@ -3331,7 +3333,7 @@ fn build_node<V: 'static>(
                                             t, id, &node.text, ws, lead, text, case,
                                         );
                                         flow.push(Built {
-                                            element: crate::text_box::Trim::wrap(text_trim, text),
+                                            element: text,
                                             level: Level::Text,
                                             align: Default::default(),
                                         });
@@ -3343,17 +3345,7 @@ fn build_node<V: 'static>(
                                         align: Default::default(),
                                     });
                                 } else {
-                                    let sole_text = children.len() == 1
-                                        && t.node(children[0])
-                                            .is_some_and(|child| child.kind == Kind::Text);
-                                    flow.extend(children.into_iter().map(|c| {
-                                        let mut built = child(c, window, cx);
-                                        built.element = crate::text_box::Trim::wrap(
-                                            text_trim.filter(|_| sole_text),
-                                            built.element,
-                                        );
-                                        built
-                                    }));
+                                    flow.extend(children.into_iter().map(|c| child(c, window, cx)));
                                 }
                                 if details {
                                     let mut wrapper = div();
@@ -3365,7 +3357,11 @@ fn build_node<V: 'static>(
                                         wrapper.style().refine(r);
                                     }
                                     let mut inside = Vec::new();
-                                    crate::inline::extend_flow(&mut inside, flow.split_off(start));
+                                    crate::inline::extend_flow(
+                                        &mut inside,
+                                        flow.split_off(start),
+                                        text_trim.and_then(|trim| trim.only(false, true)),
+                                    );
                                     let wrapper = wrapper.children(inside);
                                     flow.push(Built::block(wrapper.into_any_element()));
                                 }
@@ -3395,7 +3391,7 @@ fn build_node<V: 'static>(
                         } else if inline_box {
                             crate::inline::extend_lines(&mut kids, flow);
                         } else {
-                            crate::inline::extend_flow(&mut kids, flow);
+                            crate::inline::extend_flow(&mut kids, flow, text_trim);
                         }
                         // The overlay scrollbar and its wheel routing. Last child: its hitboxes sit above
                         // the content's and its capture-phase wheel listener registers after the
@@ -7354,6 +7350,41 @@ mod tests {
         take_event_kinds();
         assert!(to("box fades gone", true).contains(&TransitionStart));
         to("box", false);
+    }
+
+    #[test]
+    fn a_box_its_state_showed_stays_until_its_transition_ends() {
+        use gpui::Display;
+        let [group, id, inner] = boxes(
+            ".box { display: none; opacity: 0 } .group:hover .box { display: block; opacity: 1 }
+             .box.fades { transition: opacity 10s linear, display 10s allow-discrete }",
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        let hover = |hovered: bool| {
+            tree::note_hover(group, hovered);
+            restyle();
+            take_event_kinds()
+        };
+        with_tree(|t| t.set_class(id, "box fades"));
+        for _ in 0..2 {
+            assert_eq!(hover(true), [], "nothing fades in from `display: none`");
+            assert_eq!(drawn(id, std::time::Instant::now()).opacity, Some(1.));
+            hover(false);
+            let leaving = drawn(id, std::time::Instant::now());
+            assert_eq!(leaving.display, Some(Display::Block));
+            assert!(leaving.opacity.unwrap() > 0.9);
+            assert_eq!(drawn(id, end).display, Some(Display::None));
+            tree::read_tree(|t| assert!(crate::inline::level(t, inner).is_some()));
+            with_tree(|t| t.set_class(id, "box"));
+            restyle();
+            with_tree(|t| t.set_class(id, "box fades"));
+            restyle();
+            take_event_kinds();
+        }
+        with_tree(|t| t.set_class(id, "box"));
+        hover(true);
+        assert_eq!(hover(false), [], "without the transition it goes at once");
+        assert_eq!(drawn(id, end).display, Some(Display::None));
     }
 
     #[test]

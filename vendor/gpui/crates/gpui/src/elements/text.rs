@@ -18,6 +18,7 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// An [`Element`] that renders text.
 ///
@@ -716,6 +717,81 @@ struct PlacedText {
     line: WrappedLine,
 }
 
+/// A stretch of a text on one line, for [`TextLayout::vn_range_boxes`].
+#[derive(Clone)]
+struct RangePiece<'a> {
+    /// The bytes it shows, the spaces that hang left out.
+    range: Range<usize>,
+    /// Where `text` starts in the whole text.
+    first: usize,
+    /// What `layout` shapes.
+    text: &'a str,
+    layout: &'a crate::LineLayout,
+    /// Where the start of `layout` would be painted.
+    left: Pixels,
+    top: Pixels,
+    height: Pixels,
+    line_break: bool,
+}
+
+impl RangePiece<'_> {
+    /// Where byte `at` of `text` starts. The characters of a ligature have equal parts of it.
+    fn x(&self, at: usize) -> Pixels {
+        if at >= self.text.len() {
+            return self.layout.width;
+        }
+        let mut before: Option<(usize, Pixels)> = None;
+        let mut after = (self.text.len(), self.layout.width);
+        for glyph in self.layout.runs.iter().flat_map(|run| &run.glyphs) {
+            if glyph.index > at {
+                after = (glyph.index, glyph.position.x);
+                break;
+            }
+            if before.is_none_or(|(index, _)| glyph.index > index) {
+                before = Some((glyph.index, glyph.position.x));
+            }
+        }
+        let (start, x) = before.unwrap_or((at, after.1));
+        let characters = |end: usize| {
+            let text = self.text.get(start..end).unwrap_or_default();
+            text.graphemes(true).count() as f32
+        };
+        x + (after.1 - x) * (characters(at) / characters(after.0).max(1.))
+    }
+
+    fn boxed(&self, range: &Range<usize>) -> Bounds<Pixels> {
+        let x = |at: usize| {
+            let at = at.clamp(self.range.start, self.range.end);
+            self.left + self.x(at - self.first)
+        };
+        let (a, b) = (x(range.start), x(range.end));
+        Bounds::from_corners(
+            point(a.min(b), self.top),
+            point(a.max(b), self.top + self.height),
+        )
+    }
+}
+
+/// `range` of `text` without the spaces at its end that `hang` past the line's.
+fn shown_range(text: &str, range: Range<usize>, hang: impl Fn(usize) -> bool) -> Range<usize> {
+    let mut end = range.end;
+    while end > range.start && text.as_bytes()[end - 1] == b' ' && hang(end - 1) {
+        end -= 1;
+    }
+    range.start..end
+}
+
+/// Where a row of `width` starts in `bounds`.
+fn align_row(align: crate::TextAlign, bounds: Bounds<Pixels>, width: Pixels) -> Pixels {
+    let spare = bounds.size.width - width;
+    bounds.origin.x
+        + match align {
+            crate::TextAlign::Center => spare / 2.,
+            crate::TextAlign::Right => spare,
+            _ => Pixels::ZERO,
+        }
+}
+
 struct TextLayoutInner {
     len: usize,
     /// The text's pieces, when a paragraph laid it out; `lines` is empty then.
@@ -943,22 +1019,26 @@ impl TextMeasure {
         } else {
             (text.clone(), Cow::Borrowed(runs.as_slice()))
         };
-        let len = text.len();
-
-        // Text that fails to shape is measured as empty.
-        let (lines, len) = window
-            .text_system()
-            .shape_text_with(
+        let text_system = window.text_system();
+        let clamp = text_style
+            .line_clamp
+            .filter(|_| matches!(text_style.text_overflow, None | Some(TextOverflow::Clip)));
+        let shaped = match (wrap_width, clamp) {
+            (Some(width), Some(max_lines)) => {
+                text_system.shape_clamped_text(text, font_size, &runs, width, max_lines, rules)
+            }
+            _ => text_system.shape_text_with(
                 text,
                 font_size,
                 &runs,
-                wrap_width, // Wrap if we know the width.
+                wrap_width,
                 text_style.line_clamp,
                 rules,
-            )
-            .log_err()
-            .map(|lines| (lines, len))
-            .unwrap_or_default();
+            ),
+        };
+        // Text that fails to shape is measured as empty.
+        let lines = shaped.log_err().unwrap_or_default();
+        let len = (lines.iter().map(|line| line.text.len() + 1).sum::<usize>()).saturating_sub(1);
 
         let mut size: Size<Pixels> = Size::default();
         for line in &lines {
@@ -1175,13 +1255,7 @@ impl TextLayout {
                     source.runs[b.run_ix].glyphs[b.glyph_ix].position.x
                 });
                 let width = end - start;
-                let spare = bounds.size.width - width;
-                let x = bounds.origin.x
-                    + match align {
-                        crate::TextAlign::Center => spare / 2.,
-                        crate::TextAlign::Right => spare,
-                        _ => Pixels::ZERO,
-                    };
+                let x = align_row(align, bounds, width);
                 boxes.push(Bounds::new(
                     crate::point(x, y + row.top),
                     crate::size(width, row.height),
@@ -1191,6 +1265,98 @@ impl TextLayout {
             y += line.size(state.line_height).height;
         }
         boxes
+    }
+
+    /// vue-native fork: the boxes in the window of the text in `range`, bytes of what the element
+    /// shows: one for each line it covers a part of, as tall as the font and without the spaces that
+    /// hang past the line's end. Where it covers no text, as at a caret, the boxes have no width.
+    pub fn vn_range_boxes(
+        &self,
+        range: Range<usize>,
+        align: crate::TextAlign,
+    ) -> Vec<Bounds<Pixels>> {
+        let state = self.0.borrow();
+        let Some(state) = state.as_ref() else {
+            return Vec::new();
+        };
+        let mut pieces: SmallVec<[RangePiece; 4]> = SmallVec::new();
+        if let Some((text, placed)) = &state.placed {
+            for piece in placed {
+                let layout = &piece.line.layout.unwrapped_layout;
+                let width = piece.bounds.size.width;
+                let range = shown_range(text, piece.range.clone(), |at| {
+                    layout.x_for_index(at - piece.range.start) >= width
+                });
+                // Nothing but spaces that hang, or a hyphen.
+                if range.is_empty() {
+                    continue;
+                }
+                pieces.push(RangePiece {
+                    range,
+                    first: piece.range.start,
+                    text: &piece.line.text,
+                    layout,
+                    left: piece.bounds.origin.x,
+                    top: piece.bounds.origin.y,
+                    height: piece.bounds.size.height,
+                    line_break: false,
+                });
+            }
+        } else if let Some(bounds) = state.bounds {
+            let mut top = bounds.origin.y;
+            let mut start = 0;
+            for (ix, line) in state.lines.iter().enumerate() {
+                line.vn_rows(
+                    |row| {
+                        let baseline = top + row.line_box.top + row.line_box.baseline;
+                        let layout = &line.layout.unwrapped_layout;
+                        let origin = align_row(align, bounds, row.width);
+                        let shown = match row.last {
+                            true => row.range.clone(),
+                            false => shown_range(&line.text, row.range.clone(), |_| true),
+                        };
+                        pieces.push(RangePiece {
+                            range: start + shown.start..start + shown.end,
+                            first: start,
+                            text: &line.text,
+                            layout,
+                            left: origin - row.x,
+                            top: baseline - layout.ascent,
+                            height: layout.ascent + layout.descent,
+                            line_break: false,
+                        });
+                    },
+                    state.line_height,
+                );
+                let end = start + line.text.len();
+                if ix + 1 < state.lines.len()
+                    && let Some(last) = pieces.last()
+                {
+                    let line_break = RangePiece {
+                        range: end..end + 1,
+                        line_break: true,
+                        ..*last
+                    };
+                    pieces.push(line_break);
+                }
+                start = end + 1;
+                top += line.size(state.line_height).height;
+            }
+        }
+        let covered = |piece: &&RangePiece| {
+            range.start.max(piece.range.start) < range.end.min(piece.range.end)
+        };
+        let touched = |piece: &&RangePiece| {
+            !piece.line_break
+                && range.start.max(piece.range.start) <= range.end.min(piece.range.end)
+        };
+        let boxes = |pieces: &mut dyn Iterator<Item = &RangePiece>| {
+            pieces.map(|piece| piece.boxed(&range)).collect::<Vec<_>>()
+        };
+        match pieces.iter().any(|piece| covered(&piece)) {
+            true => boxes(&mut pieces.iter().filter(covered)),
+            false => boxes(&mut pieces.iter().filter(touched)),
+        }
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
@@ -1878,6 +2044,63 @@ mod tests {
                     );
                 }
             }
+        });
+    }
+
+    #[crate::test]
+    fn a_line_clamp_marks_the_text_it_cuts(cx: &mut crate::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let width_of = |text: &str, window: &mut Window, cx: &mut App| {
+                let space = Size {
+                    width: crate::AvailableSpace::MaxContent,
+                    height: crate::AvailableSpace::MaxContent,
+                };
+                TextLayout::default()
+                    .measurement(SharedString::new(text), None, window)
+                    .measure(Size::default(), space, true, window, cx)
+                    .width
+            };
+            let width = width_of("aaaa bbbb", window, cx) + px(1.);
+            let shown = |text: &str, max_lines, window: &mut Window, cx: &mut App| {
+                let layout = TextLayout::default();
+                let mut measure = layout.measurement(SharedString::new(text), None, window);
+                measure.text_style.line_clamp = Some(max_lines);
+                let space = Size {
+                    width: crate::AvailableSpace::Definite(width),
+                    height: crate::AvailableSpace::MaxContent,
+                };
+                let size = measure.measure(Size::default(), space, true, window, cx);
+                assert!(size.width <= width.ceil(), "{text:?} is {size:?}");
+                let rows = (size.height / measure.line_height).round() as usize;
+                let state = layout.0.borrow();
+                let lines = state.as_ref().unwrap().lines.iter();
+                (
+                    lines
+                        .map(|line| line.text.to_string())
+                        .collect::<Vec<_>>()
+                        .join("|"),
+                    rows,
+                )
+            };
+            for (text, max_lines, want, rows) in [
+                ("aaaa bbbb", 1, "aaaa bbbb", 1),
+                ("aaaa bbbb cccc", 2, "aaaa bbbb cccc", 2),
+                ("aaaa\nbbbb", 2, "aaaa|bbbb", 2),
+                ("aaaa\nbbbb", 1, "aaaa\u{2026}", 1),
+                ("aaaa bbbb cccc\ndddd", 2, "aaaa bbbb cccc\u{2026}", 2),
+                ("aaaa\n\nbbbb", 1, "aaaa\u{2026}", 1),
+                ("aaaa\n", 1, "aaaa", 1),
+                ("aaaa\n\n", 1, "aaaa\u{2026}", 1),
+                ("aaaa\n\n\n", 2, "aaaa|\u{2026}", 2),
+            ] {
+                assert_eq!(shown(text, max_lines, window, cx), (want.to_string(), rows));
+            }
+            let (cut, rows) = shown("aaaa bbbb cccc bbbb dddd", 2, window, cx);
+            let start = cut.strip_suffix('\u{2026}').expect("a mark");
+            assert!(start.starts_with("aaaa bbbb cccc b"), "{cut}");
+            assert!("aaaa bbbb cccc bbbb".starts_with(start), "{cut}");
+            assert_eq!(rows, 2);
         });
     }
 

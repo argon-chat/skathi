@@ -132,9 +132,20 @@ pub(crate) struct InlineContent {
     pub indent: crate::DefiniteLength,
     pub align: crate::TextAlign,
     pub max_lines: Option<usize>,
-    /// What marks text cut at the end of a line, and the font it is set in.
+    /// What marks text cut at the end of a line.
     pub ellipsis: Option<SharedString>,
+    /// `text-overflow`: a line wider than the paragraph is cut too, not only the last one of a clamp.
+    pub cuts_overflow: bool,
+    pub trim: LineTrim,
     pub rem_size: Pixels,
+}
+
+/// `text-box-trim`: how far the paragraph reaches above the baseline of its first line and below that
+/// of its last; `None` for the line's own edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LineTrim {
+    pub above: Option<Pixels>,
+    pub below: Option<Pixels>,
 }
 
 /// An atomic box's margin box, its baselines measured from the top of it.
@@ -252,8 +263,10 @@ pub(crate) struct InlineLayout {
     pub boxes: Vec<SmallVec<[Bounds<Pixels>; 1]>>,
     /// The border boxes of the atomic boxes, in order.
     pub atoms: Vec<Bounds<Pixels>>,
-    /// The atoms an ellipsis or the line clamp cut off.
-    pub hidden_atoms: SmallVec<[usize; 2]>,
+    /// The atoms an ellipsis took the place of.
+    pub cut_atoms: SmallVec<[usize; 2]>,
+    /// The atoms past the line clamp.
+    pub clamped_atoms: Range<usize>,
     pub breaks: Vec<Bounds<Pixels>>,
     pub out_of_flow: Vec<Point<Pixels>>,
     pub ellipses: SmallVec<[(Point<Pixels>, Arc<WrappedLineLayout>); 1]>,
@@ -1006,6 +1019,10 @@ impl InlineContent {
             });
         }
         let wrapped = lines.iter().any(|line| !line.hard);
+        let clamped: SmallVec<[Line; 2]> = match self.max_lines {
+            Some(max) if detail && !atoms.is_empty() => lines.iter().skip(max).copied().collect(),
+            _ => SmallVec::new(),
+        };
         if let (Some(mark), Some(width)) = (&shaped.ellipsis, width) {
             self.cut_lines(shaped, &edges, atoms, &mut lines, width, indent, mark.width);
         } else if let Some(max) = self.max_lines {
@@ -1035,9 +1052,10 @@ impl InlineContent {
             open: SmallVec::new(),
             atom: 0,
             text_ix: self.text_ix(),
+            trim_above: self.trim.above,
             out: &mut out,
         }
-        .place(&lines);
+        .place(&lines, &clamped);
         out
     }
 
@@ -1078,7 +1096,8 @@ impl InlineContent {
         let mut atom = 0;
         for (ix, line) in lines.iter_mut().enumerate() {
             let cells = &shaped.cells[line.start..line.end];
-            let cut = clamped.is_some_and(|max| ix + 1 == max) || line.content > width + SLACK;
+            let cut = clamped.is_some_and(|max| ix + 1 == max)
+                || (self.cuts_overflow && line.content > width + SLACK);
             if cut {
                 let limit = (width - mark).max(px(0.)) + SLACK;
                 let mut x = if ix == 0 { indent } else { px(0.) };
@@ -1131,6 +1150,8 @@ struct Placer<'a> {
     open: SmallVec<[usize; 8]>,
     atom: usize,
     text_ix: Vec<u32>,
+    /// [`LineTrim::above`], until a line has taken it.
+    trim_above: Option<Pixels>,
     out: &'a mut InlineLayout,
 }
 
@@ -1160,34 +1181,51 @@ struct Aligned {
 }
 
 impl Placer<'_> {
-    fn place(&mut self, lines: &[Line]) {
+    /// Places `lines`, and the atoms of the lines a clamp left out under them.
+    fn place(&mut self, lines: &[Line], clamped: &[Line]) {
         if self.detail {
-            let count = |f: fn(&InlineItemStyle) -> bool| {
-                self.content.items.iter().filter(|item| f(item)).count()
-            };
-            let texts = count(|item| matches!(item, InlineItemStyle::Text(_)));
-            self.out.texts = vec![SmallVec::new(); texts];
-            self.out.boxes = vec![SmallVec::new(); self.content.boxes.len()];
+            self.prepare_details();
         }
-        let mut top = px(0.);
+        let mut bottom = px(0.);
         for (ix, line) in lines.iter().enumerate() {
-            top += self.line(ix, line, top);
+            bottom = self.line(ix, line, bottom);
         }
-        self.out.size.height = top;
+        let trimmed = match (self.content.trim.below, self.out.lines.last()) {
+            (Some(below), Some(last)) => (bottom - last.baseline - below).max(px(0.)),
+            _ => px(0.),
+        };
+        self.out.size.height = (bottom - trimmed).max(px(0.));
         if self.detail {
-            // What an ellipsis or a line clamp left out has no place, and takes none.
             let count = |f: fn(&InlineItemStyle) -> bool| {
                 self.content.items.iter().filter(|item| f(item)).count()
             };
             let atoms = count(|item| matches!(item, InlineItemStyle::Atom { .. }));
             let breaks = count(|item| matches!(item, InlineItemStyle::Break { .. }));
             let out_of_flow = count(|item| matches!(item, InlineItemStyle::OutOfFlow { .. }));
-            let hidden = Bounds::new(point(px(0.), top), Size::default());
-            self.out.hidden_atoms.extend(self.out.atoms.len()..atoms);
-            self.out.atoms.resize(atoms, hidden);
-            self.out.breaks.resize(breaks, hidden);
-            self.out.out_of_flow.resize(out_of_flow, hidden.origin);
+            let shown_atoms = self.out.atoms.len();
+            self.out.clamped_atoms = shown_atoms..atoms;
+            if shown_atoms < atoms {
+                let shown = std::mem::take(self.out);
+                self.prepare_details();
+                for (ix, line) in clamped.iter().enumerate() {
+                    bottom = self.line(lines.len() + ix, line, bottom);
+                }
+                let clamped = std::mem::replace(self.out, shown);
+                self.out.atoms.extend(clamped.atoms);
+            }
+            // Everything else past a clamp has no place, and takes none.
+            let nowhere = Bounds::new(point(px(0.), self.out.size.height), Size::default());
+            self.out.atoms.resize(atoms, nowhere);
+            self.out.breaks.resize(breaks, nowhere);
+            self.out.out_of_flow.resize(out_of_flow, nowhere.origin);
         }
+    }
+
+    fn prepare_details(&mut self) {
+        let is_text = |item: &&InlineItemStyle| matches!(item, InlineItemStyle::Text(_));
+        let texts = self.content.items.iter().filter(is_text).count();
+        self.out.texts = vec![SmallVec::new(); texts];
+        self.out.boxes = vec![SmallVec::new(); self.content.boxes.len()];
     }
 
     fn present(&self, line: &Line) -> SmallVec<[usize; 8]> {
@@ -1219,7 +1257,7 @@ impl Placer<'_> {
         }
     }
 
-    /// Places one line at `top` and returns its height.
+    /// Places one line at `top` and returns its bottom.
     fn line(&mut self, line_ix: usize, line: &Line, top: Pixels) -> Pixels {
         let content = self.content;
         let cells = &self.shaped.cells;
@@ -1236,7 +1274,7 @@ impl Placer<'_> {
                     _ => {}
                 }
             }
-            return px(0.);
+            return top;
         }
 
         let (above, below) = content.boxes[0].strut.extent();
@@ -1349,6 +1387,10 @@ impl Placer<'_> {
             hang(&mut main);
         }
         let height = main.height();
+        let top = match self.trim_above.take() {
+            Some(above) => top - (main.above - above).max(px(0.)),
+            None => top,
+        };
         let baseline = top + main.above;
         self.out.lines.push(InlineLine {
             top,
@@ -1366,7 +1408,7 @@ impl Placer<'_> {
                     _ => {}
                 }
             }
-            return height;
+            return top + height;
         }
 
         let group_baseline = |key: Option<usize>| match key
@@ -1512,7 +1554,7 @@ impl Placer<'_> {
                         atom.size.height - atom.margin.top - atom.margin.bottom,
                     );
                     if !visible {
-                        self.out.hidden_atoms.push(self.out.atoms.len());
+                        self.out.cut_atoms.push(self.out.atoms.len());
                     }
                     let extent = self.atom_extent(align, &atom);
                     let y = match align {
@@ -1628,7 +1670,7 @@ impl Placer<'_> {
                 }),
             ));
         }
-        height
+        top + height
     }
 }
 

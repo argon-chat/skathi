@@ -3,7 +3,7 @@
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { launch } from "../src/index";
-import { cases } from "../fixtures/inline-layout/src/cases";
+import { cases, type Item } from "../fixtures/inline-layout/src/cases";
 import { MEASURE, type Boxes } from "../fixtures/inline-layout/src/measure";
 import chromium from "../fixtures/inline-layout/chromium.json";
 
@@ -163,7 +163,7 @@ describe("an element a state shows", () => {
 });
 
 test(
-  "an inline-block an ellipsis or a line clamp cut off takes no click",
+  "an inline-block under an ellipsis takes the click, one past a line clamp does not",
   async () => {
     const CUT = {
       ellipsis: "width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis",
@@ -190,10 +190,348 @@ test(
       await Bun.sleep(50);
       return app.eval(`document.getElementById("cut").remove(), globalThis.clicks`);
     };
-    expect([await clicks(CUT.ellipsis), await clicks(CUT.clamp), await clicks(CUT.none)]).toEqual([0, 0, 1]);
+    expect([await clicks(CUT.ellipsis), await clicks(CUT.clamp), await clicks(CUT.none)]).toEqual([1, 0, 1]);
   },
   T,
 );
+
+test(
+  "an element :hover showed stays until its display transition ends",
+  async () => {
+    const shown = async () =>
+      JSON.parse(
+        String(
+          await app.eval(`(() => {
+            const row = document.querySelector(".row");
+            const s = row.children[0];
+            return JSON.stringify([row.matches(":hover"), getComputedStyle(s).display, s.offsetWidth]);
+          })()`),
+        ),
+      ) as [boolean, string, number];
+    const until = async (ok: (state: [boolean, string, number]) => boolean) => {
+      const deadline = Date.now() + 8000;
+      for (;;) {
+        const state = await shown();
+        if (ok(state) || Date.now() > deadline) return state;
+        await Bun.sleep(20);
+      }
+    };
+    await app.send("mouse", { x: 5, y: 500, kind: "move" });
+    await app.eval(`(() => {
+      const row = document.createElement("div");
+      row.className = "row";
+      const s = document.createElement("span");
+      s.className = "lingers";
+      s.append("Edit");
+      row.append(s, " tail");
+      document.getElementById("root").prepend(row);
+    })()`);
+    try {
+      expect(await shown()).toEqual([false, "none", 0]);
+      await app.send("mouse", { x: 100, y: 10, kind: "move" });
+      expect(await until(([, display]) => display !== "none")).toEqual([true, "inline-block", 40]);
+      await app.send("mouse", { x: 100, y: 500, kind: "move" });
+      expect(await until(([hovered]) => !hovered)).toEqual([false, "inline-block", 40]);
+      // The style is read at this moment, the width from the last frame.
+      expect(await until(([, display, width]) => display === "none" && width === 0)).toEqual([false, "none", 0]);
+    } finally {
+      await app.eval(`document.querySelector(".row").remove()`);
+    }
+  },
+  T,
+);
+
+describe("the rectangles of a range", () => {
+  /** A text by its number in the paragraph, or -1 for the paragraph, and an offset. */
+  type At = [node: number, offset: number];
+  const NESTED: Item = ["p", "", "one ", ["b", "", "two three four five"], " six ", ["i", "", "seven eight"]];
+  const WRAPS: Item = ["p", "", "one two three four five six seven"];
+  const PRE: Item = ["p", "white-space:pre", "one\ntwo"];
+  const MIXED: Item = [
+    "p",
+    "",
+    "one ",
+    ["button", "", "two"],
+    " three ",
+    ["span", "display:inline-block;width:10px;height:10px"],
+    " x",
+  ];
+  // The rectangles Chromium answers, and last the one around them.
+  const RANGES: [what: string, tree: Item, from: At, to: At, want: number[][]][] = [
+    [
+      "inside a text",
+      NESTED,
+      [0, 1],
+      [0, 3],
+      [
+        [10, 5, 20, 10],
+        [10, 5, 20, 10],
+      ],
+    ],
+    [
+      "from a text to the next",
+      NESTED,
+      [0, 1],
+      [1, 6],
+      [
+        [10, 5, 30, 10],
+        [40, 5, 60, 10],
+        [10, 5, 90, 10],
+      ],
+    ],
+    [
+      "over a line's end",
+      NESTED,
+      [1, 4],
+      [2, 2],
+      [
+        [80, 5, 140, 10],
+        [0, 25, 10, 10],
+        [0, 5, 220, 30],
+      ],
+    ],
+    [
+      "elements between two texts",
+      NESTED,
+      [0, 2],
+      [2, 1],
+      [
+        [20, 5, 20, 10],
+        [40, 5, 180, 10],
+        [40, 5, 180, 10],
+        [0, 25, 0, 10],
+        [20, 5, 200, 10],
+      ],
+    ],
+    [
+      "an element of its parent",
+      NESTED,
+      [-1, 1],
+      [-1, 2],
+      [
+        [40, 5, 180, 10],
+        [40, 5, 180, 10],
+        [40, 5, 180, 10],
+      ],
+    ],
+    [
+      "a caret",
+      NESTED,
+      [1, 4],
+      [1, 4],
+      [
+        [80, 5, 0, 10],
+        [80, 5, 0, 10],
+      ],
+    ],
+    ["a point between elements", NESTED, [-1, 1], [-1, 1], [[0, 0, 0, 0]]],
+    [
+      "a text alone on two lines",
+      WRAPS,
+      [0, 4],
+      [0, 28],
+      [
+        [40, 5, 180, 10],
+        [0, 25, 40, 10],
+        [0, 5, 220, 30],
+      ],
+    ],
+    [
+      "the space a line ends with",
+      WRAPS,
+      [0, 20],
+      [0, 24],
+      [
+        [195, 5, 25, 10],
+        [195, 5, 25, 10],
+      ],
+    ],
+    [
+      "a caret at a line's start",
+      WRAPS,
+      [0, 24],
+      [0, 24],
+      [
+        [0, 25, 0, 10],
+        [0, 25, 0, 10],
+      ],
+    ],
+    [
+      "a centred text",
+      ["p", "text-align:center", "one two"],
+      [0, 4],
+      [0, 5],
+      [
+        [125, 5, 10, 10],
+        [125, 5, 10, 10],
+      ],
+    ],
+    [
+      "a justified text",
+      ["p", "text-align:justify", "one two three four five six seven"],
+      [0, 4],
+      [0, 7],
+      [
+        [45, 5, 30, 10],
+        [45, 5, 30, 10],
+      ],
+    ],
+    [
+      "a line break",
+      PRE,
+      [0, 1],
+      [0, 6],
+      [
+        [10, 5, 20, 10],
+        [30, 5, 0, 10],
+        [0, 25, 20, 10],
+        [0, 5, 30, 30],
+      ],
+    ],
+    [
+      "a line of preformatted text",
+      PRE,
+      [0, 0],
+      [0, 3],
+      [
+        [0, 5, 30, 10],
+        [0, 5, 30, 10],
+      ],
+    ],
+    [
+      "collapsed white space",
+      ["p", "", "  one   two "],
+      [0, 1],
+      [0, 9],
+      [
+        [0, 5, 50, 10],
+        [0, 5, 50, 10],
+      ],
+    ],
+    [
+      "a tall line",
+      ["p", "line-height:40px", "one two"],
+      [0, 0],
+      [0, 3],
+      [
+        [0, 15, 30, 10],
+        [0, 15, 30, 10],
+      ],
+    ],
+    [
+      "a transformed text",
+      ["p", "transform:scale(2);transform-origin:0 0", "one two"],
+      [0, 4],
+      [0, 6],
+      [
+        [80, 10, 40, 20],
+        [80, 10, 40, 20],
+      ],
+    ],
+    [
+      "atomic boxes",
+      MIXED,
+      [0, 1],
+      [3, 1],
+      [
+        [10, 8, 30, 10],
+        [40, 0, 40, 26],
+        [45, 8, 30, 10],
+        [80, 8, 70, 10],
+        [150, 8, 10, 10],
+        [160, 8, 10, 10],
+        [10, 0, 160, 26],
+      ],
+    ],
+  ];
+  const READ = `(p, o) => {
+    const near = (r) => [r.left - o.left, r.top - o.top, r.width, r.height].map((v) => Math.round(v));
+    return (from, to) => {
+      const texts = [];
+      const walk = (n) => n.nodeType === 3 ? texts.push(n) : n.childNodes.forEach(walk);
+      walk(p);
+      const range = document.createRange();
+      range.setStart(from[0] < 0 ? p : texts[from[0]], from[1]);
+      range.setEnd(to[0] < 0 ? p : texts[to[0]], to[1]);
+      const box = range.getBoundingClientRect();
+      const nowhere = box.width === 0 && box.height === 0;
+      return [...[...range.getClientRects()].map(near), nowhere ? [0, 0, 0, 0] : near(box)];
+    };
+  }`;
+  const BUILD = `(tree) => {
+    const build = (t) => {
+      if (typeof t === "string") return document.createTextNode(t);
+      const [tag, style, ...children] = t;
+      const e = document.createElement(tag);
+      e.setAttribute("style", style);
+      e.append(...children.map(build));
+      return e;
+    };
+    const p = build(tree);
+    p.id = "ranged";
+    document.getElementById("root").prepend(p);
+    return p;
+  }`;
+
+  for (const [what, tree, from, to, want] of RANGES)
+    test(
+      what,
+      async () => {
+        const got = JSON.parse(
+          String(
+            await app.eval(`(() => {
+              const p = (${BUILD})(${JSON.stringify(tree)});
+              const got = (${READ})(p, p.getBoundingClientRect())(${JSON.stringify(from)}, ${JSON.stringify(to)});
+              p.remove();
+              return JSON.stringify(got);
+            })()`),
+          ),
+        ) as number[][];
+        const near =
+          got.length === want.length && got.every((r, i) => r.every((v, j) => Math.abs(v - want[i]![j]!) <= 1));
+        expect(near ? want : got).toEqual(want);
+      },
+      T,
+    );
+
+  test(
+    "follow the text as the page moves and changes under them",
+    async () => {
+      const read = async (change: string) =>
+        JSON.parse(
+          String(
+            await app.eval(`(() => {
+              const p = document.getElementById("ranged");
+              ${change}
+              return JSON.stringify((${READ})(p, document.getElementById("root").getBoundingClientRect())([0, 4], [0, 7]));
+            })()`),
+          ),
+        ) as number[][];
+      await app.eval(`void (${BUILD})(["p", "", "one two three"])`);
+      try {
+        expect(await read("")).toEqual([
+          [40, 5, 30, 10],
+          [40, 5, 30, 10],
+        ]);
+        // Long enough for the paragraph to be drawn from what an earlier frame recorded.
+        await Bun.sleep(400);
+        const above = `const d = document.createElement("div"); d.id = "above"; d.style.height = "30px"; p.before(d);`;
+        expect(await read(above)).toEqual([
+          [40, 35, 30, 10],
+          [40, 35, 30, 10],
+        ]);
+        expect(await read(`p.firstChild.data = "on  two"; p.style.paddingLeft = "7px";`)).toEqual([
+          [37, 35, 30, 10],
+          [37, 35, 30, 10],
+        ]);
+        expect(await read(`p.style.display = "none";`)).toEqual([[0, 0, 0, 0]]);
+      } finally {
+        await app.eval(`document.getElementById("ranged").remove(), document.getElementById("above")?.remove()`);
+      }
+    },
+    T,
+  );
+});
 
 describe("a paragraph that changes", () => {
   /** The boxes in the case after `change`, and those of the same content in new elements. */

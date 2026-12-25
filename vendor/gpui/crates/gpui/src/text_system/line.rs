@@ -602,6 +602,28 @@ impl WrappedLine {
         chars.iter().all(|c| c.left <= c.right).then_some(chars)
     }
 
+    /// vue-native fork: the lines the text wrapped into, top to bottom.
+    pub(crate) fn vn_rows(&self, mut row: impl FnMut(VnRow), line_height: Pixels) {
+        let layout = &self.layout.unwrapped_layout;
+        let breaks = &self.wrap_boundaries;
+        let (mut start, mut x) = (0, px(0.));
+        for (ix, line_box) in self.layout.line_boxes(line_height).into_iter().enumerate() {
+            let next = breaks.get(ix).map(|at| {
+                let glyph = &layout.runs[at.run_ix].glyphs[at.glyph_ix];
+                (glyph.index, glyph.position.x)
+            });
+            let (end, right) = next.unwrap_or((self.text.len(), layout.width));
+            row(VnRow {
+                range: start..end.max(start),
+                x,
+                width: right - x,
+                line_box,
+                last: next.is_none(),
+            });
+            (start, x) = (end, right);
+        }
+    }
+
     /// vue-native fork: where the first line starts within `width`.
     pub(crate) fn vn_start(&self, align: TextAlign, width: Pixels) -> Pixels {
         let layout = &self.layout.unwrapped_layout;
@@ -645,6 +667,16 @@ impl WrappedLine {
 
         Ok(())
     }
+}
+
+/// vue-native fork: one of the lines a text wrapped into.
+pub(crate) struct VnRow {
+    pub range: Range<usize>,
+    /// Where it starts in the unwrapped line, and how far it goes on there.
+    pub x: Pixels,
+    pub width: Pixels,
+    pub line_box: LineBox,
+    pub last: bool,
 }
 
 /// vue-native fork: the glyphs of a line painted away from their places, and glyphs that are not in

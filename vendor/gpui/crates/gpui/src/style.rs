@@ -1813,6 +1813,40 @@ fn representative_color(background: &Background) -> Hsla {
     }
 }
 
+/// vue-native fork: paints the decoration of an inline box line by line: `rows` are the border boxes
+/// of its fragments. `paint` gets the box the decoration covers, under a mask that leaves the line's
+/// slice of it; with `clone` (`box-decoration-break: clone`) every fragment is a box of its own.
+pub fn vn_for_fragments(
+    rows: &[Bounds<Pixels>],
+    clone: bool,
+    window: &mut Window,
+    mut paint: impl FnMut(Bounds<Pixels>, &mut Window),
+) {
+    // What a shadow paints outside the box.
+    const OUTSIDE: Pixels = px(1e4);
+    let total = rows
+        .iter()
+        .fold(px(0.), |sum, fragment| sum + fragment.size.width);
+    let mut offset = px(0.);
+    for (i, slice) in rows.iter().enumerate() {
+        let mut fragment = *slice;
+        let clip = if clone {
+            None
+        } else {
+            let left = if i == 0 { OUTSIDE } else { px(0.) };
+            let right = if i + 1 == rows.len() { OUTSIDE } else { px(0.) };
+            fragment.origin.x -= offset;
+            fragment.size.width = total;
+            offset += slice.size.width;
+            Some(ContentMask::rect(Bounds::from_corners(
+                slice.origin - point(left, OUTSIDE),
+                slice.bottom_right() + point(right, OUTSIDE),
+            )))
+        };
+        window.with_content_mask(clip, |window| paint(fragment, window));
+    }
+}
+
 impl Style {
     /// [`Style::vn_contain_size`]: the inline (horizontal) axis.
     pub const CONTAIN_INLINE_SIZE: u8 = 1;
@@ -2593,7 +2627,7 @@ impl Style {
                 style
             });
             let style = sliced.as_ref().unwrap_or(self);
-            style.for_fragments(&rows, clone, window, |fragment, window| {
+            vn_for_fragments(&rows, clone, window, |fragment, window| {
                 style.paint_shaded(
                     fragment,
                     None,
@@ -2702,41 +2736,8 @@ impl Style {
         mut paint: impl FnMut(Bounds<Pixels>, &mut Window),
     ) {
         match rows {
-            Some((rows, clone)) => self.for_fragments(rows, *clone, window, paint),
+            Some((rows, clone)) => vn_for_fragments(rows, *clone, window, paint),
             None => paint(bounds, window),
-        }
-    }
-
-    /// Each line of an inline box, as the box its decoration covers there.
-    fn for_fragments(
-        &self,
-        rows: &[Bounds<Pixels>],
-        clone: bool,
-        window: &mut Window,
-        mut paint: impl FnMut(Bounds<Pixels>, &mut Window),
-    ) {
-        // What a shadow paints outside the box.
-        const OUTSIDE: Pixels = px(1e4);
-        let total = rows
-            .iter()
-            .fold(px(0.), |sum, fragment| sum + fragment.size.width);
-        let mut offset = px(0.);
-        for (i, slice) in rows.iter().enumerate() {
-            let mut fragment = *slice;
-            let clip = if clone {
-                None
-            } else {
-                let left = if i == 0 { OUTSIDE } else { px(0.) };
-                let right = if i + 1 == rows.len() { OUTSIDE } else { px(0.) };
-                fragment.origin.x -= offset;
-                fragment.size.width = total;
-                offset += slice.size.width;
-                Some(ContentMask::rect(Bounds::from_corners(
-                    slice.origin - point(left, OUTSIDE),
-                    slice.bottom_right() + point(right, OUTSIDE),
-                )))
-            };
-            window.with_content_mask(clip, |window| paint(fragment, window));
         }
     }
 

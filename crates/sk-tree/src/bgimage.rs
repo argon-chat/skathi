@@ -19,23 +19,40 @@ use sk_css::{BackgroundSize, PaintLayer, TileLength};
 /// skipped with an advisory instead of flooding the scene.
 const MAX_TILES: usize = 4096;
 
+/// The fragments of the inline box a stack is painted for, and whether each is a box of its own
+/// (`box-decoration-break: clone`).
+pub(crate) type Lines = (gpui::VnInlineFragments, bool);
+
 pub(crate) fn layer_element(
     id: u32,
     stack: Vec<PaintLayer>,
     parent: &gpui::StyleRefinement,
+    lines: Option<Lines>,
 ) -> AnyElement {
     use gpui::Refineable as _;
     let mut geometry = Box::<gpui::Style>::default();
     geometry.refine(parent);
+    let in_a_line = lines.is_some();
     let mut c = canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
-            let outer = bounds.extend(geometry.border_widths.to_pixels(window.rem_size()));
-            paint_stack(id, &stack, &geometry, outer, window, cx);
+            let mut paint = |outer, window: &mut Window| {
+                paint_stack(id, &stack, &geometry, outer, window, cx);
+            };
+            match &lines {
+                Some((lines, clone)) => gpui::vn_for_fragments(&lines.get(), *clone, window, paint),
+                None => {
+                    let borders = geometry.border_widths.to_pixels(window.rem_size());
+                    paint(bounds.extend(borders), window)
+                }
+            }
         },
     );
     let style = c.style();
     style.position = Some(gpui::Position::Absolute);
+    if in_a_line {
+        return c.into_any_element();
+    }
     let zero = || Some(gpui::Length::Definite(px(0.).into()));
     style.inset.top = zero();
     style.inset.right = zero();

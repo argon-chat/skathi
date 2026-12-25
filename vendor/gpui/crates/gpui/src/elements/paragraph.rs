@@ -8,11 +8,11 @@ use crate::{
     FontRun, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Length, Pixels, Point,
     SharedString, Size, Style, TextAlign, TextLayout, TextOverflow, TextRun, TextStyle,
     VnInlineAlign, WhiteSpace, Window, WindowTextSystem, WrappedLine, point, px, size,
-    text_system::decoration_runs,
     text_system::inline_layout::{
         AtomSize, BrokenLines, InlineBoxStyle, InlineContent, InlineItemStyle, InlineLayout,
-        InlineSpace, InlineTextStyle, ShapedInline, Strut,
+        InlineSpace, InlineTextStyle, LineTrim, ShapedInline, Strut,
     },
+    text_system::{CLAMP_MARK, decoration_runs},
 };
 use smallvec::SmallVec;
 use std::{cell::RefCell, rc::Rc};
@@ -70,12 +70,22 @@ struct ParagraphState {
 }
 
 impl ParagraphState {
-    fn hides(&self, atom: usize) -> bool {
-        self.layout
-            .borrow()
-            .as_ref()
-            .is_some_and(|layout| layout.hidden_atoms.contains(&atom))
+    fn shown(&self, atom: usize) -> Shown {
+        match self.layout.borrow().as_ref() {
+            Some(layout) if layout.clamped_atoms.contains(&atom) => Shown::Nowhere,
+            Some(layout) if layout.cut_atoms.contains(&atom) => Shown::UnderEllipsis,
+            _ => Shown::Whole,
+        }
     }
+}
+
+/// What of an atom is left by the ellipsis and the line clamp around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown {
+    Whole,
+    /// Not painted, and still under the pointer.
+    UnderEllipsis,
+    Nowhere,
 }
 
 /// What a paragraph's layout depends on, held by its layout node.
@@ -218,11 +228,57 @@ fn strut_of(style: &TextStyle, window: &Window) -> Strut {
     }
 }
 
+/// An edge of a line's glyphs, CSS `text-box-edge`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VnTextEdge {
+    /// The font's ascent or descent.
+    Text,
+    /// The top of capitals.
+    Cap,
+    /// The top of a lowercase x.
+    Ex,
+    /// The baseline.
+    Alphabetic,
+}
+
+/// CSS `text-box-trim`: the edges a [`Paragraph`]'s first line starts at and its last one ends at,
+/// in place of the line's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VnTextTrim {
+    /// The upper edge of the first line.
+    pub start: Option<VnTextEdge>,
+    /// The lower edge of the last line.
+    pub end: Option<VnTextEdge>,
+}
+
+impl VnTextTrim {
+    fn resolve(self, strut: &Strut, window: &Window) -> LineTrim {
+        let system = window.text_system();
+        let or_ascent = |height: Pixels| match height.0.is_finite() && height > px(0.) {
+            true => height,
+            false => strut.ascent,
+        };
+        LineTrim {
+            above: self.start.map(|edge| match edge {
+                VnTextEdge::Text => strut.ascent,
+                VnTextEdge::Cap => or_ascent(system.cap_height(strut.font_id, strut.font_size)),
+                VnTextEdge::Ex => or_ascent(system.x_height(strut.font_id, strut.font_size)),
+                VnTextEdge::Alphabetic => px(0.),
+            }),
+            below: self.end.map(|edge| match edge {
+                VnTextEdge::Text => strut.descent,
+                _ => px(0.),
+            }),
+        }
+    }
+}
+
 impl InlineBuilder {
-    fn new(window: &Window) -> Self {
+    fn new(trim: VnTextTrim, window: &Window) -> Self {
         let style = window.text_style();
         let strut = strut_of(&style, window);
-        let ellipsis = match &style.text_overflow {
+        let max_lines = style.line_clamp.filter(|lines| *lines > 0);
+        let overflow_mark = match &style.text_overflow {
             Some(
                 TextOverflow::Truncate(mark)
                 | TextOverflow::TruncateStart(mark)
@@ -244,8 +300,10 @@ impl InlineBuilder {
                 rules,
                 indent: style.vn_text_indent,
                 align: style.text_align,
-                max_lines: style.line_clamp.filter(|lines| *lines > 0),
-                ellipsis,
+                max_lines,
+                cuts_overflow: overflow_mark.is_some(),
+                ellipsis: overflow_mark.or_else(|| max_lines.map(|_| CLAMP_MARK.into())),
+                trim: trim.resolve(&strut, window),
                 rem_size: window.rem_size(),
                 ..Default::default()
             },
@@ -473,13 +531,17 @@ pub struct InlineChild {
 }
 
 impl InlineChild {
-    /// Nothing of an atom an ellipsis or a line clamp cut off shows or takes the pointer.
-    fn unless_cut(&mut self, window: &mut Window, f: impl FnOnce(&mut AnyElement, &mut Window)) {
-        let cut = self
+    fn masked_if(
+        &mut self,
+        hidden: impl FnOnce(Shown) -> bool,
+        window: &mut Window,
+        f: impl FnOnce(&mut AnyElement, &mut Window),
+    ) {
+        let shown = self
             .place
             .as_ref()
-            .is_some_and(|(paragraph, atom)| paragraph.hides(*atom));
-        let mask = cut.then(|| ContentMask::rect(Bounds::default()));
+            .map_or(Shown::Whole, |(paragraph, atom)| paragraph.shown(*atom));
+        let mask = hidden(shown).then(|| ContentMask::rect(Bounds::default()));
         window.with_content_mask(mask, |window| f(&mut self.child, window));
     }
 }
@@ -555,7 +617,8 @@ impl Element for InlineChild {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.unless_cut(window, |child, window| {
+        let hidden = |shown| shown == Shown::Nowhere;
+        self.masked_if(hidden, window, |child, window| {
             child.prepaint(window, cx);
         });
     }
@@ -570,19 +633,30 @@ impl Element for InlineChild {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.unless_cut(window, |child, window| child.paint(window, cx));
+        let hidden = |shown| shown != Shown::Whole;
+        self.masked_if(hidden, window, |child, window| child.paint(window, cx));
     }
 }
 
 /// See the [module](self).
 pub struct Paragraph {
     children: Vec<AnyElement>,
+    trim: VnTextTrim,
+}
+
+impl Paragraph {
+    /// Trims the first and the last line to an edge of their glyphs.
+    pub fn trim(mut self, trim: VnTextTrim) -> Self {
+        self.trim = trim;
+        self
+    }
 }
 
 /// A block of lines made of `children`.
 pub fn paragraph(children: impl IntoIterator<Item = AnyElement>) -> Paragraph {
     Paragraph {
         children: children.into_iter().collect(),
+        trim: VnTextTrim::default(),
     }
 }
 
@@ -616,12 +690,12 @@ impl Element for Paragraph {
     ) -> (LayoutId, ParagraphFrame) {
         let outer = window
             .inline_builder
-            .replace(Box::new(InlineBuilder::new(window)));
+            .replace(Box::new(InlineBuilder::new(self.trim, window)));
         for child in &mut self.children {
             child.request_layout(window, cx);
         }
         let builder = std::mem::replace(&mut window.inline_builder, outer);
-        let builder = builder.unwrap_or_else(|| Box::new(InlineBuilder::new(window)));
+        let builder = builder.unwrap_or_else(|| Box::new(InlineBuilder::new(self.trim, window)));
         let InlineBuilder {
             state,
             content,

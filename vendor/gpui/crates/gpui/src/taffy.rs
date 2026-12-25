@@ -1606,10 +1606,6 @@ impl Measurer<NodeContext> for NodeMeasurer<'_> {
                     y: bounds.origin.y.0 * scale,
                 };
                 match *node {
-                    // One past the last line of a line clamp is nowhere, and takes no room there.
-                    InlineNode::Atom(_) if bounds.size == Size::default() => {
-                        item.size = TaffySize::ZERO;
-                    }
                     InlineNode::Atom(_) => {}
                     InlineNode::OutOfFlow(ix) => {
                         item.containing_area = paragraph.containing_area(ix, &lines).map(|area| {

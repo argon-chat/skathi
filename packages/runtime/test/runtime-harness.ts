@@ -721,6 +721,7 @@ export function createRuntime(
     "__sk_selection_set",
     "__sk_selection_text",
     "__sk_selection_rebase",
+    "__sk_range_rects",
     "__sk_hit_at",
     "__sk_pointer_capture",
     "__sk_set_node_lookup",
@@ -897,6 +898,7 @@ export function createRuntime(
       if (!s) return;
       for (const at of [0, 3]) if (s[at + 2] && s[at] === el) [s[at], s[at + 2]] = [text, 0];
     },
+    () => [],
     (x: number, y: number, all: number) => {
       host.hit.calls.push([x, y, all]);
       return host.hit.answer(x, y, all);
@@ -995,7 +997,7 @@ export function createRuntime(
   ];
   if (options.selection === false) {
     const first = params.indexOf("__sk_selection_get");
-    for (let i = first; i < first + 4; i++) args[i] = undefined;
+    for (let i = first; i < first + 5; i++) args[i] = undefined;
   }
 
   options.beforeRuntime?.(fakeGlobal);

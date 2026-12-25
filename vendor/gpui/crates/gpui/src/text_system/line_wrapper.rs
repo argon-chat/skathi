@@ -586,7 +586,7 @@ fn width_for_char(
     }
 }
 
-fn truncate_runs(
+pub(crate) fn truncate_runs(
     runs: &[TextRun],
     removed: Range<usize>,
     affix: &str,

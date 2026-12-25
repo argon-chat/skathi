@@ -418,14 +418,16 @@ fn shape(of: TextKey, window: &Window) -> ShapedText {
         }
         _ => (text.clone(), Cow::Borrowed(&runs[..])),
     };
-    let lines = window.text_system().shape_text_with(
-        shown,
-        size,
-        &runs,
-        wraps.then_some(of.width),
-        style.line_clamp,
-        style.wrap(),
-    );
+    let system = window.text_system();
+    let lines = match style.line_clamp {
+        Some(max) if wraps && max > 0 => {
+            system.shape_clamped_text(shown, size, &runs, of.width, max, style.wrap())
+        }
+        clamp => {
+            let width = wraps.then_some(of.width);
+            system.shape_text_with(shown, size, &runs, width, clamp, style.wrap())
+        }
+    };
     let lines = lines.map(|lines| lines.into_vec()).unwrap_or_else(|error| {
         log::error!("text in a picture: {error:#}");
         Vec::new()

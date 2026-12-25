@@ -240,6 +240,21 @@ declare function __sk_selection_set(
   focusOffset: number,
 ): boolean;
 declare function __sk_selection_text(): string;
+/** `getClientRects()` of the range between two boundary points, or its `getBoundingClientRect()` with `bounding`. */
+declare function __sk_range_rects(
+  start: SkNodeId,
+  startOffset: number,
+  end: SkNodeId,
+  endOffset: number,
+  bounding: false,
+): Iterable<DOMRect> & { length: number };
+declare function __sk_range_rects(
+  start: SkNodeId,
+  startOffset: number,
+  end: SkNodeId,
+  endOffset: number,
+  bounding: true,
+): DOMRect;
 /** `element`'s own text became the Text child `text`: a boundary in it moves with it. */
 declare function __sk_selection_rebase(element: SkNodeId, text: SkNodeId): void;
 

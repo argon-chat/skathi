@@ -1,6 +1,6 @@
 use gpui::{
     px, AnyElement, App, Bounds, Display, Element, ElementId, FlexDirection, GlobalElementId,
-    InspectorElementId, LayoutId, Pixels, Style, Window,
+    InspectorElementId, LayoutId, Pixels, Style, VnTextEdge, VnTextTrim, Window,
 };
 use sk_css::{TextBoxEdge, TextBoxMetrics, TextBoxTrim};
 
@@ -30,6 +30,32 @@ impl Trim {
             trim,
             edge: crate::inherit::layout_value(tree, id, true, |style| style.text_box_edge),
         })
+    }
+
+    /// What is left of it where only these sides can be trimmed.
+    pub(crate) fn only(self, start: bool, end: bool) -> Option<Self> {
+        let trim = self.trim.only(start, end);
+        (trim != TextBoxTrim::None).then_some(Self { trim, ..self })
+    }
+
+    /// The trim, as the lines of a paragraph take it.
+    pub(crate) fn of_lines(trim: Option<Self>) -> VnTextTrim {
+        let Some(Self { trim, edge }) = trim else {
+            return VnTextTrim::default();
+        };
+        let over = match edge {
+            TextBoxEdge::Cap | TextBoxEdge::CapAlphabetic => VnTextEdge::Cap,
+            TextBoxEdge::Ex | TextBoxEdge::ExAlphabetic => VnTextEdge::Ex,
+            _ => VnTextEdge::Text,
+        };
+        let under = match edge.ends_at_baseline() {
+            true => VnTextEdge::Alphabetic,
+            false => VnTextEdge::Text,
+        };
+        VnTextTrim {
+            start: trim.trims_start().then_some(over),
+            end: trim.trims_end().then_some(under),
+        }
     }
 
     pub(crate) fn wrap(trim: Option<Self>, child: AnyElement) -> AnyElement {

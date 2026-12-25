@@ -3,14 +3,18 @@
 // The selection lives in the host (drags, double click, Shift+click and Ctrl+A change it without a JS round trip);
 // `Selection` reads it on every access through `__sk_selection_get` and writes through `__sk_selection_set`. A boundary
 // in an element's own text (no Text child in the mirror) is handed out as a real Text node by `materialize`.
-// `Range` is a plain JS object over mirror nodes but STATIC (DOM mutations do not move it), and its rects are element
-// boxes, not glyph boxes. `selectstart` and `selectionchange` are host events dispatched by runtime.ts. This module
-// reads no ambient names: everything comes in through `env`, and without `env.host` nothing installs.
+// `Range` is a plain JS object over mirror nodes but STATIC (DOM mutations do not move it). `selectstart` and
+// `selectionchange` are host events dispatched by runtime.ts. This module reads no ambient names: everything comes in
+// through `env`, and without `env.host` nothing installs.
 
 export interface SelectionHost {
   get(): string;
   set(anchor: number, anchorOffset: number, focus: number, focusOffset: number): boolean;
   text(): string;
+  /** `getClientRects()` of the range between two boundary points. */
+  rects(start: number, startOffset: number, end: number, endOffset: number): Iterable<DOMRectLike>;
+  /** Its `getBoundingClientRect()`. */
+  box(start: number, startOffset: number, end: number, endOffset: number): DOMRectLike;
 }
 
 export interface SelNode {
@@ -28,8 +32,6 @@ export interface SelectionEnv {
   isNode(x: unknown): x is SelNode;
   root(): SelNode | null;
   materialize(el: SelNode): SelNode | null;
-  rects(el: SelNode): Iterable<DOMRectLike>;
-  makeRect(x: number, y: number, w: number, h: number): DOMRectLike;
   createText(data: string): SelNode;
   createFragment(): SelNode;
   warn(key: string, msg: string): void;
@@ -295,40 +297,10 @@ export function installSelection(env: SelectionEnv): void {
       return out;
     }
     getClientRects() {
-      const out: DOMRectLike[] = [];
-      const seen = new Set<SelNode>();
-      const add = (n: SelNode | null) => {
-        const el = n && (n.kind === 1 ? n : n.parentNode);
-        if (!el || seen.has(el)) return;
-        seen.add(el);
-        out.push(...env.rects(el));
-      };
-      const partial = isText(this._sc) || isText(this._ec);
-      const whole = contained(this);
-      if (partial || !whole.length) {
-        env.warn(
-          "range:rects",
-          "Range.getBoundingClientRect() / getClientRects(): a range inside a text answers its element's box — " +
-            "Skathi keeps no glyph boxes outside a selection drag",
-        );
-      }
-      if (isText(this._sc)) add(this._sc);
-      for (const n of whole) add(n);
-      if (isText(this._ec)) add(this._ec);
-      if (!out.length) add(this._sc.kind === 1 ? (this._sc.childNodes[this._so] ?? this._sc) : this._sc);
-      return out;
+      return host!.rects(this._sc.__skId, this._so, this._ec.__skId, this._eo);
     }
     getBoundingClientRect() {
-      const rects = this.getClientRects();
-      if (!rects.length) return env.makeRect(0, 0, 0, 0);
-      let [l, t, r, b] = [Infinity, Infinity, -Infinity, -Infinity];
-      for (const x of rects) {
-        l = Math.min(l, x.left);
-        t = Math.min(t, x.top);
-        r = Math.max(r, x.right);
-        b = Math.max(b, x.bottom);
-      }
-      return env.makeRect(l, t, r - l, b - t);
+      return host!.box(this._sc.__skId, this._so, this._ec.__skId, this._eo);
     }
     deleteContents() {
       if (this.collapsed) return;

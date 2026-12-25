@@ -30,6 +30,7 @@ mod font_api;
 mod fonts;
 mod fullscreen;
 mod geometry_js;
+mod glyph_boxes;
 pub mod haptics;
 mod idmap;
 pub mod iframe;
