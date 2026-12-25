@@ -221,6 +221,10 @@ pub(crate) fn begin_frame(win: WinKey) {
     STUCK.with(|m| m.borrow_mut().retain(|_, s| s.win != win));
 }
 
+pub(crate) fn any() -> bool {
+    STUCK.with(|m| !m.borrow().is_empty())
+}
+
 pub(crate) fn gc(live: &dyn Fn(u32) -> bool) {
     STUCK.with(|m| m.borrow_mut().retain(|&id, _| live(id)));
 }
@@ -296,27 +300,49 @@ pub(crate) fn travels(
                 } else {
                     (s.insets.top, s.insets.bottom)
                 };
-                if let Some(end) = end {
-                    // Held up until the scroll brings its own place into view.
-                    let length = f64::from((b.0 - cb.0).max(0.0));
-                    let until = f64::from(b.1 - port.1 + end) + scrolled;
-                    held += length;
-                    travels.push(sk_css::timeline::Travel {
-                        from: until - length,
-                        length,
-                    });
-                }
-                if let Some(start) = start {
-                    travels.push(sk_css::timeline::Travel {
-                        from: f64::from(b.0 - port.0 - start) + scrolled,
-                        length: f64::from((cb.1 - b.1).max(0.0)),
-                    });
-                }
+                held += travels_of(b, cb, port, (start, end), scrolled, &mut travels);
             }
             cur = crate::tree::read_tree(|t| crate::scroll::scroll_parent(t, cur));
         }
     });
     (held, travels)
+}
+
+/// Adds the travels of a box along one axis, and returns how far the first of them holds it back
+/// from where flow puts it.
+fn travels_of(
+    b: (f32, f32),
+    cb: (f32, f32),
+    port: (f32, f32),
+    (start, end): (Option<f32>, Option<f32>),
+    scrolled: f64,
+    travels: &mut Vec<sk_css::timeline::Travel>,
+) -> f64 {
+    let back = f64::from((b.0 - cb.0).max(0.0));
+    let forth = f64::from((cb.1 - b.1).max(0.0));
+    let from = start.map(|start| f64::from(b.0 - port.0 - start) + scrolled);
+    let until = end.map(|end| f64::from(b.1 - port.1 + end) + scrolled);
+    let mut travel = |from: f64, length: f64| {
+        travels.push(sk_css::timeline::Travel { from, length });
+    };
+    match (from, until) {
+        // It does not fit between the insets, and the start one wins all the way.
+        (Some(from), Some(until)) if from < until => travel(from - back, back + forth),
+        (from, until) => {
+            // Held up until the scroll brings its own place into view.
+            if let Some(until) = until {
+                travel(until - back, back);
+            }
+            if let Some(from) = from {
+                travel(from, forth);
+            }
+        }
+    }
+    if end.is_some() {
+        back
+    } else {
+        0.0
+    }
 }
 
 pub(crate) fn wrap(id: u32, spec: Option<Spec>, inner: AnyElement) -> AnyElement {
@@ -465,6 +491,44 @@ impl Element for Sticky {
 mod tests {
     use super::*;
     use crate::tree::with_tree;
+
+    #[test]
+    fn travels_follow_the_shift_through_a_whole_scroll() {
+        let cb = (100.0, 1500.0);
+        for (size, start, end) in [
+            (100.0, Some(20.0), Some(30.0)),
+            (500.0, Some(20.0), Some(30.0)),
+            (260.0, Some(20.0), Some(30.0)),
+            (500.0, None, Some(30.0)),
+            (500.0, Some(20.0), None),
+        ] {
+            let b = (700.0, 700.0 + size);
+            let insets = Insets {
+                top: start,
+                bottom: end,
+                ..Insets::default()
+            };
+            let mut travels = Vec::new();
+            let back = travels_of(b, cb, (0.0, 300.0), (start, end), 0.0, &mut travels);
+            for scroll in (0..2000).step_by(10) {
+                let up = |(a, z): (f32, f32)| Area {
+                    top: a - scroll as f32,
+                    bottom: z - scroll as f32,
+                    ..Area::default()
+                };
+                let shift = offset(up(b), up(cb), area(0.0, 0.0, 0.0, 300.0), insets).1;
+                let travelled = travels
+                    .iter()
+                    .map(|t| (f64::from(scroll) - t.from).clamp(0.0, t.length))
+                    .sum::<f64>();
+                assert_eq!(
+                    travelled - back,
+                    f64::from(shift),
+                    "{size} {insets:?} at {scroll}"
+                );
+            }
+        }
+    }
 
     fn area(left: f32, top: f32, width: f32, height: f32) -> Area {
         Area::of((left, top, width, height))

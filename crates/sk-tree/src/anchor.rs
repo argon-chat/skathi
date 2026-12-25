@@ -136,6 +136,10 @@ pub(crate) fn gc(live: &dyn Fn(u32) -> bool) {
     PLACED.with(|m| m.borrow_mut().retain(|of, _| live(of.node)));
 }
 
+pub(crate) fn any_placed() -> bool {
+    PLACED.with(|m| !m.borrow().is_empty())
+}
+
 /// Whether the window holds a box that moves with another one.
 pub(crate) fn places_boxes(win: WinKey) -> bool {
     PLACED.with(|m| m.borrow().values().any(|p| p.win == win && p.live))

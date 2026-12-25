@@ -842,7 +842,9 @@ pub fn tree_revision() -> u64 {
 pub fn flush_changes_kind() -> Flush {
     let dirty = tree::with_tree(|t| t.take_dirty());
     let resized = VIEWPORT_LAYOUT_PENDING.replace(false);
-    let redraw = SHELL_REDRAW_PENDING.replace(false);
+    // A flush inside a layout answers to that layout alone.
+    let redraw = SHELL_REDRAW_PENDING.replace(false)
+        | (!containers::laying_out() && timeline::take_elsewhere());
     if dirty {
         tree::restyle_all();
         render::gc_node_state();

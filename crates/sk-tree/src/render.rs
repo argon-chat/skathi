@@ -553,6 +553,7 @@ pub(crate) fn gc_node_state() {
     crate::cull::gc(&live);
     crate::scroll::gc(&live);
     crate::sticky::gc(&live);
+    crate::timeline::gc(&live);
     crate::text_roll::gc(&live);
     crate::glyph_boxes::gc(&live);
     crate::anchor::gc(&live);
@@ -2385,8 +2386,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
     LAYOUTS.with(|c| c.set(c.get().wrapping_add(1)));
     // A press or a focus move after the last flush still draws from what the animator holds.
     tree::settle_states(false);
-    // Nothing measures a pop-out's layout before it is painted; the primary window's next frame does.
-    crate::timeline::before_build(false);
+    crate::timeline::before_secondary_build();
     let now = crate::containers::layout_time();
     arm_pick_hitboxes(window);
     let win = windows::key(window);
@@ -2881,9 +2881,15 @@ fn build_node<V: 'static>(
                     let overflow = &d.style().overflow;
                     overflow.x == Some(Overflow::Scroll) || overflow.y == Some(Overflow::Scroll)
                 };
-                let scroll_handle = scrolls.then(|| {
-                    SCROLL_HANDLES.with(|m| m.borrow_mut().entry(id).or_default().clone())
-                });
+                let handle =
+                    || SCROLL_HANDLES.with(|m| m.borrow_mut().entry(id).or_default().clone());
+                let scroll_handle = scrolls.then(handle);
+                if !scrolls && crate::timeline::scrolls_hidden(id, node) {
+                    let h = handle();
+                    d = d.track_scroll(&h);
+                    crate::scroll::note_built(id, &h);
+                    crate::snap::note_built(id, snaps(node));
+                }
                 if let Some(h) = &scroll_handle {
                     let scroller = crate::scroll::ScrollBox::Port(h.clone());
                     let chain_x = extras.overscroll_x.is_none_or(|b| b.chains());

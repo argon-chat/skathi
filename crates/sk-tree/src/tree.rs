@@ -842,6 +842,21 @@ impl Tree {
         false
     }
 
+    /// Has the next flush start the CSS animations that do not run.
+    fn rebind_animations(&mut self) {
+        let animated = self.nodes.iter().enumerate().filter_map(|(i, slot)| {
+            let cs = slot.as_ref()?.computed.as_ref()?;
+            (!cs.animations.is_empty()).then_some(i as u32)
+        });
+        let marks = self.self_marks.len();
+        self.self_marks.extend(animated);
+        if self.self_marks.len() > marks {
+            REBIND_ANIMATIONS.set(true);
+            self.record(Change::Restyled);
+            self.dirty = true;
+        }
+    }
+
     pub(crate) fn node_mut(&mut self, id: u32) -> Option<&mut Node> {
         self.nodes.get_mut(id as usize).and_then(Option::as_mut)
     }
@@ -3571,7 +3586,7 @@ pub(crate) fn scroll_runs() -> Vec<(sk_css::ScrollKey, sk_css::Attachment)> {
 pub(crate) fn sample_scroll(
     key: sk_css::ScrollKey,
     sample: Option<sk_css::timeline::TimelineSample>,
-) -> sk_css::Moved {
+) -> sk_css::Sampled {
     ANIMATOR.with(|a| a.borrow_mut().sample_scroll(key, sample))
 }
 
@@ -3588,15 +3603,12 @@ pub(crate) fn sample_scrolled_inheritance() {
 
 /// The nodes a scroll-driven animation paints elsewhere than their layout, for `crate::cull`, which
 /// goes by layout rectangles.
-pub(crate) fn scroll_displaced(out: &mut std::collections::HashSet<u32>) {
-    ANIMATOR.with(|a| {
-        let a = a.borrow();
-        out.extend(a.scroll_nodes().filter(|&id| a.scroll_displaces(id)));
-    });
+pub(crate) fn scroll_displaced() -> Vec<u32> {
+    ANIMATOR.with(|a| a.borrow().scroll_displaced().collect())
 }
 
-pub(crate) fn scroll_nodes(out: &mut std::collections::HashSet<u32>) {
-    ANIMATOR.with(|a| out.extend(a.borrow().scroll_nodes()));
+pub(crate) fn scroll_driven(id: u32) -> bool {
+    ANIMATOR.with(|a| a.borrow().scroll_driven(id))
 }
 
 thread_local! {
@@ -3801,7 +3813,15 @@ pub fn animator_gc() {
 }
 
 pub fn set_reduce_motion(on: bool) {
-    ANIMATOR.with(|a| a.borrow_mut().set_reduce_motion(on));
+    let back = ANIMATOR.with(|a| {
+        let mut a = a.borrow_mut();
+        let back = a.reduces_motion() && !on;
+        a.set_reduce_motion(on);
+        back
+    });
+    if back {
+        with_tree(Tree::rebind_animations);
+    }
 }
 
 /// Sources of the installed sheet: the app's CSS, then each runtime `<style>` text, so at equal
@@ -5983,11 +6003,13 @@ mod tests {
             &[
                 sk_css::ScriptFrame {
                     offset: 0.0,
+                    range: None,
                     easing: None,
                     decls: vec![("opacity".into(), "0".into())],
                 },
                 sk_css::ScriptFrame {
                     offset: 1.0,
+                    range: None,
                     easing: None,
                     decls: vec![("opacity".into(), "1".into())],
                 },

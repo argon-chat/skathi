@@ -281,6 +281,33 @@ describe("pop-out", () => {
   );
 
   test(
+    "a scroll and a layout in window A move what follows them in the pop-out",
+    async () => {
+      await app.eval(`{
+        const port = document.createElement("div"), rest = document.createElement("div"), bar = document.createElement("div");
+        port.id = "port"; port.style.cssText = "position: absolute; left: 0; top: 0; width: 50px; height: 100px; overflow-y: scroll";
+        rest.style.cssText = "height: 300px";
+        bar.id = "bar"; bar.style.cssText = "height: 2px";
+        port.append(rest); document.querySelector(".page").append(port); document.querySelector(".panel").append(bar);
+        bar.animate({ width: ["0px", "200px"] }, { timeline: new ScrollTimeline({ source: port }), fill: "both" });
+      } 0`);
+      // The pop-out's own last layout: a forced one covers window A alone.
+      const width = () => app.eval(`document.querySelector("#bar").getBoundingClientRect().width`);
+      const becomes = (want: number) =>
+        until(`a bar of ${want}px`, async () => Math.abs((await width()) - want) < 1, 3000);
+      try {
+        await app.eval(`requestAnimationFrame(() => { document.querySelector("#port").scrollTop = 100 }), 0`);
+        await becomes(100);
+        await app.eval(`document.querySelector("#port").firstChild.style.height = "500px", 0`);
+        await becomes(50);
+      } finally {
+        await app.eval(`document.querySelector("#port").remove(), document.querySelector("#bar").remove(), 0`);
+      }
+    },
+    T,
+  );
+
+  test(
     "closing the window returns the subtree and fires the JS callback",
     async () => {
       await app.locator(".back").click();

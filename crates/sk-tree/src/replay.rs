@@ -30,8 +30,6 @@ struct Recording {
     scale: f32,
     viewport: gpui::Size<Pixels>,
     moving: HashSet<u32>,
-    /// Nodes a scroll may move by animating them.
-    driven: HashSet<u32>,
     scrollers: IdMap<(gpui::Point<Pixels>, Vec<u32>)>,
     scroll_children: HashSet<u32>,
     leaves: IdMap<Leaf>,
@@ -158,8 +156,7 @@ pub(crate) fn begin(window: &Window, now: Instant) {
         frame.viewport = window.viewport_size();
         frame.now = Some(now);
         tree::moving_nodes(now, &mut frame.moving);
-        tree::scroll_nodes(&mut frame.driven);
-        CAPTURE.set(!frame.moving.is_empty() || !frame.driven.is_empty());
+        CAPTURE.set(!frame.moving.is_empty() || tree::any_scroll_driven());
     }
     FRAME.replace(frame);
 }
@@ -207,11 +204,11 @@ pub(crate) fn scroller(t: &Tree, id: u32, node: &tree::Node, handle: &gpui::Scro
 }
 
 pub(crate) fn capture(id: u32, bounds: Bounds<Pixels>, start: usize, window: &Window) {
-    if !CAPTURE.get() {
+    if !CAPTURE.get() || window.vn_paint_position() == start {
         return;
     }
     FRAME.with_borrow_mut(|f| {
-        let animated = f.moving.contains(&id) || f.driven.contains(&id);
+        let animated = f.moving.contains(&id) || tree::scroll_driven(id);
         if let Some(now) = f.now.filter(|_| animated) {
             if let Some(meshes) = tree::read_tree(|t| mesh_overlay(t, id, now)) {
                 let operations = window.vn_mesh_operations(id, start);
@@ -321,7 +318,7 @@ fn patches(
                 return None;
             }
             moving.remove(child);
-            patches.push(if frame.driven.contains(child) {
+            patches.push(if tree::scroll_driven(*child) {
                 animated(frame, *child, offset, now)?
             } else {
                 VnPaintPatch {

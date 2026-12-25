@@ -369,6 +369,9 @@ pub fn settle_frame(window: &mut Window, cx: &mut App) {
         || crate::timeline::active() && (dirty || crate::timeline::unmeasured())
     {
         layout_and_settle(dirty, || window.draw(cx).clear(cx));
+        if crate::timeline::take_elsewhere() {
+            render::repaint_other_windows(cx);
+        }
     }
     end_frame();
 }

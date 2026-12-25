@@ -388,6 +388,7 @@ export function createReferenceWaapiCore(): WaapiCore {
     fromPercent: (value) => value instanceof FakePercent ? value.value : undefined,
     rangeEdge: (value) => typeof value === "string" && value !== "bogus" ? value : undefined,
     rangeValue: (text) => text,
+    keyframeOffset: () => null,
     timelines() {},
     keyframes(input, where) {
       return processKeyframes(input, where).map((frame) => ({ ...frame, props: [...frame.props] }));

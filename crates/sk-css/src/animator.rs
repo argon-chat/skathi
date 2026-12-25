@@ -1568,6 +1568,10 @@ pub struct Animator {
     device_scale: Option<f32>,
     /// Nodes with an animation on a scroll or view timeline.
     scroll_nodes: BTreeSet<u32>,
+    /// The ones of `scroll_nodes` whose animations have transforms.
+    displacing: BTreeSet<u32>,
+    /// Nodes with a CSS animation on the document timeline.
+    timed: HashSet<u32>,
     script_moves: Vec<(u32, bool)>,
     scroll_rev: u64,
 }
@@ -1585,7 +1589,7 @@ mod tween;
 pub use script::{
     script_keyframes, ScriptClock, ScriptFrame, ScriptKeyframeNotes, ScriptSample, ScriptTiming,
 };
-pub use scroll::{Attachment, Moved, ScrollKey};
+pub use scroll::{Attachment, Moved, Sampled, ScrollKey};
 
 impl Animator {
     pub fn new() -> Animator {
@@ -1616,6 +1620,10 @@ impl Animator {
             }
         }
         self.reduce_motion = reduce_motion;
+    }
+
+    pub fn reduces_motion(&self) -> bool {
+        self.reduce_motion
     }
 
     /// Device pixels per CSS pixel: a spring has settled when what is left cannot be seen.
@@ -2117,8 +2125,10 @@ impl Animator {
         self.nodes.retain(|&id, _| alive(id));
         self.variables.retain(|&id, _| alive(id));
         self.anims.retain(|&id, _| alive(id));
+        self.timed.retain(|&id| alive(id));
         let scrolled = self.scroll_nodes.len();
         self.scroll_nodes.retain(|&id| alive(id));
+        self.displacing.retain(|&id| alive(id));
         self.scroll_rev += u64::from(self.scroll_nodes.len() != scrolled);
         self.registered_samples.get_mut().retain(|&id, _| alive(id));
         self.inherited_sources.retain(|&id| alive(id));
@@ -2186,11 +2196,15 @@ impl Animator {
         self.states.clear();
         self.variables.clear();
         self.anims.clear();
+        self.timed.clear();
+        self.displacing.clear();
         let scripts = &self.scripts;
         self.scroll_nodes.retain(|node| {
             let list = scripts.get(node).into_iter().flatten();
             list.into_iter().any(|a| a.scroll.is_some())
         });
+        let scripted: Vec<u32> = self.scroll_nodes.iter().copied().collect();
+        scripted.into_iter().for_each(|n| self.note_scroll_runs(n));
         self.scroll_rev += 1;
         self.events.clear();
     }
@@ -4103,6 +4117,9 @@ impl Animator {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        if self.timed.is_empty() {
+            return;
+        }
         let mut events = Vec::new();
         for (&node, runs) in self.anims.iter_mut() {
             for run in runs.iter_mut().filter(|run| run.scroll.is_none()) {
@@ -4152,10 +4169,9 @@ impl Animator {
             .filter(move |(_, tracks)| tracks.iter().any(|t| !t.finished(now)))
             .map(|(&node, _)| node);
         let runs = self
-            .anims
-            .iter()
+            .timed_runs()
             .filter(move |(_, runs)| runs.iter().any(|run| run.moving(now)))
-            .map(|(&node, _)| node);
+            .map(|(node, _)| node);
         let timeline = self.timeline_ms(now);
         let scripts = self
             .scripts
@@ -4170,8 +4186,16 @@ impl Animator {
         tracks.chain(variables).chain(runs).chain(scripts)
     }
 
+    fn timed_runs(&self) -> impl Iterator<Item = (u32, &Vec<AnimRun>)> {
+        self.timed
+            .iter()
+            .filter_map(|&node| Some((node, self.anims.get(&node)?)))
+    }
+
     pub fn any_animation(&self, now: Instant) -> bool {
-        let css = self.anims.values().flatten().any(|run| run.moving(now));
+        let css = self
+            .timed_runs()
+            .any(|(_, runs)| runs.iter().any(|run| run.moving(now)));
         css || {
             let timeline = self.timeline_ms(now);
             self.scripts.values().flatten().any(|a| a.running(timeline))
@@ -4536,11 +4560,13 @@ mod size_interpolation {
         let frames = [
             ScriptFrame {
                 offset: 0.,
+                range: None,
                 easing: None,
                 decls: vec![("height".into(), "0px".into())],
             },
             ScriptFrame {
                 offset: 1.,
+                range: None,
                 easing: None,
                 decls: vec![("height".into(), "auto".into())],
             },

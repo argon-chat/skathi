@@ -390,6 +390,17 @@ host_fn!(fn native_read(g, args) {
         out
     }
 });
+// Where a keyframe attached to a range falls in the animation's own; `null` while that is unknown.
+host_fn!(fn native_keyframe_offset(g, args) {
+    let now = timeline_of(g, args.arg(0).0).flatten().and_then(|t| timeline::read(&t));
+    // SAFETY: the value is an argument of the running host call.
+    let text = unsafe { read_string(g, args.arg(3).0) }.unwrap_or_default();
+    let at = now.zip(css::RangeOffset::from_css(&text)).and_then(|(now, offset)| {
+        let range = now.geometry.attach(&range(g, args.arg(1).0, args.arg(2).0));
+        now.geometry.keyframe(offset, range)
+    });
+    at.map_or(NULL, |at| enc_f64(f64::from(at)))
+});
 host_fn!(fn native_percent(g, args) { percent(g, args.arg(0).as_number().unwrap_or(0.0)) });
 // The number in a percentage, `undefined` for anything else.
 host_fn!(fn native_from_percent(g, args) {
@@ -410,7 +421,7 @@ host_fn!(fn native_range_edge(g, args) {
             let Ok(name) = try_get(g, value, "rangeName") else { return UNDEF };
             let Ok(offset) = try_get(g, value, "offset") else { return UNDEF };
             let mut text = String::new();
-            if name != UNDEF {
+            if name != UNDEF && name != NULL {
                 let Ok(name) = css_text(g, name) else { return UNDEF };
                 if name != "none" {
                     text = name;
@@ -577,6 +588,7 @@ pub(crate) fn install(rt: &JsRuntime) {
         method(g, namespace, "px", 1, css_px);
         let core = get(g, global(g), "__sk_waapi_core");
         method(g, core, "read", 3, native_read);
+        method(g, core, "keyframeOffset", 4, native_keyframe_offset);
         method(g, core, "percent", 1, native_percent);
         method(g, core, "fromPercent", 1, native_from_percent);
         method(g, core, "rangeEdge", 2, native_range_edge);
