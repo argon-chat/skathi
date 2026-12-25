@@ -549,7 +549,7 @@ const total = computed(() => (count.value * 9.5).toLocaleString("en", { style: "
       "A digit that rolls fades in and out within one line above and below its place and is not clipped to the element, unless the element or an ancestor hides its overflow.",
       "A value that changes faster than the transition runs, such as a counter tied to a pointer, keeps rolling at most two digits behind and shows the last one when it stops.",
       "A text that changed while its element was hidden or scrolled out of view does not roll when it comes back.",
-      "A box beside the text that has its own `layout-transition` moves by that one.",
+      "A box beside the text that has its own `layout-transition` moves by that one, unless it is an inline element of a sentence.",
       "When the system asks for reduced motion, a new text is shown at once, like transitions.",
     ],
   },

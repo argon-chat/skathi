@@ -1358,10 +1358,11 @@ const typography = section("Typography and text", [
       "Digits are matched by place value, so `99` to `100` adds a digit on the left. Group separators, decimal marks, signs, currencies, percent signs, units such as `K` and `MB`, times such as `09:59`, several numbers in one text and the digits of other scripts are understood.",
       "The new text is there at once for the DOM, selection, copying, assistive technology and layout. Only the drawing is on its way, so a roll costs no style or layout work per frame.",
       "The element takes its new size at once. Its glyphs, and the boxes and text beside it in the same line of its parent, glide to their new places; boxes further out take theirs at once.",
+      "In a sentence such as `You have <b>1,204</b> new messages`, everything on the line of the number glides, in nested inline elements too, and the background and the border of an inline element grow with its digits.",
       "A change during a roll goes on from what is on screen, and `spring()` keeps its speed.",
     ],
     limitations: [
-      "A text without a matching number, a text that wraps and a text cut with an ellipsis change at once.",
+      "A text without a matching number, a text that wraps and a text cut with an ellipsis change at once. So does a number in a sentence that goes to another line, or whose line is justified.",
       "Digits of different widths move their neighbours. `font-variant-numeric: tabular-nums` keeps them still.",
       "It starts no transition events.",
     ],

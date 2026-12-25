@@ -3,6 +3,7 @@
 //! wraps stands in them as a whole. What [`inline_block`] wraps splits the lines and the inline boxes
 //! around it.
 
+use super::line_moves::{LineMovers, VnLineMover};
 use crate::support::ResultExt as _;
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Display, Edges, Element, ElementId, Font,
@@ -47,6 +48,17 @@ struct Fragments {
     lines: SmallVec<[Bounds<Pixels>; 1]>,
     /// The rows of the blocks that split the box, each with the number of fragments above it.
     rows: Vec<(usize, Bounds<Pixels>)>,
+    /// The places in layout of the fragments that are painted elsewhere, by number.
+    moved: Vec<(usize, Bounds<Pixels>)>,
+}
+
+impl Fragments {
+    fn with_blocks(&self, mut out: SmallVec<[Bounds<Pixels>; 1]>) -> SmallVec<[Bounds<Pixels>; 1]> {
+        for (ix, (above, row)) in self.rows.iter().enumerate() {
+            out.insert(above + ix, *row);
+        }
+        out
+    }
 }
 
 impl VnInlineFragments {
@@ -59,23 +71,49 @@ impl VnInlineFragments {
     /// `getClientRects()` answers and the pointer finds.
     pub fn with_blocks(&self) -> SmallVec<[Bounds<Pixels>; 1]> {
         let fragments = self.0.borrow();
-        let mut out = fragments.lines.clone();
-        for (ix, (above, row)) in fragments.rows.iter().enumerate() {
-            out.insert(above + ix, *row);
-        }
-        out
+        fragments.with_blocks(fragments.lines.clone())
     }
 
-    /// The box around those that have an area.
-    fn around(&self) -> Bounds<Pixels> {
-        let all = self.with_blocks();
-        all.iter()
-            .filter(|fragment| !fragment.is_empty())
-            .copied()
-            .reduce(|all, next| all.union(&next))
-            .or(all.first().copied())
-            .unwrap_or_default()
+    /// The box around those that have an area, and how far right of its place in layout it is.
+    fn around(&self) -> (Bounds<Pixels>, Pixels) {
+        let around = |all: SmallVec<[Bounds<Pixels>; 1]>| {
+            all.iter()
+                .filter(|fragment| !fragment.is_empty())
+                .copied()
+                .reduce(|all, next| all.union(&next))
+                .or(all.first().copied())
+                .unwrap_or_default()
+        };
+        let painted = around(self.with_blocks());
+        let fragments = self.0.borrow();
+        if fragments.moved.is_empty() {
+            return (painted, px(0.));
+        }
+        let mut lines = fragments.lines.clone();
+        for (ix, place) in &fragments.moved {
+            lines[*ix] = *place;
+        }
+        let place = around(fragments.with_blocks(lines));
+        (painted, painted.left() - place.left())
     }
+
+    /// Moves the left and the right edge of a fragment, counted from the last one.
+    pub(super) fn stretch(&self, from_last: usize, by: [Pixels; 2]) {
+        let mut fragments = self.0.borrow_mut();
+        let Some(ix) = fragments.lines.len().checked_sub(from_last + 1) else {
+            return;
+        };
+        let place = fragments.lines[ix];
+        fragments.moved.push((ix, place));
+        fragments.lines[ix] = stretched(place, by);
+    }
+}
+
+/// `bounds` with its left and its right edge moved.
+pub(super) fn stretched(mut bounds: Bounds<Pixels>, [left, right]: [Pixels; 2]) -> Bounds<Pixels> {
+    bounds.origin.x += left;
+    bounds.size.width = (bounds.size.width + right - left).max(px(0.));
+    bounds
 }
 
 /// What the lines of a paragraph need to know of the space they are given.
@@ -86,7 +124,7 @@ pub(crate) struct ParagraphInput {
 }
 
 /// A child of a paragraph's layout node.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum InlineNode {
     Text(usize),
     Box(usize),
@@ -216,7 +254,7 @@ impl ParagraphMeasure {
 }
 
 /// A text of a paragraph: the element's handle, and what it is painted with.
-struct TextSlot {
+pub(super) struct TextSlot {
     layout: TextLayout,
     text: SharedString,
     runs: Vec<TextRun>,
@@ -225,19 +263,20 @@ struct TextSlot {
 
 /// Lines laid out together: all of a paragraph's, or those between two blocks in it.
 #[derive(Default)]
-struct Lines {
+pub(super) struct Lines {
     state: Rc<ParagraphState>,
     content: InlineContent,
     nodes: Vec<InlineNode>,
     ids: Vec<LayoutId>,
     fonts: SmallVec<[Font; 2]>,
-    texts: Vec<TextSlot>,
+    pub(super) texts: Vec<TextSlot>,
+    pub(super) movers: Vec<(usize, VnLineMover)>,
     boxes: Vec<VnInlineFragments>,
 }
 
 /// Collects a paragraph's content while its children request their layout.
 pub(crate) struct InlineBuilder {
-    lines: Lines,
+    pub(super) lines: Lines,
     /// The lines that blocks ended, each with those blocks.
     above: Vec<(Lines, BlockRow)>,
     open: SmallVec<[usize; 8]>,
@@ -731,7 +770,10 @@ struct LinesFrame {
     carried: usize,
     /// The boxes that go on in the lines below.
     open: SmallVec<[usize; 2]>,
+    movers: Option<Box<LineMovers>>,
     ellipsis: Option<(TextRun, Pixels)>,
+    /// How far each ellipsis is painted from its place; empty when none moves.
+    ellipsis_shifts: SmallVec<[Pixels; 1]>,
     origin: Point<Pixels>,
 }
 
@@ -744,8 +786,10 @@ impl LinesFrame {
             ids,
             fonts,
             texts,
+            movers,
             boxes,
         } = lines;
+        let movers = LineMovers::new(movers, &nodes, &ids, &open);
         let ellipsis = content.ellipsis.as_ref().map(|mark| {
             (
                 window.text_style().to_run(mark.len()),
@@ -770,15 +814,18 @@ impl LinesFrame {
             boxes,
             carried,
             open,
+            movers,
             ellipsis,
+            ellipsis_shifts: SmallVec::new(),
             origin: Point::default(),
         };
         (id, frame)
     }
 
-    fn prepaint(&mut self, origin: Point<Pixels>) {
+    fn prepaint(&mut self, origin: Point<Pixels>, window: &mut Window) {
         self.origin = origin;
         let layout = self.state.layout.borrow().clone().unwrap_or_default();
+        let mut placed = Vec::new();
         for (ix, slot) in self.texts.drain(..).enumerate() {
             slot.layout.place_in_paragraph(
                 (&layout, ix),
@@ -787,6 +834,9 @@ impl LinesFrame {
                 slot.runs,
                 slot.line_height,
             );
+            if self.movers.is_some() {
+                placed.push(slot.layout);
+            }
         }
         for (ix, handle) in self.boxes.iter().enumerate().skip(1) {
             let carried = ix <= self.carried;
@@ -794,6 +844,7 @@ impl LinesFrame {
             if !carried {
                 handle.lines.clear();
                 handle.rows.clear();
+                handle.moved.clear();
             }
             let fragments = layout.boxes.get(ix).map_or(&[][..], |list| list.as_slice());
             handle
@@ -803,6 +854,9 @@ impl LinesFrame {
                 handle.lines.push(Bounds::new(origin, Size::default()));
             }
         }
+        if let Some(movers) = self.movers.take() {
+            self.ellipsis_shifts = movers.apply(&layout, &placed, &self.boxes, window);
+        }
     }
 
     fn paint_ellipses(&self, window: &mut Window, cx: &mut App) {
@@ -810,14 +864,15 @@ impl LinesFrame {
             return;
         };
         let layout = self.state.layout.borrow().clone().unwrap_or_default();
-        for (origin, mark) in &layout.ellipses {
+        for (ix, (origin, mark)) in layout.ellipses.iter().enumerate() {
+            let shift = self.ellipsis_shifts.get(ix).copied().unwrap_or_default();
             let line = WrappedLine {
                 layout: mark.clone(),
                 text: SharedString::default(),
                 decoration_runs: decoration_runs(std::slice::from_ref(run), 0..run.len),
             };
             line.paint(
-                *origin + self.origin,
+                *origin + self.origin + point(shift, px(0.)),
                 *line_height,
                 TextAlign::Left,
                 None,
@@ -874,7 +929,7 @@ impl Element for Paragraph {
         cx: &mut App,
     ) {
         match &mut frame.split {
-            None => frame.lines.prepaint(bounds.origin),
+            None => frame.lines.prepaint(bounds.origin, window),
             Some(split) => split.prepaint(&mut frame.lines, window),
         }
         for child in &mut self.children {
