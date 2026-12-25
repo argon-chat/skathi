@@ -53,6 +53,7 @@ function Get-Secret($Name, [switch]$AsPlainText) {
         ["-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $env:PSModulePath"],
         { encoding: "utf8" },
       );
+      expect(known.status).toBe(0);
       const modules = [dir, known.stdout.trim()].join(delimiter);
       const run = (missing: string) =>
         spawnSync(
