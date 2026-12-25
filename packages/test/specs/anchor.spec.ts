@@ -484,3 +484,34 @@ test("getComputedStyle gives the used lengths and the declared properties", asyn
     ),
   ).toEqual([true, false, true, false]);
 });
+
+/** Boxes that each stand right of the one before, stacked so that each is drawn before its anchor. */
+const chain = (name: string, length: number, first: string, inLast: Box[] = []): Box[] =>
+  Array.from({ length }, (_, i): Box => {
+    const anchor = i ? `${name}${i - 1}` : first;
+    const style = `position: absolute; width: 4px; height: 4px; left: anchor(--${anchor} right, 300px); top: 0`;
+    const box: Box = [`${name}${i}`, `${style}; anchor-name: --${name}${i}; z-index: ${length - i}`];
+    return i === length - 1 ? [...box, ...inLast] : box;
+  });
+
+test("a long chain of anchors holds, and nested ones do not end the app", async () => {
+  const anchor: Box = ["a", "position: absolute; left: 10px; width: 4px; height: 4px; anchor-name: --a"];
+  await show(["stage", STAGE, anchor, ...chain("one", 26, "a")]);
+  expect(await wrong("one chain", { one0: [14, 0, 4, 4], one25: [114, 0, 4, 4] })).toEqual([]);
+  const nested = ["p", "q", "r", "s"].reduceRight<Box[]>((inner, name) => chain(name, 26, "a", inner), []);
+  await show(["stage", STAGE, anchor, ...nested]);
+  expect(await wrong("the outermost", { p25: [114, 0, 4, 4] })).toEqual([]);
+});
+
+test("a box whose anchor is never drawn is placed without it, and still anchors others", async () => {
+  await show(["stage", STAGE, ...chain("b", 4, "option")]);
+  await app.eval(`(() => {
+    const select = document.createElement("select");
+    const option = select.appendChild(document.createElement("option"));
+    option.setAttribute("style", "anchor-name: --option");
+    document.getElementById("stage").prepend(select);
+    return 0;
+  })()`);
+  await Bun.sleep(100);
+  expect(await wrong("the chain", { b0: [300, 0, 4, 4], b3: [312, 0, 4, 4] })).toEqual([]);
+});

@@ -2388,6 +2388,7 @@ pub struct Window {
     /// prepainting.
     vn_defer_scope: Option<VnDeferScope>,
     vn_fixed_frame: Option<Rc<VnFixedFrame>>,
+    vn_deferred_round: u32,
     /// vue-native fork: the scopes whose content painted their draws this
     /// frame.
     vn_scopes_painted: FxHashSet<u64>,
@@ -3877,6 +3878,7 @@ impl Window {
             vn_effect_wakeup: None,
             vn_defer_scope: None,
             vn_fixed_frame: None,
+            vn_deferred_round: 0,
             vn_scopes_painted: FxHashSet::default(),
             pointer_inside: hovered.get(),
             hovered,
@@ -6698,20 +6700,16 @@ impl Window {
         // shifts the indices of nested draws, causing reused subtrees to graft
         // the wrong deferred draws and panic in the dispatch tree.
         let mut round_start = 0;
-        let mut depth = 0;
+        self.vn_deferred_round = 0;
         loop {
             let round_end = self.next_frame.deferred_draws.len();
             if round_start == round_end {
                 break;
             }
-            // Limit maximum nesting depth to prevent infinite loops.
-            //
-            // vue-native fork: 64, not 10. An embedder that paints CSS
-            // stacking contexts defers one level per out-of-flow ancestor, and
-            // a round costs one pass over the draws it adds; the paint order
-            // does not depend on rounds (`DeferredDraw::order`).
-            assert!(depth < 64, "Exceeded maximum (64) deferred depth");
-            depth += 1;
+            // vue-native fork: no limit, since the depth is the page's. An
+            // element that defers itself again bounds that by
+            // `vn_deferred_round`.
+            self.vn_deferred_round += 1;
 
             // Sort this round by priority.
             let mut traversal_order = (round_start..round_end).collect::<SmallVec<[usize; 8]>>();
@@ -6834,6 +6832,12 @@ impl Window {
             self.text_style_stack.clear();
             round_start = round_end;
         }
+        self.vn_deferred_round = 0;
+    }
+
+    /// vue-native fork: the round of deferred draws being prepainted, 0 before the first.
+    pub fn vn_deferred_round(&self) -> u32 {
+        self.vn_deferred_round
     }
 
     fn paint_deferred_draws(&mut self, cx: &mut App) {

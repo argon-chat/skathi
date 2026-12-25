@@ -8998,10 +8998,12 @@ fn apply_unparsed(
     if let Some(done) = apply_calc_size(u, r, diagnostics) {
         return done;
     }
-    if let Some(text) = value_text(&Property::Unparsed(u.clone()))
-        .filter(|text| crate::anchor::takes(u.property_id.name(), text))
+    let name = u.property_id.name();
+    if crate::anchor::could_take(name)
+        && let Some(text) = value_text(&Property::Unparsed(u.clone()))
+            .filter(|text| crate::anchor::takes(name, text))
     {
-        return match crate::anchor::apply_value(u.property_id.name(), &text, r, x) {
+        return match crate::anchor::apply_value(name, &text, r, x) {
             Ok(()) => true,
             Err(why) => {
                 once(diagnostics, why);

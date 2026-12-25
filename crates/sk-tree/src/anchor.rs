@@ -4,7 +4,7 @@
 //! changes nothing in the layout it came from.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
@@ -22,8 +22,10 @@ use crate::sticky::Area;
 use crate::tree::{read_tree, Kind, Tree};
 use crate::windows::{self, WinKey};
 
-/// Rounds an anchored box waits for its anchor: a box deferred deeper than it is placed later.
-const MAX_WAIT: u32 = 24;
+/// The round of deferred draws after which no box waits for its anchor any more.
+const LAST_WAIT: u32 = 64;
+/// The anchors [`unpainted`] looks at before it stops.
+const MAX_FOLLOWED: u32 = 256;
 
 /// The box being placed: an element, or its `::before` or `::after`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,9 +110,15 @@ thread_local! {
     static FIXED: Cell<bool> = const { Cell::new(false) };
     static CLIPS: RefCell<IdMap<Option<VnClipState>>> = RefCell::new(IdMap::default());
     static PLACED: RefCell<HashMap<Positioned, Placed>> = RefCell::new(HashMap::new());
+    /// The boxes waiting for an anchor in the frame being drawn.
+    static WAITING: RefCell<HashSet<Positioned>> = RefCell::new(HashSet::new());
+    /// How many boxes of the frame were placed by the ones that gave up their anchors.
+    static GIVEN_UP: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(crate) fn begin_frame(win: WinKey) {
+    GIVEN_UP.set(0);
+    WAITING.with(|w| w.borrow_mut().clear());
     INDEX.with(|i| *i.borrow_mut() = None);
     if WATCHING.replace(false) {
         CLIPS.with(|c| c.borrow_mut().clear());
@@ -616,21 +624,22 @@ pub(crate) fn unpainted(id: u32, moved: impl Fn(u32) -> (f32, f32)) -> (f32, f32
     if PLACED.with(|m| m.borrow().is_empty()) {
         return (0., 0.);
     }
-    followed(id, &moved, 0)
+    followed(id, &moved, &Cell::new(MAX_FOLLOWED))
 }
 
-fn followed(id: u32, moved: &dyn Fn(u32) -> (f32, f32), depth: u32) -> (f32, f32) {
+fn followed(id: u32, moved: &dyn Fn(u32) -> (f32, f32), left: &Cell<u32>) -> (f32, f32) {
     let mut cur = id;
     while cur != 0 {
         let up = read_tree(|t| crate::scroll::scroll_parent(t, cur));
         let follows = placed(cur, |p| p.default.map(|a| (a, p.follows))).flatten();
-        if let Some((anchor, (fx, fy))) = follows.filter(|_| depth < MAX_WAIT) {
+        if let Some((anchor, (fx, fy))) = follows.filter(|_| left.get() > 0) {
+            left.set(left.get() - 1);
             let (to, own) = (moved(anchor), moved(cur));
-            let with = followed(anchor, moved, depth + 1);
+            let with = followed(anchor, moved, left);
             let above = if fx && fy {
                 (0., 0.)
             } else {
-                followed(up, moved, depth + 1)
+                followed(up, moved, left)
             };
             return (
                 if fx { to.0 + with.0 - own.0 } else { above.0 },
@@ -673,8 +682,8 @@ pub(crate) fn wrap(spec: Spec, key: StackKey, inner: AnyElement) -> AnyElement {
             key,
             inner: Some(inner),
             origin: Point::default(),
-            waited: 0,
-            seen: usize::MAX,
+            waited: None,
+            stalled: false,
             hidden: false,
         }),
         here: None,
@@ -769,10 +778,31 @@ struct Body {
     inner: Option<AnyElement>,
     /// Where the placeholder is, the static position.
     origin: Point<Pixels>,
-    waited: u32,
-    /// The boxes the window had placed when this one last looked.
-    seen: usize,
+    /// What the window had placed when this one last looked for its anchor.
+    waited: Option<Seen>,
+    /// Whether nothing was placed between its last two looks.
+    stalled: bool,
     hidden: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    placed: usize,
+    /// The ones of `placed` that boxes without their anchors placed.
+    given_up: usize,
+}
+
+impl Seen {
+    fn now(window: &Window) -> Self {
+        Self {
+            placed: windows::here(window, |w| w.placed_count()),
+            given_up: GIVEN_UP.get(),
+        }
+    }
+
+    fn anchored(self) -> usize {
+        self.placed.saturating_sub(self.given_up)
+    }
 }
 
 impl Element for Body {
@@ -807,7 +837,8 @@ impl Element for Body {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.waits(window) {
+        let missing = self.missing(window);
+        if missing && self.waits(window) {
             let body = Body {
                 spec: self.spec.clone(),
                 key: self.key.clone(),
@@ -820,6 +851,13 @@ impl Element for Body {
         let Some(mut inner) = self.inner.take() else {
             return;
         };
+        if self.waited.is_some() {
+            WAITING.with(|w| w.borrow_mut().remove(&self.spec.of));
+        }
+        let gave_up = missing.then(|| {
+            self.drop_missing(window);
+            Seen::now(window)
+        });
         let node = inner.request_layout(window, cx);
         let container = window.request_layout(
             Style {
@@ -838,6 +876,10 @@ impl Element for Body {
                 inner.prepaint(window, cx);
             }
         });
+        if let Some(before) = gave_up {
+            let placed = Seen::now(window).placed.saturating_sub(before.placed);
+            GIVEN_UP.set(before.given_up + placed);
+        }
         self.inner = Some(inner);
     }
 
@@ -1014,7 +1056,7 @@ impl Outcome {
 
 impl Body {
     fn defer(self, clip: Option<VnClipState>, window: &mut Window, cx: &mut App) {
-        let (key, fixed, first) = (self.key.clone(), self.spec.fixed, self.waited == 0);
+        let (key, fixed, first) = (self.key.clone(), self.spec.fixed, self.waited.is_none());
         let mut body = self.into_any_element();
         body.layout_as_root(AvailableSpace::min_size(), window, cx);
         let offset = window.element_offset();
@@ -1031,19 +1073,56 @@ impl Body {
         self.spec.defaults.iter().copied().flatten().chain(named)
     }
 
-    /// Whether an anchor is still to be placed in this frame. Another round helps only while
-    /// rounds place boxes.
+    fn missing(&self, window: &Window) -> bool {
+        windows::here(window, |w| self.anchors().any(|id| w.rect(id).is_none()))
+    }
+
+    fn drop_missing(&mut self, window: &Window) {
+        let named = self.spec.named.iter_mut().map(|(_, id)| id);
+        for anchor in self.spec.defaults.iter_mut().chain(named) {
+            *anchor = anchor.filter(|&id| windows::here(window, |w| w.rect(id).is_some()));
+        }
+    }
+
+    /// Whether the box waits another round for a missing anchor. That helps while rounds place
+    /// boxes, and once more when the anchor is in a box that is about to give up its own.
     fn waits(&mut self, window: &Window) -> bool {
-        let (missing, seen) = windows::here(window, |w| {
-            let missing = self.anchors().any(|id| w.rect(id).is_none());
-            (missing, w.placed_count())
-        });
-        if !missing || self.key.is_none() || seen == self.seen || self.waited == MAX_WAIT {
+        if self.key.is_none() || window.vn_deferred_round() >= LAST_WAIT {
             return false;
         }
-        self.seen = seen;
-        self.waited += 1;
-        true
+        let now = Seen::now(window);
+        let waits = self.waited.is_none_or(|before| {
+            now.anchored() != before.anchored()
+                || (now != before || !self.stalled) && self.waits_for_waiting(window)
+        });
+        self.stalled = self.waited == Some(now);
+        if waits && self.waited.replace(now).is_none() {
+            WAITING.with(|w| w.borrow_mut().insert(self.spec.of));
+        }
+        waits
+    }
+
+    /// Whether a missing anchor is, or is in, a box that waits itself.
+    fn waits_for_waiting(&self, window: &Window) -> bool {
+        read_tree(|t| {
+            WAITING.with(|waiting| {
+                let waiting = waiting.borrow();
+                self.anchors().any(|id| {
+                    let mut cur = id;
+                    while cur != 0 {
+                        let of = Positioned {
+                            node: cur,
+                            pseudo: Pseudo::None,
+                        };
+                        if waiting.contains(&of) {
+                            return windows::here(window, |w| w.rect(id).is_none());
+                        }
+                        cur = windows::painted_parent(t, cur);
+                    }
+                    false
+                })
+            })
+        })
     }
 
     fn block_area(&self, t: &Tree, window: &Window) -> Area {
