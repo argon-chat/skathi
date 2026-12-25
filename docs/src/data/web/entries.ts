@@ -1078,7 +1078,7 @@ const MEDIA_SESSION_NOTE = "System media controls and media keys (Windows: the m
 const graphics = section("Graphics and media", [
   api("canvas-2d", "Canvas 2D", OK, "Draws shapes, text and images on a `<canvas>` from script.", {
     notes: [
-      "`<canvas>` is inline by default, as in a browser: what follows goes beside it, and in a block it leaves a gap of a few pixels below, for the descenders of its line. `display: block` puts it on its own and removes the gap.",
+      "`<canvas>` is inline by default, as in a browser: in a block, what follows goes beside it, and there is a gap of a few pixels below, for the descenders of its line. `display: block` puts it on its own and removes the gap; a flex or grid item and an absolutely positioned one need nothing.",
     ],
     related: ["offscreen-canvas", "path2d", "image-data"],
     aliases: ["CanvasRenderingContext2D", "getContext('2d')", "<canvas>"],
@@ -1429,7 +1429,7 @@ const graphics = section("Graphics and media", [
   el("video", "<video>", PART, "Embeds a video player in the document.", {
     notes: [
       "Plays.",
-      "It is inline by default, as in a browser: what follows goes beside it, and in a block it leaves a gap of a few pixels below, for the descenders of its line. `display: block` puts it on its own and removes the gap.",
+      "It is inline by default, as in a browser: in a block, what follows goes beside it, and there is a gap of a few pixels below, for the descenders of its line. `display: block` puts it on its own and removes the gap; a flex or grid item and an absolutely positioned one need nothing.",
     ],
     limitations: ["`drawImage(video)` on a canvas draws nothing yet."],
     related: ["canvas-2d"],

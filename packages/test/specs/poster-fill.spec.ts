@@ -123,17 +123,29 @@ test(
     await app.eval(`(() => {
       const line = document.createElement("div");
       line.setAttribute("style", "position:absolute;left:300px;top:300px;width:400px");
-      for (const id of ["l-poster", "l-bare"]) {
+      const wide = document.getElementById("p-wide").getAttribute("src");
+      for (const [id, style, poster] of [
+        ["l-poster", "", wide],
+        ["l-round", "border-radius:8px", wide],
+        ["l-bare", "height:20px", ""],
+        ["l-broken", "height:20px", "data:nothing"],
+      ]) {
         const video = document.createElement("video");
         video.id = id;
-        video.setAttribute("style", id === "l-poster" ? "display:inline" : "display:inline;height:20px");
-        if (id === "l-poster") video.setAttribute("poster", document.getElementById("p-wide").getAttribute("src"));
+        video.setAttribute("style", "display:inline;" + style);
+        if (poster) video.setAttribute("poster", poster);
         line.appendChild(video);
       }
       document.getElementById("root").appendChild(line);
     })()`);
-    const sizes = async () => [...(await rect("l-poster")).slice(2), ...(await rect("l-bare")).slice(2)];
-    expect(await until(sizes, (s) => s[0] === 160)).toEqual([160, 90, 300, 20]);
+    const sizes = async () =>
+      (await Promise.all(["l-poster", "l-round", "l-bare", "l-broken"].map(rect))).map((r) => r.slice(2));
+    expect(await until(sizes, ([poster]) => poster?.[0] === 160)).toEqual([
+      [160, 90],
+      [160, 90],
+      [300, 20],
+      [300, 20],
+    ]);
   },
   T,
 );

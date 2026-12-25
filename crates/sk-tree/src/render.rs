@@ -6364,7 +6364,11 @@ fn build_video<V: 'static>(
         .unwrap_or(sk_video::VideoFit::Contain);
 
     let (iw, ih) = intrinsic.unwrap_or((0, 0));
-    let poster = t.prop(id, "poster").filter(|p| !p.trim().is_empty());
+    let has_frame = crate::video::with_state(id, |s| s.frame().is_some()).unwrap_or(false);
+    let poster = t
+        .prop(id, "poster")
+        .filter(|p| !has_frame && !p.trim().is_empty())
+        .and_then(|p| img_src::source_for(id, p.trim()));
     let mut poster_sizes_box = false;
     let mut painted_box = prev_size_of(id);
     if iw > 0 && ih > 0 {
@@ -6411,7 +6415,6 @@ fn build_video<V: 'static>(
     };
     crate::video::note_frame_box(id, &options);
 
-    let has_frame = crate::video::with_state(id, |s| s.frame().is_some()).unwrap_or(false);
     if has_frame {
         if let Some(child) =
             crate::video::with_state(id, |s| sk_video::video(s, &options, window, &mut **cx))
@@ -6419,24 +6422,22 @@ fn build_video<V: 'static>(
             let child = clip_replaced(child, d.style(), window.rem_size());
             d = d.child(child);
         }
-    } else if let Some(poster) = poster {
-        if let Some(source) = img_src::source_for(id, poster.trim()) {
-            let mut poster = gpui::img(source)
-                .object_fit(gpui_object_fit(
-                    node.computed
-                        .as_ref()
-                        .and_then(|cs| cs.extras.object_fit)
-                        .unwrap_or(sk_css::ObjectFit::Contain),
-                ))
-                .size_full();
-            if poster_sizes_box {
-                poster = poster.w_auto().h_auto().max_w_full();
-            }
-            poster.style().vn_object_position = Some(object_position_of(d.style()));
-            let poster = poster.into_any_element();
-            let poster = clip_replaced(poster, d.style(), window.rem_size());
-            d = d.child(poster);
+    } else if let Some(source) = poster {
+        let mut poster = gpui::img(source)
+            .object_fit(gpui_object_fit(
+                node.computed
+                    .as_ref()
+                    .and_then(|cs| cs.extras.object_fit)
+                    .unwrap_or(sk_css::ObjectFit::Contain),
+            ))
+            .size_full();
+        if poster_sizes_box {
+            poster = poster.w_auto().h_auto().max_w_full();
         }
+        poster.style().vn_object_position = Some(object_position_of(d.style()));
+        let poster = poster.into_any_element();
+        let poster = clip_replaced(poster, d.style(), window.rem_size());
+        d = d.child(poster);
     }
 
     let mask = pointer_mask(node);

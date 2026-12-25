@@ -614,7 +614,7 @@ const layout = section("Layout", [
     ],
     notes: [
       "Text and inline-level boxes between two blocks share lines: they wrap together at every break opportunity, whichever elements the words are in. The background, border and padding of an inline element continue from line to line, see `box-decoration-break`.",
-      "`<img>`, `<svg>`, `<canvas>`, `<video>` and `<iframe>` are inline until `display` says otherwise, as in a browser: they stand on the baseline of a line, beside what is around them. In a block, that leaves a gap of a few pixels below one, for the descenders of its line; `display: block` removes it.",
+      "`<img>`, `<svg>`, `<canvas>`, `<video>` and `<iframe>` are inline until `display` says otherwise, as in a browser. In a block, they stand on the baseline of a line, beside what is around them, which leaves a gap of a few pixels below one, for the descenders of its line; `display: block` removes it. A flex or grid item and an absolutely positioned box is a block, without the gap.",
       "`<lottie>`, `<sk-layer>` and `<sk-surface>` are blocks. Give one `display: inline-block` to set it in a line of text.",
     ],
     aliases: [
