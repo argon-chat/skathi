@@ -265,6 +265,31 @@ describe("an inline box split by a block", () => {
   );
 
   test(
+    "an outline goes round its lines, not round the block or an end without a line",
+    () =>
+      inPage(
+        ["div", "padding:5px", ["b", "outline:2px solid #f00", ["div", "", "block"], "text"]],
+        async ({ x, y }) => {
+          const k = Number(await app.eval("devicePixelRatio"));
+          const shot = readPng(await app.screenshot());
+          const red = (top: number, bottom: number) => {
+            let count = 0;
+            for (let py = Math.ceil((y + top) * k); py < Math.floor((y + bottom) * k); py++)
+              for (let px = Math.ceil(x * k); px < Math.floor((x + 240) * k); px++) {
+                const [r, g, b] = shot.at(px, py);
+                if (r > 200 && g < 60 && b < 60) count++;
+              }
+            return count;
+          };
+          // The block's row ends at 25, and the outline of the text starts at 28.
+          expect(red(0, 27)).toBe(0);
+          expect(red(27, 43)).toBeGreaterThan(0);
+        },
+      ),
+    T,
+  );
+
+  test(
     "a selection goes across the block, with line breaks around it in the copied text",
     () =>
       inPage(

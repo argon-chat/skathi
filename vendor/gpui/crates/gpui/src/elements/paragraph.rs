@@ -607,7 +607,8 @@ pub fn inline_atom(child: impl IntoElement, align: VnInlineAlign) -> InlineChild
     }
 }
 
-/// A block-level child of an inline box, which splits the box and the lines it is in.
+/// A block-level child of an inline box, which splits the box and the lines it is in. The paragraph
+/// has to be a child of a [`Div`](crate::Div), which lays out the parts.
 pub fn inline_block(child: impl IntoElement) -> InlineChild {
     InlineChild {
         child: child.into_any_element(),

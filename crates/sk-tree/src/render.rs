@@ -3203,14 +3203,12 @@ fn build_node<V: 'static>(
                     };
                     let align_text = align;
                     let outer_trim = Trim::inside(parent_trim, d.style(), inline_box);
-                    let text_trim = (!inline_box
-                        && matches!(d.style().display, None | Some(gpui::Display::Block)))
-                    .then(|| Trim::for_node(t, id, outer_trim))
-                    .flatten();
-                    let trim = match inline_box {
-                        true => outer_trim,
-                        false => Trim::sides(text_trim),
+                    let text_trim = match d.style().display {
+                        _ if inline_box => Trim::for_inline(t, id, outer_trim),
+                        None | Some(gpui::Display::Block) => Trim::for_node(t, id, outer_trim),
+                        _ => None,
                     };
+                    let trim = Trim::sides(text_trim);
                     let (first, last) = match trim {
                         sk_css::TextBoxTrim::None => (None, None),
                         _ => crate::inline::outermost(t, id, node),

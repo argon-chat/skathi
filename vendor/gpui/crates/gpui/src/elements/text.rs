@@ -763,12 +763,11 @@ impl PlacedLines {
     fn is_outside(&self, at: usize, clip: Bounds<Pixels>, window: &Window) -> bool {
         let top = self.pieces[at].origin.y;
         top >= clip.bottom()
-            || self.layout.runs(self.ix, at).iter().all(|run| {
-                let glyph = window
-                    .text_system()
-                    .bounding_box(run.font_id, run.font_size);
-                top + glyph.size.height <= clip.top()
-            })
+            || top
+                + self
+                    .layout
+                    .tallest_font_box(self.ix, at, window.text_system())
+                <= clip.top()
     }
 }
 

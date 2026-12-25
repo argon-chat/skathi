@@ -66,7 +66,9 @@
   font-size: 5px;
 }
 #root aside::before,
-#root aside::after {
+#root aside::after,
+#root var::before,
+#root time::after {
   display: block;
   content: "new";
 }
