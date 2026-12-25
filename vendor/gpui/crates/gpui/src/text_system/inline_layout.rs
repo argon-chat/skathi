@@ -3,7 +3,7 @@
 
 use super::line_layout::{
     FontRun, LineLayout, ShapedGlyph, ShapedRun, WrappedLineLayout, cjk_gap, css_break_indices,
-    joins_cluster, line_extent, word_separator,
+    joins_cluster, line_baseline, line_extent, word_separator,
 };
 use super::{FontId, WindowTextSystem};
 use crate::{
@@ -196,6 +196,10 @@ struct Segment {
     layout: Arc<LineLayout>,
     /// Its cells are in the order of its bytes, as right-to-left text is not.
     ordered: bool,
+    /// [`LineLayout::has_mixed_runs`].
+    mixed: bool,
+    /// The height of the tallest font box in it, once something asked for it.
+    tallest: OnceCell<Pixels>,
 }
 
 /// The lines a paragraph was last broken into, and what for.
@@ -302,17 +306,27 @@ impl InlineLayout {
         fragment.line.get_or_init(cut).clone()
     }
 
-    /// Runs with every font and size of what [`Self::line`] would cut out.
-    pub(crate) fn runs(&self, text: usize, ix: usize) -> &[ShapedRun] {
+    /// A height that no font box in fragment `ix` of a text is above.
+    pub(crate) fn tallest_font_box(
+        &self,
+        text: usize,
+        ix: usize,
+        text_system: &WindowTextSystem,
+    ) -> Pixels {
+        let tallest = |layout: &LineLayout| {
+            layout.runs.iter().fold(px(0.), |tallest, run| {
+                let font = text_system.bounding_box(run.font_id, run.font_size);
+                tallest.max(font.size.height)
+            })
+        };
         let fragment = &self.texts[text][ix];
-        match (fragment.line.get(), &self.shaped) {
-            (Some(line), _) => &line.unwrapped_layout.runs,
-            (None, Some(shaped)) => {
-                &shaped.segments[fragment.glyphs.segment as usize]
-                    .layout
-                    .runs
+        match &self.shaped {
+            Some(shaped) if !fragment.glyphs.cells.is_empty() => {
+                let segment = &shaped.segments[fragment.glyphs.segment as usize];
+                *segment.tallest.get_or_init(|| tallest(&segment.layout))
             }
-            (None, None) => &[],
+            // A hyphen is no part of a segment.
+            _ => (fragment.line.get()).map_or(px(0.), |line| tallest(&line.unwrapped_layout)),
         }
     }
 }
@@ -458,8 +472,10 @@ impl Shaper<'_> {
         self.out.has_fallback |= layout.runs.iter().any(|run| run.fallback.is_some());
         self.out.segments.push(Segment {
             start,
-            layout,
             ordered,
+            mixed: layout.has_mixed_runs(),
+            tallest: OnceCell::new(),
+            layout,
         });
     }
 
@@ -1704,13 +1720,17 @@ impl Placer<'_> {
                 shifts: fragment.shifts,
                 leading: strut.rules.leading,
             };
-            let segment = &self.shaped.segments[fragment.segment as usize].layout;
+            let segment = &self.shaped.segments[fragment.segment as usize];
             // With runs of several sizes, those it has decide where its baseline is.
-            let (own, line) = if segment.has_mixed_runs() {
+            let (own, line) = if segment.mixed {
                 let line = glyphs.cut(self.shaped);
                 (own_baseline(&line.unwrapped_layout), OnceCell::from(line))
             } else {
-                (own_baseline(segment), OnceCell::new())
+                let LineLayout {
+                    ascent, descent, ..
+                } = *segment.layout;
+                let own = line_baseline(strut.line_height, ascent, descent, strut.rules.leading);
+                (own, OnceCell::new())
             };
             self.out.texts[ix].push(place(own, x, width, range, glyphs, line));
             if let Some(hyphen) = hyphen {

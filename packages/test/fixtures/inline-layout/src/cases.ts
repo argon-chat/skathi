@@ -260,6 +260,12 @@ export const cases: Record<string, Item> = {
   "trim-nested-image": ["div", TRIM, ["img", `${IMG};display:block`], ["div", "", "one"]],
   "trim-nested-button": ["div", TRIM, ["button", "display:block;width:60px", "one"]],
   "trim-nested-generated": ["aside", TRIM, ["div", "", "one"], "two"],
+  "trim-inline-generated-before": ["div", TRIM, ["var", BG, "one"]],
+  "trim-inline-generated-before-edges": ["div", TRIM, ["var", EDGES, "one"]],
+  "trim-inline-generated-before-own-edge": ["div", TRIM, ["var", "text-box-edge:ex alphabetic", "one"]],
+  "trim-inline-generated-after": ["div", TRIM, ["time", BG, "one"]],
+  "trim-inline-generated-after-edges": ["div", TRIM, ["time", EDGES, "one"]],
+  "trim-inline-generated-nested": ["div", TRIM, ["div", "", ["b", "", ["var", "", "one"]]]],
   "block-splits": ["div", "", "text ", ["span", "", "one ", ["div", "", "block"], " two"], " more"],
   "block-nested": ["div", "", "x ", ["b", BG, ["i", BG, "a ", ["div", "", "in"], " b"]], " y"],
   "block-several": [

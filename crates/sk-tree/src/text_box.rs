@@ -27,9 +27,13 @@ impl Trim {
     /// The trim of a block container; `outer` is what the containers around it trim of its lines.
     pub(crate) fn for_node(tree: &Tree, id: u32, outer: TextBoxTrim) -> Option<Self> {
         let trim = crate::inherit::layout_value(tree, id, false, |style| style.text_box_trim);
-        let trim = trim.and(outer);
-        (trim != TextBoxTrim::None).then(|| Self {
-            trim,
+        Self::for_inline(tree, id, trim.and(outer))
+    }
+
+    /// `outer` in an inline box, which has no trim of its own.
+    pub(crate) fn for_inline(tree: &Tree, id: u32, outer: TextBoxTrim) -> Option<Self> {
+        (outer != TextBoxTrim::None).then(|| Self {
+            trim: outer,
             edge: crate::inherit::layout_value(tree, id, true, |style| style.text_box_edge),
         })
     }

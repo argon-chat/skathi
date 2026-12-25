@@ -6257,6 +6257,8 @@ impl Window {
             let _profile =
                 crate::native_profiling::current_span("native", "GPUI finish layout and text");
             self.layout_engine.as_mut().unwrap().clear();
+            // The ids of the ones nobody took may stand for other nodes in the next frame.
+            self.split_paragraphs.clear();
             self.text_system().finish_frame();
         }
         {

@@ -2643,7 +2643,7 @@ impl Style {
                 )
             });
             if sliced.is_some() {
-                for fragment in &rows {
+                for fragment in rows.iter().filter(|row| row.size != Size::default()) {
                     let radii = self.corner_radii_for(fragment.size, window.rem_size());
                     self.paint_outline(*fragment, radii, window);
                 }
