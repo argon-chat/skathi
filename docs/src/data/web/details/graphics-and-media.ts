@@ -29,7 +29,7 @@ onMounted(() => {
 <template>
   <canvas ref="canvas" class="sparkline" :width="W * dpr" :height="H * dpr" />
 </template>`,
-        note: "The bitmap has one pixel per device pixel, and CSS sets the size it is shown at: `.sparkline { width: 320px; height: 80px; }`.",
+        note: "The bitmap has one pixel per device pixel, and CSS sets the size it is shown at: `.sparkline { display: block; width: 320px; height: 80px; }`.",
       },
       {
         title: "Tint an icon with source-atop",
@@ -694,7 +694,11 @@ function onTime() {
     @playing="playing = true" @pause="playing = false" @timeupdate="onTime" />
   <button @click="toggle">{{ playing ? "Pause" : "Play" }}</button>
   <div class="bar"><div class="fill" :style="{ width: progress * 100 + '%' }" /></div>
-</template>`,
+</template>
+
+<style scoped>
+video { display: block; }
+</style>`,
       },
       {
         title: "Fall back when this machine cannot decode a format",

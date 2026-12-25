@@ -496,6 +496,9 @@ function toggleFullscreen() {
 </template>
 
 <style scoped>
+.video {
+  display: block;
+}
 .player {
   border-radius: 8px;
 }

@@ -1077,6 +1077,9 @@ const MEDIA_SESSION_NOTE = "System media controls and media keys (Windows: the m
 
 const graphics = section("Graphics and media", [
   api("canvas-2d", "Canvas 2D", OK, "Draws shapes, text and images on a `<canvas>` from script.", {
+    notes: [
+      "`<canvas>` is inline by default, as in a browser: what follows goes beside it, and in a block it leaves a gap of a few pixels below, for the descenders of its line. `display: block` puts it on its own and removes the gap.",
+    ],
     related: ["offscreen-canvas", "path2d", "image-data"],
     aliases: ["CanvasRenderingContext2D", "getContext('2d')", "<canvas>"],
   }),
@@ -1424,7 +1427,10 @@ const graphics = section("Graphics and media", [
     aliases: ["MediaStreamTrack"],
   }),
   el("video", "<video>", PART, "Embeds a video player in the document.", {
-    notes: ["Plays."],
+    notes: [
+      "Plays.",
+      "It is inline by default, as in a browser: what follows goes beside it, and in a block it leaves a gap of a few pixels below, for the descenders of its line. `display: block` puts it on its own and removes the gap.",
+    ],
     limitations: ["`drawImage(video)` on a canvas draws nothing yet."],
     related: ["canvas-2d"],
     aliases: ["HTMLVideoElement"],

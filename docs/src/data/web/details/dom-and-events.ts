@@ -676,8 +676,12 @@ onBeforeUnmount(() => observer.disconnect());
 
 <template>
   <div ref="panel" class="chart-panel"><canvas ref="canvas" /></div>
-</template>`,
-        note: "The callback sees the size this frame lays out, and the new canvas size paints in the same frame.",
+</template>
+
+<style scoped>
+canvas { display: block; }
+</style>`,
+        note: "Without `display: block`, the line the canvas is in makes the panel a few pixels taller than the canvas, so a panel without a height of its own grows at every callback. The callback sees the size this frame lays out, and the new canvas size paints in the same frame.",
       },
     ],
     edgeCases: [
