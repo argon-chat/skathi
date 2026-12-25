@@ -9,7 +9,9 @@
 //! ```
 //!
 //! Interactive, it prints what the app reports and reads commands from stdin, the way a terminal
-//! UI would drive it: `tick <n>`, `close`. With `--self-test` it runs
+//! UI would drive it: `tick <n>`, `close`. With `--debugger=<answer>` it prints the pauses of the
+//! debugger and lets them happen (`allow`) or not (`refuse`), or closes the app when it is asked about
+//! one (`close`). With `--self-test` it runs
 //! packages/test/specs/embed.spec.ts's script instead and prints one JSON line. With
 //! `--sk-host-types` it prints the module's TypeScript declarations (`sk types` runs that).
 //!
@@ -18,11 +20,11 @@
 
 use std::io::BufRead;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use sk_app::embed::{Builder, Caller, Module, NativeBuffer};
+use sk_app::embed::{Builder, Caller, Handle, Module, NativeBuffer};
 // An embedder writes `#[skathi::data]` and `#[skathi::module]`; inside Skathi the paths go
 // through sk_app.
 use skathi_macros::{data, module};
@@ -168,9 +170,12 @@ fn legacy(builder: Builder) -> Builder {
 fn main() {
     let mut payload = None;
     let mut self_test = false;
+    let mut debugger = None;
     for a in std::env::args().skip(1) {
         if a == "--self-test" {
             self_test = true;
+        } else if let Some(answer) = a.strip_prefix("--debugger=") {
+            debugger = Some(answer.to_owned());
         } else {
             payload = Some(a);
         }
@@ -195,7 +200,7 @@ fn main() {
             m.function("sum", |a: i32, b: i32| a + b).params(["a", "b"]);
         });
     builder = legacy(builder);
-    let handle_checked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handle_checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if self_test {
         let checked = handle_checked.clone();
         #[allow(deprecated)]
@@ -218,6 +223,19 @@ fn main() {
     if let Some(p) = &payload {
         builder = builder.payload_file(p);
     }
+    let started = Arc::new(OnceLock::<Handle>::new());
+    if let Some(answer) = debugger {
+        let ui = started.clone();
+        let pause = move |context: &str| {
+            println!("pause {context} on {}", thread_name());
+            if answer == "close" {
+                ui.get().expect("the app runs").close();
+            }
+            answer != "refuse"
+        };
+        let resume = |context: &str| println!("resume {context} on {}", thread_name());
+        builder = builder.allow_debugger(pause, resume);
+    }
     let ui = match builder.spawn() {
         Ok(ui) => ui,
         Err(e) => {
@@ -225,6 +243,8 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    let _ = started.set(ui.clone());
 
     if self_test {
         let wait = |what: &str| {

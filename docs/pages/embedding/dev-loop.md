@@ -71,7 +71,83 @@ fn main() {
 
 With a leading `--devtools`, `skathi::run_exe()` starts the inspector directly. Without `inspector_exe`, F12 says why nothing opened. The [devtools command line](/devtools/scripting/) (`sk ctl`) still connects. The `no-devtools` feature compiles both out.
 
-The [debugger](/devtools/debugger/) does not work in your exe, because a pause would stop the rest of your program. To stop at a line of the app's JavaScript, run the app with `sk dev` without `--exe`; that host does not have your native modules.
+## The debugger
+
+The [debugger](/devtools/debugger/) stops the app's JavaScript in the middle of a call. In a program of your own that can stop more than the app, so it works only when the program allows it. It runs on Windows and macOS.
+
+What stands still in a pause of the window, the context `main`:
+
+- **On Windows** Skathi's own thread. Your program runs on, but whatever waits for an answer of the app waits for the end of the pause.
+- **On macOS** the main thread of your process, with all that you run there. Your other threads run on.
+
+A worker or an isolate that pauses stops only its own thread.
+
+### In Rust
+
+Turn on the `debugger` feature for your dev build and allow it with `Builder::allow_debugger`:
+
+```toml title="Cargo.toml"
+[features]
+debugger = ["skathi/debugger"]
+```
+
+```rust
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+let builder = skathi::Builder::new().allow_debugger(
+    // Asked before every pause. `false` lets the app run on.
+    |context| !(context == "main" && BUSY.load(Ordering::SeqCst)),
+    // The pause is over.
+    |context| eprintln!("{context} runs again"),
+);
+```
+
+Here the program refuses a pause of the window while it waits for the app itself and sets `BUSY`.
+
+### In C
+
+Add the setting `SKATHI_DEBUGGER`. The debugger is in the dev engine only, `dev/libskathi_0`; there `skathi_has_feature` answers 1 for `debugger`. The production engine takes the setting and never pauses.
+
+```c
+static int32_t SKATHI_CALL may_pause(void *user, skathi_slice context) {
+    return atomic_load((atomic_int *)user); /* 0 allows it */
+}
+
+static atomic_int busy;
+skathi_debugger debugger = {.pause = may_pause, .user = &busy};
+skathi_setting setting = {.kind = SKATHI_DEBUGGER, .extra = &debugger, .count = 1};
+options.settings = &setting;
+options.setting_count = 1;
+```
+
+`resume` is optional. Keep the callbacks and `user` alive until the app has closed cleanly, or for as long as the process lives if it did not.
+
+### What the callbacks may do
+
+Both get the name of what pauses: `main`, `worker:<id>` or `isolate:<id>`. They run on the thread that pauses, inside the app's JavaScript. A step is the end of one pause and the start of another, so both are called for each.
+
+| In the callbacks, and on any thread during a pause                      |                                                                                |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `Handle::close`, `skathi_close`                                         | Safe. Ends the pause and closes the app                                        |
+| `Handle::show`, `emit_to`, `emit_into`, `skathi_show`, `skathi_emit_to` | Safe. The app hears of it after the pause                                      |
+| `Dispatcher::post`, `skathi_dispatch`, the reply to a call or a task    | Safe. It waits for the end of the pause, in a bounded queue where there is one |
+| `Handle::is_closed`                                                     | Safe                                                                           |
+
+Do not do these in the callbacks:
+
+- Wait for the app (`wait`, `wait_ready`), or for a thread that waits for it. The app cannot answer, so your program hangs.
+- Call the app's JavaScript, or anything of `HostContext`.
+- Show a dialog that asks for permission. Decide from what your program already knows.
+
+On other threads `wait` is fine, and `wait_ready` returns once the app has booted, which a pause during the start delays. Use a call with a timeout where that matters.
+
+Closing the app ends every pause: `resume` is called for each one that began, then `wait` returns, and nothing is called after that. If the app does not close in time and `Exit::clean` is `false`, the last `resume` may be missing.
+
+### When a pause is refused
+
+The app runs on as if there were no breakpoint. `sk ctl debug` and [Sources](/devtools/sources/) say that your program refused, and where. If your program does not allow the debugger at all, they say that instead.
+
+From .NET the debugger cannot be allowed. Run the app with `sk dev` without `--exe` to debug it; that host does not have your native modules.
 
 ## Logs and the allocator
 

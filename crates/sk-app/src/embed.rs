@@ -31,6 +31,8 @@ use sk_runtime::redjs::api::Value;
 use sk_runtime::{host_fn, JsRuntime};
 
 pub mod bytes;
+#[cfg_attr(not(sk_debugger), allow(dead_code))]
+pub(crate) mod debugger;
 pub(crate) mod elements;
 mod host_context;
 mod host_file;
@@ -238,6 +240,7 @@ struct Config {
     gpu_preference: Option<GpuPreference>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     open_urls: Option<OpenUrls>,
+    debugger: Option<debugger::Hooks>,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
@@ -589,6 +592,7 @@ pub struct Builder {
     gpu_preference: Option<GpuPreference>,
     gpu_debug: GpuDebug,
     open_urls: Option<OpenUrls>,
+    debugger: Option<debugger::Hooks>,
 }
 
 /// The check `TcpSocket.connect()` makes before it resolves a name: the app's `"permissions.network"`,
@@ -688,6 +692,7 @@ impl Builder {
             gpu_preference: None,
             gpu_debug: GpuDebug::new(),
             open_urls: None,
+            debugger: None,
         }
     }
 
@@ -866,6 +871,30 @@ impl Builder {
     /// without the `dialogs` feature; the rest are denied. The payload's list is not read.
     pub fn allow_media(mut self, name: impl Into<String>) -> Self {
         self.media.push(name.into());
+        self
+    }
+
+    /// Lets the JavaScript debugger of the devtools pause the app, which it never does without this.
+    /// Needs the `debugger` feature.
+    ///
+    /// `pause` is asked before every pause, those that end a step included; `false` lets the app run
+    /// on. `resume` follows each allowed pause when it is over, the end of the app included, and
+    /// nothing is called once [`Handle::wait`] has returned. Both get what pauses: `main`, the thread
+    /// of the app's windows, or `worker:<id>` or `isolate:<id>`.
+    ///
+    /// They run on the paused thread, inside its JavaScript, and on macOS that of `main` is the main
+    /// thread of the program. [`Handle::close`], [`Handle::show`], the `emit` methods and
+    /// [`Reply`] work there and from any thread during a pause; what they send arrives after it. Do
+    /// not wait there for the app or for a thread that does, and do not call its JavaScript.
+    pub fn allow_debugger<P, R>(mut self, pause: P, resume: R) -> Self
+    where
+        P: Fn(&str) -> bool + Send + Sync + 'static,
+        R: Fn(&str) + Send + Sync + 'static,
+    {
+        self.debugger = Some(debugger::Hooks {
+            pause: Box::new(pause),
+            resume: Box::new(resume),
+        });
         self
     }
 
@@ -1411,6 +1440,7 @@ impl Builder {
             text_rendering: self.text_rendering,
             gpu_preference: self.gpu_preference,
             open_urls: self.open_urls,
+            debugger: self.debugger,
         };
         if CONFIG.set(config).is_err() {
             return Err(Error::AlreadyStarted);
@@ -1527,6 +1557,7 @@ pub(crate) fn ready() {
 
 /// The first report wins.
 pub(crate) fn finished(clean: bool, summary: String) {
+    debugger::closed();
     if let Some(config) = CONFIG.get() {
         config.setup.discard();
     }
@@ -1689,8 +1720,10 @@ impl Handle {
 
     /// Closes the app as `appWindow.close()` does: the windows go at once, the teardown runs behind them.
     pub fn close(&self) {
-        CLOSE.store(true, Ordering::Release);
+        CLOSE.store(true, Ordering::SeqCst);
         wake();
+        #[cfg(sk_devtools)]
+        crate::devtools::debugger::quit_asked();
     }
 
     pub fn is_closed(&self) -> bool {
@@ -1946,6 +1979,12 @@ pub(crate) fn open_urls(urls: Vec<String>) {
         Some(open) => open(urls),
         None => sk_desktop::launch::open_urls(&urls),
     }
+}
+
+/// Whether a [`Handle::close`] waits for the app.
+#[cfg(sk_debugger)]
+pub(crate) fn close_waits() -> bool {
+    CLOSE.load(Ordering::SeqCst)
 }
 
 /// Applies a show or close the embedder asked for, from the frame's JS wave.

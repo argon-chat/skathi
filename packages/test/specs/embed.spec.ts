@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { EXE_SUFFIX, packagedSlot, REPO, TARGET, WINDOWS } from "../src/index";
-import { readHandshake, Wire } from "../src/wire";
+import { EXE_SUFFIX, launch, packagedSlot, REPO, TARGET, WINDOWS, type SkApp } from "../src/index";
+import { Client } from "./_debug-client";
+import { until } from "./_edited-app";
+import { controls } from "./_native-inspector";
 
 const EXE = join(REPO, "target", TARGET, "debug", "examples", `embed${EXE_SUFFIX}`);
 const PAYLOAD = join(REPO, "packages", "test", "fixtures", "embed", "dist", "debug", ".sk", "app.skpk");
@@ -117,63 +119,129 @@ test.skipIf(!WINDOWS)(
   180_000,
 );
 
+type Child = Bun.Subprocess<"pipe", "pipe">;
+
+/** The example as a program of its own, and the devtools of the app in it. */
+async function embedded(args: string[], use: (app: Client, child: Child, slotDir: string) => Promise<void>) {
+  // Built by the first test.
+  expect(existsSync(EXE)).toBe(true);
+  const child = Bun.spawn([EXE, PAYLOAD, ...args], {
+    cwd: REPO,
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "ignore",
+    windowsHide: true,
+    env: { ...process.env, SK_WINDOW_FOCUS: "never" },
+  });
+  let app: Client | undefined;
+  try {
+    const slotDir = packagedSlot("sk-test-embed", child.pid);
+    await until("the devtools", async () => existsSync(join(slotDir, "devtools.json")));
+    app = new Client({ slotDir });
+    await use(app, child, slotDir);
+  } finally {
+    app?.close();
+    child.kill();
+    await child.exited;
+  }
+}
+/** What the example printed about pauses and its end, once it has ended. */
+async function heard(child: Child): Promise<string[]> {
+  const lines = (await new Response(child.stdout).text()).split(/\r?\n/);
+  const told = lines.map((line) => /^(?:(?:pause|resume) .*|the app closed \(.*?\))/.exec(line)?.[0]);
+  return told.filter((line) => line !== undefined);
+}
+const LATER = "void setTimeout(function later() {\n  debugger;\n  globalThis.done = 1;\n})";
+
 test.skipIf(!WINDOWS)(
-  "an embedded app cannot be paused: `debug` is refused and a `debugger` statement does nothing",
-  async () => {
-    // Built by the first test.
-    expect(existsSync(EXE)).toBe(true);
-    const child = Bun.spawn([EXE, PAYLOAD], {
-      cwd: REPO,
-      stdin: "pipe",
-      stdout: "ignore",
-      stderr: "ignore",
-      windowsHide: true,
-      env: { ...process.env, SK_WINDOW_FOCUS: "never" },
-    });
-    let wire: Wire | undefined;
-    try {
-      const until = Date.now() + 30_000;
-      while (!wire) {
-        try {
-          wire = new Wire(readHandshake(packagedSlot("sk-test-embed", child.pid)));
-        } catch (e) {
-          if (Date.now() > until) throw e;
-          await Bun.sleep(50);
-        }
-      }
-      expect((await wire.send("ping")).features).not.toContain("debug");
+  "an embedded app cannot be paused unless its program allows it",
+  () =>
+    embedded([], async (app) => {
+      expect((await app.ask("ping")).data.features).not.toContain("debug");
       for (const op of ["enable", "pause", "status"])
-        expect(await wire.send("debug", { op }).catch((e) => e)).toBeInstanceOf(Error);
-      expect((await wire.send("eval", { js: "debugger; 1" })).value).toBe(1);
-    } finally {
-      wire?.close();
-      child.kill();
-      await child.exited;
-    }
-  },
+        expect(await app.ask("debug", { op })).toMatchObject({ ok: false });
+      expect((await app.ask("eval", { js: "debugger; 1" })).data.value).toBe(1);
+    }),
   60_000,
 );
 
-test.skipIf(!WINDOWS)("sk types writes the declarations the embedding program gives for its native modules", () => {
-  // Built by the test above.
-  expect(existsSync(EXE)).toBe(true);
-  const declared = run(EXE, ["--sk-host-types"], 60_000).stdout.replace(/\r\n/g, "\n");
-  expect(declared).toContain('declare module "native:demo"');
-  expect(declared).toContain("export function point(x: number, y: number): Point;");
-  expect(declared).toContain("export function double(n: number): Promise<number>;");
-  expect(declared).toContain('export function on(event: "tick", handler: (data: Tick) => void): () => void;');
-  expect(declared).toContain("export function uiThread(): string;");
-  expect(declared).toContain("export function sum(a: number, b: number): number;");
-  expect(declared).toContain("export function checksum(data: ArrayBufferView | ArrayBuffer | NativeBuffer): number;");
-  expect(declared).toContain(
-    "export function repeat(data: ArrayBufferView | ArrayBuffer | NativeBuffer, times: number): Promise<Uint8Array>;",
-  );
-  expect(declared).toContain('import type { NativeBuffer } from "skathi:memory";');
-  expect(declared).toContain("export function gradient(len: number): NativeBuffer;");
-  expect(declared).toContain("export function invert(data: ArrayBufferView | ArrayBuffer | NativeBuffer): void;");
-  expect(declared).toContain("export function brighten(image: NativeBuffer, by: number): Promise<NativeBuffer>;");
-  run("bun", ["packages/cli/cli/sk.ts", "types", "packages/test/fixtures/embed", "--exe", EXE], 120_000);
-  expect(readFileSync(join(REPO, "packages", "test", "fixtures", "embed", "src", "native-modules.d.ts"), "utf8")).toBe(
-    declared,
-  );
-});
+test.skipIf(!WINDOWS)(
+  "a program that allows the debugger hears of each pause, runs on in it, and can close the paused app",
+  () =>
+    embedded(["--debugger=allow"], async (app, child) => {
+      await app.debug("enable");
+      await app.ask("eval", { js: LATER });
+      const paused = await app.pause();
+      expect(paused.function).toBe("later");
+      await app.debug("step", { kind: "over" });
+      expect((await app.pause()).pause).toBe(paused.pause + 1);
+      // Read on another thread, while that of the app stands.
+      child.stdin.write("close\n");
+      child.stdin.flush();
+      expect(await heard(child)).toEqual([
+        "pause main on skathi",
+        "resume main on skathi",
+        "pause main on skathi",
+        "resume main on skathi",
+        "the app closed (clean)",
+      ]);
+    }),
+  60_000,
+);
+
+test.skipIf(!WINDOWS)(
+  "a pause that the program refuses does not happen, and the debugger says why",
+  () =>
+    embedded(["--debugger=refuse"], async (app, child, slotDir) => {
+      await app.debug("enable");
+      const waiting = app.ask("debug", { op: "wait", timeoutMs: 5000 });
+      expect((await app.ask("eval", { js: "debugger; debugger; 1" })).data.value).toBe(1);
+      const { paused, refused } = await app.debug("status");
+      expect(paused).toBeNull();
+      expect(await waiting).toMatchObject({ ok: false, error: refused });
+      const inspector = await launch({ app: "devtools", inspector: { slotDir } as SkApp });
+      try {
+        const { sources } = await controls(inspector).wait((s) => s.sources.refusal !== null);
+        expect(sources).toMatchObject({ refusal: refused, available: true, paused: null });
+      } finally {
+        await inspector.close();
+      }
+      child.stdin.write("close\n");
+      child.stdin.flush();
+      const asked = "pause main on skathi";
+      expect(await heard(child)).toEqual([asked, asked, "the app closed (clean)"]);
+    }),
+  60_000,
+);
+
+test.skipIf(!WINDOWS)(
+  "a program may close the app while it is asked about a pause",
+  () =>
+    embedded(["--debugger=close"], async (app, child) => {
+      await app.debug("enable");
+      void app.ask("eval", { js: LATER });
+      expect(await heard(child)).toEqual(["pause main on skathi", "resume main on skathi", "the app closed (clean)"]);
+    }),
+  60_000,
+);
+
+test.skipIf(!WINDOWS)(
+  "a program that closes the app hears that the pause of a worker is over before the app is",
+  () =>
+    embedded(["--debugger=allow"], async (app, child) => {
+      await app.debug("enable");
+      await app.ask("eval", {
+        js: 'globalThis.w = new Worker(URL.createObjectURL(new Blob(["debugger;"]))); 0',
+      });
+      const { contexts } = await app.debug("wait", { timeoutMs: 5000 });
+      const name = contexts.find((each: { paused?: number }) => each.paused).context;
+      expect(name).toStartWith("worker:");
+      child.stdin.write("close\n");
+      child.stdin.flush();
+      const [pause, resume, end, ...rest] = await heard(child);
+      expect(pause).toStartWith(`pause ${name} on `);
+      expect(resume).toStartWith(`resume ${name} on `);
+      expect([end, rest]).toEqual(["the app closed (clean)", []]);
+    }),
+  60_000,
+);

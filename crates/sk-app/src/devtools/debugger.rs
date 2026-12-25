@@ -46,6 +46,8 @@ const LONGEST_TICK: Duration = Duration::from_secs(1);
 /// How long `stop` tries: an evaluation may be in native code.
 const LONGEST_STOP: Duration = Duration::from_secs(1);
 const LONGEST_CODE: usize = 160;
+/// How often a pause that nobody asked for just now is reported as refused: it may be in a loop.
+const REFUSAL_GAP: Duration = Duration::from_millis(500);
 /// How many places a step may pass over before it leaves the calls it is in, and then before the app
 /// just runs on.
 const LONGEST_WALK: u32 = 50_000;
@@ -167,6 +169,8 @@ struct Known {
     attached: bool,
     requested: bool,
     paused: Option<proto::Paused>,
+    /// Why the last pause did not begin.
+    refused: Option<String>,
     finished: Option<proto::Finished>,
 }
 
@@ -178,8 +182,14 @@ impl Known {
             attached: false,
             requested: false,
             paused: None,
+            refused: None,
             finished: None,
         }
+    }
+
+    fn request(&mut self) {
+        self.requested = true;
+        self.refused = None;
     }
 }
 
@@ -230,6 +240,9 @@ thread_local! {
     static BOUND: RefCell<BTreeMap<u32, Bound>> = const { RefCell::new(BTreeMap::new()) };
     static STEP: Cell<Option<Resume>> = const { Cell::new(None) };
     static SELECTED: Cell<u32> = const { Cell::new(0) };
+    /// When it was last reported that the program around the app refused a pause, since the last one
+    /// it allowed.
+    static REFUSED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// The first call of the app's own code, where what stopped it is in a call further in.
     static ORIGIN: Cell<u32> = const { Cell::new(0) };
     /// Where a `step` with `to` runs to, and whose it is.
@@ -252,8 +265,8 @@ fn debugger() -> Option<Debugger> {
 }
 
 const EMBEDDED: &str =
-    "an app embedded in another program cannot be debugged yet: a pause would stop \
-                        that program too. Run the app with `sk dev` to debug it";
+    "the program this app is embedded in does not allow the debugger. It has to call \
+     `Builder::allow_debugger`, or to pass the setting SKATHI_DEBUGGER in C";
 
 const COMPILED: &str = if cfg!(feature = "no-jit") {
     "this app is compiled to machine code (AOT), which has no places to stop at. Debug it with \
@@ -265,7 +278,7 @@ const COMPILED: &str = if cfg!(feature = "no-jit") {
 
 /// Why nothing here can be debugged.
 pub(super) fn why_not() -> Option<&'static str> {
-    if crate::embed::active() {
+    if !crate::embed::debugger::debuggable() {
         Some(EMBEDDED)
     } else if crate::stdlib::app_native() {
         Some(COMPILED)
@@ -469,6 +482,18 @@ impl Shared {
             || (agent.is_main() && elements.any(|b| b.owner == session.owner))
     }
 
+    /// Those who wait for a pause of this context.
+    fn take_waiters(&mut self, context: &str) -> Vec<Waiter> {
+        let (over, waiting) = std::mem::take(&mut self.waiters)
+            .into_iter()
+            .partition(|waiter| match &waiter.awaited {
+                Awaited::Pause(wanted) => wanted.as_ref().is_none_or(|at| *at == context),
+                Awaited::Breakpoint { .. } => false,
+            });
+        self.waiters = waiting;
+        over
+    }
+
     fn exceptions(&self) -> Exceptions {
         let of = |wanted| self.sessions.iter().any(|s| s.exceptions == wanted);
         if of(Exceptions::All) {
@@ -487,6 +512,7 @@ impl Shared {
             attached: known.is_some_and(|at| at.attached),
             requested: known.is_some_and(|at| at.requested),
             paused: known.and_then(|at| at.paused.clone()),
+            refused: known.and_then(|at| at.refused.clone()),
             exceptions: match self.exceptions() {
                 Exceptions::None => "none",
                 Exceptions::Uncaught => "uncaught",
@@ -718,9 +744,11 @@ fn detach() {
     WALK.take();
     MAPS.take();
     CODES.take();
+    REFUSED.take();
     if let Some(known) = shared().known(&agent) {
         known.attached = false;
         known.requested = false;
+        known.refused = None;
     }
 }
 
@@ -1029,6 +1057,11 @@ impl engine::Handler for Host {
         }
         let ran_to = RUN_TO.take().map(|(_, ids)| ids).unwrap_or_default();
         remove_all(debugger, &ran_to);
+        if !crate::embed::debugger::may_pause(&agent.name) {
+            refused(&agent, pause);
+            return Resume::Continue;
+        }
+        REFUSED.take();
         if agent.is_main() {
             QUIT.store(false, Ordering::SeqCst);
         }
@@ -1039,17 +1072,11 @@ impl engine::Handler for Host {
             let mut shared = shared();
             if let Some(known) = shared.known(&agent) {
                 known.requested = false;
+                known.refused = None;
                 known.paused = Some(info.clone());
             }
             agent.paused.store(number, Ordering::SeqCst);
-            let (over, waiting) = std::mem::take(&mut shared.waiters)
-                .into_iter()
-                .partition::<Vec<_>, _>(|waiter| match &waiter.awaited {
-                    Awaited::Pause(context) => context.as_ref().is_none_or(|at| *at == agent.name),
-                    Awaited::Breakpoint { .. } => false,
-                });
-            shared.waiters = waiting;
-            over
+            shared.take_waiters(&agent.name)
         };
         announce(proto::Event::Paused {
             context: agent.name.clone(),
@@ -1093,6 +1120,7 @@ impl engine::Handler for Host {
             context: agent.name.clone(),
             pause: number,
         });
+        crate::embed::debugger::resumed(&agent.name);
         // What came too late for the pause, and a session that ended in it.
         agent.stale.store(true, Ordering::SeqCst);
         agent.kick();
@@ -1124,6 +1152,42 @@ impl engine::Handler for Host {
             }
         }
     }
+}
+
+/// The program around the app said no to a pause. The state says so, whoever waits for one hears it,
+/// and the console prints it once until a pause is allowed again.
+fn refused(agent: &Agent, pause: &engine::Pause) {
+    let waiters = {
+        let mut shared = shared();
+        let waiters = shared.take_waiters(&agent.name);
+        let known = shared.known(agent);
+        let requested = known.is_some_and(|at| std::mem::take(&mut at.requested));
+        let recent = REFUSED.get().is_some_and(|at| at.elapsed() < REFUSAL_GAP);
+        if recent && !requested && waiters.is_empty() {
+            return;
+        }
+        waiters
+    };
+    let place = describe(pause, &[]).place;
+    let place = place.map(|at| {
+        let file = at.file.as_deref().unwrap_or(&at.url);
+        format!(" at {file}:{}", at.line)
+    });
+    let line = format!(
+        "the program this app is embedded in did not let the debugger pause {}{}",
+        subject(&agent.name),
+        place.unwrap_or_default()
+    );
+    if let Some(known) = shared().known(agent) {
+        known.refused = Some(line.clone());
+    }
+    for waiter in waiters {
+        waiter.reply.send(err(&line));
+    }
+    if REFUSED.replace(Some(Instant::now())).is_none() {
+        sk_tree::log::record("warn", format!("[debugger] {line}"));
+    }
+    announce_state();
 }
 
 /// The breakpoint of the app that the engine of this context has as `id`.
@@ -1165,7 +1229,7 @@ fn answer() -> Option<PauseEnd> {
         if shared().sessions.is_empty() {
             break Some(PauseEnd::Disconnect);
         }
-        if agent.is_main() && QUIT.swap(false, Ordering::SeqCst) {
+        if agent.is_main() && (QUIT.swap(false, Ordering::SeqCst) || crate::embed::close_waits()) {
             break Some(PauseEnd::Close);
         }
         let Some(job) = agent.take_job() else {
@@ -1343,7 +1407,7 @@ pub(super) fn hear(
                 shared.session(&owner).enabled = true;
                 shared.renew(&owner);
                 if let Some(known) = shared.known(&agent) {
-                    known.requested = true;
+                    known.request();
                 }
                 remote.pause();
                 let state = proto::Reply::State(shared.state(context));
@@ -1507,7 +1571,7 @@ pub(super) fn command(args: Debug, caller: &Caller, reply: &Destination) -> Resu
                     if on.is_ok()
                         && let Some(known) = shared.known(&agent)
                     {
-                        known.requested = true;
+                        known.request();
                     }
                     on
                 };

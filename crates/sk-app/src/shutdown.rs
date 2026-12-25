@@ -146,6 +146,7 @@ pub fn observe_appkit_termination() {
 
 pub fn finish() -> ! {
     begin("quit");
+    crate::embed::debugger::closing();
     if ENDING.swap(true, Ordering::SeqCst) {
         loop {
             std::thread::park();
