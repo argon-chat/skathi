@@ -2089,7 +2089,14 @@ impl Scene {
         snapshots_backdrop: bool,
     ) {
         let kind = PrimitiveKind::VnLayer;
-        if let Some(order) = self.vn_follower_order(kind) {
+        // A composite that samples its backdrop cannot share an order with
+        // another composite: they draw in one run.
+        let max_shared_kind = if snapshots_backdrop {
+            PrimitiveKind::Surface
+        } else {
+            kind.max_shared_kind()
+        };
+        if let Some(order) = self.vn_follower_order(kind, max_shared_kind) {
             return self.vn_set_composite_order(index, order);
         }
         if snapshots_backdrop {
@@ -2103,13 +2110,6 @@ impl Scene {
             layer.vn_composites.push(index);
             return;
         }
-        // A composite that samples its backdrop cannot share an order with
-        // another composite: they draw in one run.
-        let max_shared_kind = if snapshots_backdrop {
-            PrimitiveKind::Surface
-        } else {
-            kind.max_shared_kind()
-        };
         let order = self.primitive_bounds.insert(bounds, kind, max_shared_kind);
         self.vn_set_composite_order(index, order);
     }
@@ -2163,6 +2163,7 @@ impl Scene {
     fn vn_punch_through(&mut self, mut quad: EffectQuad) {
         let inner = self.vn_open.len();
         let mut outer = inner;
+        self.vn_clip_through(&mut quad.content_mask);
         while let Some(open) = outer.checked_sub(1).map(|index| &self.vn_open[index])
             && let Some(opacity) = open.isolation.opacity
             && open.effect.is_none()
@@ -2234,7 +2235,7 @@ impl Scene {
         if split {
             self.vn_split_layers();
         }
-        if let Some(order) = self.vn_follower_order(kind) {
+        if let Some(order) = self.vn_follower_order(kind, kind.max_shared_kind()) {
             self.push_primitive(primitive.clone(), order);
         } else if !split
             && let Some(&layer) = self.layer_stack.last()

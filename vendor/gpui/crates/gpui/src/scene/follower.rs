@@ -117,13 +117,20 @@ impl<T: Moves> Run<T> {
 }
 
 impl Follower {
-    fn next_order(&mut self, kind: PrimitiveKind) -> DrawOrder {
-        if self.top_kind > kind.max_shared_kind() {
+    fn next_order(&mut self, kind: PrimitiveKind, max_shared_kind: PrimitiveKind) -> DrawOrder {
+        if self.top_kind > max_shared_kind {
             self.orders.end += 1;
             self.top_kind = kind;
         }
         self.top_kind = self.top_kind.max(kind);
         self.orders.end - 1
+    }
+
+    fn clip_fixed(&self, mask: &ContentMask<ScaledPixels>) -> ContentMask<ScaledPixels> {
+        match self.shown {
+            true => self.clip.intersect(mask),
+            false => ContentMask::default(),
+        }
     }
 }
 
@@ -187,11 +194,16 @@ impl Scene {
     }
 
     /// The order of something painted straight into the root group while a follower paints.
-    pub(super) fn vn_follower_order(&mut self, kind: PrimitiveKind) -> Option<DrawOrder> {
+    pub(super) fn vn_follower_order(
+        &mut self,
+        kind: PrimitiveKind,
+        max_shared_kind: PrimitiveKind,
+    ) -> Option<DrawOrder> {
         if !self.vn_open.is_empty() {
             return None;
         }
-        Some(self.vn_follower_painting()?.next_order(kind))
+        let own = self.vn_follower_painting()?;
+        Some(own.next_order(kind, max_shared_kind))
     }
 
     /// Gives what cannot move the clip around the follower at once.
@@ -201,8 +213,15 @@ impl Scene {
             own.fixed = true;
             // A group's composite is clipped for all in it.
             if !grouped {
-                *mask = own.clip.intersect(mask);
+                *mask = own.clip_fixed(mask);
             }
+        }
+    }
+
+    /// [`Self::vn_clip_fixed`] for what a group in the follower draws outside of itself.
+    pub(super) fn vn_clip_through(&mut self, mask: &mut ContentMask<ScaledPixels>) {
+        if let Some(own) = self.vn_follower_painting() {
+            *mask = own.clip_fixed(mask);
         }
     }
 
@@ -366,5 +385,42 @@ mod tests {
         scene.vn_end_follower();
         scene.finish();
         assert!(!scene.vn_follower_moves(7));
+    }
+
+    #[test]
+    fn what_cannot_move_is_hidden_with_its_follower() {
+        for shown in [true, false] {
+            let mut scene = Scene::default();
+            let clip = ContentMask::rect(rect(0., 0., 80., 80.));
+            scene.vn_begin_follower(7, clip, shown);
+            scene.insert_primitive(BackdropBlurRect {
+                bounds: rect(10., 10., 20., 20.),
+                content_mask: ContentMask::rect(rect(-1e6, -1e6, 2e6, 2e6)),
+                ..BackdropBlurRect::default()
+            });
+            scene.vn_end_follower();
+            scene.finish();
+            assert_eq!(scene.backdrop_blur_rects.len(), usize::from(shown));
+            assert!(!scene.vn_follower_moves(7));
+        }
+    }
+
+    #[test]
+    fn composites_that_read_what_is_under_them_share_no_order_in_a_follower() {
+        let orders = |reads: bool| {
+            let mut scene = Scene::default();
+            let bounds = rect(0., 0., 80., 80.);
+            scene.vn_begin_follower(7, ContentMask::rect(bounds), true);
+            for index in 0..2 {
+                scene.vn_layers.push(VnLayer::default());
+                scene.vn_layer_effects.push(None);
+                scene.vn_place_composite(index, bounds, reads);
+            }
+            [scene.vn_layers[0].order, scene.vn_layers[1].order]
+        };
+        let [first, second] = orders(true);
+        assert!(first < second);
+        let [first, second] = orders(false);
+        assert_eq!(first, second);
     }
 }
