@@ -52,10 +52,6 @@ impl Anchors {
         self.moved();
     }
 
-    pub fn offset(&self, part: u32) -> Point<f32> {
-        self.offsets.get(&part).copied().unwrap_or_default()
-    }
-
     fn put(&mut self, name: SharedString, anchor: Anchor) {
         self.by_name.insert(name, anchor);
         self.version += 1;
@@ -201,9 +197,10 @@ pub(crate) fn drawn(id: u32, name: &str) -> Option<Drawn> {
             world => i.kept.view(world),
         };
         let moved = match anchor.owner {
-            Owner::Part(part) => i.kept.anchors.offset(part),
-            _ => Point::default(),
-        };
+            Owner::Part(part) => i.kept.anchors.offsets.get(&part).copied(),
+            _ => None,
+        }
+        .unwrap_or_default();
         let (port, transform) = i.live.content;
         let base = port.origin.map(f32::from);
         let rect = Rect::from(anchor.rect);

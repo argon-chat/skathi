@@ -327,8 +327,7 @@ pub(crate) fn resolved_role(t: &Tree, id: u32, node: &Node) -> Option<Role> {
             }
         };
     }
-    // What a picture shows is described below its element's node.
-    implicit_from(t, id, tag).or_else(|| crate::element::is_native(t, node).then_some(Role::Group))
+    implicit_from(t, id, tag)
 }
 
 fn implicit_from(t: &Tree, id: u32, tag: &str) -> Option<Role> {

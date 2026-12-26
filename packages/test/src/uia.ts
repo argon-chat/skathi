@@ -44,7 +44,6 @@ export interface UiaOptions {
 }
 
 const SCRIPT = join(import.meta.dir, "uia.ps1");
-const ACT = join(import.meta.dir, "uia-act.ps1");
 
 /** Windows only — UI Automation is a Windows API. */
 export function uiaSupported(): boolean {
@@ -103,22 +102,6 @@ export async function uiaTree(pid: number, opts: UiaOptions = {}): Promise<UiaNo
     if (Date.now() > deadline) return last;
     await new Promise((r) => setTimeout(r, 250));
   }
-}
-
-/** Has a UI Automation client select or invoke the element of `type` named `name`. */
-export async function uiaAct(pid: number, action: "invoke" | "select", type: string, name: string): Promise<void> {
-  const options = { ProcessId: String(pid), Name: name, Type: type, Action: action };
-  const args = Object.entries(options).flatMap(([key, value]) => [`-${key}`, value]);
-  const child = Bun.spawn(
-    ["pwsh", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ACT, ...args],
-    {
-      stdout: "ignore",
-      stderr: "pipe",
-      windowsHide: true,
-    },
-  );
-  const [said, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
-  if (code !== 0) throw new Error(`uiaAct(${action} ${type} ${name}) exited ${code}\n${said}`);
 }
 
 /** Every node whose accessible name is exactly `name`. */

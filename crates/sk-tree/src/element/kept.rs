@@ -12,8 +12,7 @@ use super::looks::Looks;
 use super::Token;
 use crate::tree::Tree;
 
-/// Names a part of a picture, or a node described to assistive technology: a number, a name, or a
-/// name and a number.
+/// Names a part of a picture: a number, a name, or a name and a number.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PartKey(Key);
 
@@ -22,33 +21,6 @@ enum Key {
     Number(u64),
     Name(SharedString),
     Both(&'static str, u64),
-}
-
-impl PartKey {
-    pub fn name(&self) -> Option<&str> {
-        match &self.0 {
-            Key::Name(name) => Some(name),
-            Key::Both(name, _) => Some(name),
-            Key::Number(_) => None,
-        }
-    }
-
-    pub fn number(&self) -> Option<u64> {
-        match self.0 {
-            Key::Number(number) | Key::Both(_, number) => Some(number),
-            Key::Name(_) => None,
-        }
-    }
-}
-
-impl std::fmt::Display for PartKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            Key::Number(number) => write!(f, "{number}"),
-            Key::Name(name) => write!(f, "{name}"),
-            Key::Both(name, number) => write!(f, "{name} {number}"),
-        }
-    }
 }
 
 impl From<u64> for PartKey {
@@ -214,8 +186,6 @@ pub(super) struct Kept {
     pub reads: Reads,
     pub dirty: bool,
     pub anchors: super::anchors::Anchors,
-    /// `None` while no assistive technology is attached.
-    pub access: Option<Box<super::access::Access>>,
 }
 
 impl Kept {
@@ -235,7 +205,6 @@ impl Kept {
             reads: Reads::default(),
             dirty: true,
             anchors: Default::default(),
-            access: None,
         }
     }
 
@@ -296,9 +265,6 @@ impl Kept {
         *shown = view;
         self.drawing.lock().set_view(world, view.scale, view.offset);
         self.anchors.moved();
-        if let Some(access) = &mut self.access {
-            access.view_moved(world);
-        }
         if zoomed {
             self.mark(|part| part.world == world && part.reads.zoom, |r| r.zoom);
         }
@@ -433,7 +399,6 @@ impl Kept {
         self.loose.clear();
         self.worlds.clear();
         self.anchors.clear();
-        self.access = None;
         self.reads = Reads::default();
     }
 }

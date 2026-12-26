@@ -85,7 +85,6 @@ mod native_view;
 mod prompts;
 
 pub use a11y::A11ySubtreeBuilder;
-pub use a11y::branch::{VnA11yAct, VnA11yBranch};
 use native_view::NativeViewState;
 pub use native_view::{NativeView, NativeViewId};
 
@@ -2935,7 +2934,6 @@ impl Window {
 
         let accessibility_force_disabled = cx.accessibility_force_disabled;
         let a11y_active_flag = Arc::new(AtomicBool::new(false));
-        let a11y_activations = Arc::new(std::sync::atomic::AtomicU64::new(0));
 
         #[cfg(not(target_family = "wasm"))]
         if !accessibility_force_disabled {
@@ -2957,10 +2955,8 @@ impl Window {
             platform_window.a11y_init(crate::A11yCallbacks {
                 activation: {
                     let active_flag = a11y_active_flag.clone();
-                    let activations = a11y_activations.clone();
                     Box::new(move || {
                         log::info!("Accessibility activated");
-                        activations.fetch_add(1, SeqCst);
                         active_flag.store(true, SeqCst);
                         activation_sender
                             .send_blocking(())
@@ -3951,15 +3947,11 @@ impl Window {
             inspector: None,
             #[cfg(feature = "profiler")]
             debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay::new(),
-            a11y: {
-                let mut a11y = A11y::new(
-                    a11y_active_flag,
-                    accessibility_force_disabled,
-                    initial_window_title,
-                );
-                a11y.branches.activations = a11y_activations;
-                a11y
-            },
+            a11y: A11y::new(
+                a11y_active_flag,
+                accessibility_force_disabled,
+                initial_window_title,
+            ),
         })
     }
 
@@ -6679,7 +6671,7 @@ impl Window {
                     "Sending a11y tree update: {} nodes",
                     tree_update.nodes.len()
                 );
-                self.vn_send_a11y_frame(tree_update);
+                self.platform_window.a11y_tree_update(tree_update);
             }
         }
     }
@@ -13939,9 +13931,6 @@ impl Window {
             if matched {
                 return;
             }
-        }
-        if self.vn_act_on_branch(request.target_node, request.action, cx) {
-            return;
         }
 
         // Fall back to built-in action handling.

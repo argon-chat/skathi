@@ -11,8 +11,6 @@
 //! are selected; the arrow keys nudge them, Escape puts a drag back. A double click on a title asks
 //! the page for another: it puts an `<input>` on the anchor `--title`. Attributes: `count` makes that
 //! many nodes, `locked` keeps them in place, `names` is a JSON object of titles by node.
-//!
-//! Assistive technology is told of a list of nodes. It can select one and ask for another title.
 
 #[path = "node_graph/pictures.rs"]
 mod pictures;
@@ -20,9 +18,8 @@ mod pictures;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sk_app::embed::element::{
-    at, rgb, AccessAction, AccessNode, AccessTree, Canvas, Change, Cursor, ElementContext,
-    ElementInput, Handled, Image, KeyCode, NativeElement, Point, Pointer, Rect, Role, StyledBox,
-    TextZoom, View, Width,
+    at, rgb, Canvas, Change, Cursor, ElementContext, ElementInput, Handled, Image, KeyCode,
+    NativeElement, Point, Pointer, Rect, StyledBox, TextZoom, View, Width,
 };
 use sk_app::embed::Builder;
 use skathi_macros::data;
@@ -189,8 +186,6 @@ enum Drag {
 struct NodeGraph {
     graph: Graph,
     pictures: [Image; 2],
-    /// The node the keyboard acts on.
-    current: Option<usize>,
     /// Counts the graphs made. A node or a wire of another graph is another picture.
     made: u64,
     view: View,
@@ -207,7 +202,6 @@ impl NodeGraph {
         let mut own = Self {
             graph: Graph::default(),
             pictures: pictures::thumbnails(),
-            current: None,
             made: 0,
             view: View::new(1., at(24., 24.)),
             hovered: None,
@@ -234,13 +228,8 @@ impl NodeGraph {
             self.hovered = None;
             self.selected.clear();
             self.titled = None;
-            self.current = None;
             self.drag = Drag::None;
             cx.repaint();
-            cx.describe(|tree| {
-                tree.clear();
-                self.describe(tree);
-            });
         }
         self.locked = cx.attribute("locked").is_some_and(|v| v != "false");
         let names = cx.attribute("names").unwrap_or_default();
@@ -252,7 +241,6 @@ impl NodeGraph {
             node.title = title;
             node.renamed += 1;
             self.redraw(at, cx);
-            self.tell(at, cx);
         }
     }
 
@@ -350,23 +338,6 @@ impl NodeGraph {
         });
     }
 
-    /// What assistive technology is told about a node.
-    fn told(&self, index: usize) -> AccessNode {
-        let node = &self.graph.nodes[index];
-        let place = Rect::new(node.home.x, node.home.y, NODE.0, NODE.1);
-        AccessNode::new(Role::ListItem, node.title.clone())
-            .parent("nodes")
-            .part(("node", index as u64), place)
-            .value(node.rows.join(", "))
-            .selected(self.selected.contains(&index))
-            .activates()
-            .focusable()
-    }
-
-    fn tell(&self, node: usize, cx: &mut ElementContext) {
-        cx.describe(|tree| tree.set(("node", node as u64), self.told(node)));
-    }
-
     fn hover(&mut self, node: Option<usize>, cx: &mut ElementContext) {
         if self.hovered == node {
             return;
@@ -387,7 +358,6 @@ impl NodeGraph {
         let changed: Vec<usize> = old.symmetric_difference(&self.selected).copied().collect();
         for node in changed {
             self.redraw(node, cx);
-            self.tell(node, cx);
         }
         let ids: Vec<u32> = self.selected.iter().map(|n| *n as u32).collect();
         cx.emit("select", &ids);
@@ -427,12 +397,6 @@ impl NodeGraph {
     fn zoom(&mut self, by: f32, around: Point<f32>, cx: &mut ElementContext) {
         let by = by.clamp(0.02 / self.view.scale.x, 8. / self.view.scale.x);
         self.show(self.view.zoomed(by, around), cx);
-    }
-
-    /// Puts the keyboard on a node.
-    fn focus(&mut self, node: usize, cx: &mut ElementContext) {
-        self.current = Some(node);
-        cx.describe(|tree| tree.set_focused(Some(("node", node as u64))));
     }
 
     /// Asks the page for another title.
@@ -503,7 +467,6 @@ impl NodeGraph {
                 };
                 nodes.insert(node);
                 self.select(nodes, cx);
-                self.focus(node, cx);
                 if self.locked {
                     return;
                 }
@@ -552,34 +515,8 @@ impl NativeElement for NodeGraph {
         }
     }
 
-    fn describe(&mut self, tree: &mut AccessTree) {
-        tree.set("nodes", AccessNode::new(Role::ListBox, "Nodes"));
-        for node in 0..self.graph.nodes.len() {
-            tree.set(("node", node as u64), self.told(node));
-        }
-        tree.set_focused(self.current.map(|node| ("node", node as u64)));
-    }
-
     fn input(&mut self, event: &ElementInput, cx: &mut ElementContext) -> Handled {
         match event {
-            ElementInput::Access { id, action } => {
-                let node = id.number().map(|n| n as usize);
-                let Some(node) = node.filter(|n| *n < self.graph.nodes.len()) else {
-                    return Handled::No;
-                };
-                match action {
-                    AccessAction::Select => {
-                        let mut nodes = self.selected.clone();
-                        if !nodes.remove(&node) {
-                            nodes.insert(node);
-                        }
-                        self.select(nodes, cx);
-                    }
-                    AccessAction::Activate => self.rename(node, cx),
-                    AccessAction::Focus => self.focus(node, cx),
-                    _ => return Handled::No,
-                }
-            }
             ElementInput::PointerDown {
                 button: 0, pointer, ..
             } => {

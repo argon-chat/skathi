@@ -37,7 +37,7 @@ export { LINUX, MACOS, ON_SCREEN, SCREENSHOTS, WAYLAND, WINDOWS } from "./platfo
 export type { Orphan } from "./reap";
 export { featureExe, featureExeDir, fileContains, packagedExe, bareHost, refuseStaleBareHost } from "./features";
 export type { FeatureExeOptions, PackagedExeOptions } from "./features";
-export { uiaAct, uiaTree, uiaSupported, uiaByName, uiaByType, uiaFormat } from "./uia";
+export { uiaTree, uiaSupported, uiaByName, uiaByType, uiaFormat } from "./uia";
 export {
   clipboardFormat,
   clipboardFormatId,
