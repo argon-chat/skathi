@@ -251,16 +251,18 @@ impl Decoder {
             let (held, certain) = holds(front, frame, on_screen, last, poll)?;
             sure &= certain;
             // It may have been shown before, with a frame DWM noted nothing of.
-            let earlier = held
-                && frame.unsure.is_some_and(|start| {
-                    front.done.is_some_and(|done| done <= start + poll.margin)
-                });
+            let by_unnoted = |p: &Pending| {
+                let start = frame.unsure.map(|start| start + poll.margin);
+                p.done.zip(start).is_some_and(|(done, start)| done <= start)
+            };
+            let earlier = held && by_unnoted(front);
             sure &= !earlier;
             // Two presents racing one frame were not both shown with it.
             if !held || (!certain && self.credited == Some(frame.start)) {
                 continue;
             }
-            let replaced = match earlier {
+            // That frame took the newest present it could.
+            let replaced = match earlier && !pending.get(1).is_some_and(by_unnoted) {
                 true => Outcome::Displayed {
                     at: at - frame.refresh,
                     refresh: frame.refresh,
@@ -757,11 +759,11 @@ pub(crate) fn presented(
         chain.fence = fence.map(|(f, _)| f.clone());
         (next_present(), settled)
     };
-    for (old, outcome) in settled {
-        present_resolved(key as u64, old, to_platform(outcome));
-    }
     if slept() {
         presents_slept();
+    }
+    for (old, outcome) in settled {
+        present_resolved(key as u64, old, to_platform(outcome));
     }
     present_queued(key as u64, present, qpc_ns(began));
     drop(reporting);
@@ -876,6 +878,9 @@ pub fn poll() {
         }
         let waiting = chains.iter().any(|c| !c.pending.is_empty());
         UNSETTLED.store(waiting, Ordering::Release);
+    }
+    if !outcomes.is_empty() && slept() {
+        presents_slept();
     }
     for (hwnd, present, outcome) in outcomes {
         present_resolved(hwnd, present, to_platform(outcome));
@@ -1323,6 +1328,21 @@ mod tests {
         assert_eq!(
             d.decode(&mut q, by_frames(13_400, &[unsure(10_100)]), |_| true),
             [(1, at(12_300, false)), (2, at(13_300, true))]
+        );
+        // Two that it may have shown, and only one refresh to show them on.
+        let mut d = Decoder::default();
+        let mut q = VecDeque::from([
+            finished(1, 9_100, 9_200),
+            finished(2, 9_500, 9_600),
+            finished(3, 11_300, 11_500),
+        ]);
+        assert_eq!(
+            d.decode(&mut q, by_frames(13_400, &[unsure(10_100)]), |_| true),
+            [
+                (1, Outcome::Discarded),
+                (2, at(12_300, false)),
+                (3, at(13_300, true))
+            ]
         );
     }
 

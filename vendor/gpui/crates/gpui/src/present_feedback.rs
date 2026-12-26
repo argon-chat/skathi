@@ -140,7 +140,11 @@ impl PresentWatch {
                 }
                 (true, false) => {
                     if count.fetch_sub(1, Ordering::AcqRel) == 1 && level == 1 {
-                        tracks().clear();
+                        let mut tracks = tracks();
+                        // Another listener can have come, and presents with it.
+                        if !present_feedback_wanted() {
+                            tracks.clear();
+                        }
                     }
                 }
                 _ => {}
