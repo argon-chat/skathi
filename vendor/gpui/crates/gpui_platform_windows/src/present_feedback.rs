@@ -32,7 +32,7 @@ use std::sync::{Condvar, LazyLock, Mutex, OnceLock, mpsc};
 use gpui::present_feedback::{
     EstimateReason, PresentOutcome, PresentTiming, feedback_after_composition, next_present,
     present_feedback_wanted, present_queued, present_resolved, presents_ended, presents_refreshed,
-    presents_slept,
+    presents_slept, reporting,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
@@ -529,13 +529,6 @@ static UNSETTLED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn unsettled() -> bool {
     UNSETTLED.load(Ordering::Acquire) && present_feedback_wanted()
-}
-
-/// Held from settling presents to reporting them: both the presenting and the vsync thread do.
-static REPORTING: Mutex<()> = Mutex::new(());
-
-fn reporting() -> std::sync::MutexGuard<'static, ()> {
-    REPORTING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 static FREQUENCY: LazyLock<i64> = LazyLock::new(|| {

@@ -2307,7 +2307,7 @@ impl Drop for MetalRenderer {
     fn drop(&mut self) {
         if let Some(layer) = self.layer.as_deref() {
             // Another layer can take the address, and handlers of this one can still run.
-            let _reporting = self.presented.lock();
+            let _reporting = gpui::present_feedback::reporting();
             gpui::present_feedback::presents_ended(ptr::from_ref(layer) as u64);
         }
     }
@@ -2318,6 +2318,7 @@ impl Drop for MetalRenderer {
 fn report_outcomes(presented: &Arc<Mutex<presented::Presents>>, window: u64) {
     let now = host_ns(current_media_time());
     // Held while reporting, so handlers and timers on different threads report in present order.
+    let reporting = gpui::present_feedback::reporting();
     let mut log = presented.lock();
     for (present, outcome, timeless) in log.settle(now) {
         if timeless {
@@ -2329,6 +2330,7 @@ fn report_outcomes(presented: &Arc<Mutex<presented::Presents>>, window: u64) {
         return;
     };
     drop(log);
+    drop(reporting);
     let presented = presented.clone();
     let queue = dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::Priority(
         dispatch2::DispatchQueueGlobalPriority::High,

@@ -226,6 +226,15 @@ pub fn present_queued(window: u64, present: u64, at_ns: u64) {
     tell(|l| l.queued(window, present));
 }
 
+static REPORTING: Mutex<()> = Mutex::new(());
+
+/// For a platform: held from settling presents until [`present_resolved`] was called for each, and
+/// around [`presents_ended`], so that a window's outcomes are told in present order. A platform's
+/// own locks are taken after it. Listeners run under it.
+pub fn reporting() -> MutexGuard<'static, ()> {
+    REPORTING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// For a platform: what became of `present`. One that does not wait for its outcome any more,
 /// such as after [`presents_ended`], is ignored.
 pub fn present_resolved(window: u64, present: u64, outcome: PresentOutcome) {
@@ -259,6 +268,7 @@ pub fn presents_ended(window: u64) {
 
 /// [`presents_ended`] for every window: the app quits, and the platform may report no more.
 pub fn all_presents_ended() {
+    let _reporting = reporting();
     let windows: Vec<u64> = tracks().keys().copied().collect();
     for window in windows {
         presents_ended(window);
@@ -419,6 +429,15 @@ impl FrameWant {
         Self::note(&self.next);
     }
 
+    /// [`Self::next`], from now on unless something changed already: a window that shows none of
+    /// what goes on misses none of it.
+    pub(crate) fn next_unless_still(&self) {
+        if self.changed.get().is_none() {
+            self.next.set(None);
+        }
+        self.next();
+    }
+
     fn note(since: &Cell<Option<Instant>>) {
         if present_feedback_wanted() && since.get().is_none() {
             since.set(Some(Instant::now()));
@@ -470,6 +489,7 @@ pub fn vblank_clock() -> Option<VBlankClock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const R: u64 = 1_000;
 
@@ -594,6 +614,50 @@ mod tests {
         assert_eq!(run.show_as(covered, 9, unseen), 0);
         let uncovered = run.queue(50 * R + 100, 2 * R);
         assert_eq!(run.show(uncovered, 52), 0);
+    }
+
+    #[test]
+    fn a_window_that_shows_nothing_of_an_animation_wants_no_frame_for_it() {
+        let _turn = NEEDY.lock().unwrap_or_else(|e| e.into_inner());
+        let watch = watch_presents(Arc::new(Deaf));
+        watch.need(FeedbackNeed::Presents);
+        let want = FrameWant::default();
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(1));
+        want.next.set(long_ago);
+        want.next_unless_still();
+        assert!(want.next.get() > long_ago);
+        // The frame after a stall changed the window, which wanted it since before the stall.
+        want.next.set(long_ago);
+        want.changed();
+        want.next_unless_still();
+        assert_eq!(want.next.get(), long_ago);
+    }
+
+    #[test]
+    fn the_app_ends_after_the_outcomes_that_are_being_told() {
+        let _turn = NEEDY.lock().unwrap_or_else(|e| e.into_inner());
+        let heard = Arc::new(Heard::default());
+        let watch = watch_presents(heard.clone());
+        watch.need(FeedbackNeed::Presents);
+        let (settled, waiting) = (next_present(), next_present());
+        present_queued(ENDS, settled, 5);
+        present_queued(ENDS, waiting, 6);
+        let told = reporting();
+        let ends = std::thread::spawn(all_presents_ended);
+        std::thread::sleep(Duration::from_millis(50));
+        let shown = PresentOutcome::Displayed {
+            at_ns: 7,
+            refresh_ns: R,
+            timing: PresentTiming::Exact,
+        };
+        present_resolved(ENDS, settled, shown);
+        drop(told);
+        ends.join().unwrap();
+        let heard = heard.0.lock().unwrap();
+        assert_eq!(
+            *heard,
+            [(settled, shown), (waiting, PresentOutcome::Discarded)]
+        );
     }
 
     #[derive(Default)]

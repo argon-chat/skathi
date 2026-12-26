@@ -5111,6 +5111,12 @@ impl Window {
         self.invalidator.want.next();
     }
 
+    /// vue-native fork: [`Self::want_frame`] for an animation that may show nothing in this
+    /// window: until something changed here, no refresh before this call counts.
+    pub fn want_frame_unless_still(&self) {
+        self.invalidator.want.next_unless_still();
+    }
+
     /// vue-native fork: the window is not on screen, so `present_feedback` counts no refresh as
     /// missed until it shows a frame again.
     pub fn rest_frames(&self) {
