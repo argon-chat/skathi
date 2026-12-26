@@ -178,6 +178,7 @@ impl ShapedLine {
             &self.decoration_runs,
             &[],
             &[],
+            &[],
             None,
             window,
             &mut paint_underline,
@@ -206,6 +207,8 @@ impl ShapedLine {
             align_width,
             &self.decoration_runs,
             &[],
+            &[],
+            px(0.),
             window,
         )?;
 
@@ -428,6 +431,7 @@ impl LineLayout {
             decoration_runs,
             &[],
             &[],
+            &[],
             None,
             window,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
@@ -461,6 +465,8 @@ impl LineLayout {
             align_width,
             decoration_runs,
             &[],
+            &[],
+            px(0.),
             window,
         )
     }
@@ -518,6 +524,7 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            &self.vn_hangs(align),
             &self.layout.hyphen_breaks,
             None,
             window,
@@ -557,6 +564,7 @@ impl WrappedLine {
             Some(width),
             &self.decoration_runs,
             &self.wrap_boundaries,
+            &self.vn_hangs(align),
             &self.layout.hyphen_breaks,
             Some(motion),
             window,
@@ -602,6 +610,93 @@ impl WrappedLine {
         chars.iter().all(|c| c.left <= c.right).then_some(chars)
     }
 
+    /// vue-native fork: where the content of line `ix` ends in the text, and how wide the spaces
+    /// after it are, which hang past the line (CSS Text 3 §4.1.2).
+    pub(crate) fn vn_hanging(&self, ix: usize) -> (usize, Pixels) {
+        let runs = &self.layout.unwrapped_layout.runs;
+        let glyph = |at: &WrapBoundary| &runs[at.run_ix].glyphs[at.glyph_ix];
+        let Some(at) = self.wrap_boundaries.get(ix) else {
+            return (self.text.len(), px(0.));
+        };
+        let next = glyph(at);
+        if self.layout.break_spaces {
+            return (next.index, px(0.));
+        }
+        let start = match ix {
+            0 => 0,
+            _ => glyph(&self.wrap_boundaries[ix - 1]).index,
+        };
+        let shown = self.text.get(start..next.index).unwrap_or_default();
+        let end = next.index - (shown.len() - shown.trim_end_matches([' ', '\t']).len());
+        let spaces = runs[at.run_ix].glyphs[..at.glyph_ix].iter().rev();
+        let left = spaces
+            .chain(
+                runs[..at.run_ix]
+                    .iter()
+                    .rev()
+                    .flat_map(|run| run.glyphs.iter().rev()),
+            )
+            .take_while(|glyph| glyph.index >= end)
+            .last()
+            .map_or(next.position.x, |space| space.position.x);
+        (end, (next.position.x - left).max(px(0.)))
+    }
+
+    /// vue-native fork: how wide the spaces that hang past each line are; empty when painting the text
+    /// does not need them.
+    fn vn_hangs(&self, align: TextAlign) -> SmallVec<[Pixels; 4]> {
+        let ends_show = matches!(align, TextAlign::Center | TextAlign::Right)
+            || self.decoration_runs.iter().any(|run| {
+                run.background_color.is_some()
+                    || run.underline.is_some()
+                    || run.strikethrough.is_some()
+            });
+        let lines = if ends_show {
+            self.wrap_boundaries.len()
+        } else {
+            0
+        };
+        (0..lines).map(|ix| self.vn_hanging(ix).1).collect()
+    }
+
+    /// vue-native fork: where line `ix` starts within `width`.
+    pub(crate) fn vn_row_start(&self, ix: usize, align: TextAlign, width: Pixels) -> Pixels {
+        if !matches!(align, TextAlign::Center | TextAlign::Right) {
+            return px(0.);
+        }
+        let layout = &self.layout.unwrapped_layout;
+        let start = ix
+            .checked_sub(1)
+            .and_then(|ix| self.wrap_boundaries.get(ix));
+        let start = start.map_or(px(0.), |at| {
+            layout.runs[at.run_ix].glyphs[at.glyph_ix].position.x
+        });
+        aligned_origin_x(
+            Point::default(),
+            width,
+            start,
+            &align,
+            layout,
+            self.wrap_boundaries.get(ix),
+            self.vn_hanging(ix).1,
+        )
+    }
+
+    /// vue-native fork: where the line at `y` starts within `width`.
+    pub(crate) fn vn_start_at(
+        &self,
+        y: Pixels,
+        line_height: Pixels,
+        align: TextAlign,
+        width: Pixels,
+    ) -> Pixels {
+        if !matches!(align, TextAlign::Center | TextAlign::Right) {
+            return px(0.);
+        }
+        let ix = self.layout.visual_lines(line_height).line_at(y);
+        self.vn_row_start(ix, align, width)
+    }
+
     /// vue-native fork: the lines the text wrapped into, top to bottom.
     pub(crate) fn vn_rows(&self, mut row: impl FnMut(VnRow), line_height: Pixels) {
         let layout = &self.layout.unwrapped_layout;
@@ -613,12 +708,12 @@ impl WrappedLine {
                 (glyph.index, glyph.position.x)
             });
             let (end, right) = next.unwrap_or((self.text.len(), layout.width));
+            let (shown, hang) = self.vn_hanging(ix);
             row(VnRow {
-                range: start..end.max(start),
+                range: start..shown.max(start),
                 x,
-                width: right - x,
+                width: right - x - hang,
                 line_box,
-                last: next.is_none(),
             });
             (start, x) = (end, right);
         }
@@ -626,8 +721,7 @@ impl WrappedLine {
 
     /// vue-native fork: where the first line starts within `width`.
     pub(crate) fn vn_start(&self, align: TextAlign, width: Pixels) -> Pixels {
-        let layout = &self.layout.unwrapped_layout;
-        aligned_origin_x(Point::default(), width, px(0.), &align, layout, None)
+        self.vn_row_start(0, align, width)
     }
 
     /// vue-native fork: the ascent and descent of the line's fonts.
@@ -662,21 +756,48 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            &self.vn_hangs(align),
+            px(0.),
             window,
         )?;
 
         Ok(())
     }
+
+    /// vue-native fork: the background of a single line that fills `row`, while its glyphs move.
+    pub(crate) fn vn_paint_moved_background(
+        &self,
+        row: Bounds<Pixels>,
+        motion: &VnTextMotion,
+        window: &mut Window,
+    ) -> Result<()> {
+        if !has_background(&self.decoration_runs) {
+            return Ok(());
+        }
+        paint_line_background(
+            row.origin,
+            &self.layout.unwrapped_layout,
+            row.size.height,
+            LineLeading::Split,
+            TextAlign::Left,
+            None,
+            &self.decoration_runs,
+            &[],
+            &[],
+            motion.edges[1],
+            window,
+        )
+    }
 }
 
 /// vue-native fork: one of the lines a text wrapped into.
 pub(crate) struct VnRow {
+    /// The bytes it shows, without the spaces that hang past it.
     pub range: Range<usize>,
     /// Where it starts in the unwrapped line, and how far it goes on there.
     pub x: Pixels,
     pub width: Pixels,
     pub line_box: LineBox,
-    pub last: bool,
 }
 
 /// vue-native fork: the glyphs of a line painted away from their places, and glyphs that are not in
@@ -739,6 +860,7 @@ fn paint_line(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    hangs: &[Pixels],
     hyphen_breaks: &[usize],
     motion: Option<&VnTextMotion>,
     window: &mut Window,
@@ -798,7 +920,8 @@ fn paint_line(
                 px(0.0),
                 &align,
                 layout,
-                wraps.peek(),
+                wraps.peek().copied(),
+                hangs.first().copied().unwrap_or_default(),
             ),
             origin.y,
         );
@@ -886,26 +1009,36 @@ fn paint_line(
                             }
                         }
                     }
+                    let line_end = glyph_origin.x - hangs.get(wrap_ix).copied().unwrap_or_default();
                     wrap_ix += 1;
                     let next_line = lines.get(wrap_ix);
                     let next_underline_y_offset = line_underline_y(next_line);
+                    let next_x = aligned_origin_x(
+                        origin,
+                        align_width.unwrap_or(layout.width),
+                        glyph.position.x,
+                        &align,
+                        layout,
+                        wraps.peek().copied(),
+                        hangs.get(wrap_ix).copied().unwrap_or_default(),
+                    );
                     if let Some((underline_origin, underline_style, underline_range)) =
                         current_underline.as_mut()
                     {
                         if glyph_origin.x == underline_origin.x {
                             underline_origin.x -= max_glyph_size.width.half();
                         };
-                        if shadow_ix.is_none() {
+                        if shadow_ix.is_none() && line_end > underline_origin.x {
                             paint_underline(
                                 underline_range.clone(),
                                 *underline_origin,
-                                glyph_origin.x - underline_origin.x,
+                                line_end - underline_origin.x,
                                 underline_style,
                                 window,
                             );
                         }
                         if glyph.index < run_end {
-                            underline_origin.x = origin.x;
+                            underline_origin.x = next_x;
                             underline_origin.y +=
                                 line.height + (next_underline_y_offset - underline_y_offset);
                         } else {
@@ -918,15 +1051,15 @@ fn paint_line(
                         if glyph_origin.x == strikethrough_origin.x {
                             strikethrough_origin.x -= max_glyph_size.width.half();
                         };
-                        if shadow_ix.is_none() {
+                        if shadow_ix.is_none() && line_end > strikethrough_origin.x {
                             window.paint_strikethrough(
                                 *strikethrough_origin,
-                                glyph_origin.x - strikethrough_origin.x,
+                                line_end - strikethrough_origin.x,
                                 strikethrough_style,
                             );
                         }
                         if glyph.index < run_end {
-                            strikethrough_origin.x = origin.x;
+                            strikethrough_origin.x = next_x;
                             strikethrough_origin.y +=
                                 line.height + (next_line.baseline - line.baseline) * 0.5;
                         } else {
@@ -934,14 +1067,7 @@ fn paint_line(
                         }
                     }
 
-                    glyph_origin.x = aligned_origin_x(
-                        origin,
-                        align_width.unwrap_or(layout.width),
-                        glyph.position.x,
-                        &align,
-                        layout,
-                        wraps.peek(),
-                    );
+                    glyph_origin.x = next_x;
                     glyph_origin.y += line.height;
                     anchor_x = glyph_origin.x;
                     anchor_position = glyph.position.x;
@@ -1143,12 +1269,7 @@ fn paint_line(
             return Ok(());
         }
 
-        let mut last_line_end_x = first_glyph_x + layout.width;
-        if let Some(boundary) = wrap_boundaries.last() {
-            let run = &layout.runs[boundary.run_ix];
-            let glyph = &run.glyphs[boundary.glyph_ix];
-            last_line_end_x -= glyph.position.x;
-        }
+        let mut last_line_end_x = anchor_x + (layout.width - anchor_position);
         if let Some(motion) = motion {
             last_line_end_x += motion.edges[1];
         }
@@ -1202,6 +1323,7 @@ fn paint_line(
             &align,
             layout,
             None,
+            px(0.),
         );
         let drop = baseline(layout, leading, wrap_boundaries)
             - baseline(&own.layout.unwrapped_layout, own.layout.leading, &[]);
@@ -1214,6 +1336,7 @@ fn paint_line(
                 TextAlign::Left,
                 None,
                 style.as_slice(),
+                &[],
                 &[],
                 &[],
                 None,
@@ -1287,6 +1410,8 @@ fn paint_line_background(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    hangs: &[Pixels],
+    past_end: Pixels,
     window: &mut Window,
 ) -> Result<()> {
     let lines = layout.visual_lines(wrap_boundaries, line_height, leading);
@@ -1305,7 +1430,8 @@ fn paint_line_background(
                 px(0.0),
                 &align,
                 layout,
-                wraps.peek(),
+                wraps.peek().copied(),
+                hangs.first().copied().unwrap_or_default(),
             ),
             origin.y,
         );
@@ -1322,34 +1448,39 @@ fn paint_line_background(
 
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
+                    let line_end = glyph_origin.x - hangs.get(wrap_ix).copied().unwrap_or_default();
+                    let next_x = aligned_origin_x(
+                        origin,
+                        align_width.unwrap_or(layout.width),
+                        glyph.position.x,
+                        &align,
+                        layout,
+                        wraps.peek().copied(),
+                        hangs.get(wrap_ix + 1).copied().unwrap_or_default(),
+                    );
                     if let Some((background_origin, background_color)) = current_background.as_mut()
                     {
                         if glyph_origin.x == background_origin.x {
                             background_origin.x -= max_glyph_size.width.half()
                         }
-                        window.paint_quad(fill(
-                            Bounds {
-                                origin: *background_origin,
-                                size: size(glyph_origin.x - background_origin.x, line.height),
-                            },
-                            *background_color,
-                        ));
+                        if line_end > background_origin.x {
+                            window.paint_quad(fill(
+                                Bounds {
+                                    origin: *background_origin,
+                                    size: size(line_end - background_origin.x, line.height),
+                                },
+                                *background_color,
+                            ));
+                        }
                         if glyph.index < run_end {
-                            background_origin.x = origin.x;
+                            background_origin.x = next_x;
                             background_origin.y += line.height;
                         } else {
                             current_background = None;
                         }
                     }
 
-                    glyph_origin.x = aligned_origin_x(
-                        origin,
-                        align_width.unwrap_or(layout.width),
-                        glyph.position.x,
-                        &align,
-                        layout,
-                        wraps.peek(),
-                    );
+                    glyph_origin.x = next_x;
                     glyph_origin.y += line.height;
                     wrap_ix += 1;
                     line = lines.get(wrap_ix);
@@ -1405,12 +1536,7 @@ fn paint_line_background(
             }
         }
 
-        let mut last_line_end_x = origin.x + layout.width;
-        if let Some(boundary) = wrap_boundaries.last() {
-            let run = &layout.runs[boundary.run_ix];
-            let glyph = &run.glyphs[boundary.glyph_ix];
-            last_line_end_x -= glyph.position.x;
-        }
+        let last_line_end_x = anchor_x + (layout.width - anchor_position) + past_end;
 
         if let Some((mut background_origin, background_color)) = current_background.take() {
             if last_line_end_x == background_origin.x {
@@ -1435,7 +1561,8 @@ fn aligned_origin_x(
     last_glyph_x: Pixels,
     align: &TextAlign,
     layout: &LineLayout,
-    wrap_boundary: Option<&&WrapBoundary>,
+    wrap_boundary: Option<&WrapBoundary>,
+    hang: Pixels,
 ) -> Pixels {
     let end_of_line = if let Some(WrapBoundary { run_ix, glyph_ix }) = wrap_boundary {
         layout.runs[*run_ix].glyphs[*glyph_ix].position.x
@@ -1443,7 +1570,7 @@ fn aligned_origin_x(
         layout.width
     };
 
-    let line_width = end_of_line - last_glyph_x;
+    let line_width = end_of_line - last_glyph_x - hang;
 
     match align {
         TextAlign::Left | TextAlign::Justify => origin.x,
@@ -2369,6 +2496,7 @@ mod tests {
                     Some(px(16.)),
                     &wrapped.decoration_runs,
                     &wrapped.wrap_boundaries,
+                    &[],
                     &wrapped.hyphen_breaks,
                     None,
                     window,

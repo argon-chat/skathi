@@ -1315,6 +1315,8 @@ pub struct TextWrap {
     pub justify: bool,
     /// Balance at most six soft lines.
     pub balance: bool,
+    /// CSS `white-space: break-spaces`: the spaces at the end of a line take part in its width.
+    pub break_spaces: bool,
     /// Offset of the first line in logical pixels.
     pub indent: Pixels,
     /// CSS `overflow-wrap`.
@@ -1340,6 +1342,7 @@ impl TextWrap {
     pub const BREAK_WORD: Self = Self {
         justify: false,
         balance: false,
+        break_spaces: false,
         indent: px(0.),
         overflow_wrap: OverflowWrap::BreakWord,
         word_break: WordBreak::Normal,
@@ -1545,6 +1548,8 @@ pub struct TextStyle {
     pub text_overflow: Option<TextOverflow>,
     /// Use balanced line breaks for short paragraphs.
     pub vn_balance: bool,
+    /// See [`TextWrap::break_spaces`].
+    pub vn_break_spaces: bool,
     /// Indentation of the first formatted line.
     pub vn_text_indent: DefiniteLength,
     /// Explicit caret color, or the text color for CSS auto.
@@ -1624,6 +1629,7 @@ impl Default for TextStyle {
             white_space: WhiteSpace::Normal,
             text_overflow: None,
             vn_balance: false,
+            vn_break_spaces: false,
             vn_text_indent: px(0.).into(),
             vn_caret_color: None,
             text_align: TextAlign::default(),
@@ -1652,6 +1658,7 @@ impl TextStyle {
         TextWrap {
             justify: self.text_align == TextAlign::Justify,
             balance: self.vn_balance,
+            break_spaces: self.vn_break_spaces,
             indent: px(0.),
             overflow_wrap: self.overflow_wrap,
             word_break: self.word_break,

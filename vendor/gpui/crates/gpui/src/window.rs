@@ -11142,15 +11142,36 @@ impl Window {
         bounds
     }
 
-    /// vue-native fork: gives a node other bounds than layout did, for the rest of the frame.
-    pub(crate) fn vn_set_layout_bounds(&mut self, layout_id: LayoutId, mut bounds: Bounds<Pixels>) {
+    /// vue-native fork: gives a node other bounds than layout did, for the rest of the frame. They are
+    /// `displaced` to the right of where they would be with nothing moved.
+    pub(crate) fn vn_set_layout_bounds(
+        &mut self,
+        layout_id: LayoutId,
+        mut bounds: Bounds<Pixels>,
+        displaced: Pixels,
+    ) {
         let scale_factor = self.scale_factor();
         bounds.origin -= self
             .element_offset()
             .map(|v| vn_snap_offset(v, scale_factor));
         if let Some(engine) = &mut self.layout_engine {
-            engine.vn_set_layout_bounds(layout_id, bounds);
+            engine.vn_set_layout_bounds(layout_id, bounds, displaced);
         }
+    }
+
+    /// vue-native fork: moves the left and the right edge of a laid out box for this frame.
+    pub(crate) fn displace_layout(&mut self, layout_id: LayoutId, by: [Pixels; 2]) {
+        let scale_factor = self.scale_factor();
+        if let Some(engine) = &mut self.layout_engine {
+            engine.displace(layout_id, by, scale_factor);
+        }
+    }
+
+    /// vue-native fork: how far right of its place in layout a paragraph puts a box in this frame, for
+    /// a text that changes in the same line ([`crate::VnLineMove`]).
+    pub fn vn_displacement(&self, layout_id: LayoutId) -> Pixels {
+        let engine = self.layout_engine.as_ref();
+        engine.map_or(Pixels::ZERO, |engine| engine.displacement(layout_id))
     }
 
     /// vue-native fork: the element laid out as `layout_id` prepaints and paints inside `f` as if

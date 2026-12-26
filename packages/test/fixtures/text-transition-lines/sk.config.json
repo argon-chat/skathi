@@ -1,0 +1,10 @@
+{
+  "name": "sk-test-text-transition-lines",
+  "window": {
+    "title": "Text transition in lines",
+    "width": 720,
+    "height": 690,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

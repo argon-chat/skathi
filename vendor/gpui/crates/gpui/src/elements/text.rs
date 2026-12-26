@@ -594,6 +594,30 @@ pub struct VnTextLine {
     pub font_height: Pixels,
 }
 
+/// vue-native fork: where a text on a single line of a [`crate::Paragraph`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VnTextPlace {
+    /// The address of the paragraph's lines, which no other paragraph of the frame has.
+    paragraph: usize,
+    /// Its line, counted from the top.
+    pub line: usize,
+    /// Where it starts, from the paragraph's left edge.
+    pub left: Pixels,
+    /// How far from there it is painted.
+    pub shift: Pixels,
+    /// Where the content of the line starts and ends.
+    pub ends: [Pixels; 2],
+    /// The width of the paragraph.
+    pub space: Pixels,
+}
+
+impl VnTextPlace {
+    /// Whether two texts of one frame are on the same line.
+    pub fn shares_line(&self, other: &Self) -> bool {
+        self.paragraph == other.paragraph && self.line == other.line
+    }
+}
+
 #[derive(Clone, Copy)]
 enum TextPaintPass {
     All,
@@ -714,6 +738,8 @@ struct PlacedText {
     bounds: Bounds<Pixels>,
     /// As wide as `bounds` and as tall as the line.
     row: Bounds<Pixels>,
+    /// How far all of these are from the places the paragraph's layout has.
+    shift: Pixels,
     /// [`PlacedLines::line`], once something asked for it.
     line: OnceCell<WrappedLine>,
 }
@@ -768,6 +794,26 @@ impl PlacedLines {
                     .layout
                     .tallest_font_box(self.ix, at, window.text_system())
                 <= clip.top()
+    }
+
+    /// `text` as one line, when the whole of it is on one that is not justified.
+    fn only_line(&self, text: &str) -> Option<VnTextLine> {
+        let [piece] = self.pieces.as_slice() else {
+            return None;
+        };
+        let (line, _) = self.layout.only_line(self.ix)?;
+        if self.text.as_ref() != text
+            || piece.range != (0..text.len())
+            || self.layout.lines[line].justified
+        {
+            return None;
+        }
+        let line = self.line(0);
+        Some(VnTextLine {
+            chars: line.vn_chars()?,
+            width: piece.bounds.size.width,
+            font_height: line.vn_font_height(),
+        })
     }
 }
 
@@ -855,6 +901,7 @@ struct TextLayoutInner {
     wrap_width: Option<Pixels>,
     truncate_width: Option<Pixels>,
     indent: Pixels,
+    align: crate::TextAlign,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
     /// vue-native fork: for the frame it was set in.
@@ -1109,6 +1156,7 @@ impl TextMeasure {
                 wrap_width,
                 truncate_width,
                 indent: rules.indent,
+                align: text_style.text_align,
                 size: Some(size),
                 bounds: None,
                 motion: None,
@@ -1136,6 +1184,7 @@ impl TextLayoutInner {
             wrap_width: self.wrap_width,
             truncate_width: self.truncate_width,
             indent: self.indent,
+            align: self.align,
             size: self.size,
             bounds: None,
             motion: None,
@@ -1243,6 +1292,7 @@ impl TextLayout {
                 origin: fragment.origin + origin,
                 bounds: fragment.bounds + origin,
                 row: fragment.row + origin,
+                shift: px(0.),
                 line: OnceCell::new(),
             })
             .collect();
@@ -1260,6 +1310,7 @@ impl TextLayout {
             wrap_width: None,
             truncate_width: None,
             indent: px(0.),
+            align: crate::TextAlign::Left,
             size: None,
             bounds: None,
             motion: None,
@@ -1299,8 +1350,8 @@ impl TextLayout {
                 let end = layout.wrap_boundaries.get(i).map_or(source.width, |b| {
                     source.runs[b.run_ix].glyphs[b.glyph_ix].position.x
                 });
-                let width = end - start;
-                let x = align_row(align, bounds, width);
+                let x = bounds.left() + line.vn_row_start(i, align, bounds.size.width);
+                let width = end - start - line.vn_hanging(i).1;
                 boxes.push(Bounds::new(
                     crate::point(x, y + row.top),
                     crate::size(width, row.height),
@@ -1357,12 +1408,8 @@ impl TextLayout {
                         let baseline = top + row.line_box.top + row.line_box.baseline;
                         let layout = &line.layout.unwrapped_layout;
                         let origin = align_row(align, bounds, row.width);
-                        let shown = match row.last {
-                            true => row.range.clone(),
-                            false => shown_range(&line.text, row.range.clone(), |_| true),
-                        };
                         pieces.push(RangePiece {
-                            range: start + shown.start..start + shown.end,
+                            range: start + row.range.start..start + row.range.end,
                             first: start,
                             text: &line.text,
                             layout,
@@ -1439,8 +1486,8 @@ impl TextLayout {
 
         let line_height = element_state.line_height;
         if let Some(placed) = &element_state.placed {
-            let clip = placed
-                .only_glyphs()
+            let motion = element_state.motion.as_deref();
+            let clip = (motion.is_none() && placed.only_glyphs())
                 .then(|| window.content_mask_in_element_space().bounds);
             for (at, piece) in placed.pieces.iter().enumerate() {
                 if clip.is_some_and(|clip| placed.is_outside(at, clip, window)) {
@@ -1448,6 +1495,25 @@ impl TextLayout {
                 }
                 let line = placed.line(at);
                 let align = crate::TextAlign::Left;
+                if let Some(motion) = motion {
+                    if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
+                        line.vn_paint_moved_background(piece.row, motion, window)
+                            .log_err();
+                    }
+                    if matches!(pass, TextPaintPass::All | TextPaintPass::Foreground) {
+                        let width = piece.bounds.size.width;
+                        line.vn_paint_moved(
+                            piece.origin,
+                            line_height,
+                            align,
+                            width,
+                            motion,
+                            window,
+                        )
+                        .log_err();
+                    }
+                    continue;
+                }
                 if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
                     line.layout
                         .unwrapped_layout
@@ -1516,6 +1582,9 @@ impl TextLayout {
     pub fn vn_line(&self, text: &str) -> Option<VnTextLine> {
         let state = self.0.borrow();
         let state = state.as_ref()?;
+        if let Some(placed) = &state.placed {
+            return placed.only_line(text);
+        }
         let [line] = state.lines.as_slice() else {
             return None;
         };
@@ -1537,6 +1606,47 @@ impl TextLayout {
         let bounds = state.bounds?;
         let align = window.vn_text_style_unresolved().text_align;
         Some(bounds.origin.x + state.lines.first()?.vn_start(align, bounds.size.width))
+    }
+
+    /// vue-native fork: where the text is, when a [`crate::Paragraph`] has placed it on one line.
+    pub fn vn_place(&self) -> Option<VnTextPlace> {
+        let state = self.0.borrow();
+        let placed = state.as_ref()?.placed.as_ref()?;
+        let (at, _) = placed.layout.only_line(placed.ix)?;
+        let line = &placed.layout.lines[at];
+        let left = placed.layout.texts[placed.ix].first()?.bounds.left();
+        Some(VnTextPlace {
+            paragraph: Rc::as_ptr(&placed.layout) as usize,
+            line: at,
+            left,
+            shift: placed.pieces.first()?.shift,
+            ends: [line.left, line.right],
+            space: placed.layout.size.width,
+        })
+    }
+
+    /// Whether a paragraph placed the text.
+    pub fn vn_in_paragraph(&self) -> bool {
+        self.0
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.placed.is_some())
+    }
+
+    /// Moves what a line of the paragraph around the text shows of it.
+    pub(crate) fn shift_piece(&self, at: usize, by: Pixels) {
+        let mut state = self.0.borrow_mut();
+        let placed = state.as_mut().and_then(|state| state.placed.as_mut());
+        if let Some(piece) = placed.and_then(|placed| placed.pieces.get_mut(at)) {
+            piece.shift += by;
+            for x in [
+                &mut piece.origin.x,
+                &mut piece.bounds.origin.x,
+                &mut piece.row.origin.x,
+            ] {
+                *x += by;
+            }
+        }
     }
 
     /// vue-native fork: paints this frame's glyphs where `motion` puts them.
@@ -1588,7 +1698,13 @@ impl TextLayout {
                 line_origin.y = line_bottom;
                 line_start_ix += line.len() + 1;
             } else {
-                let position_within_line = position - line_origin;
+                let mut position_within_line = position - line_origin;
+                position_within_line.x -= line.vn_start_at(
+                    position_within_line.y,
+                    line_height,
+                    element_state.align,
+                    bounds.size.width,
+                );
                 match line.index_for_position(position_within_line, line_height) {
                     Ok(index_within_line) => return Ok(line_start_ix + index_within_line),
                     Err(index_within_line) => return Err(line_start_ix + index_within_line),
@@ -1637,7 +1753,15 @@ impl TextLayout {
                 continue;
             } else {
                 let ix_within_line = index - line_start_ix;
-                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
+                let mut position = line.position_for_index(ix_within_line, line_height)?;
+                // Half a pixel in, where rounding cannot put it on the line above.
+                position.x += line.vn_start_at(
+                    position.y + px(0.5),
+                    line_height,
+                    element_state.align,
+                    bounds.size.width,
+                );
+                return Some(line_origin + position);
             }
         }
 

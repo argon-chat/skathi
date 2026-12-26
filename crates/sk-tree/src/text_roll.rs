@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use gpui::{
     point, px, AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Point, SharedString, TextLayout, VnExtraText, VnMovedChar,
-    VnTextLine, VnTextMotion, Window,
+    IntoElement, LayoutId, Pixels, Point, SharedString, TextLayout, VnExtraText, VnLineMove,
+    VnMovedChar, VnTextLine, VnTextMotion, VnTextPlace, Window,
 };
 use sk_css::{LayoutTransition, Tween};
 
@@ -65,6 +65,10 @@ struct Roll {
     slots: Vec<Slot>,
     leaving: Vec<Slot>,
     edges: [Tween; 2],
+    /// In a line with other elements: how far the start of the text is from its place, and how far
+    /// past its place the end of the line may be. The slots and the edges count from that start.
+    lead: Tween,
+    limit: f32,
 }
 
 /// A change found while its text was laid out, for the boxes around it that are placed first.
@@ -72,6 +76,8 @@ struct Change {
     found: Match,
     along: LayoutTransition,
     before: VnTextLine,
+    /// Where it was in a line with other elements.
+    from: Option<VnTextPlace>,
     layout: TextLayout,
     text: SharedString,
 }
@@ -98,6 +104,8 @@ struct State {
     glides: IdMap<Glide>,
     /// Where text nodes beside such elements were painted, from their parent's box.
     texts: IdMap<(f32, f32)>,
+    /// How far paragraphs put boxes from their places in this frame.
+    displaced: IdMap<f32>,
 }
 
 thread_local! {
@@ -154,6 +162,7 @@ pub(crate) fn begin_frame(t: &Tree, win: WinKey) {
     }
     with(|s| {
         s.changes.clear();
+        s.displaced.clear();
         *s.frames.entry(win).or_default() += 1;
         let frame = s.frame(win);
         // One that is not painted any more, hidden or without the property, would keep the window
@@ -167,7 +176,9 @@ pub(crate) fn begin_frame(t: &Tree, win: WinKey) {
             .pending
             .iter()
             .filter(|(key, at)| {
-                **at + 1 == frame && s.seen.get(key).is_some_and(|seen| seen.win == win)
+                let seen = s.seen.get(key).filter(|seen| seen.win == win);
+                // A paragraph moves its lines itself.
+                **at + 1 == frame && seen.is_some_and(|seen| !seen.layout.vn_in_paragraph())
             })
             .map(|(key, _)| *key)
             .collect();
@@ -253,6 +264,11 @@ pub(crate) fn tick(now: Instant) -> bool {
     !arrived.is_empty()
 }
 
+/// Notes how far the paragraph around the box `id` puts it from its place.
+pub(crate) fn note_displaced(id: u32, by: Pixels) {
+    with(|s| s.displaced.insert(id, f32::from(by)));
+}
+
 /// How far right of its place in layout the box `id` is painted.
 pub(crate) fn shift_of(id: u32) -> f32 {
     if !sk_css::uses_text_transition() {
@@ -261,7 +277,8 @@ pub(crate) fn shift_of(id: u32) -> f32 {
     let now = crate::containers::layout_time();
     with(|s| {
         let glide = s.glides.get(&id).and_then(|glide| glide.x.as_ref());
-        glide.map_or(0.0, |x| x.value(now))
+        let displaced = s.displaced.get(&id).copied().unwrap_or(0.0);
+        glide.map_or(0.0, |x| x.value(now)) + displaced
     })
 }
 
@@ -303,6 +320,7 @@ pub(crate) fn wrap(
         along,
         comma: decimal_comma(t, element),
         layout,
+        in_line: false,
         inner,
     }
     .into_any_element()
@@ -417,7 +435,10 @@ impl Slot {
 
 impl Roll {
     fn done(&self, now: Instant) -> bool {
-        self.edges.iter().all(|edge| edge.finished(now))
+        self.edges
+            .iter()
+            .chain([&self.lead])
+            .all(|edge| edge.finished(now))
             && self.slots.iter().chain(&self.leaving).all(|s| s.done(now))
     }
 
@@ -433,6 +454,8 @@ impl Roll {
             slots,
             leaving: Vec::new(),
             edges: [start, start + f32::from(line.width)].map(Tween::length),
+            lead: Tween::length(0.0),
+            limit: 0.0,
         }
     }
 
@@ -578,6 +601,8 @@ struct Roller {
     along: LayoutTransition,
     comma: Option<bool>,
     layout: TextLayout,
+    /// A paragraph places it, in lines with other elements.
+    in_line: bool,
     inner: AnyElement,
 }
 
@@ -608,6 +633,7 @@ impl Roller {
                         found: number::matched(&seen.text, &self.text, self.comma)?,
                         along: self.along,
                         before: seen.layout.vn_line(&seen.text)?,
+                        from: seen.layout.vn_place(),
                         layout: self.layout.clone(),
                         text: self.text.clone(),
                     })
@@ -646,6 +672,11 @@ impl Element for Roller {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         self.note_change(window);
+        let (key, text, layout) = (self.key, self.text.clone(), self.layout.clone());
+        self.in_line = window.vn_move_line(Box::new(move |before, window| {
+            let (line, place) = (layout.vn_line(&text)?, layout.vn_place()?);
+            with(|s| s.move_line(key, &text, (&line, place), before, window))
+        }));
         (self.inner.request_layout(window, cx), ())
     }
 
@@ -662,35 +693,23 @@ impl Element for Roller {
         let now = crate::containers::layout_time();
         let win = windows::key(window);
         let line = self.layout.vn_line(&self.text);
-        let left = windows::here(window, |w| w.rect(self.element)).map(|rect| rect.0);
-        let start = self.layout.vn_line_start(window).zip(left);
-        let start = start.map(|(line, left)| f32::from(line) - left);
+        let start = if self.in_line {
+            Some(0.0)
+        } else {
+            let left = windows::here(window, |w| w.rect(self.element)).map(|rect| rect.0);
+            let start = self.layout.vn_line_start(window).zip(left);
+            start.map(|(line, left)| f32::from(line) - left)
+        };
         let motion = with(|s| {
             let frame = s.frame(win);
-            let change = s.changes.remove(&self.key);
             let (Some(line), Some(start)) = (line, start) else {
+                s.changes.remove(&self.key);
                 s.rolls.remove(&self.key);
                 s.seen.remove(&self.key);
                 return None;
             };
-            let changed = s.seen.get(&self.key).filter(|seen| seen.text != self.text);
-            if let Some((change, seen)) = change.as_ref().zip(changed) {
-                let roll = s
-                    .rolls
-                    .entry(self.key)
-                    .or_insert_with(|| Roll::resting(win, &seen.text, &change.before, seen.start));
-                roll.win = win;
-                roll.leaving.retain(|slot| !slot.done(now));
-                let turn = Turn {
-                    now,
-                    along: change.along,
-                    scale: window.scale_factor(),
-                };
-                roll.change(&self.text, &line, start, &change.found, &turn);
-            }
-            // The boxes after this one still ask for it.
-            if let Some(change) = change {
-                s.changes.insert(self.key, change);
+            if !self.in_line {
+                s.turn(self.key, &self.text, (&line, None), start, window);
             }
             let motion = s.rolls.get_mut(&self.key).filter(|roll| {
                 roll.win == win && roll.slots.len() == line.chars.len() && !roll.done(now)
@@ -760,6 +779,105 @@ impl Glider {
 impl State {
     fn frame(&self, win: WinKey) -> u64 {
         self.frames.get(&win).copied().unwrap_or(0)
+    }
+
+    /// Has the roll of `key` take the change found in this frame, if there is one, for a text now on
+    /// `line`, which starts at `start`.
+    fn turn(
+        &mut self,
+        key: u32,
+        text: &str,
+        (line, place): (&VnTextLine, Option<VnTextPlace>),
+        start: f32,
+        window: &Window,
+    ) {
+        let now = crate::containers::layout_time();
+        let Some(change) = self.changes.get(&key) else {
+            return;
+        };
+        let Some(seen) = self.seen.get(&key).filter(|seen| seen.text != text) else {
+            return;
+        };
+        if change.from.map(|from| from.line) != place.map(|place| place.line) {
+            self.rolls.remove(&key);
+            return;
+        }
+        let win = windows::key(window);
+        let roll = self
+            .rolls
+            .entry(key)
+            .or_insert_with(|| Roll::resting(win, &seen.text, &change.before, seen.start));
+        roll.win = win;
+        roll.leaving.retain(|slot| !slot.done(now));
+        let turn = Turn {
+            now,
+            along: change.along,
+            scale: window.scale_factor(),
+        };
+        roll.change(text, line, start, &change.found, &turn);
+    }
+
+    /// How the text `key`, on a line with other elements, moves that line in this frame. `before` is
+    /// how far the end of the text before it that rolls is from its place.
+    ///
+    /// What is after a text is as far from its place as the end of the text. So only the first one
+    /// keeps where the line starts, which moves in a centred or right-aligned line.
+    fn move_line(
+        &mut self,
+        key: u32,
+        text: &str,
+        (line, place): (&VnTextLine, VnTextPlace),
+        before: Option<Pixels>,
+        window: &Window,
+    ) -> Option<VnLineMove> {
+        let (now, scale) = (crate::containers::layout_time(), window.scale_factor());
+        self.turn(key, text, (line, Some(place)), 0.0, window);
+        let was = self.seen.get(&key).and_then(|seen| seen.layout.vn_place());
+        let was = was.filter(|was| was.line == place.line);
+        let frame = self.frame(windows::key(window));
+        if was.is_none() {
+            self.rolls.remove(&key);
+        }
+        let roll = self.rolls.get_mut(&key)?;
+        if roll.slots.len() != line.chars.len() || roll.done(now) {
+            return None;
+        }
+        roll.painted = frame;
+        roll.settle(line, 0.0);
+        let on_line = self.changes.values().filter(|change| {
+            let to = change.layout.vn_place();
+            to.is_some_and(|to| {
+                to.shares_line(&place) && change.from.is_some_and(|from| from.line == to.line)
+            })
+        });
+        let changes = on_line.filter_map(|change| {
+            let width = change.layout.vn_line(&change.text)?.width;
+            let grown = f32::from(width - change.before.width).abs();
+            Some((change.along, grown))
+        });
+        let change = changes.reduce(|all, next| (all.0, all.1 + next.1));
+        if let Some(((along, grown), was)) = change.zip(was) {
+            let [left, right] = place.ends.map(f32::from);
+            let room = f32::from(place.space).max(f32::from(was.ends[1]));
+            roll.limit = (room - right).max(0.0);
+            let moved = f32::from(was.left - place.left);
+            let by = moved + f32::from(was.shift);
+            // More than the texts grew by is not their doing: the line broke elsewhere.
+            if before.is_some() || moved.abs() > grown + 1.0 {
+                roll.lead = Tween::length(0.0);
+            } else if moved.abs() > 0.01 || (by != 0.0 && roll.lead.finished(now)) {
+                let by = by.max(f32::from(was.ends[0]).min(0.0) - left);
+                roll.lead.shift(by - roll.lead.value(now));
+                roll.lead.retarget(0.0, &along, now, scale);
+            }
+        }
+        let start = before.unwrap_or(px(roll.lead.value(now)));
+        let [_, end] = &roll.edges;
+        Some(VnLineMove {
+            start,
+            end: start + px(end.value(now) - end.target()),
+            limit: px(roll.limit),
+        })
     }
 
     fn glide(&mut self, id: u32, place: (f32, f32), now: Instant, scale: f32) -> f32 {

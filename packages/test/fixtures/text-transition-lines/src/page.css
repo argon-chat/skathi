@@ -1,0 +1,131 @@
+/* Its ascent is one em and it has no descent, so a line of it stands on whole pixels. */
+@font-face {
+  font-family: "SK Pixel";
+  src: url("../../line-height/src/fonts/PressStart2P-Regular.ttf") format("truetype");
+}
+html,
+body,
+main {
+  margin: 0;
+  background: white;
+  color: black;
+  font-family: Arial;
+}
+section {
+  position: absolute;
+  top: 0;
+  width: 200px;
+}
+section.plain {
+  left: 240px;
+}
+section.holds {
+  left: 480px;
+}
+.rolls .n {
+  text-transition: numeric 120ms ease-out;
+}
+/* Stands half-way for longer than any test runs. */
+.holds .n {
+  text-transition: numeric 900s steps(2, start);
+}
+p {
+  box-sizing: border-box;
+  width: 200px;
+  height: 30px;
+  margin: 0;
+  padding: 0 10px;
+  /* Without Arial the font may be a wider one, and a line must stay one line. */
+  font-size: 12px;
+  line-height: 20px;
+}
+.center {
+  text-align: center;
+}
+.right {
+  text-align: right;
+}
+.atom {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin: 0 2px;
+  background: rgb(0 90 200);
+}
+span.badge {
+  border: 2px solid rgb(200 0 0);
+  padding: 0 4px;
+  background: rgb(255 220 0);
+  color: rgb(0 90 200);
+  opacity: 0.8;
+}
+b.glow {
+  color: rgb(0 90 200 / 70%);
+  text-decoration: underline;
+  text-shadow: 1px 2px 3px red;
+}
+.wraps,
+.clamp,
+.above,
+.below {
+  height: 60px;
+}
+.wraps,
+.clamp,
+.ellipsis {
+  font-size: 14px;
+}
+.clamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+.part {
+  padding: 0 4px;
+  background: rgb(255 220 0);
+}
+.below {
+  text-align: right;
+}
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pair {
+  position: absolute;
+  top: 560px;
+  width: 220px;
+  height: 30px;
+  font: 10px/30px "SK Pixel";
+}
+.pair.parts {
+  top: 590px;
+}
+.pair.center {
+  left: 240px;
+}
+.pair.right {
+  left: 480px;
+}
+.word {
+  font-style: normal;
+}
+#many {
+  position: absolute;
+  top: 620px;
+  left: 0;
+  width: 700px;
+  height: 100px;
+  overflow: hidden;
+}
+/* Long enough for several frames on a slow machine. */
+#many .n {
+  text-transition: numeric 400ms ease-out;
+}
+#many p {
+  height: 6px;
+  font-size: 5px;
+  line-height: 6px;
+}
