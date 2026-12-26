@@ -262,11 +262,15 @@ test("the parts of a control are where a scaled child shows them", async () => {
   await click(share!.x + share!.width * 0.75, share!.y + share!.height / 2);
   expect(Math.abs(Number(await value(".share")) - 76)).toBeLessThan(4);
   const bar = [scroller!.x + scroller!.width - 4 * scale, scroller!.y + scroller!.height * 0.6] as const;
-  await app.send("mouse", { x: bar[0], y: bar[1], kind: "move" });
-  // The bar takes no press before it has faded in.
-  await Bun.sleep(300);
-  await click(...bar);
-  const scrolled = Number(await app.eval("document.querySelector('.scroller').scrollTop"));
+  // A bar shows, and takes a press, only for a while after its box scrolled.
+  const scrolled = await until("the press to scroll", async () => {
+    await app.eval("document.querySelector('.scroller').scrollTop += 1");
+    await Bun.sleep(100);
+    await app.send("mouse", { x: bar[0], y: bar[1], kind: "move" });
+    await click(...bar);
+    const now = Number(await app.eval("document.querySelector('.scroller').scrollTop"));
+    return now > 100 && now;
+  });
   // The middle of the thumb, 28 of the 72 px of the track, goes to the press; 648 px are out of sight.
   expect(scrolled).toBeCloseTo(((72 * 0.6 - 28 / 2) / (72 - 28)) * 648, 0);
 });
