@@ -1048,6 +1048,23 @@ defineProps<{ message: string }>();
       },
     ],
   },
+  "position-scale": {
+    examples: [
+      {
+        title: "Edit a title in place, at any zoom",
+        lang: "css",
+        code: `.rename {
+  position: absolute;
+  position-anchor: --title;
+  position-area: center;
+  position-scale: anchor;
+  width: anchor-size(width);
+  height: anchor-size(height);
+}`,
+        note: "`--title` is a rectangle in the picture of the parent, an element that the embedding program paints.",
+      },
+    ],
+  },
   "position-try-fallbacks": { examples: [anchoredMenu] },
   "position-try-order": {
     examples: [
