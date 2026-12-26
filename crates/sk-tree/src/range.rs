@@ -125,19 +125,22 @@ pub(crate) fn press_settled(cancelled: bool, window: &mut Window, cx: &mut App) 
     if cancelled || key != windows::key(window) {
         return;
     }
-    let Some((spec, current, bounds, thumb)) = tree::read_tree(|t| {
+    let Some(hitbox) = crate::render::pick_hitbox(window, id) else {
+        return;
+    };
+    let (bounds, scale) = (hitbox.bounds, window.scale_factor());
+    let at = crate::surface::input::in_box(point, bounds.origin, hitbox.transformation, scale);
+    let Some(at) = at else {
+        return;
+    };
+    let point = bounds.origin + at.map(|v| px(v / scale));
+    let Some((spec, current, thumb)) = tree::read_tree(|t| {
         if !usable(t, id) {
             return None;
         }
-        let (x, y, w, h) = crate::render::painted_bounds(id)?;
         let spec = Spec::read(t, id);
-        let thumb = thumb_size(t, id, window, w).0;
-        Some((
-            spec,
-            spec.value(t, id),
-            Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))),
-            thumb,
-        ))
+        let thumb = thumb_size(t, id, window, bounds.size.width.into()).0;
+        Some((spec, spec.value(t, id), thumb))
     }) else {
         return;
     };
@@ -401,6 +404,8 @@ pub(crate) fn children(t: &Tree, id: u32, window: &Window) -> AnyElement {
     let listener = canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
+            let (drawn, scale) = (window.vn_drawn_transform(), window.scale_factor());
+            let released = drawn.clone();
             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                 if !phase.bubble() {
                     return;
@@ -415,8 +420,9 @@ pub(crate) fn children(t: &Tree, id: u32, window: &Window) -> AnyElement {
                     drag.thumb = thumb_width;
                     Some(*drag)
                 });
-                if let Some(drag) = drag {
-                    move_to(drag, ev.position, window, cx);
+                let at = drawn.point_in(ev.position, scale);
+                if let Some((drag, at)) = drag.zip(at) {
+                    move_to(drag, at, window, cx);
                 }
             });
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
@@ -433,7 +439,8 @@ pub(crate) fn children(t: &Tree, id: u32, window: &Window) -> AnyElement {
                 if let Some(drag) = drag.filter(|_| window.vn_press_cancelled()) {
                     restore(drag.id, drag.initial, window, cx);
                 } else if let Some(drag) = drag {
-                    move_to(drag, ev.position, window, cx);
+                    let at = released.point_in(ev.position, scale);
+                    move_to(drag, at.unwrap_or(ev.position), window, cx);
                     let current =
                         tree::read_tree(|t| usable(t, id).then(|| Spec::read(t, id).value(t, id)));
                     if let Some(value) = current.filter(|v| *v != drag.initial) {
