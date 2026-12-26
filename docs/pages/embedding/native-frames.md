@@ -632,7 +632,7 @@ let _frames = handle.on_window_frame(move |event| match event {
 
 To compare two runs, look at their estimates first: each `Undecided` frame can put one missed refresh more or less into the sum.
 
-The watch works from any thread and needs no surface and no focus. It costs nothing while the windows rest, and ends when you drop it. The callback runs on a thread of its own, about a refresh after the frame was shown; after a panic it is not called again. Frames that wait when a window closes or the app quits are `Dropped`. Windows and macOS report window frames; on Linux it is never called. This API is unstable: it may change in a minor release.
+The watch works from any thread and needs no surface and no focus. It costs nothing while the windows rest, and ends when you drop it. The callback runs on a thread of its own, about a refresh after the frame was shown; after a panic it is not called again. Frames that wait when a window closes or the app quits are `Dropped`; at quit the callback has a quarter of a second to take the last ones. Windows and macOS report window frames; on Linux it is never called. This API is unstable: it may change in a minor release.
 
 ## Device loss
 

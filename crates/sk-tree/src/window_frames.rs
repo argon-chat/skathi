@@ -2,14 +2,16 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use gpui::present_feedback::{
     last_present, watch_presents, FeedbackNeed, PresentContext, PresentListener, PresentOutcome,
     PresentWatch,
 };
 pub use gpui::present_feedback::{EstimateReason, PresentTiming};
+
+use crate::surface::lock;
 
 /// What became of a frame a window presented. Times are in the clock of `monotonic_ns`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,10 +52,38 @@ impl Drop for WindowFrameWatch {
     }
 }
 
+enum Told {
+    Frame(WindowFrameEvent),
+    /// To be answered: what was told before it is handled.
+    Drain(mpsc::Sender<()>),
+}
+
 struct Listener {
     /// Presents up to this one were made before the watch began.
     after: u64,
-    events: mpsc::Sender<WindowFrameEvent>,
+    events: mpsc::Sender<Told>,
+}
+
+static LISTENERS: Mutex<Vec<Weak<Listener>>> = Mutex::new(Vec::new());
+
+/// Waits until every callback was called with the frames told so far, at most `limit`: the process
+/// ends, and its threads with it.
+pub fn drain(limit: Duration) {
+    let until = Instant::now() + limit;
+    let listeners = lock(&LISTENERS).clone();
+    let drained: Vec<_> = listeners
+        .iter()
+        .filter_map(Weak::upgrade)
+        .map(|listener| {
+            let (done, drained) = mpsc::channel();
+            let _ = listener.events.send(Told::Drain(done));
+            drained
+        })
+        .collect();
+    for drained in drained {
+        // A callback that is not called any more took `done` with it, which ends the wait too.
+        let _ = drained.recv_timeout(until.saturating_duration_since(Instant::now()));
+    }
 }
 
 /// Calls `callback`, on a thread of its own, with each frame the app's windows present from now on.
@@ -65,10 +95,17 @@ pub fn on_window_frame(
     let live = Arc::new(AtomicBool::new(true));
     let watched = live.clone();
     let hear = move || {
-        for event in heard {
+        for told in heard {
             if !watched.load(Ordering::Acquire) {
                 break;
             }
+            let event = match told {
+                Told::Frame(event) => event,
+                Told::Drain(done) => {
+                    let _ = done.send(());
+                    continue;
+                }
+            };
             if catch_unwind(AssertUnwindSafe(|| callback(event))).is_err() {
                 log::error!(
                     "the callback given to on_window_frame panicked: it is not called again"
@@ -82,7 +119,13 @@ pub fn on_window_frame(
         .spawn(hear);
     let presents = match thread {
         Ok(_) => {
-            let presents = watch_presents(Arc::new(Listener { after, events }));
+            let listener = Arc::new(Listener { after, events });
+            {
+                let mut listeners = lock(&LISTENERS);
+                listeners.retain(|l| l.strong_count() > 0);
+                listeners.push(Arc::downgrade(&listener));
+            }
+            let presents = watch_presents(listener);
             presents.need(FeedbackNeed::Presents);
             Some(presents)
         }
@@ -122,6 +165,46 @@ impl PresentListener for Listener {
                 frame: present,
             },
         };
-        let _ = self.events.send(event);
+        let _ = self.events.send(Told::Frame(event));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::present_feedback::{next_present, present_queued, presents_ended, reporting};
+
+    use super::*;
+
+    #[test]
+    fn a_stuck_callback_keeps_neither_the_last_frames_of_the_others_nor_the_end() {
+        const WINDOW: u64 = 0xd7a1;
+        let (release, stuck) = mpsc::channel::<()>();
+        let _stuck = on_window_frame(move |_| {
+            let _ = stuck.recv();
+        });
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let sink = heard.clone();
+        let _slow = on_window_frame(move |event| {
+            std::thread::sleep(Duration::from_millis(20));
+            if let WindowFrameEvent::Dropped { frame, .. } = event {
+                lock(&sink).push(frame);
+            }
+        });
+        let frames: Vec<u64> = (0..5).map(|_| next_present()).collect();
+        for frame in &frames {
+            present_queued(WINDOW, *frame, 0);
+        }
+        {
+            let _reporting = reporting();
+            presents_ended(WINDOW);
+        }
+        let (ended, ends) = mpsc::channel();
+        std::thread::spawn(move || {
+            drain(Duration::from_secs(1));
+            let _ = ended.send(());
+        });
+        assert!(ends.recv_timeout(Duration::from_secs(20)).is_ok());
+        assert_eq!(*lock(&heard), frames);
+        drop(release);
     }
 }
