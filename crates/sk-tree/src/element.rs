@@ -5,6 +5,7 @@
 //!
 //! This API is unstable: it may change in a minor release.
 
+mod access;
 mod anchors;
 mod boxes;
 mod canvas;
@@ -27,6 +28,7 @@ use gpui::{Refineable as _, Styled as _, VnDrawingPlace};
 use sk_runtime::redjs::api::{Context, Value as JsValue};
 
 pub use crate::surface::KeyCode;
+pub use access::{AccessAction, AccessNode, AccessTree};
 pub(crate) use anchors::{drawn, in_picture};
 pub use canvas::{Align, Baseline, Canvas, Radii, Shadow, TextMetrics, Width};
 pub use images::{Image, ImageError, ImageFilter};
@@ -40,7 +42,7 @@ pub use text::{TextMemory, TextZoom};
 
 pub use gpui::{
     hsla, linear_color_stop, linear_gradient, point as at, rgb, rgba, Background,
-    CursorStyle as Cursor, Hsla, Point, SharedString, Size, TouchPhase,
+    CursorStyle as Cursor, Hsla, Point, Role, SharedString, Size, TouchPhase,
 };
 
 use crate::tree::{self, Node, Tree};
@@ -105,6 +107,12 @@ pub trait NativeElement: 'static {
     fn input(&mut self, event: &ElementInput, cx: &mut ElementContext) -> Handled {
         let _ = (event, cx);
         Handled::No
+    }
+
+    /// Describes what the picture shows to assistive technology, when some comes. Later changes are
+    /// told with [`ElementContext::describe`]. Without assistive technology it never runs.
+    fn describe(&mut self, tree: &mut AccessTree) {
+        let _ = tree;
     }
 
     /// Whether the pointer at `at`, in CSS pixels of the content box, is over the element. Where it
@@ -607,6 +615,7 @@ fn refresh(
         i.live.content = (content.0, window.element_transform());
         i.live.anchored = i.kept.anchors.version();
     });
+    access::show(id, window, app);
 }
 
 /// Paints its picture into the frame being drawn.
@@ -876,6 +885,9 @@ fn tick_one(id: u32, hidden: bool, now: Instant, window: &mut Window, app: &mut 
         paint(id, window, app);
     }
     settle(id, window, app);
+    if seen {
+        access::follow(id, window);
+    }
     let anchors = with(id, |i| {
         let version = i.kept.anchors.version();
         std::mem::replace(&mut i.live.anchored, version) != version
@@ -938,7 +950,10 @@ fn next_frame(window: &mut Window) {
 /// After input: what it changed is shown with the next frame.
 fn changed_by_input(id: u32, window: &mut Window) {
     let changed = with(id, |i| {
-        i.kept.dirty || i.kept.drawing.lock().version() != i.live.shown || i.live.animate
+        i.kept.dirty
+            || i.kept.drawing.lock().version() != i.live.shown
+            || i.live.animate
+            || i.kept.access.as_ref().is_some_and(|a| a.is_changed())
     });
     if changed == Some(true) {
         window.want_frame();

@@ -9,7 +9,10 @@ use gpui::{
     TouchPhase, Window,
 };
 
-use super::{changed_by_input, ids_in, none_live, run, settle, with, Live, NativeElement};
+use super::{
+    changed_by_input, ids_in, none_live, run, settle, with, AccessAction, Live, NativeElement,
+    PartKey,
+};
 use crate::surface::input::{dom_button, event_time, held, in_box, locked_in, pointed};
 use crate::surface::KeyCode;
 use crate::{pointer, windows};
@@ -112,6 +115,11 @@ pub enum ElementInput {
     Focus {
         gained: bool,
     },
+    /// Assistive technology asks something of a node the element described.
+    Access {
+        id: PartKey,
+        action: AccessAction,
+    },
     /// The device's own motion while the pointer is locked to the element.
     PointerDelta {
         delta: Point<f32>,
@@ -146,6 +154,13 @@ fn send(id: u32, event: &ElementInput, window: &mut Window, app: &mut App) -> Op
     settle(id, window, app);
     changed_by_input(id, window);
     answer
+}
+
+/// Sends what comes from outside the window's own input.
+pub(super) fn hear(id: u32, event: ElementInput, window: &mut Window, app: &mut App) {
+    let time = event_time(None, window);
+    with(id, |i| i.live.time_ns = time);
+    send(id, &event, window, app);
 }
 
 /// Sends the event the window is delivering, whose default action the element may take.

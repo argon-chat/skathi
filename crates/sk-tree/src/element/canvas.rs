@@ -111,7 +111,7 @@ impl Default for State {
 }
 
 impl State {
-    fn map(&self, at: Point<f32>) -> Point<f32> {
+    pub(super) fn map(&self, at: Point<f32>) -> Point<f32> {
         point(
             at.x * self.scale + self.origin.x,
             at.y * self.scale + self.origin.y,
@@ -374,6 +374,11 @@ impl<'a> Canvas<'a> {
             }
             known => known,
         };
+        if known.is_none() {
+            if let Some(access) = &mut self.el.access {
+                access.part_changed(&key);
+            }
+        }
         let mut part = known.unwrap_or_else(|| self.el.new_part(self.world));
         if part.stale || part.revision != revision {
             part.revision = revision;
@@ -448,6 +453,9 @@ impl<'a> Canvas<'a> {
             }
         };
         gone.extend(keys.iter().filter_map(|key| el.parts.remove(key)));
+        if let Some(access) = &mut el.access {
+            keys.iter().for_each(|key| access.part_changed(key));
+        }
         for part in gone {
             el.drop_part(part);
         }
@@ -1273,6 +1281,9 @@ impl Kept {
         if let Some(part) = self.parts.get(key) {
             self.drawing.lock().move_part(part.index, offset);
             self.anchors.move_part(part.index, offset);
+            if let Some(access) = &mut self.access {
+                access.part_moved(key);
+            }
         }
     }
 
