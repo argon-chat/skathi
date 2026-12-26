@@ -1,6 +1,7 @@
 // todo("windows"): remove
 #![cfg_attr(windows, allow(dead_code))]
 
+mod follower;
 mod shader_layout;
 pub use shader_layout::RENDER_SHADER_LAYOUT_HASH;
 
@@ -166,6 +167,9 @@ pub struct Scene {
     pub(crate) vn_light_limit: Option<f32>,
     /// vue-native fork: where the present overlay's quads start in `quads`, after every group's.
     vn_overlay: Option<usize>,
+    /// vue-native fork: what [`Self::vn_move_follower`] moves, and whether the last one paints now.
+    vn_followers: Vec<follower::Follower>,
+    vn_following: bool,
 }
 
 /// vue-native fork: what a captured group knows of the element it holds.
@@ -863,6 +867,8 @@ impl Scene {
         self.native_views.clear();
         self.animations.clear();
         self.vn_overlay = None;
+        self.vn_followers.clear();
+        self.vn_following = false;
     }
 
     /// vue-native fork: replaces the quads drawn over the finished scene
@@ -885,9 +891,12 @@ impl Scene {
 
     pub(crate) fn vn_insert_underlay_frame(
         &mut self,
-        underlay: VnUnderlay,
+        mut underlay: VnUnderlay,
         frame: Option<Rc<Cell<u64>>>,
     ) {
+        let mut clip = ContentMask::rect(underlay.clip);
+        self.vn_clip_fixed(&mut clip);
+        underlay.clip = clip.bounds;
         if underlay.visible_bounds().is_empty() {
             return;
         }
@@ -1032,7 +1041,7 @@ impl Scene {
     /// sees what the group painted under it, not the page (the element is a
     /// Backdrop Root, Filter Effects 2 §3.1). The same group is where filters
     /// on an element's own painting would apply.
-    pub fn vn_push_isolation(&mut self, isolation: VnIsolation) {
+    pub fn vn_push_isolation(&mut self, mut isolation: VnIsolation) {
         if let Some(recording) = &mut self.vn_recording {
             recording.push(crate::VnRecorded::Unsupported(
                 if isolation.opacity.is_some() {
@@ -1047,6 +1056,7 @@ impl Scene {
             ));
             return;
         }
+        self.vn_clip_fixed(&mut isolation.content_mask);
         self.paint_operations
             .push(PaintOperation::VnStartIsolation(isolation.clone()));
         let mut saved = self.vn_spare_lists.pop().unwrap_or_default();
@@ -1077,11 +1087,12 @@ impl Scene {
 
     /// vue-native fork: opens the group `effect`'s draws read as their content;
     /// the matching [`Scene::vn_pop_isolation`] inserts them as one [`VnEffectLayer`].
-    pub fn vn_push_effect(&mut self, effect: VnEffectPaint) {
+    pub fn vn_push_effect(&mut self, mut effect: VnEffectPaint) {
         if let Some(recording) = &mut self.vn_recording {
             recording.push(crate::VnRecorded::Unsupported("filter"));
             return;
         }
+        self.vn_clip_fixed(&mut effect.content_mask);
         self.paint_operations
             .push(PaintOperation::VnStartEffect(effect.clone()));
         let mut saved = self.vn_spare_lists.pop().unwrap_or_default();
@@ -1758,7 +1769,8 @@ impl Scene {
     /// vue-native fork: composites the snapshot `paint.id` at the current
     /// draw position. Its mapping is settled after `finish`
     /// ([`Scene::vn_resolve_snapshots`]), once every capture is known.
-    pub fn vn_insert_snapshot(&mut self, paint: VnSnapshotPaint) {
+    pub fn vn_insert_snapshot(&mut self, mut paint: VnSnapshotPaint) {
+        self.vn_clip_fixed(&mut paint.content_mask);
         let bounds = paint.bounds.intersect(&paint.content_mask.bounds);
         if bounds.is_empty() || paint.opacity <= 0. {
             return;
@@ -2077,6 +2089,9 @@ impl Scene {
         snapshots_backdrop: bool,
     ) {
         let kind = PrimitiveKind::VnLayer;
+        if let Some(order) = self.vn_follower_order(kind) {
+            return self.vn_set_composite_order(index, order);
+        }
         if snapshots_backdrop {
             self.vn_split_layers();
         } else if let Some(&layer) = self.layer_stack.last()
@@ -2203,6 +2218,7 @@ impl Scene {
 
     /// Returns whether the primitive was kept, rather than clipped away.
     fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
+        self.vn_clip_in_follower(&mut primitive);
         let clipped_bounds = primitive.clipped_bounds();
         if clipped_bounds.is_empty() {
             return false;
@@ -2218,7 +2234,9 @@ impl Scene {
         if split {
             self.vn_split_layers();
         }
-        if !split
+        if let Some(order) = self.vn_follower_order(kind) {
+            self.push_primitive(primitive.clone(), order);
+        } else if !split
             && let Some(&layer) = self.layer_stack.last()
             && let Some(layer) = self.layers.get_mut(layer)
         {
@@ -2351,6 +2369,8 @@ impl Scene {
                     self.vn_push_effect(effect);
                 }
                 PaintOperation::VnEndIsolation => self.vn_pop_isolation(),
+                PaintOperation::VnStartFollower(at) => self.vn_replay_follower(*at, prev_scene),
+                PaintOperation::VnEndFollower => self.vn_end_follower(),
                 PaintOperation::VnSnapshot(paint) => self.vn_insert_snapshot(*paint),
                 PaintOperation::VnBeginMask(luminance) => self.vn_begin_mask(*luminance),
                 PaintOperation::VnBeginTextFill => self.vn_begin_text_fill(),
@@ -2386,6 +2406,7 @@ impl Scene {
         self.vn_swap_lists(&mut root);
         root.sort();
         self.vn_swap_lists(&mut root);
+        self.vn_finish_followers();
         // Then each isolated group, sorted on its own, after the root.
         let mut plain_ink = Vec::new();
         if self.vn_groups.is_empty() {
@@ -2608,6 +2629,9 @@ pub(crate) enum PaintOperation {
     VnStartEffect(VnEffectPaint),
     /// vue-native fork: [`Scene::vn_pop_isolation`].
     VnEndIsolation,
+    /// vue-native fork: [`Scene::vn_begin_follower`].
+    VnStartFollower(usize),
+    VnEndFollower,
     /// vue-native fork: [`Scene::vn_insert_snapshot`].
     VnSnapshot(VnSnapshotPaint),
     /// vue-native fork: [`Scene::vn_begin_mask`].

@@ -1,4 +1,5 @@
 mod drawing;
+mod follower;
 mod present_overlay;
 mod replay;
 #[cfg(feature = "profiler")]
@@ -33,6 +34,7 @@ use crate::{
     WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, blur_glyph_coverage, point,
     prelude::*, px, rems, size, transparent_black,
 };
+pub use follower::{VnDrawnTransform, VnFollowerMove};
 pub use present_overlay::{VnPresent, VnPresentOverlay};
 pub use replay::{VnMeshPatch, VnPaintPatch};
 
@@ -1472,6 +1474,8 @@ pub(crate) struct Frame {
     /// vue-native fork: [`Frame::vn_tagged_paint_order`], worked out on the
     /// first question about this frame and kept until it is cleared.
     vn_tagged_order: std::cell::OnceCell<Option<Vec<u32>>>,
+    /// vue-native fork: what [`Window::vn_move_followers`] moves.
+    pub(crate) vn_followers: Vec<follower::Follower>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
@@ -1496,6 +1500,7 @@ pub(crate) struct PrepaintStateIndex {
     /// like `hitboxes` beside it, so a reused prepaint span has to carry its
     /// slice forward too — see [`Window::reuse_prepaint`].
     vn_tagged_hitboxes_index: usize,
+    vn_followers_index: usize,
     tooltips_index: usize,
     deferred_draws_index: usize,
     dispatch_tree_index: usize,
@@ -1539,6 +1544,7 @@ impl Frame {
             scene: Scene::default(),
             hitboxes: Vec::new(),
             vn_tagged_hitboxes: Vec::new(),
+            vn_followers: Vec::new(),
             vn_hit_order: Vec::new(),
             vn_deferred_tagged: 0..0,
             vn_tagged_order: std::cell::OnceCell::new(),
@@ -1577,6 +1583,7 @@ impl Frame {
         self.painted_images.clear();
         self.hitboxes.clear();
         self.vn_tagged_hitboxes.clear();
+        self.vn_followers.clear();
         self.vn_hit_order.clear();
         self.vn_deferred_tagged = 0..0;
         self.vn_tagged_order = std::cell::OnceCell::new();
@@ -2316,6 +2323,8 @@ pub struct Window {
     /// rectangle, innermost first ([`Window::vn_with_clip_shape`]). A hitbox
     /// and a deferred draw take it as they take the content mask.
     pub(crate) vn_clip_stack: Option<Arc<crate::VnClipNode>>,
+    /// vue-native fork: the moves of the follower being drawn ([`Window::vn_prepaint_follower`]).
+    vn_follower_shift: Option<Rc<std::cell::Cell<TransformationMatrix>>>,
     /// vue-native fork: every capture drawn and not forgotten, with the
     /// pixels its snapshot covers ([Window::vn_with_capture]).
     vn_capture_records: FxHashMap<u64, (crate::VnCaptureInfo, Bounds<ScaledPixels>)>,
@@ -3809,6 +3818,7 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             vn_clip_stack: None,
+            vn_follower_shift: None,
             vn_capture_records: FxHashMap::default(),
             element_opacity: 1.0,
             vn_light_limit: None,
@@ -7058,6 +7068,7 @@ impl Window {
             hitboxes_index: self.next_frame.hitboxes.len(),
             // vue-native fork.
             vn_tagged_hitboxes_index: self.next_frame.vn_tagged_hitboxes.len(),
+            vn_followers_index: self.next_frame.vn_followers.len(),
             tooltips_index: self.next_frame.tooltip_requests.len(),
             deferred_draws_index: self.next_frame.deferred_draws.len(),
             dispatch_tree_index: self.next_frame.dispatch_tree.len(),
@@ -7067,6 +7078,7 @@ impl Window {
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+        self.vn_reuse_followers(&range);
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()
@@ -8346,6 +8358,9 @@ impl Window {
             self.next_frame
                 .vn_tagged_hitboxes
                 .truncate(index.vn_tagged_hitboxes_index);
+            self.next_frame
+                .vn_followers
+                .truncate(index.vn_followers_index);
             self.next_frame
                 .tooltip_requests
                 .truncate(index.tooltips_index);

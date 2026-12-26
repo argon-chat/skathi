@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     px, App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, Focusable,
     KeystrokeEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
-    Subscription, Task, TextInputConfiguration, TransformationMatrix, UTF16Selection, Window,
-    WrappedLine,
+    Subscription, Task, TextInputConfiguration, TransformationMatrix, UTF16Selection,
+    VnDrawnTransform, Window, WrappedLine,
 };
 
 use super::element::ShapeKey;
@@ -28,15 +28,6 @@ use super::element::ShapeKey;
 struct InputTransform {
     matrix: TransformationMatrix,
     scale_factor: f32,
-}
-
-impl Default for InputTransform {
-    fn default() -> Self {
-        Self {
-            matrix: TransformationMatrix::unit(),
-            scale_factor: 1.0,
-        }
-    }
 }
 
 impl InputTransform {
@@ -340,7 +331,7 @@ pub struct TextInputState {
     display: Option<(u64, bool, SharedString)>,
     measured: MeasureCache,
     last_bounds: Option<Bounds<Pixels>>,
-    input_transform: InputTransform,
+    drawn_transform: (VnDrawnTransform, f32),
     line_height: Pixels,
     content_width: Pixels,
     content_height: Pixels,
@@ -430,7 +421,7 @@ impl TextInputState {
             display: None,
             measured: Rc::default(),
             last_bounds: None,
-            input_transform: InputTransform::default(),
+            drawn_transform: (VnDrawnTransform::default(), 1.0),
             line_height: px(20.0),
             content_width: px(0.0),
             content_height: px(0.0),
@@ -1376,11 +1367,15 @@ impl TextInputState {
 
     /// The composed matrix in force while this field is drawn; captured in prepaint and paint since
     /// cached layout can be reused under a wrapper whose transform changed.
-    pub(crate) fn set_input_transform(&mut self, matrix: TransformationMatrix, scale_factor: f32) {
-        self.input_transform = InputTransform {
-            matrix,
-            scale_factor,
-        };
+    pub(crate) fn set_input_transform(&mut self, window: &Window) {
+        self.drawn_transform = (window.vn_drawn_transform(), window.scale_factor());
+    }
+
+    fn input_transform(&self) -> InputTransform {
+        InputTransform {
+            matrix: self.drawn_transform.0.get(),
+            scale_factor: self.drawn_transform.1,
+        }
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -1581,7 +1576,7 @@ impl TextInputState {
     }
 
     fn index_for_window_position(&self, position: Point<Pixels>) -> Option<usize> {
-        Some(self.index_for_position(self.input_transform.layout_point(position)?))
+        Some(self.index_for_position(self.input_transform().layout_point(position)?))
     }
 
     pub(crate) fn index_for_position(&self, position: Point<Pixels>) -> usize {
@@ -1899,7 +1894,7 @@ impl EntityInputHandler for TextInputState {
         } else {
             (px(0.0), end.x.max(CARET_WIDTH))
         };
-        self.input_transform.window_bounds(Bounds::from_corners(
+        self.input_transform().window_bounds(Bounds::from_corners(
             gpui::point(left + x0, top),
             gpui::point(left + x1, top + self.line_height),
         ))
