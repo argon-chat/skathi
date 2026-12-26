@@ -4,9 +4,9 @@ use crate::{
     AtlasKey, BorderStyle, Bounds, ContentMask, CornerShape, CornerShapes, Corners,
     DecorationStyle, DevicePixels, Edges, ImageId, PlatformAtlas, PolychromeSprite, Primitive,
     Quad, RenderImage, RenderImageParams, ScaledPixels, Scene, Shadow, Size, TransformationMatrix,
-    Underline, VnDrawing, VnGlyphAtlas, VnPaintedDrawing, VnPartPaint, VnRecorded, VnScope,
-    VnStroke, VnWidth, linear_color_stop, linear_gradient, linear_gradient_stops, point, px,
-    radians, rgb, rgba, size,
+    Underline, VnDrawing, VnGlyphAtlas, VnImage, VnImagePages, VnPaintedDrawing, VnPartPaint,
+    VnRecorded, VnScope, VnStroke, VnWidth, linear_color_stop, linear_gradient,
+    linear_gradient_stops, point, px, radians, rgb, rgba, size,
     window::{SHADOW_INSET, SHADOW_UNDER_BOX},
 };
 use anyhow::{Context as _, Result};
@@ -236,6 +236,7 @@ fn place(drawing: Arc<VnDrawing>) -> VnPaintedDrawing {
         opacity: 1.,
         drawing,
         glyphs: Arc::new(Mutex::new(VnGlyphAtlas::default())),
+        images: Arc::new(Mutex::new(VnImagePages::new(4096))),
     }
 }
 
@@ -296,7 +297,101 @@ pub fn pairs(atlas: &dyn PlatformAtlas) -> Result<Vec<Pair>> {
         });
     }
     pairs.push(turned(atlas)?);
+    pairs.push(pictures(atlas)?);
     Ok(pairs)
+}
+
+/// Images of an element: as they are, a part of one, enlarged to squares, shrunk, and clipped
+/// between two boxes.
+fn pictures(atlas: &dyn PlatformAtlas) -> Result<Pair> {
+    let (image, tile) = picture(atlas)?;
+    let shown = VnImage::new([24, 24], {
+        let mut pixels = image.as_bytes(0).context("the fixture's image")?.to_vec();
+        pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        pixels
+    });
+    let colors = [0xcc2222, 0x22cc22, 0x2222cc, 0xcccc22];
+    let bytes = |color: u32| [(color >> 16) as u8, (color >> 8) as u8, color as u8, 255];
+    let four = VnImage::new([2, 2], colors.into_iter().flat_map(bytes).collect());
+    let checks = |i: u32| bytes(if (i / 64 + i) % 2 == 0 { 0xffffff } else { 0 });
+    let checks = VnImage::new([64, 64], (0..64 * 64).flat_map(checks).collect());
+    let clear = VnImage::new([2, 1], vec![255, 0, 0, 0, 0, 0, 255, 255]);
+
+    let mut page = Scene::default();
+    page_around(&mut page, |scene| {
+        let sprite = |x: f32, size: f32, crop: i32| PolychromeSprite {
+            order: 0,
+            pad: PolychromeSprite::sampling_word(None, 0, false),
+            tile: crate::AtlasTile {
+                bounds: Bounds {
+                    origin: tile.bounds.origin.map(|v| v + DevicePixels(crop)),
+                    size: size_of_tile(size),
+                },
+                ..tile
+            },
+            grayscale: false.into(),
+            opacity: 0.8,
+            bounds: rect(x, 20., size, size),
+            content_mask: everything(),
+            corner_radii: Corners::default(),
+            transformation: TransformationMatrix::unit(),
+            tint: crate::Hsla::transparent_black(),
+            corner_shapes: CornerShapes::default(),
+        };
+        scene.insert_primitive(sprite(20., 24., 0));
+        scene.insert_primitive(sprite(60., 10., 6));
+        scene.insert_primitive(quad_at(100., 20., 30., 30., 0x404040, 1.));
+        for (i, color) in colors.into_iter().enumerate() {
+            let (x, y) = ((i % 2) as f32 * 20., (i / 2) as f32 * 20.);
+            scene.insert_primitive(quad_at(110. + x, 30. + y, 20., 20., color, 1.));
+        }
+        scene.insert_primitive(quad_at(120., 40., 10., 40., 0xffffff, 0.5));
+        scene.insert_primitive(quad_at(180., 20., 8., 8., 0x808080, 1.));
+        scene.insert_primitive(quad_at(200., 20., 20., 10., 0x2222cc, 1.));
+        scene.insert_primitive(quad_at(240., 20., 10., 20., 0x0000ff, 1.));
+    });
+
+    let mut paint = VnPartPaint::default();
+    let at = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+    let fill = |paint: &mut VnPartPaint, bounds, color: crate::Rgba| {
+        paint.fill_box(bounds, Corners::default(), color.into());
+    };
+    let whole = [0., 0., 24., 24.];
+    paint.picture(&shown, whole, at(20., 20., 24., 24.), false, 0.8);
+    let part = [6., 6., 10., 10.];
+    paint.picture(&shown, part, at(60., 20., 10., 10.), false, 0.8);
+    fill(&mut paint, at(100., 20., 30., 30.), rgb(0x404040));
+    let two = [0., 0., 2., 2.];
+    paint.picture(&four, two, at(110., 30., 40., 40.), true, 1.);
+    fill(&mut paint, at(120., 40., 10., 40.), rgba(0xffffff80));
+    let all = [0., 0., 64., 64.];
+    paint.picture(&checks, all, at(180., 20., 8., 8.), false, 1.);
+    let scope = |x, y, w, h| VnScope {
+        clip: Some(ContentMask::rect(at(x, y, w, h))),
+        ..Default::default()
+    };
+    paint.set_scope(scope(200., 20., 20., 10.));
+    paint.picture(&four, [0., 1., 1., 1.], at(190., 10., 40., 40.), false, 1.);
+    // The clear pixel is red, and none of that is seen.
+    paint.set_scope(scope(240., 20., 10., 20.));
+    paint.picture(&clear, [1., 0., 1., 1.], at(230., 10., 40., 40.), false, 1.);
+
+    let kept = place(kept(atlas, 1., &mut paint)?);
+    let mut state = kept.drawing.lock();
+    state.refresh_pictures(&kept);
+    state.refresh_order();
+    drop(state);
+    let mut drawing = Scene::default();
+    page_around(&mut drawing, |scene| scene.insert_primitive(kept));
+    Ok(Pair {
+        label: "images",
+        page,
+        drawing,
+    })
+}
+
+fn size_of_tile(side: f32) -> Size<DevicePixels> {
+    size(DevicePixels(side as i32), DevicePixels(side as i32))
 }
 
 /// An element turned by the page, faded and clipped by a round box.

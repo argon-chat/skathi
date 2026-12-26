@@ -1,7 +1,8 @@
 use super::*;
 use crate::vn_drawing::KnownLook;
 use crate::{
-    HUGE, VnDrawing, VnDrawingPlace, VnGlyphAtlas, VnGlyphLook, VnPaintedDrawing, VnRecorded,
+    HUGE, VnDrawing, VnDrawingPlace, VnGlyphAtlas, VnGlyphLook, VnImagePages, VnPaintedDrawing,
+    VnRecorded,
 };
 use parking_lot::Mutex;
 
@@ -32,6 +33,13 @@ impl Window {
                 Arc::new(Mutex::new(VnGlyphAtlas::new(most)))
             })
             .clone();
+        let images = self
+            .vn_image_pages
+            .get_or_insert_with(|| {
+                let most = self.sprite_atlas.vn_max_texture_size();
+                Arc::new(Mutex::new(VnImagePages::new(most)))
+            })
+            .clone();
         let painted = VnPaintedDrawing {
             order: 0,
             bounds: self.snap_bounds(place.bounds),
@@ -42,8 +50,14 @@ impl Window {
             opacity: self.element_opacity(),
             drawing: drawing.clone(),
             glyphs,
+            images,
         };
         self.next_frame.scene.insert_primitive(painted);
+    }
+
+    /// vue-native fork: the bytes of the textures with the images of this window's drawings.
+    pub fn vn_image_bytes(&self) -> u64 {
+        (self.vn_image_pages.as_ref()).map_or(0, |pages| pages.lock().bytes())
     }
 
     /// vue-native fork: the light limit in force where the page is painted now
@@ -62,6 +76,9 @@ impl Window {
     pub(super) fn vn_prepare_drawings(&self) {
         let now = Instant::now();
         let drawings = &self.rendered_frame.scene.vn_drawings;
+        if let Some(images) = &self.vn_image_pages {
+            images.lock().purge();
+        }
         let prepare = |painted: &VnPaintedDrawing| {
             let mut state = painted.drawing.lock();
             state.prepare(painted, &self.text_system, &*self.sprite_atlas, now);

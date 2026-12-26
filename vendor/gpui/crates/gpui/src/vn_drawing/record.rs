@@ -1,4 +1,7 @@
-use super::glyphs::GlyphKey;
+use super::{
+    glyphs::GlyphKey,
+    images::{PictureUse, VnImage},
+};
 use crate::{
     Background, BorderStyle, Bounds, ColorSpace, ContentMask, Corners, DevicePixels, FontId,
     GlyphId, Hsla, Pixels, Point, PolychromeSprite, Primitive, Quad, RenderImage, Rgba,
@@ -24,6 +27,10 @@ pub(super) const WIDE_QUAD: u32 = 7;
 const WIDE_SHADOW: u32 = 8;
 const UNDERLINE: u32 = 9;
 const IMAGE: u32 = 10;
+const PICTURE: u32 = 11;
+/// The slot of a picture's record with its place in a texture.
+pub(super) const PICTURE_PLACE: u32 = 1;
+const PICTURE_NEAREST: u32 = 0x100;
 
 const BOX_CENTERED: u32 = 0x1000;
 /// `ColorSpace::Srgb` in a box, whose 0 means a solid fill.
@@ -165,6 +172,7 @@ pub struct VnPartPaint {
     pub(super) data: Vec<Slot>,
     pub(super) glyphs: Vec<(u32, GlyphKey)>,
     pub(super) images: Vec<ImageUse>,
+    pub(super) pictures: Vec<PictureUse>,
     pub(super) bounds: Extent,
     scope: VnScope,
     scope_at: Option<u32>,
@@ -682,6 +690,37 @@ impl VnPartPaint {
         });
     }
 
+    /// The part `source` of an image (origin, then size, in its pixels) over `bounds`. With
+    /// `nearest` an enlarged pixel stays a square.
+    pub fn picture(
+        &mut self,
+        image: &Arc<VnImage>,
+        source: [f32; 4],
+        bounds: Bounds<Pixels>,
+        nearest: bool,
+        opacity: f32,
+    ) {
+        let bounds = bounds.scale(1.);
+        let scope = self.scope_word();
+        let (slot, record) = (self.items.len() as u32, self.data.len() as u32);
+        let [x, y, w, h] = rect_words(bounds);
+        let [sx, sy, sw, sh] = source.map(f32::to_bits);
+        self.data.push([x, y, w, h, sx, sy, sw, sh]);
+        let [width, height] = image.size();
+        let flags = u32::from(nearest) * PICTURE_NEAREST;
+        let size = width | height << 16;
+        self.data
+            .push([0, size, flags, opacity.to_bits(), 0, 0, 0, 0]);
+        self.cover_box(bounds, 0.);
+        self.items.push([PICTURE, record, scope, 0, 0, 0, 0, 0]);
+        self.pictures.push(PictureUse {
+            slot,
+            record,
+            image: image.clone(),
+            shown: None,
+        });
+    }
+
     /// Adds what `Window::vn_record` kept, painted at `scale` device pixels to a unit.
     pub fn record(&mut self, recorded: &[VnRecorded], scale: f32, view: u32) {
         let outer = self.scope;
@@ -748,6 +787,13 @@ impl VnPartPaint {
     pub(super) fn item_range(&self) -> Range<usize> {
         0..self.items.len()
     }
+}
+
+/// Says in the words at [`PICTURE_PLACE`] where the picture is; without a place it does not show.
+pub(super) fn place_picture(words: &mut Slot, origin: Option<[u32; 2]>, levels: u32) {
+    let [x, y] = origin.unwrap_or_default();
+    words[0] = x | y << 16;
+    words[2] = (words[2] & PICTURE_NEAREST) | origin.map_or(0, |_| levels);
 }
 
 fn joints(stroke: &VnStroke) -> (u32, u32, u32) {

@@ -362,6 +362,34 @@ impl Device {
         self.create_texture_multisampled(width, height, format, flags, state, 1)
     }
 
+    /// A texture to be read by shaders, filled by copies, with `levels` sizes.
+    pub(super) fn create_mipped_texture(
+        &self,
+        width: u32,
+        height: u32,
+        levels: u16,
+        format: DXGI_FORMAT,
+    ) -> Result<ID3D12Resource> {
+        let descriptor = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(width),
+            Height: height,
+            DepthOrArraySize: 1,
+            MipLevels: levels,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            ..Default::default()
+        };
+        self.create_resource(
+            &descriptor,
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+        )
+    }
+
     pub(super) fn create_texture_multisampled(
         &self,
         width: u32,

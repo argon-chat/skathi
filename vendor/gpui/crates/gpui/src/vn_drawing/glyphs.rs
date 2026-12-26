@@ -888,6 +888,7 @@ mod tests {
                     opacity: 1.,
                     drawing,
                     glyphs: Arc::new(Mutex::new(VnGlyphAtlas::new(rows))),
+                    images: Default::default(),
                 },
                 text: WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(Squares(
                     NoopTextSystem,

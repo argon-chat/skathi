@@ -2413,6 +2413,7 @@ pub struct Window {
     vn_text_settle_timer: Option<Task<()>>,
     /// Glyph pictures of the drawings shown here, from the first one on.
     vn_glyph_atlas: Option<Arc<parking_lot::Mutex<crate::VnGlyphAtlas>>>,
+    vn_image_pages: Option<Arc<parking_lot::Mutex<crate::VnImagePages>>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
@@ -3903,6 +3904,7 @@ impl Window {
             vn_text_settle: Default::default(),
             vn_text_settle_timer: None,
             vn_glyph_atlas: None,
+            vn_image_pages: None,
             refreshing: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
